@@ -113,7 +113,8 @@ describe('bots.db v13 → v14', () => {
     expect(owner.provenance).toBe('owner_message')
     store.insertActivation({ ...owner, id: 'copied', idempotencyKey: 'botmsg:b2:m2' }, {})
     expect(store.activation('copied')!.provenance).toBe('botmsg')
-    expect(threadsReadOnlyOf(store.activation('copied')!)).toBe('not_owner')
+    // Another bot's message is not the owner's words, and keeps nothing about them.
+    expect([ownerChatTurn(store.activation('copied')!), memoryLaneOf(store.activation('copied')!)]).toEqual([false, 'run'])
     store.insertActivation({ ...owner, id: 'copied-work', lane: 'run', idempotencyKey: 'work:copied', trigger: work }, {})
     expect(asksOwner(store.activation('copied-work')!)).toBe(true)
   })

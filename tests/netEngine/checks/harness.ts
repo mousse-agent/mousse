@@ -45,6 +45,7 @@ import { NET_LOCAL_CAPABILITY } from '../../../src/shared/net/local'
 import { qualifyId } from '../../../src/shared/threadRef'
 import { fakeShells, type Spawned } from '../../net/bridge/routed/terminalFixture'
 import { FakeNetwork, type FakeHelper } from '../fakeHelper'
+import { lanFrontWorkerBuild } from '../../support/build'
 import { tapPipe, type Crossed, type Tap } from './tap'
 
 export type { Crossed } from './tap'
@@ -431,6 +432,15 @@ export class Fabric {
             kill: () => fake.kill()
           }
         }
+      }
+    }
+    if (REAL_HELPER || this.network.features.includes('front')) {
+      const script = await lanFrontWorkerBuild()
+      mms.netEngine.frontWorkerScript = script
+      const configure = mms.netEngineLauncher
+      mms.netEngineLauncher = (engine) => {
+        engine.frontWorkerScript = script
+        configure?.(engine)
       }
     }
     mms.netEngine.displayName = `${name} computer`

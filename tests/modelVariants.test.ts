@@ -373,6 +373,13 @@ describe('reasoning levels each model reports', () => {
     expect(getCurrentEffort('gpt-6.1-sol', codex, 'codex')).toBe('low')
   })
 
+  it('never falls back to Ultracode: a model that lists only Ultracode runs at its agent default until Ultracode is picked', () => {
+    const solo = [{ id: 'solo', label: 'Solo', efforts: ['ultracode'], thinkingOff: false as const }]
+    expect(resolveReasoning('claude-subscription', 'solo', solo)).toMatchObject({ levels: ['ultracode'], current: undefined })
+    expect(getCurrentEffort('solo', solo, 'claude-subscription')).toBeUndefined()
+    expect(resolveReasoning('claude-subscription', 'solo:ultracode', solo).current).toBe('ultracode')
+  })
+
   it('falls back to the default for a saved level the model does not offer', () => {
     const haiku = [{ id: 'haiku', label: 'Haiku 5.5', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', thinkingOff: false as const }]
     expect(resolveReasoning('claude-subscription', 'haiku:max', haiku)).toMatchObject({ current: 'high', unsupported: 'max', defaultLevel: 'high' })

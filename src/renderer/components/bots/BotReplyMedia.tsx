@@ -12,8 +12,9 @@ import type { ReplyImage } from './botReplyImages'
 import { copyImage } from '../../lib/copyImage'
 import { pictureFailureLine } from '../../lib/pictureLoad'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
-import { remoteBotOriginalUrl, remoteBotPictureUrl, useRemoteBotPicture } from './remoteBotPictures'
+import { remoteBotOriginalUrl, remoteBotPictureUrl, retryRemotePicture, useRemoteBotPicture, useRemoteCopyFailure } from './remoteBotPictures'
 import { useHeldShape, type PictureShape } from './heldShape'
+import { PictureRetry } from './PictureRetry'
 // The app's shared row menu, which the picture's right-click menu is.
 import '../integrations/rowMenu.css'
 
@@ -128,7 +129,12 @@ function Picture({ image, images, single, infoOf, onMenu }: { image: ReplyImage;
   // The reply's pictures as one: a picture a carousel scrolls out of sight sideways is read with the ones in it.
   const near = useNearViewport(box?.closest<HTMLElement>('.bot-reply-media') ?? box)
   const file = useFileImage(image.path, near)
-  return <PictureButton image={image} images={images} single={single} info={info} infoOf={infoOf} boxRef={setBox} onMenu={onMenu} url={urlOf(image, file?.url)} hidden={!urlOf(image, file?.url) && !!file?.failed} />
+  // A file a bot of another computer sent whose copy here could not be read: why, with Retry.
+  const host = useBotFiles()
+  const copyFailed = useRemoteCopyFailure(host?.botId, !image.path ? image.place : undefined)
+  const why = copyFailed ? pictureFailureLine(copyFailed, host?.computer ?? UNKNOWN_COMPUTER_NAME) : undefined
+  const retry = copyFailed && host && image.place ? () => retryRemotePicture(host.botId, image.place!) : undefined
+  return <PictureButton image={image} images={images} single={single} info={info} infoOf={infoOf} boxRef={setBox} onMenu={onMenu} url={urlOf(image, file?.url)} hidden={!urlOf(image, file?.url) && !!file?.failed} why={why} onRetry={retry} />
 }
 
 /**
@@ -149,7 +155,7 @@ function RemotePicture({ image, remote, images, single, infoOf, onMenu }: { imag
   return <PictureButton image={image} images={images} single={single} info={info} infoOf={infoOf} boxRef={setBox} onMenu={onMenu} url={state.step === 'ready' ? state.url : undefined} why={why} />
 }
 
-function PictureButton({ image, images, single, info, infoOf, boxRef, onMenu, url, hidden = false, why }: { image: ReplyImage; images: readonly ReplyImage[]; single: boolean; info?: PictureInfo; infoOf?: (image: ReplyImage) => PictureInfo | undefined; boxRef?: (element: HTMLElement | null) => void; onMenu(at: MenuAt): void; url?: string; hidden?: boolean; why?: string }) {
+function PictureButton({ image, images, single, info, infoOf, boxRef, onMenu, url, hidden = false, why, onRetry }: { image: ReplyImage; images: readonly ReplyImage[]; single: boolean; info?: PictureInfo; infoOf?: (image: ReplyImage) => PictureInfo | undefined; boxRef?: (element: HTMLElement | null) => void; onMenu(at: MenuAt): void; url?: string; hidden?: boolean; why?: string; onRetry?: () => void }) {
   const gallery = useImageGallery()
   const botId = useBotFiles()?.botId
   // Its shape when it first drew, kept through a description that comes later; its colour as described now.
@@ -171,9 +177,10 @@ function PictureButton({ image, images, single, info, infoOf, boxRef, onMenu, ur
   const sized = `${single ? ' is-single' : ''}${box ? ' is-sized' : ' is-unsized'}`
   // Until it is drawn, the box has the picture's colour.
   const style = !url && info?.color ? { ...box, backgroundColor: info.color } : box
-  // Can't be shown: why, in the picture's own box.
-  if (why) return <span ref={boxRef} className={`bot-picture is-failed${sized}`} style={box} role="img" aria-label={`${image.name} (can't be shown: ${why})`}>
+  // Can't be shown: why, in the picture's own box, and Retry when reading it again may help.
+  if (why) return <span ref={boxRef} className={`bot-picture is-failed${sized}`} style={box} role={onRetry ? 'group' : 'img'} aria-label={`${image.name} (can't be shown: ${why})`}>
     <ImageIcon size={16} aria-hidden /><span>{image.name}</span><span className="bot-picture-why">{why}</span>
+    {onRetry && <PictureRetry name={image.name} onRetry={onRetry} />}
   </span>
   const className = `bot-picture${sized}${url ? '' : ' is-empty'}`
   return <button ref={boxRef} type="button" className={className} style={style} aria-label={url ? `Open picture: ${image.name}` : `${image.name} (loading)`} aria-busy={url ? undefined : true} disabled={!url}

@@ -387,6 +387,13 @@ export interface BotAuthority {
    * itself) or `use_tool` (Codex, Pi: the thread lists the core set and calls the rest through `use_tool`). Absent: none.
    */
   catalogue?: 'search' | 'use_tool'
+  /** How the turn is prompted (`BotPromptProfile`): `compact` declares slim core tools on Pi. Absent: `full`. */
+  promptProfile?: 'compact'
+  /**
+   * The catalogue groups whose power the owner switched off for this bot (`browser`, `threads`, ...), read now: an
+   * answer that lists the groups leaves them out, as the system text does. Absent: none.
+   */
+  catalogueOff?(): ReadonlySet<string>
   /**
    * Why the turn may not use the app tool `tool` now (its grant was removed or replaced, this computer switched it off,
    * the activation ended), decided without asking anyone or showing a chip; undefined while it may. For a call that

@@ -644,24 +644,28 @@ html .chat-avatar.group[class*='chat-color-'] {
   background: var(--ui-raised);
   box-shadow: var(--ui-raised-shadow);
   transition: border-color 0.18s, box-shadow 0.18s, background-position calc(450ms * var(--ui-motion-scale)) ease;
+}
+
+/* The composer's light, shared by the background-work island above it so the two read as one surface. */
+.app .chat-input-area :is(.composer, .bgi) {
   --ui-glint: rgba(255, 255, 255, 0.28);
   --ui-sheen: radial-gradient(125% 78% at 50% -8%, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 34%, transparent 64%);
 }
 
-html[data-theme='blacksphere-plus'] .app .chat-input-area .composer,
+html[data-theme='blacksphere-plus'] .app .chat-input-area :is(.composer, .bgi),
 html[data-theme='blacksphere-plus'] .app .agent-chat-composer {
   --ui-glint: color-mix(in srgb, var(--ui-lift) 36%, transparent);
   --ui-sheen: radial-gradient(125% 80% at 50% -10%, color-mix(in srgb, var(--ui-lift) 10%, transparent) 0%, color-mix(in srgb, var(--ui-lift) 2.5%, transparent) 36%, transparent 66%);
 }
 
-html[data-theme='light'] .app .chat-input-area .composer,
-html[data-theme='high-contrast'] .app .chat-input-area .composer {
+html[data-theme='light'] .app .chat-input-area :is(.composer, .bgi),
+html[data-theme='high-contrast'] .app .chat-input-area :is(.composer, .bgi) {
   --ui-glint: transparent;
   --ui-sheen: none;
 }
 
 @media (prefers-color-scheme: light) {
-  html[data-theme='system'] .app .chat-input-area .composer {
+  html[data-theme='system'] .app .chat-input-area :is(.composer, .bgi) {
     --ui-glint: transparent;
     --ui-sheen: none;
   }
@@ -854,6 +858,7 @@ html :is(
   .side-card-git-popover,
   .side-card-device-menu,
   .files-places-menu,
+  .files-reading-menu,
   .browser-menu,
   .chat-mention-menu > div,
   .chat-network-actions > div,
@@ -930,7 +935,7 @@ html .settings-nav-item.active {
 /* Raised cards: a soft sheen falling from the top, plus a hairline glint on the
    upper edge that fades out before the corners. padding-box keeps that line
    inside the border, which would otherwise paint over it. */
-.app .chat-input-area .composer,
+.app .chat-input-area :is(.composer, .bgi),
 .app .agent-chat-composer {
   background-color: var(--ui-raised);
   background-image:
@@ -941,6 +946,14 @@ html .settings-nav-item.active {
   background-position: 50% 0, center top;
   background-origin: padding-box;
   background-clip: padding-box;
+}
+
+/* The background-work island: the composer's fill and sheen, with its glint at a fraction so it never outshines the
+   composer below it (its specular edge is dimmed in backgroundWorkIsland.css). */
+.app .chat-input-area .bgi {
+  background-image:
+    linear-gradient(90deg, transparent, color-mix(in srgb, var(--ui-glint) 30%, transparent), transparent),
+    var(--ui-sheen);
 }
 
 /* Focusing the agent chat field plays the rim glint once, then leaves it centred. The main composer looks the same focused or not. */

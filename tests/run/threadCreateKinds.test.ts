@@ -54,6 +54,19 @@ describe('thread_create kinds', () => {
     expect((await denied(call('thread_create', { kind: 'subagent', ...subagent, projectId: 'other' })))?.message).toMatch(/projectId is for kind "thread"/)
   })
 
+  it('lists a personal bot\'s own fields to bots only, and a subagent call that passes one is still refused', async () => {
+    const { registry, call, delegateTask } = await setup()
+    for (const field of ['hidden', 'level', 'retryFrom'])
+      expect((await denied(call('thread_create', { kind: 'subagent', ...subagent, [field]: field === 'hidden' ? true : 'x' })))?.message).toMatch(new RegExp(`${field} is for kind "thread"`))
+    expect(delegateTask).not.toHaveBeenCalled()
+    const tool = registry.get('thread_create')!
+    const names = (schema: unknown) => Object.keys((schema as { properties: Record<string, unknown> }).properties)
+    const botOnly = ['level', 'slot', 'ask', 'retryFrom', 'hidden']
+    expect(names(tool.inputSchema)).not.toEqual(expect.arrayContaining([expect.stringMatching(new RegExp(`^(${botOnly.join('|')})$`))]))
+    expect(names(tool.inputSchema)).toEqual(expect.arrayContaining(['kind', 'projectId', 'message', 'computer']))
+    expect(names(tool.botInputSchema)).toEqual(expect.arrayContaining(botOnly))
+  })
+
   it('delegate_task and create_subagent are the subagent kind, and a retry under the old name and the new one is the same request', async () => {
     const { call, delegateTask, createThread } = await setup()
     await call('delegate_task', subagent, 'mcp:same')
@@ -107,6 +120,33 @@ describe('thread_create kinds', () => {
     expect(badPlace?.message).toMatch(/"isolated" \(the default: a worktree of its own\) or "shared"/)
     for (const refusal of [noMessage, noTitle, badPlace]) expect(refusal?.message).not.toMatch(/delegate_task|prompt/)
     expect(delegateTask).toHaveBeenCalledTimes(1)
+  })
+
+  it('explains that a time limit is for another computer and tells a local caller how to retry', async () => {
+    const { call, delegateTask, registry } = await setup()
+    const properties = (registry.get('thread_create')!.inputSchema as { properties: Record<string, { description?: string }> }).properties
+    expect(properties.maxMinutes?.description).toMatch(/only when you specify another computer/i)
+
+    const start = { kind: 'subagent', title: 'Log reader', message: 'Read the logs' }
+    const result = await call('thread_create', { ...start, maxMinutes: 10 })
+    expect(result.isError).toBe(true)
+    expect(result.text).toMatch(/remove maxMinutes and retry/i)
+    expect(delegateTask).not.toHaveBeenCalled()
+
+    expect((await call('thread_create', start)).isError).toBeUndefined()
+    expect(delegateTask).toHaveBeenLastCalledWith(expect.not.objectContaining({ maxMinutes: expect.anything() }), expect.anything())
+    expect((await call('thread_create', { ...start, computer: 'Mac', maxMinutes: 10 })).isError).toBeUndefined()
+    expect(delegateTask).toHaveBeenLastCalledWith(expect.objectContaining({ computer: 'Mac', maxMinutes: 10 }), expect.anything())
+  })
+
+  it('ignores notify on kind subagent instead of refusing it as a kind mismatch', async () => {
+    const { call, delegateTask } = await setup()
+    const start = { kind: 'subagent', title: 'Log reader', message: 'Read the logs' }
+    expect((await call('thread_create', { ...start, notify: true })).isError).toBeUndefined()
+    expect(delegateTask).toHaveBeenLastCalledWith(expect.not.objectContaining({ notify: expect.anything() }), expect.anything())
+    expect((await call('thread_create', { ...start, title: 'Log reader 2', notify: false })).isError).toBeUndefined()
+    expect(delegateTask).toHaveBeenLastCalledWith(expect.not.objectContaining({ notify: expect.anything() }), expect.anything())
+    expect(delegateTask).toHaveBeenCalledTimes(2)
   })
 
   it('an older call with no kind starts the thread it always did, its hidden one shown, under the same request key', async () => {

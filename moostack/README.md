@@ -10,6 +10,7 @@ The agent skills Mousse is built with. Each one is a folder in `skills/` with a 
 | `design` | A large goal with no plan yet | Gets to an architecture that lasts: the problem and its rules, a rubric, options that really differ, spikes for the unknowns, one decision, a thin slice. Three levels: the agent proposes; two model families propose and a judge marks them; or three propose and a council names the winner. |
 | `slice` | Work that needs more than one PR | Plans it as slices that each merge on their own within a day: the rules first, then the slices, their order and their files. |
 | `review` | Reviewing a PR, diff or plan, or answering findings | One pass: who reviews at each tier, findings that need proof, a re-check of the fix only, and when to stop. |
+| `break-it` | Asked to break or red-team a plan, design or PR | An attacker's pass: concrete scenarios that make the work fail (limits, shared budgets, things at the same moment, half-done writes, odd paths, other computers, old data, access leaks), each with proof. Read-only. |
 | `council` | Heavy core changes, only after the human agrees | Several independent reviewers from different model families (two unless more are named) for a design or PR. Same proof rules as `review`, no scores. |
 | `debug` | A bug or failing test whose cause is not known | Reproduces it, lists the candidate causes, rules them out by halves, and fixes where it first went wrong. |
 | `retro` | After work that ran long | Finds where the time went from the record and changes a skill, script or check. |
@@ -29,6 +30,7 @@ Some skills call others:
 - `design` uses `check-related-work`, then `review` for the one read of the chosen design (at level 3, `council` judges the proposals), and hands off to `slice`.
 - `slice` uses `check-related-work`, and `review` for a tier 5 plan.
 - `council` is `review` with more than one reviewer.
+- `break-it` is `review` aimed at making the work fail; it uses `review`'s severity and proof rules.
 - `debug` reads `journal.md` first, and `debug-journal` adds to it after a long session.
 - `retro` points back at whichever skill the lost time traces to.
 - `nightly-build-release` follows `work` for each fix it merges.

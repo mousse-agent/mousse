@@ -18,6 +18,7 @@ import { NetService } from '../../../../src/mms/net/NetService'
 import { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProfileService'
 import { ThreadDisplayProjection } from '../../../../src/mms/bridge/remote/ThreadDisplayProjection'
 import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
+import type { BotSummary } from '../../../../src/shared/bots/personal/chat'
 import type { SqliteStreamStore } from '../../../../src/mms/net/store/streams'
 import { BOT_STREAM_EVENT_TYPES } from '../../../../src/shared/net/envelope'
 import { NetError, newId, type NodeId, type StreamDescriptor, type StreamId } from '../../../../src/shared/net'
@@ -57,7 +58,7 @@ const KEEPER_HOME = 'thr_keeper_home'
  * providers; what is tested here is what crosses the wire, not the bot.
  */
 function stubBots() {
-  const bots = [
+  const bots: Array<Pick<BotSummary, 'id' | 'name' | 'stateText' | 'homeThreadId' | 'chat'>> = [
     { id: KEEPER, name: 'Server keeper', stateText: 'Idle', homeThreadId: KEEPER_HOME },
     { id: WRITER, name: 'Writer', stateText: 'Idle' }
   ]
@@ -76,6 +77,10 @@ function stubBots() {
   const events = new EventEmitter()
   return {
     events,
+    setChat: (botId: string, chat: BotSummary['chat']) => {
+      find(botId).chat = chat
+      events.emit('changed', { botId })
+    },
     remove: (botId: string) => bots.splice(bots.findIndex((row) => row.id === botId), 1),
     port: {
       service,
@@ -230,6 +235,14 @@ it('with thread sharing off, a Use phone and a Full phone each read the feed of 
   expect(cut.data.text.length).toBeGreaterThan(10_000)
   expect(quotes.startsWith(cut.data.text)).toBe(true)
   expect(chat.read().events.map((event) => event.type)).toEqual(['bots.message'])
+
+  const notices = 'thr_keeper_notices'
+  o.bots.setChat(KEEPER, { activationId: 'act_notice', fromBot: true, threadId: notices })
+  // The whole live reply can come before the summary's debounce has run.
+  o.services.orchestrator.emit('thread-message-updated', { threadId: notices, message: { id: 'msg_notice', role: 'assistant', content: 'I told the other bot' } })
+  await vi.waitFor(() => expect(chat.deltas).toContainEqual({
+    type: 'bots.reply', data: { botId: KEEPER, messageId: 'msg_notice', botMessageActivationId: 'act_notice', role: 'assistant', text: 'I told the other bot', added: false }
+  }))
   // A bot it does not reach answers as one that is not there.
   expect(await pocket.answer('bridge.bot.open', { botId: WRITER })).toMatchObject({ code: 'stream_unknown' })
 

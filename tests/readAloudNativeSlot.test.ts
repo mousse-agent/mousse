@@ -130,6 +130,31 @@ describe('native read aloud slot', () => {
     ])
   })
 
+  // Kokoro's own speed control drops words above 1x (tests/live/readAloudKokoroSpeed.test.ts
+  // measures it), so faster paces are voiced at 1x and stretched to length at the same pitch.
+  it.each([
+    { speed: 0.75, engineSpeed: 0.75, stretched: false },
+    { speed: 1, engineSpeed: 1, stretched: false },
+    { speed: 1.25, engineSpeed: 1, stretched: true },
+    { speed: 2, engineSpeed: 1, stretched: true }
+  ])('voices pace $speed at engine speed $engineSpeed, stretched: $stretched', async ({ speed, engineSpeed, stretched }) => {
+    const { slot, messages } = openSlot()
+    native.opens[0].resolve(7)
+    await flush()
+    slot.postMessage({ ...speak(1), speed })
+    await flush()
+    expect(native.api.nativeSpeak).toHaveBeenCalledWith(7, 'segment 1', 'af_heart', engineSpeed)
+
+    const rate = 24_000
+    const voiced = Float32Array.from({ length: rate }, (_, index) => Math.sin((2 * Math.PI * 200 * index) / rate) * 0.5)
+    native.speaks[0].reply.resolve({ samples: voiced, sampleRate: rate })
+    await flush()
+    const [message] = messages
+    if (message?.type !== 'audio') throw new Error('expected audio')
+    expect(message.sampleRate).toBe(rate)
+    expect(message.samples.length).toBe(stretched ? Math.floor(rate / speed) : rate)
+  })
+
   it('closes the slot as soon as it opens when it was terminated before', async () => {
     const { slot } = openSlot()
     slot.postMessage(speak(1))

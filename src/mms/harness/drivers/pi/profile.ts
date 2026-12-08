@@ -8,6 +8,7 @@ import type { CustomModel } from '../../../../shared/harness/types'
 import { piInstanceId } from '../../../../shared/providerInstances'
 import type { ProviderAuthService } from '../../../providers/ProviderAuthService'
 import type { ToolRegistry } from '../../../run/mcp/appTools/registry'
+import { piFacingSchema } from '../../../run/mcp/appTools/threadCatalogue'
 import { customModelDefinition } from '../../catalog'
 import type { PiEngineCatalog, PiMousseTool } from '../../pi/engine'
 import { piRuntimePaths, type PiRuntimePaths } from '../../pi/launch'
@@ -114,6 +115,13 @@ export function piLocalSubject(providerId: string, root: string): string {
 
 const BUILTIN_IDS = new Set(builtinProviders().map((provider) => provider.id))
 
+/**
+ * A Mousse tool's input schema as Pi's model reads it: without `clientRequestId` (`piFacingSchema`). The extension drops
+ * a value the model sends anyway before Pi checks the arguments, so even a schema that refuses unknown fields never
+ * refuses it. Spares the model about 1.2K tokens of schema across the tools that declare it.
+ */
+export const piModelSchema = piFacingSchema
+
 /** The profile's `rpc` options for the `pi` driver, or undefined when this build ships no runtime. */
 export function piRpcProfileOptions(inputs: PiProfileInputs): PiRpcDriverOptions | undefined {
   const runtime = inputs.runtime
@@ -188,14 +196,17 @@ export function piRpcProfileOptions(inputs: PiProfileInputs): PiRpcDriverOptions
           mousseTools: (threadId: string, runId?: string): PiMousseTool[] => inputs.registry!().listForTurn(threadId, runId).map((tool) => ({
             name: tool.name,
             description: tool.description,
-            inputSchema: tool.inputSchema as Record<string, unknown>,
-            class: tool.class
+            inputSchema: piModelSchema(tool.inputSchema as Record<string, unknown>),
+            class: tool.class,
+            ...(tool.hidden ? { hidden: true as const } : {})
           })),
           userMcpTools: async (threadId: string, runId?: string): Promise<PiMousseTool[]> => ((await inputs.registry!().userMcpListingForTurn?.(threadId, runId)) ?? []).map((tool) => ({
             name: tool.name,
             description: tool.description,
             inputSchema: tool.inputSchema as Record<string, unknown>,
-            class: tool.class
+            class: tool.class,
+            ...(tool.hidden ? { hidden: true as const } : {}),
+            ...(tool.server ? { server: tool.server } : {})
           }))
         }
       : {})

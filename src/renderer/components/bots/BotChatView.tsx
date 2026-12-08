@@ -3,16 +3,19 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { ArrowDown, Brain, ChevronRight, CircleAlert, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
 import { ChatWallpaper } from '../ChatWallpaper'
 import { ThreadChip } from '../ThreadChip'
-import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
+import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotChip, type BotError, type BotSummary, type BotWorkItem } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
 import { plainCards } from '../../../shared/bots/personal/cards'
-import { MAX_BOT_CHAT_TEXT } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_TEXT, MAX_REMOTE_BOT_CHAT_BYTES } from '../../../shared/bots/personal/methods'
 import { useAppStore } from '../../stores/appStore'
 import { botFaceState, botsClient, useBotsStore } from '../../stores/botsStore'
 import { errorText } from '../../services/personalBotsClient'
 import { BotChatGrantButton, BotChatGrantNotice, useChatGrant } from './BotChatGrant'
-import { openProvider, openSettingsSection } from '../../lib/settingsNavigation'
+import { openProvider, openProvidersOf, openSettingsSection } from '../../lib/settingsNavigation'
+import { providerComputers } from '../../lib/netDevices'
+import { useComputersStore } from '../../lib/computers'
+import { showToast } from '../ui/Toast'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { useMotionScale } from '../../lib/motion'
@@ -20,7 +23,7 @@ import { watchOffscreen } from '../../lib/offscreenMotion'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import type { VoiceSessionState } from '../../voice/VoiceSession'
 import { BotSteps } from './BotSteps'
-import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatThreadId, fileActions } from './BotFiles'
+import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatBotId, chatThreadId, fileActions, useChatBotId } from './BotFiles'
 import { BotMessageFold } from './BotMessageFold'
 import { BotAppletPane, BotMessageApplets, type BotOpenApplet } from './BotApplets'
 import { shownApplets } from '../../../shared/bots/personal/remoteApplets'
@@ -69,8 +72,9 @@ import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from
 import { BotChainHoldNotice } from './BotChainHoldNotice'
 import { BotThreadApprovals } from './BotThreadApprovals'
 import { botGroupTime, placeMessages } from './messageGroups'
-import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, watcherInSteps, withNotes, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
+import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, savedMemory, threadSenderOf, watcherInSteps, withNotes, workBubbleLine, workBubbleShown, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
 import { BOT_CHAT_WINDOW_STEP, rowIndex, rowKey, windowStart } from './botChatWindow'
+import { jumpToMessage } from './botMessageJump'
 import { botCommandSuggestions } from './botCommands'
 import { slotModels, submitBotChat } from './runBotCommand'
 import type { BotLocalNote } from '../../stores/botsStore'
@@ -86,13 +90,18 @@ import { useBotCutReplies, useBotLiveReply, useHasBotLiveReply } from '../../sto
 import { useFlowingText } from '../../chat/components/agent-elements/reply-flow'
 import { FindInThreadBar } from '../../chat/components/agent-elements/find/FindInThreadBar'
 import { ComputerBadgeView } from '../ComputerBadge'
+import { useSelfNode } from '../../lib/computers'
 
 const EMPTY: BotChatMessage[] = []
 const NO_FILES: AttachedFile[] = []
 const NO_OWNER_FILES: readonly { name: string; path: string }[] = []
-/** A bot of another computer: its browser, watched from here, and Agent settings with Full bot access there. */
-const REMOTE_SIDE_VIEWS: readonly BotSideView[] = ['browser', 'settings']
-const REMOTE_WATCH_VIEWS: readonly BotSideView[] = ['browser']
+/**
+ * A bot of another computer: its browser, watched from here, a terminal in its files folder there (that computer's
+ * terminal switch for this one decides, and the tab says so when it refuses), and Agent settings: to change with Full
+ * bot access there, else to read (what it does, and why it can't be changed from here).
+ */
+const REMOTE_SIDE_VIEWS: readonly BotSideView[] = ['browser', 'terminal', 'settings']
+const REMOTE_WATCH_VIEWS: readonly BotSideView[] = ['browser', 'terminal', 'settings']
 const NO_VOICE: VoiceMessage[] = []
 const NO_REFERENCES: ChatReference[] = []
 
@@ -124,6 +133,26 @@ const ignore = () => {}
  * turn's Retry (`botRetryOf`), on the line itself. A line that is not a usage pause has the app's Report button too
  * (Settings → General → Report button), with its words.
  */
+/**
+ * Settings → Providers of the computer a bot of another computer lives on, where it signs in and gets its models: that
+ * computer's page when this one manages its providers (it works on threads with this one), else where to do it there.
+ */
+export function openProvidersThere(home: { node: string; name: string }): void {
+  if (providerComputers(useComputersStore.getState().devices).some((computer) => computer.node === home.node)) openProvidersOf(home.node)
+  else showToast({ key: 'bot-providers-there', message: `Sign in on ${home.name}, in Settings → Providers there` })
+}
+
+/**
+ * Whether an error's action is offered here. A bot of another computer's acts there: none while that computer is away,
+ * and Resume or Try again (which resumes it, clearing what holds it, as here) only where this computer may set it up,
+ * as that computer refuses a resume from anything less than Full bot access.
+ */
+export function errorActionShown(bot: Pick<BotSummary, 'lives'>, action: BotError['action']): boolean {
+  if (!action || !bot.lives) return Boolean(action)
+  if (bot.lives.offline) return false
+  return (action.kind !== 'resume' && action.kind !== 'retry') || !botSetupBlock(bot)
+}
+
 export function BotErrorLine({ error, onAction, settled, onRetry }: { error: BotError; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; onRetry?: () => void }) {
   return <div className={settled ? 'bot-error is-settled' : 'bot-error'} role="status">
     <CircleAlert size={15} aria-hidden /><span>{error.text}</span>
@@ -161,6 +190,22 @@ const DRAW_FRAMES = 30
 const LANDING_MARGIN = 16
 
 /**
+ * The chat's end follows a new reply, but never past its start: a reply taller than the transcript (a long table) lands
+ * with its first line at the top, as a messenger does, and the reader scrolls on from there. True when it stopped at
+ * the reply's start rather than the end.
+ */
+function followTo(lane: HTMLElement, article: HTMLElement | null | undefined): boolean {
+  const end = lane.scrollHeight - lane.clientHeight
+  const start = article ? lane.scrollTop + article.getBoundingClientRect().top - lane.getBoundingClientRect().top - LANDING_MARGIN : Infinity
+  if (start < end) {
+    lane.scrollTop = Math.max(0, start)
+    return true
+  }
+  lane.scrollTop = lane.scrollHeight
+  return false
+}
+
+/**
  * Draws a message of a bot's open chat and returns its row. A message not loaded yet is loaded first, page by page of
  * older history; one loaded above the rows drawn widens the window to it. Null when the chat no longer has it, or a
  * newer landing took over.
@@ -194,15 +239,15 @@ export function botMessageScroller(botId: string): (id: string, landing: Landing
   }
 }
 
-/** Scrolls to a message of the open chat and lights it briefly, drawn first by `drawMessage`; a gone one does nothing. */
+/**
+ * Takes the reader to a message of the open chat (`jumpToMessage`): drawn first by `drawMessage`, scrolled to, then lit
+ * while the rest of the chat dims. A gone one does nothing.
+ */
 async function showMessage(botId: string, id: string): Promise<void> {
   const element = await drawMessage(botId, id)
-  if (!element) return
-  element.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  element.classList.remove('is-shown')
-  void element.offsetWidth
-  element.classList.add('is-shown')
-  window.setTimeout(() => element.classList.remove('is-shown'), 1400)
+  const lane = element?.closest<HTMLElement>('.chat-transcript')
+  if (!element || !lane) return
+  await jumpToMessage(lane, element)
 }
 
 /** Whose message a quote is, in its label: the owner's or the bot's. */
@@ -322,7 +367,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botNa
           </BotMessageFold>
           {marks?.reaction && <span className="bot-reaction" role="img" aria-label={`${botName} reacted ${marks.reaction}`} title={`${botName} reacted`}>{marks.reaction}</span>}
         </div>}
-        {!!message.attachments?.length && <BotOtherFiles files={message.attachments} />}
+        {!!message.attachments?.length && <BotOtherFiles files={message.attachments} messageId={message.id} />}
         {!message.text && (time || pending) && <BubbleTime message={message} pending={pending} />}
       </div>
     </div>
@@ -342,10 +387,10 @@ const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message ===
  * `quote`: show the message this one answers (it is not the one right above). `starts`: the first of its group, with the group's space
  * above it. `time`: shows its time (the last of a run in one minute does). `asked`: the message it answers, when loaded (how long it took). `onApplet`: opens one of its applets beside
  * the chat. `live`: the chat's turn, not posted yet: its typing dots, then its reply as it is written (`BotTurnBody`); its
- * message, once posted, is drawn in this same bubble (`useReplyKeys`). `follow`: keeps the chat's end in view as the
- * bubble grows.
+ * message, once posted, is drawn in this same bubble (`useReplyKeys`, `useWorkBubbles`). `follow`: keeps the chat's end
+ * in view as the bubble grows, given the bubble's message so a tall one stops at its start.
  */
-interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: () => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
+interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: (article: HTMLElement | null) => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 /**
  * A reply's tools hang off its bubble's right edge: beside a wide bubble they move left, inside the transcript. Measured
@@ -388,7 +433,7 @@ function useReclampOpenTools(transcript: RefObject<HTMLDivElement | null>) {
 
 /** Who wrote a message, for its groups: the owner, the bot, or another of the owner's bots that sent it a message. */
 function senderOf(message: BotChatMessage): string {
-  const thread = message.fromThread ?? message.question?.thread
+  const thread = threadSenderOf(message)
   if (thread) return `thread:${thread.threadId}`
   const from = message.author === 'bot' ? botMessageFrom(message) : undefined
   return from ? `bot:${from.botId ?? from.name}` : message.author
@@ -438,15 +483,17 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
   const quoted = quote && message.replyTo
   // Another of the owner's bots sent it: drawn as that bot's own bubble, its face beside it and its name on top.
   const from = useMemo(() => botMessageFrom(row), [row])
-  const fromThread = row.fromThread ?? row.question?.thread
-  // The sender as the owner's bots list has it now (its look, its name), by its id; an older row names it only.
-  const sender = useBotsStore((s) => (from ? s.bots.find((other) => (from.botId ? other.id === from.botId : other.name === from.name)) : undefined))
+  const fromThread = threadSenderOf(row)
+  // The sender as the owner's bots list has it now (its look, its name), by its id; an older row names it only. In the
+  // chat of another computer's bot, a sender of that computer is named by its id there.
+  const senderId = useChatBotId(from?.botId, bot.id, remote, false)
+  const sender = useBotsStore((s) => (from ? s.bots.find((other) => (senderId ? other.id === senderId : other.name === from.name)) : undefined))
   const [stepsOpen, setStepsOpen] = useState(false)
   const steps = message.chips
   const commands = cards?.filter((card) => watcherInSteps(card, hiddenWatchers))
   const hasSteps = steps.length > 0 || Boolean(commands?.length)
   // This turn saved something to memory (its "remembered" chip): a tag under the bubble opens it in Memory.
-  const saved = steps.find((chip) => chip.icon === 'memory' && chip.text.startsWith('remembered'))
+  const saved = steps.find(savedMemory)
   const openAsk = message.ask?.status === 'open' ? message.ask : undefined
   // A folder ask's line is its card's question, "Read F:\ on Desktop?", named by the bot's computer as last read.
   const fileView = useBotFileAccess((s) => (openAsk?.files ? s.views[bot.id] : undefined))
@@ -465,9 +512,10 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
   // After a pick the bar goes, and stays gone while the pointer stays on the message; the focus goes to the bubble.
   const [reacted, setReacted] = useState(false)
   const bubble = useRef<HTMLDivElement>(null)
-  const resize = useEasedHeight(bubble, wasLive.current, follow)
   const article = useRef<HTMLElement>(null)
-  useGrowIn(article, Boolean(live), follow)
+  const followHere = useMemo(() => (follow ? () => follow(article.current) : undefined), [follow])
+  const resize = useEasedHeight(bubble, wasLive.current, followHere)
+  useGrowIn(article, Boolean(live), followHere)
   // After every change of a bubble that was live (its posted message replacing its live words among them).
   useLayoutEffect(() => { if (wasLive.current) resize() })
   const picked = () => {
@@ -491,12 +539,13 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       </div>}
       {quoted && <BotReplyQuote botId={bot.id} quote={message.replyTo!} botName={bot.name} />}
       <BotReplyMedia images={shownImages} pictures={message.pictures} onMenuOpen={setMenuOpen} />
-      {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} onSize={resize} follow={follow} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}><div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0"><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div></BotMessageFold>}
+      {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} onSize={resize} follow={followHere} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}><div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0"><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div></BotMessageFold>}
       {cards && <BotCards cards={cards} botId={bot.id} messageId={row.id} seq={row.seq} at={row.at} remote={remote} />}
       {lostChips.length > 0 && <p className="bot-picture-chips">{lostChips.map((image) => <BotPathChip key={image.key} path={image.path!} />)}</p>}
       {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>{fileAskTitle ? <strong>{fileAskTitle}</strong> : <>Wants to <strong>{openAsk.title}</strong></>}</span></p>}
-      {!!message.attachments?.length && <BotOtherFiles files={message.attachments} />}
-      {message.error && <BotErrorLine error={remote ? { ...message.error, action: undefined } : message.error} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
+      {!!message.attachments?.length && <BotOtherFiles files={message.attachments} messageId={message.id} />}
+      {/* A bot of another computer's action acts there (`act`); while that computer is away there is nothing to act on. */}
+      {message.error && <BotErrorLine error={errorActionShown(bot, message.error.action) ? message.error : { ...message.error, action: undefined }} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
       {stepsOpen && <BotSteps botId={bot.id} chips={steps} commands={commands} />}
       {(hasSteps || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
         {hasSteps && <WorkedToggle ms={ms} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
@@ -568,13 +617,15 @@ const namesLine = (names: readonly string[]) => (names.length > 2 ? `${names.sli
  * sent 2 messages". It opens the run under it and folds it again; folding a run read past brings the line back into
  * view.
  */
-function BotExchangeLine({ exchange, open, onToggle }: { exchange: BotExchange; open: boolean; onToggle(id: string): void }) {
+function BotExchangeLine({ exchange, open, onToggle, chatBot, remote }: { exchange: BotExchange; open: boolean; onToggle(id: string): void; chatBot: string; remote: boolean }) {
   const bots = useBotsStore((s) => s.bots)
+  const self = useSelfNode(remote)
   const line = useRef<HTMLParagraphElement>(null)
   const senders = exchange.senders.map((from) => {
     // A thread has no face: it is named by its title alone.
     if (from.threadId) return { key: `thread:${from.threadId}`, name: from.name, look: undefined }
-    const sender = bots.find((other) => (from.botId ? other.id === from.botId : other.name === from.name))
+    const senderId = from.botId ? chatBotId(from.botId, chatBot, remote, false, self) : undefined
+    const sender = bots.find((other) => (senderId ? other.id === senderId : other.name === from.name))
     return { key: from.botId ?? from.name, name: senderName(from, sender), look: sender?.look ?? DEFAULT_BOT_LOOK }
   })
   const faces = senders.flatMap((sender) => (sender.look ? [{ key: sender.key, look: sender.look }] : []))
@@ -599,8 +650,13 @@ function BotExchangeLine({ exchange, open, onToggle }: { exchange: BotExchange; 
   </p>
 }
 
-/** What a bubble shows while it is the chat's live turn: whether it waits for the internet, and what it is doing now. */
-interface BotLive { offline: boolean; doing: string }
+/**
+ * What a bubble shows while it is live: whether it waits for the internet, and what it is doing now. `work`: the live
+ * bubble of work the owner asked for (`useWorkBubbles`), not the chat's turn: it never writes a reply of its own, its
+ * report takes its place. `waiting`: that work can't go on now (it waits on the owner or its turn, or is held): its line
+ * shows without the dots.
+ */
+interface BotLive { offline: boolean; doing: string; work?: true; waiting?: true }
 
 /**
  * How quickly a live bubble takes a new height (a wrapped line, its posted message's foot), before the speed scale: the
@@ -762,7 +818,9 @@ export const BOT_HANDOFF_MS = 180
  */
 function BotTurnBody({ botId, botName, live, onSize, follow }: { botId: string; botName: string; live: BotLive; onSize: () => void; follow?: () => void }) {
   const { offline, doing } = live
-  const reply = useBotLiveReply(botId)
+  // Work's bubble writes nothing: the chat turn's reply streams into the chat's own bubble only.
+  const streamed = useBotLiveReply(botId)
+  const reply = live.work ? undefined : streamed
   // Each reply of the turn is paced from its own start.
   const shown = useFlowingText(reply?.text ?? '', true, reply?.messageId ?? '')
   const writing = shown !== ''
@@ -789,7 +847,7 @@ function BotTurnBody({ botId, botName, live, onSize, follow }: { botId: string; 
     }
   }, [writing, scale])
   const typing = <span className={`an-md-p bot-turn-typing${writing ? leaving ? ' is-leaving' : ' is-held' : ''}`} aria-hidden={writing || undefined}>
-    {offline && !writing ? <span className="bot-status-line">{OFFLINE_TEXT}</span> : <TypingDots status={writing ? held.current : doing} still={writing && !leaving} />}
+    {(offline || live.waiting) && !writing ? <span className="bot-status-line">{offline ? OFFLINE_TEXT : doing}</span> : <TypingDots status={writing ? held.current : doing} still={writing && !leaving} />}
   </span>
   return <div className={`bot-turn-body ${writing ? 'bot-live-reply' : 'bot-typing'}`}
     {...(writing ? { 'aria-busy': true } : { role: 'status', 'aria-label': offline ? OFFLINE_TEXT : doing ? `${botName}: ${doing}` : `${botName} is typing` })}>
@@ -818,6 +876,102 @@ function useReplyKeys(rows: readonly BotChatRow[], turn: string | undefined): { 
     if (s.turn && row.message.activationId === s.turn && !s.keys.has(row.message.id)) s.keys.set(row.message.id, `reply:${s.next++}`)
   }
   return { keys: s.keys, live: `reply:${s.next}` }
+}
+
+/**
+ * How long a work's bubble stays after the work leaves the bot's list without its report having come: the report and the
+ * list reach the window on their own, in either order, and the bubble waits for its report to take its place.
+ */
+export const WORK_LANDING_MS = 3000
+
+/**
+ * After a work posts a message (its report, or a question it waits on), how long before its bubble shows again while it
+ * is still listed: a report is followed at once by the work leaving the list, and its bubble must not flash back between.
+ */
+export const WORK_AFTER_POST_MS = 1500
+
+/** A live bubble of work the owner asked for: the work, and the key its bubble is drawn under. */
+interface WorkBubble { item: BotWorkItem; key: string }
+
+/**
+ * The live bubbles of work the owner asked for (`items`, `workBubbleShown`), at the chat's end where its report will
+ * land, and the keys of the messages that took one over (`keys`). Like `useReplyKeys`: a message of that work (or one
+ * its result turn wrote for it, `forWork`) that
+ * arrives after the chat first drew its rows, newer than every bot message before it, takes its bubble's key, so the
+ * report is drawn in the bubble that stood for it. A work still listed after it posted (it asked a question and waits)
+ * shows a bubble under a new key `WORK_AFTER_POST_MS` later. A work that left the list keeps its bubble up to
+ * `WORK_LANDING_MS` for its report; one that already posted goes at once.
+ */
+function useWorkBubbles(rows: readonly BotChatRow[], items: readonly BotWorkItem[]): { keys: ReadonlyMap<string, string>; bubbles: WorkBubble[] } {
+  const botSeq = (row: BotChatRow) => (row.kind === 'message' && row.message.author === 'bot' ? row.message.seq : -Infinity)
+  // `next`: one counter for every bubble key, so a work that comes back (its computer was away) never reuses a key a
+  // message already took.
+  const state = useRef<{ seq: number; next: number; keys: Map<string, string>; work: Map<string, { item: BotWorkItem; key: string; goneAt?: number; postedAt?: number }> } | null>(null)
+  state.current ??= { seq: Math.max(-Infinity, ...rows.map(botSeq)), next: 0, keys: new Map(), work: new Map() }
+  const s = state.current
+  const now = Date.now()
+  for (const item of items) {
+    const entry = s.work.get(item.id)
+    if (entry) {
+      entry.item = item
+      delete entry.goneAt
+    } else s.work.set(item.id, { item, key: `work:${s.next++}` })
+  }
+  for (const [id, entry] of s.work) if (!items.some((item) => item.id === id)) entry.goneAt ??= now
+  for (const row of rows) {
+    if (row.kind !== 'message' || botSeq(row) <= s.seq) continue
+    s.seq = row.message.seq
+    // A work's own message, or the reply its result turn wrote for it (`forWork`).
+    const of = row.message.forWork ?? row.message.activationId
+    const entry = of ? s.work.get(of) : undefined
+    if (!entry || s.keys.has(row.message.id)) continue
+    s.keys.set(row.message.id, entry.key)
+    entry.key = `work:${s.next++}`
+    entry.postedAt = now
+  }
+  // A work no longer listed that posted is done; one that did not gets its time to.
+  for (const [id, entry] of s.work) if (entry.goneAt !== undefined && (entry.postedAt !== undefined || now - entry.goneAt >= WORK_LANDING_MS)) s.work.delete(id)
+  const waits = (entry: { goneAt?: number; postedAt?: number }) => entry.goneAt !== undefined ? entry.goneAt + WORK_LANDING_MS
+    : entry.postedAt !== undefined && now - entry.postedAt < WORK_AFTER_POST_MS ? entry.postedAt + WORK_AFTER_POST_MS : Infinity
+  // What changes with time alone (a bubble kept for its report goes, one held after a post comes back) draws again then.
+  const [, redraw] = useState(0)
+  const waitsUntil = Math.min(Infinity, ...[...s.work.values()].map(waits))
+  useEffect(() => {
+    if (waitsUntil === Infinity) return
+    const timer = setTimeout(() => redraw((n) => n + 1), Math.max(0, waitsUntil - Date.now()))
+    return () => clearTimeout(timer)
+  }, [waitsUntil])
+  const shown = [...s.work.values()].filter((entry) => entry.postedAt === undefined || entry.goneAt !== undefined || now - entry.postedAt >= WORK_AFTER_POST_MS)
+  return { keys: s.keys, bubbles: shown.map((entry) => ({ item: entry.item, key: entry.key })) }
+}
+
+/**
+ * What each work bubble's line says now (`workBubbleLine`), by work id. A moment between two steps (the last one ended,
+ * the next not begun) keeps the last step's words rather than falling back to "Working on …", so the line only ever
+ * changes to say what the work does next.
+ */
+function useWorkLines(bubbles: readonly WorkBubble[]): ReadonlyMap<string, { text: string; waiting?: true }> {
+  const select = useCallback((s: { activity: Record<string, BotChip>; statuses: Record<string, string> }) => bubbles.map(({ item }) => {
+    const line = workBubbleLine(item, s.activity[item.id], s.statuses[item.id])
+    const fallback = !line.waiting && !s.activity[item.id] && !s.statuses[item.id]?.trim()
+    return [item.id, line.waiting ? 'waiting' : fallback ? 'fallback' : 'step', line.text].join('\u0000')
+  }).join('\u0001'), [bubbles])
+  const joined = useBotsStore(select)
+  const last = useRef(new Map<string, string>())
+  return useMemo(() => {
+    const lines = new Map<string, { text: string; waiting?: true }>()
+    for (const part of joined ? joined.split('\u0001') : []) {
+      const [id, kind, text] = part.split('\u0000') as [string, string, string]
+      if (kind === 'waiting') {
+        last.current.delete(id)
+        lines.set(id, { text, waiting: true })
+        continue
+      }
+      if (kind === 'step') last.current.set(id, text)
+      lines.set(id, { text: last.current.get(id) ?? text })
+    }
+    return lines
+  }, [joined])
 }
 
 /** After a reply of the turn is posted, how long the turn waits before it shows typing again: most turns end with it. */
@@ -1125,8 +1279,10 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const side = useBotSidePanel(bot.id)
   // A bot of another computer has no files folder here.
   const filesFolder = useMemo(() => (remote ? null : botFilesFolder(messages, bot.id)), [messages, bot.id, remote])
-  // A file a chip opened, in the side panel's Files view.
+  // A file a chip opened, in the side panel's Files view, and how many times one was opened: opened again, it is read
+  // again (a newer copy of a bot of another computer's file takes the same place here).
   const [file, setFile] = useState<string | null>(null)
+  const [fileOpened, setFileOpened] = useState(0)
   // An applet opened beside the chat, from its name.
   const [appletOpen, setAppletOpen] = useState<BotOpenApplet | null>(null)
   useEffect(() => { setAppletOpen(null) }, [bot.id])
@@ -1140,6 +1296,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const showSide = side.show
   const openFile = useCallback((path: string) => fileActions.open(path, (shown) => {
     setFile(shown)
+    setFileOpened((count) => count + 1)
     showSide('files')
   }, fileFailed), [fileFailed, showSide])
   const browserRun = browser?.activationId ?? browser?.activations.at(-1)
@@ -1156,8 +1313,13 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       useBotsStore.setState({ error: errorText(cause), errorBotId: bot.id })
     }
   }, [bot.id, setGrant])
-  // Work the owner's answer set going again: it starts no chat turn, so the chat says the work carries on until it posts.
-  const resumed = useMemo(() => resumedWork(messages, bot.work), [messages, bot.work])
+  // Work the owner asked for runs beside the chat: each shows a live bubble at the chat's end until its report takes its
+  // place (`useWorkBubbles`). Nothing works on a computer that is away.
+  const ownerWork = useMemo(() => (unreachable ? [] : (bot.work ?? []).filter(workBubbleShown)), [bot.work, unreachable])
+  // Work the owner's answer set going again: it starts no chat turn, so the chat says the work carries on until it posts;
+  // its live bubble says so when it has one.
+  const resumedItem = useMemo(() => resumedWork(messages, bot.work), [messages, bot.work])
+  const resumed = resumedItem && !ownerWork.some((item) => item.id === resumedItem.id) ? resumedItem : undefined
 
   // A bot of another computer: its chat streams to this window while it shows it.
   useEffect(() => {
@@ -1165,14 +1327,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     store().focusRemote(bot.id, true)
     return () => store().focusRemote(bot.id, false)
   }, [bot.id, remote, store])
-  // Its computer went offline, or lowered this one to Use: About closes rather than show what can't be changed. Memory
-  // is read at Use (its Edit and Forget grey), so it closes only when its computer is offline and can't be read.
+  // Its computer went offline, or lowered this one to Use: About stays, read only (`BotAboutPanel`). Memory is read at
+  // Use (its Edit and Forget grey), so it closes only when its computer is offline and can't be read.
   useEffect(() => {
-    if (canSetup) return
-    const state = store()
-    if (state.aboutOpen) useBotsStore.setState({ aboutOpen: false })
-    if (unreachable && state.memoryOpen?.botId === bot.id) useBotsStore.setState({ memoryOpen: null })
-  }, [canSetup, unreachable, store, bot.id])
+    if (unreachable && store().memoryOpen?.botId === bot.id) useBotsStore.setState({ memoryOpen: null })
+  }, [unreachable, store, bot.id])
   // This window shows the bot's chat: its replies only sound while it is on screen.
   useEffect(() => {
     void window.mousse.app.setViewedBot?.(bot.id)?.catch(() => undefined)
@@ -1212,9 +1371,14 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       setAway(false)
       setUnseen(false)
     }
+    // A new reply from the bot: at the end, the chat follows it, but stops at its start when it is taller than the view.
+    const newest = messages.at(-1)
+    const replied = held.lastSeq !== undefined && lastSeq !== undefined && lastSeq > held.lastSeq && newest?.author === 'bot'
     if (held.firstId && firstShown !== held.firstId && !held.atEnd) element.scrollTop += element.scrollHeight - held.height
-    else if (held.atEnd) element.scrollTop = element.scrollHeight
-    if (!held.atEnd && held.lastSeq !== undefined && lastSeq !== undefined && lastSeq > held.lastSeq && messages.at(-1)?.author === 'bot') setUnseen(true)
+    else if (held.atEnd && followTo(element, replied && !sent ? element.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(newest!.id)}"]`) : null)) {
+      held.atEnd = false
+      setAway(true)
+    } else if (!held.atEnd && replied) setUnseen(true)
     anchor.current = { firstId: firstShown, lastSeq, height: element.scrollHeight, atEnd: held.atEnd, sent: pending.length, heading: held.heading, top: held.top, landing: held.landing }
   }, [firstShown, lastSeq, messages, pending.length, working, offline, replying?.id])
   useEffect(() => {
@@ -1234,6 +1398,46 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     held.height = element.scrollHeight
     if (!held.heading) setAway(!held.atEnd)
   }, [openExchanges, expandedMessages])
+  // Anything that changes size after it is drawn (approval cards below the chat narrowing it, an image or applet loading
+  // in a message) moves the end without a scroll: a reader at the end stays there, one who scrolled up stays put. A fold
+  // the reader opens themselves (a `details` group, such as expired action reviews) is read as the folds above are: they
+  // stay where they opened it.
+  useLayoutEffect(() => {
+    const element = transcript.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+    let opening = 0
+    const opened = (event: Event) => {
+      if (!(event.target instanceof Element) || !event.target.closest('summary')) return
+      // The fold draws in the next frame; a click that changed no size stops counting a frame later.
+      cancelAnimationFrame(opening)
+      opening = requestAnimationFrame(() => { opening = requestAnimationFrame(() => { opening = 0 }) })
+    }
+    element.addEventListener('click', opened, true)
+    const sizes = new ResizeObserver(() => {
+      const held = anchor.current
+      if (opening) {
+        cancelAnimationFrame(opening)
+        opening = 0
+        held.atEnd = !held.landing && element.scrollHeight - element.scrollTop - element.clientHeight < 40
+        held.height = element.scrollHeight
+        if (!held.heading) setAway(!held.atEnd)
+        return
+      }
+      if (!held.atEnd || held.landing) return
+      if (element.scrollHeight - element.scrollTop - element.clientHeight >= 1) element.scrollTop = element.scrollHeight
+      held.height = element.scrollHeight
+    })
+    sizes.observe(element)
+    for (const child of element.children) sizes.observe(child)
+    const rows = new MutationObserver((changes) => {
+      for (const change of changes) {
+        change.addedNodes.forEach((node) => { if (node instanceof Element) sizes.observe(node) })
+        change.removedNodes.forEach((node) => { if (node instanceof Element) sizes.unobserve(node) })
+      }
+    })
+    rows.observe(element, { childList: true })
+    return () => { element.removeEventListener('click', opened, true); cancelAnimationFrame(opening); rows.disconnect(); sizes.disconnect() }
+  }, [])
   const toEnd = () => {
     const element = transcript.current
     if (element?.scrollTo) element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
@@ -1284,14 +1488,20 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     onLanded: () => { anchor.current.landing = false }
   })
 
+  const homeNode = bot.lives?.node
+  const homeName = bot.lives?.name
+  const home = useMemo(() => (homeNode && homeName ? { node: homeNode, name: homeName } : undefined), [homeNode, homeName])
   const act = useCallback((action: NonNullable<BotError['action']>) => {
+    // A bot of another computer runs on that computer's providers: Sign in and Set up open its Providers there.
+    if (home && (action.kind === 'sign_in' || action.kind === 'open_providers')) openProvidersThere(home)
     // Sign in opens the card of the owner's provider entry the bot would run on; Set up opens the list.
-    if (action.kind === 'sign_in' && action.instanceId) openProvider(action.instanceId)
+    else if (action.kind === 'sign_in' && action.instanceId) openProvider(action.instanceId)
     else if (action.kind === 'sign_in' || action.kind === 'open_providers') openSettingsSection('providers')
-    // A picked model that can't run (#673): About opens at its model rows.
+    // A picked model that can't run (#673): About opens at its model rows (a bot of another computer's, which says why
+    // they can't be changed from here at Use).
     else if (action.kind === 'pick_model') useBotsStore.setState({ aboutOpen: true, aboutFocus: 'runs-on' })
     else void store().resume(bot.id)
-  }, [bot.id, store])
+  }, [bot.id, home, store])
   const retry = useCallback(() => { if (retryOn) void store().retry(bot.id, retryOn) }, [bot.id, retryOn, store])
   // Reply on a message: its quote goes above the composer, which takes the focus.
   const reply = useCallback((message: BotChatMessage) => {
@@ -1331,12 +1541,34 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     return () => clearTimeout(timer)
   }, [posted])
   const liveShown = (writing || working || offline) && (!posted || quietDone === posted)
-  const followEnd = useCallback(() => {
+  // A growing bubble keeps the end in view while the reader is there, up to its own start (`followTo`): from there they
+  // read on themselves, and Go to latest takes them to the end.
+  const followEnd = useCallback((article: HTMLElement | null) => {
     const element = transcript.current
     if (!element || !anchor.current.atEnd) return
-    element.scrollTop = element.scrollHeight
+    if (followTo(element, article)) {
+      anchor.current.atEnd = false
+      setAway(true)
+    }
     anchor.current.height = element.scrollHeight
   }, [])
+  // The live bubbles of work the owner asked for, and what each says now.
+  const work = useWorkBubbles(shown, ownerWork)
+  const workLines = useWorkLines(work.bubbles)
+  // Each bubble's message and live state, kept while unchanged so its bubble does not draw again.
+  const workLive = useRef(new Map<string, { message: BotChatMessage; live: BotLive }>())
+  const workShown = work.bubbles.map(({ item, key }) => {
+    const line = workLines.get(item.id) ?? workBubbleLine(item, undefined, undefined)
+    const held = workLive.current.get(key)
+    if (held && held.live.doing === line.text && Boolean(held.live.waiting) === Boolean(line.waiting)) return { key, ...held }
+    const next = {
+      message: held?.message ?? { id: key, seq: -1, at: '', author: 'bot' as const, kind: 'text' as const, text: '', chips: [], activationId: item.id },
+      live: { offline: false, doing: line.text, work: true as const, ...(line.waiting ? { waiting: true as const } : {}) }
+    }
+    workLive.current.set(key, next)
+    return { key, ...next }
+  })
+  for (const key of workLive.current.keys()) if (!workShown.some((bubble) => bubble.key === key)) workLive.current.delete(key)
   // The face and the name open Agent settings in the side panel, and close it there.
   const toggleAbout = () => (side.open && side.view === 'settings' ? side.close() : side.show('settings'))
   const pictureActions = useCallback((image: LightboxImage) => <BotPictureActions image={image} />, [])
@@ -1370,7 +1602,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const [voiceState, setVoiceState] = useState<VoiceSessionState | null>(null)
   const faceState: BotFaceState = voiceFaceState(voiceState) ?? botFaceState(bot, happy)
 
-  return <SecretSharesContext.Provider value={secretShares}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote} computer={bot.lives?.name}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
+  return <SecretSharesContext.Provider value={secretShares}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote} computer={bot.lives?.name} filesFolder={filesFolder}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
     {/* The chat pane: the conversation, and an applet beside it. The side panel docks outside it. */}
     <div className="bot-chat-pane">
     {/* The bot's colour tints the quotes of its messages. */}
@@ -1378,16 +1610,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       {/* The theme's wallpaper, the same layer a thread's chat draws (wallpaper.css). */}
       <ChatWallpaper />
       <header data-mousse="chat-header" className="chat-conversation-header">
-        {/* A bot of another computer has About here only with Full bot access there, while that computer is reached. */}
-        {!canSetup
-          ? <span className="bot-header-about">
-            <BotFace look={bot.look} state={faceState} away={unreachable} size={32} view="head" />
-            {!unreachable && <BotActivitySticker bot={bot} typing={typing} offline={offline} />}
-          </span>
-          : <button type="button" className="bot-header-about" aria-label={`About ${bot.name}`} onClick={toggleAbout}>
-            <BotFace look={bot.look} state={faceState} size={32} view="head" />
-            <BotActivitySticker bot={bot} typing={typing} offline={offline} />
-          </button>}
+        {/* About opens from the face: a bot of another computer's is read only without Full bot access there. */}
+        <button type="button" className="bot-header-about" aria-label={`About ${bot.name}`} onClick={toggleAbout}>
+          <BotFace look={bot.look} state={faceState} away={unreachable} size={32} view="head" />
+          {!unreachable && <BotActivitySticker bot={bot} typing={typing} offline={offline} />}
+        </button>
         <div className="bot-header-who">
           {remote
             ? <span className="bot-header-name"><h1>{bot.name}</h1>{bot.lives && <ComputerBadgeView name={bot.lives.name} state={unreachable ? 'offline' : 'online'} of="bot" className="bot-header-computer" />}</span>
@@ -1447,7 +1674,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             : row.cut ? <BotCutReply id={row.id} text={row.text} starts={place.starts} expanded={expandedMessages.has(row.id)} onToggleExpand={setMessageExpanded} />
             : row.secretShare ? <SecretShareChip shareId={row.secretShare} names={[]} /> : <SystemLine row={row} />}</Fragment>
           const message = row.message
-          const key = replyKeys.keys.get(message.id) ?? message.id
+          const key = replyKeys.keys.get(message.id) ?? work.keys.get(message.id) ?? message.id
           // Another bot's message, in its run's fold: the line sits on the first row of the run that is drawn, the
           // messages under it only while it is open.
           const exchange = exchangeAt.get(index)
@@ -1455,7 +1682,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           // Each row is two children, what goes above its message and the message, as the live turn's row is: the
           // message keeps its place (and the live bubble that becomes it), and the line stays mounted as it opens.
           const lead = exchange && (index === exchange.start || index === start)
-            ? <Fragment>{day}<BotExchangeLine exchange={exchange} open={exchangeOpen} onToggle={toggleExchange} /></Fragment>
+            ? <Fragment>{day}<BotExchangeLine exchange={exchange} open={exchangeOpen} onToggle={toggleExchange} chatBot={bot.id} remote={remote} /></Fragment>
             : day
           if (exchange && !exchangeOpen) return lead && <Fragment key={key}>{lead}{null}</Fragment>
           const sending = index >= rows.length
@@ -1467,9 +1694,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             {message.author === 'owner'
               ? <OwnerMessage botId={bot.id} message={message} pending={sending} botName={bot.name} quote={quote} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} />
               : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={place.starts} time={place.time} onReply={reply} onApplet={openApplet}
-                asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) ? { follow: followEnd } : {})} />}
+                asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) || work.keys.has(message.id) ? { follow: followEnd } : {})} />}
           </Fragment>
-        }).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={live} follow={followEnd} /></Fragment>] : [])}
+        // The chat turn's bubble, then the work's: a quick chat reply posts in its place above work that still goes on.
+        }).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={live} follow={followEnd} /></Fragment>] : [],
+          workShown.map((bubble, at) => <Fragment key={bubble.key}>{null}<BotMessage bot={bot} message={bubble.message} onAction={act} quote={false} starts={at === 0 && !liveShown && typingStarts} time={false} onReply={reply} onApplet={openApplet} live={bubble.live} follow={followEnd} /></Fragment>))}
         {resumed && <p className="bot-system-line" role="status" data-work-id={resumed.id}><span>{resumedWorkLine(bot.name, resumed)}</span></p>}
         {/* A bot of another computer is resumed from here only with Full bot access there. */}
         {bot.state === 'paused' && <p className="bot-paused-line" role="status">{(pauseLine ?? (bot.stateText.startsWith('Paused') ? bot.stateText : 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}
@@ -1504,7 +1733,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         )}
         {/* Computer use one of the bot's turns asked to set up: whatever is chosen applies from its next turn. */}
         {!remote && <ComputerUseSetupCard threadId={bot.homeThreadId} />}
-        {!remote && pasted.offer}
+        {/* A pasted key: kept as a secret (for a bot of another computer, in that computer's store) or sent as text. */}
+        {!unreachable && pasted.offer}
         {!unreachable && <ComposerNoticeProvider>
           <ComposerNoticeSource notice={error ? { tone: 'error', title: error, onDismiss: () => useBotsStore.setState({ error: null, errorBotId: null }) } : null} />
           {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
@@ -1527,9 +1757,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             mentionBots={mentionBots}
             commandSuggestions={commandSuggestions}
             // A bot of another computer takes words, files and the `/` commands (run there): no dropped references (a
-            // dropped thread goes in as its link instead), and a pasted secret goes as typed (keeping one is its own
-            // computer's). Every bot takes thread links and `#` tags, whose links name each thread's computer, and none is
-            // given a private thread.
+            // dropped thread goes in as its link instead), and a pasted key is offered to keep in its computer's secret
+            // store, as `/secform` does. Every bot takes thread links and `#` tags, whose links name each thread's computer,
+            // and none is given a private thread.
             {...(!remote ? {
               references,
               onAddReference: (reference: ChatReference) => addBotReference(bot.id, reference),
@@ -1538,19 +1768,20 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             onReferenceError={(message: string) => useBotsStore.setState({ error: message, errorBotId: bot.id })}
             pastedThreadRefusal={botThreadReferenceRefusal}
             threadTagRefusal={botTagRefusal}
-            messageLimit={MAX_BOT_CHAT_TEXT}
+            // A bot of another computer takes what its computer checks: fewer bytes than this computer's own bots.
+            messageLimit={remote ? MAX_REMOTE_BOT_CHAT_BYTES : MAX_BOT_CHAT_TEXT}
             voiceMessages={NO_VOICE}
             onVoiceMessagesChange={ignore}
             enabledSkills={NO_SKILLS}
             disableSkillsPicker
             slashCommands={false}
             placeholder={`Message ${bot.name}`}
-            stoppable={working}
+            stoppable={working && !bot.chat?.fromBot}
             extraActions={<>
               {remote && <BotChatGrantButton botId={bot.id} botName={bot.name} grant={chatGrant.grant} onGrant={setGrant} field={composerField} />}
               <BotEmojiButton field={composerField} value={draft} onChange={pasted.change} />
             </>}
-            onSend={() => { if (remote || pasted.beforeSend()) void submitBotChat(bot.id) }}
+            onSend={() => { if (pasted.beforeSend()) void submitBotChat(bot.id) }}
             onStop={() => void store().stop(bot.id)}
             lastPrompt={lastPrompt}
             voiceChat={voiceChat}
@@ -1561,8 +1792,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     </section>
     {appletOpen && <BotAppletPane botId={bot.id} applet={appletOpen} onClose={() => setAppletOpen(null)} {...(appletsRemote ? { remote: appletsRemote } : {})} />}
     </div>
-    {/* A bot of another computer: its Agent settings alone; its browser and files folder stay on its computer. */}
-    <BotSidePanel bot={bot} state={side} browser={browser} folder={filesFolder} file={file} onFile={setFile} {...(remote ? { views: canSetup ? REMOTE_SIDE_VIEWS : REMOTE_WATCH_VIEWS } : {})} />
+    {/* A bot of another computer: its browser, and its Agent settings at Full; its files folder stays on its computer, and a file it handed over opens from its copy here. */}
+    <BotSidePanel bot={bot} state={side} browser={browser} folder={filesFolder} file={file} opened={fileOpened} onFile={setFile} {...(remote ? { views: canSetup ? REMOTE_SIDE_VIEWS : REMOTE_WATCH_VIEWS } : {})} />
     {memoryOpen && <BotMemoryDialog bot={bot} {...(memoryOpen.focus ? { focus: memoryOpen.focus } : {})} />}
   </ImageGalleryProvider></BotFilesProvider></SecretSharesContext.Provider>
 }

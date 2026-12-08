@@ -6,7 +6,7 @@ import { checkMessage } from '../../../shared/bots/personal/walls'
 import { botSandboxOsName, botSandboxRefusal } from '../../../shared/bots/personal/sandbox'
 import type { NativeToolTable, NeutralTool } from '../../../shared/harness/tools'
 import { PATH_ARGUMENTS } from '../../bots/authority/botAuthority'
-import { mousseServerToolOf } from '../../run/mcp/attachment'
+import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME, mousseServerToolOf } from '../../run/mcp/attachment'
 import type { McpAttachment } from '../../run/mcp/MousseMcpServer'
 import type { ClassifiedOption, ClassifyOption } from './permissions'
 
@@ -39,6 +39,28 @@ function neutralOf(kind: string | null | undefined): NeutralTool | undefined {
 /** The file arguments Antigravity sends when it doesn't include ACP locations. */
 const AGY_PATH_ARGUMENTS = [...PATH_ARGUMENTS, 'TargetFile', 'AbsolutePath', 'FilePath', 'SearchPath', 'DirectoryPath', 'SourcePath', 'DestinationPath']
 
+/** The one tool Antigravity (`agy`) runs every MCP call through, with the server and tool in its arguments. */
+const AGY_MCP_CALL_TOOL = 'call_mcp_tool'
+
+/**
+ * The server Mousse serves and the tool there that Antigravity's MCP call names (`call_mcp_tool` with `ServerName`,
+ * `ToolName` and `Arguments`), or undefined for any other call. agy gives that call the kind of a command, so it is read
+ * before the kind: checked as a command, a chat turn (which never runs one) was refused every Mousse tool with the words
+ * that send it to `thread_create`, itself one of them. Only a call the runtime names `call_mcp_tool` (in the request or
+ * its tool call) is one: arguments alone never are, so an unnamed command that carries them is still a command. Tool
+ * names follow `mousseServerToolOf`: snake case on Mousse's server, the relay's own spelling there. The name is only
+ * well formed here; the server refuses a tool it does not have, or one the bot's grant does not hold.
+ */
+function agyMcpCallOf(name: string | undefined, input: unknown): { server: 'mousse' | 'relay'; tool: string } | undefined {
+  if (name !== AGY_MCP_CALL_TOOL) return undefined
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined
+  const { ServerName: server, ToolName: tool } = input as Record<string, unknown>
+  if (typeof tool !== 'string') return undefined
+  if (server === MOUSSE_MCP_SERVER_NAME && /^[a-z][a-z0-9_]*$/.test(tool)) return { server: 'mousse', tool }
+  if (server === MOUSSE_RELAY_SERVER_NAME && /^[A-Za-z0-9_]+$/.test(tool)) return { server: 'relay', tool }
+  return undefined
+}
+
 /**
  * Answer only once, and route calls on the attached Mousse servers to their own grant checks. A command (`execute`) runs
  * only with the bot's sandbox off: Antigravity has no command sandbox, so with it on the command is refused with the
@@ -62,11 +84,16 @@ export function answerBotPermission(
     return pick('reject_once')
   }
   const call = request.toolCall
+  // A call on an attached Mousse server is checked there, against the bot's grant, whatever kind agy reports for it.
+  const name = call.name ?? context.toolName
+  const enveloped = agyMcpCallOf(name, call.rawInput)
+  if (enveloped && context.mcp && (enveloped.server === 'mousse' || context.mcp.relay)) return pick('allow_once')
+  if (name === AGY_MCP_CALL_TOOL) return refuse('Mousse could not match this request to a tool the bot can use.')
   const kind = call.kind
   const tool = neutralOf(kind)
   if (!kind || !tool) {
     if (kind === 'think') return pick('allow_once')
-    const mcp = mousseServerToolOf(call.name ?? context.toolName ?? '')
+    const mcp = mousseServerToolOf(name ?? '')
     if (mcp?.exact && mcp.tool && context.mcp && (mcp.server === 'mousse' || context.mcp.relay)) return pick('allow_once')
     return refuse('Mousse could not match this request to a tool the bot can use.')
   }

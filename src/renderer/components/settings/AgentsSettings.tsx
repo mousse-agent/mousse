@@ -6,67 +6,19 @@ import type { IdleCompactionSetting, LlmProviderOption, MousseSettings, MousseSe
 import type { UnavailableModelProvider } from '../ModelFamilyMenu'
 import { normalizeContextSettings, normalizeExperimentalSettings } from '../../../shared/settings'
 import { Select, type SelectOption } from '../ui/Select'
-import type { InstanceSnapshot } from '../../../shared/harness/status'
 import { AgentAccessSettings } from './AgentAccessSettings'
 import { SecretsSettings } from './SecretsSettings'
 import { compactionModelOf, ContextCompactionControl } from './ContextCompactionControl'
 import { SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 import { SettingsModelPicker } from './SettingsModelPicker'
 import { Brain, Layers, RotateCcw } from '../../lib/icons'
-import { openProvider, openSettingsSection } from '../../lib/settingsNavigation'
+import { openSettingsSection } from '../../lib/settingsNavigation'
 import { DEVICE_SCOPE, useProviderSnapshots } from '../../lib/providerSnapshots'
 
 const IDLE_COMPACTION_OPTIONS: SelectOption<IdleCompactionSetting>[] = [
   { value: 'suggest', label: 'Suggest compacting' },
   { value: 'off', label: "Don't suggest" }
 ]
-
-/** How long one Claude Code entry keeps the prompt cache, as the Cache time row says it. */
-export function cacheTimeLabel(state: NonNullable<InstanceSnapshot['promptCacheHour']>): string {
-  if (state.userSetting) return 'Set in Claude Code'
-  return state.on ? '1 hour' : '5 minutes'
-}
-
-/**
- * Read-only: how long each Claude Code entry on this device keeps the prompt cache. An entry that
- * has the switch (it pays per token, or its subscription is unconfirmed) links to it in Providers.
- */
-function CacheTimeRow() {
-  const { snapshots } = useProviderSnapshots(DEVICE_SCOPE)
-  const entries = (snapshots ?? []).filter((snapshot) => snapshot.promptCacheHour && snapshot.enabled.effective)
-  if (entries.length === 0) return null
-  return (
-    <SettingsRow
-      title="Cache time"
-      anchor="agents-cache-time"
-      description="How long each Claude Code provider keeps the prompt cache."
-    >
-      <ul className="agent-access-caps agents-cache-times" aria-label="Cache time">
-        {entries.map((snapshot) => {
-          const state = snapshot.promptCacheHour!
-          return (
-            <li key={snapshot.instanceId} className="agent-access-cap">
-              <span>{snapshot.displayName}</span>
-              <span className="agents-cache-time">
-                <span className="agent-access-cap-level">{cacheTimeLabel(state)}</span>
-                {state.basis !== 'subscription' && (
-                  <button
-                    type="button"
-                    className="settings-btn"
-                    aria-label={`Change ${snapshot.displayName} in Providers`}
-                    onClick={() => openProvider(snapshot.instanceId, 'providers-prompt-cache-hour')}
-                  >
-                    Change
-                  </button>
-                )}
-              </span>
-            </li>
-          )
-        })}
-      </ul>
-    </SettingsRow>
-  )
-}
 
 /**
  * The optional title prompt under Thread titles: a dimmed row with Add while empty; the text box shows
@@ -133,8 +85,8 @@ function TitlePromptRow({ prompt, off, updateSettings }: {
 }
 
 /**
- * Settings > Agents, in four groups: Models (default, thread titles, bots), Context (compaction and
- * the prompt cache), Access (answering approvals on other threads) and Subagents, then Secrets. The limits on
+ * Settings > Agents, in four groups: Models (default, thread titles, bots), Context (compaction, and
+ * what happens when the prompt cache expires), Access (answering approvals on other threads) and Subagents, then Secrets. The limits on
  * automations agents add are on Guardrails. Replaces the old Models, Context and per-CLI Agents
  * pages; their stored keys are left untouched.
  */
@@ -255,10 +207,10 @@ export function AgentsSettings({
               providerId={titleIsAutomatic ? '' : titleProvider}
               instanceId={titleIsAutomatic ? undefined : settings.title?.instanceId}
               modelId={titleIsAutomatic ? '' : titleModel}
-              effort={titleIsAutomatic ? undefined : settings.title?.effort}
+              selectEffort={false}
               onSelect={(llmProvider, pick, instanceId) =>
-                // Always the whole selection: a write without the instance or level clears it.
-                void updateSettings({ title: { ...(instanceId ? { instanceId } : {}), llmProvider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}), mode: 'auto' } })
+                // Always the whole selection; no effort is stored so naming runs at the model's lowest effort.
+                void updateSettings({ title: { ...(instanceId ? { instanceId } : {}), llmProvider, model: pick.model, mode: 'auto' } })
               }
               clear={{
                 label: 'First line only',
@@ -333,7 +285,6 @@ export function AgentsSettings({
             />
           }
         />
-        <CacheTimeRow />
       </SettingsGroup>
 
       <AgentAccessSettings

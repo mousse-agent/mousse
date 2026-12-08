@@ -5,6 +5,7 @@ import { ipcErrorMessage } from '../utils/voiceErrors'
 import type { AudioLevels } from '../speech/audioLevels'
 import { currentSpeechPreferences, voiceFor } from '../speech/speechPreferences'
 import { speakOnRemoteComputer } from '../speech/remoteSpeechClient'
+import { speechRoute, type ReadAloudRoute } from '../speech/speechRoute'
 import { disposeLocalEngine, speakWithLocalModel } from './localEngine'
 import { PauseGate, type SpeakOptions } from './playback'
 import { speakWithProvider } from './providerEngine'
@@ -62,7 +63,7 @@ interface ReadAloudState {
   startStreaming: (
     key: string,
     threadId: string | null,
-    speak: (selection: ReadAloudSelection, options: SpeakOptions) => Promise<void>,
+    speak: (route: ReadAloudRoute, options: SpeakOptions) => Promise<void>,
     lifecycle?: StreamingReadOptions
   ) => StreamingRead | null
   stop: () => void
@@ -186,8 +187,9 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
     startStreaming: (key, threadId, speak, lifecycle) => {
       get().syncProfile(useAppStore.getState().profileId)
       endSession()
-      const { selection } = get()
-      if (!selection) {
+      // A computer chosen to read aloud needs no model here.
+      const route = speechRoute(currentSpeechPreferences().readAloudNode, get().selection)
+      if (!route) {
         get().openPicker()
         return null
       }
@@ -201,7 +203,8 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       set({ activeKey: key, threadId, botId: lifecycle?.botId ?? null, status: 'loading', error: null })
       const options: SpeakOptions = {
         signal,
-        voice: voiceFor(currentSpeechPreferences(), selection),
+        // The other computer reads with the voice chosen there.
+        voice: route.source === 'remote' ? undefined : voiceFor(currentSpeechPreferences(), route),
         speed: () => currentSpeechPreferences().speed,
         pause: mine.pause,
         onPlaying: () => {
@@ -216,7 +219,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       }
       const done = Promise.resolve()
         .then(() => {
-          if (!signal.aborted) return speak(selection, options)
+          if (!signal.aborted) return speak(route, options)
         })
         .catch((error: unknown) => {
           if (session === mine) {

@@ -6,11 +6,13 @@ import { ImageLightbox, type LightboxImage } from '../../chat/components/agent-e
 import { routeLink } from '../../utils/chatLinks'
 import { botImageSource, fileNameOf, isImageAttachment } from './imageSources'
 import { fileImages, listeners, loadFileImage, type FileImage } from './fileImageCache'
-import { useBotFiles } from './botFilesHost'
-import { botWebOriginalUrl, pictureRequestWidth, remoteBotOriginalUrl, remoteBotPictureRef, useRemoteBotPicture } from './remoteBotPictures'
+import { reason, useBotFiles } from './botFilesHost'
+import { botWebOriginalUrl, pictureRequestWidth, remoteBotOriginalUrl, remoteBotPictureRef, retryRemotePicture, useRemoteBotPicture, useRemoteCopyFailure } from './remoteBotPictures'
+import { PictureRetry } from './PictureRetry'
 import { pictureFailureLine, webPictureFailureLine } from '../../lib/pictureLoad'
 import { useWebPicture, webPictureLink } from '../../lib/webPictures'
-import { readBotWebPicture } from '../../stores/botsStore'
+import { readBotWebPicture, readRemoteFile } from '../../stores/botsStore'
+import { remoteFileToOpen } from '../../stores/remoteBotFiles'
 import { webImageAddress } from '../../../shared/replyImages'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import { PictureNotShown, WebPictureNotShown } from '../../chat/components/agent-elements/picture-not-shown'
@@ -102,7 +104,7 @@ export function useFailedFileImages(paths: readonly string[]): ReadonlySet<strin
  * One thumbnail. `url` is the picture (a file's once read, or a `data:` image); without one the box shows empty
  * (still reading, or a file not sent yet) or, when the file can't be read, its name.
  */
-function Thumb({ id, url, name, failed, className, broken: whenBroken, style, boxRef, why, original, size }: { id: string; url?: string; name?: string; failed?: boolean; className?: string; broken?: ReactNode; style?: CSSProperties; boxRef?: (element: HTMLElement | null) => void; why?: string; original?: LightboxImage['original']; size?: PictureInfo }) {
+function Thumb({ id, url, name, failed, className, broken: whenBroken, style, boxRef, why, onRetry, original, size }: { id: string; url?: string; name?: string; failed?: boolean; className?: string; broken?: ReactNode; style?: CSSProperties; boxRef?: (element: HTMLElement | null) => void; why?: string; onRetry?: () => void; original?: LightboxImage['original']; size?: PictureInfo }) {
   const gallery = useImageGallery()
   const [open, setOpen] = useState(false)
   // Broken is that picture only: a file read again gives a new one.
@@ -114,8 +116,8 @@ function Thumb({ id, url, name, failed, className, broken: whenBroken, style, bo
   if (broken && whenBroken) return <>{whenBroken}</>
   if (!url || broken) {
     const shut = failed || broken || !!why
-    return <span ref={boxRef} className={`${classes} is-empty${shut ? ' is-failed' : ''}`} style={style} title={label} role="img" aria-busy={shut ? undefined : true} aria-label={shut ? `${label ?? 'Image'} (can't be shown${why ? `: ${why}` : ''})` : `${label ?? 'Image'} (loading)`}>
-      {shut && <><ImageIcon size={16} aria-hidden /><span>{label ?? 'Image'}</span>{why && <span className="bot-picture-why">{why}</span>}</>}
+    return <span ref={boxRef} className={`${classes} is-empty${shut ? ' is-failed' : ''}`} style={style} title={label} role={shut && onRetry ? 'group' : 'img'} aria-busy={shut ? undefined : true} aria-label={shut ? `${label ?? 'Image'} (can't be shown${why ? `: ${why}` : ''})` : `${label ?? 'Image'} (loading)`}>
+      {shut && <><ImageIcon size={16} aria-hidden /><span>{label ?? 'Image'}</span>{why && <span className="bot-picture-why">{why}</span>}{onRetry && <PictureRetry name={label ?? 'Image'} onRetry={onRetry} />}</>}
     </span>
   }
   const image: LightboxImage = { id, url, filename: label, ...(original ? { original } : {}), ...(size ? { size: { width: size.width, height: size.height } } : {}) }
@@ -134,6 +136,17 @@ function FileThumb({ path, name, className, info }: { path: string; name: string
   const image = useFileImage(path || undefined, near)
   const shape = useHeldShape(path, info)
   return <Thumb id={path} url={image?.url} name={name} failed={image?.failed} className={className} style={className === 'is-inline' ? inlineBox(shape, info) : undefined} boxRef={setBox} />
+}
+
+/**
+ * A picture sent to or by a bot of another computer, until its copy here is read: its box waits, and one whose copy
+ * could not be read says why, with Retry.
+ */
+function RemoteCopyThumb({ remote, name }: { remote: string; name: string }) {
+  const host = useBotFiles()
+  const failure = useRemoteCopyFailure(host?.botId, remote)
+  const why = failure ? pictureFailureLine(failure, host?.computer ?? UNKNOWN_COMPUTER_NAME) : undefined
+  return <Thumb id={`remote-file:${remote}`} name={name} why={why} {...(why && host ? { onRetry: () => retryRemotePicture(host.botId, remote) } : {})} />
 }
 
 /**
@@ -187,15 +200,31 @@ export function BotImageFiles({ files, pictures }: { files: BotFiles; pictures?:
   return <div className="bot-images" data-count={Math.min(images.length, 4)}>
     {images.map((file, index) => (!file.path && file.previewUrl
       ? <Thumb key={`${index}:${file.name}`} id={file.previewUrl} url={file.previewUrl} name={file.name} />
+      : !file.path && file.remote
+      ? <RemoteCopyThumb key={`${index}:${file.name}`} remote={file.remote} name={file.name} />
       : <FileThumb key={`${index}:${file.path || file.name}`} path={file.path} name={file.name} info={asPictureInfo(pictures?.[file.remote ?? file.path])} />))}
   </div>
 }
 
-/** A message's other files, as name pills. */
-export function BotOtherFiles({ files }: { files: BotFiles }) {
+/**
+ * A message's other files, as name pills. A click opens the file in the chat's Files pane: a file of this computer as it
+ * is, one in the files folder of a bot of another computer from its copy here, read from there first.
+ */
+export function BotOtherFiles({ files, messageId }: { files: BotFiles; messageId?: string }) {
+  const host = useBotFiles()
   const others = files.filter((file) => !isImageAttachment(file))
   if (!others.length) return null
-  return <div className="bot-you-files">{others.map((file, index) => <span key={`${index}:${file.name}`} className="bot-file-pill" title={file.path || undefined}><Paperclip size={12} aria-hidden />{file.name}</span>)}</div>
+  const open = (file: BotFiles[number]) => {
+    if (!host) return
+    if (file.remote) {
+      void remoteFileToOpen(host.botId, file.remote, readRemoteFile, messageId, (path) => window.mousse.localFiles.open(path)).then((copy) => host.open(copy), (error: unknown) => host.failed?.(reason(error)))
+      return
+    }
+    host.open(file.path)
+  }
+  return <div className="bot-you-files">{others.map((file, index) => (host && (file.remote || file.path)
+    ? <button type="button" key={`${index}:${file.name}`} className="bot-file-pill" title={file.remote ?? file.path} aria-label={`Open ${file.name}`} onClick={() => open(file)}><Paperclip size={12} aria-hidden />{file.name}</button>
+    : <span key={`${index}:${file.name}`} className="bot-file-pill" title={file.path || undefined}><Paperclip size={12} aria-hidden />{file.name}</span>))}</div>
 }
 
 /**

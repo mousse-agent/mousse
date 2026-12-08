@@ -1,14 +1,14 @@
-import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_KEY, ROUTED_HELD_SEND_METHOD, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
+import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_KEY, ROUTED_HELD_SEND_METHOD, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { outgoingMessageText, qualifyRoutedResult, ROUTED_THREAD_ID_KEYS } from '../../shared/bridge/routedIds'
-import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
+import { ensureQualified, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
 import type { RemoteLaunchRecord, RemoteLaunchRecords, RemoteLaunchStop } from '../run/delegation/remoteLaunches'
 import type { RunWaitReply, RunWaitRun } from '../run/runWait'
 import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus, type ThreadEvent } from '../run/types'
 import type { MessageRow } from '../run/mcp/appTools/messageRows'
-import type { ThreadActivityState } from '../../shared/types'
+import type { GitStatusSnapshot, ThreadActivityState } from '../../shared/types'
 import { archivedAtOf } from '../../shared/archivedAt'
 import { computerFailureLine, isUnreachedCode, notUsedMessage } from '../../shared/bridge/computerErrors'
 
@@ -412,6 +412,25 @@ export class RemoteLaunchedThreads {
     return (await this.read(target, method, params, what, signal ? { signal } : {})).value
   }
 
+  /**
+   * `terminal_read` of a thread there: that computer's own read of the thread's terminals (`pty.agentRead`, behind its
+   * terminal switch for this computer), its secrets hidden there; the ids in it come back qualified. A computer too old
+   * for it is refused as needing an update.
+   */
+  async terminals(target: RemoteTarget, args: { terminalId?: string; lines?: number; before?: number }): Promise<{ read: Record<string, unknown>; isError?: true }> {
+    let value: unknown
+    try {
+      value = (await this.read(target, 'pty.agentRead', args, 'reading its terminals', { known: Boolean(target.record) })).value
+    } catch (error) {
+      // That computer could not read its own secrets, so it sent nothing rather than output it could not check.
+      if (error instanceof RemoteThreadRefusal && error.code === 'secrets_unreadable')
+        throw new RemoteThreadRefusal('secrets_unreadable', `${target.computer} can't check its saved secrets right now, so it won't send its terminal output.`, target.computer)
+      throw error
+    }
+    if (!isRecord(value) || !isRecord(value.read)) throw new RemoteThreadRefusal('remote_error', `${target.computer} sent a terminal read this computer cannot read.`, target.computer)
+    return { read: value.read, ...(value.isError === true ? { isError: true as const } : {}) }
+  }
+
   // ------------------------------------------------------------------ reading
 
   /** `thread_read` view `events`: one page of the run events there, `limit` at most (the tool's own page). */
@@ -450,6 +469,67 @@ export class RemoteLaunchedThreads {
     const thread = isRecord(got.value) && isRecord(got.value.thread) ? got.value.thread : {}
     const runs = isRecord(listed.value) && Array.isArray(listed.value.runs) ? listed.value.runs.filter(isRecord) : []
     return { thread, runs }
+  }
+
+  /**
+   * `git_status` with a thread there: the Git panel's own read of its checkout (`git.status`), so that computer applies
+   * the same device access and folder rules as for its Git panel seen from here.
+   */
+  async gitStatus(target: RemoteTarget): Promise<GitStatusSnapshot> {
+    const { value } = await this.read(target, 'git.status', {}, 'reading its Git status', { known: Boolean(target.record) })
+    if (!isRecord(value) || !isRecord(value.status)) throw new RemoteThreadRefusal('remote_error', `${target.computer} sent a Git status this computer cannot read.`, target.computer)
+    return value.status as unknown as GitStatusSnapshot
+  }
+
+  /** `git_diff` with a thread there: the Git panel's diff of one file of its checkout (`git.diff`). */
+  async gitDiff(target: RemoteTarget, path: string, staged: boolean): Promise<string> {
+    const { value } = await this.read(target, 'git.diff', { path, ...(staged ? { staged: true } : {}) }, 'reading its Git diff', { known: Boolean(target.record) })
+    return isRecord(value) && typeof value.diff === 'string' ? value.diff : ''
+  }
+
+  /**
+   * A schedule tool on the jobs of a computer there (`schedule_*` with `computer`, or a job's qualified id): a marked
+   * `scheduled.*` call (`ROUTED_AGENT_SCHEDULE_METHODS`). That computer runs its own schedule tool for the agent, with the
+   * rules an agent has there, and answers what that tool returns, its thread, project and job ids qualified here. A
+   * computer from before it is refused as outdated before anything is sent. A change whose answer the link lost is
+   * `uncertain`; the same `idem` learns what became of it and never acts twice.
+   */
+  async schedule(
+    target: { node: string; computer: string },
+    method: string,
+    params: Record<string, unknown>,
+    options: { mark: RoutedAgentMark; idem?: string }
+  ): Promise<{ status: 'done'; value: Record<string, unknown> } | RemoteUncertain> {
+    const what = method === 'scheduled.list' ? 'the list of its scheduled jobs' : 'the change to its scheduled jobs'
+    let result: unknown
+    try {
+      result = await this.call(target, method, { ...params, [ROUTED_AGENT_KEY]: options.mark }, { ...(options.idem ? { idem: options.idem } : {}), what })
+    } catch (error) {
+      if (error instanceof RemoteThreadRefusal) throw error
+      const code = codeOf(error)
+      if (method !== 'scheduled.list' && (code === 'outcome_uncertain' || code === 'cancelled'))
+        return { status: 'uncertain', computer: target.computer, message: `${target.computer} has not confirmed ${what}. Call the tool again with the same clientRequestId to learn what became of it; it never acts twice there.` }
+      throw remoteReachRefusal(error, target.computer, what)
+    }
+    const named = this.named(target.node, method, result)
+    if (!isRecord(named)) throw new RemoteThreadRefusal('remote_error', `${target.computer} sent an answer this computer cannot read.`, target.computer)
+    const self = this.deps.port()?.self?.()
+    // A job's id and the thread that made it, named as this computer names them: that computer's qualified, this one's plain.
+    const idHere = (id: unknown): unknown => {
+      if (typeof id !== 'string') return id
+      const qualified = ensureQualified(target.node, id)
+      const ref = parseQualifiedId(qualified)
+      return ref && self && ref.node === self ? ref.id : qualified
+    }
+    const job = (row: unknown): unknown => (isRecord(row) ? { ...row, ...(row.id !== undefined ? { id: ensureQualified(target.node, String(row.id)) } : {}), ...(row.createdByThread !== undefined ? { createdByThread: idHere(row.createdByThread) } : {}) } : row)
+    return {
+      status: 'done',
+      value: {
+        ...named,
+        ...(named.job !== undefined ? { job: job(named.job) } : {}),
+        ...(Array.isArray(named.jobs) ? { jobs: named.jobs.map(job) } : {})
+      }
+    }
   }
 
   // ------------------------------------------------------------------ waiting
@@ -708,6 +788,52 @@ export class RemoteLaunchedThreads {
     }
     const done = isRecord(result) ? result : {}
     return { status: 'done', archived, changed: done.changed !== false }
+  }
+
+  /**
+   * `thread_fork` of a thread there: a marked `thread.fork` (`ROUTED_AGENT_FORK_SINCE`). That computer makes the fork, records
+   * it as started by the calling agent and holds it to its "agents may work here" setting and its limit for this computer.
+   * A computer from before the marked fork is refused here as outdated, before anything is sent: an agent's fork is never
+   * sent as a person's. One `idem` per request, so a retry never forks twice there; a call the link dropped is `uncertain`.
+   */
+  async fork(
+    target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId' | 'threadId' | 'record'>,
+    input: { atRunOrdinal?: number | 'latest_stable'; title?: string; seedFrom?: 'checkpoint' | 'current_head'; clientRequestId: string },
+    options: { idem: string; mark: RoutedAgentMark }
+  ): Promise<{ status: 'done'; remoteThreadId: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain> {
+    const what = 'the fork'
+    let result: unknown
+    try {
+      // An agent's fork goes only to a computer known to take it: one whose version cannot be read is not sent the mark.
+      const versions = this.deps.port()?.versions ? await this.versions(target.node) : undefined
+      if (!versions)
+        throw new RemoteThreadRefusal('computer_version_unknown', `This computer can't check ${target.computer}'s version of Mousse, so it did not ask it to fork the thread. Try again in a moment; if it keeps happening, update Mousse on ${target.computer}.`, target.computer)
+      if ((versions['thread.fork'] ?? 0) < ROUTED_AGENT_FORK_SINCE)
+        throw new RemoteThreadRefusal('computer_outdated', `Update Mousse on ${target.computer}: it is too old to fork a thread for an agent on this computer, so nothing was made there.`, target.computer)
+      result = await this.call(target, 'thread.fork', {
+        sourceThreadId: target.remoteThreadId,
+        ...(input.atRunOrdinal !== undefined ? { atRunOrdinal: input.atRunOrdinal } : {}),
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.seedFrom !== undefined ? { seedFrom: input.seedFrom } : {}),
+        clientRequestId: input.clientRequestId,
+        [ROUTED_AGENT_KEY]: options.mark
+      }, { idem: options.idem, what })
+    } catch (error) {
+      if (error instanceof RemoteThreadRefusal) throw error
+      const code = codeOf(error)
+      if (code === 'outcome_uncertain' || code === 'cancelled')
+        return { status: 'uncertain', computer: target.computer, message: `${target.computer} has not confirmed the fork of ${target.threadId}. Call thread_fork again with the same clientRequestId to learn what became of it; it never forks twice there.` }
+      throw remoteReachRefusal(error, target.computer, what, { known: Boolean(target.record) })
+    }
+    const done = isRecord(result) ? result : {}
+    if (typeof done.threadId !== 'string' || !done.threadId) throw new RemoteThreadRefusal('remote_error', `${target.computer} sent a fork this computer cannot read.`, target.computer)
+    return {
+      status: 'done',
+      remoteThreadId: done.threadId,
+      ...(typeof done.transferId === 'string' ? { transferId: done.transferId } : {}),
+      ...(typeof done.permissionMode === 'string' ? { permissionMode: done.permissionMode } : {}),
+      replayed: done.replayed === true
+    }
   }
 
   // ------------------------------------------------------------------ listing and searching

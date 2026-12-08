@@ -1116,11 +1116,14 @@ export class ScheduledJobStore {
    * Keep clears the end of an automation an agent added. One that ended because its time ran out starts again on
    * its schedule; a finished one-time job stays finished. A job a person made has no end and is refused.
    */
-  keepJob(id: string): ScheduledJob | null {
+  keepJob(id: string, options: { beforeRestart?: (job: ScheduledJob) => void } = {}): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       if (!job.createdBy) throw new Error('Only an automation an agent added has an end to remove.')
+      // An enabled job whose end has passed runs again once it has none: `beforeRestart` may refuse that, decided on the
+      // job as stored now, under the same lock as the change. Moving an end that has not come is only a date.
+      if (job.enabled && isExpired(job) && !(job.state === 'completed' && job.schedule.kind === 'once')) options.beforeRestart?.(job)
       return this.updateJob(id, { expiresAt: undefined })
     })
   }
@@ -1147,7 +1150,7 @@ export class ScheduledJobStore {
    * Atomically claim due jobs for execution. Each claimed job receives a durable
    * runClaim (pid + process instance + token). Live running claims are never stolen.
    */
-  claimDueJobs(now = new Date(), options: { limit?: number; skipJobIds?: ReadonlySet<string>; downtime?: SchedulerDowntime } = {}): ScheduledJob[] {
+  claimDueJobs(now = new Date(), options: { limit?: number; skipJobIds?: ReadonlySet<string>; downtime?: SchedulerDowntime; onSaved?: () => void } = {}): ScheduledJob[] {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       // Reconcile dead running owners before taking new claims (same lock section).
       this.reconcileStaleRunningJobsUnlocked(now)
@@ -1226,6 +1229,8 @@ export class ScheduledJobStore {
 
       if (dirty) {
         this.saveJobs(jobs)
+        // Something changed with or without a claim (a job ended at its time, a timed pause ended): the caller says so.
+        options.onSaved?.()
       }
       // A released occurrence whose run produced nothing (never started, removed) leaves an empty per-run thread.
       for (const { jobId, threadId, runId } of released) this.notifyOrphanedThread(jobId, { threadId, runId })

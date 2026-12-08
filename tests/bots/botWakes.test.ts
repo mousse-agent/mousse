@@ -9,6 +9,8 @@ import { NO_ANSWER_REPLY, ownerChatTurn } from '../../src/mms/bots/activation/Bo
 import { wakeFiredLabel, type BotWakeEvent } from '../../src/shared/bots/personal/wakes'
 import { botInstructions } from '../../src/mms/bots/instructions'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
+import { RemoteWakeThreads } from '../../src/mms/bots/remoteWakeThreads'
+import type { RunWaitReply } from '../../src/mms/run/runWait'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -150,6 +152,159 @@ describe('a wake on an event', () => {
     const { prepared } = await start(f, row.id)
     expect(prepared.prompt).toContain('thread t1 finished its turn (status: completed).\n\n<quoted from="thread title">\nFix login\n</quoted>')
     expect(prepared.prompt).toContain('Read what it changed and sum it up.')
+  })
+
+  it('on a thread on another computer: read there when set, followed there, and fires when its run ends there', async () => {
+    const remoteId = 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1'
+    // The computer there: the run r9 works, and ends when the test says so.
+    let end!: (reply: RunWaitReply) => void
+    const follows: Array<{ runId?: string }> = []
+    const reads = {
+      follow: async (_target: unknown, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RunWaitReply> => {
+        follows.push(request.runId ? { runId: request.runId } : {})
+        if (follows.length === 1) return { status: 'timeout', run: { runId: 'r9', status: 'running' } }
+        if (follows.length === 2) return new Promise((resolve) => { end = resolve })
+        return new Promise((resolve) => request.signal?.addEventListener('abort', () => resolve({ status: 'timeout' })))
+      }
+    }
+    // Wired as Mousse wires it: the bots say which threads a wake still waits on, and hear when a run ends there.
+    const remote = new RemoteWakeThreads({
+      reads: () => reads, describe: () => ({ computer: 'Mac mini', title: 'Build' }),
+      wanted: (threadId) => f.bots.waitsOnThread(threadId),
+      ended: (threadId, ended) => f.bots.threadRunEnded(threadId, ended),
+      idleMs: 1, retryMs: 1
+    })
+    f.host.remoteWakeThread = (threadId) => remote.prime(threadId)
+    f.host.wakeThread = (_from, threadId, runId) => (threadId.includes(':') ? remote.state(threadId, runId) : thread)
+    try {
+      const turn = await chat('Tell me when the build on the Mac mini ends', 'm1')
+      const set = await wake(turn.activation.id, { brief: 'Read what it built.', event: { kind: 'thread', threadId: remoteId, on: 'turn' } })
+      await finish(f, turn.payload, 'completed', { text: 'I\'ll tell you.' })
+      expect(f.store.reminder(set.wakeId)!.event).toMatchObject({ kind: 'thread', threadId: remoteId, runId: 'r9' })
+      // The loop the wake started keeps following that run there, though the wake was saved only after it started.
+      for (let i = 0; i < 50 && follows.length < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 1))
+      expect(follows[1]).toEqual({ runId: 'r9' })
+      expect(remote.following()).toEqual([remoteId])
+      expect(wakeTurn(set.wakeId)).toBeUndefined()
+      end({ status: 'finished', run: { runId: 'r9', status: 'failed' } })
+      for (let i = 0; i < 50 && !f.store.reminder(set.wakeId)!.fired; i += 1) await new Promise((resolve) => setTimeout(resolve, 1))
+      await flush()
+      await fireDue()
+      expect(wakeTurn(set.wakeId)).toBeDefined()
+      expect(f.store.reminder(set.wakeId)!.fired).toMatchObject({ kind: 'thread', status: 'failed' })
+    } finally {
+      remote.stop()
+    }
+  })
+
+  it('on a thread on another computer, from a turn that ended while the thread was read there: nothing is set', async () => {
+    const turn = await chat('Tell me when the build on the Mac mini ends', 'm1')
+    f.host.remoteWakeThread = async () => {
+      await finish(f, turn.payload, 'completed', { text: 'Done.' })
+      return { state: 'running', runId: 'r9' }
+    }
+    await expect(wake(turn.activation.id, { brief: 'Read what it built.', event: { kind: 'thread', threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', on: 'turn' } })).rejects.toThrow(/has ended/)
+    expect(f.store.waitingEventWakes()).toEqual([])
+  })
+  it('on a thread on another computer being done: waits through the run that ends while a message is queued behind it, fires once the queued work ran', async () => {
+    const remoteId = 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1'
+    // The computer there, one answer at a time: each follow waits for the test to give the next one.
+    const answers: Array<(reply: RunWaitReply) => void> = []
+    const reads = {
+      follow: (_target: unknown, request: { signal?: AbortSignal }) => new Promise<RunWaitReply>((resolve) => {
+        answers.push(resolve)
+        request.signal?.addEventListener('abort', () => resolve({ status: 'timeout' }))
+      })
+    }
+    const remote = new RemoteWakeThreads({
+      reads: () => reads, describe: () => ({ computer: 'Mac mini', title: 'Build' }),
+      wanted: (threadId) => f.bots.waitsOnThread(threadId),
+      ended: (threadId, ended) => f.bots.threadRunEnded(threadId, ended),
+      idleMs: 1, retryMs: 1
+    })
+    f.host.remoteWakeThread = (threadId) => remote.prime(threadId)
+    f.host.wakeThread = (_from, threadId, runId, settled) => (threadId.includes(':') ? remote.state(threadId, settled ? undefined : runId) : thread)
+    const next = async (reply: RunWaitReply) => {
+      for (let i = 0; i < 50 && answers.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 1))
+      answers.shift()!(reply)
+      for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 2))
+      await flush()
+    }
+    try {
+      const turn = await chat('Tell me when the build on the Mac mini is all done', 'm1')
+      const setting = wake(turn.activation.id, { brief: 'Read what it built.', event: { kind: 'thread', threadId: remoteId, on: 'settled' } })
+      await next({ status: 'timeout', run: { runId: 'r9', status: 'running' } })
+      const set = await setting
+      await finish(f, turn.payload, 'completed', { text: 'I\'ll tell you.' })
+      // r9 ends there with a message queued behind it (its answer does not say so): the wake waits.
+      await next({ status: 'finished', run: { runId: 'r9', status: 'completed' } })
+      await fireDue()
+      expect(f.store.reminder(set.wakeId)!.fired).toBeFalsy()
+      await next({ status: 'timeout', pending: 'queued_message' })
+      await next({ status: 'timeout', run: { runId: 'r10', status: 'running' } })
+      await next({ status: 'finished', run: { runId: 'r10', status: 'completed' } })
+      await fireDue()
+      expect(f.store.reminder(set.wakeId)!.fired).toBeFalsy()
+      // Read idle there: the queued work ran, and the thread is done.
+      await next({ status: 'idle' })
+      await fireDue()
+      expect(f.store.reminder(set.wakeId)!.fired).toMatchObject({ kind: 'thread', settled: true })
+      expect(wakeTurn(set.wakeId)).toBeDefined()
+    } finally {
+      remote.stop()
+    }
+  })
+  it('on the archive of a thread on another computer: refused, as its archive there is not seen from here', async () => {
+    f.host.remoteWakeThread = async () => ({ state: 'idle' })
+    const turn = await chat('Tell me when the build on the Mac mini is archived', 'm1')
+    await expect(wake(turn.activation.id, { brief: 'Tidy up.', event: { kind: 'thread', threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', on: 'archived' } })).rejects.toThrow(/archive there is not seen/)
+    await finish(f, turn.payload, 'completed', { text: 'I can\'t.' })
+  })
+  it('on a thread on another computer that refuses this one: refused with that computer\'s reason, and nothing is set', async () => {
+    f.host.remoteWakeThread = async () => ({ state: 'unreachable', problem: 'The wait was refused: the person on Mac mini does not let this computer\'s agents change any thread there.' })
+    const turn = await chat('Tell me when the build on the Mac mini ends', 'm1')
+    await expect(wake(turn.activation.id, { brief: 'Read what it built.', event: { kind: 'thread', threadId: 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', on: 'turn' } })).rejects.toThrow(/Mac mini/)
+    await finish(f, turn.payload, 'completed', { text: 'I can\'t.' })
+    expect(f.store.waitingEventWakes()).toEqual([])
+  })
+
+  it('on a thread\'s archive: set on an idle thread, sleeps through its runs ending, fires when it is archived', async () => {
+    const turn = await chat('Tell me when the login thread is archived', 'm1')
+    thread = { state: 'idle', title: 'Fix login', lastRun: { status: 'completed' } }
+    const set = await wake(turn.activation.id, { brief: 'Tidy up after it.', event: { kind: 'thread', threadId: 't1', on: 'archived' } })
+    await finish(f, turn.payload, 'completed', { text: 'I\'ll tell you.' })
+    expect(set.label).toBe('when "Fix login" is archived')
+    f.bots.threadRunEnded('t1', { status: 'completed' })
+    await flush()
+    await fireDue()
+    expect(wakeTurn(set.wakeId)).toBeUndefined()
+    thread = { state: 'archived', title: 'Fix login' }
+    f.bots.threadRunEnded('t1')
+    await flush()
+    await fireDue()
+    const row = wakeTurn(set.wakeId)!
+    expect(labelOf(set.wakeId)).toBe('Following up · "Fix login" archived')
+    const { prepared } = await start(f, row.id)
+    expect(prepared.prompt).toContain('thread t1 was archived.')
+  })
+
+  it('on a thread being done: set on an idle thread still busy, fires once it is not', async () => {
+    const turn = await chat('Tell me when the login thread is done', 'm1')
+    thread = { state: 'idle', title: 'Fix login', lastRun: { status: 'completed' }, busy: true }
+    const set = await wake(turn.activation.id, { brief: 'Sum it up.', event: { kind: 'thread', threadId: 't1', on: 'settled' } })
+    await finish(f, turn.payload, 'completed', { text: 'I\'ll tell you.' })
+    expect(set.label).toBe('when "Fix login" is done')
+    f.bots.threadRunEnded('t1', { status: 'completed' })
+    await flush()
+    await fireDue()
+    expect(wakeTurn(set.wakeId)).toBeUndefined()
+    thread = { state: 'idle', title: 'Fix login', lastRun: { status: 'completed' }, busy: false }
+    f.bots.threadRunEnded('t1')
+    await flush()
+    await fireDue()
+    expect(labelOf(set.wakeId)).toBe('Following up · "Fix login" done')
+    const { prepared } = await start(f, wakeTurn(set.wakeId)!.id)
+    expect(prepared.prompt).toContain('thread t1 is done')
   })
 
   it('on a pull request: fires when it merges, reading it at most every two minutes', async () => {
@@ -486,9 +641,37 @@ describe('a wake-up with nothing to say', () => {
     expect(chatOf(f, botId).find((message) => message.id === 'bm_old')?.text).toBe('Killed.')
   })
 
+  // A model told once to end a work report with [ASK_COMPLETE] may write it on a wake-up too: it never shows or is kept.
+  it('a wake-up reply that ends with [ASK_COMPLETE] on its own line posts and journals the reply without it', async () => {
+    const { row } = await wakeUp()
+    const { payload } = await start(f, row.id)
+    const text = 'The audit is done. All 6 test files pass.\n\nFull audit: [Audit PRs](mousse://thread/t-audit)\n\n[ASK_COMPLETE]\n'
+    await finish(f, payload, 'completed', { text })
+    const expected = 'The audit is done. All 6 test files pass.\n\nFull audit: [Audit PRs](mousse://thread/t-audit)'
+    const posted = postedBy(row.id)
+    expect(posted.map((message) => message.text)).toEqual([expected])
+    expect(f.journal.find((entry) => entry.sourceKey === `bm:${posted[0]!.id}`)?.text).toBe(expected)
+    expect(f.journal.some((entry) => entry.text.includes('ASK_COMPLETE'))).toBe(false)
+  })
+
   it("an owner's own turn is never silenced, and never shows the marker", async () => {
     const turn = await chat('Stop the build', 'm3')
     await finish(f, turn.payload, 'completed', { text: 'Killed. [SILENT]' })
     expect(postedBy(turn.activation.id).map((message) => message.text)).toEqual(['Killed.'])
+  })
+
+  it("an owner's turn that already posted and then calls a tool before ending with [SILENT] never posts an empty message", async () => {
+    const turn = await chat('Search sanwork for hardening records', 'm5')
+    f.bots.chat.post({ id: `bm_mid_${turn.activation.id}`, botId, author: 'bot', kind: 'text', text: 'Searching through sanwork now.', activationId: turn.activation.id, lane: 'chat' })
+    f.chips.set(f.store.dispatch(turn.activation.id, 1)!.clientRequestId, [{ icon: 'search', text: 'searched memory' }])
+    await finish(f, turn.payload, 'completed', { text: '[SILENT]' })
+    expect(postedBy(turn.activation.id).map((message) => message.text)).toEqual(['Searching through sanwork now.'])
+  })
+
+  it("an owner's turn that calls a tool and ends with whitespace-only text never posts an empty message", async () => {
+    const turn = await chat('Check the logs', 'm6')
+    f.chips.set(f.store.dispatch(turn.activation.id, 1)!.clientRequestId, [{ icon: 'search', text: 'searched memory' }])
+    await finish(f, turn.payload, 'completed', { text: '   \n  ' })
+    expect(postedBy(turn.activation.id)).toEqual([])
   })
 })

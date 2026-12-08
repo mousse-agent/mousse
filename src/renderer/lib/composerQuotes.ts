@@ -67,6 +67,17 @@ function asBlockquote(text: string): string {
     .join('\n')
 }
 
+/**
+ * `message` opened by `quote`, as `expandQuoteTokens` writes a quote: a Markdown quote alone in its paragraph, then the
+ * message. Replying to a whole message (`composerReply.ts`) sends its opening this way, so the bubble shows its pill.
+ */
+export function withLeadingQuote(message: string, quote: string): string {
+  const quoted = asBlockquote(quote)
+  if (!quoted) return message
+  const rest = message.replace(/^\s+/, '')
+  return rest ? `${quoted}\n\n${rest}` : quoted
+}
+
 /** The message text an agent gets: each quote as a Markdown quote, alone in its paragraph. */
 export function expandQuoteTokens(input: string, registry: QuoteRegistry): string {
   const spans = findQuoteTokens(input, registry)

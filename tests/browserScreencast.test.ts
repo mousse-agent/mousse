@@ -52,7 +52,7 @@ function fakeCdp({ sendsOnStart = true, screenshotRepaints = false as boolean | 
   }
   const paint = (sessionId: string, page: string) => {
     pages.set(sessionId, page)
-    return emit(sessionId, `${page}@${casting.get(sessionId) ?? 60}`)
+    return emit(sessionId, `${page}@${casting.get(sessionId) ?? 70}`)
   }
   const count = (method: string, sessionId?: string) => sent.filter((entry) => entry.method === method && (!sessionId || entry.sessionId === sessionId)).length
   const acks = () => sent.filter((entry) => entry.method === 'Page.screencastFrameAck').map((entry) => entry.params!.sessionId)
@@ -89,7 +89,7 @@ describe('the pictures of a watched tab', () => {
     const first = ask(captures, TAB_A, 'w1', state, { maxWidth: 600 })
     paint('cdp-a', 'WIDE')
     const wide = await after(first)
-    expect(wide.picture).toMatchObject({ data: 'WIDE@60', viewport: { width: 1280, height: 720 }, spot: { documentId: 'doc_a', sizeSeq: 0 } })
+    expect(wide.picture).toMatchObject({ data: 'WIDE@70', viewport: { width: 1280, height: 720 }, spot: { documentId: 'doc_a', sizeSeq: 0 } })
     // The split view is tall now: the session lays the page out at its size.
     page = { width: 600, height: 1000, scale: 1, seq: 1 }
     captures.pageResized()
@@ -105,13 +105,156 @@ describe('the pictures of a watched tab', () => {
     }
     // A picture Chromium painted before it, sent after: shown, and it places nothing.
     const inflight = await nextPicture(wide, 'INFLIGHT')
-    expect(inflight.picture).toMatchObject({ data: 'INFLIGHT@60', spot: { sizeSeq: -1 } })
+    expect(inflight.picture).toMatchObject({ data: 'INFLIGHT@70', spot: { sizeSeq: -1 } })
     // The still taken just after shows the page as it is, and places a click.
     const still = await nextPicture(inflight)
     expect(still).toMatchObject({ viewport: { width: 600, height: 1000 }, picture: { sharp: true, viewport: { width: 600, height: 1000 }, width: 600, height: 1000, spot: { sizeSeq: 1 } } })
     // From then on the screencast's pictures place clicks again (one painted after the still's echo).
     await vi.advanceTimersByTimeAsync(500)
-    expect((await nextPicture(still, 'TALL')).picture).toMatchObject({ data: 'TALL@60', viewport: { width: 600, height: 1000 }, spot: { sizeSeq: 1 } })
+    expect((await nextPicture(still, 'TALL')).picture).toMatchObject({ data: 'TALL@70', viewport: { width: 600, height: 1000 }, spot: { sizeSeq: 1 } })
+    captures.dispose()
+  })
+
+  it('a still under way as the page is resized places nothing, and another still that does follows it on a page that paints nothing more', async () => {
+    let page = { width: 1280, height: 720, scale: 1, seq: 0 }
+    const fake = fakeCdp({ layout: () => page })
+    let release: (() => void) | undefined
+    let gated = false
+    // The first screenshot takes a while: the resize lands while it is under way.
+    const cdp: CdpTransport = {
+      ...fake.cdp,
+      async send<T>(method: string, params?: Record<string, unknown>, options?: { sessionId?: string; timeoutMs?: number }) {
+        if (method === 'Page.captureScreenshot' && !gated) {
+          gated = true
+          await new Promise<void>((resolve) => { release = resolve })
+        }
+        return fake.cdp.send<T>(method, params, options)
+      }
+    }
+    const captures = new ViewerCaptures(cdp, { behind: () => false, document: () => 'doc_a', page: () => page })
+    let seen: ViewerUpdate = await join(captures, TAB_A, 'w1', { maxWidth: 600 })
+    const first = ask(captures, TAB_A, 'w1', seen, { maxWidth: 600 })
+    fake.paint('cdp-a', 'WIDE')
+    seen = await after(first)
+    // The page stands still: its still is being taken.
+    await vi.advanceTimersByTimeAsync(SETTLE_MS + 10)
+    expect(release).toBeDefined()
+    page = { width: 600, height: 1000, scale: 1, seq: 1 }
+    captures.pageResized()
+    await vi.advanceTimersByTimeAsync(10)
+    release!()
+    /** Every picture the watcher gets over the next few seconds, with no more paints. */
+    const pictures: NonNullable<ViewerUpdate['picture']>[] = []
+    for (let tick = 0; tick < 40; tick += 1) {
+      const answered = await after(ask(captures, TAB_A, 'w1', seen, { maxWidth: 600, waitMs: 100 }), 150)
+      if (answered.picture) pictures.push(answered.picture)
+      seen = answered
+    }
+    // The still taken across the resize may show either size: it is not the page's settled picture, and it places nothing.
+    for (const picture of pictures) if (picture.spot?.sizeSeq === -1) expect(picture.sharp).toBe(false)
+    // A still taken after the resize follows, and places a click.
+    expect(pictures.at(-1)).toMatchObject({ sharp: true, viewport: { width: 600, height: 1000 }, spot: { sizeSeq: 1 } })
+    captures.dispose()
+  })
+
+  it('a still taken while the page is being laid out at a new size places nothing, even when the size is already the new one', async () => {
+    let page = { width: 1280, height: 720, scale: 1, seq: 0 }
+    // Chromium's layout: it takes the new size only once the session has laid the page out.
+    let layout = { width: 1280, height: 720 }
+    const fake = fakeCdp({ layout: () => layout })
+    let release: (() => void) | undefined
+    let gated = false
+    const cdp: CdpTransport = {
+      ...fake.cdp,
+      async send<T>(method: string, params?: Record<string, unknown>, options?: { sessionId?: string; timeoutMs?: number }) {
+        if (method === 'Page.captureScreenshot' && !gated) {
+          gated = true
+          await new Promise<void>((resolve) => { release = resolve })
+        }
+        return fake.cdp.send<T>(method, params, options)
+      }
+    }
+    const captures = new ViewerCaptures(cdp, { behind: () => false, document: () => 'doc_a', page: () => page })
+    let seen: ViewerUpdate = await join(captures, TAB_A, 'w1', { maxWidth: 600 })
+    const first = ask(captures, TAB_A, 'w1', seen, { maxWidth: 600 })
+    fake.paint('cdp-a', 'WIDE')
+    seen = await after(first)
+    await vi.advanceTimersByTimeAsync(SETTLE_MS + 10)
+    expect(release).toBeDefined()
+    // The resize begins; the first still finishes, and more are taken, before the page is laid out again.
+    page = { width: 600, height: 1000, scale: 1, seq: 1 }
+    captures.pageResizing()
+    release!()
+    const pictures: NonNullable<ViewerUpdate['picture']>[] = []
+    const watch = async (ticks: number) => {
+      for (let tick = 0; tick < ticks; tick += 1) {
+        const answered = await after(ask(captures, TAB_A, 'w1', seen, { maxWidth: 600, waitMs: 100 }), 150)
+        if (answered.picture) pictures.push(answered.picture)
+        seen = answered
+      }
+    }
+    await watch(20)
+    // Nothing taken while the page had its old layout places a click.
+    expect(pictures.length).toBeGreaterThan(0)
+    for (const picture of pictures) expect(picture.spot?.sizeSeq, JSON.stringify(picture.viewport)).toBe(-1)
+    layout = { width: 600, height: 1000 }
+    captures.pageResized()
+    await watch(20)
+    expect(pictures.at(-1)).toMatchObject({ sharp: true, viewport: { width: 600, height: 1000 }, spot: { sizeSeq: 1 } })
+    for (const picture of pictures) if (picture.spot?.sizeSeq === 1) expect(picture.viewport).toEqual({ width: 600, height: 1000 })
+    captures.dispose()
+  })
+
+  it('a tab first watched while the page is being laid out at a new size: what it paints meanwhile places nothing', async () => {
+    let page = { width: 1280, height: 720, scale: 1, seq: 0 }
+    let layout = { width: 1280, height: 720 }
+    const { cdp, paint } = fakeCdp({ layout: () => layout })
+    const captures = new ViewerCaptures(cdp, { behind: () => false, document: () => 'doc_a', page: () => page })
+    page = { width: 600, height: 1000, scale: 1, seq: 1 }
+    captures.pageResizing()
+    const state = await join(captures, TAB_A, 'w1', { maxWidth: 600 })
+    const first = ask(captures, TAB_A, 'w1', state, { maxWidth: 600 })
+    paint('cdp-a', 'OLD')
+    const old = await after(first)
+    expect(old.picture).toMatchObject({ data: 'OLD@70', spot: { sizeSeq: -1 } })
+    layout = { width: 600, height: 1000 }
+    captures.pageResized()
+    let seen: ViewerUpdate = old
+    let last: ViewerUpdate['picture']
+    for (let tick = 0; tick < 20; tick += 1) {
+      const answered = await after(ask(captures, TAB_A, 'w1', seen, { maxWidth: 600, waitMs: 100 }), 150)
+      if (answered.picture) last = answered.picture
+      seen = answered
+    }
+    expect(last).toMatchObject({ sharp: true, viewport: { width: 600, height: 1000 }, spot: { sizeSeq: 1 } })
+    captures.dispose()
+  })
+
+  it('a picture Chromium paints in another shape than the page is never shown stretched: a still at the page’s shape is', async () => {
+    /** The start of a JPEG of this size, as Chromium's pictures begin (its frame header names its size). */
+    const jpeg = (width: number, height: number) => Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 255, width >> 8, width & 255, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01]).toString('base64')
+    const page = { width: 484, height: 815, scale: 1.25, seq: 0 }
+    const { cdp, paint, count } = fakeCdp({ layout: () => page })
+    const captures = new ViewerCaptures(cdp, { behind: () => false, document: () => 'doc_a', page: () => page })
+    const state = await join(captures, TAB_A, 'w1', { maxWidth: 605 })
+    // Its first still makes the page's shape known.
+    let seen: ViewerUpdate = await after(ask(captures, TAB_A, 'w1', state, { maxWidth: 605 }), SETTLE_MS + 100)
+    for (let i = 0; !seen.picture?.sharp && i < 20; i += 1) seen = await after(ask(captures, TAB_A, 'w1', seen, { maxWidth: 605, waitMs: 100 }), 150)
+    expect(seen.picture).toMatchObject({ sharp: true, viewport: { width: 484, height: 815 } })
+    await vi.advanceTimersByTimeAsync(1_000)
+    // The page's own shape: shown as it comes.
+    const right = jpeg(605, 1019)
+    let update = ask(captures, TAB_A, 'w1', seen, { maxWidth: 605, waitMs: 100 })
+    paint('cdp-a', right)
+    seen = await after(update, 150)
+    expect(seen.picture).toMatchObject({ data: `${right}@70`, sharp: false })
+    // Wider than the page: not shown, and a still at the page's shape comes instead.
+    const shots = count('Page.captureScreenshot')
+    update = ask(captures, TAB_A, 'w1', seen, { maxWidth: 605, waitMs: 1_000 })
+    paint('cdp-a', jpeg(1008, 1019))
+    const next = await after(update, 1_000)
+    expect(next.picture).toMatchObject({ sharp: true, viewport: { width: 484, height: 815 }, width: 605, height: 1019 })
+    expect(count('Page.captureScreenshot')).toBeGreaterThan(shots)
     captures.dispose()
   })
 
@@ -130,11 +273,11 @@ describe('the pictures of a watched tab', () => {
     const state = await join(captures, TAB_A, 'w1')
     expect(state).toMatchObject({ tabId: 'tab_a', url: 'https://a.example/', title: 'A', viewport: { width: 1280, height: 720 }, behind: false })
     expect(sent.filter((entry) => entry.sessionId === 'cdp-a').map((entry) => entry.method)).toEqual(['Page.getLayoutMetrics', 'Page.stopScreencast', 'Page.startScreencast'])
-    expect(sent.find((entry) => entry.method === 'Page.startScreencast')!.params).toMatchObject({ format: 'jpeg', quality: 60, maxWidth: 960 })
+    expect(sent.find((entry) => entry.method === 'Page.startScreencast')!.params).toMatchObject({ format: 'jpeg', quality: 70, maxWidth: 960 })
     const first = ask(captures, TAB_A, 'w1', state)
     paint('cdp-a', 'AAA')
     const one = await after(first)
-    expect(one.picture).toMatchObject({ data: 'AAA@60', width: 960, height: 540, sharp: false })
+    expect(one.picture).toMatchObject({ data: 'AAA@70', width: 960, height: 540, sharp: false })
     // The page stops changing: one screenshot at full quality, the screencast left as it is, then nothing.
     const sharp = await after(ask(captures, TAB_A, 'w1', one), SETTLE_MS + 10)
     expect(sharp.picture).toMatchObject({ data: 'SHOT1', sharp: true, width: 960, height: 540 })
@@ -150,9 +293,9 @@ describe('the pictures of a watched tab', () => {
     // It changes again: that picture goes.
     const change = ask(captures, TAB_A, 'w1', sharp)
     paint('cdp-a', 'BBB')
-    expect((await after(change)).picture).toMatchObject({ data: 'BBB@60', sharp: false })
+    expect((await after(change)).picture).toMatchObject({ data: 'BBB@70', sharp: false })
     // The screencast was never started again: one quality all along.
-    expect(qualities('cdp-a')).toEqual([60])
+    expect(qualities('cdp-a')).toEqual([70])
     // The layout is read when the capture starts and for each still, and the scroll for each new
     // screencast picture (Chromium without a window reports none with it): AAA, BBB.
     expect(count('Page.getLayoutMetrics')).toBe(4)
@@ -166,7 +309,7 @@ describe('the pictures of a watched tab', () => {
     const first = ask(captures, TAB_A, 'w1', state)
     paint('cdp-a', 'AAA')
     let seen: ViewerUpdate = await after(first)
-    expect(seen.picture).toMatchObject({ data: 'AAA@60', sharp: false })
+    expect(seen.picture).toMatchObject({ data: 'AAA@70', sharp: false })
     const pictures: string[] = []
     for (let index = 0; index < 20; index += 1) {
       const update = await after(ask(captures, TAB_A, 'w1', seen, { waitMs: 1_000 }), 1_000)
@@ -176,7 +319,7 @@ describe('the pictures of a watched tab', () => {
     // The screenshot's echo is a new encoding of the page: a second screenshot, the same bytes, says nothing changed.
     expect(pictures).toEqual(['SAME'])
     expect(count('Page.captureScreenshot')).toBe(2)
-    expect(qualities('cdp-a')).toEqual([60])
+    expect(qualities('cdp-a')).toEqual([70])
     captures.dispose()
   })
 
@@ -224,15 +367,15 @@ describe('the pictures of a watched tab', () => {
     stop = true
     await vi.advanceTimersByTimeAsync(2_000)
     await loop
-    const ticks = pictures.filter((picture) => /^T\d+@60$/.test(picture.data))
+    const ticks = pictures.filter((picture) => /^T\d+@70$/.test(picture.data))
     expect(ticks).toHaveLength(30)
-    // Stills after the first two ticks (each replaced within the second, so the wait doubles past it),
-    // then none until the clock stops: one more. Each still is checked once against its echo.
-    expect(pictures.filter((picture) => picture.sharp).map((picture) => picture.data)).toEqual(['SHOT-T1', 'SHOT-T2', 'SHOT-T30'])
-    expect(count('Page.captureScreenshot')).toBeLessThanOrEqual(6)
+    // Stills after the first three ticks (each replaced within the second, so the wait doubles past it: 150, 300, 600,
+    // then 1,200 ms), then none until the clock stops: one more. Each still is checked once against its echo.
+    expect(pictures.filter((picture) => picture.sharp).map((picture) => picture.data)).toEqual(['SHOT-T1', 'SHOT-T2', 'SHOT-T3', 'SHOT-T30'])
+    expect(count('Page.captureScreenshot')).toBeLessThanOrEqual(8)
     // The screencast never restarts.
     expect(count('Page.startScreencast')).toBe(1)
-    expect(pictures).toHaveLength(33)
+    expect(pictures).toHaveLength(34)
     captures.dispose()
   })
 
@@ -303,7 +446,7 @@ describe('the pictures of a watched tab', () => {
     const got = await after(first, 50)
     expect(got.picture!.data).toMatch(/^SMALL/)
     expect(got.picture!.data.length).toBeLessThanOrEqual(MAX_PICTURE_CHARS)
-    expect(sent.filter((entry) => entry.method === 'Page.captureScreenshot').map((entry) => entry.params!.quality)).toEqual([90, 60, 40])
+    expect(sent.filter((entry) => entry.method === 'Page.captureScreenshot').map((entry) => entry.params!.quality)).toEqual([90, 70, 40])
     captures.dispose()
   })
 
@@ -322,7 +465,7 @@ describe('the pictures of a watched tab', () => {
     expect(acks()).toEqual([f1])
     // It asks again: it gets the latest (P2 is dropped), and both are acknowledged then.
     const next = await after(ask(captures, TAB_A, 'w1', got))
-    expect(next.picture!.data).toBe('P3@60')
+    expect(next.picture!.data).toBe('P3@70')
     expect(acks()).toEqual([f1, f2, f3])
     captures.dispose()
   })
@@ -357,7 +500,7 @@ describe('the pictures of a watched tab', () => {
     expect(moving.length).toBeGreaterThanOrEqual(4)
     expect(moving.length).toBeLessThanOrEqual(6)
     // The last paint arrived, then the sharp picture of it.
-    expect(moving.at(-1)!.data).toBe('P20@60')
+    expect(moving.at(-1)!.data).toBe('P20@70')
     expect(pictures.at(-1)).toMatchObject({ data: 'SHOT1', sharp: true })
     captures.dispose()
   })
@@ -372,8 +515,8 @@ describe('the pictures of a watched tab', () => {
     const large = ask(captures, TAB_A, 'pane', largeState, { maxWidth: 960, maxFps: 15 })
     paint('cdp-a', 'P1')
     const [s1, l1] = await after(Promise.all([small, large]))
-    expect(s1.picture!.data).toBe('P1@60')
-    expect(l1.picture!.data).toBe('P1@60')
+    expect(s1.picture!.data).toBe('P1@70')
+    expect(l1.picture!.data).toBe('P1@70')
     // The preview does not ask again (still delivering); the pane keeps getting pictures.
     let pane = l1
     for (const data of ['P2', 'P3', 'P4']) {
@@ -381,10 +524,10 @@ describe('the pictures of a watched tab', () => {
       const next = ask(captures, TAB_A, 'pane', pane, { maxWidth: 960, maxFps: 15 })
       paint('cdp-a', data)
       pane = await after(next)
-      expect(pane.picture!.data).toBe(`${data}@60`)
+      expect(pane.picture!.data).toBe(`${data}@70`)
     }
     // When the preview asks at last, it gets only the latest.
-    expect((await after(ask(captures, TAB_A, 'preview', s1, { maxWidth: 480, maxFps: 5 }))).picture!.data).toBe('P4@60')
+    expect((await after(ask(captures, TAB_A, 'preview', s1, { maxWidth: 480, maxFps: 5 }))).picture!.data).toBe('P4@70')
     captures.dispose()
   })
 
@@ -487,7 +630,7 @@ describe('the pictures of a watched tab', () => {
     const pending = ask(captures, TAB_A, 'w1', seenA)
     await vi.advanceTimersByTimeAsync(0)
     const moved = await after(ask(captures, TAB_B, 'w1', seenA))
-    expect(moved.picture?.data).toBe('B1@60')
+    expect(moved.picture?.data).toBe('B1@70')
     expect(await pending).toMatchObject({ idle: true })
     captures.dispose()
   })
@@ -497,7 +640,7 @@ describe('the pictures of a watched tab', () => {
     const captures = new ViewerCaptures(cdp, { behind: () => false })
     expect((await after(captures.latest(TAB_A, 960))).picture).toBeUndefined()
     const f1 = paint('cdp-a', 'P1')
-    expect((await after(captures.latest(TAB_A, 960))).picture?.data).toBe('P1@60')
+    expect((await after(captures.latest(TAB_A, 960))).picture?.data).toBe('P1@70')
     expect(acks()).toContain(f1)
     captures.dispose()
   })

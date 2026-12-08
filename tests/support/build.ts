@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build, version as esbuildVersion, type BuildOptions } from 'esbuild'
-import { getCliBuildOptions, getCliBundleOptions } from '../../scripts/build-cli.mjs'
+import { getCliBuildOptions, getCliBundleOptions, getLanFrontWorkerBuildOptions } from '../../scripts/build-cli.mjs'
 import { getBrowserWorkerBuildOptions } from '../../scripts/build-browser-worker.mjs'
 import { buildPackagedNativeReader } from '../../scripts/build-net-native-reader.mjs'
 
@@ -125,6 +125,12 @@ function cacheRoot(): string {
   if (!existsSync(manifest)) writeFileSync(manifest, JSON.stringify({ type: 'module' }) + '\n')
   cacheRootPath = root
   return root
+}
+
+/** The shipped LAN worker, for network tests whose daemon runs from source. */
+export async function lanFrontWorkerBuild(): Promise<string> {
+  const { outfile, entryPoints, ...options } = getLanFrontWorkerBuildOptions(projectRoot)
+  return sharedBuild({ ...(options as BuildOptions), entryPoints, outfile: basename(outfile) })
 }
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
@@ -237,6 +243,10 @@ export async function productBuild(options: { nativeReader?: boolean } = {}): Pr
           sourcemap: false,
           logLevel: 'silent'
         })
+        await build({
+          ...(getLanFrontWorkerBuildOptions(projectRoot, join(temporary, 'out', 'cli')) as BuildOptions),
+          logLevel: 'silent'
+        })
         if (options.nativeReader) buildPackagedNativeReader(join(temporary, 'out'))
         writeFileSync(join(temporary, 'manifest.json'), JSON.stringify({ key, builtAt: new Date().toISOString(), nativeReader: options.nativeReader === true }))
         publish(temporary, directory)
@@ -290,6 +300,10 @@ export async function appBuild(): Promise<string> {
           child.once('exit', (code) => done({ code, output }))
         })
         if (result.code !== 0) throw new Error(`electron-vite build failed (${result.code}):\n${result.output}`)
+        await build({
+          ...(getLanFrontWorkerBuildOptions(projectRoot, join(temporary, 'main')) as BuildOptions),
+          logLevel: 'silent'
+        })
         writeFileSync(join(temporary, 'manifest.json'), JSON.stringify({ key, builtAt: new Date().toISOString() }))
         publish(temporary, directory)
       } catch (error) {

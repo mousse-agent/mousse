@@ -6,6 +6,7 @@
  * demand by its tool search. Also: every tool a bot can be listed is core or in exactly one catalogue group, so a bot
  * on Codex or Pi reaches everything a bot on Claude Code does.
  */
+import { platformNeutralDigest } from './platformNeutralDigest'
 import { afterEach, describe, expect, it } from 'vitest'
 import { compileBotThread } from '../../src/mms/bots/grants/compile'
 import { botAllowedOf, botInstructions } from '../../src/mms/bots/instructions'
@@ -49,6 +50,8 @@ import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
 // 64,186 characters.
 // asks_save in the core set (it was a lookup away in the memory group), thread_create's No project and asks_save words,
 // and work's brief beside a thread's message bring the chat lane on Codex and Pi to about 64,874 characters.
+// Waiting on a thread until it is done, its turn or its archive (#2665) added about 630; saying it once, in wake's on,
+// rather than three times brings the chat lane on Codex and Pi back to about 64,980 characters.
 const CEILING = { codexPi: 65_000, claude: 26_700 } as const
 
 let fx: DelegationFixture | undefined
@@ -106,5 +109,15 @@ describe('a bot\'s hello', () => {
     // request_answer has two homes, as the two tools it replaced had: answering an approval in a thread (threads) and
     // passing the owner's answer on to work (work). A bot reading either group finds it there.
     expect([...listed].filter((name) => homes(name) !== (name === 'request_answer' ? 2 : 1))).toEqual([])
+  })
+
+  // The full prompt profile (every connection's until the compact one is switched on) says hello exactly as before it:
+  // these digests are the default branch's at d65d3f656, platform-neutral (`platformNeutralDigest`).
+  it.each([
+    ['chat', 'ac892a565a75586e843e554aa6537428a57ee4e790cd8fb2adbba476d858b91c'],
+    ['run', 'eb13155db43fae58e65434760ca16414865de2b379450e2f043a3bc4f375293e']
+  ] as const)('with the full prompt profile, the %s lane on Codex and Pi says exactly what it did', (lane, digest) => {
+    const { listed, system } = hello(lane, 'use_tool')
+    expect(platformNeutralDigest([system, listed])).toBe(digest)
   })
 })

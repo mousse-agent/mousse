@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
+import { open, type FileHandle } from 'node:fs/promises'
 import { NetError, newId, type BlobId } from '../../../shared/net'
 import { ROUTED_STAGE_ITEM_BYTES, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import type { StagedBytes } from '../../netEngine/session/client'
 import { isLinkLoss, refusalError } from './computerErrors'
 
 /**
@@ -72,27 +74,130 @@ export function sendTransition(state: SendState, event: SendEvent, sizes: readon
 }
 
 /**
- * One value of a send: its size and digest, known before the send opens, and its bytes, read when they go (a file of up
- * to 25 MiB is read only then, one value at a time). `read` throws what the person sees when the bytes are no longer
- * those (a file changed or gone since).
+ * One value of a send: its size and digest, known before the send opens, and its bytes, read when they go. A value
+ * kept in memory, or a file of up to 25 MiB, is read whole then, one value at a time (`read`). A value with `range`
+ * (a file on disk, `valueOfFile`) is read only a bounded range at a time, from where the other computer holds it,
+ * however large it is. Either throws what the person sees when the bytes are no longer those (a file changed or gone).
  */
 export interface SendValue {
   size: number
   blob: BlobId
   read(): Promise<Uint8Array>
+  /** The bytes from `start` up to `end`, at most `SEND_READ_BYTES`. */
+  range?(start: number, end: number): Promise<Uint8Array>
 }
+
+/** How much of a value with `range` is read at once, and so in memory for it at most. */
+export const SEND_READ_BYTES = 1024 * 1024
 
 /** A value already in memory (a thread call's large value, as its JSON). */
 export function valueOfBytes(bytes: Uint8Array): SendValue {
   return { size: bytes.length, blob: `blb_${createHash('sha256').update(bytes).digest('hex')}` as BlobId, read: async () => bytes }
 }
 
+/** Which file a handle has open, and which version of it: any write, rename over it or replacement changes one of these. */
+async function versionOf(handle: FileHandle): Promise<string> {
+  const found = await handle.stat({ bigint: true })
+  return [found.dev, found.ino, found.size, found.mtimeNs, found.ctimeNs].join(':')
+}
+
+/**
+ * The file at `path` as a value of a send, read only a bounded range at a time: its digest is worked out now
+ * (`SEND_READ_BYTES` a read), and each range is read again when it goes. Each range comes only from the same file, at
+ * the same version as when the digest was worked out (its device, inode, size, write and change times, checked before
+ * and after the range is read), so no byte of another file or of another version of it ever goes: a file that is gone,
+ * replaced or written since is refused with `changed()` instead.
+ */
+export async function valueOfFile(path: string, changed: () => Error): Promise<SendValue> {
+  const handle = await open(path, 'r').catch(() => {
+    throw changed()
+  })
+  let size: number
+  let version: string
+  const hash = createHash('sha256')
+  try {
+    version = await versionOf(handle)
+    size = (await handle.stat()).size
+    const chunk = Buffer.allocUnsafe(Math.min(SEND_READ_BYTES, Math.max(size, 1)))
+    for (let at = 0; at < size; ) {
+      const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, size - at), at)
+      if (!bytesRead) throw changed()
+      hash.update(chunk.subarray(0, bytesRead))
+      at += bytesRead
+    }
+    // Written while its digest was worked out: the digest may be of no version of it.
+    if ((await versionOf(handle)) !== version) throw changed()
+  } finally {
+    await handle.close()
+  }
+  const range = async (start: number, end: number): Promise<Uint8Array> => {
+    if (start < 0 || end > size || end < start || end - start > SEND_READ_BYTES) throw new RangeError('A read outside the value.')
+    let file: FileHandle | undefined
+    try {
+      file = await open(path, 'r')
+      if ((await versionOf(file)) !== version) throw changed()
+      const bytes = Buffer.allocUnsafe(end - start)
+      for (let at = 0; at < bytes.length; ) {
+        const { bytesRead } = await file.read(bytes, at, bytes.length - at, start + at)
+        if (!bytesRead) throw changed()
+        at += bytesRead
+      }
+      // Written while this range was read: these bytes may be of no version the digest names.
+      if ((await versionOf(file)) !== version) throw changed()
+      return bytes
+    } catch (error) {
+      throw error instanceof RangeError ? error : changed()
+    } finally {
+      await file?.close().catch(() => undefined)
+    }
+  }
+  return {
+    size,
+    blob: `blb_${hash.digest('hex')}` as BlobId,
+    range,
+    // Whole only where a caller asks for it; a send reads `range`.
+    read: async () => {
+      const parts: Uint8Array[] = []
+      for (let at = 0; at < size; at += SEND_READ_BYTES) parts.push(await range(at, Math.min(size, at + SEND_READ_BYTES)))
+      return Buffer.concat(parts)
+    }
+  }
+}
+
+/**
+ * A range of a value could not be read (a file changed or gone): what the bulk lane ends with when the stream it sends
+ * on is still the one in use, carrying the read's own error (`cause`), which the send ends with.
+ */
+class StagedReadError extends NetError {
+  constructor(cause: unknown) {
+    super('internal', 'A value could not be read.', { cause })
+  }
+}
+
+/** The bytes of `value` from `from` to its end, read a bounded range at a time as the bulk lane takes them. */
+function rangedBytes(value: SendValue & { range: NonNullable<SendValue['range']> }, from: number): StagedBytes {
+  return {
+    byteLength: value.size - from,
+    async *chunks() {
+      for (let at = from; at < value.size; at += SEND_READ_BYTES)
+        try {
+          yield await value.range(at, Math.min(value.size, at + SEND_READ_BYTES))
+        } catch (error) {
+          throw new StagedReadError(error)
+        }
+    }
+  }
+}
+
 /** What a send asks of the routed client: each call made the way every routed call is made. */
 export interface SendDeps {
   /** `routed.send.open`, a change sent with a fresh request id each time (each answer is where the send stands now). */
   open(params: { send: string; method: string; items: Array<{ size: number; blob: BlobId }> }, signal: AbortSignal): Promise<RoutedReply>
-  /** The bytes of one value from `offset` to its end, on the bulk lane; `onHeld` hears what the other computer saved. */
-  put(stage: string, offset: number, bytes: Uint8Array, onHeld: (received: number) => void, signal: AbortSignal): Promise<number>
+  /**
+   * The bytes of one value from `offset` to its end, on the bulk lane, in memory or read a range at a time; `onHeld`
+   * hears what the other computer saved.
+   */
+  put(stage: string, offset: number, bytes: Uint8Array | StagedBytes, onHeld: (received: number) => void, signal: AbortSignal): Promise<number>
   /** After a lost link: waits for it to come back, or throws what the person sees (offline). */
   reconnected(signal: AbortSignal): Promise<void>
   /**
@@ -134,11 +239,14 @@ export async function sendWithValues(
   values: readonly SendValue[],
   request: { send: string; method: string },
   deps: SendDeps,
-  outer: AbortSignal
+  outer: AbortSignal,
+  limits: { item?: number } = {}
 ): Promise<RoutedReply> {
+  // Larger values only where the caller says so (values read a range at a time, to a computer that takes them).
+  const max = limits.item ?? ROUTED_STAGE_ITEM_BYTES
   for (const value of values)
-    if (value.size > ROUTED_STAGE_ITEM_BYTES)
-      throw new DomainRpcError('too_large', 'That is too large to send to another computer.', { bytes: value.size, max: ROUTED_STAGE_ITEM_BYTES })
+    if (value.size > max || (value.size > ROUTED_STAGE_ITEM_BYTES && !value.range))
+      throw new DomainRpcError('too_large', 'That is too large to send to another computer.', { bytes: value.size, max })
   const sizes = values.map((value) => value.size)
   const items = values.map(({ size, blob }) => ({ size, blob }))
   // The bytes of the value being sent, read once for all its writes (a lost link sends the rest of it again).
@@ -199,20 +307,26 @@ export async function sendWithValues(
       if (now.kind === 'sending') {
         const index = now.held.findIndex((held, at) => held < sizes[at]!)
         const from = now.held[index]!
-        let bytes: Uint8Array
+        const value = values[index]!
+        let bytes: Uint8Array | StagedBytes
         try {
-          bytes = await bytesOf(index)
+          bytes = value.range ? rangedBytes(value as Parameters<typeof rangedBytes>[0], from) : (await bytesOf(index)).subarray(from)
         } catch (error) {
           // The value is no longer what the send opened with: it ends, and the message does not go.
           step({ kind: 'refused', error })
           continue
         }
         try {
-          const end = await deps.put(stages[index]!, from, bytes.subarray(from), (received) => step({ kind: 'held', item: index, received }), signal)
+          const end = await deps.put(stages[index]!, from, bytes, (received) => step({ kind: 'held', item: index, received }), signal)
           step({ kind: 'held', item: index, received: end })
         } catch (error) {
           if (signal.aborted) {
             step(stopped(error))
+            continue
+          }
+          // A range of the value could not be read: the value is no longer what the send opened with, as above.
+          if (error instanceof StagedReadError) {
+            step({ kind: 'refused', error: error.cause })
             continue
           }
           const event = eventOfWriteError(error)

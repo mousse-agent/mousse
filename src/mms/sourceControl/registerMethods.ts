@@ -1,4 +1,4 @@
-import { readCheckoutLink } from '../../shared/projectCheckoutLink'
+import { checkoutLinkWithinPermission, readCheckoutLink } from '../../shared/projectCheckoutLink'
 import { isSourceControlProvider, type SourceControlProviderStatus, type SourceControlStatus, type SourceRepositoryList } from '../../shared/sourceControl'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
@@ -136,7 +136,7 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
       const mms = context.mms
       const result = await cloneHere(params, {
         clone: (input, action) => mms.gitService.github.cloneRepository(input, action),
-        openProject: (path) => mms.projects.openProject(path, params.checkoutLink),
+        openProject: (path) => mms.projects.openProject(path, checkoutLinkWithinPermission(params.checkoutLink, context.connection?.bridgeCaller?.maxPermissionMode)),
         homes: [mms.getProfileHomeDir(), mms.getHomeDir()],
         ...(context.connection?.bridgeCaller?.fullControl === true ? { fullControl: true } : {})
       }, userRequested)

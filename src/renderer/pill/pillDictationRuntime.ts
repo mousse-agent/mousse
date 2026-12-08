@@ -1,4 +1,3 @@
-import type { DictationSelection } from '../../shared/dictation'
 import { useDictationStore } from '../dictation/dictationStore'
 import { startLiveTranscription } from '../dictation/liveTranscription'
 import { warmLocalEngine } from '../dictation/localEngine'
@@ -6,6 +5,8 @@ import { openMicrophone, type Microphone } from '../dictation/microphone'
 import { transcribeRecording } from '../dictation/transcribe'
 import type { AudioLevels } from '../speech/audioLevels'
 import { claimMicrophone } from '../speech/microphoneClaim'
+import { transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
+import { speechRoute, type DictationRoute } from '../speech/speechRoute'
 import { currentSpeechPreferences, useSpeechPreferences } from '../speech/speechPreferences'
 import { useAppStore } from '../stores/appStore'
 import { normalizeTranscriptionError, normalizeVoiceError } from '../utils/voiceErrors'
@@ -13,25 +14,25 @@ import { normalizeTranscriptionError, normalizeVoiceError } from '../utils/voice
 /**
  * What dictation in the pill loads when it starts, and only then (rule 11): the dictation engine, its model, the custom
  * words and the microphone. It records the way the composer's dictation does: a local model transcribes while the user
- * speaks, a provider's model gets the recording when it stops. The local model is freed the way it is for the composer,
- * once it has been idle a while (`localEngine`).
+ * speaks, a provider's model or the computer chosen to run dictation gets the recording when it stops. The local model
+ * is freed the way it is for the composer, once it has been idle a while (`localEngine`).
  */
 
 export { readBoundProfile } from './pillSpeechProfile'
 
 /**
- * The dictation model chosen in Mousse, or null when there is none. The picker is in the main window, so the pill says
+ * Where dictation runs: the model chosen in Mousse or the computer chosen to run it, or null when there is neither. The picker is in the main window, so the pill says
  * a model is needed instead of opening it. The main window changes the choice, the noise reduction and the custom words,
  * so each start reads them again.
  */
-export function dictationModel(): DictationSelection | null {
+export function dictationModel(): DictationRoute | null {
   const { profileId } = useAppStore.getState()
   useDictationStore.setState({ selectionProfileId: null })
   useDictationStore.getState().syncProfile(profileId)
   useSpeechPreferences.setState({ profileId: null })
-  // Loads the custom words into the local engine.
-  currentSpeechPreferences()
-  return useDictationStore.getState().selection
+  // Also loads the custom words into the local engine.
+  const { dictationNode } = currentSpeechPreferences()
+  return speechRoute(dictationNode, useDictationStore.getState().selection)
 }
 
 /** Claims the microphone for dictation. Throws `MicrophoneInUseError` naming the use that holds it (rule 7). */
@@ -54,7 +55,7 @@ export interface DictationCapture {
  * way out lets it go, a failure to open included. `onError` hears of a recorder that fails while it records.
  */
 export async function openDictationCapture(
-  selection: DictationSelection,
+  selection: DictationRoute,
   release: () => void,
   onError: (error: unknown) => void
 ): Promise<DictationCapture> {
@@ -73,7 +74,8 @@ export async function openDictationCapture(
     if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Unavailable', 'NotSupportedError')
     // Load the model while the user speaks rather than after they stop.
     if (selection.source === 'local') warmLocalEngine(selection.modelId)
-    device = await openMicrophone({ reduceNoise: currentSpeechPreferences().reduceNoise })
+    const { reduceNoise, isolateVoice } = currentSpeechPreferences()
+    device = await openMicrophone({ reduceNoise, isolateVoice })
     const { levels, stream } = device
     if (selection.source === 'local') {
       const live = await startLiveTranscription(selection.modelId, stream).catch((error: unknown) => {
@@ -81,14 +83,20 @@ export async function openDictationCapture(
         return null
       })
       if (live) {
+        const microphone = device
+        let cancelled = false
         return {
           levels,
-          finish: () => {
-            const { captured, text } = live.finish()
-            void captured.then(stop, stop)
-            return text
-          },
+          // Audio still inside the microphone's processing comes out first, then the recording ends.
+          finish: () =>
+            microphone.drain().then(() => {
+              if (cancelled) return ''
+              const { captured, text } = live.finish()
+              void captured.then(stop, stop)
+              return text
+            }),
           cancel: () => {
+            cancelled = true
             live.cancel()
             stop()
           }
@@ -125,9 +133,16 @@ export async function openDictationCapture(
           stop()
           reject(event)
         }
-        if (recorder.state === 'recording') recorder.stop()
-        else recorder.onstop(new Event('stop'))
-      }).then((blob) => (blob.size > 0 ? transcribeRecording(blob, selection) : '')),
+        // Audio still inside the microphone's processing comes out first. Cancel meanwhile leaves nothing to send.
+        void (device?.drain() ?? Promise.resolve()).then(() => {
+          if (recorder.state === 'recording') recorder.stop()
+          else if (recorder.onstop) recorder.onstop(new Event('stop'))
+          else resolve(new Blob())
+        })
+      }).then((blob) => {
+        if (blob.size === 0) return ''
+        return selection.source === 'remote' ? transcribeOnRemoteComputer(selection.node, blob) : transcribeRecording(blob, selection)
+      }),
       cancel: () => {
         detach()
         if (recorder.state === 'recording') recorder.stop()

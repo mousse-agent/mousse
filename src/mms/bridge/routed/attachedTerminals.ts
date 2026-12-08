@@ -58,6 +58,11 @@ interface Terminal {
   initialTimer?: ReturnType<typeof setTimeout>
   exited: boolean
   dropped: boolean
+  /**
+   * No window shows it any more (`detach`): its stream is closed, but where its output and input numbers are is kept,
+   * so a window that reads it again gets only what it missed and types on under the next number.
+   */
+  detached: boolean
   retries: number
   /** The newest input number taken for this terminal. Every call takes the next, so numbers never repeat and never go back. */
   seq: number
@@ -93,6 +98,11 @@ export class AttachedTerminals {
   private readonly terminals = new Map<string, Terminal>()
   /** Streams being closed on the owner: one for the same terminal is not opened until it is done, or the close would catch it. */
   private readonly closing = new Map<string, Promise<void>>()
+  /**
+   * How many times each terminal was detached, read or not when it was: a reply asked for before the newest detach does
+   * not start reading it again. One small number per terminal a window let go of.
+   */
+  private readonly fences = new Map<string, number>()
   private closed = false
 
   constructor(private readonly options: AttachedTerminalsOptions) {}
@@ -102,19 +112,26 @@ export class AttachedTerminals {
   }
 
   /** Terminals that are attached or being, for tests and the device screens. */
-  state(): Array<{ node: NodeId; ptyId: string; attached: boolean; exited: boolean }> {
+  state(): Array<{ node: NodeId; ptyId: string; attached: boolean; exited: boolean; detached: boolean }> {
     return [...this.terminals.values()].map((term) => ({
       node: term.node,
       ptyId: term.ptyId,
       attached: !!term.handle,
-      exited: term.exited
+      exited: term.exited,
+      detached: term.detached
     }))
+  }
+
+  /** The terminal's detach count now, for a call whose reply may start reading it (`ensure`'s `fence`). */
+  fence(node: NodeId, ptyId: string): number {
+    return this.fences.get(this.key(node, ptyId)) ?? 0
   }
 
   /**
    * Starts reading a terminal's output, unless it already is. Never waits for the stream: the caller has what
    * it asked for, and the output follows. A stream that cannot be attached is looked into, and the terminal is
-   * reported as ended if it is.
+   * reported as ended if it is. With `fence` (`fence()` taken before the call that led here), a terminal detached
+   * since is left alone: the reply is about a tab that has closed.
    */
   ensure(
     node: NodeId,
@@ -122,11 +139,14 @@ export class AttachedTerminals {
     ptyId: string,
     agentId?: string,
     lastSeq?: number,
-    created = false
+    created = false,
+    fence?: number
   ): void {
     if (this.closed) return
     const key = this.key(node, ptyId)
     let term = this.terminals.get(key)
+    if (fence !== undefined && fence !== (this.fences.get(key) ?? 0)) return
+    if (term?.detached) term.detached = false
     if (!term) {
       const botId = terminalOwnerBot(threadId)
       term = {
@@ -140,6 +160,7 @@ export class AttachedTerminals {
         heldChars: 0,
         exited: false,
         dropped: false,
+        detached: false,
         retries: 0,
         // A terminal this computer just opened counts from 0; one found alive counts from where the owner is.
         seq: lastSeq ?? 0,
@@ -151,6 +172,26 @@ export class AttachedTerminals {
     void this.attach(term).catch(() => this.reconcile(term!))
   }
 
+  /**
+   * No window shows the terminal any more, though it keeps running there: its stream is closed and nothing is read
+   * until a window asks about it again (`ensure`). What was delivered and the input numbers stay, so reading it again
+   * repeats nothing and no input number is used twice.
+   */
+  detach(node: NodeId, ptyId: string): void {
+    const key = this.key(node, ptyId)
+    this.fences.set(key, (this.fences.get(key) ?? 0) + 1)
+    const term = this.terminals.get(key)
+    if (!term || term.exited) return
+    term.detached = true
+    // What was kept for the window is delivered now, in order; a window that still shows it needs it.
+    if (term.initial) this.release(term)
+    const held = term.handle
+    term.handle = undefined
+    if (!held) return
+    held.close()
+    this.tellOwnerClosed(term)
+  }
+
   /** The window stopped the terminal (or found it gone): nothing reads it any more. */
   forget(node: NodeId, ptyId: string): void {
     const term = this.terminals.get(this.key(node, ptyId))
@@ -160,7 +201,7 @@ export class AttachedTerminals {
   /** A session with `node` opened: the terminals read there that lost their stream are looked at again. */
   nodeOnline(node: NodeId): void {
     for (const term of this.terminals.values())
-      if (term.node === node && !term.handle && !term.attaching && !term.exited) void this.reconcile(term)
+      if (term.node === node && !term.handle && !term.attaching && !term.exited && !term.detached) void this.reconcile(term)
   }
 
   close(): void {
@@ -192,7 +233,9 @@ export class AttachedTerminals {
           }
         }
       )
-      if (this.closed || term.dropped || term.exited) {
+      // Detached meanwhile and not asked for again: the stream it opened is closed. One asked for again keeps it, so no
+      // close from here reaches the owner after the stream the new reader uses was opened.
+      if (this.closed || term.dropped || term.exited || term.detached) {
         handle.close()
         this.tellOwnerClosed(term)
         return
@@ -234,7 +277,7 @@ export class AttachedTerminals {
    * that this device may no longer have (its switch went off, it was blocked), is reported ended.
    */
   private async reconcile(term: Terminal): Promise<void> {
-    if (this.closed || term.dropped || term.exited || term.attaching) return
+    if (this.closed || term.dropped || term.exited || term.detached || term.attaching) return
     let alive = false
     try {
       const read = await this.options.client.call(term.node, term.botId !== undefined ? 'pty.bot.isAlive' : 'pty.isAlive', {
@@ -258,7 +301,7 @@ export class AttachedTerminals {
     term.retries += 1
     const timer = setTimeout(
       () => {
-        if (this.closed || term.dropped || term.exited || term.handle || term.attaching) return
+        if (this.closed || term.dropped || term.exited || term.detached || term.handle || term.attaching) return
         void this.attach(term).catch(() => this.reconcile(term))
       },
       (this.options.retryMs ?? 1000) * term.retries

@@ -1,7 +1,7 @@
 import type { NodeId } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
 import type { RemoteBotChatListener, RemoteBotChats } from './RemoteBotChats'
-import { qualifyBotResult } from './botIds'
+import { qualifyBotResult, type BotIdsHere } from './botIds'
 import { readBotTalkRow, type BotTalkUsage, type BotTalkUsageEvent } from '../../../shared/bots/personal/talkUsage'
 
 /** The events a window hears of a bot of another computer while it shows its chat, named as this computer names it. */
@@ -17,6 +17,8 @@ export interface AttachedBotsOptions {
   onChange(listener: () => void): () => void
   /** Tells this computer's windows. */
   emit(type: AttachedBotEvent, data: Record<string, unknown>): void
+  /** How this computer names the computers the bot's computer names (`qualifyBotResult`). */
+  here?(): BotIdsHere
 }
 
 interface Held {
@@ -167,8 +169,8 @@ export class AttachedBots {
         held.rows = told?.rows
         this.emitUsage(held)
       },
-      message: (message) => this.options.emit('bots.message', { botId: qualified, message: qualifyBotResult(node, message) as Record<string, unknown> }),
-      row: (bot) => this.options.emit('bots.changed', { botId: qualified, bot: qualifyBotResult(node, { ...bot, id: qualified }) as Record<string, unknown> }),
+      message: (message) => this.options.emit('bots.message', { botId: qualified, message: qualifyBotResult(node, message, this.options.here?.()) as Record<string, unknown> }),
+      row: (bot) => this.options.emit('bots.changed', { botId: qualified, bot: qualifyBotResult(node, { ...bot, id: qualified }, this.options.here?.()) as Record<string, unknown> }),
       // The stream opened, or opened again: a window that shows the chat reads it again, for what came while it was shut.
       snapshot: () => this.options.emit('bots.changed', { botId: qualified, reread: true }),
       delta: (type, data) => {
@@ -179,6 +181,7 @@ export class AttachedBots {
           this.options.emit('bots.reply', {
             botId: qualified,
             messageId: data.messageId,
+            ...(typeof data.botMessageActivationId === 'string' ? { botMessageActivationId: data.botMessageActivationId } : {}),
             role: data.role,
             ...(typeof data.kind === 'string' ? { kind: data.kind } : {}),
             ...(typeof data.text === 'string' ? { text: data.text } : {}),

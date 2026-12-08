@@ -1,6 +1,6 @@
 {
   "name": "mousse",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Electron orchestrator for vibe coding with CLI agents",
   "author": "RYSPA",
   "engines": {
@@ -244,7 +244,9 @@
       "out/main/threadDbWorker.js",
       "out/cli/threadDbWorker.js",
       "out/main/usageHistoryWorker.js",
-      "out/cli/usageHistoryWorker.js"
+      "out/cli/usageHistoryWorker.js",
+      "out/main/lanFrontWorker.cjs",
+      "out/cli/lanFrontWorker.cjs"
     ],
     "npmRebuild": false,
     "extraResources": [

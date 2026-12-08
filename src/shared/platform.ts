@@ -36,7 +36,7 @@ export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRu
   | RemoteDevicesMethod
   | SecretMethod
   | ComputerUseMethod
-  | SourceControlMethod | 'projects.setSettings' | 'projects.open'
+  | SourceControlMethod | 'projects.setSettings' | 'projects.quickActions' | 'projects.open'
   | BugReportMethod
   | 'workflows.list' | 'workflows.get' | 'workflows.getRevision' | 'workflows.create'
   | 'workflows.saveDraft' | 'workflows.publish' | 'workflows.archive' | 'workflows.unarchive'
@@ -52,7 +52,7 @@ export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRu
   | 'skills.importPackage' | 'skills.exportPackage'
   | 'mcp.create' | 'mcp.update' | 'mcp.read' | 'mcp.enable' | 'mcp.delete'
   | 'mcp.testConnection' | 'mcp.beginAuth' | 'mcp.cancelAuth' | 'mcp.revokeAuth'
-  | 'orchestrator.sendAccepted' | 'runs.resumeNow' | 'runs.cancelPause' | 'threads.goal' | 'threads.setHidden' | 'threads.chainHold'
+  | 'orchestrator.sendAccepted' | 'computers.threadFiles' | 'runs.resumeNow' | 'runs.cancelPause' | 'threads.goal' | 'threads.setHidden' | 'threads.chainHold'
   | 'threads.dismissArchiveKept'
   | 'ownerAddress.set' | 'ownerAddress.shown'
 

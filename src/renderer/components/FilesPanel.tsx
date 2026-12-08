@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import Editor, { type BeforeMount, type OnMount } from '@monaco-editor/react'
 import type { Monaco } from '@monaco-editor/react'
 import type { editor } from 'monaco-editor'
-import { AlertTriangle, ArrowShrink, ChevronRight, Code2, Eye, Maximize, Search, WrapText, X } from '../lib/icons'
+import { AlertTriangle, ArrowShrink, ChevronRight, Code2, Eye, FolderOpen, Maximize, Search, WrapText, X } from '../lib/icons'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import { useCommand } from '../commands/commandRegistry'
 import { remoteFilesRoot, useFilesRoot } from '../hooks/useActiveProjectPath'
@@ -22,13 +22,16 @@ import { fileTabTarget, fileWorkspaceScope, useFileWorkspaceStore, type FileTabT
 import { SerializedAutosave, normalizeWorkspacePath, reconcileExternalContent } from '../utils/fileWorkspace'
 import { isAssetView, isBinaryContent, isDocumentView, languageForPath, viewKindForPath, type FileViewKind } from '../utils/fileEditor'
 import { DocumentViewer } from './documents/DocumentViewer'
-import { applyEditorTheme, MOUSSE_EDITOR_THEME } from '../utils/monacoTheme'
+import { applyEditorTheme, MOUSSE_EDITOR_THEME, prepareFileEditor } from '../utils/monacoTheme'
 import { MarkdownDocumentEditor } from './editors/MarkdownDocumentEditor'
+import { clampReadingZoom, parseReadingMargin, parseReadingZoom, READING_MARGIN_SIZE, stepReadingZoom } from './editors/markdownReading'
+import { MarkdownReadingMenu } from './MarkdownReadingMenu'
 import type { MarkdownEditorViewMode } from './editors/markdownEditorState'
 import { FileTree, FileTreeToolbar } from './FileTree'
 import { FileTreeMemories } from './fileTreeState'
 import { FilesPathBar, type FilesPlaceItem } from './FilesPathBar'
 import { fileLocation, filesBrowseRoot, isAbsolutePath, joinFolder, normalizeFolderPath, pathInside, resolveTypedPath, samePath } from '../utils/filesBrowse'
+import { fileNameOf } from './bots/imageSources'
 import { absoluteFilesPath } from '../utils/fileReference'
 import { FilesSearchField, FilesSearchResults, useFilesSearch, type FilesSearchOpenRequest } from './FilesSearch'
 import { openLineDetail, type FilesSearchMode } from './filesSearchState'
@@ -181,16 +184,22 @@ function assetSignature(data: ArrayLike<number>, mimeType: string): string {
   return `${mimeType}:${data.length}:${hash}`
 }
 
-/** An on/off choice kept in this computer's storage under `key`; a new key reads its own stored value. */
-function useStoredFlag(key: string, fallback: boolean): [boolean, (value: boolean) => void] {
-  const [chosen, setChosen] = useState<Record<string, boolean>>({})
-  const stored = window.localStorage.getItem(key)
-  const value = chosen[key] ?? (stored === null ? fallback : stored === '1')
-  const set = useCallback((next: boolean) => {
-    window.localStorage.setItem(key, next ? '1' : '0')
+/** A choice kept in this computer's storage under `key`, or null when none is stored; a new key reads its own. */
+function useStoredText(key: string): [string | null, (value: string) => void] {
+  const [chosen, setChosen] = useState<Record<string, string>>({})
+  const value = chosen[key] ?? window.localStorage.getItem(key)
+  const set = useCallback((next: string) => {
+    window.localStorage.setItem(key, next)
     setChosen((current) => ({ ...current, [key]: next }))
   }, [key])
   return [value, set]
+}
+
+/** An on/off choice kept in this computer's storage under `key`. */
+function useStoredFlag(key: string, fallback: boolean): [boolean, (value: boolean) => void] {
+  const [stored, setStored] = useStoredText(key)
+  const set = useCallback((next: boolean) => setStored(next ? '1' : '0'), [setStored])
+  return [stored === null ? fallback : stored === '1', set]
 }
 
 /** The folders and name of an open file, from the thread's folder name down; an absolute path is named in full. */
@@ -241,7 +250,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const deactivateFile = useFileWorkspaceStore((s) => s.deactivateFile)
   const openPaths = workspace?.openPaths ?? []
   const selectedPath = workspace?.activePath ?? null
-  const { root: filesRoot, loading: filesRootLoading, unavailable: filesRootUnavailable } = useFilesRoot()
+  const { root: filesRoot, loading: filesRootLoading, unavailable: filesRootUnavailable } = useFilesRoot(showing)
   // A thread of another computer shows its own folder; so does an app whose main process cannot browse others yet.
   const remote = Boolean(thread?.node) || typeof window.mousse.fs.listDrives !== 'function'
   // Where the person went in this panel, per thread; a thread they never moved in follows its own folder.
@@ -270,6 +279,15 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const [markdownViews, setMarkdownViews] = useState<Record<string, MarkdownEditorViewMode>>({})
   /** The file tree beside an open file. Off by default: the file gets the panel's whole width. */
   const [wordWrap, setWordWrap] = useStoredFlag(profilePreferenceKey(profileId, 'mousse:files-word-wrap'), true)
+  const [storedReadingZoom, setStoredReadingZoom] = useStoredText(profilePreferenceKey(profileId, 'mousse:files-markdown-zoom'))
+  const [storedReadingMargin, setStoredReadingMargin] = useStoredText(profilePreferenceKey(profileId, 'mousse:files-markdown-margin'))
+  const readingZoom = parseReadingZoom(storedReadingZoom)
+  const readingMargin = parseReadingMargin(storedReadingMargin)
+  const setReadingZoom = (zoom: number) => setStoredReadingZoom(String(clampReadingZoom(zoom)))
+  // Ctrl and the wheel step from the zoom of this render; one stable callback keeps the preview's listener in place.
+  const stepZoomRef = useRef<(direction: 1 | -1) => void>(() => {})
+  stepZoomRef.current = (direction) => setReadingZoom(stepReadingZoom(readingZoom, direction))
+  const onReadingZoomStep = useCallback((direction: 1 | -1) => stepZoomRef.current(direction), [])
   /** Images show at their own size instead of fitted to the panel. */
   const [imageActualSize, setImageActualSize] = useState(false)
   const [imageSizes, setImageSizes] = useState<Record<string, { width: number; height: number }>>({})
@@ -714,13 +732,14 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       if (remote) {
         // A thread of another computer: its folder comes from that computer (`files.root` answers a window there only),
         // which reads and saves files inside that folder only.
-        const found = await remoteFilesRoot(ownerProfileId, targetThreadId!)
+        // A retired worktree comes back there only for a file inside it.
+        const found = await remoteFilesRoot(ownerProfileId, targetThreadId!, (folder) => !outsideFolder(linkedPath, folder))
         if (!stillCurrent()) return
         const computer = (targetThread?.node && useComputersStore.getState().byNode[targetThread.node]?.name) || UNKNOWN_COMPUTER_NAME
         const refusal = !found.root
           ? { message: `The thread’s folder on ${computer} is unavailable.`, detail: found.unavailable ? ipcErrorLine(found.unavailable) : undefined }
           : outsideFolder(linkedPath, found.root)
-            ? { message: `This file is outside the thread’s folder on ${computer}.`, detail: linkedPath }
+            ? { message: `${fileNameOf(linkedPath)} is outside the thread’s folder. Open it on ${computer}.`, detail: linkedPath }
             : null
         if (refusal) {
           showToast({ key: 'remote-file-link', tone: 'error', ...refusal })
@@ -960,13 +979,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const beforeMount: BeforeMount = (monaco) => {
     monacoRef.current = monaco
     setAvailableLanguageIds(new Set(monaco.languages.getLanguages().map((language) => language.id)))
-    applyEditorTheme(monaco)
-    // The editor sees one file, not its project: every import and outside name would be marked as an error.
-    // Syntax errors still show.
-    const typescript = monaco.languages.typescript
-    for (const defaults of [typescript?.typescriptDefaults, typescript?.javascriptDefaults]) {
-      defaults?.setDiagnosticsOptions({ ...defaults.getDiagnosticsOptions(), noSemanticValidation: true })
-    }
+    prepareFileEditor(monaco)
   }
   const onMount: OnMount = (instance, monaco) => {
     editorRef.current = instance
@@ -1015,11 +1028,20 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     else setPreview((state) => ({ ...state, [selectedKey]: next }))
   }
   const showsSource = ready && rendered !== true && !isAssetView(selected!.kind)
+  const readsMarkdown = rendered === true && selected?.kind === 'markdown'
   const imageSize = selected?.kind === 'image' && selectedKey ? imageSizes[selectedKey] : undefined
   const selectedLocation = selected && !selected.target.root && isAbsolutePath(selected.target.path)
     ? selected.target.path : selectedPath
   const crumbPath = selectedLocation ? normalizeWorkspacePath(selectedLocation, filesRoot) : null
   const crumbs = crumbPath ? fileCrumbs(crumbPath, filesRoot) : []
+  const fullPath = selectedLocation && !isAbsolutePath(selectedLocation) && filesRoot ? absoluteFilesPath(selectedLocation, filesRoot) : selectedLocation
+  // Only a file of this computer can be shown in its folder.
+  const folderPath = !remote && fullPath && isAbsolutePath(fullPath) ? normalizeFolderPath(fullPath) : null
+  const showInFolder = () => {
+    if (!folderPath) return
+    void window.mousse.localFiles.showInFolder(folderPath).catch((error: unknown) =>
+      showToast({ key: 'files-show-in-folder', tone: 'error', message: ipcErrorLine(error) || 'Couldn’t show the file in its folder.' }))
+  }
 
   if (!showing) return null
 
@@ -1084,7 +1106,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       }}>
         {/* One row: where the file is, then its controls as small icon buttons. */}
         <div className="panel-toolbar files-editor-toolbar">
-          <div className="files-crumbs" title={selectedLocation && !isAbsolutePath(selectedLocation) && filesRoot ? absoluteFilesPath(selectedLocation, filesRoot) : selectedLocation ?? undefined}>
+          <div className="files-crumbs" title={fullPath ?? undefined}>
             {crumbs.map((crumb, index) => <Fragment key={index}>
               {index > 0 && <ChevronRight size={12} className="files-crumb-sep" aria-hidden="true" />}
               <span className={`files-crumb${index === crumbs.length - 1 ? ' current' : ''}`}>{crumb}</span>
@@ -1099,9 +1121,12 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
             {rendered !== null && <BarButton label={rendered ? 'Show source' : 'Show preview'} onClick={() => setRendered(!rendered)}>
               {rendered ? <Code2 size={14} strokeWidth={2} /> : <Eye size={14} strokeWidth={2} />}
             </BarButton>}
-            {showsSource && <BarButton label="Wrap lines" pressed={wordWrap} onClick={() => setWordWrap(!wordWrap)}>
+            {readsMarkdown && <MarkdownReadingMenu zoom={readingZoom} margin={readingMargin}
+              onZoomChange={setReadingZoom} onMarginChange={setStoredReadingMargin} />}
+            {(showsSource || readsMarkdown) && <BarButton label="Wrap lines" pressed={wordWrap} onClick={() => setWordWrap(!wordWrap)}>
               <WrapText size={14} strokeWidth={2} />
             </BarButton>}
+            {folderPath && <BarButton label="Show in folder" onClick={showInFolder}><FolderOpen size={14} strokeWidth={2} /></BarButton>}
             <BarButton label="Close preview" shortcut="Esc" onClick={closePreview}><X size={14} strokeWidth={2} /></BarButton>
           </div>
         </div>
@@ -1141,7 +1166,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           </div>
           : selected && selected.kind === 'video' && selected.assetUrl ? <div className="files-asset-preview files-video-preview"><video key={selected.assetUrl} src={selected.assetUrl} controls playsInline preload="metadata" /></div>
           : selected?.binary ? <div className="files-editor-empty">Binary files cannot be edited.</div>
-          : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} keepModel value={selected.content} readOnly={lacksWorkspaceBinding(selected)} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
+          : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} keepModel value={selected.content} readOnly={lacksWorkspaceBinding(selected)} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} previewZoom={readingZoom} onPreviewZoomStep={onReadingZoomStep} previewMargin={READING_MARGIN_SIZE[readingMargin]} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
           : selected && selected.kind === 'html' && selectedPreview ? <iframe className="files-asset-preview files-html-preview" srcDoc={selected.content} sandbox="" title={`HTML preview: ${selected.path}`} />
           : selected ? <div className="files-monaco-editor"><Editor path={selectedKey ?? selected.path} value={selected.content} language={languageForPath(selected.path, availableLanguageIds)} theme={MOUSSE_EDITOR_THEME} keepCurrentModel beforeMount={beforeMount} onMount={onMount} onChange={(value) => updateContent(value ?? '')} options={{ readOnly: lacksWorkspaceBinding(selected), automaticLayout: true, bracketPairColorization: { enabled: true }, matchBrackets: 'always', minimap: { enabled: false }, lineNumbers: 'on', scrollBeyondLastLine: false, fontFamily: codeFont, ariaLabel: selected.path, fontSize: 13, tabSize: 2, detectIndentation: true, wordWrap: wordWrap ? 'on' : 'off' }} /></div>
           : !filesRoot && !filesRootLoading && (filesRootUnavailable || (!remote && projectId)) ?<div className="files-editor-empty">The thread’s folder is unavailable.</div>

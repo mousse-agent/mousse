@@ -8,6 +8,8 @@ import { useMenuKeyboard } from '../hooks/useMenuKeyboard'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import type { Device } from '../lib/netDevices'
 import { workspaceWithProject, type ComposerWorkspace } from '../lib/newThread'
+import { terminalLocations } from '../lib/folderLabel'
+import { groupProjects } from '../lib/projectGroups'
 import { folderKey } from '../lib/activeProject'
 import { useGitStatus, type GitStatusView } from '../stores/gitStatusStore'
 import { LOCAL_RUN_ON_ID, canPickComputer, menuRowLabel, runOnLabel, runOnRows } from './sideCard/deviceMenu'
@@ -125,15 +127,18 @@ export function ComposerProjectPicker({ projects, workspace, disabled, device, o
   const [opening, setOpening] = useState(false)
   const [remoteDialog, setRemoteDialog] = useState(false)
   const project = projects.find((entry) => entry.id === workspace.projectId)
+  const { groups, groupOf } = useMemo(() => groupProjects(projects), [projects])
+  const selectedGroup = workspace.projectId ? groupOf.get(workspace.projectId) ?? workspace.projectId : ''
   const choices = [
     { id: '', name: 'No project' },
     ...(workspace.projectId && !project ? [{ id: workspace.projectId, name: 'Unavailable project' }] : []),
-    ...projects
+    ...groups.map((group) => group.project)
   ]
-  const selectedIndex = Math.max(0, choices.findIndex((entry) => entry.id === (workspace.projectId ?? '')))
+  const projectName = groups.find((group) => group.id === selectedGroup)?.project.name
+  const selectedIndex = Math.max(0, choices.findIndex((entry) => entry.id === selectedGroup))
   const menu = useAnchoredMenu(disabled || opening, choices.length + 1)
   // Two projects of one name are told apart by their folders.
-  const folders = useMemo(() => sameNamePaths(projects), [projects])
+  const folders = useMemo(() => sameNamePaths(groups.map((group) => group.project)), [groups])
 
   return (
     <div className="new-thread-row new-thread-row-above">
@@ -149,7 +154,7 @@ export function ComposerProjectPicker({ projects, workspace, disabled, device, o
         onKeyDown={menu.triggerKeyDown(selectedIndex)}
       >
         <ProjectIcon project={project} size={14} fallback={<Folder size={14} aria-hidden="true" />} />
-        <span>{project?.name ?? (workspace.projectId ? 'Unavailable project' : 'No project')}</span>
+        <span>{projectName ?? (workspace.projectId ? 'Unavailable project' : 'No project')}</span>
         <ChevronDown size={12} aria-hidden="true" />
       </button>
       {menu.open && (
@@ -170,19 +175,19 @@ export function ComposerProjectPicker({ projects, workspace, disabled, device, o
                 type="button"
                 role="menuitemradio"
                 tabIndex={-1}
-                aria-checked={entry.id === (workspace.projectId ?? '')}
+                aria-checked={entry.id === selectedGroup}
                 className="composer-workspace-menu-item"
                 data-project-id={entry.id}
                 title={'path' in entry ? entry.path : undefined}
                 onClick={() => {
-                  onChange(workspaceWithProject(workspace, entry.id || undefined, projects))
+                  if (entry.id !== selectedGroup) onChange(workspaceWithProject(workspace, entry.id || undefined, projects))
                   menu.close()
                 }}
               >
                 <ProjectIcon project={'path' in entry ? entry : undefined} fallback={<Folder size={16} aria-hidden="true" />} />
                 <span className="composer-workspace-project-name">{entry.name}</span>
                 {folders.has(entry.id) && <span className="composer-workspace-project-folder">{folders.get(entry.id)}</span>}
-                {entry.id === (workspace.projectId ?? '') && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
+                {entry.id === selectedGroup && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
               </button>
             ))}
             <div className="composer-workspace-menu-separator" role="separator" />
@@ -244,9 +249,10 @@ export function AddRemoteProjectDialog({ node, device, projects, onClose }: {
  * Below a new thread's composer: where it runs (computer, then checkout or worktree) on the left;
  * Private and when it archives itself on the right.
  */
-export function ComposerThreadSettings({ workspace, disabled, device, onChange, onPrivateChange, onExpiryChange, readsGit = true }: {
+export function ComposerThreadSettings({ workspace, disabled, device, checkouts, onChange, onPrivateChange, onExpiryChange, readsGit = true }: {
   workspace: ComposerWorkspace
   disabled: boolean
+  checkouts?: readonly Project[]
   /** Off before the window's profile is known (the warm start): the project's Git state is not read, and no branch shows. */
   readsGit?: boolean
   device?: ComposerDeviceProps
@@ -275,6 +281,9 @@ export function ComposerThreadSettings({ workspace, disabled, device, onChange, 
               <span>This computer</span>
             </div>
           )}
+        {checkouts && checkouts.length > 1 && (
+          <ComposerCheckoutPicker checkouts={checkouts} workspace={workspace} disabled={disabled} readsGit={readsGit} onChange={onChange} />
+        )}
         {/* Branches and worktrees are of a Git project: shown once its folder is known to be a repository. */}
         {repo === 'yes' && <ComposerWorkspaceMenu workspace={workspace} git={git} disabled={disabled} onChange={onChange} />}
       </div>
@@ -307,6 +316,69 @@ export function ComposerThreadSettings({ workspace, disabled, device, onChange, 
       </div>
     </div>
   )
+}
+
+function ComposerCheckoutPicker({ checkouts, workspace, disabled, readsGit, onChange }: {
+  checkouts: readonly Project[]
+  workspace: ComposerWorkspace
+  disabled: boolean
+  readsGit: boolean
+  onChange: (workspace: ComposerWorkspace) => void
+}) {
+  const selected = Math.max(0, checkouts.findIndex((checkout) => checkout.id === workspace.projectId))
+  const menu = useAnchoredMenu(disabled, checkouts.length)
+  const folders = terminalLocations(checkouts.map(({ id, path }) => ({ id, cwd: path })))
+  const current = folders[checkouts[selected].id]
+
+  return (
+    <>
+      <button {...menu.triggerProps} type="button"
+        className={`new-thread-chip${menu.open ? ' open' : ''}`}
+        aria-label={`Checkout: ${current.title}`} title={current.title} disabled={disabled}
+        onClick={() => menu.open ? menu.close() : menu.show(selected)} onKeyDown={menu.triggerKeyDown(selected)}
+      >
+        <Folder size={14} aria-hidden="true" />
+        <span>{current.label}</span>
+        <ChevronDown size={12} aria-hidden="true" />
+      </button>
+      {menu.open && (
+        <FloatingPortal>
+          <div ref={menu.menuRef} id={menu.menuId} role="menu" aria-label="Checkouts"
+            className="composer-workspace-menu composer-workspace-project-menu-wide scrollbar-ultra-thin"
+            style={menu.menuStyle} onKeyDown={menu.menuKeyDown}
+          >
+            {checkouts.map((checkout, index) => (
+              <button key={checkout.id} ref={(element) => { menu.itemRefs.current[index] = element }}
+                type="button" role="menuitemradio" tabIndex={-1} aria-checked={index === selected}
+                className="composer-workspace-menu-item" title={checkout.path}
+                onClick={() => {
+                  if (index !== selected) {
+                    const { baseBranch: _previousBranch, ...draft } = workspace
+                    onChange({ ...draft, projectId: checkout.id })
+                  }
+                  menu.close()
+                }}
+              >
+                <Folder size={16} aria-hidden="true" />
+                <span className="composer-workspace-checkout-row">
+                  <span>{folders[checkout.id].label}</span>
+                  <CheckoutDetails checkout={checkout} readsGit={readsGit} />
+                </span>
+                {index === selected && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
+              </button>
+            ))}
+          </div>
+        </FloatingPortal>
+      )}
+    </>
+  )
+}
+
+function CheckoutDetails({ checkout, readsGit }: { checkout: Project; readsGit: boolean }) {
+  const unavailable = checkout.offline || checkout.notShared
+  const branch = useProjectGit(readsGit && !unavailable ? checkout.id : undefined).branches?.current
+  const detail = checkout.offline ? 'Offline' : checkout.notShared ? 'Not shared' : branch
+  return <span className="composer-workspace-menu-hint">{shortenPathMiddle(shortPath(checkout.path), 38)}{detail ? ` · ${detail}` : ''}</span>
 }
 
 /** The project folder's Git state from the shared store (the side card reads the same entry); nothing without a project. */

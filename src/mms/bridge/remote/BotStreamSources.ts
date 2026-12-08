@@ -1,4 +1,5 @@
 import type { BotChatMessage, BotChip, BotSummary } from '../../../shared/bots/personal/chat'
+import type { BotReplyEvent } from '../../../shared/bots/personal/methods'
 import type { BotTalkRow } from '../../../shared/bots/personal/talkUsage'
 import type { BotTalkUsages } from './botTalkUsage'
 import type { ModelListRevisionPort } from './modelListRevision'
@@ -7,7 +8,7 @@ import type { BotReachPort } from '../../protocol/botReachPort'
 import { NetError } from '../../../shared/net'
 import { isBotLevel, type BotLevel } from '../../../shared/net/local'
 import { mmsJson } from './jsonOutput'
-import { fittedBotMessage, fittedBotPage, remoteBotSummary, type RemoteBotMessage, type RemoteBotPage } from './RemoteBots'
+import { fittedBotMessage, fittedBotPage, phoneBotSummary, remoteBotSummary, type RemoteBotMessage, type RemoteBotPage } from './RemoteBots'
 import type { ThreadSourceEvent } from './ThreadStreamAdapter'
 import type { PictureFiles } from '../../bots/chat/messagePictures'
 import { pictureInfos } from '../../pictures/PictureInfos'
@@ -88,11 +89,9 @@ export interface BotStreamEvents {
   'bots.changed': { botId: string; bot: BotStreamRow }
   'bots.activity': { botId: string; activationId: string; chip: BotChip | null; status?: string }
   /**
-   * The bot's chat turn writing its reply, from the bot's home thread: the reply's text so far (`text`, assistant rows
-   * only), or a new message or step there (`added`) that ends the reply shown, and when that message was made (`timestamp`).
-   * Display only, never stored.
+   * The bot's chat turn writing its reply, from the thread where the turn runs. Display only, never stored.
    */
-  'bots.reply': { botId: string; messageId: string; role: string; kind?: string; text?: string; added: boolean; timestamp?: string }
+  'bots.reply': BotReplyEvent
 }
 
 interface Emitter {
@@ -144,10 +143,11 @@ function deviceFiles(service: BotStreamsBotsPort['service'], botId: string): Pic
   return folder ? devicePictureFiles(folder, botId, pictureInfos) : NO_PICTURE_FILES
 }
 
-function rowOf(port: BotStreamsBotsPort, bot: BotSummary): BotFeedRow {
+function rowOf(port: BotStreamsBotsPort, bot: BotSummary, phone: boolean): BotFeedRow {
   const { readSeq, ...telling } = port.feedTelling(bot.id)
   const chip = port.liveActivity(bot.id)?.chip
-  return { ...remoteBotSummary(bot), ...(chip ? { activity: chip } : {}), readSeq, telling }
+  // A phone gets the bot as its lists carry it: only its threads on this computer.
+  return { ...(phone ? phoneBotSummary(bot) : remoteBotSummary(bot)), ...(chip ? { activity: chip } : {}), readSeq, telling }
 }
 
 /** A string's size as the delta encodes it (`canonicalJson` writes a string as `JSON.stringify` does). */
@@ -168,6 +168,15 @@ export function clipped(text: string): string {
   return text.slice(0, last >= 0xd800 && last <= 0xdbff ? low - 1 : low)
 }
 
+/** Whether `reader` is a phone; a reader that can't be told apart now counts as a computer. */
+function isPhone(services: BotStreamsServices, reader: string): boolean {
+  try {
+    return services.botReach?.isPhone?.(reader) === true
+  } catch {
+    return false
+  }
+}
+
 type Source = {
   snapshot(): unknown
   watch(listener: (event: ThreadSourceEvent) => void, onError?: (error: unknown) => void): () => void
@@ -184,7 +193,8 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
     if (port) {
       try {
         const hidden = services.botReach?.hiddenFor(reader)
-        bots = port.service.list().bots.filter((bot) => !hidden?.(bot.id)).map((bot) => rowOf(port, bot))
+        const phone = isPhone(services, reader)
+        bots = port.service.list().bots.filter((bot) => !hidden?.(bot.id)).map((bot) => rowOf(port, bot, phone))
       } catch {
         // Bots that can't be read are listed as none, as the lists do.
         bots = []
@@ -294,7 +304,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       throw new NetError('stream_unknown', 'This bot is gone.')
     }
     const told = talk()
-    return { ...rowOf(bots, summary), ...(told ? { talk: told } : {}) }
+    return { ...rowOf(bots, summary, isPhone(services, reader)), ...(told ? { talk: told } : {}) }
   }
   return {
     snapshot: () => {
@@ -315,11 +325,10 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       let stopped = false
       let pending: ReturnType<typeof setTimeout> | undefined
       let last = ''
-      let home: string | undefined
+      let current: BotStreamRow | undefined
       try {
-        const first = row()
-        last = JSON.stringify(first)
-        home = first.homeThreadId
+        current = row()
+        last = JSON.stringify(current)
       } catch {
         // Read again at the next change.
       }
@@ -332,24 +341,22 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
           else throw error
         }
       }
+      const sendRow = (): void => {
+        pending = undefined
+        if (stopped) return
+        try {
+          current = row()
+        } catch {
+          // A bot deleted meanwhile: the bot's computer ends the stream (`BridgeProfileService`).
+          return
+        }
+        const text = JSON.stringify(current)
+        if (text === last) return
+        last = text
+        send({ type: 'bots.changed', data: { botId, bot: current } satisfies BotStreamEvents['bots.changed'] })
+      }
       const refreshRow = (): void => {
-        if (stopped || pending !== undefined) return
-        pending = setTimeout(() => {
-          pending = undefined
-          if (stopped) return
-          let next: BotStreamRow
-          try {
-            next = row()
-          } catch {
-            // A bot deleted meanwhile: the bot's computer ends the stream (`BridgeProfileService`).
-            return
-          }
-          home = next.homeThreadId ?? home
-          const text = JSON.stringify(next)
-          if (text === last) return
-          last = text
-          send({ type: 'bots.changed', data: { botId, bot: next } satisfies BotStreamEvents['bots.changed'] })
-        }, SETTLE_MS)
+        if (!stopped && pending === undefined) pending = setTimeout(sendRow, SETTLE_MS)
       }
       const changed = (event: { botId?: unknown }): void => {
         if (event?.botId === botId) refreshRow()
@@ -377,7 +384,15 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       }
       const reply = (added: boolean) => (payload: { threadId?: string; message?: { id?: unknown; role?: unknown; kind?: unknown; content?: unknown; hidden?: unknown; timestamp?: unknown } }): void => {
         const message = payload?.message
-        if (!home || payload?.threadId !== home || !message || typeof message.id !== 'string' || message.hidden === true) return
+        if (!payload?.threadId || !message || typeof message.id !== 'string' || message.hidden === true) return
+        // A quick reply can start before the coalesced summary that names its thread.
+        if (pending !== undefined) {
+          clearTimeout(pending)
+          sendRow()
+        }
+        const notice = current?.chat?.fromBot ? current.chat : current?.botMessageChat
+        const botMessageActivationId = payload.threadId === notice?.threadId ? notice.activationId : undefined
+        if (!botMessageActivationId && (current?.chat?.fromBot || payload.threadId !== current?.homeThreadId)) return
         const role = typeof message.role === 'string' ? message.role : ''
         const text = role === 'assistant' && typeof message.content === 'string' ? clipped(message.content) : undefined
         // Only what changes the reply shown: its words, or a new message or step that ends it.
@@ -388,6 +403,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
           data: {
             botId,
             messageId: message.id,
+            ...(botMessageActivationId ? { botMessageActivationId } : {}),
             role,
             ...(typeof message.kind === 'string' ? { kind: message.kind } : {}),
             ...(text !== undefined ? { text } : {}),

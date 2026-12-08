@@ -59,7 +59,8 @@ export const DEFAULT_TERMINAL_ACCESS = false
 export const DEFAULT_EDITOR_ACCESS = false
 /**
  * A new device uses this computer's bots until the owner changes its level. Each bot's Devices starts at this computer
- * alone, so it still reaches no bot until the owner adds it to one.
+ * alone, so a computer still reaches no bot until the owner adds it to one; a phone is put on every bot once when it
+ * joins with bot access on (`offerBotsToPhones`).
  */
 export const DEFAULT_BOT_LEVEL: BotLevel = 'use'
 /** Every device works on threads here until the owner makes it view only (as before the switch existed). */

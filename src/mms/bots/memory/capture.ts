@@ -4,6 +4,7 @@ import { memoryToolOf } from '../../../shared/bots/personal/memory'
 import type { ChatMessage, ThreadData } from '../../../shared/types'
 import type { BotJournal, BotJournalInput, BotStoreTx } from '../seams'
 import { BotJournalError, type BotMemoryStore } from './BotMemoryStore'
+import { readAskComplete } from '../askComplete'
 
 /**
  * Capture (docs/plans/bot-context.md §4): copies the assistant and tool rows of every bot dispatch
@@ -163,7 +164,9 @@ function botRows(message: ChatMessage, ref: BotThreadRef, maskArguments = false,
     return text ? [{ ...base, kind: 'tool_result', sourceKey: key, who: 'tool', external: true, text, json: { tool } }] : []
   }
   const images = message.images?.length ? `\n[${message.images.length} image${message.images.length === 1 ? '' : 's'}]` : ''
-  const text = `${message.content ?? ''}${images}`.trim()
+  // A bot's own words are kept without the ask-complete marker, as its chat shows them (`readAskComplete`).
+  const content = message.role === 'assistant' ? readAskComplete(message.content ?? '').text : message.content ?? ''
+  const text = `${content}${images}`.trim()
   if (!text) return []
   if (message.role === 'assistant') return [{ ...base, kind: 'bot_msg', sourceKey: key, who: 'bot', text }]
   return [{ ...base, kind: 'notice', sourceKey: key, who: 'mousse', text }]

@@ -524,6 +524,11 @@ describe('registration', () => {
 })
 
 describe('wake', () => {
+  it.each(['turn', 'settled', 'archived'] as const)('passes the thread %s condition to the engine', async (on) => {
+    const bots = fakeBots()
+    await bots.call('wake', { brief: 'Report.', thread: 't1', on }, bots.ctx('home', 'a1', ['thread_list', 'thread_read', 'thread_wait']))
+    expect(bots.wakes[0]?.input.event).toEqual({ kind: 'thread', threadId: 't1', on })
+  })
   it.each(['checks', 'review'] as const)('passes the PR %s condition to the engine', async (on) => {
     const bots = fakeBots()
     await bots.call('wake', { brief: 'Report.', pr: 'acme/app#12', on })
@@ -546,7 +551,7 @@ describe('wake', () => {
     expect(bots.wakes.map((entry) => ({ from: entry.from, event: entry.input.event, hours: entry.input.hours }))).toEqual([
       { from: 'a1', event: undefined, hours: undefined },
       { from: 'a1', event: { kind: 'pr', repo: 'acme/app', number: 12 }, hours: 48 },
-      { from: 'a1', event: { kind: 'thread', threadId: 't1' }, hours: undefined }
+      { from: 'a1', event: { kind: 'thread', threadId: 't1', on: 'settled' }, hours: undefined }
     ])
     expect(bots.activity.drain('d1').map((chip) => chip.highlight)).toEqual([expect.any(String), 'when acme/app#12 merges', 'when "Fix login" finishes'])
   })

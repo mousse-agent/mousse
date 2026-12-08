@@ -5,6 +5,7 @@ import { unified } from 'unified'
 import { speakWithLocalStream } from '../readAloud/localEngine'
 import { speakWithProviderStream } from '../readAloud/providerEngine'
 import { useReadAloudStore, type StreamingReadOptions } from '../readAloud/readAloudStore'
+import { speakPiecesOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { markdownToSpeechText, splitSentences, type SpeechPiece } from '../readAloud/speechText'
 
 export interface StreamingSpeaker {
@@ -44,12 +45,29 @@ function hasUnfinishedInline(nodes: readonly PhrasingContent[], text: string, li
   })
 }
 
-/** Keep pipe-delimited headers and lines followed by a possible divider until the table is known. */
+/**
+ * Keep pipe-delimited headers, and lines followed by a possible divider, until the table is known.
+ * A finished line without a pipe cannot become a table header, so it is confirmed at its line break
+ * instead of waiting for the next line's first word.
+ */
 function confirmedTextEnd(markdown: string): number {
   const lineBreak = markdown.lastIndexOf('\n')
   const tail = markdown.slice(lineBreak + 1)
-  if (lineBreak >= 0 && /^[\s>|:+-]*$/.test(tail)) return markdown.lastIndexOf('\n', lineBreak - 1) + 1
+  if (lineBreak >= 0 && /^[\s>|:+-]*$/.test(tail)) {
+    const lineStart = markdown.lastIndexOf('\n', lineBreak - 1) + 1
+    if (tail.trim() || markdown.slice(lineStart, lineBreak).includes('|')) return lineStart
+    return markdown.length
+  }
   return tail.includes('|') ? lineBreak + 1 : markdown.length
+}
+
+/**
+ * Whether the confirmed text after a block ends it for good: a blank line ends any block, and a line
+ * break ends a heading. Its last words are voiced then, even without a closing mark, instead of
+ * waiting for the next block's first word.
+ */
+function blockClosed(node: Paragraph | Heading, after: string): boolean {
+  return /\n[ \t>]*\n/.test(after) || (node.type === 'heading' && after.includes('\n'))
 }
 
 /** The opening words of a reply are voiced before their sentence ends once they make a clause of at least this many words... */
@@ -102,11 +120,12 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
   const stream = new ReadableStream<SpeechPiece>({
     start(controller) { output = controller }
   })
-  const session = useReadAloudStore.getState().startStreaming(key, threadId, (selection, options) => {
+  const session = useReadAloudStore.getState().startStreaming(key, threadId, (route, options) => {
     const pieces = piecesFrom(stream, options.signal)
-    return selection.source === 'local'
-      ? speakWithLocalStream(selection.modelId, pieces, options)
-      : speakWithProviderStream(selection.providerId, selection.modelId, pieces, options)
+    if (route.source === 'remote') return speakPiecesOnRemoteComputer(route.node, pieces, options)
+    return route.source === 'local'
+      ? speakWithLocalStream(route.modelId, pieces, options)
+      : speakWithProviderStream(route.providerId, route.modelId, pieces, options)
   }, lifecycle)
   if (!session) return null
 
@@ -144,7 +163,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
       if (start === undefined || end === undefined || start >= safeEnd) continue
       const sliceEnd = Math.min(end, safeEnd)
       const raw = text.slice(start, sliceEnd)
-      const pending = !blockEnded && (end >= safeEnd || end >= contentEnd)
+      const pending = !blockEnded && (end >= safeEnd || end >= contentEnd) && !blockClosed(node, text.slice(end, safeEnd))
       if (pending && hasUnfinishedInline(node.children, text, sliceEnd)) continue
       // Markdown preparation trims whitespace. Keep the boundary that confirms a terminal mark.
       const prepared = markdownToSpeechText(raw) + (pending && /\s/.test(text[sliceEnd] ?? raw.at(-1) ?? '') ? ' ' : '')
@@ -173,6 +192,9 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
         spokenByBlock.clear()
         previousEnd = 0
         spokenAny = false
+        // Block offsets restart after a tool row. An opening whose block never finished (it became
+        // a table, say) must not trim the next stretch's first sentence.
+        early = null
         return
       }
       markdown += delta

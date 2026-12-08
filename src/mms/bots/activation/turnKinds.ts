@@ -79,6 +79,7 @@ export const BOT_TURN_KINDS: Readonly<Record<BotActivationProvenance, BotTurnRig
   question: CHAT_ACTING,
   job: CHAT_ACTING,
   threadmsg: CHAT_ACTING,
+  // One from the owner's own bot reads as `owner_message` while Mousse's mark on it holds (`BotStore.ownerBotTrust`).
   botmsg: CHAT_ACTING,
   // A held call's result: acts as a chat turn the owner did not start, its threads held to the turn that held the call
   // (`threadsActOf` reads the trigger's `threadsReadOnly`) and its device's limit (`ownerTurn`).

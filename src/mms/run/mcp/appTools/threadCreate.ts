@@ -32,6 +32,9 @@ export function threadCreateTool(kinds: { subagent: MousseTool; thread?: MousseT
     ...(kinds.thread ? { thread: kinds.thread } : {})
   }
   const properties = { subagent: subagentProperties(propertiesOf(kinds.subagent.inputSchema)), thread: propertiesOf(kinds.thread?.inputSchema) }
+  // What the thread kind takes from anyone, a personal bot's own fields included (listed to bots only): a subagent call
+  // that passes one is still a mistake about the kind.
+  const takes = { ...properties, thread: propertiesOf(kinds.thread?.botInputSchema ?? kinds.thread?.inputSchema) }
   const { definition: _definition, ...subagent } = kinds.subagent
   return {
     ...subagent,
@@ -43,7 +46,7 @@ export function threadCreateTool(kinds: { subagent: MousseTool; thread?: MousseT
     ...(kinds.thread ? { botDescription: kinds.thread.botDescription ?? kinds.thread.description, botInputSchema: withThreadKind(kinds.thread.botInputSchema ?? kinds.thread.inputSchema), botClass: kinds.thread.class } : {}),
     describe: () => 'Start a subagent or a thread',
     variants: Object.values(variants) as MousseTool[],
-    variantOf: (args, site) => kindOf(args, site, variants, properties),
+    variantOf: (args, site) => kindOf(args, site, variants, takes),
     handler: () => {
       throw new Error('thread_create runs as the kind its call names (variantOf).')
     }
@@ -74,8 +77,8 @@ function subagentProperties(properties: Record<string, JsonSchema>): Record<stri
  * `delegate_task`'s handler, after the call's authority is checked, in `thread_create`'s words (`delegation.ts`).
  */
 function subagentArgs(args: Record<string, unknown>): Record<string, unknown> | { refused: ToolOutcome } {
-  const { message, ...rest } = args
-  if (message === undefined) return args
+  const { message, notify: _notify, ...rest } = args
+  if (message === undefined) return rest
   if (rest.prompt !== undefined) return { refused: refused('invalid_arguments', 'Give the task once, as message (prompt is its older name).') }
   return { ...rest, prompt: message }
 }
@@ -106,7 +109,9 @@ function kindOf(args: Record<string, unknown>, site: VariantSite, variants: Part
   const other = kind === 'subagent' ? 'thread' : 'subagent'
   // The older names count as their kind's: `prompt` a subagent's, `firstMessage` a thread's.
   const takes = (of: ThreadCreateKind, key: string) => key in properties[of] || key === OLDER_MESSAGE[of]
-  const foreign = Object.keys(args).filter((key) => takes(other, key) && !takes(kind, key))
+  // Subagents always notify the caller when they finish, so passing `notify` on kind "subagent" is a no-op rather than
+  // a kind mismatch (matching `thread_send` to a subagent).
+  const foreign = Object.keys(args).filter((key) => takes(other, key) && !takes(kind, key) && !(kind === 'subagent' && key === 'notify'))
   if (foreign.length) return { refused: refused('invalid_arguments', `${foreign.join(', ')} ${foreign.length === 1 ? 'is' : 'are'} for kind "${other}", not "${kind}".`) }
   const taken = kind === 'subagent' ? subagentArgs(args) : threadArgs(args)
   return 'refused' in taken ? taken as { refused: ToolOutcome } : { tool, args: taken }

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reloadWindow } from '../../src/renderer/services/reloadWindow'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../../src/renderer/stores/filesStore'
-import type { GitThreadHead, Thread } from '../../src/shared/types'
+import type { GitThreadHead, MainView, Thread } from '../../src/shared/types'
 import { ownedTemp } from '../support/tmp'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -125,6 +125,8 @@ async function restoreFileTabs() {
   await useFileWorkspaceStore.persist.rehydrate()
   await mountFiles()
 }
+// A thread opened for the first time starts with an empty side panel, so a test that opens one shows Files in it.
+const filesOpen = { openedSurfaceKinds: ['files'] as MainView[], mainView: 'files' as const }
 const crumbs = () => [...host.querySelectorAll<HTMLButtonElement>('.files-path-crumb')].map((crumb) => crumb.textContent)
 
 function startedThread(id: string): Thread {
@@ -226,7 +228,7 @@ describe('Files panel without an open file', () => {
     const scope = fileWorkspaceScope(useAppStore.getState().profileId, threadId, projectId)
     const legacy = scenario === 'legacy tab reopened after checkout recovery'
     threadFolders[threadId] = checkout
-    useAppStore.setState({ activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId }] })
+    useAppStore.setState({ ...filesOpen, activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId }] })
     if (legacy) useFileWorkspaceStore.setState({ workspaces: { [scope]: { openPaths: [path], activePath: path } } })
     const readFile = vi.fn(async (name: string, _project?: string, _thread?: string | null, root?: string) => {
       if (root !== folder || name !== 'notes.txt') throw new Error('Path is outside the project root')
@@ -265,7 +267,7 @@ describe('Files panel without an open file', () => {
     const worktreeFile = win32.join(worktree, 'notes.txt')
     const disk = new Map([[projectFile, 'same bytes'], [worktreeFile, 'same bytes']])
     threadFolders[threadId] = project
-    useAppStore.setState({ activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId, worktreeEnabled: true }] })
+    useAppStore.setState({ ...filesOpen, activeThreadId: threadId, threads: [{ ...startedThread(threadId), projectId, worktreeEnabled: true }] })
     const target = (path: string, folder?: string) => {
       const root = folder ?? threadFolders[threadId]!
       const file = win32.resolve(root, path)
@@ -577,6 +579,7 @@ describe('the folder the Files tree shows', () => {
     threadFolders[threadId] = project
     threadHeads[threadId] = { own: true, branch: null, generation: 0, lifecycle: 'provisioning' }
     useAppStore.setState({
+      ...filesOpen,
       activeThreadId: threadId,
       threads: [{ ...startedThread(threadId), projectId: 'p1', worktreeEnabled: true }],
       projects: [{ id: 'p1', name: 'Notes', path: project }] as never

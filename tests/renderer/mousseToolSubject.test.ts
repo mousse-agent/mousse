@@ -10,6 +10,24 @@ describe('a Mousse tool row in words', () => {
       failed: "Couldn't withdraw a question",
     })
   })
+
+  // A subagent is started and followed up through the thread tools: its row says subagent, not thread.
+  it.each([
+    ['thread_create', { kind: 'subagent', title: 'API reviewer', prompt: 'Review it' }, 'Starting a subagent in Mousse'],
+    ['delegate_task', { title: 'API reviewer', prompt: 'Review it' }, 'Starting a subagent in Mousse'],
+    ['create_subagent', { name: 'API reviewer', task: 'Review it' }, 'Starting a subagent in Mousse'],
+    ['thread_send', { subagent: 'API reviewer', content: 'Fix it' }, 'Messaging a subagent in Mousse'],
+    ['thread_wait', { delegationId: 'd1' }, 'Waiting for a subagent in Mousse'],
+    ['thread_stop', { subagent: 'API reviewer' }, 'Stopping a subagent in Mousse'],
+    ['thread_create', { kind: 'thread', projectId: 'p1', title: 'Fix login' }, 'Creating a thread in Mousse'],
+    ['thread_create', { projectId: 'p1', title: 'Fix login' }, 'Creating a thread in Mousse'],
+    ['thread_send', { threadId: 't1', content: 'Any news?' }, 'Messaging a thread in Mousse'],
+    // Arguments not in yet, or cut to fit when saved.
+    ['thread_create', undefined, 'Creating a thread in Mousse'],
+    ['thread_create', { truncated: true, preview: '{"kind":"subagent"' }, 'Creating a thread in Mousse'],
+  ])('%s %j reads "%s"', (tool, input, running) => {
+    expect(mousseToolLabels(tool, input).running).toBe(running)
+  })
 })
 
 describe('what a Mousse tool row names', () => {

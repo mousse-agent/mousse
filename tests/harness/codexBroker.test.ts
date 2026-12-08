@@ -9,6 +9,7 @@ import { isChatgptTokenArgv, runChatgptToken } from '../../src/cli/fastpath/chat
 import { ChatGptTokenBroker, writeWithDeadline, type ChatGptTokenBrokerOptions } from '../../src/mms/harness/vendors/codex/broker'
 import { encodeTokenRequest, parseTokenRequest } from '../../src/mms/harness/vendors/codex/tokenProtocol'
 import { chatgptTokenCommand } from '../../src/mms/run/mcp/attachment'
+import { HEADLESS_DISPLAY_SWITCHES } from '../../src/shared/headlessSwitches'
 
 const repoRoot = resolve(__dirname, '..', '..')
 const brokers: ChatGptTokenBroker[] = []
@@ -279,6 +280,33 @@ describe('the token helper', () => {
   it('names the helper command for Codex', () => {
     expect(chatgptTokenCommand('ep', 'id', { command: 'mousse', args: ['--cli'], env: { MOUSSE_CLI: '1' } }))
       .toEqual({ command: 'mousse', args: ['--cli', 'engine', 'chatgpt-token', 'ep', 'id'], env: { MOUSSE_CLI: '1' } })
+  })
+
+  it.each([
+    { name: 'packaged Linux', platform: 'linux', prefix: ['--cli', ...HEADLESS_DISPLAY_SWITCHES] },
+    { name: 'packaged Windows', platform: 'win32', prefix: ['--cli'] },
+    { name: 'development Electron', defaultApp: true, prefix: ['app-entry', '--cli'] },
+    { name: 'MOUSSE_CLI_PATH override', override: 'custom-mousse', prefix: [] }
+  ])('sets the token helper arguments for $name', ({ platform = 'linux', defaultApp = false, override, prefix }) => {
+    vi.stubGlobal('process', {
+      ...process,
+      platform,
+      defaultApp,
+      versions: { ...process.versions, electron: 'test' },
+      argv: [process.execPath, 'app-entry'],
+      env: { ...process.env, MOUSSE_CLI_PATH: override, ELECTRON_RUN_AS_NODE: undefined }
+    })
+    let launch: ReturnType<typeof chatgptTokenCommand>
+    try {
+      launch = chatgptTokenCommand('ep', 'id')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(launch).toEqual({
+      command: override ?? process.execPath,
+      args: [...prefix, 'engine', 'chatgpt-token', 'ep', 'id'],
+      env: override ? {} : { MOUSSE_CLI: '1' }
+    })
   })
 
   it('loads nothing from the app: its import graph holds only Node built-ins', () => {

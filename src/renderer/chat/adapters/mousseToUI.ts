@@ -1,5 +1,6 @@
 import { streamingAppletPresentation } from '../../components/applets/streamPresentation'
 import type { ChatMessage, TurnEnd } from '../../../shared/types'
+import { handedFilesOf } from '../../../shared/handedFiles'
 import { agentMessageWords } from '../../../shared/agentMessageWords'
 import type { UIMessage } from 'ai'
 import { isToolTimelineMessage, RESTART_INTERRUPTED_TEXT, TURN_STOPPED_TEXT } from '../../../shared/types'
@@ -11,7 +12,7 @@ import {
   parseUserMessageContent,
 } from '../../utils/messageAttachments'
 import { commandLabel, knownToolName, normalizeToolName, type AgentActivityItem } from '../../../shared/agentActivity'
-import { nativeSubagentInput } from './nativeSubagents'
+import { nativeSubagentInput, nativeSubagentProviders } from './nativeSubagents'
 import { subagentToolOfRecord } from '../../../shared/subagentTools'
 import { mousseServerToolOf } from '../../../shared/harness/mcpNames'
 import { splitExitCode } from '../components/agent-elements/utils/bash-output'
@@ -107,7 +108,7 @@ function commandResult(output: string, exitCode: number | null | undefined): { s
 }
 
 /** The card a typed item draws as, with the input and output that card reads; undefined for a generic or unknown kind. */
-function activityPart(msg: ChatMessage, activity: AgentActivityItem): PartShape | undefined {
+function activityPart(msg: ChatMessage, activity: AgentActivityItem, nativeProvider?: string): PartShape | undefined {
   const running = activity.status === 'running'
   switch (activity.kind) {
     case 'command': {
@@ -182,7 +183,7 @@ function activityPart(msg: ChatMessage, activity: AgentActivityItem): PartShape 
       return {
         type: isTask ? 'tool-Task' : 'tool-Agent',
         // The task id and the background flag let the card follow a background agent to its end.
-        input: compact(nativeSubagentInput(activity)),
+        input: compact(nativeSubagentInput(activity, nativeProvider)),
         output: running
           ? undefined
           : withInterruption(activity, compact({ totalDurationMs: activity.durationMs, summary: activity.summary, startedAt: activity.startedAt, endedAt: activity.endedAt })),
@@ -287,12 +288,12 @@ const FILE_ARG_KEYS = ['file_path', 'path', 'filePath', 'file']
 const OTHER_FILE_ARG_KEYS = ['absolute_path', 'AbsolutePath', 'TargetFile', 'target_file', 'notebook_path']
 
 /** The tool part of a timeline tool row. */
-function toolPart(msg: ChatMessage, toolCallId: string): Record<string, unknown> {
+function toolPart(msg: ChatMessage, toolCallId: string, nativeProvider?: string): Record<string, unknown> {
   const toolCall = msg.toolCall!
   const activity = msg.activity
 
   // A typed item names its card; a generic or unknown kind goes the way an untyped row does.
-  const typed = activity ? activityPart(msg, activity) : undefined
+  const typed = activity ? activityPart(msg, activity, nativeProvider) : undefined
   // Mousse's own subagent tools get one row type whatever runtime called them; whether a row
   // becomes a card is decided where the subagent list is known (the renderer shell).
   const subagentTool = subagentToolOfRecord({
@@ -436,6 +437,7 @@ function turnEndOf(msg: ChatMessage): TurnEnd | undefined {
 
 export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSenders): UIMessage[] {
   const out: UIMessage[] = []
+  const nativeProviders = nativeSubagentProviders(messages)
   // Typed items: each item's parent, and the message a subagent's nested work belongs to.
   const parentOf = new Map<string, string | undefined>()
   const subagentRoots = new Map<string, UIMessage>()
@@ -505,7 +507,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
 
     if (isToolTimelineMessage(msg) && msg.toolCall) {
       const activity = msg.activity
-      const part = toolPart(msg, msg.id)
+      const part = toolPart(msg, msg.id, nativeProviders.get(msg.id))
       // When a generic call (an MCP tool) started and when its result arrived: one that waits on the person
       // (`secret_request`) waited that long. A subagent's call joins its root's message below, so the message's own
       // time is not the call's. Typed cards keep their shape.
@@ -639,11 +641,16 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
       }
     }
 
+    // Files the turn handed the person (`files_attach`) follow the reply's words as chips.
+    const handed = msg.role === 'assistant' ? handedFilesOf(msg.handedFiles) : []
+    // Its id is the reply's, which a read of a file on another computer names (`thread.handedFile`).
+    const handedPart = handed.length ? [{ type: 'data-handed-files', id: msg.id, data: handed } as unknown as UIMessage['parts'][number]] : []
+
     // Only durable, completed assistant references become executable presentation.
     if (msg.role === 'assistant' && !msg.streaming && !msg.incomplete && msg.presentationParts?.length) {
-      base.parts = msg.presentationParts.map(part => part.type === 'text'
+      base.parts = [...msg.presentationParts.map(part => part.type === 'text'
         ? { type: 'text', text: part.text }
-        : { type: 'data-applet', data: part.reference }) as UIMessage['parts']
+        : { type: 'data-applet', data: part.reference }), ...handedPart] as UIMessage['parts']
       out.push(base)
       lastAssistantText = null
       continue
@@ -689,7 +696,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     const settleNotice = msg.role === 'user' && msg.settleNotice?.length ? msg.settleNotice : undefined
     if (settleNotice) base.metadata = { ...(base.metadata as object | undefined), settleNotice }
     if (msg.role === 'assistant' && msg.scheduledRun) base.metadata = { ...(base.metadata as object | undefined), scheduledRun: msg.scheduledRun }
-    if (!displayText.trim() && !msg.images?.length && extraFiles.length === 0 && references.length === 0 && !subagentNotice && !backgroundNotice && !settleNotice) {
+    if (!displayText.trim() && !msg.images?.length && extraFiles.length === 0 && references.length === 0 && !subagentNotice && !backgroundNotice && !settleNotice && !handed.length) {
       continue
     }
     // Fold exact-duplicate consecutive assistant text (provider double-adds,
@@ -700,6 +707,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
       !msg.streaming &&
       displayText.trim() &&
       !msg.images?.length &&
+      !handed.length &&
       lastAssistantText &&
       !lastAssistantText.streaming &&
       lastAssistantText.text === displayText.trim()
@@ -745,6 +753,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
         ...(mimeType ? { mediaType: mimeType, mimeType } : {}),
       } as unknown as UIMessage['parts'][number])
     }
+    parts.push(...handedPart)
     base.parts = parts
     out.push(base)
     // Track for exact-duplicate folding; anything else resets the run.

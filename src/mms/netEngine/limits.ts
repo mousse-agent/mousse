@@ -112,6 +112,13 @@ export interface EngineLimits {
   helperUpResetMs: number
   /** Exits in a row, each before `helperUpResetMs`, after which the status says the helper keeps stopping. */
   helperFastExits: number
+  /**
+   * The first wait before networking that could not open this computer's network key (the keyring locked, or not
+   * reachable yet) tries again; each failure in a row doubles it.
+   */
+  keyRetryFirstMs: number
+  /** The longest wait between those tries: once reached, it tries this often until the key opens. */
+  keyRetryMaxMs: number
   /** How long a helper asked to shut down has before it is killed. */
   helperShutdownGraceMs: number
   /** How much of what the helper (or its first-run `init`) wrote on stderr is kept, from the end, for the status. */
@@ -302,6 +309,8 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   helperRestartMaxMs: 5 * 60_000,
   helperUpResetMs: 60_000,
   helperFastExits: 3,
+  keyRetryFirstMs: 15_000,
+  keyRetryMaxMs: 5 * 60_000,
   helperShutdownGraceMs: 3_000,
   helperStderrMaxBytes: 4096,
   helperStderrDrainMs: 500,
@@ -389,6 +398,8 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   helperRestartMaxMs: 'MOUSSE_NET_ENGINE_HELPER_RESTART_MAX_MS',
   helperUpResetMs: 'MOUSSE_NET_ENGINE_HELPER_UP_RESET_MS',
   helperFastExits: 'MOUSSE_NET_ENGINE_HELPER_FAST_EXITS',
+  keyRetryFirstMs: 'MOUSSE_NET_ENGINE_KEY_RETRY_FIRST_MS',
+  keyRetryMaxMs: 'MOUSSE_NET_ENGINE_KEY_RETRY_MAX_MS',
   helperShutdownGraceMs: 'MOUSSE_NET_ENGINE_HELPER_SHUTDOWN_GRACE_MS',
   helperStderrMaxBytes: 'MOUSSE_NET_ENGINE_HELPER_STDERR_MAX_BYTES',
   helperStderrDrainMs: 'MOUSSE_NET_ENGINE_HELPER_STDERR_DRAIN_MS',
@@ -506,6 +517,9 @@ export function readEngineLimits(env: NodeJS.ProcessEnv): {
   if (limits.helperRestartFirstMs > limits.helperRestartMaxMs)
     for (const key of ['helperRestartFirstMs', 'helperRestartMaxMs'] as const)
       keep(key, 'makes the first restart wait longer than the longest')
+  if (limits.keyRetryFirstMs > limits.keyRetryMaxMs)
+    for (const key of ['keyRetryFirstMs', 'keyRetryMaxMs'] as const)
+      keep(key, 'makes the first wait for the network key longer than the longest')
   if (limits.refusedStreamRetryFirstMs > limits.refusedStreamRetryMaxMs)
     for (const key of ['refusedStreamRetryFirstMs', 'refusedStreamRetryMaxMs'] as const)
       keep(key, 'makes the first wait for a refused stream longer than the longest')

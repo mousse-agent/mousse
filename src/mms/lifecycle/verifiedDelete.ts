@@ -359,6 +359,8 @@ function blobIdOf(bytes: Buffer, objectFormat: 'sha1' | 'sha256'): string {
 export async function walkOwnedContentAsync(root: string, skipRootGit = false, options: WalkOptions & {
   /** False: files are not read, and their digest is empty; only their kind, size and mode are listed. */
   digests?: boolean
+  /** Paths below `root` (`a/b`) that are neither listed nor entered: rebuildable folders the caller deletes as they are. */
+  skip?: ReadonlySet<string>
   /** Filled with the identity (`identityOf`) of every folder walked, by `resolve`d path. */
   folders?: Map<string, string>
 } = {}): Promise<ContentEntry[]> {
@@ -392,9 +394,10 @@ export async function walkOwnedContentAsync(root: string, skipRootGit = false, o
     reading.add(task)
   }
   const walk = async (path: string, stat: Stats, depth: number): Promise<void> => {
+    const rel = relative(root, path).split('\\').join('/')
+    if (rel && options.skip?.has(rel)) return
     if (depth > 64 || entries.length >= limits.entries) throw new Error('Owned content exceeds bounded inventory limits')
     if (stat.dev !== rootStat.dev) throw new Error('Owned content crosses a filesystem boundary')
-    const rel = relative(root, path).split('\\').join('/')
     if (stat.isSymbolicLink()) {
       const target = Buffer.from(await readlink(path, { encoding: 'buffer' }))
       const entry: ContentEntry = { path: rel, kind: 'link', digest: hash(target.toString('utf8')), bytes: stat.size, mode: stat.mode, ...(options.objectFormat ? { blob: blobIdOf(target, options.objectFormat) } : {}) }

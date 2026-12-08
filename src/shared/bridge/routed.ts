@@ -12,7 +12,8 @@
  */
 import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
-import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE } from './threadFiles'
+import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE, ROUTED_VIDEO_FILES_SINCE } from './threadFiles'
+import { REPLY_IMAGE_MARKUP_SINCE } from '../replyImages'
 
 /** What a row acts on. */
 export type RoutedTarget =
@@ -84,6 +85,12 @@ export interface RoutedRow {
    * not durable, so a lost reply is answered by sending the same number again, never by a fresh request.
    */
   sequenced?: true
+  /**
+   * A change kept nowhere and safe to send again as it is, so it stays out of the ledger like a read: a thread browser's
+   * hold (renewed every few seconds and answered with where it is) and its input (each carries its own number, which the
+   * browser applies once), as a bot's browser's are.
+   */
+  live?: true
   /** Only a call that names an absolute `path` of the owner (`projects.open`, a clone's folder, browsing folders) may. */
   absolutePath?: true
   /**
@@ -141,8 +148,10 @@ export const ROUTED_SEND_WINDOW_KEY = 'window'
 /** Optional behavior an older owner can omit while still providing its original answer. */
 export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'sourceControl.clone': ['checkoutLink'],
-  // An owner from before `agentBot` labels a bot's message as any agent's.
-  'orchestrator.send': [ROUTED_SEND_WINDOW_KEY, 'agentBot', 'agentChain'],
+  // An owner from before `agentBot` labels a bot's message as any agent's. One from before `spoken` replies as to a
+  // typed message, as an older daemon here does. One from before Steer with the message takes the message alone, and
+  // the router then asks it to send that message now (`ThreadRouter`), told by `RoutedCallOptions.onDropped`.
+  'orchestrator.send': [ROUTED_SEND_WINDOW_KEY, 'agentBot', 'agentChain', 'spoken', 'steer', 'steerRunId'],
   // An owner from before it shows every thread; it never had a way to hide one. One from before `subagent` records the
   // thread as one an agent started, without saying it is that agent's subagent.
   'threads.create': ['hidden', 'subagent'],
@@ -157,6 +166,8 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   'providers.events': ['ack'],
   // An owner from before it answers with the whole history, which the window then summarizes itself.
   'actions.list': ['view'],
+  // An owner from before it offers a new chat's personal skills only, not its project's.
+  'composer.options': ['projectId'],
   'git.status': GIT_READ,
   'git.diff': GIT_READ,
   'git.log': GIT_READ,
@@ -183,6 +194,21 @@ export const ROUTED_AGENT_KEY = 'agent'
 export const ROUTED_AGENT_THREAD_MODEL_SINCE = 4
 
 /**
+ * The schedule tools of an agent on another computer, on that computer's jobs (`schedule_*`): the rows that take `agent`
+ * and the version of each that added it. That computer runs its own schedule tools for the agent, with the rules they
+ * have for an agent there. `scheduled.list` is an agent's only (a window lists automations with `automations.list`), so
+ * it takes the mark from its first version. Apart from `ROUTED_AGENT_METHODS`, as `ROUTED_AGENT_ARCHIVE_SINCE` is.
+ */
+export const ROUTED_AGENT_SCHEDULE_METHODS: Readonly<Record<string, number>> = Object.freeze({
+  'scheduled.list': 1,
+  'scheduled.create': 2,
+  'scheduled.update': 2,
+  'scheduled.run': 2,
+  'scheduled.pause': 2,
+  'scheduled.delete': 2
+})
+
+/**
  * The rows of a remote subagent's calls that take `agent`, and the version of each that added it: a computer that has them
  * all takes a subagent's calls marked (`takesAgentMark`). `threads.archive` takes it too, apart (`ROUTED_AGENT_ARCHIVE_SINCE`).
  */
@@ -204,6 +230,16 @@ export const ROUTED_AGENT_METHODS: Readonly<Record<string, number>> = Object.fre
  * an older owner is stopped by the caller after that many minutes instead.
  */
 export const ROUTED_DEADLINE_KEY = 'deadlineMinutes'
+/**
+ * The version of `orchestrator.send` that added a person's Steer (`steer`, `steerRunId`) and `spoken`. An owner from before
+ * it is sent the message without them (`ROUTED_DROPPABLE_KEYS`), and then asked to send it now (`ThreadRouter`), as windows
+ * here did before.
+ */
+export const ROUTED_SEND_STEER_SINCE = 13
+
+/** Keys of a routed send that only a person's (a window's) message carries: an agent's marked send never does. */
+export const ROUTED_SEND_PERSON_KEYS: readonly string[] = ['steer', 'steerRunId', 'spoken']
+
 /** The version of `orchestrator.send` that added `deadlineMinutes`. */
 export const ROUTED_DEADLINE_SINCE = 8
 
@@ -213,6 +249,13 @@ export const ROUTED_DEADLINE_SINCE = 8
  * other marked call. A caller checks this version before an agent's archive and never sends one to an older owner.
  */
 export const ROUTED_AGENT_ARCHIVE_SINCE = 2
+
+/**
+ * The version of `thread.fork` that takes `agent`: `thread_fork` of a thread there by an agent on another computer, which
+ * that computer records as started by that agent and holds to its "agents may work here" setting. Apart from
+ * `ROUTED_AGENT_METHODS`, as `ROUTED_AGENT_ARCHIVE_SINCE` is; a caller never sends an agent's fork to an older owner.
+ */
+export const ROUTED_AGENT_FORK_SINCE = 3
 
 /** What the `agent` key carries. */
 export interface RoutedAgentMark {
@@ -357,14 +400,23 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'thread.messageImage': read('thread', ['threadId', 'messageId', 'queueItemId', 'index'], {
     required: ['index']
   }),
-  // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces: only one the named reply's own text
-  // shows, of a picture type, and only bytes that read as that picture (`handlers.ts`, `thread.replyImage`).
+  // A picture file a reply shows by its path (`![…](C:\…\shot.png)`, and from `REPLY_IMAGE_MARKUP_SINCE` an HTML or
+  // reference-style picture too), in pieces: only one the named reply's own text shows, of a picture type, and only
+  // bytes that read as that picture (`handlers.ts`, `thread.replyImage`).
   'thread.replyImage': read('thread', ['threadId', 'messageId', 'src', 'offset', 'length'], {
-    required: ['messageId', 'src']
+    required: ['messageId', 'src'],
+    version: REPLY_IMAGE_MARKUP_SINCE
   }),
   // A file in the thread's attachment folder (pasted here, or sent with a message from another device), in pages:
   // only a file directly in that folder, never through a link, never SVG (`bridge/routed/threadFiles.ts`).
   'thread.attachedFile': read('thread', ['threadId', 'path', 'offset'], { required: ['path'], absolutePath: true }),
+  // A file a reply hands the person (`files_attach`), in pieces: found only by the stored reply and the file's id, never
+  // by a path, and read only while its path still leads to that file (`handedFiles/read.ts`).
+  'thread.handedFile': read('thread', ['threadId', 'messageId', 'fileId', 'offset', 'length'], {
+    required: ['messageId', 'fileId']
+  }),
+  // Whether each file a reply hands is as handed, changed since, or no longer there, for its chips.
+  'thread.handedFileStates': read('thread', ['threadId', 'messageId'], { required: ['messageId'] }),
   'orchestrator.isTurnActive': read('thread', ['threadId']),
   'orchestrator.contextUsage': read('thread', ['threadId', 'draftInput', 'mode']),
   'orchestrator.pendingQuestions': read('thread', ['threadId']),
@@ -415,8 +467,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   }),
   // A file the thread's agent wrote, wherever it is on the owner (the changed-files summary under a turn opens it), so
   // `path` may be absolute: only a path the thread's own Edit and Write calls name, never one on a network share, in a
-  // folder of sign-ins and keys, or in Mousse's data folders outside the thread's own folder (`handlers.ts`).
-  'review.turnFile': read('thread', ['threadId', 'path'], { required: ['path'], absolutePath: true }),
+  // folder of sign-ins and keys, or in Mousse's data folders outside the thread's own folder (`handlers.ts`). `read`
+  // asks for less (`kind`: no diff) or a plain file's content (`file`) (`TurnFileRead`).
+  'review.turnFile': read('thread', ['threadId', 'path', 'read'], { required: ['path'], absolutePath: true, version: 2, since: { read: 2 } }),
   'git.status': read('folder', [...FOLDER, ...GIT_READ], gitReadV2),
   // How far the branch and its upstream are apart on the remote now, read on the computer that has the folder.
   'git.checkUpstream': read('folder', [...FOLDER]),
@@ -445,6 +498,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   ),
   'pullRequests.get': read('folder', [...FOLDER, 'branch', 'force']),
   'pullRequests.detail': read('folder', [...FOLDER, 'number', 'force'], { required: ['number'] }),
+  // A GitHub pull request a message of the thread links (a chat link), read with this computer's GitHub login, so a
+  // private one the person's own login there can read opens on another computer too. Only one the thread's own messages
+  // link: a window of another computer reads no other pull request through this login (`handlers.ts`).
+  'pullRequests.view': read('thread', ['threadId', 'host', 'nameWithOwner', 'number', 'force'], {
+    required: ['host', 'nameWithOwner', 'number']
+  }),
   'pullRequests.baseBranches': read('folder', [...FOLDER]),
   'pullRequests.mergeMethod': read('folder', [...FOLDER]),
   'pullRequests.watchStatus': read('thread', ['threadId']),
@@ -477,6 +536,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     owned: { runId: 'workflowRun' },
     routeOnly: ['threadId']
   }),
+  // A thread agent's browser without a window (`shared/browser/threadView.ts`): its state as view `viewId` sees it.
+  // Its pictures are not here: they travel on a view stream of their own (`RemoteThreadBrowsers`), held to this row.
+  'browser.view.get': read('thread', ['threadId', 'viewId'], { via: 'domain' }),
   // Terminals: all of them are also behind the device's terminal switch on the owner. Output is not here: it travels
   // on the terminal's own stream (`routed.stream.open { kind: 'terminal' }`), one record per chunk.
   'pty.list': read('thread', ['threadId'], { terminal: true }),
@@ -499,6 +561,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['ptyId'],
     owned: { ptyId: 'pty' }
   }),
+  // An agent's `terminal_read` of a thread there: the owner lists the thread's terminals and cuts one's page as its own
+  // tool does, with its own secrets hidden, so only that page crosses. Behind the terminal switch, as every output read.
+  'pty.agentRead': read('thread', ['threadId', 'terminalId', 'lines', 'before'], { terminal: true }),
   'pty.bot.isAlive': read('bot', ['botId', 'ptyId'], { terminal: true, required: ['botId', 'ptyId'], owned: { ptyId: 'pty' } }),
   'pty.bot.outputSince': read('bot', ['botId', 'ptyId', 'afterSequence'], {
     terminal: true,
@@ -530,7 +595,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       ROUTED_DEADLINE_KEY,
       ROUTED_AGENT_BOT_KEY,
       ROUTED_AGENT_CHAIN_KEY,
-      ROUTED_FILES_KEY
+      ROUTED_FILES_KEY,
+      'steer',
+      'steerRunId',
+      'spoken'
     ],
     // Version 3: `refuseWhilePaused`, a parent's follow-up to a subagent, which a thread paused by a usage limit refuses.
     // Version 4: `conversationBranchId`, the branch an edited prompt must land on.
@@ -541,7 +609,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     // Version 9: `agentBot`, the personal bot that sent an agent's message (`ROUTED_AGENT_BOT_KEY`).
     // Version 10: `agentChain`, the sender's chain: past the limit the message is held there (`ROUTED_AGENT_CHAIN_KEY`).
     // Version 11: `files`, documents and other files sent with the message, which may be staged (`bridge/threadFiles.ts`).
-    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: 11, since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'] } }
+    // Version 12: `files` may hold short videos (MP4, M4V, MOV, WebM, OGV), with the same limits; same keys.
+    // Version 13: a person's Steer goes with the message (`steer`, `steerRunId`: it joins the running turn, or the one being
+    // set up, as a window's send there does), and `spoken`, a voice chat's message whose reply is read aloud. A window's
+    // keys only: never with `agent` (`ROUTED_SEND_PERSON_KEYS`).
+    { required: ['content'], owned: { steerRunId: 'run' }, ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_SEND_STEER_SINCE, since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'], steer: ROUTED_SEND_STEER_SINCE, steerRunId: ROUTED_SEND_STEER_SINCE, spoken: ROUTED_SEND_STEER_SINCE } }
   ),
   // Version 3 (both): `agent`, an agent's steer or Stop (`ROUTED_AGENT_KEY`).
   'orchestrator.steer': chat(
@@ -588,10 +660,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   }),
   // Version 3: `agent`, a message an agent queues (`ROUTED_AGENT_KEY`).
   // Version 4: `files`, as `orchestrator.send` version 11.
+  // Version 5: `files` may hold short videos, as `orchestrator.send` version 12; same keys.
   'queue.enqueue': chat(
     'thread',
     ['threadId', 'content', 'mode', 'images', 'requestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, ROUTED_FILES_KEY],
-    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: 4, since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'] } }
+    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_VIDEO_FILES_SINCE['queue.enqueue'], since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'] } }
   ),
   'queue.edit': chat(
     'thread',
@@ -712,10 +785,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.setExpiry': write('thread', ['threadId', 'expiresAt', 'stopsRun']),
   // Version 2: `sideChat`, a side chat of the thread. An owner from before it would fork a plain thread, so a side chat
   // is refused there as needing an update (`RoutedClient.unsupportedKey`), never sent without the key.
+  // Version 3: `agent`, an agent's fork (`ROUTED_AGENT_FORK_SINCE`): the fork is that agent's there. Never a side chat.
   'thread.fork': write(
     'thread',
-    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom', 'sideChat'],
-    { threadIds: ['sourceThreadId'], version: 2, since: { sideChat: 2 } }
+    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom', 'sideChat', ROUTED_AGENT_KEY],
+    { threadIds: ['sourceThreadId'], version: 3, since: { sideChat: 2, [ROUTED_AGENT_KEY]: 3 } }
   ),
   'thread.mergeBack': write('thread', ['forkThreadId', 'clientRequestId'], {
     threadIds: ['forkThreadId']
@@ -855,6 +929,20 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['ptyId', 'seq'],
     owned: { ptyId: 'pty' }
   }),
+  // A thread agent's browser: the device's hold of it, and the numbered input of that hold. Neither is kept in the ledger:
+  // a hold is renewed every few seconds and answered with where it is, and each input carries its own number, which the
+  // browser applies once (`WatchedBrowser.send`).
+  'browser.view.hold': write('thread', ['threadId', 'viewId', 'request'], { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
+  'browser.view.send': write('thread', ['threadId', 'viewId', 'holdId', 'inputs'], { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'inputs'] }),
+  // The files a person chose in the calling computer's own file dialog for the page's file picker, under the device's
+  // hold: sent as a message's `files` are (staged when large, the same limits and types), kept in the thread's attachment
+  // folder, and answered with a one-time token for that hold. It writes files, so it goes through the ledger. It starts
+  // at version 2 so that, like every staged row, an owner at version 1 is never sent `stagedValues`.
+  'browser.view.files': write('thread', ['threadId', 'viewId', 'holdId', ROUTED_FILES_KEY, ROUTED_STAGED_KEY], {
+    via: 'domain',
+    required: ['viewId', 'holdId', ROUTED_FILES_KEY],
+    ...staging([ROUTED_FILES_KEY])
+  }),
   // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, which the owner
   // resolves and makes itself. The caller names the bot and nothing else about where or how it runs: no folder,
   // command, shell arguments or variables. The rest is a thread's terminal's, held to the bot's terminals instead of a
@@ -901,7 +989,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     }
   ),
   'projects.rename': write('project', ['projectId', 'name'], { required: ['name'] }),
-  'projects.setSettings': write('project', ['projectId', 'model', 'worktreeEnabled', 'repositories']),
+  'projects.setSettings': write('project', ['projectId', 'model', 'worktreeEnabled', 'repositories', 'permissionMode', 'quickAction'], { version: 2, since: { permissionMode: 2, quickAction: 2 } }),
+  'projects.quickActions': read('project', ['projectId']),
   'projects.pin': write('project', ['projectId', 'pinned']),
   'projects.remove': write('project', ['projectId']),
   // Trust this repository's Git settings: its own filters (git-crypt, a local Git LFS) as they are now are the person's, and
@@ -923,9 +1012,13 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     since: { checkoutLink: 2 }
   }),
   'projects.match': read('computer', ['roots', 'remotes'], { via: 'backend', required: ['roots'] }),
-  'composer.options': read('computer', ['threadId'], { via: 'backend' }),
+  // Version 2: `projectId`, the project a new chat there is drafted in, whose skills it then offers too. An owner from
+  // before it is asked without it and offers its personal skills only (`ROUTED_DROPPABLE_KEYS`).
+  'composer.options': read('computer', ['threadId', 'projectId'], { via: 'backend', version: 2, since: { projectId: 2 } }),
   // `provider` filters the agent logs (`agent` on the Hub/phone API) so it does not collide with `ROUTED_AGENT_KEY`.
   'usage.history': read('computer', ['range', 'timeZone', 'provider'], { via: 'backend', required: ['range'] }),
+  // The Usage page's Limit trends of another computer: the 5-hour and weekly readings it kept, as its own page draws them.
+  'providers.limitTrends': read('computer', ['range'], { required: ['range'] }),
   'projects.list': read('computer', []),
   'threads.list': read('computer', ['projectId']),
   // Version 2: `perThread`, one message hit per thread (the sidebar's filter on another computer). Version 3:
@@ -1030,22 +1123,61 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // bound to (or added by) a private thread. Adding or editing one starts turns on the owner, so it is chat, like a
   // send; the owner holds the job's ceiling to the limit it set for the calling computer.
   'automations.list': read('computer', [], { via: 'domain' }),
-  'scheduled.create': chat('computer', ['input'], { required: ['input'] }),
-  'scheduled.update': chat('computer', ['id', 'patch'], { required: ['id', 'patch'] }),
-  'scheduled.run': chat('computer', ['id'], { required: ['id'] }),
-  'scheduled.pause': write('computer', ['id', 'reason', 'until'], { required: ['id'] }),
+  // Version 2 of create, update, run, pause and delete: `agent`, an agent's schedule tool (`ROUTED_AGENT_SCHEDULE_METHODS`).
+  // A marked create takes the tool's arguments as `input`, and a marked update as `patch`. An owner from before it is
+  // never sent one (`RoutedClient.unsupportedKey`): an agent's change is never made as a person's.
+  'scheduled.list': read('computer', [ROUTED_AGENT_KEY], { required: [ROUTED_AGENT_KEY] }),
+  'scheduled.create': chat('computer', ['input', ROUTED_AGENT_KEY], { required: ['input'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.update': chat('computer', ['id', 'patch', ROUTED_AGENT_KEY], { required: ['id', 'patch'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.run': chat('computer', ['id', ROUTED_AGENT_KEY], { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.pause': write('computer', ['id', 'reason', 'until', ROUTED_AGENT_KEY], { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
   'scheduled.resume': write('computer', ['id'], { required: ['id'] }),
-  'scheduled.delete': write('computer', ['id'], { required: ['id'] })
+  'scheduled.delete': write('computer', ['id', ROUTED_AGENT_KEY], { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  // Keep and Resend are answered by the owner: Keep removes the end there, and Resend replays a request whose stored
+  // body never leaves it (the caller names the delivery only). Resend starts a run, so it is chat, like Run now.
+  'automations.keep': write('computer', ['jobId'], { via: 'domain', required: ['jobId'] }),
+  'automations.request.resend': chat('computer', ['jobId', 'occurrenceId'], { via: 'domain', required: ['jobId', 'occurrenceId'] }),
+  // The inbox stays with the computer that ran the runs: another computer reads its runs, Needs you and Tuning notes
+  // (only those of automations it may see, `automationInboxForComputer`) and resolves, calibrates and undoes there, by
+  // the run's or note's qualified id. Undo names the run whose Resolve the window offered: the owner takes back its last
+  // Resolve only when it is that run's, and one the caller may see.
+  'automations.inbox.list': read('computer', [], { via: 'domain' }),
+  'automations.inbox.counts': read('computer', [], { via: 'domain' }),
+  'automations.inbox.resolve': write('computer', ['runId'], { via: 'domain', required: ['runId'] }),
+  'automations.inbox.undo': write('computer', ['runId'], { via: 'domain' }),
+  'automations.inbox.calibrate': write('computer', ['runId', 'kind'], { via: 'domain', required: ['runId', 'kind'] }),
+  'automations.tuning.remove': write('computer', ['noteId'], { via: 'domain', required: ['noteId'] })
 } as Record<string, RoutedRow>)
 
-/** The routed rows that name one automation (a scheduled job) of the owner by `id`. */
-export const ROUTED_JOB_METHODS: readonly string[] = [
-  'scheduled.update',
-  'scheduled.run',
-  'scheduled.pause',
-  'scheduled.resume',
-  'scheduled.delete'
-]
+/**
+ * The routed rows that name one automation (a scheduled job) of the owner, and the key that holds its id. The owner
+ * answers each only for an automation it lets another computer see (`OwnerRoutes.assertAutomation`).
+ */
+export const ROUTED_JOB_ID_KEYS: Readonly<Record<string, 'id' | 'jobId'>> = {
+  'scheduled.update': 'id',
+  'scheduled.run': 'id',
+  'scheduled.pause': 'id',
+  'scheduled.resume': 'id',
+  'scheduled.delete': 'id',
+  'automations.keep': 'jobId',
+  'automations.request.resend': 'jobId'
+}
+
+/**
+ * Those that name it by `id`. A `jobId` is an id key the router unqualifies with every other (`unqualifyRoutedParams`);
+ * a bare `id` is not, so the router reads these itself.
+ */
+export const ROUTED_JOB_METHODS: readonly string[] = Object.keys(ROUTED_JOB_ID_KEYS).filter((method) => ROUTED_JOB_ID_KEYS[method] === 'id')
+
+/**
+ * The routed inbox rows that name a run or a Tuning note of the owner, and the key that holds its id. The owner answers
+ * each only for a run (or a note) of an automation it lets another computer see (`OwnerRoutes.assertInboxEntry`).
+ */
+export const ROUTED_INBOX_ID_KEYS: Readonly<Record<string, 'runId' | 'noteId'>> = {
+  'automations.inbox.resolve': 'runId',
+  'automations.inbox.calibrate': 'runId',
+  'automations.tuning.remove': 'noteId'
+}
 
 /** A refusal of the owner, with the code and details the owner's own window would show. */
 export interface RoutedRefusal {
@@ -1128,6 +1260,7 @@ export const ROUTED_LARGE_READS: readonly string[] = [
   'thread.messages',
   'thread.messageImage',
   'thread.replyImage',
+  'thread.handedFile',
   'thread.changesSince',
   'files.read',
   'files.readAsset',
@@ -1386,10 +1519,6 @@ export interface RoutedLocalRule {
  */
 export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
-    methods: ['pullRequests.view'],
-    reason: 'Reads a GitHub pull request linked in a chat message through this computer’s GitHub CLI without binding to a remote project folder.'
-  },
-  {
     methods: ['git.heads'],
     reason: 'The sidebar batches IDs owned by its local profile. Remote workspaces are looked up individually on their owners.'
   },
@@ -1408,6 +1537,16 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     methods: ['threads.focus'],
     reason:
       'A window asks its own daemon to keep a thread of another computer in view; the router answers it.'
+  },
+  {
+    methods: ['computers.threadFiles'],
+    reason:
+      'A window asks its own computer what a message to a thread of another computer may carry as files; the router answers it from that computer\'s versions.'
+  },
+  {
+    methods: ['pty.detach'],
+    reason:
+      'A window stops this computer reading a terminal it found on another computer; the router closes the stream and the terminal keeps running there.'
   },
   {
     methods: ['threads.reorder', 'projects.reorder'],
@@ -1472,10 +1611,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Cua Driver is found and installed on the computer itself; only a person at a window of that computer installs software.'
   },
   {
-    methods: ['automations.keep'],
-    reason: 'Keep is answered on the computer that holds the automation.'
-  },
-  {
     methods: ['secrets.requests.list', 'secrets.requests.answer', 'secrets.requests.useSaved', 'secrets.requests.decline', 'secrets.list', 'secrets.delete', 'secrets.keepPasted'],
     reason: 'A secret an agent asks for is typed and kept on the computer that runs the thread; only /secform sends one there (secrets.share).'
   },
@@ -1484,16 +1619,12 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A bug report is drafted, filed and kept on the computer whose window shows it, with that computer’s logs and GitHub login.'
   },
   {
-    methods: ['automations.request.resend', 'automations.keys.list', 'automations.keys.set'],
-    reason: 'A request’s stored payload and the saved keys stay on the computer that runs the automation.'
+    methods: ['automations.keys.list', 'automations.keys.set'],
+    reason: 'The saved keys stay on the computer that runs the automation, and are typed into a window there.'
   },
   {
     methods: ['automations.drafts.turnOn', 'automations.drafts.discard', 'automations.drafts.create', 'automations.drafts.answered', 'automations.drafts.setWho', 'automations.drafts.nextWho', 'automations.manager.thread', 'automations.manager.turn'],
     reason: 'Drafts and the Automation manager’s thread belong to the computer whose manager wrote them; Turn on happens there.'
-  },
-  {
-    methods: ['automations.inbox.list', 'automations.inbox.counts', 'automations.inbox.resolve', 'automations.inbox.undo', 'automations.inbox.calibrate', 'automations.tuning.remove'],
-    reason: 'The inbox (runs, Needs you and Tuning notes) is kept by the computer that runs the automations, and read and changed there.'
   },
   {
     methods: ['providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.move'],

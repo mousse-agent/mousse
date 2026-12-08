@@ -36,6 +36,7 @@ import { BugReportDialogHost } from './components/bugReports/BugReportDialog'
 import { useBugReportStore } from './stores/bugReportStore'
 import { ThreadRenameDialog } from './components/ThreadRenameDialog'
 import { showThreadToast, watchOpenedThreadToasts } from './lib/threadToasts'
+import { showLocalOnlyRefusal } from './lib/actionToast'
 import { watchDeletedShownThread } from './lib/leaveDeletedThread'
 
 import { openSurface } from './lib/surfaces'
@@ -298,8 +299,7 @@ export default function App() {
       useAppStore.setState({
         sidebarAnimations: settings?.experimental?.sidebarAnimations !== false,
         newChatAnimations: settings?.experimental?.newChatAnimations !== false,
-        shimmerAnimations: settings?.experimental?.shimmerAnimations !== false,
-        hidePermissionsWhileRunning: settings?.experimental?.hidePermissionsWhileRunning !== false
+        shimmerAnimations: settings?.experimental?.shimmerAnimations !== false
       })
     }
     const finishHydration = (): void => {
@@ -535,6 +535,8 @@ export default function App() {
       window.mousse.app.onOpenThread(applyIfCurrent((threadId: string) => void selectThread(threadId))),
       // A thread the person is not looking at finished, needs them, or stopped.
       window.mousse.app.onThreadToast(applyIfCurrent(showThreadToast)),
+      // A call of this window that named a thread of another computer reached something that happens only there.
+      window.mousse.app.onLocalOnlyRefusal(applyIfCurrent(showLocalOnlyRefusal)),
       watchOpenedThreadToasts(),
       // The shown thread deleted anywhere (here, another window, the CLI, its expiry, its parent's delete): leave it.
       watchDeletedShownThread()
@@ -756,7 +758,7 @@ export default function App() {
 
         <aside
           ref={sidebarRef}
-          className={`sidebar${!panelShown ? ' sidebar-full' : ''}`}
+          className={`sidebar${!panelShown ? ' sidebar-full' : ''}${panelClosing ? ' sidebar-panel-closing' : ''}`}
           style={layoutMode === 'chats' && !botThread ? { display: 'none' } : undefined}
         >
           {inboxThread && <RunStrip />}

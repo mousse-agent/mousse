@@ -8,6 +8,28 @@
 /** Frame length and the largest shift searched for a better join, in seconds. */
 const FRAME_SECONDS = 0.03
 const SEARCH_SECONDS = 0.012
+/**
+ * The search tries every fourth shift, then the shifts around the best of those, for about a
+ * quarter of the work, which matters where it runs on the page's own thread. Speech's strongest
+ * components repeat over dozens of samples, so this usually finds the best join; a sharp click
+ * can be missed and joined less smoothly, which does not change what is said.
+ */
+const COARSE_STEP = 4
+
+/**
+ * Kokoro's own speed control drops words when it speeds up: it shortens every sound and rounds
+ * the shortest ones away, so a segment loses its first word and short words such as "and", "a" and
+ * "the", and at 2x whole clauses. Played back through speech recognition, a reply lost 9 words at
+ * 1.5x and 26 at 2x this way, and none at either speed when voiced at 1x and stretched. Kokoro
+ * therefore voices at no more than this pace, and `stretchSpeech` makes up the rest.
+ */
+export const KOKORO_MAX_MODEL_SPEED = 1
+
+/** The pace a model voices at, at most `maxModelSpeed`, and the factor `stretchSpeech` applies after it. */
+export function splitSpeed(speed: number, maxModelSpeed: number): { model: number; stretch: number } {
+  const model = Math.min(speed, maxModelSpeed)
+  return { model, stretch: speed / model }
+}
 
 /** `samples` played `speed` times as fast (`speed` above 1 shortens it), at the same pitch. */
 export function stretchSpeech(samples: Float32Array, sampleRate: number, speed: number): Float32Array {
@@ -31,15 +53,26 @@ export function stretchSpeech(samples: Float32Array, sampleRate: number, speed: 
       const wanted = Math.round(index * half * speed)
       // What the previous frame would have played next, to be matched over the overlap.
       const reference = previous + half
-      let bestScore = -Infinity
-      start = Math.min(Math.max(wanted, 0), samples.length - frame)
-      for (let candidate = Math.max(0, wanted - search); candidate <= Math.min(samples.length - frame, wanted + search); candidate += 1) {
+      const similarity = (candidate: number): number => {
         let score = 0
         for (let offset = 0; offset < half; offset += 2) score += samples[candidate + offset] * samples[reference + offset]
+        return score
+      }
+      const lowest = Math.max(0, wanted - search)
+      const highest = Math.min(samples.length - frame, wanted + search)
+      let bestScore = -Infinity
+      start = Math.min(Math.max(wanted, 0), samples.length - frame)
+      const consider = (candidate: number): void => {
+        const score = similarity(candidate)
         if (score > bestScore) {
           bestScore = score
           start = candidate
         }
+      }
+      for (let candidate = lowest; candidate <= highest; candidate += COARSE_STEP) consider(candidate)
+      const coarse = start
+      for (let candidate = Math.max(lowest, coarse - COARSE_STEP + 1); candidate <= Math.min(highest, coarse + COARSE_STEP - 1); candidate += 1) {
+        if (candidate !== coarse) consider(candidate)
       }
     }
     for (let offset = 0; offset < frame && start + offset < samples.length; offset += 1) {

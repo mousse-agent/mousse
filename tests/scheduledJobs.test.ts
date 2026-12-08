@@ -1368,15 +1368,20 @@ describe('ScheduledJobService concurrency and occurrences', () => {
       const archived = due('Archived target', { threadId: archivedThread.id })
       const orphan = due('Orphaned', { createdBy: { threadId: 'deleted-thread' } })
       const fine = due('Fine', { createdBy: { threadId: live.id } })
+      // An agent on another computer made it from a thread there, which this computer does not keep (#2202).
+      const remote = due('Made from another computer', { createdBy: { threadId: 'nod_11111111111111111111111111:far-thread', node: 'nod_11111111111111111111111111' } })
       service.start()
       await vi.waitFor(() => expect(store.getJob(fine.id)?.lastStatus, store.getJob(fine.id)?.lastError).toBe('ok'))
+      await vi.waitFor(() => expect(store.getJob(remote.id)?.lastStatus, store.getJob(remote.id)?.lastError).toBe('ok'))
       await vi.waitFor(() => {
         expect(store.getJob(archived.id)?.state).toBe('paused')
         expect(store.getJob(orphan.id)?.state).toBe('paused')
       })
       expect(store.getJob(archived.id)?.pausedReason).toBe('Its thread was archived')
       expect(store.getJob(orphan.id)?.pausedReason).toBe('The thread that created it was deleted')
-      expect(runner).toHaveBeenCalledTimes(1)
+      // The live creator's job and the one made from another computer ran; the others did not.
+      expect(runner).toHaveBeenCalledTimes(2)
+      expect(store.getJob(remote.id)?.state).not.toBe('paused')
     })
   })
 

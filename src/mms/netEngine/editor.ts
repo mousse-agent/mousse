@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { NetError } from '../../shared/net/errors'
 import type { NodeId } from '../../shared/net'
 import { validateWireMessage } from '../../shared/net/schemas'
-import type { TunnelReason } from '../../shared/net/tunnel'
+import type { TunnelKind, TunnelReason } from '../../shared/net/tunnel'
 import type { TunnelMessage } from '../../shared/net/wire'
 import type { SessionState, SessionTunnelPort, TunnelLink } from '../net/contracts'
 import { systemClock } from '../net/clock'
@@ -14,6 +14,7 @@ import { findSshdHelper } from '../net/editor/endpoint/windowsHost'
 import { EditorTunnels, type EditorTunnelOptions } from '../net/editor/tunnel'
 import type { NetRuntime } from '../net/NetService'
 import { engineControl, engineLimits } from './limits'
+import { LoopbackTunnels, type LoopbackLink } from './loopback'
 import type { EngineClient } from './session/client'
 import { Channel, type EngineConnection, type EngineStream } from './session/transport'
 
@@ -33,9 +34,12 @@ import { Channel, type EngineConnection, type EngineStream } from './session/tra
 
 /** One side of an engine pairing as a tunnel link sees it: a client opens tunnel streams, a host only accepts them. */
 interface LinkEnd {
-  open?(): EngineStream
+  /** Opens a tunnel's stream; a `loopback` tunnel's travels in the bulk class, behind calls and terminals. */
+  open?(kind: TunnelKind): EngineStream
   isOpen(): boolean
   onClosed(listener: () => void): () => void
+  /** The other computer's hello said `loopback-tunnel` (a client link only). */
+  saysLoopback?(): boolean
 }
 
 interface Held {
@@ -53,7 +57,7 @@ interface Held {
  * link (this computer opens tunnels to the other) rides the pairing's current outbound client; a host link (the other
  * computer opens tunnels here) is one inbound connection, and remembers the grant it was opened under.
  */
-export class EngineTunnelLink implements TunnelLink {
+export class EngineTunnelLink implements LoopbackLink {
   readonly peer: TunnelLink['peer']
   private readonly held = new Map<string, Held>()
   constructor(
@@ -73,6 +77,9 @@ export class EngineTunnelLink implements TunnelLink {
   supportsTunnels(): boolean {
     return true
   }
+  supportsLoopback(): boolean {
+    return this.end.saysLoopback?.() === true
+  }
   onClosed(listener: (error?: Error) => void): () => void {
     return this.end.onClosed(() => listener())
   }
@@ -83,7 +90,7 @@ export class EngineTunnelLink implements TunnelLink {
       // A credit or a close for a tunnel whose stream already ended has nobody to reach.
       if (message.t !== 'tunnel.open' || !this.end.open) return
       if (!this.end.isOpen()) throw new NetError('peer_offline')
-      held = this.listen(new Channel(this.end.open()), message.tunnel)
+      held = this.listen(new Channel(this.end.open(message.kind)), message.tunnel)
     }
     if (!held.channel.isOpen()) {
       if (message.t === 'tunnel.open') throw new NetError('peer_offline')
@@ -208,6 +215,8 @@ export interface EngineEditorRights {
   workOnThreads(): boolean
   /** "Editor connections from this device". */
   editor(node: NodeId): boolean
+  /** The device may work on threads and open terminals here ("Work on threads" and "Terminal" for it). */
+  terminal(node: NodeId): boolean
 }
 
 /**
@@ -230,6 +239,46 @@ export function engineEditorRefusal(
   return undefined
 }
 
+/**
+ * Why `node` may not have a loopback tunnel (a browser connection to one of this computer's servers) here now: the
+ * rule of a terminal, which could reach the same servers. As `engineEditorRefusal` up to the work switch, then the
+ * device's own right to work on threads and open terminals; the editor switch plays no part.
+ */
+export function engineLoopbackRefusal(
+  rights: EngineEditorRights,
+  node: NodeId,
+  grant?: string
+): TunnelReason | undefined {
+  if (!rights.on()) return 'net_off'
+  const row = rights.row(node)
+  if (!row || rights.blocked(node) || !rights.connected(node)) return 'blocked'
+  if (!row.grant || (grant !== undefined && grant !== row.grant)) return 'capability'
+  if (!rights.workOnThreads()) return 'setting_off'
+  if (!rights.terminal(node)) return 'terminal_off'
+  return undefined
+}
+
+/**
+ * The port an engine tunnel link hands its messages to: a `loopback` open goes to the loopback tunnels, any other open
+ * to the editor's, and every later message to whichever holds its tunnel.
+ */
+export function tunnelDispatch(editor: SessionTunnelPort, loopback: LoopbackTunnels): SessionTunnelPort {
+  return {
+    receive(link, message, bytes) {
+      if (message.t === 'tunnel.open') {
+        if (message.kind === 'loopback') loopback.receive(link, message, bytes)
+        // An editor open carries no port and no address: one that does is not an editor's.
+        else if (message.port !== undefined || message.host !== undefined)
+          void link.sendTunnel({ t: 'tunnel.close', tunnel: message.tunnel, reason: 'protocol' }).catch(() => {})
+        else editor.receive(link, message, bytes)
+        return
+      }
+      if (loopback.has(message.tunnel)) loopback.receive(link, message, bytes)
+      else editor.receive(link, message, bytes)
+    }
+  }
+}
+
 /** What tests give the engine's tunnels: an echo far end, a folder of host keys, the endpoint's host, small limits. */
 export type EngineEditorTestOptions = Pick<
   EditorTunnelOptions,
@@ -244,6 +293,10 @@ export type EngineEditorTestOptions = Pick<
 /** The engine's own editor tunnels and SSH endpoint for one profile, and the links its connections give them. */
 export class EngineEditor {
   readonly tunnels: EditorTunnels
+  /** The browser connections of tabs that show a thread of another computer, both ways (`loopback.ts`). */
+  readonly loopback: LoopbackTunnels
+  private readonly port: SessionTunnelPort
+  private readonly saysLoopback: (node: NodeId) => boolean
   readonly endpoint?: EditorEndpointPort
   private readonly hostLinks = new WeakMap<EngineConnection, EngineTunnelLink>()
   private readonly clientLinks = new WeakMap<EngineClient, EngineTunnelLink>()
@@ -254,6 +307,8 @@ export class EngineEditor {
     rights: EngineEditorRights
     /** The pairings that may have a tunnel here now, for the sweep of what the endpoint started. */
     devices(): NodeId[] | undefined
+    /** Whether `node`'s hello said `loopback-tunnel`: only then is it sent a loopback open. */
+    saysLoopback?(node: NodeId): boolean
     useSystemSsh(node: NodeId): boolean
     onFirstOpen?(node: NodeId): void
     test?: EngineEditorTestOptions
@@ -288,6 +343,18 @@ export class EngineEditor {
       ...(options.onFirstOpen ? { onFirstOpen: options.onFirstOpen } : {}),
       ...test
     })
+    this.loopback = new LoopbackTunnels({
+      clock: systemClock,
+      audit: options.rt.audit,
+      refusal: (link) =>
+        engineLoopbackRefusal(
+          options.rights,
+          link.peer.node,
+          link instanceof EngineTunnelLink ? link.grant : undefined
+        )
+    })
+    this.port = tunnelDispatch(this.tunnels, this.loopback)
+    this.saysLoopback = options.saysLoopback ?? (() => false)
   }
 
   /** A `mousse.tunnel` stream on an inbound connection: the caller there opens a tunnel to this computer. */
@@ -309,7 +376,7 @@ export class EngineEditor {
             return () => closed.delete(listener)
           }
         },
-        this.tunnels,
+        this.port,
         connection.grant
       )
       this.hostLinks.set(connection, link)
@@ -324,11 +391,13 @@ export class EngineEditor {
       link = new EngineTunnelLink(
         node,
         {
-          open: () => client.connection.open('mousse.tunnel'),
+          open: (kind) =>
+            client.connection.open('mousse.tunnel', kind === 'loopback' ? 'loopback' : undefined),
           isOpen: () => client.state() === 'open',
-          onClosed: (listener) => client.onClosed(() => listener())
+          onClosed: (listener) => client.onClosed(() => listener()),
+          saysLoopback: () => this.saysLoopback(node)
         },
-        this.tunnels
+        this.port
       )
       this.clientLinks.set(client, link)
     }
@@ -340,5 +409,6 @@ export class EngineEditor {
     // The editor check's control: engine rights changes leave tunnels as they are.
     if (engineControl('no-reconcile')) return
     this.tunnels.reconcile()
+    this.loopback.reconcile()
   }
 }

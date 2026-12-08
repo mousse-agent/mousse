@@ -51,6 +51,12 @@ export const EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'
  */
 export const REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultracode'] as const
 export const EFFORT_SUFFIXES = new Set<string>(['off', ...REASONING_LEVELS])
+
+/** The lowest reasoning level a model offers (ordered by `REASONING_LEVELS`, skipping `off`). */
+export function lowestReasoningLevel(efforts: readonly string[] | undefined): string | undefined {
+  if (!efforts?.length) return undefined
+  return REASONING_LEVELS.find((level) => efforts.includes(level)) ?? efforts.find((level) => level !== 'off')
+}
 const SPEED_SUFFIXES = new Set(['fast', 'slow'])
 
 /** Legacy Antigravity advertises Gemini levels as distinct IDs, which must reach ACP intact. */
@@ -640,7 +646,9 @@ export function resolveReasoning(providerId: string, modelId: string, models: Ll
     const family = providerId ? findModelFamily(providerId, models, modelId) : undefined
     return { levels, current: saved ?? family?.efforts[0] ?? (model ? parseModelVariant(model).effort ?? model.efforts?.[0] : undefined), descriptions }
   }
-  const fallback = fixedEffort ?? defaultLevel ?? efforts[0]
+  // Ultracode is opted into, never fallen back to: a model that lists it as its only level runs at its
+  // agent's default until Ultracode is picked, as the turn does (a bare id sends no level).
+  const fallback = fixedEffort ?? defaultLevel ?? efforts.find((level) => level !== 'ultracode')
   if (saved && !levels.includes(saved)) return { levels, current: fallback, ...(defaultLevel ? { defaultLevel } : {}), unsupported: saved, descriptions }
   return { levels, current: saved ?? fallback, ...(defaultLevel ? { defaultLevel } : {}), descriptions }
 }

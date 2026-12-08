@@ -44,6 +44,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'net.direct.webrtc.offer': 'view',
   // What this computer lets the caller do here: the caller's own access, read back.
   'bridge.access.mine': 'view',
+  // What the account's authority recorded each device of the account is (a phone or a computer).
+  'net.nodeKinds': 'view',
   // Moving the keeper role: signed by the user's own keys, and never a thread's or a bot's.
   'authority.transfer.ready': 'view',
   'authority.transfer.import': 'view',
@@ -148,6 +150,9 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'thread.replyImage': 'view',
     // A file in the thread's attachment folder, read in pages by another device.
     'thread.attachedFile': 'view',
+    // A file a reply hands the person, read only by that reply and the file's id; and what each such file is now.
+    'thread.handedFile': 'view',
+    'thread.handedFileStates': 'view',
     'orchestrator.isTurnActive': 'view',
     'orchestrator.contextUsage': 'view',
     'orchestrator.pendingQuestions': 'view',
@@ -179,6 +184,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'workflowRuns.trace': 'view',
     'pullRequests.get': 'view',
     'pullRequests.detail': 'view',
+    'pullRequests.view': 'view',
     'pullRequests.baseBranches': 'view',
     'pullRequests.mergeMethod': 'view',
     'pullRequests.watchStatus': 'view',
@@ -187,6 +193,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'projects.match': 'view',
     'composer.options': 'view',
     'usage.history': 'view',
+    'providers.limitTrends': 'view',
     'projects.list': 'view',
     'threads.list': 'view',
     'threads.search': 'view',
@@ -202,6 +209,11 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'sourceControl.projectSource': 'view',
     'folders.browse': 'work',
     'automations.list': 'view',
+    // The Automations inbox there: its runs, items and Tuning notes, and the Needs you counts.
+    'automations.inbox.list': 'view',
+    'automations.inbox.counts': 'view',
+    // An agent's schedule_list there: the jobs it shares with this computer, as `automations.list` lists them.
+    'scheduled.list': 'view',
     // Reads of the computer's files and Git: not a view of the thread.
     'workspace.getStatus': 'work',
     'actions.getAffectedFiles': 'work',
@@ -231,8 +243,15 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'pty.list': 'terminal',
     'pty.lookup': 'terminal',
     'pty.scrollback': 'terminal',
+    'pty.agentRead': 'terminal',
     'pty.isAlive': 'terminal',
     'pty.outputSince': 'terminal',
+    // A thread agent's browser: watching it is reading the thread; taking it and using it is work on it.
+    'browser.view.get': 'view',
+    'browser.view.hold': 'work',
+    'browser.view.send': 'work',
+    // Files for the page's file picker under the device's hold: work on the thread, as a message's files are.
+    'browser.view.files': 'work',
     'pty.bot.isAlive': 'terminal',
     'pty.bot.outputSince': 'terminal'
   }),
@@ -354,6 +373,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'projects.icon': 'work',
     'projects.setIcon': 'work',
     'projects.setSettings': 'work',
+    'projects.quickActions': 'view',
     'projects.setPath': 'work',
     'sourceControl.connect': 'work',
     'sourceControl.cancel': 'work',
@@ -364,6 +384,14 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'scheduled.pause': 'work',
     'scheduled.resume': 'work',
     'scheduled.delete': 'work',
+    // Keep removes an automation's end there; Resend starts a run there with a request it stored.
+    'automations.keep': 'work',
+    'automations.request.resend': 'work',
+    // Resolve, Undo, Too noisy / Should have told me, and removing a Tuning note change what that computer keeps.
+    'automations.inbox.resolve': 'work',
+    'automations.inbox.undo': 'work',
+    'automations.inbox.calibrate': 'work',
+    'automations.tuning.remove': 'work',
     // Settings → Providers of this computer, from another one: reading it is a view; changing it is work. Checking an
     // entry again starts its agent and may reset what is known of it, so it is work too.
     'providers.events': 'view',

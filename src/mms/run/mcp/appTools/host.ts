@@ -11,7 +11,7 @@ import type { OwnerRelaySource } from '../../../../shared/ownerRelay'
 import type { RemoteComputerReach, RemoteHeld, RemoteListedThread, RemoteReach, RemoteSearchResult, RemoteSent, RemoteTarget, RemoteUncertain, RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
 import type { MessageRow } from './messageRows'
 import type { ThreadEvent } from '../../types'
-import type { ChatMessage, ThreadActivityState, CreateScheduledJobInput, PendingUserQuestions, QueuedMessage, ScheduledJob, Thread, ThreadSetupFailure, UserQuestion, UserQuestionAnswers, UserQuestionAttachments } from '../../../../shared/types'
+import type { ChatMessage, GitStatusSnapshot, ThreadActivityState, CreateScheduledJobInput, PendingUserQuestions, QueuedMessage, ScheduledJob, Thread, ThreadSetupFailure, UserQuestion, UserQuestionAnswers, UserQuestionAttachments } from '../../../../shared/types'
 import type { ArchiveBlocker } from '../../../../shared/archiveBlockers'
 import type { ScheduledJobOptionsInput } from '../../../scheduled/validateJobOptions'
 import type { DevGuiTools } from '../../../devgui/DevGuiTools'
@@ -182,6 +182,9 @@ export interface RemoteThreadsHost {
   messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number }>
   /** `thread_read` view `summary`: the thread record there and its newest runs (newest first), as that computer answers them. */
   summary(target: RemoteTarget): Promise<{ thread: Record<string, unknown>; runs: Array<Record<string, unknown>> }>
+  /** `git_status` and `git_diff` with a thread there: the Git panel's reads of its checkout, as that computer allows them. */
+  gitStatus?(target: RemoteTarget): Promise<GitStatusSnapshot>
+  gitDiff?(target: RemoteTarget, path: string, staged: boolean): Promise<string>
   wait(target: RemoteTarget, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RemoteWaitResult>
   /** `notify`: the sender asked to be told when its message's work settles; for one held there, once Continue sends it. */
   send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: boolean }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>
@@ -192,6 +195,22 @@ export interface RemoteThreadsHost {
    * too old, offline) is thrown with its code; an answer the link lost is `uncertain`.
    */
   archive(target: RemoteTarget, archived: boolean, options: { actor: AgentActor; idem: string }): Promise<{ status: 'done'; archived: boolean; changed: boolean } | RemoteUncertain>
+  /**
+   * A schedule tool on that computer's jobs (a marked `scheduled.*` call): what its own tool answers, ids qualified. A
+   * refusal is thrown with its code (`RemoteThreadRefusal`); a change whose answer the link lost is `uncertain`.
+   */
+  schedules?(target: { node: string; computer: string }, method: string, params: Record<string, unknown>, options: { actor: AgentActor; idem?: string }): Promise<{ status: 'done'; value: Record<string, unknown> } | RemoteUncertain>
+  /**
+   * `terminal_read` of a thread there: that computer's own read of its terminals (`pty.agentRead`), with its secrets
+   * hidden there and its ids qualified. `isError`: it has no such terminal (the read lists the ones it has).
+   */
+  terminals?(target: RemoteTarget, args: { terminalId?: string; lines?: number; before?: number }): Promise<{ read: Record<string, unknown>; isError?: true }>
+  /**
+   * `thread_fork` of a thread there: that computer forks it for the calling agent (marked `thread.fork`), and this computer
+   * records the fork as a thread the caller launched there. A refusal is thrown with its code (`RemoteThreadRefusal`);
+   * an answer the link lost is `uncertain`, and the same `clientRequestId` learns what became of it.
+   */
+  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string; seedFrom?: 'checkpoint' | 'current_head' }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain>
 }
 
 /** A thread an agent created, as the creation decided it (never as the retry's arguments say). */
@@ -475,6 +494,12 @@ export interface AppToolHost extends DelegationToolsHost {
   readOnlyThread?(threadId: string): boolean
   /** The thread's project directory, which scopes the MCP relay's servers; absent: global servers only. */
   projectPathFor?(threadId: string): string | undefined
+  /**
+   * Where a thread with no project folder runs its background commands and monitors: the private folder the run's
+   * runtime keeps for the thread (`ProviderAdapter.standaloneWorkspace`), where its own shell commands run. Undefined
+   * for a thread in a project, a bot, and a runtime that keeps no such folder.
+   */
+  commandFolderFor?(threadId: string, runId: string): string | undefined
   /** The thread is a Mousse subagent, from its lineage. */
   subagentThread?(threadId: string): boolean
   /** The parent a subagent's lineage names; undefined for a thread that is not a subagent. */
@@ -620,9 +645,11 @@ export interface AppToolHost extends DelegationToolsHost {
   steerStrategyOf?(threadId: string): SteerStrategy | null
   /**
    * Steers run `runId` of another thread with `text` as `actor`'s message: a note that joins it (`thread_send` intent
-   * note, once `thread_steer`), and a personal bot's `thread_send` to a working thread.
+   * note, once `thread_steer`), and a personal bot's `thread_send` to a working thread. `asOwner`: a personal bot's steer
+   * to a thread it started or that works for its owner's saved ask, which reaches the turn as the owner's Steer does.
+   * `joinOnly`: refused (`run_input_closed`) when the run's answer is already complete, rather than run as the next turn.
    */
-  steerRun?(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<AgentRunCommandResult>
+  steerRun?(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor; asOwner?: true; joinOnly?: true }): Promise<AgentRunCommandResult>
   /**
    * A personal bot's note to a thread it started: throws unless its turn may message threads and the thread runs no wider
    * than the device the owner wrote from may run (`device_limit`).

@@ -80,7 +80,10 @@ export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'
   for (const file of message.attachments ?? []) {
     // A file it sent that its words show too shows once, where its words put it.
     if (file.remote && images.some((image) => image.remote === file.remote)) continue
-    if (file.path && isImageAttachment(file)) add({ key: file.path, path: file.path, name: file.name, ...(file.remote ? { place: file.remote } : {}) })
+    if (!isImageAttachment(file)) continue
+    // One whose copy here is not read yet (or could not be) keeps its box: it waits, or says why with Retry.
+    if (!file.path && file.remote) add({ key: `remote-file:${file.remote}`, path: '', name: file.name, place: file.remote })
+    else if (file.path) add({ key: file.path, path: file.path, name: file.name, ...(file.remote ? { place: file.remote } : {}) })
   }
   const text = lines.filter((line): line is string => line !== null).join('\n').replace(/\n{3,}/g, '\n\n').trim()
   return { images, text }

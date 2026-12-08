@@ -103,6 +103,8 @@ export async function revealMessage(
       }
     }
     if (!element || !navigation.isCurrent()) return null;
+    const wakeGroup = element.closest<HTMLDetailsElement>("details.wake-notice-group");
+    if (wakeGroup) wakeGroup.open = true;
     centre(element, container, deps.onProgrammaticScroll);
     // Rows measured, code highlighted or images loaded after the landing can still move it.
     let last = element.getBoundingClientRect().top;

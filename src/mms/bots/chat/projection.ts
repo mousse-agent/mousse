@@ -3,7 +3,7 @@ import { asksFirstFor } from '../../../shared/bots/personal/asksFirst'
 import { readableActionTitle, type ActionRow } from '../actions/BotActions'
 import type { BotActionCard } from '../../../shared/bots/personal/chat'
 import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
-import { unattendedChatTurn } from '../activation/unattended'
+import { hiddenChatActivity, unattendedChatTurn } from '../activation/unattended'
 import { replyPreviewText } from '../../../shared/threadPreview'
 import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
@@ -80,6 +80,11 @@ export function clockTime(iso: string): string {
 }
 
 /** The Recent line of a bot whose chat is free while its work runs: "Working on Vacuum comparison", "Working on 2 things". */
+/** The work a result turn's key names (`job:work-reply:<work>:<dispatch>…`, `BotEngine.workReplyKey`), else undefined. */
+export function workReplyOf(key: string | undefined): string | undefined {
+  return key ? /^job:work-reply:(act_[^:]+):/.exec(key)?.[1] : undefined
+}
+
 function workingOn(work: readonly BotWorkItem[]): string {
   const running = work.filter((item) => item.status !== 'queued')
   if (running.length === 1 && work.length === 1) return `Working on ${running[0]!.title}`
@@ -459,6 +464,8 @@ export class BotChatProjection {
     // A thread question whose options are not buttons: its options, one per line, as the thread wrote them.
     const listed = asks ? threadOptionsOf(asks.spec) : undefined
     const plain = [plainCards(cards), asks && asks.spec.choices.length ? plainChoices(asks.spec) : '', listed ? listed.join('\n') : ''].filter(Boolean).join('\n\n')
+    // A reply a work's result turn wrote (`job:work-reply:<work>:<n>`) answers that work.
+    const forWork = row.author === 'bot' && row.activationId && !activation ? workReplyOf(this.store.activation(row.activationId)?.idempotencyKey) : undefined
     // A bot's words never show the silent marker, in a message saved before it was taken out too (`readSilentReply`).
     const said = row.author === 'bot' && !direct ? readSilentReply(row.text).text : row.text
     return {
@@ -492,6 +499,7 @@ export class BotChatProjection {
       ...(escalation ? { ask: this.card(escalation) } : {}),
       ...(row.error ? { error: row.error } : {}),
       ...(row.activationId ? { activationId: row.activationId } : {}),
+      ...(forWork ? { forWork } : {}),
       ...(filesOf(row).length ? { attachments: filesOf(row) } : {}),
       ...(appletsOf(row).length ? { applets: appletsOf(row) } : {}),
       ...(row.replyTo ? { replyTo: this.quoteOf(row.replyTo) } : {}),
@@ -653,6 +661,16 @@ export class BotChatProjection {
     return busy ? {} : { idle: true }
   }
 
+  /**
+   * Whether work answers the owner: a chat turn on their side started it (their message, or an answer they tapped), not
+   * a wake-up, a thread's notice or message, or another bot's message (`unattendedChatTurn`).
+   */
+  private workForOwner(row: BotActivationRow): boolean {
+    if (row.trigger.kind !== 'work') return false
+    const from = this.store.activation(row.trigger.from)
+    return from?.lane === 'chat' && !unattendedChatTurn(from)
+  }
+
   /** One bot as the Bots section and Recent list it (§5.7). */
   summary(definition: BotDefinition, now: number): BotSummary {
     const registry = this.store.registry(definition.id)
@@ -672,15 +690,15 @@ export class BotChatProjection {
     const error: BotError | undefined = registry?.error?.error ?? (stuck[0] ? { text: stuck[0][1].text, action: { kind: 'pick_model', label: 'Pick a model' } } : undefined)
     // Only asks whose card is posted: a chat turn's asks show once its message is complete.
     const asks = this.store.openAsks(definition.id).filter((ask) => ask.messageId !== null)
-    // A chat turn no person started or waits on (a wake-up, a thread's notice or message, another bot's message) is out of
-    // sight: no typing, no working line. Only what it says shows, as any reply.
-    const liveRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant']).filter((row) => !unattendedChatTurn(row))
+    const liveRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant']).filter((row) => !hiddenChatActivity(row))
     const live = liveRows.length
-    // The chat and its work are apart: the chat's turn has the status line and Stop, work its own line. The chat's turn is
-    // the owner's reply coming, from the moment their message is kept: the turn that runs, or else the one waiting to
-    // start (a moment, while its model and context are read), unless the bot is paused or stuck and it can't start.
-    const chatTurn = liveRows.find((row) => row.lane === 'chat' && row.status === 'running')
-      ?? (paused || error ? undefined : liveRows.find((row) => row.lane === 'chat' && row.status === 'queued'))
+    // The owner sees their own reply first. While their side is free, the chat can show a reply to another bot.
+    const chatRows = liveRows.filter((row) => row.lane === 'chat')
+    const shownTurn = (rows: BotActivationRow[]) => rows.find((row) => row.status === 'running')
+      ?? (paused || error ? undefined : rows.find((row) => row.status === 'queued'))
+    const ownerTurn = shownTurn(chatRows.filter((row) => !unattendedChatTurn(row)))
+    const botMessageTurn = shownTurn(chatRows.filter(unattendedChatTurn))
+    const chatTurn = ownerTurn ?? botMessageTurn
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))
@@ -693,6 +711,7 @@ export class BotChatProjection {
         ...workWaitLine(row, { store: () => this.store }),
         startedAt: row.createdAt,
         ...(row.trigger.kind === 'schedule' ? { scheduled: true as const } : {}),
+        ...(this.workForOwner(row) ? { forOwner: true as const } : {}),
         // A model the owner asked for this work alone, not the bot's usual one: named on its line.
         ...(row.trigger.kind === 'work' && row.trigger.model?.name ? { model: { name: row.trigger.model.name, detail: workModelDetail(row.trigger.model) } } : {}),
         ...this.runningSubagents(row.id)
@@ -762,7 +781,13 @@ export class BotChatProjection {
       createdAt: registry?.createdAt ?? new Date(now).toISOString(),
       ...(registry?.homeThreadId ? { homeThreadId: registry.homeThreadId } : {}),
       ...(chainHold ? { chainHold } : {}),
-      ...(chatTurn ? { chat: { activationId: chatTurn.id, ...(chatTurn.offline ? { offline: true as const } : {}) } } : {}),
+      ...(chatTurn ? { chat: {
+        activationId: chatTurn.id,
+        ...(chatTurn.offline ? { offline: true as const } : {}),
+        ...(unattendedChatTurn(chatTurn) ? { fromBot: true as const, ...(chatTurn.threadId ? { threadId: chatTurn.threadId } : {}) } : {})
+      } } : {}),
+      ...(ownerTurn && botMessageTurn?.status === 'running' && botMessageTurn.threadId
+        ? { botMessageChat: { activationId: botMessageTurn.id, threadId: botMessageTurn.threadId } } : {}),
       ...(work.length ? { work } : {}),
       ...(threads.length ? { threads } : {}),
       ...(watchers.length ? { watchers } : {}),

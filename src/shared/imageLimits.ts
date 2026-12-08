@@ -44,10 +44,10 @@ export const SNAPSHOT_IMAGE_DATA_CHARS = 8 * 1024 * 1024
 
 /**
  * Refusals of a message's images, whose messages already say what happened: an image or the images together past
- * these limits, an image of a type no provider takes, a thread's queue holding too many images, a request past what
- * the service takes.
+ * these limits, an image of a type no provider takes, data that is not base64 of an image, a thread's queue holding too
+ * many images, a request past what the service takes.
  */
-export const SIZE_ERROR_CODES: readonly string[] = ['image_too_large', 'image_unsupported', 'queue_images_full', 'request_too_large']
+export const SIZE_ERROR_CODES: readonly string[] = ['image_too_large', 'image_unsupported', 'image_unreadable', 'queue_images_full', 'request_too_large']
 
 /** Base64 characters of all the images of `items`. */
 export function imageDataChars(items: ReadonlyArray<{ images?: ReadonlyArray<{ data?: string }> }>): number {

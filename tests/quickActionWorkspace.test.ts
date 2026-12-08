@@ -35,7 +35,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
   useComputersStore.setState(NO_COMPUTERS)
   useAppStore.setState({
-    profileId: 'default', activeThreadId: null, loading: false, threads: [], messages: [], composerWorkspaceDrafts: {}, workspacePending: {}, projects: []
+    profileId: 'default', activeThreadId: null, loading: false, threads: [], messages: [], composerWorkspaceDrafts: {}, workspacePending: {}, projects: [],
+    newThreadPicks: { byComputer: {}, latest: {} }
   })
 })
 
@@ -108,6 +109,23 @@ describe('send-in-current-chat on a new chat', () => {
     expect(state.activeThreadId).toBe('made')
     expect(state.composerWorkspaceDrafts.__blank__).toBeUndefined()
     expect(state.threads.find((entry) => entry.id === 'made')?.startedAt).toBeTruthy()
+  })
+
+  it('sets the mode last picked here on the empty thread it reuses, and sends bound to it', async () => {
+    const mousse = stubMousse()
+    const applySettings = vi.fn(async (id: string, setup: { permissionMode?: Thread['permissionMode'] }) => ({ ok: true, thread: thread({ id, permissionMode: setup.permissionMode, settingsRevision: 5 }) }))
+    ;(window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse.threads.applySettings = applySettings
+    useAppStore.setState({
+      activeThreadId: 't1',
+      threads: [thread({ settingsRevision: 4 })],
+      newThreadPicks: { byComputer: { here: { permissionMode: 'full' } }, latest: { permissionMode: 'full' } }
+    })
+
+    await executeQuickAction(action, 'default')
+
+    expect(mousse.create).not.toHaveBeenCalled()
+    expect(applySettings).toHaveBeenCalledWith('t1', { permissionMode: 'full' }, 4)
+    expect(mousse.sendToThread).toHaveBeenCalledWith('t1', expect.objectContaining({ expect: { permissionMode: 'full', settingsRevision: 5 } }))
   })
 
   it('turns the worktree on for an unstarted thread in the same project', async () => {
@@ -245,6 +263,18 @@ describe('a quick action in a chat that runs on another computer', () => {
     // Not this computer's Full access: the studio's, held to Accept edits for this device.
     expect(mousse.sendToThread).toHaveBeenCalledWith(`${STUDIO}:made`, expect.objectContaining({
       expect: { permissionMode: 'accept_edits', model: sonnet, settingsRevision: 1 }
+    }))
+  })
+
+  it('without a pick, sets the mode last picked for that computer and sends bound to it, as the composer shows it', async () => {
+    useAppStore.setState({ newThreadPicks: { byComputer: { [STUDIO]: { permissionMode: 'ask' } }, latest: { permissionMode: 'ask' } } })
+    const mousse = newChatThere({})
+
+    await executeQuickAction(action, 'default')
+
+    expect(mousse.applySettings).toHaveBeenCalledWith(`${STUDIO}:made`, { permissionMode: 'ask' }, 1)
+    expect(mousse.sendToThread).toHaveBeenCalledWith(`${STUDIO}:made`, expect.objectContaining({
+      expect: { permissionMode: 'ask', model: sonnet, settingsRevision: 3 }
     }))
   })
 
@@ -404,5 +434,33 @@ describe('workspace pending flag', () => {
     expect(source).toContain('usePane(isComposerWorkspaceLocked)')
     expect(source).toContain('isWorkspacePending(pane.getState())')
     expect(source).not.toMatch(/const \[workspacePending/)
+  })
+})
+
+describe('a quick action that sends finishes when the send is accepted, not when the turn ends', () => {
+  it('in the current chat: asks only for the acknowledgement and keeps the composer busy while the turn runs', async () => {
+    const mousse = stubMousse()
+    mousse.isTurnActive.mockImplementation(async () => true)
+    const now = new Date().toISOString()
+    useAppStore.setState({ activeThreadId: 't1', threads: [thread({ startedAt: now })] })
+
+    await executeQuickAction(action, 'default')
+
+    expect(mousse.sendToThread).toHaveBeenCalledWith('t1', expect.objectContaining({ await: 'ack' }))
+    expect(useAppStore.getState().loading).toBe(true)
+  })
+
+  it('in a new chat: asks only for the acknowledgement and reports a refused send', async () => {
+    const sendToThread = vi.fn(async () => ({ accepted: true }) as Record<string, unknown>)
+    const createAndSelect = vi.fn(async () => thread({ id: 'new' }))
+    vi.stubGlobal('window', { mousse: { threads: { createAndSelect }, orchestrator: { sendToThread, isTurnActive: vi.fn(async () => true) } } })
+    const newChat = createQuickAction({ label: 'Plan', kind: 'send-new-chat', payload: 'Plan it', isBuiltIn: false })
+
+    await executeQuickAction(newChat, 'default')
+    expect(sendToThread).toHaveBeenCalledWith('new', expect.objectContaining({ await: 'ack' }))
+    expect(useAppStore.getState().loading).toBe(true)
+
+    sendToThread.mockImplementation(async () => ({ requestAcknowledged: false, error: { code: 'refused', message: 'no' } }))
+    await expect(executeQuickAction(newChat, 'default')).rejects.toThrow('Failed to create chat / send message.')
   })
 })

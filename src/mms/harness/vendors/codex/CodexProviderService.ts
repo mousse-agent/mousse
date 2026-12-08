@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, posix, resolve } from 'node:path'
 import { AppError, redactSecrets } from '../../../../shared/errors'
 import { CODEX_INSTANCE_ID } from '../../../../shared/providerInstances'
-import { parseThinkingSuffixFromModelId, REASONING_LEVELS, supportedEffortOf } from '../../../../shared/modelVariants'
+import { lowestReasoningLevel, parseThinkingSuffixFromModelId, REASONING_LEVELS, supportedEffortOf } from '../../../../shared/modelVariants'
 import { exactDirectory } from '../../../run/approvalFingerprint'
 import type { ProviderToolEvent } from '../../../../shared/agentActivity'
 import type {
@@ -107,7 +107,7 @@ import { NativeHelpers, type StrayThread } from './nativeHelpers'
 import { codexRulesFiles, readCodexUserSetup, type CodexUserSetup } from './userSetup'
 import { isMousseTempEntry } from '../../../data/closedPlaces'
 import { CODEX_ONE_SHOT_ITEMS, codexOneShotConfig, codexOneShotRunsOn } from './oneShot'
-import { runCodexDirectOneShot, type CodexDirectStream } from './directOneShot'
+import { runCodexDirectOneShot, runCodexResponsesOneShot, type CodexDirectStream, type CodexResponsesStream } from './directOneShot'
 import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../oneShot/route'
 import type { BotAuthority, BotCommandSandbox } from '../../../../shared/bots/personal/authority'
 import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexUserMcpOff, readOnlyCodexMcpOff } from './botApprovals'
@@ -436,6 +436,8 @@ export interface CodexServiceOptions {
    * `modelProvider` (the managed entry).
    */
   modelRoute?: () => CodexModelRoute | undefined
+  /** Whether single requests run directly without an app-server turn (managed entries set this so cached `oneShot: false` flags are stripped). */
+  directOneShots?: boolean
 }
 
 /** A turn Codex ended as failed, with what it said about why. The message is redacted. */
@@ -501,6 +503,8 @@ export type CodexServiceDependencies = {
   compactSettleMs?: number
   /** The transport of a direct one-shot (`runCodexDirectOneShot`; tests substitute it). */
   directStream?: CodexDirectStream
+  /** The transport of a direct OpenAI Responses one-shot (`runCodexResponsesOneShot`, used for custom routes; tests substitute it). */
+  responsesStream?: CodexResponsesStream
   /** Test seam: where a direct one-shot is sent (default the ChatGPT backend, `CHATGPT_CODEX_BASE_URL`). */
   directBaseUrl?: string
   /** How long the browser sign-in may take before it is cancelled (default `CODEX_BROWSER_SIGN_IN_TIMEOUT_MS`; tests). */
@@ -1883,13 +1887,13 @@ export class CodexProviderService {
   }
 
   /**
-   * The listed models; none until a listing has run. On OpenAI's own provider a one-shot runs as a
-   * direct request with no tools (`oneShot`), so every model may name chats there, whatever the
-   * listing marked for an app-server turn.
+   * The listed models; none until a listing has run. Entries whose single requests run directly
+   * with no tools (`directOneShots`, custom routes, or managed ChatGPT plan entries) strip any
+   * app-server-only `oneShot: false` flag so every model may name chats.
    */
   models(): LlmModelOption[] {
     const models = this.settings.models ?? []
-    if (!this.directOneShots()) return models
+    if (!this.directOneShots() && !this.customRoute() && !this.options.directOneShots) return models
     return models.map((model) => {
       if (model.oneShot === undefined) return model
       const { oneShot: _appServerOnly, ...rest } = model
@@ -2699,13 +2703,43 @@ export class CodexProviderService {
     let lost: (() => void) | undefined
     let releaseThreads: (() => Promise<void> | undefined) | undefined
     try {
+      const cachedModels = this.settings.models ?? []
+      const effort = spec.effort ?? supportedEffortOf(spec.model, cachedModels, EFFORTS)
+      const { baseId } = parseThinkingSuffixFromModelId(spec.model)
+      if (this.customRoute()) {
+        if (this.stopped || this.settingsError || this.signedOut() || (this.probeResult && this.probeResult.result.kind !== 'signed_in'))
+          throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
+        const route = this.agreedRoute()!
+        const read = routeTable(route, readCodexConfig(this.codexHome()))
+        if (!read.ok) throw harnessAppError({ code: 'signed_out', message: read.message })
+        this.secrets.add(read.table.key)
+        const known = baseId === 'default' ? cachedModels[0] : cachedModels.find((model) => model.id === baseId)
+        const modelId = known?.id ?? (baseId === 'default' ? undefined : baseId)
+        if (!modelId)
+          throw harnessAppError({ code: 'model_unavailable', message: `Codex does not list ${baseId}. Refresh models or choose another title model in Settings → Agents.` })
+        const directImages = known?.images ? wire.images : undefined
+        const controller = new AbortController()
+        this.controllers.add(controller)
+        try {
+          return await runCodexResponsesOneShot({
+            model: modelId,
+            effort: effort ?? namingEffortFromOption(spec, known) ?? known?.defaultEffort,
+            token: read.table.key,
+            baseUrl: read.table.baseUrl,
+            system: wire.system,
+            prompt: wire.prompt,
+            ...(directImages?.length ? { images: directImages } : {}),
+            events
+          }, AbortSignal.any([signal, controller.signal]), this.dependencies.responsesStream)
+        } finally {
+          this.controllers.delete(controller)
+        }
+      }
       if (!this.signedInAsChecked()) throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
       const reserved = new Set<string>()
       const admission = await this.verifiedConnection(signal, reserved)
       conn = admission.conn
       releaseThreads = admission.release
-      const effort = spec.effort ?? supportedEffortOf(spec.model, this.settings.models ?? [], EFFORTS)
-      const { baseId } = parseThinkingSuffixFromModelId(spec.model)
       if (this.directOneShots()) {
         const token = await abortable(this.chatGptToken(conn, signal), signal)
         // The route admitted was a direct request on Codex's ChatGPT sign-in: without its token it is not sent at all.
@@ -3654,6 +3688,24 @@ export class CodexProviderService {
     return stopped ? 'stopped' : 'not_active'
   }
 
+  async stopThreadHelpers(threadId: string): Promise<void> {
+    const app = this.app
+    const runs = [...this.turns.values()].filter((run) => run.mousseThreadId === threadId)
+    await Promise.all(runs.map(async (run) => {
+      const interrupted = new Set<string>()
+      this.stopHelpers(run, false, interrupted)
+      const conn = run.conn
+      if (!conn || app?.conn !== conn || app.tree !== 'on' || run.bot) return
+      const tree = this.treeOf(run, conn, app)
+      const { snapshot } = await tree.check()
+      if (conn.signal.aborted || this.turns.get(run.codexThreadId) !== run) return
+      const { interrupt } = this.treePorts(conn)
+      for (const id of snapshot.targets) {
+        if (!interrupted.has(id)) interrupt(id, '')
+      }
+    }))
+  }
+
   /** Records a command Codex started for a thread Mousse runs, and forgets one that ended. */
   private noteCommand(notification: CodexNotification): void {
     if (notification.method !== 'item/started' && notification.method !== 'item/completed') return
@@ -3742,10 +3794,11 @@ export class CodexProviderService {
    * own. With `everyRound`, a sweep also interrupts each running one without a turn id, which stops
    * whatever turn it runs. In tree mode this is the floor under the listed tree.
    */
-  private stopHelpers(run: TurnRun, everyRound = false): void {
+  private stopHelpers(run: TurnRun, everyRound = false, interrupted?: Set<string>): void {
     const conn = run.conn
     if (!conn || conn.signal.aborted) return
     const interrupt = (threadId: string, turnId: string): void => {
+      interrupted?.add(threadId)
       void conn.request('turn/interrupt', { threadId, turnId }, { timeoutMs: INTERRUPT_TIMEOUT_MS }).catch(() => {
         /* the helper ended meanwhile, or the process is gone */
       })
@@ -5023,10 +5076,16 @@ export function createCodexProviderService(
 }
 
 /**
- * A thread title or branch name with no reasoning level chosen runs at `low` when the model offers it: a short naming
- * answer gains nothing from more reasoning, and it comes sooner. Any other request, or a chosen level, is left alone.
+ * A thread title or branch name with no reasoning level chosen runs at the lowest level the model
+ * offers: a short naming answer gains nothing from more reasoning, and it comes sooner. Any other
+ * request, or a chosen level, is left alone.
  */
 function namingEffort(spec: Pick<OneShotSpec, 'task'>, listed: Pick<CodexModel, 'supportedReasoningEfforts'>): string | undefined {
   if (spec.task !== 'title' && spec.task !== 'branch_name') return undefined
-  return listed.supportedReasoningEfforts.some((effort) => effort.reasoningEffort === 'low') ? 'low' : undefined
+  return lowestReasoningLevel(listed.supportedReasoningEfforts.map((effort) => effort.reasoningEffort))
+}
+
+function namingEffortFromOption(spec: Pick<OneShotSpec, 'task'>, listed: Pick<LlmModelOption, 'efforts'> | undefined): string | undefined {
+  if (spec.task !== 'title' && spec.task !== 'branch_name') return undefined
+  return lowestReasoningLevel(listed?.efforts)
 }

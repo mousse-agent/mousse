@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { Bot, FolderOpen, Globe, MessageSquare, Plus, Settings, Terminal, X } from '../../lib/icons'
 import { BotTerminalView, botTerminalTabLabel, useBotTerminalComputers } from './BotTerminal'
-import { botTerminalsOf, useBotTerminals } from '../../stores/botTerminalsStore'
+import { botTerminalHome, botTerminalsOf, useBotTerminals } from '../../stores/botTerminalsStore'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import { browserTabLabel } from '../../lib/surfaces'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../shared/bots/personal/chat'
@@ -140,9 +140,10 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
 
   const pick = useCallback((view: BotSideView) => {
     const state = current.current
-    // Each Terminal picked is a terminal of its own on this computer, as in a thread's panel.
+    // Each Terminal picked is a terminal of its own, as in a thread's panel: on this computer, or on the computer a bot of
+    // another computer lives on, in its files folder there.
     if (view === 'terminal') {
-      const terminal = useBotTerminals.getState().open(botId, null)
+      const terminal = useBotTerminals.getState().open(botId, botTerminalHome(botId))
       if (activeView(state) === null && state.tabs.some((tab) => tab.id === state.active))
         return apply({ ...state, open: true, tabs: state.tabs.map((tab) => (tab.id === state.active ? { ...tab, view, terminal } : tab)) })
       const id = nextId.current++
@@ -298,9 +299,9 @@ export function botFilesFolder(messages: readonly BotChatMessage[], botId: strin
   return null
 }
 
-function FilesView({ bot, folder, file, onFile }: { bot: BotSummary; folder: string | null; file: string | null; onFile(path: string | null): void }) {
+function FilesView({ bot, folder, file, opened, onFile }: { bot: BotSummary; folder: string | null; file: string | null; opened: number; onFile(path: string | null): void }) {
   const host = useBotFiles()
-  if (file) return <BotFilePane botId={bot.id} path={file} onClose={() => onFile(null)} />
+  if (file) return <BotFilePane key={`${opened}:${file}`} botId={bot.id} path={file} onClose={() => onFile(null)} />
   if (!folder) return <div className="bot-side-empty">
     <FolderOpen size={20} strokeWidth={1.6} aria-hidden />
     <p>No files yet. What {bot.name} makes, and what you send it, shows here.</p>
@@ -389,14 +390,19 @@ function BrowserView({ bot, view, fullScreen, tabs, shown, threadView }: {
  * The panel itself: the tab strip, the view (each switch fades and slides in from the side of its tab), and the left
  * edge that drags the width. It mounts while open and for the slide out.
  */
-export function BotSidePanel({ bot, state, browser, folder, file, onFile, views }: {
+export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, onFile, views }: {
   bot: BotSummary
   state: BotSidePanelState
   browser: BotBrowserView | undefined
   folder: string | null
   file: string | null
+  /** How many times the chat opened a file: each open reads `file` again, a copy replaced at the same place included. */
+  opened?: number
   onFile(path: string | null): void
-  /** The views the picker offers; all of them when absent (a bot of another computer: its browser, and Agent settings at Full). */
+  /**
+   * The views the picker offers; all of them when absent (a bot of another computer: its browser, and Agent settings at
+   * Full). A file opened from the chat shows in a Files tab either way.
+   */
   views?: readonly BotSideView[]
 }) {
   const { open, view } = state
@@ -553,6 +559,9 @@ export function BotSidePanel({ bot, state, browser, folder, file, onFile, views 
         onOpenFull={() => { state.closeTab(state.active); openLinkedThread(sideThreadId) }} />
     </Suspense>
   ) : null
+  // A file a bot of another computer handed over shows from its copy here, though its files folder there is not
+  // offered to browse; closed, its tab goes with it.
+  else if (view === 'files' && file && views && !views.includes('files')) body = <BotFilePane key={`${opened}:${file}`} botId={bot.id} path={file} onClose={() => { onFile(null); state.closeTab(state.active) }} />
   else if (view !== null && views && !views.includes(view)) body = null
   else if (view === 'settings') body = <BotAboutPanel bot={bot} inPanel />
   // The browser is watched only while the panel is open: sliding out, it asks for no more pictures.
@@ -562,7 +571,7 @@ export function BotSidePanel({ bot, state, browser, folder, file, onFile, views 
     const terminal = state.tabs.find((tab) => tab.id === state.active)?.terminal
     body = terminal ? <BotTerminalView terminalId={terminal} onOpenElsewhere={state.openTerminal} /> : null
   }
-  else if (view === 'files') body = <FilesView bot={bot} folder={folder} file={file} onFile={onFile} />
+  else if (view === 'files') body = <FilesView bot={bot} folder={folder} file={file} opened={opened} onFile={onFile} />
   else body = <PanelPicker>
     {VIEWS.filter((entry) => !views || views.includes(entry.view)).map(({ view: entry, label, icon }) => <li key={entry}><PanelPickerRow icon={icon} label={label} onPick={() => pickView(entry)} /></li>)}
   </PanelPicker>

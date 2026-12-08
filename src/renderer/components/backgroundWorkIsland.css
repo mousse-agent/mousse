@@ -1,0 +1,624 @@
+/*
+ * The island: a capsule just above a thread's composer while it waits on background work. It is lit as the composer
+ * is (its fill, sheen, glint and specular edge come from the composer's rules in polish.css and specular.css), so the
+ * two read as one surface in every theme. Each line has a ring in the colour of its kind: an arc goes round while it
+ * works (only in the open list), a timed wake-up's ring empties as it nears.
+ */
+
+/* Takes no room: the capsule floats over the transcript a small gap above the composer, so the transcript, its fade and
+   Go to latest stay where they are and the chat scrolls on beneath it. */
+.bgi-slot {
+  position: relative;
+  height: 0;
+}
+
+/* Under the composer in paint order (the composer comes after it), so it can slide away beneath it. */
+.bgi {
+  --bgi-track: color-mix(in srgb, var(--text-primary) 13%, transparent);
+  --bgi-mark: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  --bgi-closed-height: 40px;
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  z-index: 0;
+  width: 380px;
+  max-width: 100%;
+  height: var(--bgi-closed-height);
+  overflow: hidden;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 20px;
+  color: var(--text-primary);
+  box-shadow: var(--ui-raised-shadow);
+  transform: translateX(-50%);
+  transition: transform calc(280ms * var(--ui-motion-scale, 1)) cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Scrolled up to read (Go to latest shows), the closed capsule slides down under the composer, out of sight, and Go to
+   latest takes its place; back at the end, it slides up again. */
+.chat:has(.chat-jump:not([data-hidden])) .bgi:not([data-open]) {
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 56px);
+  transition:
+    transform calc(200ms * var(--ui-motion-scale, 1)) ease-in,
+    visibility 0s calc(200ms * var(--ui-motion-scale, 1));
+}
+
+/* The shared specular edge (specular.css), kept very dim: the island sits just above where you type. */
+.app .chat-input-area .bgi::after {
+  opacity: 0.3;
+}
+
+.bgi[data-open] {
+  width: 460px;
+  height: auto;
+  border-radius: 24px;
+}
+
+/* Keep the summary mounted and at the bottom so it returns in place as the capsule shrinks. */
+.bgi-closed {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  height: calc(var(--bgi-closed-height) - 2px);
+}
+
+.bgi[data-open] .bgi-closed {
+  visibility: hidden;
+}
+
+.bgi-bar {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 16px 0 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--ui-dur) ease;
+}
+
+.bgi-bar:hover {
+  background: var(--ui-hover);
+}
+
+.bgi-bar:active {
+  background: var(--ui-pressed);
+}
+
+.bgi-bar:focus-visible,
+.bgi-expand:focus-visible,
+.bgi-icon-btn:focus-visible,
+.bgi-stop-all:focus-visible,
+.bgi-line-main:focus-visible {
+  outline: none;
+  background: var(--ui-pressed);
+}
+
+/* A question to answer: the pill opens it, with an arrow saying so; the arrow beside it opens the list. */
+.bgi-answer-go {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
+.bgi-expand {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 100%;
+  padding: 0 4px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--ui-faint);
+  cursor: pointer;
+  transition: background var(--ui-dur) ease, color var(--ui-dur) ease;
+}
+
+.bgi-expand:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.bgi-shown {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  animation: bgi-shown-in calc(420ms * var(--ui-motion-scale, 1)) cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes bgi-shown-in {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+    transform: translateY(45%);
+  }
+}
+
+/* The name keeps its room; what follows it gives way first. */
+.bgi-shown-title {
+  flex: 0 0 auto;
+  max-width: 62%;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bgi-shown-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A dot per line in its ring's colour; the one shown is a lit bar. */
+.bgi-dots {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.bgi-dots > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bgi-tone);
+  opacity: 0.5;
+  transition: width calc(340ms * var(--ui-motion-scale, 1)) cubic-bezier(0.3, 1.3, 0.5, 1), opacity var(--ui-dur) ease;
+}
+
+.bgi-dots > i[data-on] {
+  width: 16px;
+  opacity: 1;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--bgi-tone) 65%, transparent);
+}
+
+.bgi-dots-more {
+  margin-left: 2px;
+  color: var(--ui-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bgi-time {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Several subagents on the closed island: up to three logos, overlapping, each on the island's own fill. */
+.bgi-stack {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  padding-left: 2px;
+}
+
+.bgi-stack > .bgi-ring {
+  border-radius: 50%;
+  background: var(--ui-raised);
+  box-shadow: 0 0 0 2px var(--ui-raised);
+}
+
+.bgi-stack > .bgi-ring + .bgi-ring {
+  margin-left: -7px;
+}
+
+.bgi-stack > :nth-child(1) { z-index: 3; }
+.bgi-stack > :nth-child(2) { z-index: 2; }
+.bgi-stack > :nth-child(3) { z-index: 1; }
+
+/* "N more subagents": a count where a ring would be. */
+.bgi-more-mark {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--bgi-mark);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Rings: the colour of the line's kind. */
+.bgi [data-tone='agent'] { --bgi-tone: var(--accent); }
+.bgi [data-tone='attention'] { --bgi-tone: var(--warning); }
+.bgi [data-tone='command'] { --bgi-tone: var(--success); }
+.bgi [data-tone='monitor'] { --bgi-tone: var(--hue-1); }
+.bgi [data-tone='wake'] { --bgi-tone: var(--hue-4); }
+.bgi [data-tone='schedule'] { --bgi-tone: var(--text-secondary); }
+
+.bgi-ring {
+  position: relative;
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+}
+
+/* The ring's svg, or the Turning span that turns it while the work runs (lib/turning.tsx). */
+.bgi-ring > svg,
+.bgi-ring > .bgi-ring-spin {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.bgi-ring > svg,
+.bgi-ring-spin > svg {
+  overflow: visible;
+}
+
+.bgi-ring-track {
+  fill: var(--bgi-mark);
+  stroke: var(--bgi-track);
+  stroke-width: 7;
+}
+
+.bgi-ring-arc {
+  fill: none;
+  stroke: var(--bgi-tone);
+  stroke-width: 7;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 2.5px color-mix(in srgb, var(--bgi-tone) 55%, transparent));
+}
+
+.bgi-ring-mark {
+  position: relative;
+  display: inline-flex;
+  color: var(--bgi-tone);
+}
+
+/* A provider logo keeps its own colours; a plain one takes the island's text. */
+.bgi-ring[data-tone='agent'] .bgi-ring-mark,
+.bgi-ring[data-tone='attention'] .bgi-ring-mark {
+  color: var(--text-primary);
+}
+
+/* Open: the count, Stop all and Hide, then a line per thing that runs.
+   It all scrolls as one, and its edges fade as the transcript's do: the top once it is scrolled away from the top, the
+   bottom while more lies below. The fades follow the panel's own scroll (as .modal-body's in app.css); a panel that
+   fits has no scroll timeline, so neither is drawn. */
+@property --bgi-fade-top {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --bgi-fade-bottom {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes bgi-fade-top {
+  from { --bgi-fade-top: 0px; }
+  to { --bgi-fade-top: 24px; }
+}
+
+@keyframes bgi-fade-bottom {
+  from { --bgi-fade-bottom: 24px; }
+  to { --bgi-fade-bottom: 0px; }
+}
+
+.bgi-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(400px, 50vh);
+  padding: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--bgi-fade-top), #000 calc(100% - var(--bgi-fade-bottom)), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--bgi-fade-top), #000 calc(100% - var(--bgi-fade-bottom)), transparent);
+  animation: bgi-fade-top linear both, bgi-fade-bottom linear both;
+  animation-timeline: scroll(self);
+  animation-range: 0px 24px, calc(100% - 24px) 100%;
+}
+
+.bgi-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 0 0 4px 12px;
+}
+
+.bgi-count {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.bgi-stop-all,
+.bgi-icon-btn {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+  transition: background var(--ui-dur) ease, color var(--ui-dur) ease;
+}
+
+.bgi-stop-all {
+  gap: 6px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+
+.bgi-icon-btn {
+  width: 28px;
+}
+
+.bgi-icon-btn:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.bgi-stop-all:hover,
+.bgi-icon-btn.is-stop:hover {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger);
+}
+
+.bgi-list {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bgi-line {
+  min-width: 0;
+  border-radius: 12px;
+  transition: background var(--ui-dur) ease;
+}
+
+/* A command shown in full: the whole line, its command too, on the hover fill. */
+.bgi-line[data-expanded] {
+  background: var(--ui-hover);
+}
+
+.bgi-line-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.bgi-line-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 7px 38px 7px 8px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  transition: background var(--ui-dur) ease;
+}
+
+
+button.bgi-line-main {
+  cursor: pointer;
+}
+
+.bgi-line:not([data-expanded]) > .bgi-line-row:hover > .bgi-line-main {
+  background: var(--ui-hover);
+}
+
+button.bgi-line-main:active {
+  background: var(--ui-pressed);
+}
+
+.bgi-line-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bgi-line-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+/* Wraps rather than cut a name short; past two lines, its tooltip has the rest. */
+.bgi-line-title {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.bgi-line-detail {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ui-faint);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bgi-line-note,
+.bgi-line-command {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bgi-line-command {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  font-variant-ligatures: none;
+}
+
+/* Opening a subagent: a chevron at rest, handing its place to Stop on hover. */
+.bgi-line-go {
+  position: absolute;
+  right: 14px;
+  color: var(--ui-faint);
+  transition: opacity var(--ui-dur) ease;
+}
+
+.bgi-line-actions {
+  position: absolute;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--ui-dur) ease;
+}
+
+.bgi-line-row:is(:hover, :focus-within) > .bgi-line-actions {
+  opacity: 1;
+}
+
+.bgi-line-row[data-actions]:is(:hover, :focus-within) .bgi-line-go {
+  opacity: 0;
+}
+
+.bgi-line-actions > button {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--ui-faint);
+}
+
+.bgi-line-actions > button:not(.is-stop):hover,
+.bgi-line-actions > button:not(.is-stop):focus-visible {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+@media (hover: none) {
+  .bgi-line-actions {
+    opacity: 1;
+  }
+
+  /* The actions always show: room for both, beside what the line is doing. */
+  .bgi-line-row[data-actions='2'] > .bgi-line-main {
+    padding-right: 66px;
+  }
+
+  .bgi-line-row[data-actions] .bgi-line-go {
+    display: none;
+  }
+}
+
+/*
+ * What a command, monitor or hold is doing, over how long: "Running" above "5m 12s". Lined up down the list; on hover,
+ * the line's Copy and Stop take its place (where nothing hovers, they always show beside it).
+ */
+.bgi-state {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  white-space: nowrap;
+  transition: opacity var(--ui-dur) ease;
+}
+
+.bgi-line-row[data-actions]:is(:hover, :focus-within) .bgi-state {
+  opacity: 0;
+}
+
+@media (hover: none) {
+  .bgi-line-row[data-actions]:is(:hover, :focus-within) .bgi-state {
+    opacity: 1;
+  }
+}
+
+.bgi-status {
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+/*
+ * The whole command, under the line it belongs to, lined up with its title. It grows open and folds shut: its row goes
+ * from nothing to its height. Folded, it is hidden once it has finished folding, so it is not read or reached by Tab.
+ */
+.bgi-line-full {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition:
+    grid-template-rows calc(220ms * var(--ui-motion-scale, 1)) cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0s calc(220ms * var(--ui-motion-scale, 1));
+}
+
+.bgi-line-full[data-open] {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition: grid-template-rows calc(220ms * var(--ui-motion-scale, 1)) cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.bgi-line-full-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.bgi-line-full-inner > .background-work-command {
+  margin: 0 8px 8px 49px;
+  opacity: 0;
+  transition: opacity calc(160ms * var(--ui-motion-scale, 1)) ease;
+}
+
+.bgi-line-full[data-open] .background-work-command {
+  opacity: 1;
+}
+
+/* Opened to be read: up to ten lines before it scrolls. */
+.bgi-line-full .background-work-command-text {
+  max-height: calc(10 * 18px + 6px);
+}

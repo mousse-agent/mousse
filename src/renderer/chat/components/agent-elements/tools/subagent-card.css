@@ -316,16 +316,19 @@
   text-align: left;
 }
 
-button.subagent-notice-row {
+button.subagent-notice-row,
+.wake-notice-group > summary {
   cursor: pointer;
 }
 
-button.subagent-notice-row:hover {
+button.subagent-notice-row:hover,
+.wake-notice-group > summary:hover {
   background: var(--ui-hover);
   color: var(--text-secondary);
 }
 
-button.subagent-notice-row:focus-visible {
+button.subagent-notice-row:focus-visible,
+.wake-notice-group > summary:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
 }
@@ -343,20 +346,18 @@ button.subagent-notice-row:focus-visible {
   white-space: nowrap;
 }
 
-.subagent-notice-dot {
+/* What kind of notice a row is (a wake-up, a monitor, a note, a subagent); failed and asking tint it. */
+.subagent-notice-icon {
   flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ui-faint);
+  color: var(--ui-faint);
 }
 
-.subagent-notice-dot[data-tone="failed"] {
-  background: var(--danger);
+.subagent-notice-icon[data-tone="failed"] {
+  color: var(--danger);
 }
 
-.subagent-notice-dot[data-tone="asking"] {
-  background: var(--warning);
+.subagent-notice-icon[data-tone="asking"] {
+  color: var(--warning);
 }
 
 /* A note or a monitor's report: the row opens in place on its words. */
@@ -374,7 +375,7 @@ button.subagent-notice-row:disabled {
 .subagent-notice-words {
   max-width: 100%;
   max-height: 240px;
-  margin: 2px 6px 4px 20px;
+  margin: 2px 6px 4px 27px;
   padding: 6px 8px;
   overflow: auto;
   border-radius: 6px;
@@ -415,4 +416,58 @@ button.subagent-notice-row:disabled {
 .subagent-card-full[data-tone="failed"],
 .subagent-card-full[data-tone="failed"] .an-markdown :is(p, li, h1, h2, h3, h4, h5, h6) {
   color: color-mix(in srgb, var(--danger) 75%, var(--text-secondary));
+}
+
+
+.wake-notice-group > summary {
+  list-style: none;
+}
+
+.wake-notice-group > summary::-webkit-details-marker {
+  display: none;
+}
+
+.wake-notice-group[open] > summary .wake-notice-chevron {
+  transform: rotate(180deg);
+}
+
+.wake-notice-group-items {
+  padding-inline-start: 21px;
+}
+
+/* A row whose result could not be read from the subagent's computer: the row, then its retry at the end. */
+.subagent-card-slot[data-retry] {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.subagent-card-retry {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.subagent-card-retry:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.subagent-card-retry:hover:not(:disabled) {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.subagent-card-retry:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
 }

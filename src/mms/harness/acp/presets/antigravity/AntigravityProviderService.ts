@@ -9,6 +9,7 @@ import { ANTIGRAVITY_INSTANCE_ID } from '../../../../../shared/providerInstances
 import type { UserQuestionService } from '../../../../orchestrator/UserQuestionService'
 import { atomicWriteJsonSync } from '../../../../data/AtomicFs'
 import { harnessAppError } from '../../../../../shared/harness/types'
+import { accountEmail } from '../../../../../shared/harness/status'
 import { compareVersions, type LiveProcessHost, type OneShotSpec, type RuntimeUsage } from '../../../driver'
 import { agyStandalonePaths, cliNames, findOnPath } from '../../../env'
 import { isAuthRequired } from '../../auth'
@@ -76,6 +77,9 @@ type ProfileSettings = {
  * Said when a home of its own, never signed in, opens a session anyway: this `agy` read a sign-in kept outside the
  * home (the computer's keyring), so the entry would run as another entry's account.
  */
+/** The file in `agy`'s app data that holds a home's Google sign-in when it is kept in a file. */
+export const ANTIGRAVITY_TOKEN_FILE = 'antigravity-oauth-token'
+
 export const SHARED_SIGN_IN_MESSAGE = 'This agy keeps one Google sign-in for the whole computer, so this entry cannot have an account of its own. Update agy, then sign in again.'
 /** The folders of a home that link to the user's own `~/.gemini` skills: unlinked, never followed, when the home is deleted. */
 const SKILL_LINKS = [['config', 'skills'], ['antigravity-cli', 'skills']]
@@ -912,6 +916,22 @@ export class AntigravityProviderService {
   /** Whether the profile completed a sign-in on the runtime that runs now, which the agent has not since refused. */
   signedIn(): boolean {
     return Boolean(this.runtimeKind() === 'native' ? this.settings.nativeSignedIn : this.settings.signedIn)
+  }
+
+  /**
+   * The signed-in Google account's email, as `agy` records it beside the token of an added entry, whose sign-in is a
+   * file in its own app data (`privateSignInEnv`; `id_token_email`, seen in agy 1.5.26). Only that field is kept. The
+   * first entry signs in from this computer's keyring, so a file in its home may be an older sign-in: none is read.
+   */
+  accountEmail(): string | undefined {
+    if (!this.options.entry || this.runtimeKind() !== 'native') return undefined
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(join(antigravityGeminiHome(this.geminiRoot), ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_TOKEN_FILE), 'utf8'))
+      const email = parsed && typeof parsed === 'object' ? (parsed as { id_token_email?: unknown }).id_token_email : undefined
+      return typeof email === 'string' ? accountEmail(email) : undefined
+    } catch {
+      return undefined
+    }
   }
 
   /** Models of the last sign-in or refresh. */

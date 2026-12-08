@@ -4,7 +4,7 @@
  */
 
 import { findListedModel, modelChoiceOf, modelLabel } from '../../shared/modelChoice'
-import { formatThreadList, resolveThreadSelection } from '../../shared/threadSelection'
+import { formatThreadList, resolveThreadSelection, shortThreadId } from '../../shared/threadSelection'
 import { listingKey, listingServes, selectionFromListing } from '../../shared/providerInstances'
 import type { LlmProviderOption } from '../../shared/settings'
 import type { ContextUsageSnapshot } from '../../shared/types'
@@ -138,7 +138,7 @@ export function handleInteractiveSlash(
       const label = result.thread.name?.trim() || '(unnamed)'
       return {
         handled: true,
-        reply: `Selected thread ${result.thread.id.slice(0, 8)} — ${label}\n(History preserved.)`
+        reply: `Selected thread ${shortThreadId(result.thread.id)} — ${label}\n(History preserved.)`
       }
     }
     case 'model':

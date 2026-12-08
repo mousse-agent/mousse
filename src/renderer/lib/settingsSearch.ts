@@ -4,7 +4,7 @@ import { shortcutAnchor, shortcutRowTitle } from '../commands/shortcutEditing'
 import { STORAGE_RULE_COPY } from './storageCopy'
 
 /** The Settings pages, in nav order. */
-export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'pill', 'shortcuts', 'providers', 'agents', 'guardrails', 'integrations', 'computer', 'connections', 'this-computer', 'source-control', 'storage', 'activity', 'labs'] as const
+export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'pill', 'shortcuts', 'providers', 'agents', 'guardrails', 'integrations', 'computer', 'connections', 'this-computer', 'projects', 'source-control', 'storage', 'activity', 'labs'] as const
 export type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number]
 
 /**
@@ -29,6 +29,8 @@ export interface SettingsSearchEntry {
 
 /** Every setting the search finds. Rows that exist once per item (a provider, a shortcut, a device) are found by their page. */
 export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
+  { title: 'Default permission mode', section: 'projects', anchor: 'projects-permission-mode', keywords: ['project', 'new threads', 'inherit', 'auto-accept', 'full access'] },
+  { title: 'Quick actions', section: 'projects', anchor: 'projects-quick-actions', keywords: ['project', 'actions', 'commands'] },
   { title: 'Color theme', section: 'appearance', anchor: 'appearance-theme', keywords: ['appearance', 'dark', 'light', 'high contrast', 'custom theme', 'import theme'] },
   { title: 'Wallpaper', section: 'appearance', anchor: 'appearance-wallpaper', keywords: ['image', 'picture', 'photo', 'backdrop', 'theme'] },
   { title: 'Custom CSS', section: 'appearance', anchor: 'appearance-custom-css', keywords: ['theme', 'css', 'stylesheet', 'custom theme'] },
@@ -75,7 +77,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Token usage', section: 'activity', anchor: 'account-token-usage', keywords: ['tokens'] },
 
   { title: 'Telemetry', section: 'providers', anchor: 'providers-telemetry', keywords: ['privacy', 'tracking'] },
-  { title: 'Keep prompt cache 1 hour', section: 'providers', anchor: 'providers-prompt-cache-hour', keywords: ['cache', 'ttl', 'one hour', 'api key', 'claude code', 'when the cache expires', 'keep the prompt cache for 1 hour'] },
+  { title: 'Keep prompt cache 1 hour', section: 'providers', anchor: 'providers-prompt-cache-hour', keywords: ['cache', 'cache time', 'ttl', 'one hour', '5 minutes', 'api key', 'claude code', 'when the cache expires', 'keep the prompt cache for 1 hour'], needs: { anchor: 'providers-status', reason: 'Keep prompt cache 1 hour appears on a Claude Code provider that isn’t a confirmed subscription. A subscription always keeps the cache for 1 hour.' } },
   { title: 'Sign in', section: 'providers', anchor: 'providers-status', keywords: ['status', 'login', 'log in', 'account', 'sign out'] },
   { title: 'Update', section: 'providers', anchor: 'providers-update', keywords: ['cli update', 'upgrade', 'new version', 'update now'], needs: { anchor: 'providers-status', reason: 'Update appears when a newer version is available.' } },
   { title: 'Roll back', section: 'providers', anchor: 'providers-rollback', keywords: ['rollback', 'downgrade', 'previous version', 'older version', 'undo update'], needs: { anchor: 'providers-status', reason: 'Roll back appears after an update replaced a version.' } },
@@ -96,7 +98,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Context', section: 'agents', anchor: 'agents-context', keywords: ['compaction', 'prompt cache'] },
   { title: 'Compact context', section: 'agents', anchor: 'agents-context-compaction', keywords: ['compaction', 'tokens', 'summarize'] },
   { title: 'When the cache expires', section: 'agents', anchor: 'agents-idle-compaction', keywords: ['cache', 'idle', 'compact', 'suggest'] },
-  { title: 'Cache time', section: 'agents', anchor: 'agents-cache-time', keywords: ['prompt cache', 'ttl', 'one hour', '5 minutes', 'claude code'], needs: { anchor: 'agents-idle-compaction', reason: 'Cache time appears once a Claude Code provider is on.' } },
   { title: 'Subagents', section: 'agents', anchor: 'agents-subagents', keywords: ['subagent'] },
   { title: 'Worktree per subagent', section: 'agents', anchor: 'agents-subagent-worktrees', keywords: ['experimental', 'branch', 'give each subagent its own worktree'] },
   { title: 'GitHub', section: 'source-control', anchor: 'source-control-github', keywords: ['gh', 'github cli', 'sign in', 'sign out', 'login', 'account', 'connect', 'clone'] },
@@ -134,6 +135,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Dictation', section: 'speech', anchor: 'speech-dictation', keywords: ['microphone', 'speech to text', 'stt', 'remote', 'service computer'] },
   { title: 'Dictation service computer', section: 'speech', anchor: 'speech-dictation-service', keywords: ['run on', 'dictation', 'stt', 'remote', 'service computer'], needs: { anchor: 'speech-dictation', reason: 'Run on appears when another computer is connected.' } },
   { title: 'Reduce background noise', section: 'speech', anchor: 'speech-noise', keywords: ['dictation', 'microphone'], needs: { anchor: 'speech-dictation', reason: 'Reduce background noise appears once you choose a dictation model.' } },
+  { title: 'Ignore other voices', section: 'speech', anchor: 'speech-isolate-voice', keywords: ['dictation', 'voice chat', 'microphone', 'speaker', 'background voices', 'people talking'], needs: { anchor: 'speech-dictation', reason: 'Ignore other voices appears once you choose a dictation model.' } },
   { title: 'Vocabulary', section: 'speech', anchor: 'speech-vocabulary', keywords: ['dictation', 'names', 'spelling'], needs: { anchor: 'speech-dictation', reason: 'Vocabulary appears once you choose a dictation model that uses it, such as Parakeet.' } },
   { title: 'Speech service', section: 'speech', anchor: 'speech-service', keywords: ['serve speech', 'share speech', 'remote speech', 'tts', 'stt', 'computers'] },
   { title: 'Serve speech to other devices', section: 'speech', anchor: 'speech-serve-remote', keywords: ['speech service', 'share speech', 'remote speech', 'tts', 'stt', 'devices', 'computers'] },
@@ -146,6 +148,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Desktop shortcuts', section: 'pill', anchor: 'pill-shortcuts', keywords: ['global shortcuts', 'pill', 'quick chat', 'voice chat', 'dictate', 'show or hide the pill', 'meeting notes', 'wayland', 'keyboard'] },
   { title: 'Pause before sending', section: 'pill', anchor: 'pill-voice-pause', keywords: ['voice chat', 'end of turn', 'silence', 'quiet', 'pill'] },
   { title: 'Interrupt by voice', section: 'pill', anchor: 'pill-voice-interrupt', keywords: ['voice chat', 'barge in', 'stop reply', 'pill'] },
+  { title: 'Say when a reply is slow', section: 'pill', anchor: 'pill-voice-processing-cues', keywords: ['voice chat', 'filler', 'thinking', 'still working', 'pill'] },
   { title: 'Record computer audio', section: 'pill', anchor: 'pill-meeting-computer-audio', keywords: ['meeting notes', 'system audio', 'call', 'sources', 'pill'] },
 
   { title: 'Name of this computer', section: 'this-computer', anchor: 'devices-this-name', keywords: ['rename', 'nickname', 'computer name', 'device name'] },
@@ -172,7 +175,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Sidebar animations', section: 'labs', anchor: 'labs-sidebar-animations', keywords: ['performance', 'gpu', 'motion', 'threads'] },
   { title: 'New chat animations', section: 'labs', anchor: 'labs-new-chat-animations', keywords: ['performance', 'gpu', 'motion', 'logo', 'wave'] },
   { title: 'Shimmer animations', section: 'labs', anchor: 'labs-shimmer-animations', keywords: ['performance', 'gpu', 'motion', 'loading', 'activity'] },
-  { title: 'Hide permissions while running', section: 'labs', anchor: 'labs-hide-permissions-while-running', keywords: ['composer', 'permissions', 'running', 'hide', 'toggle', 'experimental'] },
   { title: 'Profiler', section: 'labs', anchor: 'labs-profiler', keywords: ['memory', 'ram', 'cpu', 'diagnostics', 'leak', 'performance', 'experimental', 'agent access', 'profiler tools'] },
   { title: 'Memory', section: 'labs', anchor: 'labs-profiler-memory', keywords: ['ram', 'diagnostics', 'report', 'leak', 'processes'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
   { title: 'Memory notices', section: 'labs', anchor: 'labs-memory-notices', keywords: ['ram', 'diagnostics', 'notification'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },

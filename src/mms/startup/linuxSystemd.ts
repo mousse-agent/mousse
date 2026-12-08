@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -148,6 +149,53 @@ export async function installLinuxSystemdStartup(
       `Wrote ${unitPath} but systemctl enable --now failed: ${enableResult.stderr.trim() || 'unknown error'}`,
       formatManualCommand('systemctl', enableArgs)
     )
+  }
+}
+
+/**
+ * Whether the installed user unit runs the service of `homeDir`: its `Environment=` names that home, as
+ * `buildSystemdUnitContent` writes it. `userHome` is where `systemctl --user` reads the unit from.
+ */
+export function systemdUnitRunsHome(homeDir: string, userHome: string = os.homedir()): boolean {
+  let text: string
+  try {
+    text = readFileSync(getSystemdUnitPath(userHome), 'utf8')
+  } catch {
+    return false
+  }
+  const want = path.posix.resolve(homeDir)
+  return text.split(/\r?\n/u).some((entry) => {
+    const line = entry.trim()
+    if (!line.startsWith('Environment=')) return false
+    const setting = unquoteSystemdWord(line.slice('Environment='.length))
+    return setting?.startsWith('MOUSSE_HOME=') === true && path.posix.resolve(setting.slice('MOUSSE_HOME='.length)) === want
+  })
+}
+
+/** One `Environment=` setting as `systemdWord` wrote it: as it is when plain, else unquoted and unescaped. */
+function unquoteSystemdWord(value: string): string | undefined {
+  if (!value.startsWith('"')) return /\s/u.test(value) ? undefined : value
+  if (value.length < 2 || !value.endsWith('"')) return undefined
+  return value.slice(1, -1).replace(/\\([\\"])/gu, '$1').replace(/%%/gu, '%')
+}
+
+/**
+ * Starts the user unit, as the desktop app does when no service runs and the unit runs its home: the service then
+ * starts the way it always does (the unit's environment, its restarts), and never as a second copy of the app's own
+ * beside the unit's. The unit is read again first, and one that stopped after failing too often is let start again. False when `systemctl`
+ * refused or is missing.
+ */
+export async function startLinuxSystemdService(
+  run: typeof runCommand = runCommand
+): Promise<{ ok: boolean; detail?: string }> {
+  try {
+    // An update may have pointed the unit at another program: systemd starts what it last loaded until a reload.
+    await run('systemctl', buildSystemctlDaemonReloadArgs()).catch(() => undefined)
+    await run('systemctl', ['--user', 'reset-failed', SYSTEMD_SERVICE_NAME]).catch(() => undefined)
+    const result = await run('systemctl', ['--user', 'start', SYSTEMD_SERVICE_NAME])
+    return result.code === 0 ? { ok: true } : { ok: false, detail: result.stderr.trim() || `exit ${result.code}` }
+  } catch (error) {
+    return { ok: false, detail: error instanceof Error ? error.message : String(error) }
   }
 }
 

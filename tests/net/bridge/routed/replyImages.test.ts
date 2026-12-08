@@ -36,6 +36,9 @@ async function owner() {
   await writeFile(file('anim.gif'), GIF)
   await writeFile(file('private.png'), PNG)
   await writeFile(file('fenced.png'), PNG)
+  await writeFile(file('html.png'), PNG)
+  await writeFile(file('reference.png'), PNG)
+  await writeFile(file('commented.png'), PNG)
   await writeFile(file('fake.png'), 'not a picture at all')
   await writeFile(file('notes.txt'), 'secret notes')
   await writeFile(file('big.png'), PNG)
@@ -51,6 +54,10 @@ async function owner() {
         `As a URL: ![url](${pathToFileURL(file('anim.gif')).href})`,
         `![fake](<${file('fake.png')}>) ![notes](<${file('notes.txt')}>) ![big](<${file('big.png')}>)`,
         `![gone](<${file('gone.png')}>) ![relative](shot.png)`,
+        `In HTML: <img src="${file('html.png')}" alt="html"> and by reference: ![ref][pic]`,
+        `<!-- <img src="${file('commented.png')}"> -->`,
+        '',
+        `[pic]: <${file('reference.png')}>`,
         '```',
         `![fenced](<${file('fenced.png')}>)`,
         '```'
@@ -81,6 +88,9 @@ describe('a picture a reply shows by its path, read from another computer', () =
     expect(await picture('m-1', rendered(file('shot.png')))).toEqual({ mimeType: 'image/png', bytes: PNG })
     expect(await picture('m-1', pathToFileURL(file('anim.gif')).href)).toEqual({ mimeType: 'image/gif', bytes: GIF })
     expect(await picture('m-2', file('second.png'))).toEqual({ mimeType: 'image/png', bytes: PNG })
+    // An HTML picture and a reference-style one, as the chat draws them.
+    expect(await picture('m-1', file('html.png'))).toEqual({ mimeType: 'image/png', bytes: PNG })
+    expect(await picture('m-1', rendered(file('reference.png')))).toEqual({ mimeType: 'image/png', bytes: PNG })
 
     const refused: Array<[string, string, string, string]> = [
       // [why, message, src, code]
@@ -88,6 +98,7 @@ describe('a picture a reply shows by its path, read from another computer', () =
       ['another reply shows it', 'm-2', file('shot.png'), 'image_not_found'],
       ['the reply shows another file of the folder', 'm-1', file('private.png'), 'image_not_found'],
       ['only inside code', 'm-1', file('fenced.png'), 'image_not_found'],
+      ['only inside an HTML comment', 'm-1', file('commented.png'), 'image_not_found'],
       ['not a picture type by name', 'm-1', file('notes.txt'), 'image_not_found'],
       ['a relative path', 'm-1', 'shot.png', 'image_not_found'],
       ['no such reply', 'm-9', file('shot.png'), 'image_not_found'],

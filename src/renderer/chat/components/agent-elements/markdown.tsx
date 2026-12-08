@@ -12,6 +12,7 @@ import { classifyLink, inlineCodeFileHref, routeLink, safeMarkdownUrl } from "..
 import { LinkLabel, threadLinkLabel } from "./link-label-view";
 import { ThreadChip } from "../../../components/ThreadChip";
 import { BotTag } from "../../../components/bots/BotTag";
+import { useFileLinkMenu } from "../../../components/FileLinkMenu";
 import { THREAD_LINK_PREFIX } from "../../../../shared/threadLink";
 import { BOT_LINK_PREFIX } from "../../../../shared/botLink";
 import { copyMathAsTex } from "../../../markdown/math/copyMathAsTex";
@@ -405,6 +406,50 @@ function renderInlineCode(children: ReactNode, props: ComponentProps<"code">): R
   );
 }
 
+/** A link to a file: a click opens it in Files; a right-click offers Show in folder and Copy path. */
+function FileLinkAnchor({ href, path, children, ...props }: ComponentProps<"a"> & { href: string; path: string }) {
+  const { bind, menu } = useFileLinkMenu(path);
+  return (
+    <>
+      <a
+        {...props}
+        {...bind}
+        href={href}
+        onClick={(event) => { event.preventDefault(); routeLink(href); }}
+        className="an-md-link"
+      >
+        <LinkLabel href={href}>{children}</LinkLabel>
+      </a>
+      {menu}
+    </>
+  );
+}
+
+function renderMarkdownLink({ href, children, ...props }: ComponentProps<"a">, threadChip = true) {
+  if (!href) return <span>{children}</span>;
+  const routedHref = restoreMousseHref(href);
+  const route = classifyLink(routedHref);
+  if (route.kind === "reject") return <span>{children}</span>;
+  // A thread link is a chip with the thread's title (or the link's own text) and its live status.
+  if (threadChip && route.kind === "thread") return <ThreadChip threadId={route.threadId} label={threadLinkLabel(routedHref, children)} />;
+  // A tagged bot is its face and name, which open its chat.
+  if (route.kind === "bot" && !route.messageId) return <BotTag botId={route.botId}>{children}</BotTag>;
+  // A file link also offers Show in folder and Copy path on right-click.
+  if (route.kind === "file" || route.kind === "relative-file") {
+    return <FileLinkAnchor {...props} href={routedHref} path={route.path}>{children}</FileLinkAnchor>;
+  }
+  return (
+    <a
+      {...props}
+      href={routedHref}
+      onClick={(event) => { event.preventDefault(); routeLink(routedHref); }}
+      className="an-md-link"
+    >
+      <LinkLabel href={routedHref}>{children}</LinkLabel>
+    </a>
+  );
+}
+
 // Hoisted to module scope on purpose: defining these inline per render
 // gives every Markdown a brand-new `components` identity, which forces
 // Streamdown to reconcile + re-run shiki highlighting for ALL code blocks
@@ -463,26 +508,7 @@ const markdownComponents: Components = {
       {children}
     </strong>
   ),
-  a: ({ href, children, ...props }) => {
-    if (!href) return <span>{children}</span>;
-    const routedHref = restoreMousseHref(href);
-    const route = classifyLink(routedHref);
-    if (route.kind === "reject") return <span>{children}</span>;
-    // A thread link is a chip with the thread's title (or the link's own text) and its live status.
-    if (route.kind === "thread") return <ThreadChip threadId={route.threadId} label={threadLinkLabel(routedHref, children)} />;
-    // A tagged bot is its face and name, which open its chat.
-    if (route.kind === "bot" && !route.messageId) return <BotTag botId={route.botId}>{children}</BotTag>;
-    return (
-      <a
-        {...props}
-        href={routedHref}
-        onClick={(event) => { event.preventDefault(); routeLink(routedHref); }}
-        className="an-md-link"
-      >
-        <LinkLabel href={routedHref}>{children}</LinkLabel>
-      </a>
-    );
-  },
+  a: (props) => renderMarkdownLink(props),
   blockquote: ({ children, ...props }) => {
     const alert = splitAlert(children);
     if (alert) {
@@ -514,23 +540,69 @@ const markdownComponents: Components = {
   img: (props) => <MessageImage {...props} />,
   // A table has no frame or header fill: a hairline under each row, the first and last columns
   // flush with the prose.
-  table: ({ children, ...props }) => (
-    <div className="an-md-table-wrap overflow-x-auto">
-      <table className="an-md-table" {...props}>
-        {children}
-      </table>
-    </div>
-  ),
+  table: ({ children, ...props }) => <MarkdownTable {...props}>{children}</MarkdownTable>,
   th: ({ children, ...props }) => (
     <th className="an-md-th" {...props}>
       {children}
     </th>
   ),
   td: ({ children, ...props }) => (
-    <td className="an-md-td" {...props}>
+    <td className={`an-md-td${cellWidthClass(textLength(children))}`} {...props}>
       {children}
     </td>
   ),
+};
+
+/** A short cell (a name, a status, a number) stays on one line; a cell with long text keeps a readable width. Neither
+ *  shrinks to a word per line when the table is too wide for the reply. */
+const SHORT_CELL_CHARS = 24;
+const LONG_CELL_CHARS = 40;
+
+function cellWidthClass(length: number): string {
+  if (length > LONG_CELL_CHARS) return " an-md-td-long";
+  return length <= SHORT_CELL_CHARS ? " an-md-td-short" : "";
+}
+
+function textLength(node: ReactNode): number {
+  if (typeof node === "string" || typeof node === "number") return String(node).length;
+  if (Array.isArray(node)) return node.reduce((sum: number, child: ReactNode) => sum + textLength(child), 0);
+  if (isValidElement<{ children?: ReactNode }>(node)) return textLength(node.props.children);
+  return 0;
+}
+
+/** Scrolls sideways when its columns can't fit, and marks which edge has more to see so that edge fades out. */
+function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = wrap.current;
+    if (!box) return;
+    const mark = () => {
+      const hidden = box.scrollWidth - box.clientWidth;
+      box.toggleAttribute("data-more-left", hidden > 1 && box.scrollLeft > 1);
+      box.toggleAttribute("data-more-right", hidden > 1 && box.scrollLeft < hidden - 1);
+    };
+    mark();
+    box.addEventListener("scroll", mark, { passive: true });
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(mark);
+    sizes?.observe(box);
+    if (box.firstElementChild) sizes?.observe(box.firstElementChild);
+    return () => {
+      box.removeEventListener("scroll", mark);
+      sizes?.disconnect();
+    };
+  }, []);
+  return (
+    <div ref={wrap} className="an-md-table-wrap overflow-x-auto">
+      <table className="an-md-table" {...props}>
+        {children}
+      </table>
+    </div>
+  );
+}
+
+/** Assigned tasks open thread links on click without looking them up on render. */
+export const markdownWithPlainThreadLinks: Partial<Components> = {
+  a: (props) => renderMarkdownLink(props, false),
 };
 
 // Inline math arrives as inline code tagged by remarkMousseMath.

@@ -161,6 +161,11 @@ describe('a device that may view threads only, at bot level Use', () => {
         ['routed.orchestrator.abort', { threadId: thread.id }],
         ['routed.orchestrator.abort', { threadId: thread.id, agent: mark() }],
         ['routed.files.read', { threadId: thread.id, path: 'a.txt' }],
+        // Taking the agent's browser there and using it is work too; watching it is not (its view stream is held to
+        // `routed.browser.view.get`).
+        ['routed.browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'take' } }],
+        ['routed.browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', inputs: [] }],
+        ['routed.browser.view.files', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', files: [{ name: 'a.txt', data: 'aGk=' }] }],
         ['threads.create', { name: 'From a phone' }],
         ['orchestrator.send', { threadId: thread.id, content: 'From a phone' }]
       ]

@@ -70,12 +70,12 @@ export function nativeSubagentLabel(native: { agentType: string | null; model?: 
 }
 
 /** The Lineage row of a native subagent's card: its kind of agent and model stand where a Mousse subagent's model would. */
-export function nativeLineageEntry(card: Pick<SubagentCardModel, 'toolCallId' | 'state' | 'title' | 'createdAt' | 'completedAt' | 'native'>): LineageEntry {
+export function nativeLineageEntry(card: Pick<SubagentCardModel, 'toolCallId' | 'state' | 'title' | 'createdAt' | 'completedAt' | 'provider' | 'native'>): LineageEntry {
   return {
     childThreadId: card.toolCallId,
     state: card.state,
     title: card.title,
-    provider: null,
+    provider: card.provider,
     model: null,
     nativeLabel: nativeSubagentLabel(card.native),
     ...(card.native?.acp?.launched ? { launched: true } : {}),

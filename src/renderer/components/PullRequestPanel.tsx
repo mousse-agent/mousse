@@ -729,8 +729,7 @@ export function PullRequestPanel() {
   const threadId = useAppStore((state) => state.activeThreadId)
   const source = useActiveThreadPullRequest(threadId)
   const { path, branch, projectId, folderThreadId, lookup } = source
-  const viewedRecord = useGitPullRequestStore((state) => state.viewedPullRequest)
-  const viewedCandidate = viewedRecord && viewedRecord.threadId === threadId ? viewedRecord.identity : null
+  const viewedCandidate = useAppStore((state) => state.viewedPullRequest)
   const { running, begin, end } = useGitActionRunner()
   // The open Merge or Close question, with the thread, folder and pull request it was asked about.
   const [asked, setAsked] = useState<{ action: 'merge' | 'close'; identity: string } | null>(null)

@@ -38,7 +38,7 @@ const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 /** Provider catalog ids, e.g. `whisper-1` or `canopylabs/orpheus-v1-english`; only compared with the offered list. */
 const MODEL_ID = /^[\w./:@+-]{1,256}$/
 /** Local model ids from the manifests, e.g. `kokoro-82m`. */
-const LOCAL_MODEL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+const LOCAL_MODEL_ID = /^[a-z0-9][a-z0-9.-]{0,63}$/
 /** Pieces in the longest recording, with room for a short last piece. */
 const MAX_UPLOAD_PARTS =
   Math.ceil(PHONE_SPEECH_MAX_RECORDING_BYTES / ((PHONE_SPEECH_UPLOAD_CHUNK_CHARS * 3) / 4)) + 1

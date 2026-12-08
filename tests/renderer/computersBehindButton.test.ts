@@ -112,7 +112,7 @@ describe('the update button and the computers behind this one', () => {
     expect(host.querySelector('.downloads-dot')).toBeNull()
   })
 
-  it('shows while this computer is up to date and opens the list of computers, the ones it can’t update with their reason', async () => {
+  it('opens the latest release when this computer is up to date', async () => {
     setComputers([
       computer('b', 'Laptop', { version: '0.9.0', olderThanThis: true }),
       computer('g', 'Server', { version: '0.9.1', olderThanThis: true, update: takes })
@@ -126,10 +126,9 @@ describe('the update button and the computers behind this one', () => {
     await act(async () => button('1 computer behind')!.click())
     window.removeEventListener('mousse:settings-section', listen)
     expect(opened).toEqual([])
-    // Up to date under one line with the version, by name only; each other version under its own, with any reason.
-    const groups = [...document.querySelectorAll('.downloads-popover [aria-label="Computers"] > li')]
-      .map((group) => [group.firstElementChild?.textContent, ...[...group.querySelectorAll('li')].map((row) => row.textContent)])
-    expect(groups).toEqual([['v0.9.2Up to date', 'This computer'], ['v0.9.1', 'Server'], ['v0.9.0', 'LaptopToo old to update from here']])
+    const popup = document.querySelector('[aria-label="Downloads"]')
+    expect(popup?.querySelector('h3')?.textContent).toBe('Mousse v0.9.2')
+    expect(popup?.textContent).not.toMatch(/This computer|Laptop|Server/)
   })
 
   it('counts a computer the service updates over SSH, from its plan read without opening the list', async () => {
@@ -168,9 +167,10 @@ describe('the update button and the computers behind this one', () => {
     useDownloadsStore.setState({ entries: applyUpdateState([], useUpdateStore.getState()) })
     setComputers([computer('b', 'Laptop', { olderThanThis: true, update: takes })])
     await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'nav' })))
-    // The list of computers has its own Hide in its top-right corner: it closes the list and focus returns to the button.
+    // Hiding the release closes the popup and returns focus to the update button.
     await act(async () => button('Update available · 1 computer behind')!.click())
-    expect(document.querySelector('.downloads-popover')?.textContent).toContain('Laptop')
+    expect(document.querySelector('.downloads-popover h3')?.textContent).toBe('Mousse v0.9.3')
+    expect(button('Download update')).toBeDefined()
     await act(async () => button('Hide until a newer version')!.click())
     expect(computersRow()).toBeUndefined()
     expect(document.querySelector('.downloads-popover')).toBeNull()

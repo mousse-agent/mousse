@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isThreadActivityActive, turnPhaseActivity, type AgentStatus } from '../src/shared/types'
 import {
   deriveThreadActivity,
@@ -190,5 +190,63 @@ describe('a run paused by a usage limit', () => {
     manager.setActivity('thread-a', 'idle')
 
     expect(states).toEqual(['processing', 'paused', 'processing', 'idle'])
+  })
+
+  it('a wake-up that keeps the thread waiting holds it out of Done until it is gone', () => {
+    const manager = new ThreadRuntimeManager()
+    manager.getOrHydrate('thread-a')
+    manager.setActivity('thread-a', 'processing')
+    manager.setPendingWakes('thread-a', true)
+    manager.setActivity('thread-a', 'completed')
+    expect(manager.getActivity('thread-a')).toBe('waiting')
+    manager.setPendingWakes('thread-a', false)
+    expect(manager.getActivity('thread-a')).toBe('completed')
+  })
+})
+
+describe('the delay before Done', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const started = () => {
+    vi.useFakeTimers()
+    const manager = new ThreadRuntimeManager()
+    manager.setDoneDelay(8_000)
+    manager.getOrHydrate('thread-a')
+    const states: string[] = []
+    manager.on('activity', (event: { state: string }) => states.push(event.state))
+    manager.setActivity('thread-a', 'processing')
+    return { manager, states }
+  }
+
+  it('a thread whose work ended shows Waiting, then Done once nothing started again in the delay', () => {
+    const { manager, states } = started()
+    manager.setActivity('thread-a', 'completed')
+    expect(manager.getActivity('thread-a')).toBe('waiting')
+    vi.advanceTimersByTime(7_999)
+    expect(manager.getActivity('thread-a')).toBe('waiting')
+    vi.advanceTimersByTime(1)
+    expect(manager.getActivity('thread-a')).toBe('completed')
+    // Done is reached once, from Waiting: the notification fires on that one change.
+    expect(states).toEqual(['processing', 'waiting', 'completed'])
+  })
+
+  it('a next turn that starts within the delay never shows Done', () => {
+    const { manager, states } = started()
+    manager.setActivity('thread-a', 'completed')
+    vi.advanceTimersByTime(3_000)
+    manager.setActivity('thread-a', 'processing')
+    vi.advanceTimersByTime(10_000)
+    expect(manager.getActivity('thread-a')).toBe('processing')
+    expect(states).not.toContain('completed')
+  })
+
+  it('a Stop or a question is shown at once, not delayed', () => {
+    const { manager } = started()
+    manager.setActivity('thread-a', 'awaiting_input')
+    expect(manager.getActivity('thread-a')).toBe('awaiting_input')
+    manager.setActivity('thread-a', 'idle')
+    expect(manager.getActivity('thread-a')).toBe('idle')
   })
 })

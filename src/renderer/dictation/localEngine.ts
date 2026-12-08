@@ -35,6 +35,8 @@ function createWorker(model: LocalSttModel): Worker {
       return new Worker(new URL('./whisperWorker.ts', import.meta.url), { type: 'module' })
     case 'moonshine':
       return new Worker(new URL('./moonshineWorker.ts', import.meta.url), { type: 'module' })
+    case 'cohere-asr':
+      return new Worker(new URL('./cohereWorker.ts', import.meta.url), { type: 'module' })
   }
 }
 

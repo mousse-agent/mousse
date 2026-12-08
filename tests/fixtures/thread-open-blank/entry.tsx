@@ -37,18 +37,26 @@ function turn(thread: string, index: number): UIMessage[] {
 }
 
 /** A thread of `count` turns whose last turn is still running: its prompt and the start of its reply. */
-function thread(name: string, count: number): UIMessage[] {
+function thread(name: string, count: number, prompt?: string): UIMessage[] {
   const finished = Array.from({ length: count - 1 }, (_, index) => turn(name, index)).flat()
   return [
     ...finished,
-    { id: `${name}-u-live`, role: 'user', parts: [{ type: 'text', text: 'Keep going' }] },
+    {
+      id: `${name}-u-live`,
+      role: 'user',
+      parts: [{ type: 'text', text: prompt ?? 'Keep going' }],
+      ...(prompt && { metadata: { origin: { kind: 'agent', threadId: 'parent' } } }),
+    },
     { id: `${name}-a-live`, role: 'assistant', parts: [{ type: 'text', text: 'Working on it: live-reply-sentinel' }] },
   ] as UIMessage[]
 }
 
 const root = createRoot(document.getElementById('root')!)
 const errors: string[] = []
-window.addEventListener('error', (event) => errors.push(event.message))
+window.addEventListener('error', (event) => {
+  if (event.message === 'ResizeObserver loop completed with undelivered notifications.') event.preventDefault()
+  else errors.push(event.message)
+})
 window.addEventListener('unhandledrejection', (event) => errors.push(String(event.reason)))
 const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()))
 const container = () => document.querySelector<HTMLElement>('.an-message-list')!
@@ -66,25 +74,43 @@ function view() {
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (node.textContent?.includes('live-reply-sentinel')) live = node.parentElement!.getBoundingClientRect().bottom - box.top
   }
-  return { rowsInView: rows.length, reserve: Math.round(reserve), live, clientHeight: container().clientHeight, windowed: container().dataset.windowed === 'true' }
+  const promptFolded = [...container().querySelectorAll('button')].some((button) => button.textContent === 'Show full message')
+  return { rowsInView: rows.length, reserve: Math.round(reserve), live, clientHeight: container().clientHeight, windowed: container().dataset.windowed === 'true', promptFolded }
+}
+
+function render(name: string, messages: UIMessage[], width: number) {
+  flushSync(() =>
+    root.render(
+      <div style={{ height: 760, width, display: 'flex', flexDirection: 'column' }}>
+        <MessageList key={name} messages={messages} status="streaming" threadId={name} />
+      </div>,
+    ),
+  )
+}
+
+async function sampleFrames(frames: number) {
+  const samples = [view()]
+  for (let index = 0; index < frames; index++) {
+    await frame()
+    samples.push(view())
+  }
+  return samples
 }
 
 ;(window as unknown as { qa: unknown }).qa = {
   /** Opens thread `name` the way a switch does: a new transcript for it, mounted with its turns. Samples every frame. */
   open: async (name: string, count: number, frames: number) => {
-    flushSync(() =>
-      root.render(
-        <div style={{ height: 760, width: 900, display: 'flex', flexDirection: 'column' }}>
-          <MessageList key={name} messages={thread(name, count)} status="streaming" threadId={name} />
-        </div>,
-      ),
-    )
-    const samples = [view()]
-    for (let index = 0; index < frames; index++) {
-      await frame()
-      samples.push(view())
-    }
-    return samples
+    render(name, thread(name, count), 900)
+    return sampleFrames(frames)
+  },
+  openSubagent: async () => {
+    const name = 'subagent'
+    render(name, [], 440)
+    await frame()
+    await frame()
+    const prompt = 'Check how the running subagent transcript opens.\n'.repeat(80)
+    render(name, thread(name, 1, prompt), 440)
+    return sampleFrames(8)
   },
   errors: () => errors,
   unmount: () => root.unmount(),

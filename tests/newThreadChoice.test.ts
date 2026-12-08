@@ -207,6 +207,24 @@ describe('new threads remember the choices last made in their project', () => {
   })
 })
 
+describe('the permission default saved in Project settings', () => {
+  it('wins over the last pick, preserves a one-thread override, and can reset to the profile default', async () => {
+    const { call, create, project } = daemon()
+    const old = await create({ permissionMode: 'full', picked: ['permissionMode'] })
+    await call('projects.setSettings', { projectId: project.id, permissionMode: 'auto' })
+    const afterSave = await create()
+    expect(afterSave.permissionMode).toBe('auto')
+    expect((await create({ permissionMode: 'ask', picked: ['permissionMode'] })).permissionMode).toBe('ask')
+    expect((await create()).permissionMode).toBe('auto')
+    expect(new ProjectManager(home).getProject(project.id)?.threadDefaults?.permissionMode).toBe('auto')
+
+    await call('projects.setSettings', { projectId: project.id, permissionMode: null })
+    expect((await create()).permissionMode).toBeUndefined()
+    expect(old.permissionMode).toBe('full')
+    await expect(call('projects.setSettings', { projectId: project.id, permissionMode: 'unknown' })).rejects.toThrow(/permissionMode/)
+  })
+})
+
 describe('a new thread made with the model and mode its creator names', () => {
   const SONNET: ModelOverride = { instanceId: 'claude', llmProvider: 'claude-code', model: 'claude-sonnet-5-5' }
 

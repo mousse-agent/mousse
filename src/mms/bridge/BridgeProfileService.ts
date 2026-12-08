@@ -28,10 +28,14 @@ import { MmsRemoteBackend, RemoteApi, ThreadStreamAdapter } from './remote'
 import { MmsThreadSource } from './remote/MmsThreadSource'
 import { LISTS_STREAM_THREAD_ID, MmsListsSource, readerListsKey, readerOfListsKey } from './remote/MmsListsSource'
 import { copyLimits } from './copyLimits'
-import { botTurnLimit, createBotReach, keepMakerInReach } from './remote/botReach'
+import { accountPhones, botTurnLimit, createBotReach, keepMakerInReach } from './remote/botReach'
+import { offerBotsToPhones } from './remote/phoneBotOffers'
+import { botDeviceAllowed } from '../../shared/bots/personal/deviceAccess'
 import { otherComputersBots } from './routed/otherComputersBots'
 import { RemoteBotBrowsers } from './remote/RemoteBotBrowsers'
 import { RemoteBotViews } from './routed/remoteBotViews'
+import { RemoteThreadViews } from './routed/remoteThreadViews'
+import { RemoteThreadBrowsers } from './remote/RemoteThreadBrowsers'
 import type { BotReachPort } from '../protocol/botReachPort'
 import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
 import { remoteListMethods } from './remote/RemoteLists'
@@ -88,6 +92,8 @@ export class BridgeProfileService {
   readonly botRouter: BotRouter
   /** This computer's bots' browsers as the user's other computers watch, take over and open them (`mousse.botview`). */
   readonly botViews: RemoteBotBrowsers
+  /** This computer's threads' agents' browsers as the user's other computers watch and use them (`browser.view.*`). */
+  readonly threadViews: RemoteThreadBrowsers
   private readonly routerStop = new AbortController()
   readonly dispatch: DispatchService
   private readonly remote: RemoteApi
@@ -217,6 +223,40 @@ export class BridgeProfileService {
     dropRemoved()
     const offRoster = rt.identity.onRosterChanged(() => dropRemoved())
     const offPeers = this.peers.onChange(() => dropRemoved())
+    // A phone given bot access in Settings → Devices, or joining through Mousse ID with it on, is put on every bot.
+    const offers = services.phoneBotOffers
+    // On a computer that is not the authority, what the authority last told it each device is.
+    const phones = (): NodeId[] | undefined => accountPhones(rt.identity, (node) => net.recordedNodeKind(node))
+    const phoneOffers =
+      offers && typeof services.setPhoneBotAccess === 'function'
+        ? offerBotsToPhones({
+            offers,
+            phones,
+            present: () => this.peers.accountDevices(),
+            isPhone: (node) =>
+              services.netEngine?.phoneBotChoice(node as NodeId) === 'saved' || !!phones()?.includes(node as NodeId),
+            // A paired engine device answers its own bot access question; only the account's devices are looked up.
+            resolveKind: async (node) =>
+              services.netEngine?.phoneBotChoice(node as NodeId) !== undefined ? undefined : net.deviceKind(node as NodeId),
+            learned: () => net.learnsNodeKinds(),
+            level: (node) => rt.policy.get(node as NodeId).bots,
+            blocked: (node) => rt.policy.isBlocked(node as NodeId),
+            onAnyBot: (node) => access.choices().bots.some((choice) => botDeviceAllowed(choice, node)),
+            ready: () => !!services.personalBots && !access.needsSnapshot(),
+            addToEveryBot: (node) => services.setPhoneBotAccess(node, true),
+            onPolicy: (listener) => rt.policy.onChange(listener),
+            changes: [
+              (listener) => access.onChange(listener),
+              (listener) => rt.policy.onChange(() => listener()),
+              (listener) => rt.connections.onChange(() => listener()),
+              (listener) => rt.identity.onRosterChanged(() => listener()),
+              (listener) => this.peers.onChange(listener),
+              // The authority's answer may name a phone this computer did not know: it is seen for the first time.
+              (listener) => net.onNodeKindsChanged(listener)
+            ],
+            warn: (message, error) => console.warn(message, error instanceof Error ? error.message : String(error))
+          })
+        : undefined
     // A message from a device that lost the bot, still waiting for its turn, is not delivered.
     const offWithdraw = reach.onChange(() => {
       const chat = services.personalBots?.service
@@ -230,6 +270,7 @@ export class BridgeProfileService {
     this.disposers.add(() => {
       offRoster()
       offPeers()
+      phoneOffers?.close()
       offWithdraw()
       reach.close()
       feedCallers.clear()
@@ -450,9 +491,28 @@ export class BridgeProfileService {
       offHarness?.()
       providerEvents.close()
     })
+    // Its threads' agents' browsers, watched and used from the user's other computers under the routed checks.
+    this.threadViews = new RemoteThreadBrowsers({
+      browsers: () => services.platform.browser.views,
+      admit: (caller, threadId) => routes.admitThreadView(caller, threadId),
+      mayUse: (caller) => routes.mayUseThreadBrowser(caller),
+      counted: (count) => {
+        if (count.frames) console.info('a thread browser view ended', { frames: count.frames, bytes: count.bytes, ms: count.ms })
+      }
+    })
+    const threadViews = this.threadViews
+    // A device's access changing, or "Work on threads" going off here, ends at once what it may no longer have.
+    const offThreadViewPolicy = rt.policy.onChange(() => threadViews.reconcile())
+    const offThreadViewWork = this.options.net.onWorkOnThreadsOff(() => threadViews.reconcile())
+    this.disposers.add(() => {
+      offThreadViewPolicy()
+      offThreadViewWork()
+      threadViews.close()
+    })
     const routes = new OwnerRoutes({
       services,
       providerEvents,
+      threadBrowsers: threadViews,
       rpc: rt.rpc,
       policy: rt.policy,
       audit: rt.audit,
@@ -689,6 +749,7 @@ export class BridgeProfileService {
         // a routed call's is.
         reach: (node, signal) => this.router.client.reach(node, signal),
         explain: (error, node, method) => this.router.client.explain(error, node, method),
+        versions: (node) => this.router.client.versionsOrRefusal(node),
         bind: (stream, node) => this.peers.bind(stream, node),
         verifyStream: (stream) => this.peers.verifyStream(stream),
         resolveResult: (value, client, target, rpc, method, signal) =>
@@ -717,10 +778,26 @@ export class BridgeProfileService {
     )
     tidy.unref?.()
     this.disposers.add(() => clearTimeout(tidy))
+    // The live views of the other computers' threads' browsers, each on a stream of its own, while a window shows one.
+    const threadViewsHere = new RemoteThreadViews({
+      open: (node) => this.peers.openThreadView(node),
+      status: (node) => this.peers.status(node),
+      online: (node) => this.peers.online(node),
+      computer: (node) => ({ node, name: this.peers.name(node, 'the other computer') }),
+      counted: (count) => {
+        if (count.frames) console.info('a remote thread browser view ended', { frames: count.frames, bytes: count.bytes, ms: count.ms })
+      }
+    })
+    const offThreadViewWindows = services.domains?.onConnectionClosed((id) => threadViewsHere.endWindow(id))
+    this.disposers.add(() => {
+      offThreadViewWindows?.()
+      threadViewsHere.close()
+    })
     this.router = new ThreadRouter({
       services,
       net,
       peers: this.peers,
+      views: threadViewsHere,
       enabled: () => this.bridgeThreadsOn(),
       hub: this.hub,
       signal: this.routerStop.signal,
@@ -891,6 +968,7 @@ export class BridgeProfileService {
       online: (node) => this.router.isOnline(node),
       name: (node) => this.router.computer(node).name,
       self: () => rt.identity.self()?.node,
+      computerOf: (key) => services.netEngine?.nodeOfEndpoint(key),
       enabled: () => this.bridgeOn(),
       emit: (type, data) => services.events.emit({ channel: 'protocol:event', data: { type, data } }),
       onConnectionClosed: (listener) => services.domains?.onConnectionClosed(listener) ?? (() => undefined)
@@ -901,6 +979,7 @@ export class BridgeProfileService {
       registry: this.remoteBots,
       callBot: (node, method, params, options) => this.router.client.callBot(node, method, params, options),
       offers: async (node, method) => (await this.router.client.botVersions(node))?.[method] !== undefined,
+      version: async (node, method) => (await this.router.client.botVersions(node))?.[method],
       enabled: () => this.bridgeOn()
     })
     services.otherComputersBots = otherBots
@@ -1223,8 +1302,9 @@ export class BridgeProfileService {
     this.routes.pages.dropCaller(node)
     this.staging.dropCaller(node)
     this.routes.terminals.endExcept('access_lost', (other) => other !== node)
-    // Its views of the bots' browsers, and the browsers it took over.
+    // Its views of the bots' and threads' browsers, and the browsers it took over.
     this.botViews.releaseNode(node)
+    this.threadViews.releaseNode(node)
     this.peers.changed()
   }
 

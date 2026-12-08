@@ -5,15 +5,15 @@ import type { AutomationItem } from '../../../../shared/automations'
 import { openForPerson, resolvedRun, type InboxRun, type TuningNote } from '../../../../shared/automationInbox'
 import { Bell, Check, ExternalLink, GitMerge, Undo2, VolumeHigh } from '../../../lib/icons'
 import { useAppStore } from '../../../stores/appStore'
+import { clearViewedPullRequest } from '../../../stores/pullRequestStore'
 import { requestPanelMerge } from '../../pullRequestPanelRequests'
 import { automationsById } from './inboxModel'
 import { AssigneeChip, botNameOf, LEVEL_VIEW, PrChip, RunIcon, usePrChecks } from './RunParts'
 import { calibrateRun, resolveRun, undoResolve, useInboxStore } from './inboxStore'
 
 function openPullRequestPanel(): void {
-  const app = useAppStore.getState()
-  app.setMainView('pullRequest')
-  app.setMainAreaOpen(true)
+  clearViewedPullRequest()
+  useAppStore.getState().openSurfaceKind('pullRequest')
 }
 
 export function RunStrip() {

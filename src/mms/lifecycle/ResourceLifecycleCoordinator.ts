@@ -135,7 +135,10 @@ export class ResourceLifecycleCoordinator {
       claimed = true
     })
     if (terminalReplay) return this.store.require(request.taskId)
-    const resumeDisk = await this.hooks.quiesceDisk?.()
+    // A chat delete's trash moves nothing (its folder stays where it is), so no other thread's database or the disk
+    // measurement needs to let go of anything; its purge quiesces what it removes.
+    const movesNothing = kind === 'trash' && currentLifecycleOperation(this.store.require(request.taskId))?.chatOnly === true
+    const resumeDisk = movesNothing ? undefined : await this.hooks.quiesceDisk?.()
     running.add(token)
     try {
       let record = this.store.require(request.taskId)

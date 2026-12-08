@@ -23,13 +23,14 @@ import { promptCacheHourOn, type CredentialKind, type PromptCacheHour } from '..
 import type { ChatImageAttachment } from '../../../../shared/types'
 import { providerTakesImage } from '../../../../shared/imageLimits'
 import { normalizePermissionMode, permissionModeAllows, type PermissionLimits, type PermissionMode as ThreadPermissionMode } from '../../../../shared/permissionMode'
-import { applyEffortToModelId, parseThinkingSuffixFromModelId, supportedEffortOf } from '../../../../shared/modelVariants'
+import { applyEffortToModelId, lowestReasoningLevel, parseThinkingSuffixFromModelId, supportedEffortOf } from '../../../../shared/modelVariants'
 import { ONE_SHOT_SINGLE_REQUEST_ENV, ONE_SHOT_SPARE_IDLE_MS, ONE_SHOT_SPARE_SYSTEM, OneShotInput, oneShotLaunchKey, oneShotSpareMessage, oneShotUsesSpare, type OneShotSpare } from './oneShotSpare'
 import { releasePlace, reservePlace, spawnInPlace, type PlaceProcess } from '../../oneShot/places'
 import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../oneShot/route'
 import { AppError } from '../../../../shared/errors'
 import { PROVIDER_TURN_CAP, harnessAppError } from '../../../../shared/harness/types'
 import type { ProviderToolEvent } from '../../../../shared/agentActivity'
+import type { ProviderBackgroundTask } from '../../../../shared/backgroundWork'
 import { CLAUDE_INSTANCE_ID } from '../../../../shared/providerInstances'
 import { catalogModelsOnRoute, MODEL_CATALOG_FORMAT, type ModelCatalog, type ModelCatalogEntry, type ModelCatalogRoute } from '../../../../shared/modelCatalog'
 import { bundledModelCatalog, catalogForThisMousse } from '../../../models/modelCatalog'
@@ -361,6 +362,8 @@ export type ClaudeSubscriptionChatInput = {
 export interface ClaudeLiveHost {
   /** The thread's background work (agents, shells) started or ended, including an idle-cap expiry. */
   backgroundWork?(threadId: string, active: boolean): void
+  /** The background tasks Claude names (its roster) changed; only for display, `backgroundWork` says whether they hold the thread. */
+  backgroundTasks?(threadId: string, tasks: ProviderBackgroundTask[]): void
   /**
    * Claude started a turn of its own because background tasks finished. The host runs it as a run of
    * the thread, which calls `chat({ continuation: true, continuationId: info.id })`.
@@ -530,10 +533,20 @@ export function claudeCredentialKind(status: { authMethod?: string; apiProvider?
       return 'unknown'
   }
 }
+/**
+ * Why a `claude auth status` gave no sign-in, read from how its process ended and never from its output: `timeout`
+ * (no answer in `CLAUDE_AUTH_STATUS_TIMEOUT_MS`), `spawn` (it did not start), `exit` (it ended without a status),
+ * `unreadable` (it printed no status Mousse can read), `changed` (the account changed while it ran).
+ */
+export type AuthCheckFailure = 'timeout' | 'spawn' | 'exit' | 'unreadable' | 'changed'
 export type AuthProbe =
   | { kind: 'signed_in'; account?: ClaudeAccount }
   | { kind: 'signed_out'; message: string }
-  | { kind: 'error'; message: string }
+  | { kind: 'error'; message: string; failure?: AuthCheckFailure }
+
+/** Failed checks that say nothing about the account: the command gave no answer. A sign-in that changed while it ran is not one. */
+const UNANSWERED_CHECKS: ReadonlySet<AuthCheckFailure | undefined> = new Set(['timeout', 'spawn', 'exit', 'unreadable'])
+const unanswered = (result: AuthProbe): result is Extract<AuthProbe, { kind: 'error' }> => result.kind === 'error' && UNANSWERED_CHECKS.has(result.failure)
 
 function signInIdentity(result: AuthProbe | undefined): string | undefined {
   if (result?.kind !== 'signed_in') return undefined
@@ -543,6 +556,10 @@ function signInIdentity(result: AuthProbe | undefined): string | undefined {
 
 /** How long a live `claude auth status` result stands before it is checked again. */
 export const CLAUDE_AUTH_STATUS_TTL_MS = 5 * 60_000
+/** How long a failed `claude auth status` stands before it is checked again: a failure is retried sooner than a result. */
+export const CLAUDE_AUTH_STATUS_RETRY_MS = 30_000
+/** How long `claude auth status` may run before Mousse ends it. */
+const CLAUDE_AUTH_STATUS_TIMEOUT_MS = 15_000
 /** How old a sign-in reading a turn started for itself may be when the turn takes it (`turnSignIn`). */
 const TURN_SIGN_IN_FRESH_MS = 30_000
 
@@ -969,34 +986,66 @@ function binaryOnPath(): string | undefined {
   }
   return undefined
 }
-function runAuth(
+/** Runs a `claude auth` command; ended after `timeoutMs` (tests shorten it). */
+export function runClaudeAuthCommand(
   binary: string,
   args: string[],
   env: NodeJS.ProcessEnv,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  timeoutMs = CLAUDE_AUTH_STATUS_TIMEOUT_MS
 ): Promise<string> {
   return new Promise((resolveResult, reject) =>
     execFile(
       binary,
       args,
-      { env, signal, timeout: 15_000, maxBuffer: 64 * 1024 },
+      { env, signal, timeout: timeoutMs, maxBuffer: 64 * 1024 },
       (error, stdout) => {
         if (error)
           reject(
-            // `claude auth status` exits non-zero when signed out but still prints its JSON.
+            // `claude auth status` exits non-zero when signed out but still prints its JSON. How the process ended
+            // (`authCheckFailure`) is kept, never its error output.
             Object.assign(
               new Error(
                 signal?.aborted
                   ? 'Claude sign-in cancelled'
                   : 'Claude Code authentication command failed. Install or update the official Claude Code CLI.'
               ),
-              { stdout: typeof stdout === 'string' ? stdout : undefined }
+              {
+                stdout: typeof stdout === 'string' ? stdout : undefined,
+                exit: { killed: error.killed === true, signal: error.signal ?? undefined, code: error.code ?? undefined }
+              }
             )
           )
         else resolveResult(stdout)
       }
     )
   )
+}
+/**
+ * Why `claude auth status` gave no output to read, from how its process ended (`runClaudeAuthCommand`'s `exit`): only the kind,
+ * an exit code, a signal name or a system error code, never what it printed.
+ */
+export function authCheckFailure(error: unknown): Extract<AuthProbe, { kind: 'error' }> {
+  const exit = (error as { exit?: { killed?: unknown; signal?: unknown; code?: unknown } } | undefined)?.exit
+  if (exit?.killed === true)
+    return { kind: 'error', failure: 'timeout', message: `Claude Code did not answer its sign-in check within ${CLAUDE_AUTH_STATUS_TIMEOUT_MS / 1000} seconds.` }
+  if (typeof exit?.code === 'number')
+    return { kind: 'error', failure: 'exit', message: `Claude Code's sign-in check exited with code ${exit.code} without reporting a status.` }
+  if (typeof exit?.signal === 'string' && /^SIG[A-Z0-9]+$/.test(exit.signal))
+    return { kind: 'error', failure: 'exit', message: `Claude Code's sign-in check was ended by ${exit.signal} before reporting a status.` }
+  if (exit?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+    return { kind: 'error', failure: 'unreadable', message: 'Claude Code printed more than a sign-in status, so Mousse did not read it. Update the Claude Code CLI and recheck.' }
+  const code = typeof exit?.code === 'string' && /^E[A-Z0-9_]+$/.test(exit.code) ? ` (${exit.code})` : ''
+  return { kind: 'error', failure: 'spawn', message: `Mousse could not start Claude Code to check its sign-in${code}. Check the Claude Code CLI, then recheck.` }
+}
+/**
+ * Whether a failed `claude auth status` ran to an ordinary exit with a code, so its output may still say it is signed
+ * out. One that was ended (its timeout, a signal) or never ran is named by how it ended (`authCheckFailure`), whatever
+ * it printed first. A runner that keeps only the output (tests) counts as an ordinary exit.
+ */
+function ordinaryExit(error: unknown): boolean {
+  const exit = (error as { exit?: { killed?: unknown; signal?: unknown; code?: unknown } } | undefined)?.exit
+  return exit === undefined || (exit.killed !== true && !exit.signal && typeof exit.code === 'number')
 }
 const historyKey = (history: string) => createHash('sha256').update(history).digest('hex')
 /**
@@ -1086,7 +1135,13 @@ export class ClaudeSubscriptionProviderService {
    * The last live `claude auth status` reading: when it started and ended, and the account subject it was taken under
    * (`accountSubject`), when one is known.
    */
-  private cliProbe?: { at: number; startedAt: number; result: AuthProbe; subject?: string }
+  private cliProbe?: { at: number; startedAt: number; result: AuthProbe; subject?: string; launch: string; held?: true }
+  /**
+   * The last check that read the account signed in and named it (an identity and a subject), with the sign-in epoch
+   * and the launch read when it started (`authLaunchKey`). A later check that gives no answer keeps this account's live sessions only while
+   * nothing that names the account moved since (`holdsVerified`); it never admits a turn.
+   */
+  private verified?: { identity: string; subject: string; epoch: number; launch: string; account?: ClaudeAccount }
   /** Each thread's sign-in reading started as its turn's setup began (`warm`), for that turn to take (`turnSignIn`). */
   private readonly warmReadings = new Map<string, { since: number; reading: Promise<unknown> }>()
   private signInRead = 0
@@ -1161,7 +1216,7 @@ export class ClaudeSubscriptionProviderService {
   private runClaude(args: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> {
     const launch = this.launchTarget()
     if (!launch) return Promise.reject(new Error('Claude Code CLI not found. Install the official Claude Code CLI, then recheck.'))
-    return (this.dependencies.runAuth ?? runAuth)(launch.command, [...launch.args, ...args], env, signal)
+    return (this.dependencies.runAuth ?? runClaudeAuthCommand)(launch.command, [...launch.args, ...args], env, signal)
   }
   private environment(): NodeJS.ProcessEnv {
     return this.finalEnv(withUserEnv(claudeSubscriptionEnvironment(this.dependencies.baseEnv?.()), storedCliEnv(this.launchSettings())))
@@ -1383,6 +1438,10 @@ export class ClaudeSubscriptionProviderService {
     requireCurrent()
     if (!this.signedInAsChecked()) {
       this.dropOneShotSpare()
+      // A last check that gave no answer is no sign-out: the request is refused all the same, saying why.
+      const last = this.cliProbe?.result
+      if (last && unanswered(last) && !this.signedOut())
+        throw harnessAppError({ code: 'service_unavailable', message: `${last.message} Mousse could not confirm the sign-in, so the request was not sent.`, instanceId: this.oneShotInstanceId() })
       throw harnessAppError({ code: 'signed_out', message: this.signInRequiredMessage(), instanceId: this.oneShotInstanceId() })
     }
     const { model, effort } = this.oneShotModel(spec)
@@ -1433,7 +1492,7 @@ export class ClaudeSubscriptionProviderService {
     let level = spec.effort ?? supportedEffortOf(model, listed, CLAUDE_EFFORTS)
     if (!level && !suffix && oneShotUsesSpare(spec.task)) {
       const offered = (listed.find((entry) => entry.id === baseId) ?? listed.find((entry) => entry.id === model))?.efforts
-      if (offered?.includes('low')) level = 'low'
+      level = lowestReasoningLevel(offered)
     }
     const effort = level && CLAUDE_EFFORTS.has(level) ? level as Options['effort'] : undefined
     return { model: baseId, ...(effort ? { effort } : {}) }
@@ -1671,7 +1730,21 @@ export class ClaudeSubscriptionProviderService {
     if (this.stopped || this.settingsError || this.signedOut() || !this.binary()) return false
     // Refresh a stale result in the background; the first check comes from `status()`.
     if (this.cliProbe && this.checkDue()) void this.status()
-    return this.cliProbe?.result.kind === 'signed_in'
+    return this.cliProbe?.result.kind === 'signed_in' || this.heldReading()
+  }
+  /**
+   * The last check gave no answer, and the account it holds to is the one verified before it (`holdsVerified`), with
+   * nothing that names it changed since: listings keep the instance and its live sessions stay. A turn still needs a
+   * check of its own that reads signed in (`turnSignIn`).
+   */
+  private heldReading(): boolean {
+    const verified = this.verified
+    return this.cliProbe?.held === true && verified !== undefined && verified.epoch === this.signInEpoch &&
+      verified.identity === this.signInAccount && !this.signedOut() && verified.launch === this.authLaunchKey()
+  }
+  /** The last check gave no sign-in but read no sign-out either: a turn may start and run a check of its own (`turnSignIn`). */
+  private recheckable(): boolean {
+    return !this.stopped && !this.settingsError && !this.signedOut() && Boolean(this.binary()) && this.cliProbe?.result.kind === 'error'
   }
   /** Signed in as the last check found, read only: a single request neither waits for nor starts a check. */
   private signedInAsChecked(): boolean {
@@ -1752,17 +1825,23 @@ export class ClaudeSubscriptionProviderService {
     if (this.dependencies.probe) return this.dependencies.probe(env)
     const unreadable: AuthProbe = {
       kind: 'error',
+      failure: 'unreadable',
       message: 'Claude Code did not report its sign-in status. Update the Claude Code CLI and recheck.'
     }
     const subjectBefore = this.accountSubject(env)
     let output: string
+    /** The command failed yet printed something: only a sign-out is taken from it. */
+    let failed: { error: unknown } | undefined
     try {
       output = await this.runClaude(['auth', 'status'], env, signal)
     } catch (error) {
       signal?.throwIfAborted()
+      // A command that was ended or never ran says nothing, whatever it printed: Claude Code can print a status and hang.
+      if (!ordinaryExit(error)) return authCheckFailure(error)
       const stdout = (error as { stdout?: unknown } | undefined)?.stdout
-      if (typeof stdout !== 'string' || !stdout.trim()) return unreadable
+      if (typeof stdout !== 'string' || !stdout.trim()) return authCheckFailure(error)
       output = stdout
+      failed = { error }
     }
     let status: { loggedIn?: unknown; authMethod?: unknown; apiProvider?: unknown; subscriptionType?: unknown }
     try {
@@ -1771,18 +1850,24 @@ export class ClaudeSubscriptionProviderService {
       return unreadable
     }
     if (typeof status?.loggedIn !== 'boolean') return unreadable
+    // `claude auth status` exits non-zero when signed out, and still prints its status.
     if (!status.loggedIn)
       return {
         kind: 'signed_out',
         message: `Claude Code isn't signed in. Run \`${this.signInCommand()}\` in a terminal, then check again.`
       }
+    // Signed in is taken only from a command that succeeded.
+    if (failed) {
+      const named = authCheckFailure(failed.error)
+      return named.failure === 'exit' ? named : { kind: 'error', failure: 'exit', message: 'Claude Code\'s sign-in check failed, so the status it printed was not taken.' }
+    }
     const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
     const method = text(status.authMethod)
     const plan = text(status.subscriptionType)
     const label = plan ? `Claude ${plan[0].toUpperCase()}${plan.slice(1)}` : method && (CLAUDE_AUTH_METHOD_LABELS[method] ?? method)
     const subject = this.accountSubject(env)
     if (subject !== subjectBefore)
-      return { kind: 'error', message: 'The Claude Code sign-in changed during its check. Try again.' }
+      return { kind: 'error', failure: 'changed', message: 'The Claude Code sign-in changed during its check. Try again.' }
     const apiProvider = text(status.apiProvider)
     const credential = claudeCredentialKind({ ...(method ? { authMethod: method } : {}), ...(apiProvider ? { apiProvider } : {}) })
     return { kind: 'signed_in', account: { ...(label ? { label } : {}), ...(subject ? { subject } : {}), credential } }
@@ -1790,7 +1875,9 @@ export class ClaudeSubscriptionProviderService {
   /** The account of the last live sign-in check, when it was signed in and named one. */
   account(): ClaudeAccount | undefined {
     const result = this.cliProbe?.result
-    return result?.kind === 'signed_in' ? result.account : undefined
+    if (result?.kind === 'signed_in') return result.account
+    // A check that gave no answer leaves the account it holds to as last verified, for display and the cache basis.
+    return this.heldReading() ? this.verified?.account : undefined
   }
   /** The account this instance runs as (`claudeAccountSubject`), read without starting Claude Code. */
   accountSubject(env = this.environment()): string | undefined {
@@ -1915,10 +2002,15 @@ export class ClaudeSubscriptionProviderService {
   private async readSignIn(env: NodeJS.ProcessEnv, signal?: AbortSignal, owner = true) {
     const read = ++this.signInRead
     const startedAt = Date.now()
+    const epochBefore = this.signInEpoch
     // The account the check runs under: a change while it runs makes the probe's own subject differ, or fails it.
     const subjectBefore = this.accountSubject(env)
+    // The launch it proves: one changed while it runs (an executable or arguments saved meanwhile) is not proven.
+    const launch = this.authLaunchKey()
     let result = await this.probe(env, signal)
     signal?.throwIfAborted()
+    if (result.kind === 'signed_in' && this.authLaunchKey() !== launch)
+      result = { kind: 'error', failure: 'changed', message: 'The Claude Code launch settings changed during its sign-in check. Try again.' }
     const identity = signInIdentity(result)
     if (owner && !this.stopped) {
       if (read < this.signInObserved) {
@@ -1927,14 +2019,26 @@ export class ClaudeSubscriptionProviderService {
         if (result.kind === 'signed_out') {
           this.signInEpoch += 1
           this.signInAccount = undefined
+          this.verified = undefined
           this.cliProbe = undefined
           this.dropOneShotSpare()
           this.closeLive()
+        } else if (unanswered(result)) {
+          // An older check that gave no answer is its caller's alone: the newer reading stands.
         } else if (!identity || identity !== this.signInAccount) {
-          result = { kind: 'error', message: 'The Claude Code sign-in changed during its check. Try again.' }
+          result = { kind: 'error', failure: 'changed', message: 'The Claude Code sign-in changed during its check. Try again.' }
         }
       } else {
         this.signInObserved = read
+        if (this.holdsVerified(result, env, subjectBefore, epochBefore, launch)) {
+          // No answer, and the account is the one last verified: its live sessions, epoch and account stay. The
+          // reading is still a failure, so no turn or one-shot is admitted on it.
+          this.cliProbe = { at: Date.now(), startedAt, result, launch, held: true }
+          for (const live of this.live.values()) {
+            if (live.meta.hardParts?.[ACCOUNT_PART] !== this.signInAccount) this.closeLiveSession(live.threadId, live)
+          }
+          return { result, identity, epoch: this.signInEpoch }
+        }
         if (identity !== this.signInAccount || result.kind !== 'signed_in') {
           this.signInEpoch += 1
           // A spare one-shot process belongs to the account that started it.
@@ -1943,13 +2047,41 @@ export class ClaudeSubscriptionProviderService {
         this.signInAccount = identity
         const probed = result.kind === 'signed_in' ? result.account?.subject : undefined
         const subject = probed === undefined || probed === subjectBefore ? subjectBefore : undefined
-        this.cliProbe = { at: Date.now(), startedAt, result, ...(subject ? { subject } : {}) }
+        this.cliProbe = { at: Date.now(), startedAt, result, launch, ...(subject ? { subject } : {}) }
+        this.verified = result.kind === 'signed_in' && identity && subject
+          ? { identity, subject, epoch: this.signInEpoch, launch, ...(result.account ? { account: result.account } : {}) }
+          : undefined
         for (const live of this.live.values()) {
           if (!identity || live.meta.hardParts?.[ACCOUNT_PART] !== identity) this.closeLiveSession(live.threadId, live)
         }
       }
     }
     return { result, identity, epoch: this.signInEpoch }
+  }
+  /**
+   * Whether a check that gave no answer (`unanswered`) may keep the last verified account, proven without it: the
+   * same account subject read before and after the check (`claudeAccountSubject`, which names the sign-in, its
+   * credentials, managed settings and route), in the check's environment and in the instance's current one (a turn's
+   * environment was read when it began, and the instance may have newer settings since), the same launch when the check
+   * started and now, and no sign-out, reconnect, stop or account change in Mousse since that verification or during the
+   * check. An account Mousse cannot name, an instance whose sign-in Mousse
+   * holds itself (`Dependencies.probe`), and a sign-in that changed during its check never qualify.
+   */
+  private holdsVerified(result: AuthProbe, env: NodeJS.ProcessEnv, subjectBefore: string | undefined, epochBefore: number, launch: string): boolean {
+    const verified = this.verified
+    if (!unanswered(result) || this.dependencies.probe || !verified || this.signedOut()) return false
+    return epochBefore === this.signInEpoch && verified.epoch === this.signInEpoch && verified.identity === this.signInAccount &&
+      launch === verified.launch && this.authLaunchKey() === verified.launch &&
+      subjectBefore === verified.subject && this.accountSubject(env) === verified.subject && this.accountSubject() === verified.subject
+  }
+  /**
+   * What the instance launches Claude Code with: the program and its launch arguments (`launchTarget`), and the stored
+   * arguments every turn adds (`storedCliArgs`), which can choose another settings file and so another sign-in. Hashed,
+   * so the arguments themselves are kept nowhere.
+   */
+  private authLaunchKey(): string {
+    const launch = this.launchTarget()
+    return launch ? historyKey(JSON.stringify([launch.command, launch.args, storedCliArgs(this.launchSettings())])) : ''
   }
   /**
    * A turn of `threadId` is being set up (`DriverRuntime.warm`, before its workspace and snapshots): its own sign-in
@@ -1977,9 +2109,12 @@ export class ClaudeSubscriptionProviderService {
    * names the account changed since: no other reading since, and the same account subject read now
    * (`claudeAccountSubject`). Any other turn, a bot's included, reads again.
    */
-  private async turnSignIn(threadId: string, since: number, env: NodeJS.ProcessEnv, signal: AbortSignal, owner: boolean, own: boolean) {
+  /** `seen.unanswered`: a check this turn depends on gave no answer, set before its retry starts (a Stop can end that). */
+  private async turnSignIn(threadId: string, since: number, env: NodeJS.ProcessEnv, signal: AbortSignal, owner: boolean, own: boolean, seen: { unanswered: boolean } = { unanswered: false }) {
     const warmed = this.warmReadings.get(threadId)
     this.warmReadings.delete(threadId)
+    /** A check that gave no answer is tried once more for the turn: one already taken since it began counts as its first. */
+    let retried = false
     if (own) {
       if (warmed) {
         await warmed.reading
@@ -1989,9 +2124,15 @@ export class ClaudeSubscriptionProviderService {
       if (
         reading?.result.kind === 'signed_in' && reading.subject !== undefined && reading.startedAt >= Math.min(since, warmed?.since ?? since) &&
         Date.now() - reading.at < TURN_SIGN_IN_FRESH_MS && !this.stopped && !this.signedOut() && this.signInRead === this.signInObserved &&
-        this.signInAccount === signInIdentity(reading.result) && this.accountSubject(env) === reading.subject
+        this.signInAccount === signInIdentity(reading.result) && this.accountSubject(env) === reading.subject &&
+        reading.launch === this.authLaunchKey()
       ) return { result: reading.result, identity: this.signInAccount, epoch: this.signInEpoch }
+      retried = reading !== undefined && unanswered(reading.result) && reading.startedAt >= Math.min(since, warmed?.since ?? since)
+      if (retried) seen.unanswered = true
     }
+    const signIn = await this.readSignIn(env, signal, owner)
+    if (retried || !unanswered(signIn.result)) return signIn
+    seen.unanswered = true
     return this.readSignIn(env, signal, owner)
   }
   private probedSubject(env: NodeJS.ProcessEnv, result: Extract<AuthProbe, { kind: 'signed_in' }>): string | undefined {
@@ -2008,7 +2149,8 @@ export class ClaudeSubscriptionProviderService {
   private checkDue(): boolean {
     if (this.stopped || this.settingsError || this.signedOut()) return false
     const at = this.cliProbe?.at
-    return at === undefined || Date.now() - at >= CLAUDE_AUTH_STATUS_TTL_MS
+    if (at === undefined) return true
+    return Date.now() - at >= (this.cliProbe?.result.kind === 'error' ? CLAUDE_AUTH_STATUS_RETRY_MS : CLAUDE_AUTH_STATUS_TTL_MS)
   }
   private async refreshStatus(): Promise<void> {
     if (!this.binary() || this.stopped) return
@@ -2062,6 +2204,10 @@ export class ClaudeSubscriptionProviderService {
     if (!probe) return { state: 'error', message: 'Mousse has not checked the Claude sign-in yet.' }
     const checkedAt = new Date(probe.at).toISOString()
     if (probe.result.kind === 'signed_in') return { state: 'connected', checkedAt }
+    // No timer checks again: a new message runs its own check, and Check again runs one now.
+    if (probe.result.kind === 'error' && this.heldReading())
+      return { state: 'error', message: `${probe.result.message} Chats already running on the same account keep going. A new message checks the sign-in again before it is sent; Check again checks now.`, checkedAt }
+    if (unanswered(probe.result)) return { state: 'error', message: `${probe.result.message} A new message checks the sign-in again before it is sent; Check again checks now.`, checkedAt }
     return { state: probe.result.kind, message: probe.result.message, checkedAt }
   }
   /**
@@ -2298,7 +2444,7 @@ export class ClaudeSubscriptionProviderService {
         clearTimeout(timer)
         const target = claudeQueryProcess(query)
         query.close()
-        this.reapClosed(threadId, target)
+        void this.reapClosed(threadId, target)
       }
     })().catch(() => undefined)
     const entry = { query, exited }
@@ -2310,7 +2456,7 @@ export class ClaudeSubscriptionProviderService {
   private closeUnstarted(query: Query, threadId: string): void {
     const target = claudeQueryProcess(query)
     query.close()
-    this.reapClosed(threadId, target)
+    void this.reapClosed(threadId, target)
   }
   /**
    * Gives a kept live process the turn's Mousse credential when it holds another one (a new credential epoch for the
@@ -2705,6 +2851,7 @@ export class ClaudeSubscriptionProviderService {
     this.signInEpoch += 1
     this.signInObserved = this.signInRead + 1
     this.signInAccount = undefined
+    this.verified = undefined
     for (const controller of this.controllers) controller.abort()
     for (const threadId of this.activeThreads) this.questions.dismissAllForThread(threadId)
     for (const session of this.loginSessions) session.abort.abort()
@@ -2809,7 +2956,7 @@ export class ClaudeSubscriptionProviderService {
     const target = live.process()
     live.close(reason)
     if (this.live.get(threadId) === live) this.live.delete(threadId)
-    if (!live.reaped) this.reapClosed(threadId, target)
+    if (!live.reaping) void this.reapClosed(threadId, target)
   }
   /**
    * A bot's warm chat process on `threadId` is closed: its bot was paused or deleted, or its permissions or model changed.
@@ -2823,18 +2970,38 @@ export class ClaudeSubscriptionProviderService {
     return true
   }
 
-  stopThread(threadId: string): 'stopped' | 'not_active' {
-    this.liveCommits.delete(threadId)
+  /** Stops one background task of the thread's process, leaving the process and its other work running. */
+  async stopBackgroundTask(threadId: string, taskId: string): Promise<'stopped' | 'not_active'> {
     const live = this.live.get(threadId)
     if (!live || live.dead) return 'not_active'
+    return (await live.stopTask(taskId)) ? 'stopped' : 'not_active'
+  }
+
+  async stopThreadHelpers(threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> {
+    await this.live.get(threadId)?.stopHelpers(tasks)
+  }
+
+  stopThread(threadId: string): 'stopped' | 'not_active' {
+    return this.stopLiveThread(threadId) ? 'stopped' : 'not_active'
+  }
+
+  async stopThreadAndWait(threadId: string): Promise<'stopped' | 'not_active'> {
+    const stopped = this.stopLiveThread(threadId)
+    if (!stopped) return 'not_active'
+    if (!await stopped.reaping) throw new Error('Claude Code process exit could not be confirmed')
+    return 'stopped'
+  }
+
+  private stopLiveThread(threadId: string): { reaping: Promise<boolean> | undefined } | undefined {
+    this.liveCommits.delete(threadId)
+    const live = this.live.get(threadId)
+    if (!live || live.dead) return undefined
     this.questions.dismissAllForThread(threadId)
     // Taken before the close: what the process is, and its handle, for the kill after the grace.
     const target = live.process()
     live.close('closed')
     this.live.delete(threadId)
-    // A session that ended its process with SIGTERM itself has handed it to `reapClosed` already.
-    if (!live.reaped) this.reapClosed(threadId, target)
-    return 'stopped'
+    return { reaping: live.reaping ?? this.reapClosed(threadId, target) }
   }
   /**
    * Issue #417: a closed Claude Code process normally exits at once, ending the commands it runs. The
@@ -2845,24 +3012,29 @@ export class ClaudeSubscriptionProviderService {
    * every process below it, so no command outlives the Stop or cancel; one that cannot be killed is
    * said in the thread, so it does not look stopped while it still runs.
    */
-  private reapClosed(threadId: string, target: ClaudeProcess | undefined): void {
+  private reapClosed(threadId: string, target: ClaudeProcess | undefined): Promise<boolean> | undefined {
     if (target === undefined) return
     const { pid, root } = target
     // The process is known by its handle and the time it was started, so a pid given to another program meanwhile is never killed.
     const reap = this.dependencies.reap ?? ((at: number, known?: SpawnedRoot) => reapProcessTree(at, { graceMs: CLAUDE_STOP_GRACE_MS, ...(known ? { root: known } : {}) }))
     // Tracked until it settles: `stop` waits for every one.
-    const reaping: Promise<void> = reap(pid, root).then(
+    const reaping: Promise<boolean> = reap(pid, root).then(
       (outcome) => {
         if (outcome === 'killed') console.warn('[claude-subscription] Claude Code did not exit after Stop; its processes were killed', { threadId, pid })
         if (outcome === 'survived')
           this.notifyHost(() => this.liveHost?.notice?.(threadId, `Stop could not end Claude Code's process for this chat (process ${pid}). It, or a command it started, may still be running.`))
+        return outcome !== 'survived'
       },
-      (error: unknown) => console.warn('[claude-subscription] could not end a stopped Claude Code process', { threadId, pid, error: error instanceof Error ? error.message : String(error) })
+      (error: unknown) => {
+        console.warn('[claude-subscription] could not end a stopped Claude Code process', { threadId, pid, error: error instanceof Error ? error.message : String(error) })
+        return false
+      }
     ).finally(() => this.reaping.delete(reaping))
     this.reaping.add(reaping)
+    return reaping
   }
   /** Process trees being ended (`reapClosed`). */
-  private readonly reaping = new Set<Promise<void>>()
+  private readonly reaping = new Set<Promise<boolean>>()
   private readonly windowsTrees = new Set<WindowsProviderTree>()
 
   private trackWindowsTree(tree: WindowsProviderTree): void {
@@ -3020,6 +3192,7 @@ export class ClaudeSubscriptionProviderService {
       threadId,
       {
         backgroundWork: (active) => this.notifyHost(() => this.liveHost?.backgroundWork?.(threadId, active)),
+        backgroundTasks: (tasks) => this.notifyHost(() => this.liveHost?.backgroundTasks?.(threadId, tasks)),
         continuationStarted: (run, info) => this.continuationStarted(created, run, info),
         notice: (text) => this.notifyHost(() => this.liveHost?.notice?.(threadId, text)),
         taskEnded: (info) => this.notifyHost(() => this.liveHost?.taskEnded?.(threadId, info)),
@@ -3467,7 +3640,8 @@ export class ClaudeSubscriptionProviderService {
       if (policy.refuse) throw new AppError({ code: 'claude_settings_conflict', message: policy.refuse, errorInfo: { category: 'unavailable', retryable: false } })
       turnSettings = policy.settings
     }
-    if (!this.configured()) throw new AppError({ code: 'claude_subscription_not_connected', message: this.signInRequiredMessage(), errorInfo: { category: 'unavailable', retryable: false } })
+    // A last check that failed without reading a sign-out leaves the answer to the turn's own check (`turnSignIn`).
+    if (!this.configured() && !this.recheckable()) throw new AppError({ code: 'claude_subscription_not_connected', message: this.signInRequiredMessage(), errorInfo: { category: 'unavailable', retryable: false } })
     // A proxy's seats decide the prompt cache lifetime: a listing older than half an hour is read again first.
     await this.refreshProxySeats(input.locked ? undefined : input.cwd, AbortSignal.timeout(PROXY_SEATS_TURN_WAIT_MS))
     input.signal?.throwIfAborted()
@@ -3554,7 +3728,7 @@ export class ClaudeSubscriptionProviderService {
         if (!target?.terminate?.())
           console.warn('[claude] could not signal the Claude Code process of a stopped steer; it ends with its input, and may still read the steer', { threadId: input.threadId, ...(target ? { pid: target.pid } : {}) })
       } else ending.close()
-      this.reapClosed(input.threadId, target)
+      void this.reapClosed(input.threadId, target)
     }
     input.signal?.addEventListener('abort', cancel, { once: true })
     this.readyToCommit.delete(input.threadId)
@@ -3797,9 +3971,41 @@ export class ClaudeSubscriptionProviderService {
     let lockedSettingsFolder: string | undefined
     try {
       const owner = !locked || locked.ownerEntry === true
-      const signIn = await this.turnSignIn(input.threadId, since, env, controller.signal, owner, !locked)
-      if (signIn.result.kind !== 'signed_in')
-        throw new AppError({ code: 'claude_subscription_sign_in_required', message: signIn.result.message, errorInfo: { category: 'unavailable', retryable: false } })
+      /**
+       * A turn whose sign-in check gave no answer ends before anything reaches Claude Code, refused or stopped during the
+       * retry. The saved session holds what it held: its fingerprint goes back and the next turn may continue it. Mousse
+       * keeps the message in the transcript and the adapter reports the boundary it leaves (`commitFailed`,
+       * `commitInterrupted`): the kept process, which never saw it, continues from there, as after a refused change,
+       * only when the history before it is what the process holds. An undo or an edit stays refused.
+       */
+      const keepUnsentBoundary = () => {
+        if (stored && savedHistoryKey !== undefined && this.settings.sessions?.[input.threadId] === stored && stored.historyKey === undefined) {
+          stored.historyKey = savedHistoryKey
+          this.save()
+        }
+        if (input.continuation) return
+        const kept = this.live.get(input.threadId)
+        const historyHeld =
+          (savedHistoryKey !== undefined && savedHistoryKey === historyNow && stored?.sessionId === kept?.sessionId) ||
+          (kept?.meta.expectedKey !== undefined && kept.meta.expectedKey === historyNow)
+        if (kept && !kept.dead && historyHeld) kept.meta.pushedFailed = true
+      }
+      const seen = { unanswered: false }
+      let signIn: Awaited<ReturnType<ClaudeSubscriptionProviderService['turnSignIn']>>
+      try {
+        signIn = await this.turnSignIn(input.threadId, since, env, controller.signal, owner, !locked, seen)
+      } catch (error) {
+        // Stopped during the retry of a check that gave no answer: nothing was sent either.
+        if (seen.unanswered && controller.signal.aborted) keepUnsentBoundary()
+        throw error
+      }
+      if (signIn.result.kind !== 'signed_in') {
+        // A check that gave no answer says what happened, not that the user is signed out.
+        const unconfirmed = unanswered(signIn.result)
+        if (unconfirmed) keepUnsentBoundary()
+        const message = unconfirmed ? `${signIn.result.message} Mousse could not confirm the sign-in, so nothing was sent. Try again in a moment.` : signIn.result.message
+        throw new AppError({ code: 'claude_subscription_sign_in_required', message, errorInfo: { category: 'unavailable', retryable: false } })
+      }
       const turnCredentials = () => locked ? 'locked' : this.turnCredentialKey(input.cwd, turnSettings)
       const credentialKey = turnCredentials()
       const probedSubject = this.probedSubject(env, signIn.result)

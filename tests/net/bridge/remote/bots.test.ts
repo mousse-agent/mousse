@@ -21,6 +21,7 @@ import {
   remoteBotMessage,
   remoteBotMethods,
   remoteBotSummary,
+  phoneBotSummary,
   validateRemoteBotParams,
   type RemoteBotMethod,
   type RemoteBotsPort
@@ -28,9 +29,10 @@ import {
 import { MmsListsSource, type ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSource'
 import { BotStaging, stagedFileLost } from '../../../../src/mms/bridge/remote/botStaging'
 import { devicePictureFiles, looksLikeSvg, openInside } from '../../../../src/mms/bridge/remote/botFiles'
-import { botStreamSource, type BotStreamsBotsPort } from '../../../../src/mms/bridge/remote/BotStreamSources'
+import { botsFeedSource, botStreamSource, type BotStreamsBotsPort, type BotStreamsServices } from '../../../../src/mms/bridge/remote/BotStreamSources'
 import { pictureInfos } from '../../../../src/mms/pictures/PictureInfos'
 import { isSvgName } from '../../../../src/shared/bots/personal/remoteFiles'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../../src/shared/bots/personal/methods'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
@@ -99,6 +101,12 @@ describe('bot method params', () => {
       expect(validateRemoteBotParams('bots.threadMessage.send', { botId: BOT, thread: { id: 'thr_1', title: 'Fix login' }, message: text, clientRequestId: '00000000-0000-4000-8000-000000000002' })).toBeTruthy()
     }
     bad('bots.botMessage.send', { botId: BOT, from: { botId: BOT, name: 'Alpha', chain: 1 }, message: 'x'.repeat(64_001), clientRequestId: '00000000-0000-4000-8000-000000000003' })
+    // Whether a webhook chain sent it (version 2): true or false, nothing else.
+    const message = { botId: BOT, from: { botId: BOT, name: 'Alpha', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000004' }
+    expect(validateRemoteBotParams('bots.botMessage.send', { ...message, webhookRooted: true })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.botMessage.send', { ...message, webhookRooted: false })).toBeTruthy()
+    bad('bots.botMessage.send', { ...message, webhookRooted: 'yes' })
+    bad('bots.botMessage.send', { ...message, owner: { kind: 'message' } })
     // Every other call keeps its smaller cap.
     bad('bots.chat.send', { botId: BOT, text: '界'.repeat(30_000), clientRequestId: 'r-2' })
   })
@@ -178,13 +186,28 @@ describe('bot method params', () => {
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=' })
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 2, dataB64: 'aGk=', name: 'a.png', size: 2 })
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 2, dataB64: 'aGk=', stage: STAGE, name: 'a.png' })
-    bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size: 25 * 1024 * 1024 + 1 })
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'not base64!', name: 'a.png', size: 2 })
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'A'.repeat(43_692), name: 'a.png', size: 32_769 })
     // Every part carries bytes, and a first part is no longer than the file it names: refused before the call is taken.
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: '', name: 'a.png', size: 2 })
     bad('bots.stage', { botId: BOT, clientRequestId: 's2', offset: 2, dataB64: '', stage: STAGE })
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size: 1 })
+  })
+
+  it('takes a bot\'s file as large as one attached on its computer (50 MiB), sent or read, and nothing larger', () => {
+    const STAGE = `bst_${'a'.repeat(32)}`
+    const BLOB = `blb_${'c'.repeat(64)}`
+    // Each method's file size or offset: over the 25 MiB a computer took before, at the limit, and past it.
+    const rows: Array<[RemoteBotMethod, (bytes: number) => Record<string, unknown>]> = [
+      ['bots.stage', (size) => ({ botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size })],
+      ['bots.stage', (offset) => ({ botId: BOT, clientRequestId: 's2', offset, dataB64: 'aGk=', stage: STAGE })],
+      ['bots.send.open', (size) => ({ botId: BOT, send: `snd_${'b'.repeat(32)}`, items: [{ size, blob: BLOB }] })],
+      ['bots.chat.file', (offset) => ({ botId: BOT, path: 'clip.mov', offset })]
+    ]
+    for (const [method, params] of rows) {
+      for (const bytes of [25 * 1024 * 1024 + 1, MAX_BOT_CHAT_ATTACHMENT_BYTES]) expect(validateRemoteBotParams(method, params(bytes))).toBeTruthy()
+      bad(method, params(MAX_BOT_CHAT_ATTACHMENT_BYTES + 1))
+    }
   })
 
   it('takes the files of a send by their ids and names, and a send of up to ten files of a size and digest each', () => {
@@ -205,7 +228,6 @@ describe('bot method params', () => {
     bad('bots.send.open', { botId: BOT, send: 'snd_1', items: [{ size: 2, blob: BLOB }] })
     bad('bots.send.open', { botId: BOT, send: SEND, items: [] })
     bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 0, blob: BLOB }] })
-    bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 25 * 1024 * 1024 + 1, blob: BLOB }] })
     bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 2, blob: 'blb_short' }] })
     bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 2, blob: BLOB, name: 'a.png' }] })
     bad('bots.send.open', { botId: BOT, send: SEND, items: Array.from({ length: 11 }, () => ({ size: 2, blob: BLOB })) })
@@ -279,6 +301,7 @@ describe('bot method params', () => {
       'bots.applets.state.get': { capability: 'read', mutating: false },
       'bots.applets.state.save': { capability: 'chat', mutating: true },
       'bots.botMessage.send': { capability: 'chat', mutating: true },
+      'bots.botMessage.news': { capability: 'chat', mutating: true },
       'bots.threadMessage.send': { capability: 'chat', mutating: true },
       'bots.memory.list': { capability: 'read', mutating: false },
       'bots.update': { capability: 'write', mutating: true },
@@ -350,16 +373,41 @@ describe('what a phone sees of a bot', () => {
     expect(remoteBotSummary(summary).error).toEqual({ text: 'e', action: { kind: 'sign_in', label: 'Sign in' } })
   })
 
-  it("never carries a thread the bot started on a further computer, which that computer may not share with the device", () => {
-    const thread = (threadId: string, title: string): BotLaunchedThread => ({ threadId, title, status: 'running', startedAt: at, updatedAt: at })
-    const farNode = qualifyId(newId('node'), 'far')
-    const summary = { id: BOT, name: 'Penny', state: 'working', stateText: 'Managing 2 threads: Here, Secret', threads: [thread('here', 'Here'), thread(farNode, 'Secret')] } as BotSummary
+  it('carries every thread the bot started, one on a further computer by its qualified id with that computer, and its words as they are', () => {
+    const thread = (threadId: string, title: string, computer?: string): BotLaunchedThread => ({ threadId, title, status: 'running', startedAt: at, updatedAt: at, ...(computer ? { computer } : {}) })
+    const far = qualifyId(newId('node'), 'far')
+    const summary = { id: BOT, name: 'Penny', state: 'working', stateText: 'Managing 2 threads: Here, There', threads: [thread('here', 'Here'), thread(far, 'There', 'Studio')] } as BotSummary
     const seen = remoteBotSummary(summary)
-    expect(seen.threads?.map((listed) => listed.threadId)).toEqual(['here'])
-    expect(seen.stateText).toBe('Managing Here')
-    expect(JSON.stringify(seen)).not.toContain('Secret')
-    // Only threads here: the summary goes as it is.
-    expect(remoteBotSummary({ ...summary, threads: [thread('here', 'Here')], stateText: 'Managing Here' }).stateText).toBe('Managing Here')
+    expect(seen.threads).toEqual(summary.threads)
+    expect(seen.stateText).toBe('Managing 2 threads: Here, There')
+    // A phone can't name a further computer: its lists keep the threads here, and "Managing …" names only those.
+    const phone = phoneBotSummary(summary)
+    expect(phone.threads?.map((listed) => listed.threadId)).toEqual(['here'])
+    expect(phone.stateText).toBe('Managing Here')
+    expect(phoneBotSummary({ ...summary, threads: [thread('here', 'Here')] }).stateText).toBe('Managing 2 threads: Here, There')
+  })
+
+  it('a phone gets the bot as its lists carry it, in a direct answer and in its feed; a computer gets every thread', async () => {
+    const thread = (threadId: string, title: string): BotLaunchedThread => ({ threadId, title, status: 'running', startedAt: at, updatedAt: at })
+    const far = qualifyId(newId('node'), 'far')
+    const summary = { id: BOT, name: 'Penny', state: 'working', stateText: 'Managing 2 threads', threads: [thread('here', 'Here'), { ...thread(far, 'There'), computer: 'Studio', computerKey: 'ab'.repeat(32) }] } as BotSummary
+    const reach = { canReach: () => true, level: () => 'use' as const, hiddenFor: () => undefined, isPhone: (node: string) => node === 'phone' }
+    const phone = { caller: { node: 'phone', user: 'u' } } as unknown as RpcContext
+    const ids = (bot: { threads?: BotLaunchedThread[] }) => bot.threads?.map((listed) => listed.threadId)
+    const methods = remoteBotMethods({ bots: () => ({ get: () => ({ summary }), pause: () => ({ bot: summary }) }) as unknown as RemoteBotsPort, reach })
+    expect(ids(((await call(methods, 'bots.get', { botId: BOT }, phone)) as { summary: BotSummary }).summary)).toEqual(['here'])
+    expect(ids(((await call(methods, 'bots.get', { botId: BOT })) as { summary: BotSummary }).summary)).toEqual(['here', far])
+    const feed = (reader: string) => {
+      const services = {
+        personalBots: { service: { list: () => ({ bots: [summary] }) }, feedTelling: () => ({ readSeq: 0 }), liveActivity: () => undefined },
+        botReach: reach
+      } as unknown as BotStreamsServices
+      const snapshot = botsFeedSource(services, reader).snapshot()
+      return (typeof snapshot === 'string' ? JSON.parse(snapshot) : JSON.parse(JSON.stringify(snapshot))) as { bots: BotSummary[] }
+    }
+    expect(ids(feed('phone').bots[0]!)).toEqual(['here'])
+    expect(JSON.stringify(feed('phone'))).not.toContain('computerKey')
+    expect(ids(feed('nod_computer').bots[0]!)).toEqual(['here', far])
   })
 
   it('a page fits one reply: the newest messages, the older ones on the next page', async () => {
@@ -696,6 +744,7 @@ describe('the bot level of the calling device', () => {
       'bots.memory.list': { botId: BOT },
       'bots.chat.send': { botId: BOT, text: 'Hi', clientRequestId: 'r1' },
       'bots.botMessage.send': { botId: BOT, from: { botId: 'bot-0123456789ac', name: 'Loki', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' },
+      'bots.botMessage.news': { botId: BOT, from: { botId: 'bot-0123456789ac', name: 'Loki' }, messageId: '00000000-0000-4000-8000-000000000000', clientRequestId: '00000000-0000-4000-8000-000000000002', state: 'done', text: 'Done.' },
       'bots.threadMessage.send': { botId: BOT, thread: { id: 'thread-1', title: 'Desk' }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000001' },
       'bots.offers.outcome': { botId: BOT, offerId: '0d6b3b62-8a5b-4b0c-9f1e-2f6c1d1a7b10', state: 'delivered', to: 'Alpha' },
       'bots.chat.stop': { botId: BOT },
@@ -755,7 +804,7 @@ describe('the bot level of the calling device', () => {
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.botMessage.send', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.get']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }
@@ -1050,10 +1099,14 @@ describe('files and About from another device', () => {
     writeFileSync(join(folder, 'fake.png'), '<svg onload="x()"/>')
     expect(await refused(() => call(methods, 'bots.chat.file', { botId, path: 'pic.svg' }))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
     expect(await refused(() => call(methods, 'bots.chat.file', { botId, path: 'fake.png' }))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
-    // Over 25 MiB is refused before anything is read.
+    // Over 25 MiB is read, as large as a file attached here; over that is refused before anything is read.
+    const large = join(folder, 'large.bin')
+    writeFileSync(large, '')
+    truncateSync(large, 25 * 1024 * 1024 + 1)
+    expect(await call(methods, 'bots.chat.file', { botId, path: 'large.bin' })).toMatchObject({ size: 25 * 1024 * 1024 + 1, offset: 0 })
     const big = join(folder, 'big.bin')
     writeFileSync(big, '')
-    truncateSync(big, 25 * 1024 * 1024 + 1)
+    truncateSync(big, MAX_BOT_CHAT_ATTACHMENT_BYTES + 1)
     expect(await code('big.bin')).toBe('too_large')
     expect(await code('gone.png')).toBe('stream_unknown')
   })

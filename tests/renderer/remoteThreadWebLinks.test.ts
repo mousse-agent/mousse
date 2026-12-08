@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Web links in the chat of a thread that runs on another computer. A page opens in this computer's Browser panel, as
-// for a thread of this computer, and nothing covers it there. A server named by `localhost` is the other computer's,
-// so the link says where it runs instead of opening this computer's server.
+// for a thread of this computer, and nothing covers it there. A server named by `localhost` is the other computer's:
+// it opens in a tab of that thread, whose loopback goes to that computer, never in a tab that would reach this one's.
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,7 +13,7 @@ import { BrowserStartPage } from '../../src/renderer/components/browser/BrowserT
 import { ToastHost, dismissToast } from '../../src/renderer/components/ui/Toast'
 import { useComputersStore } from '../../src/renderer/lib/computers'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import { isLoopbackUrl } from '../../src/renderer/utils/chatLinks'
+import { isLoopbackUrl, routeLink } from '../../src/renderer/utils/chatLinks'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -92,10 +92,21 @@ describe('a web link in the chat of a thread on another computer', () => {
     'http://localhost:5173/',
     'http://127.0.0.1:8080/app',
     'http://0.0.0.0:4000/'
-  ])('says a server at %s runs on that computer, and opens nothing here', async (href) => {
+  ])('opens a server at %s in a tab of that thread, which reaches that computer', async (href) => {
     showThread(REMOTE)
     await clickLink(href)
-    expect(document.body.textContent).toContain('This server runs on Mac mini. Open it there.')
+    expect(shownPage(REMOTE)).toBe(href)
+    expect(useAppStore.getState().browserTabs).toMatchObject([{ ownerThreadId: REMOTE, url: href }])
+    expect(openMock).not.toHaveBeenCalled()
+  })
+
+  it('in Chats, where no Browser panel opens, says to open a server of that computer from its thread', async () => {
+    showThread(REMOTE)
+    useAppStore.setState({ sidebarMode: 'chats' })
+    await act(async () => root.render(createElement(ToastHost)))
+    // A link that names its thread (a chat that shows one of that thread's messages).
+    await act(async () => void routeLink('http://localhost:5173/', { threadId: REMOTE }))
+    expect(document.body.textContent).toContain('This server runs on Mac mini. Open it from its thread.')
     expect(useAppStore.getState().browserTabs).toEqual([])
     expect(openMock).not.toHaveBeenCalled()
   })

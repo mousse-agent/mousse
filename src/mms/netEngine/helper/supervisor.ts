@@ -66,7 +66,7 @@ export class HelperSupervisor {
     private readonly deps: {
       launch(): Promise<LaunchedHelper>
       /** Says hello over the new helper's pipe; answers the app's view of it. */
-      use(pipe: LaunchedHelper['pipe']): Promise<EngineHelper>
+      use(pipe: LaunchedHelper['pipe'], pid?: number): Promise<EngineHelper>
       /**
        * The helper speaks another major version, or is not the build this app was packaged with: a packaging error,
        * and the switch turns off.
@@ -181,7 +181,7 @@ export class HelperSupervisor {
     })
     let helper: EngineHelper
     try {
-      helper = await this.deps.use(launched.pipe)
+      helper = await this.deps.use(launched.pipe, launched.pid)
     } catch (error) {
       if (generation !== this.generation) return
       const code = helperCode(error)

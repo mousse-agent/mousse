@@ -71,6 +71,35 @@ describe('create_quick_action follows the permission mode', () => {
     expect(made).toHaveLength(created ? 1 : 0)
     expect(outcome.isError === true).toBe(!created)
   })
+  // One that goes to the thread's project asks exactly as any other (the permission mode decides); its ask and its result
+  // name the project and say it shows on every computer that has the project.
+  it.each([
+    { mode: 'accept_edits' as const, answer: undefined, asked: false, created: true },
+    { mode: 'full' as const, answer: undefined, asked: false, created: true },
+    { mode: 'ask' as const, answer: 'allow' as const, asked: true, created: true },
+    { mode: 'ask' as const, answer: 'reject' as const, asked: true, created: false }
+  ])("to the thread's project, $mode, answer $answer: asked $asked, created $created", async ({ mode, answer, asked, created }) => {
+    const placed: Array<string | undefined> = []
+    const prompts: string[] = []
+    const s = await setup({
+      quickActions: new QuickActionTools((_action, threadId) => { placed.push(threadId); return { project: 'web-app' } }, (threadId) => (threadId === 'thread-a' ? 'web-app' : undefined)),
+      permissionModeFor: () => mode,
+      askApproval: async (_threadId, questions) => {
+        prompts.push(questions[0]!.prompt)
+        return { permission: answer ?? 'allow' }
+      }
+    })
+    const outcome = await s.registry.call('create_quick_action', { label: 'Build', kind: 'bash', payload: 'npm run build' }, s.ctx())
+    expect(prompts.length > 0).toBe(asked)
+    if (asked) {
+      expect(prompts[0]).toContain('"web-app"')
+      expect(prompts[0]).toContain('every computer that has this project')
+      expect(prompts[0]).toContain('$ npm run build')
+    }
+    expect(placed).toEqual(created ? ['thread-a'] : [])
+    if (created) expect(outcome.text).toMatch(/"web-app" on every computer that has this project/)
+    else expect(outcome.isError).toBe(true)
+  })
 
   it('a call abandoned before it runs creates nothing', async () => {
     const made: unknown[] = []

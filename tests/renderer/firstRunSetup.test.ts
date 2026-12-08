@@ -344,7 +344,10 @@ describe('Set up Mousse', () => {
     await toPage('Connect an AI')
     if (ai) {
       await signIn()
-      expect(rowOf('Claude Code')?.textContent).toContain('Signed in · me@example.com')
+      // The account's email stays hidden until clicked.
+      expect(rowOf('Claude Code')?.textContent).toContain('Signed in · ')
+      expect(rowOf('Claude Code')?.textContent).not.toContain('me@example.com')
+      expect(rowOf('Claude Code')?.querySelector('button[aria-label="Show email"]')).not.toBeNull()
     }
     if (project) {
       await toPage('Pick a project')

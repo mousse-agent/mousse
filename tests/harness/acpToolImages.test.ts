@@ -41,17 +41,23 @@ describe('tool result images for an ACP agent', () => {
     const harness = fixture({ promptCapabilities: { image: true } })
     // Before the agent has said anything: unknown, so no.
     expect(harness.catalog.toolImages('acp:fake', 'm')).toBe(false)
+    expect(harness.catalog.promptImages('acp:fake', 'm')).toBe(false)
     await harness.instances.recheck('acp:fake')
     expect(harness.catalog.toolImages('acp:fake', 'm')).toBe(true)
+    expect(harness.catalog.promptImages('acp:fake', 'm')).toBe(true)
+    expect(harness.catalog.promptImages('acp:fake', 'm', 'image/png')).toBe(true)
+    expect(harness.catalog.promptImages('acp:fake', 'm', 'image/gif')).toBe(false)
   })
 
   it('do not when the agent announces no image input, or says nothing about it', async () => {
     const without = fixture({ promptCapabilities: { image: false, embeddedContext: true } })
     await without.instances.recheck('acp:fake')
     expect(without.catalog.toolImages('acp:fake', 'm')).toBe(false)
+    expect(without.catalog.promptImages('acp:fake', 'm')).toBe(false)
     const silent = fixture({})
     await silent.instances.recheck('acp:fake')
     expect(silent.catalog.toolImages('acp:fake', 'm')).toBe(false)
+    expect(silent.catalog.promptImages('acp:fake', 'm')).toBe(false)
   })
 })
 
@@ -77,4 +83,8 @@ it('Pi uses the selected model’s image capability for tool results', () => {
   expect(harness.catalog.toolImages('pi:openai', 'fixture-vision')).toBe(true)
   expect(harness.catalog.toolImages('pi:openai', 'fixture-text')).toBe(false)
   expect(harness.catalog.toolImages('pi:openai', 'unlisted')).toBe(false)
+  expect(harness.catalog.promptImages('pi:openai', 'fixture-vision')).toBe(true)
+  expect(harness.catalog.promptImages('pi:openai', 'fixture-vision', 'image/gif')).toBe(true)
+  expect(harness.catalog.promptImages('pi:openai', 'fixture-text')).toBe(false)
+  expect(harness.catalog.promptImages('pi:openai', 'unlisted')).toBe(false)
 })

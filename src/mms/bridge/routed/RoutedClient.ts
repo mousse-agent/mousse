@@ -21,7 +21,9 @@ import {
   type RoutedStreamOpened
 } from '../../../shared/bridge/routed'
 import { qualifyRoutedResult } from '../../../shared/bridge/routedIds'
+import { ROUTED_FILES_KEY, ROUTED_VIDEO_FILES_SINCE, threadFilesHaveVideo } from '../../../shared/bridge/threadFiles'
 import { isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
+import { REMOTE_BOT_LARGE_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
 import { engineLimits } from '../../netEngine/limits'
 import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
 import type { BridgeClient } from '../peers'
@@ -113,6 +115,11 @@ export interface RoutedCallOptions {
   signal?: AbortSignal
   /** Reports what the owner sends while the call runs. */
   onProgress?: (data: unknown) => void
+  /**
+   * Told, before the call is sent, which of its keys the owner's version does not take, so the call goes without them
+   * (`ROUTED_DROPPABLE_KEYS`). Decided where every call is, so it keeps its place among a thread's sends.
+   */
+  onDropped?: (keys: readonly string[]) => void
 }
 
 function delay(ms: number, signal: AbortSignal): Promise<void> {
@@ -264,6 +271,10 @@ export class RoutedClient {
     const droppable = ROUTED_DROPPABLE_KEYS[method] ?? []
     for (const [key, value] of Object.entries(params))
       if (value !== undefined && !known.has(key) && !droppable.includes(key)) return { outdated: true, key }
+    // The owner knows `files` but not videos in it: it would refuse them only after they were uploaded.
+    const videoSince = (ROUTED_VIDEO_FILES_SINCE as Readonly<Record<string, number>>)[method]
+    if (videoSince !== undefined && version < videoSince && threadFilesHaveVideo(params[ROUTED_FILES_KEY]))
+      return { outdated: true, key: ROUTED_FILES_KEY }
     return { outdated: false, version }
   }
 
@@ -306,6 +317,10 @@ export class RoutedClient {
     if (verdict.outdated) throw computerOutdated(computer, method, verdict.key)
     // A value the owner's version of the row does not take yet is sent as the nearest one it does.
     const params = routedParamsForOwner(method, verdict.version ?? row.version, known)
+    if (options.onDropped) {
+      const dropped = Object.keys(known).filter((key) => !Object.hasOwn(params, key))
+      if (dropped.length) options.onDropped(dropped)
+    }
     // The window that asked closing (or giving up) and the profile closing end the whole call.
     const asked = AbortSignal.any([this.deps.signal, ...(options.signal ? [options.signal] : [])])
     const reply = await this.inOrder(node, method, params, asked, async () => {
@@ -435,7 +450,8 @@ export class RoutedClient {
       put: (stage, offset, bytes, onHeld, signal) => {
         const session = this.deps.session(node)
         if (session.putStaged) return session.putStaged(stage, offset, bytes, { signal, onHeld })
-        if (allowParts) return this.putSendParts(node, computer, stage, offset, bytes, onHeld, signal)
+        // Values read a range at a time go only on the bulk lane.
+        if (allowParts && bytes instanceof Uint8Array) return this.putSendParts(node, computer, stage, offset, bytes, onHeld, signal)
         throw computerOutdated(computer, method, ROUTED_STAGED_KEY)
       },
       reconnected: async (signal) => void (await this.reopened(node, computer, Date.now() + RECONNECT_WINDOW_MS, signal, false)),
@@ -520,7 +536,9 @@ export class RoutedClient {
           )
         })
       },
-      asked
+      asked,
+      // As large as a file attached there; the router sends a file over 25 MiB only to a computer that takes it.
+      { item: REMOTE_BOT_LARGE_FILE_BYTES }
     )
     return reply.ok ? reply.result : undefined
   }
@@ -841,6 +859,14 @@ export class RoutedClient {
               lateError instanceof NetError &&
               lateError.code === 'conflict' &&
               isBotFileAccessRefusalReason((lateError.details as { reason?: unknown } | undefined)?.reason)
+            )
+              throw translateNetError(lateError, computer, method, { reasons: true }) ?? lateError
+            // A bot create the computer refused for its model before it made anything, kept with the request there.
+            if (
+              method === 'bots.create' &&
+              lateError instanceof NetError &&
+              lateError.code === 'conflict' &&
+              (lateError.details as { reason?: unknown } | undefined)?.reason === 'model_unavailable'
             )
               throw translateNetError(lateError, computer, method, { reasons: true }) ?? lateError
             throw mayHaveHappened(computer, method)

@@ -18,6 +18,7 @@ import type { LlmModelOption } from '../../src/shared/settings'
 import type { HarnessCaps } from '../../src/shared/harness/types'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import type { ContinuationInfo, ProviderTaskEnd } from '../../src/mms/harness/driver'
+import type { ProviderBackgroundTask } from '../../src/shared/backgroundWork'
 import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
 import { BACKGROUND_SUMMARY } from '../../src/shared/agentActivity'
 import { GENERIC_ACP_CAPS } from '../../src/mms/harness/acp/presets/generic'
@@ -1215,8 +1216,10 @@ describe('ACP sessions', () => {
       const bgStates: Array<[string, boolean]> = []
       const endedTasks: Array<[string, ProviderTaskEnd]> = []
       const continuations: Array<[string, ContinuationInfo]> = []
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
       sessions.setLiveHost({
         backgroundWork: (threadId, active) => bgStates.push([threadId, active]),
+        backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]),
         taskEnded: (threadId, info) => endedTasks.push([threadId, info]),
         continuationStarted: (threadId, info) => continuations.push([threadId, info])
       })
@@ -1238,6 +1241,7 @@ describe('ACP sessions', () => {
         expect.objectContaining({ phase: 'complete', callId: 'cmd-1', toolName: 'run_command', status: 'background' })
       ])
       expect(bgStates).toEqual([['t-bg', true]])
+      expect(namedTasks).toEqual([['t-bg', [{ id: 'cmd-1', kind: 'shell', description: 'node scripts/verify.mjs', command: 'node scripts/verify.mjs', startedAt: expect.any(String) }]]])
 
       // Background command finishes out-of-turn: taskEnded updates the row while backgroundWork stays true during grace.
       await agentClient!.notify(methods.client.session.update, {
@@ -1252,6 +1256,8 @@ describe('ACP sessions', () => {
       await vi.waitFor(() => expect(endedTasks).toHaveLength(1))
       expect(endedTasks[0]).toEqual(['t-bg', expect.objectContaining({ toolUseId: 'cmd-1', taskId: 'cmd-1', status: 'completed', summary: 'All 42 checks passed' })])
       expect(bgStates).toEqual([['t-bg', true]])
+      // The command is no longer named, though backgroundWork holds through the grace.
+      expect(namedTasks.at(-1)).toEqual(['t-bg', []])
 
       // Reactive wakeup arrives: thought + follow-up tool + permission request BEFORE chat({ continuation: true }) attaches!
       await agentClient!.notify(methods.client.session.update, {
@@ -1345,6 +1351,7 @@ describe('ACP sessions', () => {
         expect.objectContaining({ phase: 'complete', callId: 'pr-1', status: 'completed' })
       ])
       expect(bgStates).toEqual([['t-bg', true], ['t-bg', false]])
+      expect(namedTasks).toHaveLength(2)
       expect(sessions.inFlightContinuation('t-bg')).toBeUndefined()
       expect(agent.connections).toHaveLength(1)
     })
@@ -1425,8 +1432,10 @@ describe('ACP sessions', () => {
       const bgStates: Array<[string, boolean]> = []
       const endedTasks: Array<[string, ProviderTaskEnd]> = []
       const continuations: Array<[string, ContinuationInfo]> = []
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
       sessions.setLiveHost({
         backgroundWork: (threadId, active) => bgStates.push([threadId, active]),
+        backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]),
         taskEnded: (threadId, info) => endedTasks.push([threadId, info]),
         continuationStarted: (threadId, info) => continuations.push([threadId, info])
       })
@@ -1435,6 +1444,7 @@ describe('ACP sessions', () => {
       await sessions.chat({ threadId: 't-sub', cwd: process.cwd(), model: 'default', prompt: 'fast subagent', onText: vi.fn() })
       sessions.commitConversation('t-sub', 'h-fast')
       expect(bgStates).toEqual([])
+      expect(namedTasks).toEqual([])
       expect(endedTasks).toEqual([['t-sub', expect.objectContaining({ toolUseId: 'sub-fast', status: 'completed' })]])
 
       // 2) Slow subagent is still running at end_turn: emits status: 'background' & background: true, sets backgroundWork(true).
@@ -1453,6 +1463,7 @@ describe('ACP sessions', () => {
         expect.objectContaining({ phase: 'complete', callId: 'sub-slow', status: 'background' })
       ])
       expect(bgStates).toEqual([['t-sub', true]])
+      expect(namedTasks).toEqual([['t-sub', [{ id: 'sub-slow', kind: 'agent', description: 'Slow Researcher', startedAt: expect.any(String) }]]])
 
       // Reactive wakeup arrives when slow subagent finishes.
       await agentClient!.notify(methods.client.session.update, {
@@ -1478,6 +1489,8 @@ describe('ACP sessions', () => {
       expect(endedTasks).toHaveLength(2)
       expect(endedTasks[1]).toEqual(['t-sub', expect.objectContaining({ toolUseId: 'sub-slow', status: 'completed' })])
       expect(bgStates).toEqual([['t-sub', true], ['t-sub', false]])
+      expect(namedTasks.at(-1)).toEqual(['t-sub', []])
+      expect(namedTasks).toHaveLength(2)
     })
 
     it('stopThread kills a process waiting on background work, marks pending tasks stopped, and clears backgroundWork', async () => {
@@ -1498,18 +1511,110 @@ describe('ACP sessions', () => {
       const { sessions } = core(agent.connect, { backgroundWork: true })
       const bgStates: Array<[string, boolean]> = []
       const endedTasks: Array<[string, ProviderTaskEnd]> = []
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
       sessions.setLiveHost({
         backgroundWork: (threadId, active) => bgStates.push([threadId, active]),
+        backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]),
         taskEnded: (threadId, info) => endedTasks.push([threadId, info])
       })
 
       await sessions.chat({ threadId: 't-stop', cwd: process.cwd(), model: 'default', prompt: 'build', onText: vi.fn() })
       expect(bgStates).toEqual([['t-stop', true]])
+      expect(namedTasks).toEqual([['t-stop', [{ id: 'cmd-stop', kind: 'shell', description: 'npm run build', command: 'npm run build', startedAt: expect.any(String) }]]])
       expect(sessions.stopThread('t-stop')).toBe('stopped')
+      expect(namedTasks).toEqual([['t-stop', [{ id: 'cmd-stop', kind: 'shell', description: 'npm run build', command: 'npm run build', startedAt: expect.any(String) }]], ['t-stop', []]])
       expect(endedTasks).toEqual([['t-stop', expect.objectContaining({ toolUseId: 'cmd-stop', status: 'stopped' })]])
       expect(bgStates).toEqual([['t-stop', true], ['t-stop', false]])
       expect(agent.connections[0].killed).toBe(true)
       expect(sessions.stopThread('t-stop')).toBe('not_active')
+    })
+
+    it('names a background command and subagent by the arguments that arrive after their call opened, and by the title when none do', async () => {
+      // Rows: a command and a subagent whose arguments come in a later update, a command whose command line comes after
+      // other arguments, a subagent whose role comes with its launch's completion, a subagent whose role comes after its
+      // launch completed, and a command whose arguments never come.
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-late', name: 'run_command', title: 'Run command', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-late', status: 'in_progress', rawInput: { CommandLine: 'npm test' } })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-partial', name: 'run_command', title: 'Run command', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-partial', status: 'in_progress', rawInput: { Cwd: '/repo' } })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-partial', status: 'in_progress', rawInput: { Cwd: '/repo', CommandLine: 'npm run lint' } })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-bare', name: 'run_command', title: 'Run command', status: 'in_progress' })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-late', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-late', status: 'in_progress', rawInput: { Role: 'Reviewer', Prompt: 'Review it' } })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-late', status: 'completed' })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-on-launch', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-on-launch', status: 'completed', rawInput: { Role: 'Tester' } })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-after-launch', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after-launch', status: 'completed' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after-launch', status: 'in_progress', rawInput: { Role: 'Auditor' } })
+          await ctx.notify('Working in the background.')
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true })
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
+      sessions.setLiveHost({ backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]) })
+
+      await sessions.chat({ threadId: 't-late', cwd: process.cwd(), model: 'default', prompt: 'go', onText: vi.fn() })
+      expect(namedTasks).toEqual([['t-late', expect.arrayContaining([
+        { id: 'cmd-late', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) },
+        { id: 'cmd-partial', kind: 'shell', description: 'npm run lint', command: 'npm run lint', startedAt: expect.any(String) },
+        // No command line ever came: the title names it, and there is no command to open or copy.
+        { id: 'cmd-bare', kind: 'shell', description: 'Run command', startedAt: expect.any(String) },
+        { id: 'sub-late', kind: 'agent', description: 'Reviewer', startedAt: expect.any(String) },
+        { id: 'sub-on-launch', kind: 'agent', description: 'Tester', startedAt: expect.any(String) },
+        { id: 'sub-after-launch', kind: 'agent', description: 'Auditor', startedAt: expect.any(String) }
+      ])]])
+      expect(namedTasks[0]![1]).toHaveLength(6)
+      sessions.stopThread('t-late')
+    })
+
+    it('names background tasks by arguments that arrive after the turn ended or during a later turn, and keeps the title when an update brings none', async () => {
+      let later: ((update: Record<string, unknown>) => Promise<void>) | undefined
+      const agent = scriptedAgent({
+        prompt: async (text, ctx) => {
+          if (text === 'next') {
+            await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after', status: 'in_progress', rawInput: { Role: 'Reviewer' } })
+            await ctx.notify('Still waiting.')
+            return 'end_turn'
+          }
+          later = ctx.update
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-after', name: 'run_command', title: 'Run command', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-after', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after', status: 'completed' })
+          await ctx.notify('Working in the background.')
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true })
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
+      sessions.setLiveHost({ backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]) })
+
+      await sessions.chat({ threadId: 't-after', cwd: process.cwd(), model: 'default', prompt: 'go', onText: vi.fn() })
+      const byId = (tasks: ProviderBackgroundTask[]) => Object.fromEntries(tasks.map((task) => [task.id, task]))
+      expect(byId(namedTasks.at(-1)![1])).toEqual({
+        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'Run command', startedAt: expect.any(String) },
+        'sub-after': expect.objectContaining({ id: 'sub-after', kind: 'agent' })
+      })
+      const reported = namedTasks.length
+
+      // An update with no command line or role changes nothing.
+      await later!({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-after', status: 'in_progress', rawInput: { Cwd: '/repo' } })
+      await later!({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-after', status: 'in_progress', rawInput: { CommandLine: 'npm test' } })
+      await vi.waitFor(() => expect(namedTasks).toHaveLength(reported + 1))
+      expect(byId(namedTasks.at(-1)![1])['cmd-after']).toEqual({ id: 'cmd-after', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) })
+
+      // The subagent's role comes while the next turn runs.
+      sessions.commitConversation('t-after', 'h-after')
+      await sessions.chat({ threadId: 't-after', cwd: process.cwd(), model: 'default', history: 'h-after', prompt: 'next', onText: vi.fn() })
+      expect(byId(namedTasks.at(-1)![1])).toEqual({
+        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) },
+        'sub-after': { id: 'sub-after', kind: 'agent', description: 'Reviewer', startedAt: expect.any(String) }
+      })
+      expect(namedTasks).toHaveLength(reported + 2)
+      sessions.stopThread('t-after')
     })
 
     it('records bounded subagent call metadata for Antigravity mcp_mousse_delegate_task calls and keeps drained_turn settled for native background tools', async () => {

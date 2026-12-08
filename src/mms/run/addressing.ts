@@ -71,6 +71,11 @@ export interface ResolvedAddress {
   address: string
   targets: AddressTarget[]
   many: boolean
+  /**
+   * A send to several: the targets it skips because they had no work under way when the call was first made. Kept with
+   * the address, so a retry under the same key skips the same ones and replays the sends that went through.
+   */
+  idle?: string[]
 }
 
 export type AddressResolution =
@@ -277,7 +282,7 @@ export function recordedAddress(store: AddressReceiptStore, key: string): Resolv
 export function recordAddress(store: AddressReceiptStore, key: string, callerThreadId: string, resolved: ResolvedAddress, now = new Date().toISOString()): ResolvedAddress {
   const earlier = recordedAddress(store, key)
   if (earlier) return earlier
-  const result: ResolvedAddress = { form: resolved.form ?? 'thread', address: resolved.address, targets: resolved.targets, many: resolved.many }
+  const result: ResolvedAddress = { form: resolved.form ?? 'thread', address: resolved.address, targets: resolved.targets, many: resolved.many, ...(resolved.idle?.length ? { idle: resolved.idle } : {}) }
   store.putReceipt({ clientRequestId: key, threadId: callerThreadId, commandKind: ADDRESS_RECEIPT_KIND, status: 'accepted', result, createdAt: now })
   return result
 }

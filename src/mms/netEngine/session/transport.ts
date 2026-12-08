@@ -32,9 +32,10 @@ export const isControlLabel = (label: EngineLabel): boolean => CONTROL_ENGINE_LA
 
 /**
  * What this app understands beyond protocol 1, said in `mousse.hello` both ways. `one-way`: a computer it let in
- * may never pair back, and its row is complete without that.
+ * may never pair back, and its row is complete without that. `loopback-tunnel` (`LOOPBACK_TUNNEL_FEATURE`): it answers
+ * `tunnel.open {kind: 'loopback'}`, a browser connection to a port of its own loopback; an older computer is never sent one.
  */
-export const SESSION_FEATURES = ['one-way'] as const
+export const SESSION_FEATURES = ['one-way', 'loopback-tunnel'] as const
 
 /**
  * Said beside `SESSION_FEATURES` only while this computer's helper can grant over a live connection

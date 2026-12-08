@@ -71,7 +71,7 @@ function ProgressCard({ card }: { card: BotProgressCard }) {
 
 function GalleryCard({ card }: { card: BotChatGalleryCard }) {
   // A picture of a bot of another computer is known by its place there (`remote`) until its copy here is read.
-  const images: ReplyImage[] = card.files.map((file) => ({ key: file.remote ?? file.path, path: file.path, name: file.caption ?? file.name }))
+  const images: ReplyImage[] = card.files.map((file) => ({ key: file.remote ?? file.path, path: file.path, name: file.caption ?? file.name, ...(file.remote ? { place: file.remote } : {}) }))
   return <section className="bot-card bot-gallery" aria-label={card.title ?? 'Pictures'}>
     {card.title && <p className="bot-card-title">{card.title}</p>}
     <BotReplyMedia images={images} />

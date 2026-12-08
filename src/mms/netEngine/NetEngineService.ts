@@ -41,6 +41,7 @@ import {
 import type { BridgeProfileService } from '../bridge/BridgeProfileService'
 import type { EngineDirectoryPort, PeerRow } from '../bridge/peers'
 import { checkNodePolicy } from '../net/checkNodePolicy'
+import { THREAD_VIEW_STREAM_METHOD } from '../../shared/browser/threadView'
 import type { EngineCaller, RpcMethod } from '../net/contracts'
 import type { NetRuntime, NetService } from '../net/NetService'
 import {
@@ -65,11 +66,14 @@ import { deviceStateOf } from '../../shared/netEngine/computerStatus'
 import type { BridgeClient, EngineClient } from './session/client'
 import type { UpdateThereParams } from '../updates/askUpdate'
 import { reachForEditor, updateThereGated, type StatusGate } from './gatedCalls'
+import { LOOPBACK_TUNNEL_FEATURE } from '../../shared/net/tunnel'
+import { LoopbackBrowserProxy, type BrowserProxyAccess } from './browserProxy'
+import type { LoopbackClientTunnel, LoopbackTarget } from './loopback'
 import type { EngineConnection, EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper } from './helper/connections'
-import { LanFront, readFront } from './helper/front'
-import { makeFrontMdns } from './helper/frontMdns'
+import { readFront } from './helper/front'
+import { WorkerLanFront } from './helper/frontWorker'
 import {
   findNetHelper,
   helperProfileId,
@@ -121,6 +125,9 @@ import type { SshRequestStore } from './ssh/requests'
 
 export const NON_KEEPER_MESSAGE =
   "This profile's network is managed by another computer. Turn its networking on, or Start over."
+
+export const KEY_LOCKED_MESSAGE =
+  "Can't open this computer's network key: the system keyring is locked or can't be reached. Networking starts once it opens."
 
 /** The relay lists the app reads from its helper (Phase 3): own relays, pairings' relay info, callers' entries. */
 type RelayList = 'relays' | 'peers' | 'grants'
@@ -219,6 +226,9 @@ export class NetEngineService implements EngineDirectoryPort {
   private helper?: EngineHelper
   /** Runs the helper process, once `startHelper` asked for it. */
   private supervisor?: HelperSupervisor
+  private activeFront?: WorkerLanFront
+  /** The bundled LAN worker for a service run directly from source by the network tests. */
+  frontWorkerScript?: string
   /** Why this profile's networking could not start, or turned itself off, until it starts again. */
   private problem?: string
   /** The engine commit an installed app's helper must be built from, read at its launch. */
@@ -231,6 +241,58 @@ export class NetEngineService implements EngineDirectoryPort {
   editorTest?: EngineEditorTestOptions
   /** The pairings the editor aliases were last told of. */
   private aliasedComputers?: string
+  /** The browser proxy of each paired computer a window asked for (`browserProxy`), until the engine stops. */
+  private readonly browserProxies = new Map<NodeId, Promise<LoopbackBrowserProxy>>()
+
+  /**
+   * What a window gives the browser session of tabs that show a thread of `node`: the port of a proxy on this
+   * computer's `127.0.0.1` that carries each loopback connection to `node`'s own loopback, and its credentials. Started
+   * on first use, one per computer. For this computer's windows only (never routed, never in the renderer's methods).
+   */
+  async browserProxy(node: NodeId): Promise<BrowserProxyAccess> {
+    const run = this.require()
+    if (!run.peers.get(node)) throw new NetError('bad_request', 'Unknown computer.')
+    let proxy = this.browserProxies.get(node)
+    if (!proxy) {
+      const starting = LoopbackBrowserProxy.start({
+        open: (target, signal) => this.openLoopback(node, target, signal),
+        computerName: () => this.started?.peers.get(node)?.name || 'The other computer'
+      })
+      proxy = starting
+      this.browserProxies.set(node, starting)
+      starting.catch(() => {
+        if (this.browserProxies.get(node) === starting) this.browserProxies.delete(node)
+      })
+    }
+    const started = await proxy
+    // The engine stopped while it started: that proxy is closed, and its access would be of no use.
+    if (this.browserProxies.get(node) !== proxy) throw new NetError('disabled')
+    return started.access()
+  }
+
+  /**
+   * Opens a loopback tunnel to `target` on `node`, once the computer's status lets a call through (as an editor
+   * connection waits). Rejects with a `TunnelError`; never opens anything on this computer.
+   */
+  async openLoopback(node: NodeId, target: LoopbackTarget, signal?: AbortSignal): Promise<LoopbackClientTunnel> {
+    const started = this.started
+    if (!started) throw new TunnelError('offline')
+    await reachForEditor(this.gate(), node, signal)
+    if (this.started !== started || !started.peers.serving(node)) throw new TunnelError('offline')
+    let client: ReturnType<typeof started.sessions.client>
+    try {
+      client = started.sessions.client(node)
+    } catch {
+      throw new TunnelError('offline')
+    }
+    return started.editor.loopback.open(started.editor.clientLink(node, client), target, signal)
+  }
+
+  private closeBrowserProxies(): void {
+    for (const proxy of this.browserProxies.values()) void proxy.then((started) => started.close(), () => undefined)
+    this.browserProxies.clear()
+  }
+
   /** The pairings an editor can open a folder on: every serving one, by its name. */
   private editorComputers(): Array<{ node: NodeId; name: string }> {
     return (this.started?.peers.all() ?? [])
@@ -360,6 +422,24 @@ export class NetEngineService implements EngineDirectoryPort {
     return this.started?.peers.all() ?? []
   }
 
+  /**
+   * The helper identity of the computer this one pairs with as `node`: what every computer knows it by, where `node` is
+   * this computer's own name for it. Undefined for a node that is no serving pairing here.
+   */
+  endpointOf(node: NodeId): string | undefined {
+    return this.started?.peers.serving(node)?.endpoint
+  }
+
+  /**
+   * The computer that goes by the helper identity `endpoint`, as this one names it: `self` for this computer, the node
+   * of a serving pairing, else undefined.
+   */
+  nodeOfEndpoint(endpoint: string): NodeId | 'self' | undefined {
+    if (!endpoint) return undefined
+    if (typeof this.helper?.info.identity === 'string' && this.helper.info.identity === endpoint) return 'self'
+    return this.started?.peers.byEndpoint(endpoint)?.localId
+  }
+
   settings(): EngineSettings | undefined {
     try {
       const value = JSON.parse(readFileSync(this.settingsPath, 'utf8')) as Partial<EngineSettings>
@@ -392,7 +472,13 @@ export class NetEngineService implements EngineDirectoryPort {
    * start (it reads the startup entry), so the reply carries it.
    */
   async switchOn(): Promise<void> {
-    await this.enable()
+    try {
+      await this.enable()
+    } catch (error) {
+      // A locked key is shown and tried again, as when the daemon starts networking.
+      if (error instanceof NetError && error.code === 'keystore_locked') this.startFailed(error)
+      throw error
+    }
     const question = this.options.loginStart?.turnedOn().catch(() => false)
     try {
       await this.startHelper()
@@ -413,6 +499,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.problem = undefined
     // Turned off by the person: editor tunnels end, and what the endpoint started for any device stops.
     this.started?.editor.tunnels.endAll('net_off')
+    this.started?.editor.loopback.endAll('net_off')
     await this.stop()
     this.changed()
   }
@@ -2108,8 +2195,14 @@ export class NetEngineService implements EngineDirectoryPort {
       console.warn(`network engine limit: ${problem}`)
     const { net } = this.options
     const rt = typeof net.ensureEngineRuntime === 'function' ? await net.ensureEngineRuntime() : net.runtime()
+    // A key saved through the system keyring is read again: the keyring may have opened since this runtime began.
+    if (rt.keys.state() === 'locked' && !rt.keys.protectedByPassphrase()) await rt.keys.unlock('').catch(() => undefined)
     if (!rt.identity.self()) await rt.identity.bootstrapAuthority(this.selfName())
     if (rt.identity.isKeeper()) this.renewOwn(rt)
+    // The key can't be read here (the keyring is locked or out of reach): whose network this is is unknown, so the
+    // engine waits for the key rather than calling the profile another computer's (`keyRetry`).
+    else if (rt.keys.state() === 'locked')
+      throw new NetError('keystore_locked', KEY_LOCKED_MESSAGE, { details: { reason: 'keystore_locked' } })
     // A profile that joined another computer's network cannot renew its own delegation: v1 renews it through
     // that computer, so the engine runs only while v1 is on.
     else if (!net.featureEnabled('netBridge'))
@@ -2181,6 +2274,8 @@ export class NetEngineService implements EngineDirectoryPort {
           if (!views) return stream.reset('not_supported')
           views.accept(this.callerOf(connection).node, stream)
         },
+        // A thread agent's browser watched from another computer: on the thread's own lane, under the routed checks.
+        threadview: (caller, channel) => bridge().threadViews.accept(caller, channel),
         calledBy: (caller, name, features, deviceKind) => {
           const knownPhone = this.phoneBotChoice(caller.node)
           pairing.heard(caller.node, features, deviceKind)
@@ -2263,7 +2358,11 @@ export class NetEngineService implements EngineDirectoryPort {
       blocked: (node) => rt.policy.get(node).blocked,
       connected: (node) => sessions.serving(node),
       workOnThreads: () => net.nodePolicyConfig().workOnThreads !== false,
-      editor: (node) => rt.policy.get(node).editor
+      editor: (node) => rt.policy.get(node).editor,
+      terminal: (node) => {
+        const policy = rt.policy.get(node)
+        return policy.work && policy.terminal
+      }
     }
     const editor = new EngineEditor({
       rt,
@@ -2274,6 +2373,7 @@ export class NetEngineService implements EngineDirectoryPort {
           .all()
           .map((row) => row.localId)
           .filter((node) => engineEditorRefusal(rights, node) === undefined),
+      saysLoopback: (node) => sessions.says(node, LOOPBACK_TUNNEL_FEATURE) === true,
       useSystemSsh: () => net.editorUsesSystemSsh(),
       onFirstOpen: (node) => net.editorFirstOpened(node),
       ...(this.editorTest ? { test: this.editorTest } : {})
@@ -2443,17 +2543,19 @@ export class NetEngineService implements EngineDirectoryPort {
    * failure marks only this profile: `helperStatus` says "Couldn't start".
    */
   async startHelper(): Promise<void> {
+    this.clearKeyRetry()
     try {
       await this.start()
     } catch (error) {
-      this.problem = "Couldn't start"
+      this.startFailed(error)
       throw error
     }
     if (!this.started) return
+    this.keyRetries = 0
     this.problem = undefined
     this.supervisor ??= new HelperSupervisor({
       launch: () => (this.launcher ?? (() => this.launchBuilt()))(),
-      use: (pipe) => this.useHelper(pipe),
+      use: (pipe, pid) => this.useHelper(pipe, pid),
       // An installed app runs only the helper it was packaged with (`launchBuilt` reads which).
       expectedBuild: () => (this.launcher ? undefined : this.packagedCommit),
       mismatch: () => {
@@ -2470,6 +2572,45 @@ export class NetEngineService implements EngineDirectoryPort {
     })
     this.supervisor.onStatus(() => this.changed())
     this.supervisor.start()
+  }
+
+  /** A start failed (from the switch or `startHelper`): what the switch shows, and a later try when the key was locked. */
+  private startFailed(error: unknown): void {
+    const locked = error instanceof NetError && error.code === 'keystore_locked'
+    this.problem = locked ? KEY_LOCKED_MESSAGE : "Couldn't start"
+    if (locked) {
+      this.clearKeyRetry()
+      this.retryForKey()
+    }
+  }
+
+  /** The next try of a start that could not open the network key, while one waits. */
+  private keyRetry?: ReturnType<typeof setTimeout>
+  /** Tries in a row that could not open the key: each doubles the wait, up to `keyRetryMaxMs`. */
+  private keyRetries = 0
+
+  /**
+   * The network key could not be opened (the keyring locked at login, or not answering yet): the start is tried
+   * again, first after `keyRetryFirstMs`, then less often, until the key opens or the switch goes off. A window's
+   * switch or the next daemon start tries at once as before.
+   */
+  private retryForKey(): void {
+    const { keyRetryFirstMs, keyRetryMaxMs } = engineLimits()
+    const wait = Math.min(keyRetryMaxMs, keyRetryFirstMs * 2 ** Math.min(this.keyRetries, 30))
+    this.keyRetries++
+    this.keyRetry = setTimeout(() => {
+      this.keyRetry = undefined
+      if (!this.settings()?.enabled || this.started) return
+      this.startHelper()
+        .then(() => this.changed())
+        .catch(() => this.changed())
+    }, wait)
+    this.keyRetry.unref?.()
+  }
+
+  private clearKeyRetry(): void {
+    if (this.keyRetry) clearTimeout(this.keyRetry)
+    this.keyRetry = undefined
   }
 
   /** Where this profile's helper is, and what the switch shows. */
@@ -2538,6 +2679,8 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   async stop(): Promise<void> {
+    this.clearKeyRetry()
+    this.keyRetries = 0
     await this.starting?.catch(() => undefined)
     if (this.started) this.started.ending = true
     await this.cloudflare.useOrigin(undefined)
@@ -2560,6 +2703,9 @@ export class NetEngineService implements EngineDirectoryPort {
     this.options.net.setEngineEditor(undefined)
     // An ordinary end (a quit, a restart): editor servers keep running, as when an SSH server restarts.
     started.editor.tunnels.endAll('net_off', false)
+    // Browser tabs of other computers' threads lose their proxies; a window asks for new ones when it needs them.
+    started.editor.loopback.endAll('net_off')
+    this.closeBrowserProxies()
     if (this.stuckTimer) clearTimeout(this.stuckTimer)
     this.stuckTimer = undefined
     this.since.clear()
@@ -2657,7 +2803,7 @@ export class NetEngineService implements EngineDirectoryPort {
    * Runs this profile's connections through a helper over `pipe` (its stdio): every connection it reports up for a
    * pairing is attached, and every one closes when it exits. A helper started again replaces the last one.
    */
-  async useHelper(pipe: AppPipe): Promise<EngineHelper> {
+  async useHelper(pipe: AppPipe, pid?: number): Promise<EngineHelper> {
     const started = this.require()
     this.helper?.close()
     const helper = new EngineHelper(new AppChannel(pipe), {
@@ -2713,14 +2859,16 @@ export class NetEngineService implements EngineDirectoryPort {
     // The helper listens on loopback only: this service opens its LAN-facing sockets and mDNS (`front.ts`), before
     // anything reads its routes, and closes them when it exits. It follows the helper's events from before the hello,
     // so a plan that changes while the hello is on its way is applied after it, not lost.
-    const front = this.frontFor(helper)
+    const front = this.frontFor(helper, pid)
     await helper.hello()
     await this.useFront(helper, front)
-    if (this.helper === helper && replaced) this.keyReplaced(recovery)
+    if (this.helper !== helper) throw new NetError('peer_offline')
+    if (replaced) this.keyReplaced(recovery)
     // Straight after the hello, before the helper reads as running: every grant's role follows its device's level
     // (a role an older build made `owner` under a lower level, or a write that failed). One not applied stays
     // pending on its row and is tried again until it is.
-    if (this.helper === helper) await started.roles.followAll().catch(() => undefined)
+    await started.roles.followAll().catch(() => undefined)
+    if (this.helper !== helper) throw new NetError('peer_offline')
     this.plus.attach(helper)
     this.toldName = told
     this.changed()
@@ -2762,32 +2910,37 @@ export class NetEngineService implements EngineDirectoryPort {
    * this service so the OS names Mousse, never `mousse-helper`. Closed when the helper's channel closes. A helper that
    * does not list `front` listens by itself, as before.
    */
-  private frontFor(helper: EngineHelper): LanFront {
-    const log = (line: string) => console.warn(line)
-    const front: LanFront = new LanFront({
-      log,
-      makeMdns: () => makeFrontMdns(log),
-      onBound: (answer) => {
+  private frontFor(helper: EngineHelper, pid?: number): WorkerLanFront {
+    const front = new WorkerLanFront({
+      script: this.frontWorkerScript,
+      pid,
+      log: (line) => console.warn(line),
+      onFailure: () => helper.channel.close(),
+      onBound: (answer, listenPort) => {
         if (this.helper !== helper) return
         if (Array.isArray(answer.routes)) helper.info.routes = strings(answer.routes)
         if (Array.isArray(answer.unbound)) helper.info.unbound = strings(answer.unbound)
         // A kept port another program held moved to a free one: the helper keeps it, and Reach shows it.
-        const port = typeof answer.port === 'number' ? answer.port : front.listenPort()
+        const port = typeof answer.port === 'number' ? answer.port : listenPort
         if (port !== undefined) helper.info.port = port
         this.changed()
       }
     })
     front.watch(helper)
-    helper.channel.onClose(() => front.close())
+    helper.channel.onClose(() => { void front.close() })
     return front
   }
 
-  private async useFront(helper: EngineHelper, front: LanFront): Promise<void> {
+  private async useFront(helper: EngineHelper, front: WorkerLanFront): Promise<void> {
     const info = helper.has('front') ? readFront(helper.info.front) : undefined
     if (!info) {
-      front.close()
+      await front.close()
       return
     }
+    // The previous worker must release its listeners before this helper can bind the same port.
+    await this.activeFront?.close()
+    if (this.helper !== helper) return
+    this.activeFront = front
     await front.attach(helper, info)
   }
 
@@ -3002,6 +3155,16 @@ export class NetEngineService implements EngineDirectoryPort {
       who === 'here' ? `Update Mousse here to use ${name}.` : `${name} needs a Mousse update.`,
       { details: { reason: 'needs_update' } }
     )
+  }
+  /**
+   * Opens one live view of a thread agent's browser there: a `mousse.rpc` stream of the pairing's thread lane, as bulk
+   * (`THREAD_VIEW_STREAM_METHOD`), so its pictures go behind the thread's chat, calls and terminals.
+   */
+  openThreadView(node: NodeId): EngineStream {
+    const started = this.started
+    if (!started || !started.peers.serving(node) || this.phoneBotChoice(node)) throw new NetError('peer_offline')
+    if (this.cutOff(node)) throw new NetError('incompatible_peer')
+    return started.sessions.client(node).connection.open('mousse.rpc', THREAD_VIEW_STREAM_METHOD)
   }
   openBotView(node: NodeId): EngineStream {
     const started = this.started

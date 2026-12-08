@@ -70,7 +70,7 @@ function ActionsList({ threadId, profileId, actions }: ActionsListProps) {
               // A row blocked by another run stays focusable: aria-disabled, with clicks ignored.
               const blocked = running && own?.phase !== 'running'
               return (
-                <div key={action.id} role="listitem">
+                <div key={JSON.stringify([action.projectId, action.id])} role="listitem">
                   <div className="side-card-action-row">
                     <button
                       type="button"

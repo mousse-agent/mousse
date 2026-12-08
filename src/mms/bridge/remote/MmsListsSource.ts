@@ -5,7 +5,7 @@ import type { Project, Thread, ThreadActivityState, TurnState } from '../../../s
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { rollUpActivities, visibleThreads, isLocalOnlyThread } from '../../../shared/threadLineage'
 import { mmsJson } from './jsonOutput'
-import { remoteBotSummary } from './RemoteBots'
+import { phoneBotSummary } from './RemoteBots'
 import { withHiddenBots } from './botReach'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { copyLimits } from '../copyLimits'
@@ -92,7 +92,7 @@ export type ListsBot = BotSummary & { activity?: BotChip }
 export interface ListsSnapshot {
   kind: 'mousse.lists'
   version: number
-  projects: Array<Pick<Project, 'id' | 'name' | 'path' | 'order' | 'pinnedAt' | 'repositoryOrigin' | 'checkoutOf' | 'threadDefaults' | 'repositories' | 'iconOff' | 'iconPath'>>
+  projects: Array<Pick<Project, 'id' | 'name' | 'path' | 'order' | 'pinnedAt' | 'repositoryOrigin' | 'checkoutOf' | 'threadDefaults' | 'quickActionsVersion' | 'repositories' | 'iconOff' | 'iconPath'>>
   threads: Array<
     Pick<
       Thread,
@@ -210,7 +210,7 @@ function statusOf(
 }
 
 function botOf(bot: BotSummary, activity: { chip?: BotChip } | undefined): ListsBot {
-  const summary = remoteBotSummary(bot)
+  const summary = phoneBotSummary(bot)
   const last = summary.last ? { ...summary.last, text: clip(summary.last.text, PREVIEW_CHARS) ?? '' } : undefined
   return {
     ...summary,
@@ -428,10 +428,13 @@ export class MmsListsSource {
           path: project.path,
           order: project.order,
           pinnedAt: project.pinnedAt,
+          // Its folder is gone on this computer: the others mark it so, and start nothing there.
+          ...(project.folderMissing ? { folderMissing: true } : {}),
           ...(own ? {
             repositoryOrigin: cachedProjectOrigin(project),
             checkoutOf: project.checkoutOf,
             threadDefaults: project.threadDefaults,
+            quickActionsVersion: project.quickActionsVersion,
             repositories: project.repositories,
             iconOff: project.iconOff,
             iconPath: checkoutIconPath(project.iconPath)

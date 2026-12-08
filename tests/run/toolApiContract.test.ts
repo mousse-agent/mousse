@@ -155,10 +155,13 @@ function chatTurn(provenance: BotActivationProvenance, memoryLane: BotLane, thre
   return {
     provenance, memoryLane, threadsReadOnly, held: CHAT_HELD, subagents: false,
     calls: {
-      thread_change: threadsReadOnly ? 'refused:not_granted' : unattended || provenance === 'owner_tap' ? 'refused:mousse_scope_denied' : 'ok',
+      // A turn the owner set in motion acts on their threads as their own message does (rule 3 of docs/plans/bot-turn-capabilities.md).
+      thread_change: threadsReadOnly ? 'refused:not_granted' : 'ok',
       // Δ #2634: any chat turn sets a schedule's fixed line (`say`), not only the owner's message or tap.
       say: 'ok', remind: acts, watch_start: acts, question_ask: acts, question_withdraw: acts === 'ok' ? 'refused:failed' : acts,
-      question_answer: owner ? 'refused:failed' : 'refused:not_granted (owner only)', bot_list: 'ok', bot_send: acts, work_start: owner || unattended ? 'refused:failed' : 'ok', subagent_start: 'refused:unavailable', work_wait: 'refused:not_granted'
+      question_answer: owner ? 'refused:failed' : 'refused:not_granted (owner only)', bot_list: 'ok', bot_send: acts,
+      // The owner's own turn starts work under an ask Mousse saves from it, kept in the bot's memory: none here.
+      work_start: provenance === 'owner_message' ? 'refused:failed' : 'ok', subagent_start: 'refused:unavailable', work_wait: 'refused:not_granted'
     }
   }
 }

@@ -124,6 +124,12 @@ export const BOT_APPLET_TOOL = 'publish_applet'
 export const BOT_READ_APPLET_TOOL = 'read_applet'
 /** Rendering an applet off screen before publishing it (`preview_applet`), to catch layout faults and errors: with `publish_applet`, always. */
 export const BOT_PREVIEW_APPLET_TOOL = 'preview_applet'
+/**
+ * Handing the owner files (`files_attach`, docs/plans/handed-files.md): files the bot may read, kept in its files folder and
+ * shown under its next message. It reaches no more than its file access, so like `publish_applet` it is always on and never
+ * grantable: a bot's main turns in both lanes; never a consult or a subagent.
+ */
+export const BOT_ATTACH_TOOL = 'files_attach'
 
 /**
  * Asking the owner a question with answers to tap (`question_ask`, issue #1123). It grants nothing (a "Yes" allows no
@@ -403,6 +409,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   BOT_APPLET_TOOL,
   BOT_READ_APPLET_TOOL,
   BOT_PREVIEW_APPLET_TOOL,
+  BOT_ATTACH_TOOL,
   BOT_QUESTION_TOOL,
   BOT_QUESTION_ANSWER_TOOL,
   BOT_QUESTION_WITHDRAW_TOOL,

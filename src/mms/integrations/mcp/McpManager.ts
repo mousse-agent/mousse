@@ -13,6 +13,7 @@ import { mousseVersion } from '../../appVersion'
 import type { SettingsStore } from '../../settings/SettingsStore'
 import { McpRegistry } from './McpRegistry'
 import { allocateProviderToolName } from './toolNames'
+import { currentDesktopVariables } from '../../harness/graphicalSession'
 import {
   ensureMcpOAuthAuthorized,
   FileMcpOAuthProvider,
@@ -1219,7 +1220,13 @@ export class McpManager {
         args: server.args ?? [],
         env,
         cwd: server.cwd,
-        signal: abort
+        signal: abort,
+        // A display variable the server's settings name, even empty, stays as they say.
+        desktop: async () => {
+          const desktop = await currentDesktopVariables()
+          for (const name of Object.keys(server.env ?? {})) delete desktop[name]
+          return desktop
+        }
       })
       transport.stderr.on('data', (chunk) => {
         stderrLines.push(redactSensitiveText(String(chunk).slice(0, 4_000)))

@@ -10,12 +10,14 @@ import { surfaceTabItems } from '../../src/renderer/lib/surfaces'
 import { resizerKeyTarget } from '../../src/renderer/lib/resizerKeys'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { ProjectTerminalTab } from '../../src/shared/types'
+import { useComputersStore } from '../../src/renderer/lib/computers'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 let root: Root
 let host: HTMLElement
 const initialState = useAppStore.getState()
+const initialComputers = useComputersStore.getState()
 
 beforeEach(() => {
   host = document.createElement('div')
@@ -58,11 +60,10 @@ describe('terminal tab labels', () => {
   })
 })
 
-describe('Documents tabs by thread', () => {
+describe('Sidebar tabs by thread', () => {
   const docs = [
     { id: 'a-diff', title: 'a.ts', markdown: '', turnFile: { threadId: 'A', profileId: null, path: '/repo/a.ts' } },
     { id: 'b-applet', title: 'Chart', markdown: '', applet: { threadId: 'B', profileId: null, reference: { title: 'Chart' } } },
-    { id: 'notes', title: 'Notes', markdown: '# notes' }
   ]
   const labels = () => [...host.querySelectorAll('.main-view-tab-label')].map((node) => text(node))
   const front = () => text(host.querySelector('[aria-current="page"] .main-view-tab-label'))
@@ -74,19 +75,37 @@ describe('Documents tabs by thread', () => {
       mainView: 'documents', mainAreaOpen: true, documentTabs: docs as never, activeDocumentTabByThread: {}
     })
     act(() => root.render(createElement(MainViewTabs)))
-    expect(labels()).toEqual(['a.ts', 'Notes'])
+    expect(labels()).toEqual(['a.ts'])
     expect(front()).toBe('a.ts')
 
     show('B')
+    expect(labels()).toEqual(['Chart'])
+    act(() => { useAppStore.getState().openDocument('Notes', '# notes') })
     expect(labels()).toEqual(['Chart', 'Notes'])
-    const notes = [...host.querySelectorAll<HTMLButtonElement>('.main-view-tab-select')].find((button) => text(button) === 'Notes')!
-    await act(async () => notes.click())
     expect(front()).toBe('Notes')
 
     show('A')
+    expect(labels()).toEqual(['a.ts'])
     expect(front()).toBe('a.ts')
     show('B')
     expect(front()).toBe('Notes')
+  })
+
+  it('keeps browser and terminal tabs with their thread, including tabs opened in the background', () => {
+    const app = useAppStore.getState()
+    useAppStore.setState({ activeThreadId: 'A', mainAreaOpen: true, openedSurfaceKinds: [], browserTabs: [], projectTerminalTabs: [] })
+    app.addProjectTerminalTab('A')
+    const pinned = app.addBrowserTab(null)
+    const background = app.addBrowserTab('B')
+    app.updateBrowserTab(pinned, { title: 'Shared browser' })
+    app.updateBrowserTab(background, { title: 'B browser' })
+
+    act(() => root.render(createElement(MainViewTabs)))
+    expect(labels()).toEqual(['Shared browser', 'Terminal'])
+    show('B')
+    expect(labels()).toEqual(['Shared browser', 'B browser'])
+    show('A')
+    expect(labels()).toEqual(['Shared browser', 'Terminal'])
   })
 
   it("closing a thread's last document leaves Documents even while another thread keeps its own", () => {
@@ -214,6 +233,56 @@ describe('the "+" panel menu', () => {
     const diff = [...host.querySelectorAll('.main-view-tab')].find((tab) => text(tab.querySelector('.main-view-tab-label')) === 'Changes')!
     act(() => { diff.dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true })) })
     expect(useAppStore.getState().openedSurfaceKinds).toEqual(['browser', 'terminal'])
+  })
+})
+
+describe('the "+" panel menu in a thread of another computer', () => {
+  const NODE = 'nod_0123456789abcdefghjkmnpqrs'
+  const REMOTE = `${NODE}:thread-1`
+  const menu = () => document.querySelector<HTMLElement>('.surface-menu-popover')
+  const rows = () => [...menu()!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+  const row = (label: string) => rows().find((item) => text(item.querySelector('.surface-menu-row-label')) === label)!
+  const openMenu = (threadId: string) => {
+    useComputersStore.setState({ loaded: true, routed: true, byNode: { [NODE]: { node: NODE, name: 'Mac mini', online: true } } })
+    useAppStore.setState({
+      activeThreadId: threadId,
+      threads: [{ id: threadId, ...(threadId === REMOTE ? { node: NODE } : {}), projectId: null, name: 'T', startedAt: '2026-12-01T00:00:00.000Z' }] as never,
+      openedSurfaceKinds: ['git'], projectTerminalTabs: [], browserTabs: [], mainView: 'git', mainAreaOpen: true, documentTabs: []
+    })
+    act(() => root.render(createElement(MainViewTabs)))
+    act(() => host.querySelector<HTMLButtonElement>('.main-view-tab-add')!.click())
+  }
+  afterEach(() => useComputersStore.setState(initialComputers, true))
+
+  it('offers a browser tab and a terminal on that computer, named, and one of each on this computer', () => {
+    openMenu(REMOTE)
+    expect(rows().map((item) => text(item.querySelector('.surface-menu-row-label'))))
+      .toEqual(['New browser tab', 'Local browser', 'New terminal', 'Local terminal', 'Files', 'Changes', 'Pull request', 'Side chats'])
+    expect(text(row('New browser tab').querySelector('.surface-menu-state'))).toBe('Mac mini')
+    expect(text(row('New terminal').querySelector('.surface-menu-state'))).toBe('Mac mini')
+    expect(row('Local browser').querySelector('.surface-menu-state')).toBeNull()
+    expect(row('Local terminal').querySelector('.surface-menu-state')).toBeNull()
+  })
+
+  it.each([
+    ['Local terminal', 'projectTerminalTabs', { ownerThreadId: REMOTE, local: true }],
+    ['New terminal', 'projectTerminalTabs', { ownerThreadId: REMOTE }],
+    ['Local browser', 'browserTabs', { ownerThreadId: REMOTE, local: true }],
+    ['New browser tab', 'browserTabs', { ownerThreadId: REMOTE }]
+  ] as const)('"%s" adds a tab of the thread that runs where it says', (label, list, expected) => {
+    openMenu(REMOTE)
+    act(() => row(label).click())
+    const tabs = useAppStore.getState()[list] as Array<{ local?: true }>
+    expect(tabs).toEqual([expect.objectContaining(expected)])
+    if (!('local' in expected)) expect(tabs[0]).not.toHaveProperty('local')
+  })
+
+  it('says nothing of computers in a thread of this computer', () => {
+    openMenu('thread-a')
+    expect(rows().map((item) => text(item.querySelector('.surface-menu-row-label'))))
+      .toEqual(['New browser tab', 'New terminal', 'Files', 'Changes', 'Pull request', 'Side chats'])
+    // Only the open Changes panel says anything beside its name.
+    expect(rows().map((item) => text(item.querySelector('.surface-menu-state')) ?? null)).toEqual([null, null, null, 'Open', null, null])
   })
 })
 

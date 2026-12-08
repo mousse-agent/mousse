@@ -87,6 +87,7 @@ import type { BotAuthority } from '../../shared/bots/personal/authority'
 import type { BotSandboxSupport } from '../bots/sandbox/BotSandboxResolver'
 import { HarnessScopeStore, instanceEnabled } from './scope'
 import { captureShellPath, sharedShellPath, type ShellPathResult } from './shellPath'
+import { applyGraphicalSession, type GraphicalSession } from './graphicalSession'
 import { packageFolder, releaseInstallFolder } from './installHolders'
 import { runOwnerUpdate } from './ownerUpdate'
 import { fingerprintOf, PROBE_TIMEOUTS, probeInstance, rollbackOffer, sameBinary, updateAffordance, type ProbeResult } from './status'
@@ -290,7 +291,13 @@ export interface HarnessGateway {
    * whichever instance holds it: the thread may have switched instances since. 'stopped' when one did.
    * With `instanceId`, only that instance's process ends (a turn on another instance is left alone).
    */
-  stopThread(threadId: string, instanceId?: string): Promise<'stopped' | 'not_active'>
+  stopThread(threadId: string, instanceId?: string, waitForExit?: boolean): Promise<'stopped' | 'not_active'>
+  stopNativeHelpers(instanceId: string, threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> | undefined
+  /**
+   * Stops one background task of a thread's process (`ProviderAdapter.stopBackgroundTask`) on whichever instance runs
+   * it, leaving the process and its other work running. 'stopped' when one did.
+   */
+  stopBackgroundTask?(threadId: string, taskId: string): Promise<'stopped' | 'not_active'>
   /**
    * Stops one native helper of `hostThreadId`'s run on the instance that runs it (`ProviderAdapter.stopNativeHelper`).
    * `unsupported`: that instance's runtime cannot stop a single helper.
@@ -578,6 +585,11 @@ export interface HarnessCatalog {
    */
   toolImages(instanceId: string, modelId: string): boolean
   /**
+   * Whether a model on `instanceId` accepts inline prompt images (optionally checked for one `mimeType`, e.g. GIF is
+   * dropped on ACP/Antigravity transports). Unknown is no.
+   */
+  promptImages(instanceId: string, modelId: string, mimeType?: string): boolean
+  /**
    * What Add provider offers (`providers.catalog.addOptions`): every driver's options, each with
    * the exact `instances.add` input and whether this profile has it already.
    */
@@ -650,8 +662,11 @@ export interface TurnAppContext {
    */
   requiredTools?: readonly string[]
   skillsSnapshot?: SkillsRegistrySnapshot
-  /** The session text and turn preamble, given whether the server and the MCP relay were attached. */
-  instructions(mcpAttached: boolean, relayAttached?: boolean): { sessionInstructions: string; turnPreamble: string }
+  /**
+   * The session text and turn preamble, given whether the server and the MCP relay were attached; with `catalogue`
+   * false, a catalogue turn's texts as they are with the catalogue off (`TurnBridge.catalogueOff`).
+   */
+  instructions(mcpAttached: boolean, relayAttached?: boolean, catalogue?: boolean): { sessionInstructions: string; turnPreamble: string }
   /**
    * The definition authority of the turn's registered app tools (`AppToolTurn.definition`): its one
    * source. The gateway hands the same object to the runtime (`AdapterHost.definition`), so Pi's
@@ -668,6 +683,8 @@ export interface TurnAppContext {
    * runtime, whether the relay is on. Absent: no relay (a bot or definition turn, or no catalogue).
    */
   relay?: { revision: string; runtimes: Partial<Record<McpRelayRuntime, boolean>> }
+  /** The thread's tool catalogue is on for the turn (`AppToolTurn.threadCatalogue`); the runtime's bridge carries it. */
+  threadCatalogue?: true
 }
 
 export interface TurnHandle {
@@ -763,6 +780,12 @@ export interface HarnessGatewayOptions {
    * login shell is read once).
    */
   recaptureShellPath?: () => Promise<ShellPathResult>
+  /**
+   * The desktop session's display variables as they are now (Linux, `graphicalSession.ts`), read before
+   * each turn: the instance's environment takes them, so its agent and the tools it starts (a GUI MCP
+   * server) reach the current desktop even when Mousse started before it or outlived a logout. Absent: none.
+   */
+  graphicalSession?: () => Promise<GraphicalSession | undefined>
   probeTimeouts?: Partial<typeof PROBE_TIMEOUTS>
   now?: () => number
   /** Newest published CLI versions; looked up in the npm registry at most daily by default. */
@@ -1162,6 +1185,7 @@ export class Harness implements HarnessGateway {
         const prompt = this.currentFacts(instanceId)?.agentCapabilities?.promptCapabilities
         return typeof prompt === 'object' && prompt !== null && (prompt as { image?: unknown }).image === true
       },
+      promptImages: (instanceId, modelId, mimeType) => this.supportsPromptImages(instanceId, modelId, mimeType),
       addOptions: () => this.addOptions()
     }
     // Before the first probe: launch settings and sign-outs an older Mousse left in vendor files.
@@ -1619,6 +1643,8 @@ export class Harness implements HarnessGateway {
           })
         // A bot turn's runtime reads its policy facts again first: admission decides on a fresh reading.
         if (botPolicy) await this.refreshPolicyFacts(record.instanceId)
+        // The display the agent's process starts with is the desktop's now, not the one Mousse started with.
+        if (this.options.graphicalSession) applyGraphicalSession(record.env.env, await this.options.graphicalSession())
         await this.admitTurn(record, spec, entry)
         // Admission awaits; the fence is checked again right before the runtime is reached.
         this.refuseStopped(record, entry)
@@ -1880,24 +1906,31 @@ export class Harness implements HarnessGateway {
     return runtime.oneShotTransport(spec)
   }
 
-  supportsOneShotImages(instanceId: string, modelId: string, images?: readonly ChatImageAttachment[]): boolean {
+  private supportsPromptImages(instanceId: string, modelId: string, mimeType?: string): boolean {
     const record = this.recordOrUndefined(instanceId)
     if (!record) return false
-    // OpenCode's sealed one-shot uses `/generate`, which accepts only text prompts.
-    if (record.driver.kind === 'opencode') return false
     // ACP transports (`acp`, `antigravity`) forward BMP/JPEG/PNG/WebP and drop GIF (`acpImageBlock`).
-    if ((record.driver.kind === 'acp' || record.driver.kind === 'antigravity') && images?.length && !images.some((image) => typeof image?.mimeType === 'string' && image.mimeType.toLowerCase() !== 'image/gif')) {
-      return false
-    }
+    if ((record.driver.kind === 'acp' || record.driver.kind === 'antigravity') && mimeType?.toLowerCase() === 'image/gif') return false
     const baseId = parseThinkingSuffixFromModelId(modelId).baseId
     const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId || model.id === baseId)
     if (custom) return custom.capabilities.images
-    if (record.driver.kind === 'pi' || record.driver.kind === 'codex') {
+    if (record.driver.kind === 'pi' || record.driver.kind === 'codex' || record.driver.kind === 'opencode') {
       return findListedModel(record.runtime.models(), modelId)?.images === true
     }
     if (record.driver.kind === 'claude' || record.driver.kind === 'cursor' || record.driver.kind === 'antigravity') return true
     const prompt = this.currentFacts(instanceId)?.agentCapabilities?.promptCapabilities
     return typeof prompt === 'object' && prompt !== null && (prompt as { image?: unknown }).image === true
+  }
+
+  supportsOneShotImages(instanceId: string, modelId: string, images?: readonly ChatImageAttachment[]): boolean {
+    const record = this.recordOrUndefined(instanceId)
+    if (!record) return false
+    // OpenCode's sealed one-shot uses `/generate`, which accepts only text prompts.
+    if (record.driver.kind === 'opencode') return false
+    if (images?.length) {
+      return images.some((image) => typeof image?.mimeType === 'string' && this.supportsPromptImages(instanceId, modelId, image.mimeType))
+    }
+    return this.supportsPromptImages(instanceId, modelId)
   }
 
   async oneShot(request: OneShotRequest): Promise<{ text: string }> {
@@ -2308,13 +2341,27 @@ export class Harness implements HarnessGateway {
     return released
   }
 
-  async stopThread(threadId: string, instanceId?: string): Promise<'stopped' | 'not_active'> {
+  async stopThread(threadId: string, instanceId?: string, waitForExit = false): Promise<'stopped' | 'not_active'> {
     const records = [...this.records.entries()].filter(([id]) => instanceId === undefined || id === instanceId).map(([, record]) => record)
-    const results = await Promise.allSettled(records.map((record) => record.runtime.adapter.stopThread?.(threadId)))
+    const results = await Promise.allSettled(records.map(({ runtime: { adapter } }) =>
+      waitForExit && adapter.stopThreadAndWait ? adapter.stopThreadAndWait(threadId) : adapter.stopThread?.(threadId)))
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (results.some((result) => result.status === 'fulfilled' && result.value === 'stopped')) return 'stopped'
     if (failed) throw failed.reason
     return 'not_active'
+  }
+
+  async stopBackgroundTask(threadId: string, taskId: string): Promise<'stopped' | 'not_active'> {
+    // A runtime replaced by a settings change keeps running what it started: its tasks are stopped there.
+    const results = await Promise.allSettled([...this.records.values(), ...this.retired].map((record) => record.runtime.adapter.stopBackgroundTask?.(threadId, taskId)))
+    if (results.some((result) => result.status === 'fulfilled' && result.value === 'stopped')) return 'stopped'
+    const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+    if (failed) throw failed.reason
+    return 'not_active'
+  }
+
+  stopNativeHelpers(instanceId: string, threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> | undefined {
+    return this.recordOrUndefined(instanceId)?.runtime.adapter.stopNativeHelpers?.(threadId, tasks)
   }
 
   async stopNativeHelper(instanceId: string, hostThreadId: string, agentId: string): Promise<'stopped' | 'not_active' | 'unsupported'> {
@@ -2419,6 +2466,7 @@ export class Harness implements HarnessGateway {
         ...(app.skillsSnapshot ? { skillsSnapshot: app.skillsSnapshot } : {}),
         ...(binding.policy.tools ? { toolPolicy: binding.policy.tools } : {}),
         userMcp: record.driver.userMcp ?? 'native',
+        ...(app.threadCatalogue ? { threadCatalogue: true as const, catalogueOff: app.instructions(attachment !== null, relay !== undefined, false) } : {}),
         // `never`: nobody answers, so every permission request is denied without asking.
         permission: binding.policy.approvals === 'never' ? refusingPrompter() : questionsPrompter(this.options.questions)
       },

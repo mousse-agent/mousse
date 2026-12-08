@@ -33,8 +33,8 @@ export function createEndFollower(options: {
   container: () => HTMLElement | null;
   /** What is drawn after the turns (the queued messages); null or empty when nothing is queued. */
   after?: () => HTMLElement | null;
-  /** The last turn's row: what changes size above it is not near the end. */
-  lastRow?: () => Element | null;
+  /** The end of the last prompt (or the start of its turn without one). Changes above it are not held. */
+  tailAnchor?: () => { row: Element; prompt: Element | null } | null;
   mode: () => FollowMode;
   onProgrammaticScroll: () => void;
 }) {
@@ -54,9 +54,7 @@ export function createEndFollower(options: {
   let collapseFrame = 0;
   /** The person folded something near the end away (`closeNext`): the next shrink is not held. */
   let closing = false;
-  /** The last turn's row and its top in scroll space, as last sized. */
-  let lastRow: Element | null = null;
-  let lastRowTop = 0;
+  let lastAnchor: { row: Element; prompt: Element | null; rowTop: number; promptBottom: number } | null = null;
 
   const setReserve = (px: number) => {
     const next = Math.max(0, Math.round(px));
@@ -65,8 +63,8 @@ export function createEndFollower(options: {
     if (reserveEl) reserveEl.style.height = next ? `${next}px` : "";
   };
 
-  const offsetIn = (container: HTMLElement, el: Element) =>
-    el.getBoundingClientRect().top - container.getBoundingClientRect().top - container.clientTop + container.scrollTop;
+  const offsetIn = (container: HTMLElement, el: Element, edge: "top" | "bottom" = "top") =>
+    el.getBoundingClientRect()[edge] - container.getBoundingClientRect().top - container.clientTop + container.scrollTop;
 
   /** Where the content ends: the top of the space under it. */
   const contentHeight = (container: HTMLElement) =>
@@ -154,22 +152,26 @@ export function createEndFollower(options: {
   };
 
   /**
-   * How far the last turn's row moved since the space was last sized: what changed size above it. In a long thread
-   * that is mostly rows the transcript mounts in place of their estimated height, many at once when a thread opens.
-   * Only what changes from that row down is near the end; the rest moves the end and everything near it alike.
+   * How far the anchor moved since the space was last sized. Replacing estimated rows with real ones or folding
+   * the last prompt moves the reply and everything below it together, so neither should leave space under the reply.
    */
   const shiftAbove = (container: HTMLElement): number => {
-    const row = options.lastRow?.() ?? null;
-    const top = row ? offsetIn(container, row) : 0;
-    const moved = row !== null && row === lastRow ? top - lastRowTop : 0;
-    lastRow = row;
-    lastRowTop = top;
-    return moved;
+    const anchor = options.tailAnchor?.();
+    const previous = lastAnchor;
+    lastAnchor = anchor ? {
+      ...anchor,
+      rowTop: offsetIn(container, anchor.row),
+      promptBottom: anchor.prompt ? offsetIn(container, anchor.prompt, "bottom") : 0,
+    } : null;
+    if (!lastAnchor || previous?.row !== lastAnchor.row) return 0;
+    return lastAnchor.prompt && lastAnchor.prompt === previous.prompt
+      ? lastAnchor.promptBottom - previous.promptBottom
+      : lastAnchor.rowTop - previous.rowTop;
   };
 
   const updateReserve = (container: HTMLElement) => {
     const content = contentHeight(container);
-    // Content that left above the last turn is not held: a held space would push the end, and the view standing on
+    // Content that left above the reply is not held: a held space would push the end, and the view standing on
     // it, below everything there is to see.
     const moved = shiftAbove(container);
     lastContent += moved;

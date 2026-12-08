@@ -1,22 +1,41 @@
-import { PROVIDER_STT_MAX_BYTES, type DictationSelection } from '../../shared/dictation'
+import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
+import { PHONE_SPEECH_MAX_RECORDING_BYTES } from '../../shared/speechRelay'
 import { startLiveTranscription } from '../dictation/liveTranscription'
 import { warmLocalEngine } from '../dictation/localEngine'
 import { capturePcm } from '../dictation/pcmCapture'
 import { transcribeRecording } from '../dictation/transcribe'
+import { transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
+import type { DictationRoute } from '../speech/speechRoute'
 import { encodeWav } from '../speechRelay/audioEncoding'
-import { startTurnDetector } from './turnDetector'
+import { startTurnDetector, type TurnDetectorEvent } from './turnDetector'
 import { VAD_FRAME_SAMPLES, VAD_SAMPLE_RATE } from './vad'
 
 const FRAME_MS = 1000 * VAD_FRAME_SAMPLES / VAD_SAMPLE_RATE
 const PRE_ROLL_FRAMES = Math.ceil(300 / FRAME_MS)
+/**
+ * Speech that interrupts playback: a quarter second of confident frames in one turn, counted from its first
+ * frame. Up to two borderline frames in a row neither count nor break the run; anything else starts it again.
+ */
 const INTERRUPT_FRAMES = Math.ceil(250 / FRAME_MS)
+const INTERRUPT_PROBABILITY = 0.5
+const INTERRUPT_BRIDGE_PROBABILITY = 0.35
+const INTERRUPT_BRIDGE_FRAMES = 2
 const MAX_WAITING_FRAMES = Math.ceil(10_000 / FRAME_MS)
-const MAX_PROVIDER_FRAMES = Math.floor((PROVIDER_STT_MAX_BYTES - 44) / (2 * VAD_FRAME_SAMPLES))
+/** A provider model and another computer both take one recording per turn, up to the same size. */
+const MAX_RECORDING_FRAMES = Math.floor((Math.min(PROVIDER_STT_MAX_BYTES, PHONE_SPEECH_MAX_RECORDING_BYTES) - 44) / (2 * VAD_FRAME_SAMPLES))
 
-type SpeechEvent = 'started' | 'sustained' | 'ended'
+/**
+ * `began`: a sound that may be speech; capture started, nothing to show yet.
+ * `started`: the turn is confirmed as speech. `sustained`: long enough to interrupt playback.
+ * `ended`: a confirmed turn ended. `short`: a turn too short to confirm ended; it may hold one word.
+ * The session finishes `ended` and `short` turns with finishTurn, or rejects them with drop.
+ * `dropped`: a turn ended as noise and was dropped. `settled`: the audio captured before a settle call is decided.
+ */
+export type SpeechEvent = 'began' | 'started' | 'sustained' | 'ended' | 'short' | 'dropped' | 'settled'
 
 interface VoiceInputOptions {
-  selection: DictationSelection
+  /** A local model transcribes while the user speaks; a provider or another computer gets each turn's recording. */
+  selection: DictationRoute
   stream: MediaStream
   endOfTurnMs: number
   signal: AbortSignal
@@ -28,6 +47,19 @@ interface VoiceInputOptions {
 export interface VoiceInput {
   /** Used for mute and for playback when voice interruption is off. */
   setEnabled: (enabled: boolean) => void
+  /** Whether audio that may be speech is being captured, including a turn not yet confirmed as speech. */
+  capturing: () => boolean
+  /** Rejects the turn that just ended, keeping the audio already captured after it. */
+  drop: () => void
+  /**
+   * Playback is starting: decides an unconfirmed turn from the audio captured until now, including audio
+   * still in the capture buffer, once the detector has scored it. A possible word becomes `started`, the
+   * user talking; anything else is dropped. Then `settled`. Sound from the speakers cannot decide it.
+   */
+  settle: () => void
+  /** Whether audio captured before a settle call is still being delivered or scored. */
+  settling: () => boolean
+  /** Discards everything captured so far, including audio on its way to the detector. */
   discard: () => void
   /** Completes a detected turn, or cuts it at the latest captured sample on Send now. */
   finishTurn: (sendNow?: boolean) => Promise<string>
@@ -42,10 +74,19 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
   const recording: Float32Array[] = []
   let localSamples = 0
   let appendLocal: ((samples: Float32Array) => void) | undefined
-  let providerOverflow = false
+  let recordingOverflow = false
   let enabled = false
+  /** Capturing a turn from its first possible speech frame. */
   let hearing = false
+  /** The session was told about this turn: it was confirmed as speech, or ended as a short word. */
+  let announced = false
   let consecutive = 0
+  let bridged = 0
+  let sustained = false
+  /** Waiting for the capture buffer before a settle call; a reset or a newer call supersedes it. */
+  let settleFlush: object | undefined
+  /** Frames still to score before a settle call is decided; undefined when none is pending. */
+  let settleRemaining: number | undefined
   let partialFrame = new Float32Array(VAD_FRAME_SAMPLES)
   let filled = 0
 
@@ -53,10 +94,10 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     if (appendLocal) {
       localSamples += samples.length
       appendLocal(samples)
-    } else if (recording.length < MAX_PROVIDER_FRAMES) {
+    } else if (recording.length < MAX_RECORDING_FRAMES) {
       recording.push(samples)
     } else {
-      providerOverflow = true
+      recordingOverflow = true
     }
   }
 
@@ -65,26 +106,62 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     signal,
     onError,
     onFrame: (probability, transition) => {
-      const frame = pending.shift()
-      if (!frame || signal.aborted || !enabled) return
-      if (transition?.type === 'speech-started') {
-        hearing = true
-        for (const lead of preRoll.splice(0)) append(lead)
-        onSpeech('started')
-        if (!enabled || signal.aborted || !hearing) return
-      }
-      if (!hearing) {
-        preRoll.push(frame)
-        if (preRoll.length > PRE_ROLL_FRAMES) preRoll.shift()
-        return
-      }
-      append(frame)
-      // Count continuous speech, excluding the quiet frames the detector allows inside a turn.
-      consecutive = probability >= 0.35 ? consecutive + 1 : 0
-      if (consecutive === INTERRUPT_FRAMES) onSpeech('sustained')
-      if (transition?.type === 'speech-ended') onSpeech('ended')
+      handleFrame(probability, transition)
+      if (settleRemaining !== undefined && --settleRemaining <= 0) decideSettle()
     }
   })
+
+
+  function handleFrame(probability: number, transition: TurnDetectorEvent | undefined): void {
+    const frame = pending.shift()
+    if (!frame || signal.aborted || !enabled) return
+    // Capture starts at the first frame that may be speech, so a short word is never cut.
+    if (transition?.type === 'speech-started') {
+      hearing = true
+      announced = false
+      sustained = false
+      consecutive = 0
+      bridged = 0
+      for (const lead of preRoll.splice(0)) append(lead)
+    }
+    if (!hearing) {
+      preRoll.push(frame)
+      if (preRoll.length > PRE_ROLL_FRAMES) preRoll.shift()
+      return
+    }
+    append(frame)
+    if (probability >= INTERRUPT_PROBABILITY) {
+      consecutive++
+      bridged = 0
+    } else if (probability >= INTERRUPT_BRIDGE_PROBABILITY && bridged < INTERRUPT_BRIDGE_FRAMES) {
+      bridged++
+    } else {
+      consecutive = 0
+      bridged = 0
+    }
+    const stillHearing = (): boolean => enabled && !signal.aborted && hearing
+    // The session hears about a turn only once it is speech: noise never shows as hearing or stops a reply.
+    switch (transition?.type) {
+      case 'speech-started':
+        onSpeech('began')
+        return
+      case 'noise-ended':
+        dropTurn()
+        onSpeech('dropped')
+        return
+      case 'speech-ended':
+        onSpeech(announced ? 'ended' : 'short')
+        return
+      case 'speech-confirmed':
+        announced = true
+        onSpeech('started')
+        if (!stillHearing()) return
+    }
+    if (announced && !sustained && consecutive >= INTERRUPT_FRAMES) {
+      sustained = true
+      onSpeech('sustained')
+    }
+  }
 
   const reset = (): void => {
     detector.reset()
@@ -92,7 +169,12 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     filled = 0
     preRoll.length = 0
     hearing = false
+    announced = false
     consecutive = 0
+    bridged = 0
+    sustained = false
+    settleFlush = undefined
+    settleRemaining = undefined
   }
 
   const receive = (samples: Float32Array): void => {
@@ -143,7 +225,48 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     reset()
     live?.discard()
     recording.length = 0
-    providerOverflow = false
+    recordingOverflow = false
+  }
+
+  /** The audio from before playback is scored: a possible word is the user talking, anything else is dropped. */
+  function decideSettle(): void {
+    settleRemaining = undefined
+    if (hearing && !announced) {
+      if (detector.mayBeWord()) {
+        announced = true
+        onSpeech('started')
+      } else {
+        detector.endTurn()
+        dropTurn()
+      }
+    }
+    onSpeech('settled')
+  }
+
+  const settle = (): void => {
+    if (!enabled || signal.aborted || settleFlush || settleRemaining !== undefined) return
+    const token = {}
+    settleFlush = token
+    void pcm?.flush().then(() => {
+      if (settleFlush !== token || signal.aborted) return
+      settleFlush = undefined
+      // A frame the boundary falls inside is scored too, once the next few milliseconds complete it.
+      const waiting = pending.length + (filled ? 1 : 0)
+      if (waiting) settleRemaining = waiting
+      else decideSettle()
+    })
+  }
+
+  /** Drops a turn the detector judged to be noise, keeping the frames already on their way. */
+  function dropTurn(): void {
+    hearing = false
+    announced = false
+    sustained = false
+    consecutive = 0
+    bridged = 0
+    live?.discard()
+    recording.length = 0
+    recordingOverflow = false
   }
 
   return {
@@ -152,6 +275,10 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
       enabled = next
       discard()
     },
+    capturing: () => hearing,
+    drop: dropTurn,
+    settle,
+    settling: () => Boolean(settleFlush) || settleRemaining !== undefined,
     discard,
     finishTurn: async (sendNow) => {
       if (!hearing) return ''
@@ -162,20 +289,28 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
       } else {
         // Later frames already in the worklet or worker belong to the next turn.
         hearing = false
+        announced = false
         consecutive = 0
       }
       if (live) return live.flush(localSamples)
       const frames = recording.splice(0)
-      const overflow = providerOverflow
-      providerOverflow = false
-      if (overflow) throw new Error('This recording is too long for a provider model. Use Send now for shorter turns or choose a local model.')
+      const overflow = recordingOverflow
+      recordingOverflow = false
+      if (overflow) {
+        throw new Error(selection.source === 'remote'
+          ? 'This recording is too long to transcribe on another computer. Use Send now for shorter turns.'
+          : 'This recording is too long for a provider model. Use Send now for shorter turns or choose a local model.')
+      }
       const samples = new Float32Array(frames.reduce((size, frame) => size + frame.length, 0))
       let offset = 0
       for (const frame of frames) {
         samples.set(frame, offset)
         offset += frame.length
       }
-      return transcribeRecording(new Blob([encodeWav(samples, VAD_SAMPLE_RATE)], { type: 'audio/wav' }), selection, undefined, signal)
+      const wav = new Blob([encodeWav(samples, VAD_SAMPLE_RATE)], { type: 'audio/wav' })
+      return selection.source === 'remote'
+        ? transcribeOnRemoteComputer(selection.node, wav, { signal })
+        : transcribeRecording(wav, selection, undefined, signal)
     },
     close: () => {
       detector.close()

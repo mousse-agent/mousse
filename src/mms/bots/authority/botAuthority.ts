@@ -79,6 +79,8 @@ export interface BotAuthorityInput {
   commandApproved?(command: string, cwd: string | undefined, callId?: string): boolean
   /** The owner's home folder, for `~` in a command. Absent: the service's own. */
   home?: string
+  /** The catalogue groups switched off for this bot now (`BotAuthority.catalogueOff`). */
+  catalogueOff?(): ReadonlySet<string>
 }
 
 export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
@@ -103,6 +105,8 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
     ...(permissions.allSkills ? { allSkills: true as const } : {}),
     mcp,
     ...(permissions.catalogue ? { catalogue: permissions.catalogue } : {}),
+    ...(permissions.promptProfile === 'compact' ? { promptProfile: 'compact' as const } : {}),
+    ...(input.catalogueOff ? { catalogueOff: input.catalogueOff } : {}),
     workspace: workspace ? {
       roots: [...workspace.roots], access: workspace.access, writeRoots: [...workspace.writeRoots], scratch: workspace.scratch,
       ...(permissions.workspace?.files !== undefined ? { files: permissions.workspace.files } : {})

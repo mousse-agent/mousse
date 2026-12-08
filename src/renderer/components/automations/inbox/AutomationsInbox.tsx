@@ -230,6 +230,11 @@ export function AutomationsInbox({ active }: { active: boolean }) {
           ))}
           {inbox && runs.length > 0 && rows.length === 0 ? <p className="inbox-note">No run matches.</p> : null}
           {empty && pane !== 'run' ? <p className="inbox-list-empty" data-testid="inbox-no-runs">No runs yet.</p> : null}
+          {inbox?.unavailable?.map((computer) => (
+            <p key={computer.node} className="inbox-unavailable" data-testid="inbox-unavailable">
+              {computer.reason === 'update' ? `Update Mousse on ${computer.name} to see its runs here.` : `${computer.name}’s runs can’t be read now.`}
+            </p>
+          ))}
         </div>
 
         {lastResolved ? (
@@ -299,6 +304,7 @@ function InboxRow({ row, automation, automations, cursor, open, folds, now, onAc
     return (
       <div className="inbox-quiet-row" role="option" aria-selected={open} data-row-key={key} data-open={open || undefined} data-cursor={cursor || undefined} data-testid="inbox-run" data-run-id={run.id} onClick={onActivate}>
         <span className="inbox-quiet-name">{name}</span>
+        <RunComputer run={run} />
         <time>{runTime(run.startedAt, now)}</time>
       </div>
     )
@@ -320,6 +326,7 @@ function InboxRow({ row, automation, automations, cursor, open, folds, now, onAc
       <div className="inbox-row-body">
         <div className="inbox-row-top">
           <button type="button" className="inbox-row-name" title={`Only ${name}`} onClick={(event) => { event.stopPropagation(); setInboxFilter({ automationId: run.jobId }) }}>{name}</button>
+          <RunComputer run={run} />
           {run.pr ? <span className="inbox-row-chips"><RunPrChip run={run} /></span> : null}
           <time className="inbox-row-time" dateTime={run.startedAt}>{runTime(run.startedAt, now, run.state === 'running')}</time>
         </div>
@@ -331,6 +338,12 @@ function InboxRow({ row, automation, automations, cursor, open, folds, now, onAc
       </div>
     </div>
   )
+}
+
+/** Another computer's run says which computer ran it (and keeps it); this computer's says nothing. */
+function RunComputer({ run }: { run: InboxRun }) {
+  if (!run.computer) return null
+  return <span className="inbox-row-computer" data-testid="inbox-run-computer" title={`Ran on ${run.computer.name}`}>{run.computer.name}</span>
 }
 
 /** The list scoped to one automation (its name and one line: when, next, where) or to one project group. */

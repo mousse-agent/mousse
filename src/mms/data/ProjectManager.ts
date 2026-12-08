@@ -1,10 +1,12 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'fs'
+import { stat } from 'fs/promises'
 import { basename, join, resolve } from 'path'
 import { v4 as uuidv4 } from 'uuid'
 import { projectGroupIds } from '../../shared/projectGroups'
 import { withProjectOrigin } from '../sourceControl/projectOrigin'
 import type { ProjectCheckoutLink } from '../../shared/projectCheckoutLink'
-import type { ProjectSettingsChange } from '../../shared/projectThreadDefaults'
+import { readProjectThreadDefaults, type ProjectSettingsChange } from '../../shared/projectThreadDefaults'
+import type { ProjectQuickActionChange, ProjectQuickActions } from '../../shared/quickActions'
 import type { NewThreadChoice, Project, Thread } from '../../shared/types'
 import type { ThreadDataStore } from './ThreadDataStore'
 import { atomicWriteJsonSync, quarantineUnreadableFileSync } from './AtomicFs'
@@ -22,15 +24,52 @@ function samePath(a: string, b: string): boolean {
   return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
 }
 
+/** How often each project's folder is looked at, and how long one look may take before it counts as unknown. */
+export const PROJECT_FOLDER_CHECK_MS = 30_000
+const PROJECT_FOLDER_STAT_TIMEOUT_MS = 5_000
+
+/**
+ * Whether `folder` is gone: true when it does not exist or is not a folder, false when it is there, undefined when it
+ * could not be read (no permission, say): the last answer then stands.
+ */
+function folderGone(folder: string): Promise<boolean | undefined> {
+  return stat(folder).then((entry) => !entry.isDirectory(), (error: NodeJS.ErrnoException) =>
+    error.code === 'ENOENT' || error.code === 'ENOTDIR' ? true : undefined)
+}
+
+/** The look's answer, or undefined when it takes longer than `ms` (a volume that does not answer). */
+async function within<T>(look: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(resolve, ms, undefined)
+    timer.unref?.()
+  })
+  try {
+    return await Promise.race([look, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export class ProjectManager {
   private projects: Project[] = []
   private threadStore: ThreadDataStore | null = null
+  /** Projects whose folder is being looked at: a look that hangs (an unanswering drive) is not started again. */
+  private readonly folderLooks = new Set<string>()
 
   private readonly projectsPath: string
+  private readonly actionsPath: string
+  private readonly actions: Record<string, ProjectQuickActions>
 
   constructor(private readonly homeDir = getMousseHomeDir()) {
     this.projectsPath = join(homeDir, 'projects.json')
     this.projects = this.loadProjects()
+    this.actionsPath = join(homeDir, 'project-quick-actions.json')
+    this.actions = this.loadActions()
+    for (const project of this.projects) {
+      const version = this.actions[project.id]?.version
+      if (version !== undefined) project.quickActionsVersion = version
+    }
   }
 
   setThreadStore(store: ThreadDataStore): void {
@@ -43,6 +82,48 @@ export class ProjectManager {
 
   getProject(id: string): Project | undefined {
     return this.projects.find((p) => p.id === id)
+  }
+
+  /**
+   * Looks whether each project's folder is still there and marks the ones that are gone (`Project.folderMissing`).
+   * Returns whether any mark changed.
+   */
+  async checkFolders(timeoutMs = PROJECT_FOLDER_STAT_TIMEOUT_MS): Promise<boolean> {
+    const changed = await Promise.all(this.projects.map(async ({ id, path }) => {
+      if (this.folderLooks.has(id)) return false
+      this.folderLooks.add(id)
+      const look = folderGone(path)
+      // A look that outlasts the timeout still holds its place until it ends.
+      void look.finally(() => this.folderLooks.delete(id))
+      const missing = await within(look, timeoutMs)
+      // The project may have been removed, moved to another folder, or replaced by a reorder meanwhile.
+      const project = this.getProject(id)
+      if (missing === undefined || !project || project.path !== path || Boolean(project.folderMissing) === missing) return false
+      if (missing) project.folderMissing = true
+      else delete project.folderMissing
+      return true
+    }))
+    return changed.includes(true)
+  }
+
+  /** Looks at the projects' folders now and every `everyMs`, calling `changed` when one is found gone or back. */
+  watchFolders(changed: () => void, everyMs = PROJECT_FOLDER_CHECK_MS): () => void {
+    let stopped = false
+    let running = false
+    const check = (): void => {
+      if (stopped || running) return
+      running = true
+      void this.checkFolders()
+        .then((any) => { if (any && !stopped) changed() }, () => { /* the next look tries again */ })
+        .finally(() => { running = false })
+    }
+    const timer = setInterval(check, everyMs)
+    timer.unref?.()
+    check()
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
   }
 
   openProject(folderPath: string, link?: ProjectCheckoutLink): Project {
@@ -62,6 +143,8 @@ export class ProjectManager {
         this.applyCheckoutLink(existing, link)
         return existing
       }
+      // A folder just picked is there.
+      delete existing.folderMissing
       // Opening a project again looks for its icon again.
       if (existing.iconDetectedAt) {
         delete existing.iconDetectedAt
@@ -100,13 +183,8 @@ export class ProjectManager {
     if (link.iconOff) project.iconOff = true
     if (link.iconPath) project.iconPath = link.iconPath
     if (link.repositories) project.repositories = link.repositories
-    if (link.model !== undefined || link.worktreeEnabled !== undefined) {
-      project.threadDefaults = {
-        ...project.threadDefaults,
-        ...(link.model !== undefined ? { model: link.model } : {}),
-        ...(link.worktreeEnabled !== undefined ? { worktreeEnabled: link.worktreeEnabled } : {})
-      }
-    }
+    const defaults = readProjectThreadDefaults(link)
+    if (Object.keys(defaults).length) project.threadDefaults = { ...project.threadDefaults, ...defaults }
   }
 
   private applyCheckoutLink(project: Project, link: ProjectCheckoutLink): void {
@@ -191,6 +269,7 @@ export class ProjectManager {
     if (!project.checkoutOf && !this.projects.some((other) => other.checkoutOf === id) && project.name === basename(project.path))
       project.name = basename(folderPath)
     project.path = folderPath
+    delete project.folderMissing
     delete project.detectedIconPath
     delete project.iconDetectedAt
     delete project.iconDetector
@@ -265,6 +344,49 @@ export class ProjectManager {
     return project
   }
 
+  getQuickActions(id: string): ProjectQuickActions {
+    if (!this.getProject(id)) throw new DomainRpcError('project_not_found', 'Project not found', { projectId: id })
+    return this.actions[id] ?? { version: 0, actions: [], imported: [] }
+  }
+
+  changeQuickAction(id: string, change: ProjectQuickActionChange): ProjectQuickActions {
+    const current = this.getQuickActions(id)
+    const actionId = change.op === 'remove' ? change.id : change.action.id
+    const existing = current.actions.find((action) => action.id === actionId)
+    if (change.op === 'remove' && !existing) return current
+    if (change.op === 'edit' && !existing) throw new DomainRpcError('not_found', 'This action was removed')
+    if (change.op === 'import' && (existing || current.imported.includes(actionId))) return current
+    if (change.op === 'save' && existing) return current
+    if (change.op !== 'remove' && !existing && current.actions.length >= 100) {
+      throw new DomainRpcError('invalid_params', 'This checkout already has 100 quick actions')
+    }
+    const actions = change.op === 'remove'
+      ? current.actions.filter((action) => action.id !== actionId)
+      : existing
+        ? current.actions.map((action) => action.id === actionId ? change.action : action)
+        : [...current.actions, change.action]
+    const next = {
+      version: current.version + 1,
+      actions,
+      imported: change.op === 'import' ? [...current.imported, actionId] : current.imported
+    }
+    atomicWriteJsonSync(this.actionsPath, { ...this.actions, [id]: next })
+    this.actions[id] = next
+    // Keep the project object that owns the cached repository origin.
+    this.getProject(id)!.quickActionsVersion = next.version
+    return next
+  }
+
+  private loadActions(): Record<string, ProjectQuickActions> {
+    try {
+      if (!existsSync(this.actionsPath)) return {}
+      return JSON.parse(readFileSync(this.actionsPath, 'utf-8')) as Record<string, ProjectQuickActions>
+    } catch (error) {
+      quarantineUnreadableFileSync(this.actionsPath, error)
+      return {}
+    }
+  }
+
   reorderProjects(projectIds: string[]): Project[] {
     if (projectIds.length !== this.projects.length || new Set(projectIds).size !== projectIds.length) {
       throw new Error('Project reorder must include every project exactly once')
@@ -313,7 +435,7 @@ export class ProjectManager {
   }
 
   private persist(): void {
-    atomicWriteJsonSync(this.projectsPath, this.projects)
+    atomicWriteJsonSync(this.projectsPath, this.projects.map(({ quickActionsVersion: _version, folderMissing: _missing, ...project }) => project))
   }
 
   private sortProjects(projects: Project[]): Project[] {

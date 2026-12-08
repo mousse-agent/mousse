@@ -1,10 +1,7 @@
 // @vitest-environment jsdom
 /**
- * Update everywhere, as the person uses it: the update button's list shows the version once with what it brings, then
- * this computer and each other one with the version it runs and how it updates or why it can't, and one "Update
- * everywhere…"; the confirmation says what happens
- * on each computer, the skipped ones with their reason, and the turns that will stop; "Update N computers" confirms
- * with the turns it showed; the results stay in the list with a retry on a failed row until dismissed.
+ * The update popup shows the release, local actions and offline computers. The confirmation shows what happens on
+ * every computer, why any are skipped and the turns that will stop. Results stay until dismissed.
  * The window talks to its service only through the bridge, stubbed here.
  */
 import { act, createElement } from 'react'
@@ -116,30 +113,16 @@ const confirmationRows = () => [...(dialog()?.querySelectorAll('li') ?? [])].map
   (row) => [...row.children].flatMap((part) => part.children.length ? [...part.children] : [part]).map((part) => part.textContent)
 )
 
-/** The update list's computers as the person reads them: each version line, then the computers under it. */
-function versionGroups(): Array<{ version: string; computers: string[] }> {
-  const list = document.querySelector('.downloads-popover [aria-label="Computers"]')
-  return [...(list?.children ?? [])].map((group) => ({
-    version: group.firstElementChild?.textContent ?? '',
-    computers: [...group.querySelectorAll('li')].map((row) => row.textContent ?? '')
-  }))
-}
+const popup = () => document.querySelector('[aria-label="Downloads"]')
 
 describe('Update everywhere', () => {
-  it('lists every computer, confirms what happens on each with the turns it showed, and keeps the results until dismissed', async () => {
+  it('shows local actions, confirms what happens on each computer, and keeps the results until dismissed', async () => {
     await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'nav' })))
     await click('Restart to update · 1 computer behind')
     // The list asked which computers it would reach.
     expect(calls).toContainEqual(['updates.rollout.get', { version: '0.9.4' }])
-    // The version they update to shows once, above them; the computers sit under the version each runs, newest first,
-    // with this computer's own status and a reason one can't update on lines of their own.
-    expect(document.querySelector('.downloads-popover [aria-label="Update"]')?.textContent).toBe('Mousse v0.9.4')
-    expect(versionGroups()).toEqual([
-      { version: 'v0.9.3', computers: ['Laptop'] },
-      { version: 'v0.9.2', computers: ['This computerReady to installRestart to update'] },
-      { version: 'v0.9.1', computers: ["DeskMousse isn't open there"] }
-    ])
-    // One action for every computer; this computer keeps its own restart on its row.
+    expect(popup()?.querySelector('h3')?.textContent).toBe('Mousse v0.9.4')
+    expect(popup()?.textContent).not.toMatch(/This computer|Laptop|Desk|Offline/)
     expect(button('Update everywhere…')).toBeDefined()
     expect(button('Restart to update')).toBeDefined()
 
@@ -213,7 +196,8 @@ describe('Update everywhere', () => {
   it('offers Update everywhere when only this computer needs an update and the laptop is offline', async () => {
     planRows = [
       normalPlan[0],
-      { ...normalPlan[1], from: '0.9.1', phase: 'offline', error: 'Offline' }
+      { ...normalPlan[1], from: '0.9.1', phase: 'offline', error: 'Offline' },
+      { node: 'studio', name: 'Studio desktop', via: 'manual', phase: 'offline' }
     ]
     useComputersStore.setState({
       devices: [
@@ -223,6 +207,18 @@ describe('Update everywhere', () => {
     })
     await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'nav' })))
     await click('Restart to update')
+    expect(popup()?.textContent).toContain('OfflineLaptop, Studio desktop')
+    expect(popup()?.textContent).not.toContain('Mac')
+    const offline = [...popup()!.querySelectorAll<HTMLElement>('[tabindex="0"]')]
+      .find((element) => element.textContent?.includes('Laptop, Studio desktop'))!
+    expect(document.querySelector('[role="tooltip"]')).toBeNull()
+    await act(async () => offline.focus())
+    const tooltip = document.querySelector('[role="tooltip"]')!
+    expect(tooltip.textContent).toContain('These devices have to be updated manually as they are offline')
+    expect([...tooltip.querySelectorAll('li')].map((item) => item.textContent)).toEqual(['Laptop', 'Studio desktop'])
+    await act(async () => offline.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(document.querySelector('[role="tooltip"]')).toBeNull()
+    expect(popup()).not.toBeNull()
     await click('Update everywhere…')
     expect(dialog()?.querySelector('h3')?.textContent).toBe('Update 1 computer?')
     expect(confirmationRows()).toContainEqual(['Laptop', 'Skipped', 'Offline'])

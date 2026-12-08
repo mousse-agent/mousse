@@ -18,6 +18,7 @@ import { isSpecialAsk } from '../../../shared/bots/personal/escalation'
 import { plainCards, type BotCard } from '../../../shared/bots/personal/cards'
 import { BOT_THREADS_PERMISSION, botGrantTool, withFullTrust } from '../../../shared/bots/personal/manifest'
 import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
+import type { BotRelayNews } from '../../../shared/bots/personal/botMessages'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
@@ -27,10 +28,12 @@ import { openInside, sniffImage } from '../../bridge/remote/botFiles'
 import { readOpened } from '../../pictures/readOpened'
 import { thumbnail } from '../../pictures/pictureCodec'
 import { isImageFile } from '../../../shared/replyImages'
+import { providerTakesImage } from '../../../shared/imageLimits'
+import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
 import { copyBotAttachments, removeBotAttachments, type SavedBotAttachment } from './attachments'
-import { BotEngineError, memoryLaneOf, type BotEngine } from '../activation/BotEngine'
+import { BotCreateModelRefused, BotEngineError, memoryLaneOf, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
 import type { BotQuestionRow, BotStore } from '../store/BotStore'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
@@ -199,6 +202,24 @@ export function firstMessagePrompt(description: string, nameIt = false): string 
   return `[Mousse] The owner just created you. Their description: "${description}".${naming} In one or two sentences say what you understood and what they can ask you for. Don't ask for permissions now: you already have your files folder, your memory, the web and your own tools, and you ask for anything more only when the owner wants something that needs it. If the description is unclear, ask one question instead.`
 }
 
+/** Max owner-attached raster images sent inline on one bot chat turn; larger batches stay path-only. */
+export const MAX_INLINE_BOT_CHAT_IMAGES = 2
+const MAX_INLINE_SOURCE_BYTES = 12 * 1024 * 1024
+/** Hint added to owner chat messages with image attachments when images are not sent inline. */
+export const BOT_CHAT_IMAGE_HINT = `To inspect a picture attached here, call ${BOT_CHAT_ATTACHMENT_TOOL} with its saved path. If unavailable, say so in this chat. Never request computer access or start a thread just to inspect an attachment.`
+
+/** Replaces the tool-inspection hint once one or more attached pictures are sent inline on the turn. */
+export function rewriteBotChatImagePrompt(prompt: string, totalImages: number, inlinedNames: readonly string[]): string {
+  if (!inlinedNames.length) return prompt
+  const stripped = prompt.split(`\n\n${BOT_CHAT_IMAGE_HINT}`).join('')
+  const note = inlinedNames.length >= totalImages
+    ? inlinedNames.length === 1
+      ? `The attached picture is included directly in this message; use its saved path above only when passing it to tools or delegated work. Do not call ${BOT_CHAT_ATTACHMENT_TOOL} for a picture already included here.`
+      : `The attached pictures are included directly in this message; use their saved paths above only when passing them to tools or delegated work. Do not call ${BOT_CHAT_ATTACHMENT_TOOL} for pictures already included here.`
+    : `Included directly in this message: ${inlinedNames.join(', ')}. To inspect any other picture attached here, call ${BOT_CHAT_ATTACHMENT_TOOL} with its saved path. If unavailable, say so in this chat. Never request computer access or start a thread just to inspect an attachment.`
+  return `${stripped}\n\n${note}`
+}
+
 /** A chat message as the bot's input: the owner's text, and the files attached to it (their copies in the files folder). */
 export function chatInput(text: string, attachments: readonly SavedBotAttachment[] | undefined): string {
   if (!attachments?.length) return text
@@ -217,7 +238,7 @@ export function messageInput(
   question?: (id: string) => Pick<BotQuestionRow, 'status' | 'spec' | 'answer' | 'answerMessage' | 'follow'> | undefined
 ): string {
   const imageHint = row.attachments?.some((file) => isImageFile(file.name))
-    ? `\n\nTo inspect a picture attached here, call ${BOT_CHAT_ATTACHMENT_TOOL} with its saved path. If unavailable, say so in this chat. Never request computer access or start a thread just to inspect an attachment.`
+    ? `\n\n${BOT_CHAT_IMAGE_HINT}`
     : ''
   const body = chatInput(row.text, row.attachments ?? undefined) + imageHint
   const reply = row.replyTo ? quoted(row.replyTo) : undefined
@@ -619,23 +640,30 @@ export class BotChatService {
       await this.engine.finishCreation(key)
       return { bot: this.summaryOf(created.botId) }
     }
+    // Every pick is checked here, before anything of the bot exists: one not offered now is `BotCreateModelRefused`.
     let slots: BotModelSlots = { ...UNPICKED_SLOTS }
     const picked = input.model?.trim() || undefined
     if (input.slots) {
       if (!BOT_MODEL_SLOT_KEYS.every((row) => isPinned(input.slots![row]))) throw new BotEngineError('invalid_params', 'Pick a model for Talk and for Work.')
       const options = await this.pickableOptions().catch(() => [])
       slots = { ...UNPICKED_SLOTS }
-      for (const row of BOT_MODEL_SLOT_KEYS) slots[row] = this.offeredPick(options, input.slots[row]!)
+      for (const row of BOT_MODEL_SLOT_KEYS) {
+        const option = offeredOption(options, input.slots[row]!)
+        if (!option) throw new BotCreateModelRefused(MODEL_UNAVAILABLE_TEXT)
+        slots[row] = stampedPick(option, input.slots[row]!.effort)
+      }
     } else if (picked) {
       const option = optionByName(picked, await this.pickableOptions().catch(() => []))
-      if (!option) throw new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT)
+      if (!option) throw new BotCreateModelRefused(MODEL_UNAVAILABLE_TEXT)
       slots = slotsAllOn(stampedPick(option))
     }
     // The Images row (#1088), when New bot picked one: offered now, or the create is refused like a row's pick.
     let image: BotModelPick | undefined
     if (input.image) {
-      if (!this.options.images || !isPinned(input.image)) throw new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT)
-      image = stampedImagePick(await this.options.images.options().catch(() => []), input.image)
+      const pick = input.image
+      const offered = this.options.images && isPinned(pick) ? await this.options.images.options().catch(() => []) : []
+      if (!offered.some((entry) => entry.instanceId === pick.instanceId && entry.model === pick.model)) throw new BotCreateModelRefused(MODEL_UNAVAILABLE_TEXT)
+      image = stampedImagePick(offered, pick)
     }
     const botId = `bot-${randomUUID().replaceAll('-', '').slice(0, 12)}`
     const named = given ? { name: given, chosen: true } : await this.nameFor(botId, description, slots.talk)
@@ -801,8 +829,16 @@ export class BotChatService {
    * `bots.botMessage.send` from another computer: a message from one of the owner's bots there to bot `botId` here
    * (`BotEngine.receiveBotMessage`), held to that computer's limit (`from`). Answered once the message is kept.
    */
-  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn }): Promise<{ replayed?: true }> {
-    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from })
+  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn; origin?: 'webhook' | 'bot' }): Promise<{ replayed?: true }> {
+    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from, ...(input.origin ? { origin: input.origin } : {}) })
+  }
+
+  /**
+   * `bots.botMessage.news` from another computer: the bot there that bot `botId` here messaged asked the owner or
+   * answered (`BotEngine.receiveRelayNews`). Answered once its turn is queued.
+   */
+  async botNewsAccept(input: { botId: string; from: { node: string; botId: string; name: string }; messageId: string; newsId: string; news: BotRelayNews }): Promise<{ replayed?: true }> {
+    return this.engine.receiveRelayNews(input)
   }
 
   /**
@@ -1271,41 +1307,95 @@ export class BotChatService {
     return 'tool' in escalation.permission && botGrantTool(escalation.permission.tool) === BOT_THREADS_PERMISSION ? 'threads' : 'permission'
   }
 
+  /** Checked read of one saved raster image attachment, downscaling large captures to fit the inline/tool budget. */
+  private async readChatAttachmentImage(
+    botId: string,
+    messageId: string,
+    index: number,
+    path: string,
+    inline?: { acceptsMime: (mimeType: string) => boolean; signal: AbortSignal }
+  ): Promise<ChatImageAttachment | undefined> {
+    if (inline?.signal.aborted) return undefined
+    try {
+      const file = this.attachmentFile(botId, messageId, index)
+      const savedPath = join(file.folder, relative(this.engine.filesFolder(botId), path))
+      if (file.path !== savedPath) return undefined
+      const opened = await openInside(file.folder, savedPath)
+      if (!opened) return undefined
+      try {
+        if (opened.size > (inline ? MAX_INLINE_SOURCE_BYTES : MAX_BOT_CHAT_ATTACHMENT_BYTES)) return undefined
+        const head = await readOpened(opened.handle, Math.min(opened.size, 12))
+        const mimeType = head && sniffImage(head)
+        if (!mimeType) return undefined
+        if (inline && (inline.signal.aborted || !inline.acceptsMime(mimeType))) return undefined
+        const bytes = await readOpened(opened.handle, opened.size)
+        if (!bytes || inline?.signal.aborted) return undefined
+        // Keep large captures within the image budget of a single inline turn or tool reply.
+        const maxBytes = 4 * 1024 * 1024
+        if (bytes.length <= maxBytes) return { name: file.name, mimeType, data: bytes.toString('base64') }
+        if (inline && !inline.acceptsMime('image/webp')) return undefined
+        const smaller = await thumbnail(bytes, 2400)
+        if (smaller && !inline?.signal.aborted && smaller.data.length <= maxBytes) {
+          return { name: file.name, mimeType: 'image/webp', data: smaller.data.toString('base64') }
+        }
+      } finally {
+        await opened.handle.close()
+      }
+    } catch {
+      // The bot's own files may change while the model is deciding what to open.
+      return undefined
+    }
+    return undefined
+  }
+
+  /**
+   * Loads small owner-attached raster images referenced in `prompt` for direct inline delivery on a chat turn.
+   * Batches larger than `MAX_INLINE_BOT_CHAT_IMAGES` stay path-only so the bot only inspects what it needs (or hands
+   * paths straight to delegated work) without spending vision tokens up front.
+   */
+  async inlineChatAttachments(
+    botId: string,
+    activationId: string,
+    requestId: string,
+    prompt: string,
+    acceptsMime: (mimeType: string) => boolean,
+    signal: AbortSignal
+  ): Promise<{ prompt: string; images: ChatImageAttachment[] } | undefined> {
+    const hintAt = prompt.indexOf(BOT_CHAT_IMAGE_HINT)
+    if (signal.aborted || hintAt === -1 || hintAt !== prompt.lastIndexOf(BOT_CHAT_IMAGE_HINT)) return undefined
+    const message = this.store.messageByRequest(requestId)
+    if (!message || message.botId !== botId || message.activationId !== activationId || message.author !== 'owner') return undefined
+    const candidates: Array<{ index: number; path: string }> = []
+    const attachments = message.attachments ?? []
+    for (const [index, file] of attachments.entries()) {
+      if (file.applet || !isImageFile(file.name)) continue
+      const entry = `- ${file.name}: ${file.path}`
+      if (!prompt.includes(`\n${entry}\n`) && !prompt.endsWith(`\n${entry}`)) continue
+      candidates.push({ index, path: file.path })
+      if (candidates.length > MAX_INLINE_BOT_CHAT_IMAGES) return undefined
+    }
+    const images: ChatImageAttachment[] = []
+    for (const candidate of candidates) {
+      const loaded = await this.readChatAttachmentImage(botId, message.id, candidate.index, candidate.path, { acceptsMime, signal })
+      if (signal.aborted) return undefined
+      if (!loaded || !providerTakesImage(loaded)) continue
+      images.push(loaded)
+    }
+    if (!images.length) return undefined
+    return {
+      prompt: rewriteBotChatImagePrompt(prompt, candidates.length, images.map((image) => image.name)),
+      images
+    }
+  }
+
   /** Reads a saved owner attachment of this activation, using the same checked open as attachment downloads. */
   async viewChatAttachment(botId: string, activationId: string, path: string): Promise<{ name: string; mimeType: string; data: string } | undefined> {
-    const rows = this.store.all("SELECT id FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'owner' AND attachments_json IS NOT NULL", botId, activationId)
+    const rows = this.store.all("SELECT id FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'owner' AND attachments_json IS NOT NULL ORDER BY rowid ASC", botId, activationId)
     for (const row of rows) {
       const messageId = row.id as string
       const index = this.store.message(messageId)?.attachments?.findIndex((file) => file.path === path && !file.applet) ?? -1
       if (index < 0) continue
-      try {
-        const file = this.attachmentFile(botId, messageId, index)
-        const savedPath = join(file.folder, relative(this.engine.filesFolder(botId), path))
-        if (file.path !== savedPath) return undefined
-        const opened = await openInside(file.folder, savedPath)
-        if (!opened) return undefined
-        try {
-          if (opened.size > MAX_BOT_CHAT_ATTACHMENT_BYTES) return undefined
-          const head = await readOpened(opened.handle, Math.min(opened.size, 12))
-          const mimeType = head && sniffImage(head)
-          if (!mimeType) return undefined
-          const bytes = await readOpened(opened.handle, opened.size)
-          if (!bytes) return undefined
-          // Keep large captures within the image budget of a single tool reply.
-          const maxBytes = 4 * 1024 * 1024
-          if (bytes.length <= maxBytes) return { name: file.name, mimeType, data: bytes.toString('base64') }
-          const smaller = await thumbnail(bytes, 2400)
-          if (smaller && smaller.data.length <= maxBytes) {
-            return { name: file.name, mimeType: 'image/webp', data: smaller.data.toString('base64') }
-          }
-        } finally {
-          await opened.handle.close()
-        }
-      } catch {
-        // The bot's own files may change while the model is deciding what to open.
-        return undefined
-      }
-      return undefined
+      return await this.readChatAttachmentImage(botId, messageId, index, path)
     }
     return undefined
   }

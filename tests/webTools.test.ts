@@ -50,6 +50,28 @@ describe('WebTools', () => {
       .resolves.toEqual({ text: 'rate limited', isError: true })
   })
 
+  it('fetches a site that serves only JSON, and still gets markdown or HTML from a site that offers them', async () => {
+    // A site that picks the type it serves from the request's Accept header, as servers negotiate: the offered type with
+    // the highest q (a wildcard matches any), or 406 when none is acceptable.
+    const site = (offers: Record<string, string>) => vi.fn(async (_url: unknown, init?: { headers?: Record<string, string> }) => {
+      const ranges = String(init?.headers?.accept ?? '').split(',').map((part) => {
+        const [range, ...params] = part.trim().split(';')
+        const q = params.map((param) => param.trim()).find((param) => param.startsWith('q='))
+        return { range: range.trim(), q: q ? Number(q.slice(2)) : 1 }
+      })
+      const qOf = (type: string) => Math.max(0, ...ranges.filter(({ range }) => range === type || range === '*/*' || range === `${type.split('/')[0]}/*`).map(({ q }) => q))
+      const [best] = Object.keys(offers).filter((type) => qOf(type) > 0).sort((a, b) => qOf(b) - qOf(a))
+      return best ? new Response(offers[best], { headers: { 'content-type': best } }) : new Response('Unsupported Accept header', { status: 406 })
+    })
+    const json = new WebTools(credentials(), site({ 'application/json': '{"ok":true}' }) as never)
+    for (const format of ['markdown', 'text', 'html'])
+      expect(await json.execute('web_fetch', { url: 'https://api.example.com/v1', format })).toEqual({ text: '{"ok":true}' })
+    const page = site({ 'text/html': '<p>page</p>', 'text/markdown': '# doc', 'application/json': '{}' })
+    const tools = new WebTools(credentials(), page as never)
+    expect((await tools.execute('web_fetch', { url: 'https://example.com' })).text).toBe('# doc')
+    expect((await tools.execute('web_fetch', { url: 'https://example.com', format: 'html' })).text).toBe('<p>page</p>')
+  })
+
   it('rejects responses larger than 5 MiB', async () => {
     const fetcher = vi.fn(async () => new Response('small', { headers: { 'content-length': String(5 * 1024 * 1024 + 1) } }))
     const result = await new WebTools(credentials(), fetcher as never).execute('web_fetch', { url: 'https://example.com' })

@@ -103,6 +103,14 @@ export interface PullRequestIdentity extends RepositoryIdentity {
   number: number
 }
 
+/**
+ * A pull request opened from a chat link. `threadId` is set when the link is in a thread of another computer (its
+ * qualified id): the pull request is read there, with that computer's GitHub login, and here when that fails.
+ */
+export interface ViewedPullRequest extends PullRequestIdentity {
+  threadId?: string
+}
+
 /** The key shared reads of one pull request use, whichever folder asked. */
 export function pullRequestIdentityKey(identity: PullRequestIdentity): string {
   return `${identity.host.toLowerCase()}\u0000${identity.nameWithOwner.toLowerCase()}\u0000${identity.number}`

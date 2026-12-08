@@ -510,6 +510,50 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(reach).toHaveBeenCalledTimes(1)
   })
 
+  // #2202: a thread on another computer, with and without "use your threads": read there through the same reach as
+  // thread_read, and never asked for without the grant.
+  it.each([false, true])('terminal_read of a thread on another computer, granted %s, is read there through the bot\'s reach', async (granted) => {
+    const laptop = 'nod_11111111111111111111111111'
+    const id = `${laptop}:far-1`
+    const { call, host } = await world({ granted, threads: 'all' })
+    const target = { ok: true as const, node: laptop, remoteThreadId: 'far-1', computer: 'Laptop', threadId: id }
+    const reach = vi.fn(() => target)
+    const terminals = vi.fn(async () => ({ read: { threadId: id, terminals: [{ terminalId: 'pty-1' }], output: { text: 'npm ERR! build failed' } } }))
+    ;(host as { remoteThreads?: unknown }).remoteThreads = { self: () => 'nod_00000000000000000000000000', paired: () => true, homeId: (threadId: string) => threadId, homes: () => [], reach, terminals }
+    const out = await call('terminal_read', { threadId: id, lines: 20 })
+    if (!granted) {
+      expect(out.isError).toBe(true)
+      expect(reach).not.toHaveBeenCalled()
+      expect(terminals).not.toHaveBeenCalled()
+      return
+    }
+    expect(out.isError, out.text).toBeFalsy()
+    expect(JSON.parse(out.text)).toMatchObject({ threadId: id, computer: 'Laptop', output: { text: 'npm ERR! build failed' } })
+    expect(reach).toHaveBeenCalledWith('home', id)
+    expect(terminals).toHaveBeenCalledWith(target, { lines: 20 })
+  })
+
+  it.each([false, true])('thread_fork of a thread on another computer, granted %s, forks it there through the bot\'s reach', async (granted) => {
+    const laptop = 'nod_11111111111111111111111111'
+    const id = `${laptop}:far-1`
+    const { call, host } = await world({ granted, threads: 'all' })
+    const target = { ok: true as const, node: laptop, remoteThreadId: 'far-1', computer: 'Laptop', threadId: id }
+    const reach = vi.fn(() => target)
+    const fork = vi.fn(async () => ({ status: 'done' as const, threadId: `${laptop}:fork-1`, computer: 'Laptop', replayed: false }))
+    ;(host as { remoteThreads?: unknown }).remoteThreads = { self: () => 'nod_00000000000000000000000000', paired: () => true, homeId: (threadId: string) => threadId, homes: () => [], reach, fork }
+    const out = await call('thread_fork', { sourceThreadId: id, title: 'Another way' })
+    if (!granted) {
+      expect(out.isError).toBe(true)
+      expect(reach).not.toHaveBeenCalled()
+      expect(fork).not.toHaveBeenCalled()
+      return
+    }
+    expect(out.isError, out.text).toBeFalsy()
+    expect(JSON.parse(out.text)).toMatchObject({ threadId: `${laptop}:fork-1`, computer: 'Laptop' })
+    expect(reach).toHaveBeenCalledWith('home', id)
+    expect(fork).toHaveBeenCalledWith(target, { atRunOrdinal: 'latest_stable', title: 'Another way' }, expect.objectContaining({ clientRequestId: expect.stringMatching(/^thread_fork:home:/) }))
+  })
+
   it('a bot\'s thread_create kind subagent is its own work, through its own tool (S7d4a), never an agent\'s subagent', async () => {
     const { text, host, registry, runId } = await world({ threads: 'all' })
     // Listed once, with what its kind "subagent" does here and that kind's arguments.
@@ -864,11 +908,23 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     }
     // A thread it may not reach, refused in the same words.
     expect(await text('use_tool', { tool: 'thread_read', arguments: { threadId: 'private' } })).toEqual(await text('thread_read', { threadId: 'private' }))
+    // The calls the registry shapes once they run (the family's pages, the delegations view), the same wrapped as direct.
+    expect(await text('use_tool', { tool: 'thread_list', arguments: { scope: 'family' } })).toEqual(await text('thread_list', { scope: 'family' }))
+    expect(await text('use_tool', { tool: 'thread_read', arguments: { view: 'delegations' } })).toEqual(await text('thread_read', { view: 'delegations' }))
     // What no bot holds, use_tool itself, and a name that is no tool.
     for (const tool of ['delegate_task', 'use_tool', 'no_such_tool']) expect((await text('use_tool', { tool, arguments: {} })).error, tool).toBe(true)
     expect((await text('use_tool', { tool: 'thread_list', arguments: 'all' })).error).toBe(true)
     expect(host.sendToThread).not.toHaveBeenCalled()
     expect(host.setThreadHidden).not.toHaveBeenCalled()
+  })
+
+  it('through use_tool, the clientRequestId inside its arguments is the retry key, as for a direct call over MCP', async () => {
+    const { text, host } = await world({ threads: 'all', catalogue: 'use_tool' })
+    const create = (key: string) => text('use_tool', { tool: 'thread_create', arguments: { projectId: 'p1', title: 'Fix login', firstMessage: 'Look.', clientRequestId: key } })
+    for (const key of ['k1', 'k1', 'k2']) expect((await create(key)).error, key).toBe(false)
+    const keys = vi.mocked(host.createThread!).mock.calls.map((made) => made[1].clientRequestId)
+    // The two calls under k1 are one request to the service, keyed as Mousse's MCP server keys a direct call (`mcp:<key>`).
+    expect(keys).toEqual(['thread_create:home:act-1:mcp:k1', 'thread_create:home:act-1:mcp:k1', 'thread_create:home:act-1:mcp:k2'])
   })
 
   it('on Claude Code, use_tool is not listed and does nothing; tool_catalogue says how to load a group', async () => {

@@ -2,8 +2,9 @@
 /**
  * The window leaves the thread it shows once that thread is deleted, wherever the delete came from
  * (`lib/leaveDeletedThread`): when a list without it arrives and the service confirms it is gone, the window goes to
- * the first thread that is not archived, or to a new chat. Nothing else (a thread not listed yet, another computer's
- * row, a thread the service still has) makes it move.
+ * the first thread that is not archived, or to a new chat. A thread of another computer leaves the same way once that
+ * computer says it is gone. Nothing else (a thread not listed yet, a row of a computer out of reach, a thread the
+ * service still has) makes it move.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Thread } from '../../src/shared/types'
@@ -75,10 +76,13 @@ describe('the shown thread is deleted', () => {
 
   it('with no other thread to show: the chat goes to a new chat', async () => {
     windowShowing('a', [thread('a'), thread('old', { archivedAt: at })])
+    useAppStore.getState().openSurfaceKind('pullRequest')
+    useAppStore.setState({ viewedPullRequest: { host: 'github.com', nameWithOwner: 'org/repo', number: 1 } })
     deleteInService('a')
     await vi.waitFor(() => expect(useAppStore.getState().activeThreadId).toBe('new-chat'))
     expect(api.newChatAfterDelete).toHaveBeenCalledTimes(1)
     expect(api.select).toHaveBeenCalledWith('new-chat')
+    expect(useAppStore.getState().panelByThread).not.toHaveProperty('a')
   })
 
   it('a subagent thread shown when its parent is deleted: the chat leaves it, never for another subagent', async () => {
@@ -152,13 +156,22 @@ describe('the window stays', () => {
     expect(useAppStore.getState().activeThreadId).toBe('fresh')
   })
 
-  it('on another computer\'s thread whose row left the list (that computer is out of reach)', async () => {
-    const remote = qualifyId('nod_0123456789abcdefghjkmnpqrs', 'thread-1')
-    windowShowing(remote, [thread(remote), thread('b')])
-    useAppStore.getState().setThreads([thread('b')])
+  it('once the watcher is stopped, even when the answer it was waiting for says the thread is gone', async () => {
+    windowShowing('a', [thread('a'), thread('b')])
+    useAppStore.getState().openSurfaceKind('pullRequest')
+    let answer: () => void = () => {}
+    api.get.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve(null) }))
+    deleteInService('a')
+    await vi.waitFor(() => expect(api.get).toHaveBeenCalledWith('a'))
+    // The app cleans up (a reload, a profile switch) while the ask is out; the late "gone" decides nothing.
+    stop()
+    answer()
     await settled()
-    expect(api.get).not.toHaveBeenCalled()
-    expect(useAppStore.getState().activeThreadId).toBe(remote)
+    await settled()
+    expect(useAppStore.getState().activeThreadId).toBe('a')
+    expect(useAppStore.getState().openedSurfaceKinds).toContain('pullRequest')
+    expect(api.select).not.toHaveBeenCalled()
+    expect(api.newChatAfterDelete).not.toHaveBeenCalled()
   })
 
   it('where the person went meanwhile', async () => {
@@ -171,6 +184,64 @@ describe('the window stays', () => {
     await settled()
     await settled()
     expect(useAppStore.getState().activeThreadId).toBe('c')
+    expect(api.select).not.toHaveBeenCalled()
+  })
+})
+
+describe('a thread of another computer', () => {
+  const remote = qualifyId('nod_0123456789abcdefghjkmnpqrs', 'thread-1')
+
+  it('deleted there: the chat leaves it, as for a thread of this computer', async () => {
+    windowShowing(remote, [thread(remote), thread('b')])
+    deleteInService(remote)
+    await vi.waitFor(() => expect(useAppStore.getState().activeThreadId).toBe('b'))
+    expect(api.get).toHaveBeenCalledWith(remote)
+    expect(api.select).toHaveBeenCalledWith('b')
+  })
+
+  // Its row also leaves the list when that computer cannot be asked. Each of these is an error from `threads:get`,
+  // never null, so the window stays however long the answer takes.
+  it.each([
+    ['out of reach, or routing switched off here', 'Studio is offline.'],
+    ['not answering in time', 'Studio did not answer in time.'],
+    ['refusing this computer', "Studio hasn't connected this computer."]
+  ])('%s: the window stays on it', async (_case, message) => {
+    windowShowing(remote, [thread(remote), thread('b')])
+    api.get.mockRejectedValue(new Error(`Error invoking remote method 'threads:get': MmsProtocolError: ${message}`))
+    useAppStore.getState().setThreads([thread('b')])
+    // The first ask and every retry (four in this file) are spent, and the window has not moved.
+    await vi.waitFor(() => expect(api.get).toHaveBeenCalledTimes(5))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(api.get).toHaveBeenCalledTimes(5)
+    expect(useAppStore.getState().activeThreadId).toBe(remote)
+    expect(api.select).not.toHaveBeenCalled()
+    expect(api.newChatAfterDelete).not.toHaveBeenCalled()
+  })
+
+  it('its delete there under way, then refused: the window stays on it', async () => {
+    windowShowing(remote, [thread(remote), thread('b')])
+    // That computer's answer while the delete is under way carries `deleting`, which main reads as an error.
+    deleting.add(remote)
+    deleteInService(remote)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(api.get).toHaveBeenCalledWith(remote)
+    // Refused: that computer has the thread again, and its next list brings the row back.
+    deleting.delete(remote)
+    service.set(remote, thread(remote))
+    useAppStore.getState().setThreads([...service.values()])
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(useAppStore.getState().activeThreadId).toBe(remote)
+    expect(api.select).not.toHaveBeenCalled()
+    expect(api.newChatAfterDelete).not.toHaveBeenCalled()
+  })
+
+  it('back in reach with the thread still there: the window stays on it', async () => {
+    windowShowing(remote, [thread(remote), thread('b')])
+    api.get.mockRejectedValueOnce(new Error('MmsProtocolError: Studio is offline.'))
+    useAppStore.getState().setThreads([thread('b')])
+    await vi.waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+    await settled()
+    expect(useAppStore.getState().activeThreadId).toBe(remote)
     expect(api.select).not.toHaveBeenCalled()
   })
 })

@@ -49,12 +49,12 @@ type Share = 'link' | 'ip'
 const DIRECT_WAYS: readonly NetEngineWay[] = ['lan', 'tailnet']
 
 /** Where the dialog opens when Reach this computer opens it: the tunnel's setup, or a link over one way. */
-export type LetDeviceInStart = { kind: 'tunnel' } | { kind: 'link'; way?: NetEngineWay }
+export type LetDeviceInStart = { kind: 'tunnel' } | { kind: 'link'; way: NetEngineWay }
 
 /**
  * Let a device in: the link to copy, Show QR for the same invitation, and the way it connects over with Pick another
- * way; Pair with IP beside it when the helper offers it. It opens on a link for the nearest ready way; with none
- * ready, on the list of ways with what fixes each. The device's request is answered here with the access it gets.
+ * way; Pair with IP beside it when the helper offers it. It asks how the device will connect before making an
+ * invitation. The device's request is answered here with the access it gets.
  * What it shows is kept above the tabs, and nothing ends when it closes: an invitation stays open until it is used,
  * expires or is revoked (Active invites lists it).
  */
@@ -65,7 +65,7 @@ export function LetDeviceInDialog({
   onSetUp
 }: {
   status: NetEngineStatus | undefined
-  /** Opens at this step instead of a link for the nearest ready way. */
+  /** Opens at a specific step from Reach this computer. */
   initial?: LetDeviceInStart
   onClose: () => void
   /** Opens Reach this computer for a way that needs setting up there (the dialog closes). */
@@ -102,27 +102,27 @@ export function LetDeviceInDialog({
   const [answering, setAnswering] = useState(false)
   const { busy, error, setError, call } = useDaemonCall()
 
-  // Once networking runs, open on a link for the nearest ready way, or on the list when none is ready. A helper
-  // without the picker makes a link as before.
-  const readyWays = (ways.list ?? []).filter((item) => item.state === 'ready').map((item) => item.way)
-  const nearest = readyWays[0]
+  // Resume an existing Pair with IP code. Otherwise, wait for the choices unless the helper can't scope a link.
   useEffect(() => {
     if (view || !ready) return
-    if (!picker) setView('code')
-    else if (ways.list) {
-      // A tab that shows a way already keeps it.
-      if (nearest && !way) setWayOf((all) => ({ ...all, [share]: nearest }))
-      setView(nearest || way ? 'code' : 'ways')
-    }
-  }, [view, ready, picker, ways.list, nearest, share, way])
+    if (!picker || way) setView('code')
+    else if (ways.list) setView('ways')
+  }, [view, ready, picker, ways.list, way])
 
   const pickShare = (next: Share) => {
     if (next === share) return
-    // Pair with IP shows an address on the same network or the tailnet: the first of those that is ready.
-    if (next === 'ip' && !(wayOf.ip && DIRECT_WAYS.includes(wayOf.ip)))
-      setWayOf((all) => ({ ...all, ip: readyWays.find((item) => DIRECT_WAYS.includes(item)) ?? 'lan' }))
-    // The link takes the nearest ready way when the dialog opened on Pair with IP.
-    if (next === 'link' && !wayOf.link && nearest) setWayOf((all) => ({ ...all, link: nearest }))
+    if (view === 'code' && !wayOf[next]) {
+      // Keep the way already chosen if the new tab supports it.
+      if (picker && way && (next === 'link' || DIRECT_WAYS.includes(way))) {
+        setWayOf((all) => ({ ...all, [next]: way }))
+      } else if (picker) {
+        setView('ways')
+      } else if (next === 'ip') {
+        setWayOf((all) => ({ ...all, ip: 'lan' }))
+      }
+    } else if (view === 'ways' && wayOf[next]) {
+      setView('code')
+    }
     setShare(next)
   }
   const makeFor = (next: NetEngineWay) => {
@@ -133,7 +133,7 @@ export function LetDeviceInDialog({
   const back =
     view === 'tunnel' && picker
       ? () => setView('ways')
-      : view === 'ways' && (nearest || way)
+      : view === 'ways' && way
         ? () => setView('code')
         : undefined
 
@@ -141,15 +141,30 @@ export function LetDeviceInDialog({
     <Modal
       open
       className="engine-pair-modal"
+      keepOnBackdrop
       title={view === 'tunnel' ? 'Cloudflare Tunnel' : 'Let a device in'}
       headerStart={back ? <BackButton onBack={back} /> : undefined}
       onClose={onClose}
     >
       <div className="engine-dialog" data-step={view ?? 'starting'}>
-        {!view &&
-          (status ? <Preparing helper={status.helper} ready={ready && !ways.error && !error} /> : null)}
+        {!view && status && (!ready || !picker) && <Preparing helper={status.helper} ready={ready && !error} />}
+        {((!view && ready && picker) || (view === 'ways' && !ways.list)) && !ways.error && (
+          <DelayedLoader label="Checking connection options" />
+        )}
+        {(view === 'ways' || view === 'code') && pairWithIp && !answering && (
+          <Segmented
+            ariaLabel="How to share it"
+            value={share}
+            options={[
+              { value: 'link', label: 'Link', title: 'A link to copy or scan. You allow the device.' },
+              { value: 'ip' as const, label: 'Pair with IP', title: 'An address and a code to read out' }
+            ]}
+            onChange={pickShare}
+          />
+        )}
         {view === 'ways' && ways.list && (
           <WayPicker
+            key={share}
             // Pair with IP picks only among the ways it can show an address for.
             ways={share === 'ip' ? { ...ways, list: ways.list.filter((item) => DIRECT_WAYS.includes(item.way)) } : ways}
             reach={status?.reach}
@@ -169,17 +184,6 @@ export function LetDeviceInDialog({
         )}
         {view === 'code' && engine && (
           <>
-            {pairWithIp && !answering && (
-              <Segmented
-                ariaLabel="How to share it"
-                value={share}
-                options={[
-                  { value: 'link', label: 'Link', title: 'A link to copy or scan. You allow the device.' },
-                  { value: 'ip' as const, label: 'Pair with IP', title: 'An address and a code to read out' }
-                ]}
-                onChange={pickShare}
-              />
-            )}
             {share === 'ip' && pairWithIp ? (
               way && DIRECT_WAYS.includes(way) ? (
                 <DirectInvitePanel
@@ -279,7 +283,7 @@ function WayPicker({
 }: {
   ways: Ways
   reach: NetEngineStatus['reach'] | undefined
-  /** The way shown before, picked first while it is ready. */
+  /** The way used in the invitation, if one is already shown. */
   current?: NetEngineWay
   /** The button's words: Make link, or Make code for Pair with IP. */
   action: string
@@ -288,11 +292,7 @@ function WayPicker({
 }) {
   const list = ways.list ?? []
   const [picked, setPicked] = useState<NetEngineWay | undefined>(current)
-  // The picked way stays while it is ready; otherwise the nearest ready one is picked.
-  const chosen =
-    picked && list.some((item) => item.way === picked && item.state === 'ready')
-      ? picked
-      : list.find((item) => item.state === 'ready')?.way
+  const chosen = list.find((item) => item.way === picked && item.state === 'ready')?.way
 
   return (
     <div className="engine-choices">
@@ -330,6 +330,7 @@ function WayPicker({
                   disabled={ways.busy}
                   onClick={(event) => {
                     event.stopPropagation()
+                    setPicked(item.way)
                     void ways.turnOn(item.way)
                   }}
                 >

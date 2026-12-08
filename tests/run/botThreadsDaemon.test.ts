@@ -531,6 +531,82 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     await w.settled(owner.runId!)
   })
 
+  it('a saved ask\'s work that joins a running turn is held to the limit the ask was saved with', async () => {
+    let release!: () => void
+    const held = new Promise<string>((resolve) => { release = () => resolve('done late') })
+    const w = world({ defaultMode: 'full', script: (input) => (input.prompt.includes('Work on this.') ? held : 'done') })
+    const key = `${OWNER_ASK_REQUEST_PREFIX}ask-join:2`
+    w.d.orch.setBotThreads({
+      roleOf: (id) => id === w.chat.id ? 'activation' : undefined,
+      botOf: () => ({ botId: 'b1', name: 'alpha' }),
+      ownerTurn: () => ({}),
+      ownerAskLaunchAllowed: (bot, _activation, request) => bot === 'b1' && request === key,
+      ownerAskLaunchLimit: () => 'ask'
+    })
+    const s = service(w) as ReturnType<typeof service> & { steerRunAsAgent(threadId: string, runId: string, text: string, options: Record<string, unknown>): Promise<{ status: string }> }
+    const target = w.d.store.createThread('Busy', w.project.id)
+    const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
+    await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
+    expect(await s.steerRunAsAgent(target.id, owner.runId!, 'Also this.', { clientRequestId: key, actor: w.actor, asOwner: true, joinOnly: true })).toMatchObject({ status: 'ceiling_exceeded', callerMode: 'ask' })
+    release()
+    await w.settled(owner.runId!)
+  })
+
+  it('its message into a thread it steers as the owner joins the turn marked so; any other joins as the bot\'s', async () => {
+    let release!: () => void
+    const held = new Promise<string>((resolve) => { release = () => resolve('done late') })
+    const w = world({ script: (input) => (input.prompt.includes('Work on this.') ? held : 'done') })
+    const s = service(w) as ReturnType<typeof service> & { steerRunAsAgent(threadId: string, runId: string, text: string, options: Record<string, unknown>): Promise<{ status: string }> }
+    const target = w.d.store.createThread('Busy', w.project.id)
+    const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
+    await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
+    expect(await s.steerRunAsAgent(target.id, owner.runId!, 'As the owner.', { clientRequestId: `thread_send:${w.chat.id}:o1`, actor: w.actor, asOwner: true })).toMatchObject({ status: 'accepted' })
+    expect(await s.steerRunAsAgent(target.id, owner.runId!, 'As the bot.', { clientRequestId: `thread_send:${w.chat.id}:o2`, actor: w.actor })).toMatchObject({ status: 'accepted' })
+    const originOf = (words: string) => w.d.orch.getMessages(target.id).find((message) => message.role === 'user' && message.content.includes(words))?.origin
+    await waitFor(() => originOf('As the bot.') !== undefined, 'both steers in the turn')
+    expect(originOf('As the owner.')).toMatchObject({ kind: 'agent', bot: { id: 'b1' }, asOwner: true })
+    expect(originOf('As the bot.')).toMatchObject({ kind: 'agent', bot: { id: 'b1' } })
+    expect(originOf('As the bot.')).not.toHaveProperty('asOwner')
+    release()
+    await w.settled(owner.runId!)
+  })
+
+  it.each([
+    ['its own Stop', 'bot', true],
+    ['the owner\'s Stop', 'person', false]
+  ] as const)('a message it queued behind a running turn runs after %s only if it made the Stop; others it holds', async (_name, who, runs) => {
+    const w = world({ script: (input) => (input.prompt.includes('Work on this.')
+      ? new Promise<string>((resolve) => input.signal.addEventListener('abort', () => resolve(''), { once: true }))
+      : 'done') })
+    const target = w.d.store.createThread('Busy', w.project.id)
+    const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
+    await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
+    // The owner queues a message, then the bot does: both wait behind the running turn.
+    const person = await w.d.orch.send('Owner queued this.', false, { threadId: target.id, clientRequestId: 'owner-queued' })
+    expect(person.queued).toBe(true)
+    const bot = await w.send(target.id, 'b-queued')
+    const queue = () => w.d.store.loadMessageQueue(target.id)
+    expect(queue().map((item) => item.runId)).toEqual([person.runId, bot.runId])
+    if (who === 'bot') expect(await w.stop(target.id, owner.runId!, 's1')).toMatchObject({ status: 'accepted' })
+    else await w.d.orch.stopThread(target.id, 'user')
+    // At the Stop: the owner's message is held for them either way.
+    expect(queue().find((item) => item.runId === person.runId)?.heldAfterStop).toBe(true)
+    await w.settled(owner.runId!)
+    if (runs) {
+      // The bot's own message was not held: it went first and runs after the stopped turn.
+      await w.settled(bot.runId)
+      expect(w.d.engine.getRun(bot.runId)?.status).toBe('completed')
+      const prompts = w.pi.turns.map((turn) => turn.prompt)
+      expect(prompts.findIndex((prompt) => prompt.includes('Please also check the signup page.'))).toBeGreaterThan(prompts.findIndex((prompt) => prompt.includes('Work on this.')))
+    } else {
+      // The owner's Stop runs nothing after it: the bot's message never runs.
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(w.d.engine.getRun(bot.runId)?.status).not.toBe('completed')
+      expect(w.pi.turns.some((turn) => turn.prompt.includes('Please also check the signup page.'))).toBe(false)
+      expect(w.d.engine.getRun(person.runId!)?.status).toBe('queued')
+    }
+  })
+
   it('a note from a turn held to a device\'s limit may not direct a thread that runs wider', () => {
     const limited = world({ owner: { limit: 'ask' } })
     const direct = (w: ReturnType<typeof world>, threadId: string) => (w.d.orch as unknown as { assertBotMayDirect(threadId: string, actor: unknown): void }).assertBotMayDirect(threadId, w.actor)

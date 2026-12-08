@@ -5,6 +5,7 @@ import { resolveNpm } from './agents/install'
 import { cliLaunch, type CliLaunch } from './cliConfig'
 import { resolveCommand, withEnforced, type InstanceEnv } from './env'
 import { runHarness } from './spawn'
+import { terminalLines } from '../terminals/terminalText'
 
 /** An update by the CLI's own installer can download a whole release; npm and brew may build. */
 export const OWNER_UPDATE_TIMEOUT_MS = 10 * 60_000
@@ -102,8 +103,12 @@ export function lockedFile(output: string): string | undefined {
   return path ? (path.split(/[\\/]/).pop() || undefined) : undefined
 }
 
+/**
+ * The end of what the command printed, as plain lines: a terminal-style installer's colors and
+ * redrawn spinners as the screen would show them, without blank lines or bare `│` gutters.
+ */
 function lastLines(text: string, max = 600): string {
-  const trimmed = text.trim()
+  const trimmed = terminalLines(text).filter((line) => !/^[\s|│]*$/.test(line)).join('\n').trim()
   return trimmed.length > max ? `…${trimmed.slice(-max)}` : trimmed
 }
 

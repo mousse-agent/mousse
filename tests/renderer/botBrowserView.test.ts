@@ -49,7 +49,7 @@ const push = async (event: Omit<BotBrowserFrameEvent, 'botId' | 'watchId'>) => {
   const watchId = watches().at(-1)!.watchId as string
   await act(async () => { for (const listener of pushes) listener({ botId: 'noobesh', watchId, ...event }) })
 }
-const status = () => host.querySelector('.bot-browser-preview [role=img]')
+const status = () => host.querySelector('.browser-preview [role=img]')
 const HOLD = { id: 'hold_1', lastSeq: 0, computer: 'Mac mini' }
 /** Takes in this test so far: each new hold has an id of its own, as the daemon gives (the first is `HOLD`'s). */
 let takes = 0
@@ -142,13 +142,15 @@ describe('the bot browser preview', () => {
   it('shows beside the composer with the page and the agent cursor', async () => {
     fake.chats.noobesh = [message(1, { text: 'Earlier.', activationId: 'act0' }), message(2, { author: 'owner', text: 'Check my statement' }), message(3, { text: 'Here it is.', activationId: 'act1', chips: [{ icon: 'web', text: 'used the browser', highlight: 'bank.example.com' }] })]
     await open()
-    const previews = host.querySelectorAll('.bot-browser-preview')
+    const previews = host.querySelectorAll('.browser-preview')
     expect(previews).toHaveLength(1)
     expect(previews[0]!.closest('[role=log]')).toBeNull()
     expect(previews[0]!.parentElement?.nextElementSibling?.hasAttribute('data-applet-composer')).toBe(true)
     const image = previews[0]!.querySelector('.watched-browser-frame img')!
     expect(image.getAttribute('src')).toBe(`data:image/jpeg;base64,${FRAME.data}`)
     expect(previews[0]!.querySelector('figcaption')?.textContent).toContain('Statements')
+    // This computer's own bot browses here, so the page's icon is asked of the page's site.
+    expect(previews[0]!.querySelector('figcaption img')?.getAttribute('src')).toBe('https://bank.example.com/favicon.ico')
     // The cursor sits over the picture at the page's point, in a layer that takes no events.
     const layer = previews[0]!.querySelector<HTMLElement>('[data-agent-cursor]')!
     expect(layer.getAttribute('aria-hidden')).toBe('true')
@@ -166,12 +168,12 @@ describe('the bot browser preview', () => {
   it('shows during a run before its reply', async () => {
     fake.chats.noobesh = [message(1, { author: 'owner', text: 'Check my statement' })]
     await open()
-    expect(host.querySelector('.bot-browser-preview')).not.toBeNull()
+    expect(host.querySelector('.browser-preview')).not.toBeNull()
   })
 
   it('starts docked and saves a drag from the header across chat mounts', async () => {
     await open()
-    const preview = () => host.querySelector<HTMLElement>('.bot-browser-preview')!
+    const preview = () => host.querySelector<HTMLElement>('.browser-preview')!
     // With no saved position the stylesheet docks the window at the bottom right.
     expect(preview().style.left).toBe('')
     expect(preview().style.top).toBe('')
@@ -225,7 +227,7 @@ describe('the bot browser preview', () => {
     })
     try {
       await open()
-      const panel = host.querySelector<HTMLElement>('.bot-browser-preview')!
+      const panel = host.querySelector<HTMLElement>('.browser-preview')!
       expect([panel.style.left, panel.style.top]).toEqual(['380px', '250px'])
       width.mockReturnValue(320)
       height.mockReturnValue(200)
@@ -275,7 +277,7 @@ describe('the bot browser preview', () => {
     browser = { open: false, control: 'bot', activations: [] }
     fake.chats.noobesh = [message(1, { text: 'Hi.', activationId: 'act0' })]
     await open()
-    expect(host.querySelector('.bot-browser-preview')).toBeNull()
+    expect(host.querySelector('.browser-preview')).toBeNull()
     expect(host.querySelector('.watched-browser-pane')).toBeNull()
     expect(watches()).toEqual([])
   })
@@ -285,7 +287,7 @@ describe('the pictures pushed to the view', () => {
   it('keeps the preview in place while waiting for a picture of the new page', async () => {
     browser = { ...browser, tab: { ...browser.tab!, pageKey: 'first' }, frame: { ...FRAME, pageKey: 'first' } }
     await open()
-    const preview = host.querySelector('.bot-browser-preview')!
+    const preview = host.querySelector('.browser-preview')!
     const picture = () => preview.querySelector('.watched-browser-frame img')
     const shape = picture()?.parentElement?.getAttribute('style')
     expect(picture()?.getAttribute('src')).toContain(FRAME.data)
@@ -319,15 +321,15 @@ describe('the pictures pushed to the view', () => {
     await open()
     expect(button("Expand Noobesh's browser")).toBeUndefined()
     await push({ frame: { data: '/9j/BBBB', mimeType: 'image/jpeg', width: 480, height: 270, at: Date.now() } })
-    expect(host.querySelector('.bot-browser-preview .watched-browser-frame img')!.getAttribute('src')).toBe('data:image/jpeg;base64,/9j/BBBB')
+    expect(host.querySelector('.browser-preview .watched-browser-frame img')!.getAttribute('src')).toBe('data:image/jpeg;base64,/9j/BBBB')
     await push({ tab: { url: 'https://bank.example.com/next', title: 'Next' } })
-    expect(host.querySelector('.bot-browser-preview figcaption')!.textContent).toContain('Next')
-    expect(host.querySelector('.bot-browser-preview .watched-browser-frame img')).toBeNull()
+    expect(host.querySelector('.browser-preview figcaption')!.textContent).toContain('Next')
+    expect(host.querySelector('.browser-preview .watched-browser-frame img')).toBeNull()
     await push({ frame: { ...FRAME, data: '/9j/NEXT' } })
     await push({ cursor: null })
-    expect(host.querySelector('.bot-browser-preview .agent-cursor')).toBeNull()
+    expect(host.querySelector('.browser-preview .agent-cursor')).toBeNull()
     await push({ behind: true })
-    expect(host.querySelector('.bot-browser-preview')).toBeNull()
+    expect(host.querySelector('.browser-preview')).toBeNull()
     await push({ behind: false })
     expect(status()?.getAttribute('aria-label')).toBe('Live')
   })
@@ -341,23 +343,23 @@ describe('the pictures pushed to the view', () => {
       // The followed tab closed: the daemon says so, and its renewals keep saying so.
       browser = { ...browser, stalled: 'The tab closed.' }
       await push({ stalled: 'The tab closed.' })
-      expect(host.querySelector('.bot-browser-preview')).toBeNull()
+      expect(host.querySelector('.browser-preview')).toBeNull()
       // Renewals go on (every 5 s) and answer that pictures still cannot arrive: never Live by themselves.
       await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
-      expect(host.querySelector('.bot-browser-preview')).toBeNull()
+      expect(host.querySelector('.browser-preview')).toBeNull()
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
       expect(watches().length).toBeGreaterThanOrEqual(4)
-      expect(host.querySelector('.bot-browser-preview')).toBeNull()
+      expect(host.querySelector('.browser-preview')).toBeNull()
       // An update with no picture (the tab's title) does not make it live either.
       await push({ tab: { url: 'https://bank.example.com/statements', title: 'Statements (1)' } })
-      expect(host.querySelector('.bot-browser-preview')).toBeNull()
+      expect(host.querySelector('.browser-preview')).toBeNull()
       browser = { ...browser, stalled: undefined }
       await push({ live: true, frame: { data: '/9j/CCCC', mimeType: 'image/jpeg', width: 480, height: 270, at: Date.now() } })
       expect(status()?.getAttribute('aria-label')).toBe('Live')
       // The watch cannot be renewed (the service is away): not updating, and it tries again by itself.
       refuseWatch = Object.assign(new Error('connection lost'), { code: 'mms_unavailable' })
       await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
-      expect(host.querySelector('.bot-browser-preview')).toBeNull()
+      expect(host.querySelector('.browser-preview')).toBeNull()
       refuseWatch = undefined
       await act(async () => { await vi.advanceTimersByTimeAsync(4_000) })
       expect(status()?.getAttribute('aria-label')).toBe('Live')
@@ -365,7 +367,7 @@ describe('the pictures pushed to the view', () => {
       let answer: (() => void) | undefined
       hangWatch = new Promise<void>((resolve) => { answer = resolve })
       await act(async () => { await vi.advanceTimersByTimeAsync(5_000 + 5_000) })
-      expect(host.querySelector('.bot-browser-preview')).toBeNull()
+      expect(host.querySelector('.browser-preview')).toBeNull()
       hangWatch = undefined
       await act(async () => { answer!(); await vi.advanceTimersByTimeAsync(0) })
       expect(status()?.getAttribute('aria-label')).toBe('Live')
@@ -431,7 +433,7 @@ describe('what a page ran into', () => {
     await push({ problem })
     expect(status()?.getAttribute('aria-label')).toBe('Can\'t reach site')
     expect(status()?.getAttribute('title')).toBe('Can\'t reach bank.example.com. Check the address, or try again later (net::ERR_NAME_NOT_RESOLVED).')
-    expect(host.querySelector('.bot-browser-preview')!.textContent).not.toContain('net::')
+    expect(host.querySelector('.browser-preview')!.textContent).not.toContain('net::')
     await click(button('Expand Noobesh\'s browser'))
     const note = host.querySelector('.watched-browser-pane .watched-browser-note')!
     expect(note.textContent).toBe('Can\'t reach bank.example.com')
@@ -483,7 +485,7 @@ describe('the split view', () => {
     fake.chats.noobesh = [message(1, { text: 'Here it is.', activationId: 'act1' })]
     await open()
     const expand = button('Expand Noobesh\'s browser')!
-    expect(expand.closest('.bot-browser-preview')).not.toBeNull()
+    expect(expand.closest('.browser-preview')).not.toBeNull()
     await click(expand)
     const pane = host.querySelector<HTMLElement>('.watched-browser-pane')!
     expect(pane).not.toBeNull()
@@ -636,7 +638,7 @@ describe('the split view\'s size', () => {
   it('asks for the page at its own size at the view zoom once it stays put; the chat then shows one line, no second picture, and asks for none; closed, the preview is back', async () => {
     fake.chats.noobesh = [message(1, { text: 'Here it is.', activationId: 'act1' })]
     await open()
-    expect(host.querySelector('.bot-browser-preview .watched-browser-frame img')).not.toBeNull()
+    expect(host.querySelector('.browser-preview .watched-browser-frame img')).not.toBeNull()
     expect(watches().at(-1)).toMatchObject({ width: 480, fps: 5 })
     const before = watches().length
     await click(button('Expand Noobesh\'s browser'))
@@ -644,7 +646,7 @@ describe('the split view\'s size', () => {
     // browser window), drawn at no less than the screen's pixel ratio times it; the picture at the stage's size.
     expect(watches().slice(before)).toEqual([expect.objectContaining({ width: 1185, fps: 15, page: { width: 988, height: 1338, scale: 1.25 } })])
     // The expanded view replaces the docked preview.
-    expect(host.querySelector('.bot-browser-preview')).toBeNull()
+    expect(host.querySelector('.browser-preview')).toBeNull()
     expect([...host.querySelectorAll('img')].every((image) => image.closest('.watched-browser-pane'))).toBe(true)
     // The divider dragged: nothing asked until it stays put, then the size it settled at, once.
     const dragged = watches().length
@@ -674,7 +676,7 @@ describe('the split view\'s size', () => {
     expect(sentInputs().find((sent) => 'input' in sent && sent.input.kind === 'pointer' && sent.input.type === 'down')).toMatchObject({ picture: 7, input: { x: 320, y: 1030 } })
     // Closed: the preview and its picture are back, and the page is asked for at no size of its own.
     await click(button('Close the browser view'))
-    expect(host.querySelector('.bot-browser-preview .watched-browser-frame img')).not.toBeNull()
+    expect(host.querySelector('.browser-preview .watched-browser-frame img')).not.toBeNull()
     expect(watches().at(-1)).toMatchObject({ width: 480, fps: 5 })
     expect(watches().at(-1)).not.toHaveProperty('page')
   })
@@ -1366,6 +1368,19 @@ describe('the browser of a bot on another computer', () => {
     }
     return helper
   }
+
+  it('shows its preview without asking this computer\'s network for the page\'s icon', async () => {
+    const helper = summary('n_studio:b_art', { name: 'Art helper', lives: STUDIO, chat: { activationId: 'act1' } })
+    fake.bots = [helper]
+    fake.chats[helper.id] = [message(1, { text: 'Here it is.', activationId: 'act1' })]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot(helper.id))
+    await act(async () => {})
+    const caption = host.querySelector('.browser-preview figcaption')!
+    expect(caption.textContent).toContain('Statements')
+    expect(caption.querySelector('img')).toBeNull()
+  })
 
   it('is watched at Use: its line says why, and neither a press nor a wheel turn on the page takes it', async () => {
     const helper = await showRemote({ ...STUDIO })

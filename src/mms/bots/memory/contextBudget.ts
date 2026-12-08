@@ -44,6 +44,8 @@ export interface BotChatEpoch {
   startedAt: string
   instanceId: string
   model: string
+  /** Started on a compact turn (`BotPromptProfile`): its base holds the short memory protocol. */
+  compact?: true
   /** The journal rows up to here reached the conversation (in the base, a delta or a turn of the epoch). */
   deliveredSeq: number
   /** Older conversations skipped messages from other bots. Their next update carries the recent ones. */
@@ -101,6 +103,8 @@ export type BotChatEpochVerdict = BotChatEpochEnd | 'prepare' | undefined
 export function chatEpochEnd(input: {
   epoch: BotChatEpoch | undefined
   selection: { instanceId: string; model: string }
+  /** The turn is compact: an epoch started on the other profile ends, so its base's memory protocol matches. */
+  compact?: boolean
   turns: readonly BotTurnUsageRow[]
   budget: (last: BotTurnUsageRow | undefined) => BotContextBudget
   /** Absent: `none`, so no digest is asked for. */
@@ -110,6 +114,7 @@ export function chatEpochEnd(input: {
   if (!epoch) return 'none'
   if (epoch.ended) return epoch.ended
   if (epoch.instanceId !== input.selection.instanceId || epoch.model !== input.selection.model) return 'model'
+  if ((epoch.compact === true) !== (input.compact === true)) return 'model'
   // A runtime that compacted rewrote the conversation the epoch holds: the next turn starts again from the journal.
   if (input.turns.some((turn) => turn.compactions > 0)) return 'compacted'
   const last = input.turns.filter((turn) => typeof turn.lastPrompt === 'number').at(-1)

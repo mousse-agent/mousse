@@ -4,6 +4,8 @@ import type { AddressInfo, Socket } from 'node:net'
 import type {
   PiBridgeAddress,
   PiCatalogResponse,
+  PiChargeRequest,
+  PiChargeResponse,
   PiCredentialRequest,
   PiCredentialResponse,
   PiFatalRequest,
@@ -45,6 +47,8 @@ export interface PiBridgeHandlers {
   sandbox?(request: PiSandboxRequest): void
   /** An OAuth provider's refresh; a throw is answered with no detail (the extension raises a fixed text). */
   credential?(request: PiCredentialRequest): Promise<PiCredentialResponse>
+  /** A catalogue turn's call Pi refused before the gate: charged once, and maybe answered by the catalogue. */
+  charge?(request: PiChargeRequest): PiChargeResponse
 }
 
 export interface PiBridgeRegistration {
@@ -188,6 +192,9 @@ export class PiBridge {
         const answer = await handlers.credential(body as unknown as PiCredentialRequest).catch(() => undefined)
         return answer ? this.reply(res, 200, answer) : this.reply(res, 403, { error: 'credential_unavailable' })
       }
+      case 'charge':
+        if (!handlers.charge) return this.reply(res, 404, { error: 'not found' })
+        return this.reply(res, 200, handlers.charge(body as unknown as PiChargeRequest))
       case 'fatal':
         handlers.fatal(body as unknown as PiFatalRequest)
         return this.reply(res, 200, {})

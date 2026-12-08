@@ -150,6 +150,11 @@ export interface AppToolTurn {
    * staging it (`preview_applet`); throws the refusal publishing would give. Absent when applets are off.
    */
   onPrepareApplet?: (source: unknown) => import('../../../../shared/applets').AppletSubmission
+  /**
+   * Hands files to the person on the turn's reply (`files_attach`, docs/plans/handed-files.md): checks each and stages
+   * the ones that pass. Throws `HandedFilesArgumentsError` for arguments that name no files. A thread's turns only.
+   */
+  onAttachFiles?: (args: Record<string, unknown>) => Promise<import('../../../handedFiles/attach').HandedFilesAnswer>
   enabledSkills: SkillDescriptor[]
   loadedSkills: Array<{ name: string; content: string }>
   /** A read-only (`shared`) child's workspace capability. */
@@ -170,6 +175,19 @@ export interface AppToolTurn {
    * skills are only the granted ones.
    */
   bot?: BotAuthority
+  /**
+   * The thread's tool catalogue is on for this turn (docs/plans/local-tool-catalogue.md): a thread's turn on a Pi
+   * connection whose switch is on, never a bot's, an agent definition's, an automation run's or the Automation manager
+   * thread's. Its requests declare only the core tools (`threadCatalogue.ts`), every other tool is reached through
+   * `tool_catalogue` and `use_tool`, and its session text is the catalogue's. Named apart from a bot's `bot.catalogue`.
+   */
+  threadCatalogue?: true
+  /**
+   * The turn runs on a Pi connection, which takes its tools per turn (`ToolRegistry.listForTurn`) and checks and repairs
+   * their arguments itself. A bot's catalogue turn there (`piBotCatalogueTurn`) registers its catalogued tools hidden and
+   * repairs `use_tool` arguments as Pi does.
+   */
+  piTools?: true
   /** The turn's model takes images in tool results (`toolImages`): an MCP result's images reach it, within limits. */
   toolImages?: boolean
   /**
@@ -301,9 +319,10 @@ export interface MousseTool {
   permissionKey?: string
   /**
    * The question an `editsWorkspace` or `changesSettings` tool asks the person when the permission mode does not allow it;
-   * a function when the question names what the call would do (the file a theme would use as its wallpaper).
+   * a function when the question names what the call would do (the file a theme would use as its wallpaper), or where
+   * (`caller`: the thread whose project a quick action would go to).
    */
-  approvalPrompt?: string | ((args: Record<string, unknown>) => string)
+  approvalPrompt?: string | ((args: Record<string, unknown>, caller: McpCaller) => string)
   /**
    * The permission mode a call runs in without asking: `edit` (default: any mode that allows edits) or `full` (only Full
    * access; every other mode asks).

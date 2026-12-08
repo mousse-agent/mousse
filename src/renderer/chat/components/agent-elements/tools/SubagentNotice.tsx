@@ -1,15 +1,30 @@
 import { useState } from "react";
+import type { MonitorKind } from "../../../../../shared/backgroundWork";
 import type { BackgroundTaskNoticeItem, SubagentNoticeItem } from "../../../../../shared/subagents";
 import type { SettleNoticeItem } from "../../../../../shared/settleNotice";
 import { settleNoticeName, settleNoticeOutcome } from "../../../adapters/settleNotice";
-import { backgroundNoticeName } from "../../../adapters/nativeSubagents";
+import { backgroundNoticeName, type ShownBackgroundItem } from "../../../adapters/nativeSubagents";
 import { monitorNoticeLine, noteNoticeName, noticeItemName, noticeOutcome, wakeNoticeLine, type ShownNoticeItem } from "../../../adapters/subagentNotice";
 import { openSubagentThread } from "../../../../lib/sideThreadActions";
 import { ThreadChip } from "../../../../components/ThreadChip";
+import { Activity, Bell, Bot, Clock, IconChevronDown, MessageSquare, Terminal, type IconComponent } from "../../../../lib/icons";
 import "./subagent-card.css";
 
 /** Most results a notice lists; a wake that reports more says how many it left out. */
 export const SUBAGENT_NOTICE_ROWS = 5;
+
+/** A monitor's report leads with the mark its work has in the Details list. */
+const MONITOR_ICONS: Record<MonitorKind, IconComponent> = {
+  command: Activity,
+  url: Activity,
+  background: Terminal,
+  keep_working: Clock,
+};
+
+/** A row's leading mark: what kind of notice it is, tinted when it failed or asks for something. */
+function NoticeMark({ icon: Icon, tone }: { icon: IconComponent; tone: string }) {
+  return <Icon size={13} strokeWidth={2} className="subagent-notice-icon" data-tone={tone} aria-hidden="true" />;
+}
 
 export type SubagentNoticeViewProps = {
   items: readonly SubagentNoticeItem[];
@@ -38,7 +53,7 @@ export function SubagentNoticeView({ items, onOpen }: SubagentNoticeViewProps) {
             title={`Open ${name}`}
             onClick={() => onOpen(item.childThreadId)}
           >
-            <span className="subagent-notice-dot" data-tone={tone} aria-hidden="true" />
+            <NoticeMark icon={Bot} tone={tone} />
             <span className="subagent-notice-name">{name}</span>
             <span className="subagent-notice-detail">{verb}</span>
             {!item.fullyShown && <span className="subagent-notice-detail">· partial result</span>}
@@ -81,7 +96,10 @@ export function OpenableNoticeRow({ item, initiallyOpen = false }: { item: Shown
         title={words ? (open ? "Hide" : "Show") : undefined}
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="subagent-notice-dot" data-tone={line.tone} aria-hidden="true" />
+        <NoticeMark
+          icon={item.event === "monitor" ? MONITOR_ICONS[item.monitor?.kind ?? "command"] : item.event === "wake" ? Bell : MessageSquare}
+          tone={line.tone}
+        />
         <span className="subagent-notice-name">{line.name}</span>
         <span className="subagent-notice-detail">{line.detail}</span>
         {item.repeats != null && item.repeats > 1 && (
@@ -95,6 +113,31 @@ export function OpenableNoticeRow({ item, initiallyOpen = false }: { item: Shown
   );
 }
 
+export function WakeNoticeGroup({ notices }: {
+  notices: ReadonlyArray<{ id: string; items: readonly SubagentNoticeItem[] }>;
+}) {
+  const count = notices.reduce((total, notice) => total + notice.items.length, 0);
+  const details = notices.flatMap(({ items }) => items.map((item) => wakeNoticeLine(item).detail));
+  const targets = details.map((detail) => detail.match(/^([\w.-]+\/[\w.-]+#\d+)\b/)?.[1]);
+  const prCount = new Set(targets).size;
+  return (
+    <details className="subagent-notice wake-notice-group">
+      <summary className="subagent-notice-row">
+        <NoticeMark icon={Bell} tone="done" />
+        <span className="subagent-notice-name">
+          {count} wake-ups{targets.every(Boolean) && ` across ${prCount} ${prCount === 1 ? "PR" : "PRs"}`}
+        </span>
+        <IconChevronDown className="wake-notice-chevron" size={13} aria-hidden="true" />
+      </summary>
+      {notices.map(({ id, items }) => (
+        <div key={id} data-notice-id={id} className="wake-notice-group-items">
+          {items.map((item, index) => <OpenableNoticeRow key={`${item.delegationId}:${index}`} item={item} />)}
+        </div>
+      ))}
+    </details>
+  );
+}
+
 export function SubagentNotice({ items }: { items: readonly SubagentNoticeItem[] }) {
   return <SubagentNoticeView items={items} onOpen={(threadId) => void openSubagentThread(threadId)} />;
 }
@@ -104,16 +147,19 @@ export function SubagentNotice({ items }: { items: readonly SubagentNoticeItem[]
  * agent's own turn reads now. Drawn from the structured payload on the message that opens that turn; a task
  * whose subagent card is in the thread shows there instead.
  */
-export function BackgroundNotice({ items }: { items: readonly BackgroundTaskNoticeItem[] }) {
+export function BackgroundNotice({ items }: { items: readonly ShownBackgroundItem[] }) {
   const shown = items.slice(0, SUBAGENT_NOTICE_ROWS);
   const hidden = items.length - shown.length;
   return (
     <div className="subagent-notice">
       {shown.map((item) => (
         <span key={item.taskId} className="subagent-notice-row">
-          <span className="subagent-notice-dot" data-tone="done" aria-hidden="true" />
+          <NoticeMark icon={Terminal} tone="done" />
           <span className="subagent-notice-name">{backgroundNoticeName(item)}</span>
           <span className="subagent-notice-detail">finished</span>
+          {item.repeats != null && item.repeats > 1 && (
+            <span className="subagent-notice-detail" aria-label={`${item.repeats} times`}>{`×${item.repeats}`}</span>
+          )}
         </span>
       ))}
       {hidden > 0 && <span className="subagent-notice-row">and {hidden} more</span>}
@@ -135,7 +181,6 @@ export function SettleNotice({ items }: { items: readonly SettleNoticeItem[] }) 
         const { verb, tone } = settleNoticeOutcome(item);
         return (
           <span key={`${item.watchId}:${item.event}`} className="subagent-notice-row">
-            <span className="subagent-notice-dot" data-tone={tone} aria-hidden="true" />
             <ThreadChip threadId={item.threadId} label={settleNoticeName(item)} />
             <span className="subagent-notice-detail">{verb}</span>
             {item.cut && <span className="subagent-notice-detail">· partial reply</span>}

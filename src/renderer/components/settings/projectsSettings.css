@@ -1,15 +1,12 @@
-.project-settings > .modal {
-  width: min(620px, calc(100vw - 32px));
-  --settings-section-gap: var(--space-24);
-  --settings-row-y: var(--space-4);
+.project-settings-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8) var(--space-12);
 }
 
-.project-settings > .modal > .modal-body > .settings-group:first-child {
-  padding-top: 0;
-}
-
-.project-settings .settings-group-rows > .settings-item {
-  padding-inline: 0;
+.project-settings-scope-project .ui-select {
+  max-width: min(240px, 46vw);
 }
 
 .project-settings .settings-item-control :is(.settings-input, .ui-select, .settings-model-picker) {
@@ -23,6 +20,10 @@
 
 .project-settings .settings-item-desc code {
   overflow-wrap: anywhere;
+}
+
+.project-settings-error {
+  white-space: pre-line;
 }
 
 .project-settings-icon {

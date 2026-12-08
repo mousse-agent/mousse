@@ -149,6 +149,39 @@ describe('the composer follows what a send did', () => {
     expect(shown.some((contents) => contents.includes('Second message'))).toBe(false)
   })
 
+  it('keeps an identical follow-up in the queue when the first prompt gets its saved id', async () => {
+    const content = 'Check the queue'
+    const sendToThread = vi.fn((_thread: string, _request: { requestId: string }) => new Promise(() => undefined))
+    orchestrator.sendToThread = sendToThread
+    orchestrator.isTurnActive = vi.fn(async () => false)
+    await mount()
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const listed = () => [...host.querySelectorAll('.test-queue li')].map((item) => item.textContent)
+
+    await send(content)
+    await send(content)
+    expect(listed()).toEqual([content])
+
+    const now = new Date().toISOString()
+    await act(async () => {
+      useAppStore.getState().applyThreadMessages({ threadId: 'thread-a', partial: true, messages: [{ id: 'saved-first', role: 'user', content, timestamp: now }] }, 'prf_test')
+    })
+    expect(useAppStore.getState().messages.map((message) => message.id)).toEqual(['m-1', 'saved-first'])
+    expect(listed()).toEqual([content])
+
+    await act(async () => {
+      useAppStore.getState().addMessage({ id: 'first-output', role: 'assistant', content: 'Checking.', timestamp: now })
+    })
+    expect(listed()).toEqual([content])
+
+    const requestId = sendToThread.mock.calls[1]![1].requestId
+    const queueItem = { id: 'queue-1', threadId: 'thread-a', content, enqueuedAt: now, order: 1, intent: 'normal', state: 'pending', source: 'gui', clientRequestId: requestId }
+    await act(async () => {
+      for (const listener of listeners['queue.onUpdated'] ?? []) listener({ threadId: 'thread-a', items: [queueItem] })
+    })
+    expect(listed()).toEqual([content])
+  })
+
   it('queues a message sent between two queued turns, while messages still wait in the queue', async () => {
     const now = new Date().toISOString()
     orchestrator.sendToThread = vi.fn(async () => ({
@@ -233,5 +266,26 @@ describe('the composer follows what a send did', () => {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     expect(useAppStore.getState().loading).toBe(false)
     expect(host.textContent).toContain(SERVICE_LOST_TITLE)
+  })
+
+  it('clears the service notice when switching to a new thread', async () => {
+    await mount()
+    await act(async () => { for (const listener of listeners['orchestrator.onConnectionFailed'] ?? []) listener({ threadId: 'thread-a' }) })
+    await settle()
+    expect(host.textContent).toContain(SERVICE_LOST_TITLE)
+
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await act(async () => {
+      useAppStore.setState({ activeThreadId: null })
+    })
+    await settle()
+    expect(host.textContent).not.toContain(SERVICE_LOST_TITLE)
+  })
+
+  it('ignores connection-failed events for a different thread', async () => {
+    await mount()
+    await act(async () => { for (const listener of listeners['orchestrator.onConnectionFailed'] ?? []) listener({ threadId: 'thread-other' }) })
+    await settle()
+    expect(host.textContent).not.toContain(SERVICE_LOST_TITLE)
   })
 })

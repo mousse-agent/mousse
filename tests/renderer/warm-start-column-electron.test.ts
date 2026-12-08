@@ -11,20 +11,22 @@ import { join, resolve } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import { build, type Plugin } from 'esbuild'
 import electron from 'electron'
-import { expect, it } from 'vitest'
+import { beforeAll, expect, it } from 'vitest'
 import { build as viteBuild } from 'vite'
 
 /** The app's global.css is compiled by Tailwind into styles.css; the bundle's copy keeps only the app's own rules. */
 const APP_CSS_ONLY: Plugin = { name: 'app-css-only', setup(builder) {
   builder.onLoad({ filter: /[/\\]styles[/\\]global\.css$/ }, args => ({ contents: readFileSync(args.path, 'utf8').replace('@import "tailwindcss";', '').replace(/^@source .*;\r?\n/gm, '').replace(/^@custom-variant [\s\S]*?^\}\r?\n/gm, ''), loader: 'css' }))
-  // Vite's `?url` imports (dictation's noise-suppressor assets) only need a URL string here.
-  builder.onResolve({ filter: /\?url$/ }, args => ({ path: args.path, namespace: 'asset-url' }))
+  // Vite's `?url` and `?worker&url` imports (dictation's noise-suppressor assets and speaker worklet) only need a URL string here.
+  builder.onResolve({ filter: /[?&]url$/ }, args => ({ path: args.path, namespace: 'asset-url' }))
   builder.onLoad({ filter: /.*/, namespace: 'asset-url' }, args => ({ contents: `export default ${JSON.stringify(args.path)}`, loader: 'js' }))
 } }
 
 type Frame = { fonts: string; warm: boolean; column: number[]; composer: number[] | null; turns: number[]; table: number[] | null; text: number }
+type ColumnWidths = { transcript: number; composer: number }
+let evidence: { frames: Frame[]; pageErrors: string[]; slide: { before: ColumnWidths; during: ColumnWidths[]; after: ColumnWidths } }
 
-it('lays the live transcript out exactly where the warm one was: column, composer, turns and a wide table', async () => {
+beforeAll(async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-warm-start-column-'))
   let child: ChildProcess | undefined
   let exited: Promise<number | null> | undefined
@@ -40,28 +42,7 @@ it('lays the live transcript out exactly where the warm one was: column, compose
     child.stderr!.on('data', bytes => { output = (output + bytes.toString()).slice(-32768) })
     exited = new Promise<number | null>((done, reject) => { child!.once('error', reject); child!.once('exit', done) })
     expect(await exited, output).toBe(0)
-    const evidence = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as { frames: Frame[]; pageErrors: string[] }
-    expect(evidence.pageErrors).toEqual([])
-
-    const { frames } = evidence
-    const warm = frames.filter(frame => frame.warm)
-    const live = frames.filter(frame => !frame.warm)
-    expect(warm.length).toBeGreaterThan(0)
-    expect(live.length).toBeGreaterThan(0)
-    // The live chat shows the same messages.
-    expect(live.at(-1)!.text).toBe(warm[0]!.text)
-    expect(warm[0]!.table).not.toBeNull()
-    // From the first warm frame on, the column and the composer keep their place and width (the card's room is kept
-    // before the card shows).
-    const across = ({ column, composer }: Frame) => JSON.stringify({ left: column[0], width: column[2], composer: composer && [composer[0], composer[2]] })
-    expect(frames.filter(frame => across(frame) !== across(warm[0]!)).map(across), across(warm[0]!)).toEqual([])
-    // Once the fonts are in (the fixture's load a moment after the first frame), every frame, warm or live, lays the
-    // transcript out as the warm view did: the same column, composer, turns and table, to the tenth of a pixel.
-    const layout = ({ column, composer, turns, table }: Frame) => JSON.stringify({ column, composer, turns, table })
-    const settled = frames.filter(frame => frame.fonts === 'loaded')
-    const reference = settled.find(frame => frame.warm)
-    expect(reference).toBeDefined()
-    expect(settled.filter(frame => layout(frame) !== layout(reference!)).map(frame => `${frame.warm ? 'warm' : 'live'} ${layout(frame)}`), layout(reference!)).toEqual([])
+    evidence = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8'))
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM')
@@ -73,3 +54,34 @@ it('lays the live transcript out exactly where the warm one was: column, compose
     rmSync(resolvedDirectory, { recursive: true, force: true })
   }
 }, 90000)
+
+it('lays the live transcript out exactly where the warm one was: column, composer, turns and a wide table', () => {
+  expect(evidence.pageErrors).toEqual([])
+  const { frames } = evidence
+  const warm = frames.filter(frame => frame.warm)
+  const live = frames.filter(frame => !frame.warm)
+  expect(warm.length).toBeGreaterThan(0)
+  expect(live.length).toBeGreaterThan(0)
+  // The live chat shows the same messages.
+  expect(live.at(-1)!.text).toBe(warm[0]!.text)
+  expect(warm[0]!.table).not.toBeNull()
+  // From the first warm frame on, the column and the composer keep their place and width (the card's room is kept
+  // before the card shows).
+  const across = ({ column, composer }: Frame) => JSON.stringify({ left: column[0], width: column[2], composer: composer && [composer[0], composer[2]] })
+  expect(frames.filter(frame => across(frame) !== across(warm[0]!)).map(across), across(warm[0]!)).toEqual([])
+  // Once the fonts are in (the fixture's load a moment after the first frame), every frame, warm or live, lays the
+  // transcript out as the warm view did: the same column, composer, turns and table, to the tenth of a pixel.
+  const layout = ({ column, composer, turns, table }: Frame) => JSON.stringify({ column, composer, turns, table })
+  const settled = frames.filter(frame => frame.fonts === 'loaded')
+  const reference = settled.find(frame => frame.warm)
+  expect(reference).toBeDefined()
+  expect(settled.filter(frame => layout(frame) !== layout(reference!)).map(frame => `${frame.warm ? 'warm' : 'live'} ${layout(frame)}`), layout(reference!)).toEqual([])
+})
+
+it('keeps the transcript and composer within their settled widths while closing the last subagent tab', () => {
+  const { before, during, after } = evidence.slide
+  for (const column of ['transcript', 'composer'] as const) {
+    expect(after[column], column).toBeGreaterThan(before[column])
+    expect(Math.max(...during.map(frame => frame[column])), column).toBeLessThanOrEqual(after[column] + 1)
+  }
+})

@@ -252,12 +252,18 @@ export class ManagedSession {
   private cursor: BrowserAgentCursor | undefined
   /**
    * The target Chromium paints: the tab last brought to the front (`toFront`) or opened. Kept true:
-   * a tab a site opens is sent behind again at once (nobody uses it), and when the front tab closes,
-   * the tab in front before it comes back (`frontGone`), rather than the one Chromium would pick.
+   * a tab a site opens while the agent has the browser is sent behind again at once (nobody uses it);
+   * one it opens while a person holds it comes to the front for them (`adoptOpened`). When the front
+   * tab closes, the tab in front before it comes back (`frontGone`), rather than the one Chromium would pick.
    */
   private frontTargetId = ''
   /** Tabs in the order they came to the front, the latest last. */
   private frontHistory: string[] = []
+  /**
+   * Tabs a site opened while a person held the browser (a sign-in pop-up), each with the tab that opened it, oldest
+   * first: a person watching the opener is told (`opened` in `frame.next`), so their view moves to it.
+   */
+  private readonly openedBy = new Map<string, string>()
   /** The pictures of the tabs people watch (`frame.next`, `frame`), created on the first one asked for. */
   private viewers: ViewerCaptures | null = null
   /**
@@ -621,6 +627,7 @@ export class ManagedSession {
         this.viewers?.forget(detached.cdpSessionId)
         this.refs.invalidateTab(detached.publicId)
         this.tabs.delete(detached.publicId)
+        this.openedBy.delete(detached.publicId)
         if (this.activeTabId === detached.publicId) this.activeTabId = this.tabs.keys().next().value ?? ''
         this.frontGone(detached.targetId)
       }
@@ -1421,6 +1428,8 @@ export class ManagedSession {
     this.generation += 1
     this.refs = new BrowserReferenceStore({ profileId: this.profileId, sessionId: this.id, generation: this.generation })
     this.controlLeaseId = 'lease_' + randomUUID()
+    // What a site opened during a hold is told to that hold alone, never to the next one.
+    if (this.controlOwner !== owner) this.openedBy.clear()
     this.controlOwner = owner
     this.lifecycle = owner === 'human' ? 'human-controlled' : 'agent-controlled'
     this.touch()
@@ -1429,6 +1438,7 @@ export class ManagedSession {
 
   releaseControl(controlLeaseId: string): void {
     this.releasable(controlLeaseId)
+    this.openedBy.clear()
     this.controlOwner = 'agent'
     this.lifecycle = 'agent-controlled'
     this.touch()
@@ -1641,6 +1651,56 @@ export class ManagedSession {
   }
 
   /**
+   * A page a site opened (`openerId`), now marked, becomes one of the session's tabs: listed, laid out at the session's
+   * size, and closed through the same path as any tab (`frontGone` brings back the tab in front before). While a person
+   * holds the browser it comes to the front, answers its file picker in their view, and a person watching the tab that
+   * opened it is told (`opened`), so they see and use it: a sign-in pop-up is theirs to finish. While the agent has the
+   * browser it stays behind (`keepFront`).
+   */
+  private async adoptOpened(target: MarkedTarget, openerTargetId: string, url: string | undefined): Promise<void> {
+    if (this.closed || this.closing || this.windowed || this.marked.get(target.sessionId) !== target) return
+    if ([...this.tabs.values()].some((entry) => entry.targetId === target.targetId)) return
+    const tab: TabState = {
+      publicId: 'tab_' + randomUUID(),
+      targetId: target.targetId,
+      cdpSessionId: target.sessionId,
+      url: sanitizeUrl(url || 'about:blank'),
+      title: '',
+      page: 'doc_' + randomUUID(),
+      documentId: 'doc_' + randomUUID(),
+      loaderId: '',
+      frameId: ''
+    }
+    try {
+      await this.enableTab(tab, this.sessionAbort.signal)
+    } catch {
+      return
+    }
+    // It closed, or the browser did, while it was being set up.
+    if (this.closed || this.closing || this.windowed || this.marked.get(target.sessionId) !== target) return
+    this.tabs.set(tab.publicId, tab)
+    this.touch()
+    if (this.controlOwner !== 'human') {
+      void this.keepFront()
+      return
+    }
+    const opener = [...this.tabs.values()].find((entry) => entry.targetId === openerTargetId)
+    await this.toFront(tab).catch(() => undefined)
+    await this.interceptChooser(tab, true)
+    if (!opener || !this.tabs.has(tab.publicId)) return
+    this.openedBy.set(tab.publicId, opener.publicId)
+    this.viewers?.changed(opener.cdpSessionId)
+  }
+
+  /** The newest tab still open that a site opened from `tab` while a person holds the browser (`openedBy`). */
+  private openedFrom(tab: TabState): string | undefined {
+    if (this.controlOwner !== 'human') return undefined
+    let newest: string | undefined
+    for (const [opened, from] of this.openedBy) if (from === tab.publicId && this.tabs.has(opened)) newest = opened
+    return newest
+  }
+
+  /**
    * A target closed. When it was the one in front, Chromium puts another in front by its own rule
    * (the tab next to it); the session's tab most recently in front is brought there instead, so
    * which tab is in front is always known.
@@ -1733,7 +1793,10 @@ export class ManagedSession {
     // The browser stopped while this waited: the watcher hears that, not that nothing changed.
     if (this.ended) fail('worker_disconnected', BROWSER_STOPPED)
     const cursor = this.tabs.has(tab.publicId) ? this.liveCursor(tab) : undefined
-    return { ...update, ...(cursor ? { cursor } : {}) }
+    const opened = this.tabs.has(tab.publicId) ? this.openedFrom(tab) : undefined
+    const opener = this.controlOwner === 'human' ? this.openedBy.get(tab.publicId) : undefined
+    const openedBy = opener && this.tabs.has(opener) ? opener : undefined
+    return { ...update, ...(cursor ? { cursor } : {}), ...(opened ? { opened } : {}), ...(openedBy ? { openedBy } : {}) }
   }
 
   /** A watcher stops (`frame.stop`): a tab nobody watches stops its screencast. */
@@ -2480,9 +2543,11 @@ export class ManagedSession {
       pageSessionId: type === 'page' ? sessionId : parent?.pageSessionId ?? parentSessionId ?? sessionId
     }
     this.marked.set(sessionId, target)
-    // A tab a site opened (a link to a new tab, `window.open`) may take the front: nobody uses it, so
-    // the tab in front before goes back there, and the agent, the person and the view stay on it.
-    if (type === 'page' && info.openerId && !this.windowed) void this.keepFront()
+    // A tab a site opened (a link to a new tab, `window.open`) may take the front. While the agent has the browser
+    // nobody uses it, so the tab in front before goes back there, and the agent and the view stay on it. Either way
+    // it becomes one of the session's tabs once its mark landed (`adoptOpened`): listed, and the person's to use.
+    const openerId = type === 'page' && !this.windowed ? info.openerId : undefined
+    if (openerId && this.controlOwner !== 'human') void this.keepFront()
     if (type === 'iframe') {
       this.frames.set(sessionId, {
         sessionId,
@@ -2500,6 +2565,7 @@ export class ManagedSession {
       })
     }
     const work = this.holdUntilMarked(target, run).catch(() => false)
+    if (openerId) void work.then((marked) => marked ? this.adoptOpened(target, openerId, info.url) : undefined).catch(() => undefined)
     this.attachWork.set(info.targetId, { sessionId, work })
     for (const wake of this.attachWaiters.get(info.targetId) ?? []) wake()
     this.attachWaiters.delete(info.targetId)

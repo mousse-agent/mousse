@@ -163,6 +163,40 @@ describe('starting work', () => {
   })
 })
 
+describe('a project whose folder is gone', () => {
+  const missing = (over: Partial<Project> = {}): Project => ({ ...project('p1', 'Mousse'), folderMissing: true, ...over })
+  const group = () => projectRow().closest<HTMLElement>('.threads-sidebar-project')!
+
+  it('says so in its tooltip, dims the group, and keeps its threads and New thread', () => {
+    show([thread('a', 'Fix tests')], { projects: [missing()] })
+    expect(projectRow().title).toBe('Folder not found · Mousse · /p/Mousse')
+    expect(projectRow().getAttribute('aria-description')).toMatch(/^Folder not found · /)
+    expect(group().hasAttribute('data-folder-missing')).toBe(true)
+    click(projectRow())
+    expect(row('a')).not.toBeNull()
+    click(byLabel('New thread in Mousse')!)
+    expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith('p1')
+  })
+
+  it('marks its threads in the list view too', async () => {
+    show([thread('a', 'Fix tests'), thread('b', 'Loose', { projectId: undefined })], { projects: [missing()], view: 'threads' })
+    const card = (id: string) => row(id).querySelector<HTMLElement>('.threads-sidebar-card-meta')!
+    expect(card('a').querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Folder not found')
+    expect(card('a').querySelector<HTMLElement>('.threads-sidebar-card-project')!.title).toBe('Folder not found · Mousse')
+    expect(card('b').querySelector('[aria-label="Folder not found"]')).toBeNull()
+  })
+
+  it('is not marked while one computer of the group still has the folder', () => {
+    const here = project('p1', 'Mousse')
+    const there = missing({ id: 'n1:p1', node: 'n1', sameAs: 'p1' })
+    show([thread('a', 'Fix tests')], { projects: [here, there] })
+    // One group, holding both computers' checkouts.
+    expect(host.querySelectorAll('.threads-sidebar-project:not(.threads-sidebar-other-threads)')).toHaveLength(1)
+    expect(projectRow().title).not.toMatch(/Folder not found/)
+    expect(group().hasAttribute('data-folder-missing')).toBe(false)
+  })
+})
+
 describe('tabs', () => {
   it('label both segments, not only the selected one', () => {
     show([thread('a', 'Fix tests')])
@@ -416,37 +450,21 @@ describe('the open thread', () => {
 })
 
 describe('row marks', () => {
-  it("names every card's branch: its own worktree's, with the branch icon, else its project folder's; none without Git", async () => {
-    const status = vi.fn()
+  it('a card never names its branch, so one with nothing else for its lower line has none', async () => {
     const heads = vi.fn(async (_request: GitHeadsRequest): Promise<GitHeadsResult> => ({
-      projects: { repo: { repo: true, branch: 'main' }, plain: { repo: false, branch: null } },
-      threads: {
-        own: { own: true, branch: 'mousse/fix-parser', generation: 0, lifecycle: 'ready' },
-        unmade: { project: true }
-      }
+      projects: { repo: { repo: true, branch: 'main' } },
+      threads: { own: { own: true, branch: 'mousse/fix-parser', generation: 0, lifecycle: 'ready' } }
     }))
-    Object.assign((window as unknown as { mousse: Record<string, unknown> }).mousse, { git: { heads, status } })
+    Object.assign((window as unknown as { mousse: Record<string, unknown> }).mousse, { git: { heads, status: vi.fn() } })
     const settle = () => act(async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0)) })
-    const card = (id: string) => host.querySelector(`.threads-sidebar-card[data-thread-id="${id}"] .threads-sidebar-card-sub`)
     show([
       thread('own', 'Fix parser', { projectId: 'repo', worktreeEnabled: true }),
-      thread('folder', 'Docs', { projectId: 'repo', worktreeEnabled: false }),
-      thread('unmade', 'New', { projectId: 'repo' })
+      thread('folder', 'Docs', { projectId: 'repo', worktreeEnabled: false })
     ], { view: 'threads', active: 'own', projects: [project('repo', 'Repo')] })
     await settle()
-    expect(card('own')?.textContent).toBe('mousse/fix-parser')
-    expect(card('own')?.querySelector('.threads-sidebar-branch-icon')).not.toBeNull()
-    expect(card('folder')?.textContent).toBe('main')
-    expect(card('folder')?.querySelector('.threads-sidebar-branch-icon')).not.toBeNull()
-    expect(card('folder')?.querySelector('[aria-label="Own worktree"]')).toBeNull()
-    expect(card('unmade')?.textContent).toBe('main')
-    expect(heads).toHaveBeenCalledWith({ projectIds: ['repo'], threadIds: expect.arrayContaining(['own', 'unmade']) })
-    expect(status).not.toHaveBeenCalled()
-
-    show([thread('plain', 'Notes', { projectId: 'plain' })], { view: 'threads', active: 'plain', projects: [project('plain', 'Plain')] })
-    await settle()
-    // Nothing to name: the card has no lower line.
-    expect(card('plain')).toBeNull()
+    expect(host.querySelector('.threads-sidebar-card[data-thread-id="own"]')).not.toBeNull()
+    expect(host.querySelector('.threads-sidebar-card .threads-sidebar-card-sub')).toBeNull()
+    expect(host.querySelector('.threads-sidebar-card')?.textContent).not.toContain('mousse/fix-parser')
   })
 
   it('gives a title a tooltip only when it does not fit', () => {

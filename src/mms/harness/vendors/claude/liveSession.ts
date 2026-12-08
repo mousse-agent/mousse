@@ -4,6 +4,7 @@ import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../../idleCloseFromEnv
 import type { Query, SDKMessage, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { observeRateLimit, RejectedWindows } from './usageLimit'
 import type { SpawnedRoot } from '../../stopProcesses'
+import { providerTaskCommand, providerTaskKind, type ProviderBackgroundTask } from '../../../../shared/backgroundWork'
 
 /**
  * Claude threads run on a long-lived query (issue #142): the prompt is a queue-backed iterable that
@@ -97,6 +98,12 @@ export const DEFAULT_LIVE_TIMINGS: LiveTimings = {
   lateSteerStandInMs: LATE_STEER_STAND_IN_MS
 }
 
+/**
+ * How many `interruptTimeoutMs` a task whose stop Claude took stays `stopping` without Claude reporting it ended, before
+ * its Stop is offered again (30 s by default).
+ */
+const STOP_REPORT_WAIT_FACTOR = 3
+
 /** A query's Claude Code as the SDK reported it at spawn: its pid and when Mousse heard of it (`noteClaudeQuerySpawn`). */
 type ClaudeSpawn = { pid: number; spawnedAt: number; windowsTree?: WindowsProviderTree }
 const SPAWNED = new WeakMap<object, () => ClaudeSpawn | undefined>()
@@ -189,6 +196,12 @@ export class PromptQueue implements AsyncIterable<SDKUserMessage> {
   }
 }
 
+/**
+ * How many tool calls' commands, and tasks' starts beyond those still listed, a session remembers. Best effort: a
+ * foreground command moved to the background after more than this many other tasks started has no command or time.
+ */
+const LAUNCH_MEMORY = 64
+
 /** A task Claude started in the background, as the roster names it. */
 interface BackgroundTask {
   description?: string
@@ -221,6 +234,8 @@ const DISCARDED = Symbol('discarded')
  */
 export class BackgroundObligations {
   private readonly tasks = new Map<string, BackgroundTask>()
+  /** The tasks Claude's latest roster names (REPLACE semantics), less those whose notification came since: still running. */
+  private readonly running = new Set<string>()
   private readonly consumers = new Map<string, unknown>()
   /**
    * `CARRIED` tasks whose wake may never come: a cut-off wake was assigned them, and Claude may have handed
@@ -257,9 +272,32 @@ export class BackgroundObligations {
     return this.tasks.get(taskId)?.description
   }
 
-  /** The roster after a change. Adds the tasks it names; never removes one. Returns whether the set grew. */
+  /**
+   * Every task, oldest first, as the app lists it. One Claude no longer lists, or whose notification came, has
+   * finished (`ended`): it stays an obligation until its result is read.
+   */
+  list(): ProviderBackgroundTask[] {
+    return [...this.tasks].map(([id, task]) => ({
+      id,
+      kind: providerTaskKind(task.type),
+      description: task.description ?? '',
+      ...(this.running.has(id) ? {} : { ended: true as const })
+    }))
+  }
+
+  /** The task finished: its notification came, whatever the roster said last. */
+  ended(taskId: string): void {
+    this.running.delete(taskId)
+  }
+
+  /**
+   * The roster after a change. Adds the tasks it names; never removes one, but one it no longer names has finished
+   * (`list`). Returns whether the set grew.
+   */
   observeRoster(tasks: ReadonlyArray<{ task_id: string; task_type?: string; description?: string; ambient?: boolean }>): boolean {
     let grew = false
+    this.running.clear()
+    for (const task of tasks) if (!task.ambient) this.running.add(task.task_id)
     for (const task of tasks) {
       if (task.ambient || this.tasks.has(task.task_id)) continue
       this.tasks.set(task.task_id, { description: task.description, type: task.task_type })
@@ -651,6 +689,8 @@ export class LiveRun {
 export interface LiveSessionHooks {
   /** The thread's set of obligations became non-empty (`true`) or empty. */
   backgroundWork(active: boolean): void
+  /** The obligations' tasks changed (empty once none is left): what each is, for the app to list by name. */
+  backgroundTasks?(tasks: ProviderBackgroundTask[]): void
   /** Claude started a turn of its own: `taskIds` finished and nobody was waiting for them. */
   continuationStarted(run: LiveRun, info: { id: string; taskIds: string[]; summaries: string[]; tasks: Array<{ taskId: string; description?: string }> }): void
   /**
@@ -668,7 +708,7 @@ export interface LiveSessionHooks {
    * The session sent the process SIGTERM itself (`terminate`): the owner kills it with everything it started if it is
    * still running after the grace, as after Stop.
    */
-  reap?(target: ClaudeProcess): void
+  reap?(target: ClaudeProcess): Promise<boolean> | undefined
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
@@ -753,6 +793,7 @@ export class LiveSession<Turn = unknown> {
   /** What the owner keyed this query on (model, folder, instructions...); the service compares it. */
   meta: Record<string, unknown> & { hardParts?: readonly unknown[] } = {}
   private query: Query | undefined
+  private readonly helpersToStop = new Set<string>()
   private readonly runs: LiveRun[] = []
   private continuation: LiveRun | undefined
   /** Continuations nobody has taken yet, oldest first. */
@@ -782,7 +823,7 @@ export class LiveSession<Turn = unknown> {
   /** The next close ends the process with SIGTERM rather than by closing its input (`terminate`). */
   private abrupt = false
   /** The session signalled its process and handed it to `hooks.reap`; the owner does not reap it again. */
-  reaped = false
+  reaping: Promise<boolean> | undefined
   private cancelWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
   private readonly noticeTimers = new Set<ReturnType<typeof setTimeout>>()
   private idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -790,6 +831,20 @@ export class LiveSession<Turn = unknown> {
   /** When the process first had background work to wait for; the cap counts from here and activity does not move it. */
   private capTimer: ReturnType<typeof setTimeout> | undefined
   private reportedBackground = false
+  /** Tasks whose stop the person asked for and Claude has not yet reported (`stopTask`). */
+  private readonly stopping = new Set<string>()
+  /** When each of those is offered again if Claude has not reported it by then. */
+  private readonly stopWaits = new Map<string, ReturnType<typeof setTimeout>>()
+  /** The task list last reported to `hooks.backgroundTasks`, as JSON; empty when none was. */
+  private reportedTasks = '[]'
+  /** The latest tool calls that carry a command (Bash, Monitor), by call id, with when Claude asked for them; bounded. */
+  private readonly callCommands = new Map<string, { command: string | undefined; at: number }>()
+  /**
+   * What started each task (`task_started` names its call): the call's command and when it began. Every task's, a
+   * foreground one's too, since Claude may move a running command to the background later. Bounded, keeping the tasks
+   * still listed.
+   */
+  private readonly launches = new Map<string, { command?: string; startedAt: string }>()
   lastUsed = Date.now()
 
   constructor(
@@ -1540,6 +1595,17 @@ export class LiveSession<Turn = unknown> {
     return this.query ? Promise.resolve(this.query.interrupt()).then(() => undefined) : Promise.resolve()
   }
 
+  async stopHelpers(tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> {
+    const query = this.query
+    if (!query || this.dead) return
+    const stops = tasks.flatMap(({ callId, taskId }) => {
+      if (taskId) return [query.stopTask(taskId)]
+      this.helpersToStop.add(callId)
+      return []
+    })
+    await Promise.all(stops)
+  }
+
   // ---- stream ----
 
   private async pump(query: Query): Promise<void> {
@@ -1582,6 +1648,8 @@ export class LiveSession<Turn = unknown> {
       return
     }
     if (message.type !== 'stream_event' && message.type !== 'assistant' && message.type !== 'user') return
+    // Any agent's call, a background agent's too: its task may outlive the turn that asked for it.
+    if (message.type === 'assistant') this.noteCalls(message)
     const echoed = echoedIds(message)
     const owner = echoed.length ? this.ownerOf(echoed) : undefined
     // A frame that names a message of ours belongs to its run, or to no one once that run is over. Then so does the rest
@@ -1734,8 +1802,42 @@ export class LiveSession<Turn = unknown> {
     return [...owners].reverse().find((run) => !run.abandoned && !run.settled) ?? owners[owners.length - 1]
   }
 
+  /** Remembers the command of each tool call that has one, for the task Claude may start for it (`noteLaunch`). */
+  private noteCalls(message: SDKMessage & { type: 'assistant' }): void {
+    const content = (message.message as { content?: unknown } | undefined)?.content
+    if (!Array.isArray(content)) return
+    for (const block of content) {
+      if (!isRecord(block) || block.type !== 'tool_use' || typeof block.id !== 'string' || !isRecord(block.input)) continue
+      if (typeof block.input.command !== 'string' || this.callCommands.has(block.id)) continue
+      this.callCommands.set(block.id, { command: providerTaskCommand(block.input.command), at: Date.now() })
+      for (const id of this.callCommands.keys()) {
+        if (this.callCommands.size <= LAUNCH_MEMORY) break
+        this.callCommands.delete(id)
+      }
+    }
+  }
+
+  /** A task started: what its call ran, and since when (the call's time, as the task starts some seconds into it). */
+  private noteLaunch(taskId: string, callId: unknown): void {
+    const call = typeof callId === 'string' ? this.callCommands.get(callId) : undefined
+    this.launches.set(taskId, { ...(call?.command ? { command: call.command } : {}), startedAt: new Date(call?.at ?? Date.now()).toISOString() })
+    for (const id of this.launches.keys()) {
+      if (this.launches.size <= LAUNCH_MEMORY) break
+      if (!this.obligations.has(id)) this.launches.delete(id)
+    }
+  }
+
   private routeSystem(message: SDKMessage & { type: 'system' }): void {
     const frame = message as unknown as Record<string, unknown>
+    if (frame.subtype === 'task_started' && typeof frame.task_id === 'string' && !this.launches.has(frame.task_id)) {
+      this.noteLaunch(frame.task_id, frame.tool_use_id)
+      if (this.obligations.has(frame.task_id)) this.reportTasks(this.currentTasks())
+    }
+    if (frame.subtype === 'task_started' && typeof frame.tool_use_id === 'string' && typeof frame.task_id === 'string' && this.helpersToStop.delete(frame.tool_use_id)) {
+      this.stopHelpers([{ callId: frame.tool_use_id, taskId: frame.task_id }]).catch((error: unknown) => {
+        this.hooks.notice?.(`The model changed, but Claude Code could not stop a subagent. ${error instanceof Error ? error.message : String(error)}`)
+      })
+    }
     if (frame.subtype === 'init' && Array.isArray(frame.capabilities)) this.cancelQueuedSupported = frame.capabilities.includes('interrupt_cancel_queued_v1')
     if (frame.subtype === 'background_tasks_changed' && Array.isArray(frame.tasks)) {
       const tasks = (frame.tasks as unknown[]).filter(isRecord).filter((task) => typeof task.task_id === 'string') as Array<{
@@ -1745,11 +1847,18 @@ export class LiveSession<Turn = unknown> {
         ambient?: boolean
       }>
       if (this.obligations.observeRoster(tasks)) this.backgroundChanged()
+      // A task the roster no longer names has finished: its line says so.
+      else this.reportTasks(this.currentTasks())
       return
     }
     if (frame.subtype === 'task_notification' && typeof frame.task_id === 'string') {
-      if (typeof frame.tool_use_id === 'string') this.reportTaskEnd(frame.tool_use_id, frame.task_id, frame)
+      if (typeof frame.tool_use_id === 'string') {
+        this.helpersToStop.delete(frame.tool_use_id)
+        this.reportTaskEnd(frame.tool_use_id, frame.task_id, frame)
+      }
+      this.obligations.ended(frame.task_id)
       this.routeNotification(frame.task_id, typeof frame.summary === 'string' ? frame.summary : '', typeof frame.status === 'string' ? frame.status : '')
+      this.reportTasks(this.currentTasks())
     }
     // A task's start and end name the call that spawned it: the run that owns the frames shows them on its row.
     // With no owner the frame is dropped (the call's row was closed when its turn settled).
@@ -2182,6 +2291,7 @@ export class LiveSession<Turn = unknown> {
       this.reportedBackground = active
       this.hooks.backgroundWork(active)
     }
+    this.reportTasks(this.currentTasks())
     if (active && !this.capTimer) {
       this.capTimer = setTimeout(() => this.onCap(), this.timings.maxPinMs)
       this.capTimer.unref?.()
@@ -2205,6 +2315,66 @@ export class LiveSession<Turn = unknown> {
   private touch(): void {
     this.lastUsed = Date.now()
     if (!this.busy) this.armIdle()
+  }
+
+  /**
+   * The obligations' tasks. Those still running can be stopped one by one when this Claude Code can (`stopTask`); one
+   * whose stop Claude took is `stopping` until it reports the outcome, and is not offered again.
+   */
+  private currentTasks(): ProviderBackgroundTask[] {
+    const tasks = this.obligations.list()
+    for (const id of this.stopping) if (!tasks.some((task) => task.id === id && !task.ended)) this.stopping.delete(id)
+    const canStop = typeof this.stopTaskOf() === 'function'
+    return tasks.map((listed) => {
+      const launch = this.launches.get(listed.id)
+      const task: ProviderBackgroundTask = launch ? { ...listed, ...launch } : listed
+      if (task.ended) return task
+      if (this.stopping.has(task.id)) return { ...task, stopping: true as const }
+      return canStop ? { ...task, stoppable: true as const } : task
+    })
+  }
+
+  private stopTaskOf(): ((taskId: string) => Promise<void>) | undefined {
+    const stopTask = (this.query as { stopTask?: unknown } | undefined)?.stopTask
+    return typeof stopTask === 'function' ? (stopTask as (taskId: string) => Promise<void>).bind(this.query) : undefined
+  }
+
+  /**
+   * The person stops one background task from the app, leaving the process and its other work running. True once
+   * Claude took the stop: the task is `stopping` until Claude reports it `stopped` (`routeNotification`), which ends its
+   * obligation. False when it is not a running task of this process, or this Claude Code cannot stop one task. Throws
+   * when Claude refuses the stop or does not answer within `interruptTimeoutMs`; the task then stays as it was.
+   */
+  async stopTask(taskId: string): Promise<boolean> {
+    const stopTask = this.stopTaskOf()
+    if (this.dead || !stopTask || !this.currentTasks().some((task) => task.id === taskId && task.stoppable)) return false
+    // Shown as stopping at once, so a second click sends nothing more while the first is on its way.
+    this.stopping.add(taskId)
+    this.reportTasks(this.currentTasks())
+    try {
+      await this.bounded(Promise.resolve(stopTask(taskId)))
+    } catch (error) {
+      this.stopping.delete(taskId)
+      this.reportTasks(this.currentTasks())
+      throw error instanceof CancelTimedOut ? new Error('Claude Code did not answer the stop in time.') : error
+    }
+    // Claude took it but may never report the task ended: its Stop comes back after a while, rather than never.
+    clearTimeout(this.stopWaits.get(taskId))
+    const timer = setTimeout(() => {
+      this.stopWaits.delete(taskId)
+      if (!this.dead && this.stopping.delete(taskId)) this.reportTasks(this.currentTasks())
+    }, this.timings.interruptTimeoutMs * STOP_REPORT_WAIT_FACTOR)
+    timer.unref?.()
+    this.stopWaits.set(taskId, timer)
+    return true
+  }
+
+  /** Tells the owner the tasks when they differ from what it was last told. */
+  private reportTasks(tasks: ProviderBackgroundTask[]): void {
+    const key = JSON.stringify(tasks)
+    if (key === this.reportedTasks) return
+    this.reportedTasks = key
+    this.hooks.backgroundTasks?.(tasks)
   }
 
   /** The longest background work may stay owed has passed, however active the process was: it is released. */
@@ -2281,12 +2451,14 @@ export class LiveSession<Turn = unknown> {
     this.continuation = undefined
     this.unclaimed.length = 0
     this.cursor = undefined
+    this.helpersToStop.clear()
     // The obligations belonged to this process: they end with it, and the thread is evaluated again.
     const had = this.obligations.clear()
     if (had || this.reportedBackground) {
       this.reportedBackground = false
       this.hooks.backgroundWork(false)
     }
+    this.reportTasks([])
     this.hooks.ended(reason)
   }
 
@@ -2298,10 +2470,7 @@ export class LiveSession<Turn = unknown> {
   private terminate(): void {
     const target = this.query ? claudeQueryProcess(this.query) : undefined
     if (target?.terminate?.()) {
-      if (this.hooks.reap) {
-        this.reaped = true
-        this.hooks.reap(target)
-      }
+      this.reaping = this.hooks.reap?.(target)
       return
     }
     console.warn('[claude-live] could not signal Claude Code; its input is closed instead, and a queued message may start before it exits', {
