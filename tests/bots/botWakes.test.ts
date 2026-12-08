@@ -641,6 +641,19 @@ describe('a wake-up with nothing to say', () => {
     expect(chatOf(f, botId).find((message) => message.id === 'bm_old')?.text).toBe('Killed.')
   })
 
+  // A model told once to end a work report with [ASK_COMPLETE] may write it on a wake-up too: it never shows or is kept.
+  it('a wake-up reply that ends with [ASK_COMPLETE] on its own line posts and journals the reply without it', async () => {
+    const { row } = await wakeUp()
+    const { payload } = await start(f, row.id)
+    const text = 'The audit is done. All 6 test files pass.\n\nFull audit: [Audit PRs](mousse://thread/t-audit)\n\n[ASK_COMPLETE]\n'
+    await finish(f, payload, 'completed', { text })
+    const expected = 'The audit is done. All 6 test files pass.\n\nFull audit: [Audit PRs](mousse://thread/t-audit)'
+    const posted = postedBy(row.id)
+    expect(posted.map((message) => message.text)).toEqual([expected])
+    expect(f.journal.find((entry) => entry.sourceKey === `bm:${posted[0]!.id}`)?.text).toBe(expected)
+    expect(f.journal.some((entry) => entry.text.includes('ASK_COMPLETE'))).toBe(false)
+  })
+
   it("an owner's own turn is never silenced, and never shows the marker", async () => {
     const turn = await chat('Stop the build', 'm3')
     await finish(f, turn.payload, 'completed', { text: 'Killed. [SILENT]' })

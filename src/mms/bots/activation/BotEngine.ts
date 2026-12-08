@@ -4151,7 +4151,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ] : []),
       ...(workSource?.threadId ? [`Read the work thread ${workSource.threadId} for any findings that are missing.`] : []),
       'Lead with the answer in your own words. You own this reply, so speak as yourself and omit the work handoff and routine status.',
-      'If your reply fully resolves the owner request, end it with [ASK_COMPLETE] on its own line. Leave that line out if work remains or you need anything further from the owner.'
+      `If your reply fully resolves the owner request, end it with ${ASK_COMPLETE_MARKER} on its own line. Leave that line out if work remains or you need anything further from the owner.`
     ])}` : this.promptNow(row, dispatch)
     const prompt = input.startsWith('/') ? ` ${input}` : input
     // A compact chat's system text keeps one line on turns its owner did not start: such a turn (a wake-up, a notice,
@@ -8048,8 +8048,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       !this.store.messagesForAsk(ask.id).some((message) => message.activationId === row.id))
     // The runtime's placeholder never reaches the chat, whichever way the reply arrives (`withoutRuntimePlaceholder`).
     if (text) text = withoutRuntimePlaceholder(text).text
-    const completion = workReply && text?.match(/(?:^|\r?\n)\[ASK_COMPLETE\]\s*$/)
-    if (completion && text) text = text.slice(0, completion.index)
+    // The ask-complete marker never shows, on any turn: a model that saw it asked for once may write it on a wake-up or
+    // a notice too. Only the reply that carries work's report counts it as the owner's ask done (`readAskComplete`).
+    const askComplete = text ? readAskComplete(text) : undefined
+    if (askComplete) text = askComplete.text
+    const completion = Boolean(workReply && askComplete?.complete)
     // A chat turn that handed work off and says its one line twice (before the work_start call and after it) says it
     // once. Any other reply is posted as written.
     const handedOff = row.lane === 'chat' && chips.some((chip) => WORK_STARTED_CHIPS.has(chip.text))
@@ -16555,6 +16558,23 @@ export function withoutRuntimePlaceholder(text: string): { text: string; cut: bo
   const paragraphs = text.trim().split(/\n\s*\n/)
   const kept = paragraphs.filter((paragraph) => !RUNTIME_PLACEHOLDER_PATTERN.test(paragraph.trim()))
   return kept.length < paragraphs.length ? { text: kept.join('\n\n').trim(), cut: true } : { text, cut: false }
+}
+
+/** The line a reply that carries work's report ends with when it fully resolves the owner's ask. */
+export const ASK_COMPLETE_MARKER = '[ASK_COMPLETE]'
+
+/** A line that is the marker alone, in any case, with surrounding spaces. */
+const ASK_COMPLETE_LINE = /^[ \t]*\[ask_complete\][ \t]*$/i
+
+/**
+ * A bot's reply without the ask-complete marker (`ASK_COMPLETE_MARKER`): every line that is the marker alone goes,
+ * wherever it stands. `complete` says the reply ended with it, which is the signal.
+ */
+export function readAskComplete(text: string): { text: string; complete: boolean } {
+  const lines = text.split(/\r?\n/)
+  if (!lines.some((line) => ASK_COMPLETE_LINE.test(line))) return { text, complete: false }
+  const complete = ASK_COMPLETE_LINE.test(lines.filter((line) => line.trim()).at(-1) ?? '')
+  return { text: lines.filter((line) => !ASK_COMPLETE_LINE.test(line)).join('\n').replace(/\n{3,}/g, '\n\n').trim(), complete }
 }
 
 /** The runtime's placeholder as a whole paragraph, in any case, with or without its full stop. */
