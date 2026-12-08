@@ -91,13 +91,18 @@ function SaveAs({ name, save, shown, failureText }: { name: string; save: SaveFi
       (error: unknown) => showToast({ key: 'handed-file-saved', tone: 'error', message: failureText?.(error) || ipcErrorLine(error) || `Couldn’t save ${name}.` })
     ).finally(() => { setSaving(false); setProgress(undefined) })
   }
+  // Screen readers hear the progress in quarter steps; a progressbar's value changes are not announced by themselves.
+  const spoken = progress === undefined ? '' : `Saving ${name}, ${Math.floor(progress * 4) * 25}%`
   return (
-    <button type="button" className="settings-btn handed-file-save" disabled={saving} aria-busy={saving} onClick={run}>
-      {!saving ? <Download size={14} aria-hidden />
-        : progress === undefined ? <Loader2 size={14} className="spin" aria-hidden />
-        : <ProgressRing value={progress} label={`Saving ${name}`} />}
-      Save as…
-    </button>
+    <>
+      <button type="button" className="settings-btn handed-file-save" disabled={saving} aria-busy={saving} onClick={run}>
+        {!saving ? <Download size={14} aria-hidden />
+          : progress === undefined ? <Loader2 size={14} className="spin" aria-hidden />
+          : <ProgressRing value={progress} label={`Saving ${name}`} />}
+        Save as…
+      </button>
+      <span className="sr-only" role="status" aria-live="polite">{spoken}</span>
+    </>
   )
 }
 
