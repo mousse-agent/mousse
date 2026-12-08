@@ -155,7 +155,7 @@ export class PrivateSources {
         })
         return {
           snapshot: () => lists.snapshot(),
-          watch: (listener, onError) => lists.watch(() => listener({ snapshot: true }), onError)
+          watch: (listener, onError) => lists.watch((value) => listener({ snapshot: true, value }), onError)
         }
       }
       case 'channel':

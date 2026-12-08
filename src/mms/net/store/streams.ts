@@ -782,6 +782,8 @@ export class SqliteStreamStore implements StreamStore {
     const initial = this.row(stream)
     if (initial.kind === 'space.meta') fail('forbidden', 'Meta history cannot be truncated.')
     if (throughSeq > initial.head) fail('bad_request', 'Retention exceeds stream head.')
+    let retained = Number(initial.retained)
+    let blobRefsDrained = false
     // Tombstones precede physical removal. Each bounded deletion also moves
     // retention so a crash never advertises a readable missing prefix.
     for (;;) {
@@ -792,6 +794,8 @@ export class SqliteStreamStore implements StreamStore {
         )
         .all(r.active_generation, r.epoch, throughSeq) as Row[]
       if (!records.length) break
+      const lastBatch = records.length < 200
+      const nextRetained = lastBatch ? throughSeq : Number(records.at(-1)!.seq)
       this.db.transaction(() => {
         for (const record of records) {
           this.db.charge(options?.forgetIds ? 1 : 2)
@@ -811,25 +815,35 @@ export class SqliteStreamStore implements StreamStore {
             .prepare('DELETE FROM net_records WHERE generation=? AND epoch=? AND seq=?')
             .run(r.active_generation, r.epoch, record.seq)
         }
-        this.removeDeadBlobRefs(stream, STORE_TXN_MAX_ROWS - records.length * 2 - 1)
+        const blobLimit = Math.max(0, STORE_TXN_MAX_ROWS - this.db.transactionUsage.rows - 1)
+        const removedBlobs = blobLimit > 0 ? this.removeDeadBlobRefs(stream, blobLimit) : 0
+        if (lastBatch && blobLimit > 0 && removedBlobs < blobLimit) blobRefsDrained = true
         this.db.charge(1)
         this.db.database
           .prepare('UPDATE net_streams SET retained=max(retained,?) WHERE id=?')
-          .run(records.at(-1)!.seq, stream)
+          .run(nextRetained, stream)
+      })
+      retained = Math.max(retained, nextRetained)
+      if (lastBatch) break
+    }
+    if (retained < throughSeq) {
+      this.db.transaction(() => {
+        this.db.charge(1)
+        this.db.database
+          .prepare('UPDATE net_streams SET retained=max(retained,?) WHERE id=?')
+          .run(throughSeq, stream)
       })
     }
-    this.db.transaction(() => {
-      this.db.charge(1)
-      this.db.database
-        .prepare('UPDATE net_streams SET retained=max(retained,?) WHERE id=?')
-        .run(throughSeq, stream)
-    })
     // The caller owns this stream's history, so no peer can replay an id into it: the identities
     // of records that are gone need no tombstone, and the ones kept earlier are released.
     if (options?.forgetIds) {
       const epoch = this.row(stream).epoch
-      while (
-        this.db.transaction(() => {
+      const hasEventIds = (): boolean =>
+        this.db.database
+          .prepare('SELECT 1 FROM net_event_ids WHERE stream=? AND (epoch<? OR seq<=?) LIMIT 1')
+          .get(stream, epoch, throughSeq) !== undefined
+      while (hasEventIds()) {
+        const deleted = this.db.transaction(() => {
           const rows = this.db.database
             .prepare(
               'SELECT rowid FROM net_event_ids WHERE stream=? AND (epoch<? OR seq<=?) LIMIT 200'
@@ -839,15 +853,22 @@ export class SqliteStreamStore implements StreamStore {
           for (const row of rows)
             this.db.database.prepare('DELETE FROM net_event_ids WHERE rowid=?').run(row.rowid!)
           return rows.length
-        }) > 0
-      ) {
-        /* bounded progress */
+        })
+        if (deleted < 200) break
       }
     }
     // A single event may hold many blob references. Drain the remaining dead
     // rows in bounded transactions, retaining references to archived history.
-    while (this.db.transaction(() => this.removeDeadBlobRefs(stream, STORE_TXN_MAX_ROWS)) > 0) {
-      /* bounded progress */
+    if (!blobRefsDrained) {
+      const hasBlobRefs =
+        this.db.database
+          .prepare('SELECT 1 FROM net_blob_refs WHERE stream=? LIMIT 1')
+          .get(stream) !== undefined
+      if (hasBlobRefs) {
+        while (this.db.transaction(() => this.removeDeadBlobRefs(stream, STORE_TXN_MAX_ROWS)) > 0) {
+          /* bounded progress */
+        }
+      }
     }
   }
   getById(stream: StreamId, id: EventId): StoredRecord | undefined {

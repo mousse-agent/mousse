@@ -99,17 +99,46 @@ export class Reconciler {
     const now = this.now()
     const credentials = this.credentials
     const botResults = this.botResults
+    // Share the non-terminal runs snapshot across rules when earlier rules made no run changes.
+    let nonTerminal: RunRecord[] | null = null
+    const listNonTerminal = (): RunRecord[] => (nonTerminal ??= this.store.listNonTerminalRuns())
+    const invalidateNonTerminal = (): void => {
+      nonTerminal = null
+    }
     // Rules run in SPEC order; object literal members evaluate left to right.
+    const expiredLeases = this.rule('expired_leases', [], () => this.expiredLeases(now))
+    const staleRuns = this.rule('stale_runs', [], () => {
+      const repaired = this.staleRuns(now, listNonTerminal())
+      if (repaired.length) invalidateNonTerminal()
+      return repaired
+    })
+    const forcedInterrupts = this.rule('forced_interrupts', [], () => {
+      const repaired = this.forcedInterrupts(now, listNonTerminal())
+      if (repaired.length) invalidateNonTerminal()
+      return repaired
+    })
+    const botDelivered = botResults ? this.rule('bot_results', [], botResults) : undefined
+    const wakes = this.rule('wakes', { wakes: [], steers: [], cancelled: [], restored: [] }, () => {
+      const report = wakeThreads(this.store, this.outbox, this.capabilitiesFor, now, this.awaitsAnswer)
+      if (report.wakes.length || report.cancelled.length) invalidateNonTerminal()
+      return report
+    })
+    const queued = this.rule('queued_starts', { queuedStarts: [], strandedCancelled: [] }, () =>
+      this.queuedStarts(now, listNonTerminal())
+    )
+    const outcomeUnknownTools = this.rule('tools_on_terminal_runs', [], () => this.toolsOnTerminalRuns(now))
+    const prunedCredentials = credentials
+      ? this.rule('prune_credentials', 0, () => credentials.pruneExpired())
+      : undefined
     return {
-      expiredLeases: this.rule('expired_leases', [], () => this.expiredLeases(now)),
-      staleRuns: this.rule('stale_runs', [], () => this.staleRuns(now)),
-      forcedInterrupts: this.rule('forced_interrupts', [], () => this.forcedInterrupts(now)),
-      ...(botResults ? { botResults: this.rule('bot_results', [], botResults) } : {}),
-      wakes: this.rule('wakes', { wakes: [], steers: [], cancelled: [], restored: [] }, () =>
-        wakeThreads(this.store, this.outbox, this.capabilitiesFor, now, this.awaitsAnswer)),
-      ...this.rule('queued_starts', { queuedStarts: [], strandedCancelled: [] }, () => this.queuedStarts(now)),
-      outcomeUnknownTools: this.rule('tools_on_terminal_runs', [], () => this.toolsOnTerminalRuns(now)),
-      ...(credentials ? { prunedCredentials: this.rule('prune_credentials', 0, () => credentials.pruneExpired()) } : {})
+      expiredLeases,
+      staleRuns,
+      forcedInterrupts,
+      ...(botResults ? { botResults: botDelivered } : {}),
+      wakes,
+      ...queued,
+      outcomeUnknownTools,
+      ...(credentials ? { prunedCredentials } : {})
     }
   }
 
@@ -153,18 +182,13 @@ export class Reconciler {
 
   /** Rule 1: an expired lease on a running effect → pending (or failed when exhausted). */
   private expiredLeases(now: string): string[] {
-    return this.store.db.transaction(() => {
-      const ids = this.outbox.reclaimExpired(now)
-      for (const effectId of ids) {
-        const effect = this.outbox.get(effectId)!
-        this.store.appendEvent({
-          threadId: effect.threadId,
-          runId: effect.runId,
-          type: 'reconcile.expired_lease',
-          payload: { effectId, status: effect.status, attempts: effect.attempts }
-        })
-      }
-      return ids
+    return this.outbox.reclaimExpired(now, (effect) => {
+      this.store.appendEvent({
+        threadId: effect.threadId,
+        runId: effect.runId,
+        type: 'reconcile.expired_lease',
+        payload: { effectId: effect.effectId, status: effect.status, attempts: effect.attempts }
+      })
     })
   }
 
@@ -173,12 +197,12 @@ export class Reconciler {
    * than its silence window (`staleAfterMs`) → `interrupted` by `provider`, error
    * `no terminal event`.
    */
-  private staleRuns(now: string): string[] {
+  private staleRuns(now: string, nonTerminal: readonly RunRecord[]): string[] {
     const nowMs = Date.parse(now)
     const repaired: string[] = []
-    const candidates = this.store
-      .listNonTerminalRuns()
-      .filter((run) => run.status === 'running' || run.status === 'finalizing')
+    const candidates = nonTerminal.filter(
+      (run) => run.status === 'running' || run.status === 'finalizing'
+    )
     for (const run of candidates) {
       const lastSign = run.heartbeatAt ?? run.startedAt ?? run.requestedAt
       if (nowMs - Date.parse(lastSign) <= this.staleAfterMs(run)) continue
@@ -202,9 +226,9 @@ export class Reconciler {
    * Rule 3: a run with `stopRequested` whose latest `turn.interrupt` effect is terminal (or that has
    * none) for more than 10 s while the run is still non-terminal → `interrupted` by `user`.
    */
-  private forcedInterrupts(now: string): string[] {
+  private forcedInterrupts(now: string, nonTerminal: readonly RunRecord[]): string[] {
     const repaired: string[] = []
-    for (const run of this.store.listNonTerminalRuns()) {
+    for (const run of nonTerminal) {
       if (!run.outcome?.stopRequested) continue
       const interrupt = this.outbox
         .listForRun(run.runId)
@@ -265,10 +289,13 @@ export class Reconciler {
    * (`reconcile.cancelled_stranded_run`). Queue items and wake or integration runs are left to
    * their own recovery (`strandedQueuedRuns`).
    */
-  private queuedStarts(now: string): { queuedStarts: string[]; strandedCancelled: string[] } {
+  private queuedStarts(
+    now: string,
+    nonTerminal: readonly RunRecord[]
+  ): { queuedStarts: string[]; strandedCancelled: string[] } {
     const queuedStarts: string[] = []
     const strandedCancelled: string[] = []
-    for (const { run, effectId, payload } of strandedQueuedRuns(this.store, this.outbox)) {
+    for (const { run, effectId, payload } of strandedQueuedRuns(this.store, this.outbox, nonTerminal)) {
       if (payload) {
         try {
           this.store.db.transaction(() => {

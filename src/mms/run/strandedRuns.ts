@@ -20,10 +20,14 @@ export interface StrandedQueuedRun {
  * Left to their owners: a queue item's send (`queueItemId`, re-drained by the message queue's own
  * recovery) and payloads of another kind (`wake`, `integration`: boot recovery settles those).
  */
-export function strandedQueuedRuns(store: RunStore, outbox: EffectOutbox): StrandedQueuedRun[] {
+export function strandedQueuedRuns(
+  store: RunStore,
+  outbox: EffectOutbox,
+  nonTerminal: readonly RunRecord[] = store.listNonTerminalRuns()
+): StrandedQueuedRun[] {
   const stranded: StrandedQueuedRun[] = []
   const busyThreads = new Map<string, boolean>()
-  for (const run of store.listNonTerminalRuns()) {
+  for (const run of nonTerminal) {
     if (run.status !== 'queued') continue
     const starts = outbox.listForRun(run.runId).filter((effect) => effect.kind === 'turn.start')
     const latest = starts.at(-1)

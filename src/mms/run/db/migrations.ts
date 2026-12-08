@@ -932,5 +932,21 @@ ALTER TABLE remote_subagents ADD COLUMN read_only INTEGER CHECK(read_only IS NUL
     sql: `
 ALTER TABLE daemon_epochs ADD COLUMN end_cause TEXT CHECK(end_cause IS NULL OR end_cause IN ('live','requested','crash','storage_full'));
 `
+  },
+  {
+    // Partial indexes for the 5-second reconciler queries: active/non-terminal runs, pending inbox rows,
+    // delivered inbox rows with a delivering effect, and started tool invocations. Keeps reconciler scans
+    // O(active) instead of scanning full run/inbox/tool history on the daemon's main thread.
+    version: 35,
+    sql: `
+CREATE INDEX runs_non_terminal ON runs(thread_id, ordinal)
+  WHERE status NOT IN ('completed','interrupted','failed','cancelled','uncertain');
+CREATE INDEX inbox_pending ON inbox(created_at)
+  WHERE status = 'pending';
+CREATE INDEX inbox_delivered_effect ON inbox(created_at)
+  WHERE status = 'delivered' AND delivered_by IS NOT NULL;
+CREATE INDEX tool_invocations_started ON tool_invocations(status)
+  WHERE status = 'started';
+`
   }
 ]

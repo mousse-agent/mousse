@@ -505,7 +505,7 @@ export class MmsListsSource {
    * lists as they were do not call it, and a change that only moves threads' last-update times calls it at most
    * once per `listsTimesIntervalMs`. Returns a function that stops watching.
    */
-  watch(changed: () => void, onError?: (error: unknown) => void): () => void {
+  watch(changed: (snapshot: ListsSnapshot) => void, onError?: (error: unknown) => void): () => void {
     const s = this.services
     this.watchers++
     this.chatsStale = true
@@ -535,7 +535,7 @@ export class MmsListsSource {
         held = undefined
         last = next
         lastShape = shape
-        changed()
+        changed(snapshot)
       } catch (error) {
         onError?.(error)
       }

@@ -29,7 +29,8 @@ export type RunPatch = Partial<
 >
 
 const TERMINAL_LIST = [...TERMINAL_RUN_STATUSES]
-const TERMINAL_PLACEHOLDERS = TERMINAL_LIST.map(() => '?').join(',')
+// SQL literals (not `?` parameters) so SQLite matches the partial index `runs_non_terminal` at prepare time.
+const TERMINAL_SQL = TERMINAL_LIST.map((status) => `'${status}'`).join(',')
 
 /**
  * Typed, synchronous data access for runs, attempts, receipts and thread events.
@@ -339,9 +340,9 @@ export class RunStore {
     return this.db.transaction(() => {
       const result = this.db
         .statement(
-          `UPDATE runs SET heartbeat_at = ? WHERE run_id = ? AND status NOT IN (${TERMINAL_PLACEHOLDERS})`
+          `UPDATE runs SET heartbeat_at = ? WHERE run_id = ? AND status NOT IN (${TERMINAL_SQL})`
         )
-        .run(now, runId, ...TERMINAL_LIST)
+        .run(now, runId)
       return Number(result.changes) === 1
     })
   }
@@ -407,17 +408,17 @@ export class RunStore {
   /** Whether the thread has a run that has not ended (queued, active, waiting or paused). */
   hasNonTerminalRun(threadId: string): boolean {
     return this.db
-      .statement(`SELECT 1 FROM runs WHERE thread_id = ? AND status NOT IN (${TERMINAL_PLACEHOLDERS}) LIMIT 1`)
-      .get(threadId, ...TERMINAL_LIST) !== undefined
+      .statement(`SELECT 1 FROM runs WHERE thread_id = ? AND status NOT IN (${TERMINAL_SQL}) LIMIT 1`)
+      .get(threadId) !== undefined
   }
 
   listNonTerminalRuns(): RunRecord[] {
     return this.db
       .statement(
-        `SELECT * FROM runs WHERE status NOT IN (${TERMINAL_PLACEHOLDERS})
+        `SELECT * FROM runs WHERE status NOT IN (${TERMINAL_SQL})
          ORDER BY thread_id, ordinal`
       )
-      .all(...TERMINAL_LIST)
+      .all()
       .map(toRun)
   }
 
@@ -430,10 +431,10 @@ export class RunStore {
     if (!ids.length) return []
     return this.db
       .statement(
-        `SELECT * FROM runs WHERE thread_id IN (SELECT value FROM json_each(?)) AND status NOT IN (${TERMINAL_PLACEHOLDERS})
+        `SELECT * FROM runs WHERE thread_id IN (SELECT value FROM json_each(?)) AND status NOT IN (${TERMINAL_SQL})
          ORDER BY thread_id, ordinal`
       )
-      .all(JSON.stringify(ids), ...TERMINAL_LIST)
+      .all(JSON.stringify(ids))
       .map(toRun)
   }
 

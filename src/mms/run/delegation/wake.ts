@@ -246,6 +246,46 @@ function wakeChain(store: RunStore, rows: ReadonlyArray<{ payload: unknown }>): 
  *   arrive as a wake run.
  * Pending wakes whose rows were all acknowledged first are cancelled.
  */
+/** Read-only check so an idle reconciler pass skips opening a write transaction when nothing failed. */
+function hasRestorableDeliveredRows(store: RunStore, outbox: EffectOutbox, now?: string): boolean {
+  const inbox = new Inbox(store)
+  for (const row of inbox.listDeliveredWithEffect()) {
+    const effect = outbox.get(row.deliveredBy!)
+    if (!effect) continue
+    const failure = deliveryFailure(store, effect, row)
+    if (!failure) continue
+    const flagged = (row.payload as { deliveryFailed?: unknown } | null)?.deliveryFailed === true
+    if (flagged) continue
+    const attempts = inbox.pendingCount(row.inboxId, row.threadId)
+    if (attempts > MAX_INBOX_REDELIVERIES) return true
+    if (now !== undefined && Date.parse(now) - Date.parse(failure.at) < redeliveryDelayMs(attempts)) continue
+    return true
+  }
+  return false
+}
+
+/** Read-only check so threads with quiet, waiting, or bot-parent pending rows skip opening a write transaction. */
+function hasWakeWork(
+  store: RunStore,
+  inbox: Inbox,
+  delegations: Delegations,
+  threadId: string,
+  capabilitiesFor: CapabilitiesFor | undefined,
+  awaitsAnswer?: AwaitsAnswer
+): boolean {
+  const pending = withoutBotParentRows(store, inbox.listPending(threadId))
+  if (pending.some(isRetiredInboxRow)) return true
+  const rows = deliverableRows(pending, awaitsAnswer?.(threadId) ?? false)
+  if (rows.length === 0) return false
+  if (store.getPausedRun(threadId)) return false
+  const active = store.getActiveRun(threadId)
+  if (!active) return !hasQueuedWake(store, threadId) && !rows.every(isQuietNoteRow)
+  if (active.outcome?.stopRequested) return false
+  const caps = capabilitiesFor?.(threadId) ?? null
+  if (!caps) return false
+  return steeredRows(rows, steerStrategy(caps, active), delegations).length > 0
+}
+
 export function wakeThreads(
   store: RunStore,
   outbox: EffectOutbox,
@@ -257,10 +297,13 @@ export function wakeThreads(
 ): WakeReport {
   const inbox = new Inbox(store)
   const delegations = new Delegations(store, inbox)
-  const restored = store.db.transaction(() => restoreUndeliveredRows(store, outbox, now))
+  const restored = hasRestorableDeliveredRows(store, outbox, now)
+    ? store.db.transaction(() => restoreUndeliveredRows(store, outbox, now))
+    : []
   const report: WakeReport = { wakes: [], steers: [], cancelled: cancelAcknowledgedWakes(store, outbox, now), restored }
   for (const threadId of inbox.listThreadsWithPending()) {
     if (onlyThreadId !== undefined && threadId !== onlyThreadId) continue
+    if (!hasWakeWork(store, inbox, delegations, threadId, capabilitiesFor, awaitsAnswer)) continue
     try {
       store.db.transaction(() => {
         // A bot subagent's result is the bot port's to deliver (`deliverBotResults`): never a wake or a steer here.
