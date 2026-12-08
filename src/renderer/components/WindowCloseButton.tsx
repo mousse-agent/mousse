@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react'
 
 /** A resize can end over the caption controls as the native window moves.
  * Only a click that began on Close may close a Linux window. */
-export function WindowCloseButton({ children, onClose }: { children: ReactNode; onClose: () => void }) {
+export function WindowCloseButton({ children, onClose, staleHover = false }: { children: ReactNode; onClose: () => void; staleHover?: boolean }) {
   const button = useRef<HTMLButtonElement>(null)
   const press = useRef<{ x: number; y: number; pointerId: number; released: boolean } | null>(null)
   const linux = window.mousse.platform === 'linux'
@@ -28,7 +28,7 @@ export function WindowCloseButton({ children, onClose }: { children: ReactNode; 
       clear()
     }
   }, [linux])
-  return <button ref={button} type="button" className="icon-btn icon-btn-titlebar titlebar-close" title="Close" aria-label="Close"
+  return <button ref={button} type="button" className={`icon-btn icon-btn-titlebar titlebar-close${staleHover ? ' titlebar-caption-stale' : ''}`} title="Close" aria-label="Close"
     onPointerDown={(event) => { press.current = event.button === 0 ? { x: event.clientX, y: event.clientY, pointerId: event.pointerId, released: false } : null }}
     onPointerLeave={() => { press.current = null }}
     onPointerCancel={() => { press.current = null }}

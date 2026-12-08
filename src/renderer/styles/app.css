@@ -346,6 +346,13 @@ html.platform-darwin .titlebar-left {
   color: white;
 }
 
+/* A caption button the window went away under (Minimize) is not hovered until the pointer moves again
+   (useStaleCaptionHover). */
+.icon-btn-titlebar.titlebar-caption-stale:hover:not(:disabled) {
+  background: none;
+  color: var(--text-secondary);
+}
+
 /* The conversation takes what the panel area leaves, at least 280px; the panel area's minimum keeps it
    within 60% of the workspace (lib/panelSplit.ts). */
 .sidebar {
