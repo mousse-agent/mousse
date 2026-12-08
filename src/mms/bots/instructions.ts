@@ -435,7 +435,7 @@ export function compactBotAllowedText(allowed: BotAllowed, lane: BotLane, browse
   const lines = ['What your owner allows now (it replaces anything said earlier)', `- Yes: ${yes.join(', ') || 'nothing more'}`, ...(no.length ? [`- No (ask first): ${no.join(', ')}`] : [])]
   if (allowed.sandboxLine && allowed.shell && !off('shell')) lines.push(allowed.sandboxLine)
   if (lane === 'chat') lines.push(`In the chat, ${workKinds(allowed.off, [], 'apps')} are for your work.`)
-  if (lane === 'chat' && allowed.threads && !off('threads')) lines.push('A job in one of your owner\'s projects goes to a thread there: thread_create kind "thread" with its projectId from thread_list.')
+  if (lane === 'chat' && !off('threads')) lines.push(`A job in one of your owner's projects goes to a thread there: thread_create kind "thread" with its projectId from thread_list.${allowed.threads ? '' : ' Ask for "use your threads" first.'}`)
   lines.push('Groups that name no permission need no asking; ask only for what is marked No.')
   return lines.join('\n')
 }

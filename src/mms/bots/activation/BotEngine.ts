@@ -192,9 +192,6 @@ import type { ChatMessage } from '../../../shared/types'
 import type { WebPictures } from '../../webPictures/WebPictures'
 import { BOT_COMPACTION_HOLD_MS, BotReloadAbort, BotRoomAbort, BotWallAbort, type BotBrowserHost, type BotTurnDispatcher, type BotTurnSteer, type PreparedBotTurn } from './dispatcher'
 
-/** A Mousse block that lets the turn end with no reply (`reply="if-needed"`); text people wrote has its tags defused. */
-const IF_NEEDED_BLOCK = /<mousse_(?:notice|message)\b[^>]*\breply="if-needed"/
-
 /**
  * The personal bot engine (PR 6 §4, unit 6c-1): one-time approval with the subset rule, manual
  * activations, and one dispatch per activation. A dispatch is written to `bots.db` first, then its
@@ -4142,9 +4139,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       'If your reply fully resolves the owner request, end it with [ASK_COMPLETE] on its own line. Leave that line out if work remains or you need anything further from the owner.'
     ])}` : this.promptNow(row, dispatch)
     const prompt = input.startsWith('/') ? ` ${input}` : input
-    // A compact chat's system text keeps one line on turns its owner did not start: such a turn gets the whole rule here,
-    // unless the owner edited the chat text, which then stands as they wrote it.
-    const ifNeeded = profile === 'compact' && row.lane === 'chat' && IF_NEEDED_BLOCK.test(prompt) && !this.wordsNow(definition).systemText?.chat ? BOT_IF_NEEDED_TURN_NOTE : undefined
+    // A compact chat's system text keeps one line on turns its owner did not start: such a turn (a notice, a wake-up,
+    // another bot's message: by how it started, never by what its text says) gets the whole rule here, unless the owner
+    // edited the chat text, which then stands as they wrote it.
+    const ifNeeded = profile === 'compact' && row.lane === 'chat' && !ownerChatTurn(row) && !this.wordsNow(definition).systemText?.chat ? BOT_IF_NEEDED_TURN_NOTE : undefined
     const preamble = [pack, readOnlyThreads, ifNeeded, spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n') || undefined
     // What the turn costs and carries, kept with the dispatch (`bot_turn_usage`): measurements only.
     const meter = startTurnMeter({
