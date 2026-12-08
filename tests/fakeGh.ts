@@ -85,6 +85,7 @@ export class FakeGh {
     if (list[0] === 'api') {
       const path = list[3]
       if (path === 'user') return { stdout: `${this.viewer}\n`, stderr: '' }
+      if (list.includes('Accept: application/vnd.github.full+json')) return { stdout: '[]', stderr: '' }
       // The pull request itself, projected to its author's association (gh 2.98 refuses that field in `pr view`).
       if (/\/pulls\/\d+$/.test(path)) return { stdout: `${this.authorAssociation}\n`, stderr: '' }
       if (/\/issues\/\d+\/comments/.test(path)) return { stdout: JSON.stringify(this.conversationEditsPage(path)), stderr: '' }

@@ -57,7 +57,10 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
     restart,
     bot: conversation?.bot
   })
-  const { error, setError, ready, conversationInput, setConversationInput } = applet
+  const { setError, ready, conversationInput, setConversationInput } = applet
+  // The preview's own failure, and its Retry, show only with the preview: Source closes the page, and opening the
+  // preview again starts it anew.
+  const error = sourceOpen && applet.previewFailed ? null : applet.error
   // A remote applet whose computer is away, or shown from the copy here, can't be repaired from here.
   const away = Boolean(conversation?.bot?.offline || applet.readOnly)
 
@@ -108,7 +111,11 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
       {!available && <p className="mousse-applet-error" role="status">Open this applet from its thread.</p>}
       {available && <AppletAwayNote conversation={conversation} readOnly={applet.readOnly} error={error} />}
       {available && error && (
-        <AppletError error={error} onRepair={away ? undefined : () => requestAppletRepair(profileId, threadId, reference, error, conversation)} />
+        <AppletError
+          error={error}
+          onRetry={applet.retryLoad}
+          onRepair={away ? undefined : () => requestAppletRepair(profileId, threadId, reference, error, conversation)}
+        />
       )}
       {sourceOpen ? (
         <div className="mousse-applet-source scrollbar-ultra-thin">

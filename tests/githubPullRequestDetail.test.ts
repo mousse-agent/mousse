@@ -1,6 +1,8 @@
+import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExecutableRunner } from '../src/mms/git/ghRunner'
+import { assertGitAllowed, GitPolicyError } from '../src/mms/git/gitPolicy'
 import {
   CONVERSATION_COMMENT_EDITS_JQ,
   GitHubCodeHost,
@@ -58,8 +60,10 @@ interface Setup {
   association?: () => Promise<{ stdout: string; stderr: string }>
   /** The REST issue-comments page requested for edited conversation comment timestamps (1-based). */
   conversationEdits?: (page: number, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
+  imagePage?: (endpoint: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
 }
 
+const isImageRead = (args: readonly string[]) => args.includes('Accept: application/vnd.github.full+json')
 const isAssociationRead = (args: readonly string[]) => args[0] === 'api' && args.some((arg) => /^repos\/[^?]+\/pulls\/\d+$/.test(arg))
 const isIssueCommentsRead = (args: readonly string[]) => args[0] === 'api' && args.some((arg) => /^repos\/[^?]+\/issues\/\d+\/comments/.test(arg))
 
@@ -68,6 +72,7 @@ const commentPage = (args: readonly string[]) => Number(/[?&]page=(\d+)/.exec(ar
 const runner = (setup: Setup = {}) =>
   vi.fn<ExecutableRunner>(async (executable, args, options) => {
     if (executable !== 'gh') throw new Error(`unexpected ${executable} ${args.join(' ')}`)
+    assertGitAllowed({ executable: 'gh', args, cwd: options?.cwd ?? '/repo', userRequested: options?.userRequested })
     if (args[0] === '--version') return ok()
     if (args[0] === 'repo') return ok((setup.identity ?? (() => identityJson()))(options?.cwd))
     if (args[0] === 'pr' && args[1] === 'view') {
@@ -75,6 +80,10 @@ const runner = (setup: Setup = {}) =>
       return typeof view === 'string' ? ok(view) : view()
     }
     if (args[0] === 'api' && args.includes('user')) return (setup.viewer ?? (async () => ok('octocat\n')))()
+    if (isImageRead(args)) {
+      if (!setup.imagePage) throw failure('HTTP 415: Unsupported Media Type')
+      return setup.imagePage(args[3] ?? '', args)
+    }
     if (isAssociationRead(args)) return (setup.association ?? (async () => ok('MEMBER\n')))()
     if (isIssueCommentsRead(args)) return (setup.conversationEdits ?? (async () => ok('[]')))(commentPage(args), args)
     if (args[0] === 'api') return (setup.page ?? (async () => ok('[]')))(commentPage(args), args)
@@ -82,7 +91,7 @@ const runner = (setup: Setup = {}) =>
   })
 
 const callsTo = (run: ReturnType<typeof runner>, kind: 'view' | 'comments') =>
-  run.mock.calls.filter((call) => (kind === 'view' ? call[1][0] === 'pr' && call[1][1] === 'view' : call[1][0] === 'api' && call[1].some((arg) => arg.includes('/pulls/') && arg.includes('/comments'))))
+  run.mock.calls.filter((call) => (kind === 'view' ? call[1][0] === 'pr' && call[1][1] === 'view' : call[1].includes(LINE_COMMENT_JQ)))
 
 describe('parseReviewDecision', () => {
   it('maps the host\'s decision, and an empty one is none', () => {
@@ -210,6 +219,77 @@ describe('parsePullRequestDetail', () => {
   })
 })
 
+describe('image proxies', () => {
+  const hasJq = spawnSync('jq', ['--version'], { stdio: 'ignore' }).status === 0
+
+  it.skipIf(!hasJq)('projects camo image tags from all four recorded REST responses through the Git policy', async () => {
+    // Response excerpts from Azure/kafka-sink-azure-kusto#211 and mousse-agent/mousse#2655.
+    const recorded = JSON.parse(fixture('pr-camo-rest'))
+    const gif = '<img data-canonical-src="https://example.test/demo(1).gif?x=1&amp;y=2" src="https://camo.githubusercontent.com/gif/image">'
+    const rejected = '<img data-canonical-src="https://example.test/bad.gif" src="https://example.test/bad.gif?redirect=https://camo.githubusercontent.com/fake">'
+    const replies = new Map([
+      ['repos/acme/app/pulls/7', { ...recorded.description, body_html: recorded.description.body_html + gif + rejected }],
+      ['repos/acme/app/issues/7/comments?per_page=100', recorded.conversation],
+      ['repos/acme/app/pulls/7/reviews?per_page=100', recorded.review],
+      ['repos/acme/app/pulls/7/comments?sort=created&direction=desc&per_page=100&page=1', recorded.line]
+    ])
+    const run = runner({
+      imagePage: async (endpoint, args) => {
+        const projection = args[args.indexOf('--jq') + 1]!
+        return ok(execFileSync('jq', ['-c', projection], { input: JSON.stringify(replies.get(endpoint)), encoding: 'utf8' }))
+      },
+      page: async () => ok(JSON.stringify([projected(10, '2026-10-26T09:50:00Z')]))
+    })
+    const detail = await new GitHubCodeHost(run).getPullRequestDetail('/repo', 7)
+    const images = Object.entries(detail.imageProxies ?? {})
+    expect(images).toHaveLength(5)
+    expect(images.every(([, proxy]) => new URL(proxy).origin === 'https://camo.githubusercontent.com')).toBe(true)
+    expect(images.map(([original]) => new URL(original).pathname.split('/').pop())).toEqual(expect.arrayContaining([
+      'giphy.gif', 'explain-change.svg', 'major.svg', 'major-16.svg', 'demo%281%29.gif'
+    ]))
+    expect(detail.imageProxies?.['https://example.test/demo%281%29.gif?x=1&y=2']).toBe('https://camo.githubusercontent.com/gif/image')
+    expect(detail.authorAssociation).toBe('MEMBER')
+    expect(detail.comments.find((comment) => comment.id === '10')?.body).toBe('comment 10')
+    expect(callsTo(run, 'comments')).toHaveLength(1)
+  })
+
+  it.each([
+    ['unsupported media', failure('HTTP 415: Unsupported Media Type')],
+    ['policy refusal', new GitPolicyError({ access: 'userRequested', allowed: false, reason: 'Preview read refused' }, 'gh api')]
+  ])('opens the detail with its comments and author association after %s', async (_reason, error) => {
+    const run = runner({
+      imagePage: async () => { throw error },
+      page: async () => ok(JSON.stringify([projected(10, '2026-10-26T09:50:00Z')]))
+    })
+    const detail = await new GitHubCodeHost(run).getPullRequestDetail('/repo', 7)
+    expect(detail.imageProxies).toEqual({})
+    expect(detail.authorAssociation).toBe('MEMBER')
+    expect(detail.comments.find((comment) => comment.id === '10')?.body).toBe('comment 10')
+  })
+
+  it('skips image reads when a watch or wake asks for detail without line comments', async () => {
+    const run = runner()
+    await new GitHubCodeHost(run).getPullRequestDetail('/repo', 7, { lineComments: false })
+    expect(run.mock.calls.some(([, args]) => isImageRead(args))).toBe(false)
+  })
+
+  it('uses the last REST requests for the PR detail before trying previews', async () => {
+    let quota = 2
+    const read = runner({
+      view: fixture('pr-view-no-checks'),
+      page: async () => ok(JSON.stringify([projected(10, '2026-10-26T09:50:00Z')]))
+    })
+    const limited: ExecutableRunner = async (executable, args, options) => {
+      if (args[0] === 'api' && quota-- <= 0) throw failure('API rate limit exceeded for user ID 1.')
+      return read(executable, args, options)
+    }
+    const detail = await new GitHubCodeHost(limited).getPullRequestDetail('/repo', 7)
+    expect(detail.authorAssociation).toBe('MEMBER')
+    expect(detail.comments.find((comment) => comment.id === '10')?.body).toBe('comment 10')
+    expect(detail.imageProxies).toEqual({})
+  })
+})
+
 describe('GitHubCodeHost.getPullRequestDetail', () => {
   it('reads the view with capped bodies and the line comments newest first, passing the host on every api call', async () => {
     const run = runner({ identity: () => identityJson('https://ghe.example.com/acme/app'), page: async () => ok('[]') })
@@ -263,7 +343,7 @@ describe('GitHubCodeHost.getPullRequestDetail', () => {
   it('skips the REST issue-comments read when no conversation comment is marked edited', async () => {
     const run = runner({ view: fixture('pr-view-no-checks') })
     await new GitHubCodeHost(run).getPullRequestDetail('/repo', 3)
-    expect(run.mock.calls.some((call) => isIssueCommentsRead(call[1]))).toBe(false)
+    expect(run.mock.calls.some(([, args]) => isIssueCommentsRead(args) && !isImageRead(args))).toBe(false)
   })
 
   it('opens the pull request as unchecked, and so untrusted, when its author\'s association cannot be read', async () => {

@@ -3004,6 +3004,8 @@ export class OrchestratorService extends EventEmitter {
   private startupDrainScheduled = new Set<string>()
   private featureFlags: MousseFeatureFlags = { ...DEFAULT_FEATURE_FLAGS }
   private turnStates = new Map<string, TurnState>()
+  /** Latest provider window per recent thread. Samples belong to live turns and stay in memory. */
+  private readonly providerContexts = new Map<string, { instanceId: string; model: string; turnId: string; used: number; size: number }>()
   /**
    * When a thread with no turn held here was last known to change: this service's start. Every read of such a thread
    * gives the same idle state, so a window that holds it is not taken for behind (it compares `updatedAt`).
@@ -14839,6 +14841,7 @@ export class OrchestratorService extends EventEmitter {
   }
 
   private clearLastTurnUsage(): void {
+    this.providerContexts.delete(this.session.threadId)
     this.lastMeasuredInput = null
     this.lastMeasuredCacheRead = null
     this.lastMeasuredCacheWrite = null
@@ -14916,19 +14919,28 @@ export class OrchestratorService extends EventEmitter {
       // A copy read for the gauge brings its messages' estimates from the read worker instead of the messages.
       const estimates = this.session.gaugeEstimates
       const activeHistory = estimates ? { messageEstimates: estimates } : { messages: getActiveMessages(this.nativeContext) }
-      // Runtimes own their context. Without a reported window, do not display a fabricated Mousse
-      // context measurement. The runtime's prompt cache still goes cold after a pause (an ACP agent, Cursor): the
-      // snapshot then carries its record and Mousse's estimate of the history, for the idle Compact suggestion only.
-      if (contextGauge(caps) !== 'reported') {
-        const empty: ContextUsageSnapshot = { percent: 0, used: 0, limit: 0, modelName: selectedModel.model, source: 'estimated', categories: [] }
-        if (!cached) return empty
+      // A runtime that reports only its window's fill shows the current run's sample. It and the runtimes that report no
+      // context (an ACP agent, Cursor) also carry Mousse's history estimate with their prompt cache, for the idle
+      // Compact suggestion.
+      const gauge = contextGauge(caps)
+      if (gauge !== 'reported') {
+        const report = gauge === 'window' ? this.providerContexts.get(this.session.threadId) : undefined
+        const usage: ContextUsageSnapshot = report && report.instanceId === instanceId && measured(report.model) &&
+          report.turnId === this.turnStates.get(this.session.threadId)?.turnId
+          ? {
+              used: report.used, limit: report.size, modelLimit: report.size, modelName: selectedModel.model,
+              percent: Math.min(100, Math.round((report.used / report.size) * 100)), source: 'measured', categories: [],
+              providerContext: { instanceId: report.instanceId, turnId: report.turnId }
+            }
+          : { percent: 0, used: 0, limit: 0, modelName: selectedModel.model, source: 'estimated', categories: [] }
+        if (!cached) return usage
         const history = computeContextUsage({
           ...activeHistory, draftInput: '', contextLimit: 0, modelName: selectedModel.model,
           lastMeasuredInput: null, lastMeasuredCacheRead: null, lastMeasuredCacheWrite: null,
           summaryText: getCompactionSummary(this.nativeContext)
         }).used
         return {
-          ...empty,
+          ...usage,
           promptCache: { lastRequestAt: cache.lastRequestAt, ...(cache.ttlMs ? { ttlMs: cache.ttlMs } : {}) },
           ...(history > 0 ? { historyEstimate: history } : {})
         }
@@ -18480,6 +18492,13 @@ export class OrchestratorService extends EventEmitter {
           try { opts?.bot?.metrics?.(metrics) }
           catch (error) { logDebug('OrchestratorService', 'bot turn metrics could not be recorded', error, { threadId: session.threadId }) }
         },
+        contextWindow: (sample) => {
+          if (contextGauge(instance.caps) !== 'window' || session.activeTurn !== turn || turn.abort.signal.aborted) return
+          this.providerContexts.delete(session.threadId)
+          if (!sample) return
+          this.providerContexts.set(session.threadId, { ...sample, instanceId: binding.instanceId, model: selectedModel.model, turnId })
+          if (this.providerContexts.size > 64) this.providerContexts.delete(this.providerContexts.keys().next().value!)
+        },
         lineEdits: (lines) => this.lineEditStats?.record('orchestrator', lines),
         sessionKept: () => { sessionKept = true }
       }, { dropLate: true })
@@ -20747,6 +20766,8 @@ export class OrchestratorService extends EventEmitter {
         acceptedSteerItemIds: structuredClone(boundary.acceptedSteerItemIds ?? []),
         lastTurnUsage: undefined
       }
+      // The window the runtime reported was of the history before this.
+      this.providerContexts.delete(threadId)
       this.persist(true)
       this.emitThreadMessages(threadId, session.messages, true)
       this.recordLastReply(threadId, true)
@@ -20789,6 +20810,8 @@ export class OrchestratorService extends EventEmitter {
         acceptedSteerItemIds: structuredClone(boundary.acceptedSteerItemIds ?? []),
         lastTurnUsage: undefined
       }
+      // The window the runtime reported was of the history before this.
+      this.providerContexts.delete(threadId)
       this.persist(true)
       this.emitThreadMessages(threadId, session.messages, true)
       this.recordLastReply(threadId, true)
@@ -21055,6 +21078,7 @@ export class OrchestratorService extends EventEmitter {
       // Another history: the prompt cache recorded with it (a snapshot saved before it was dropped there) is cold.
       const { promptCache: _cold, ...context } = nativeContext
       session.nativeContext = normalizeNativeContext(context)
+      this.providerContexts.delete(threadId)
       this.persist(true)
       this.emitThreadMessages(threadId, session.messages, true)
     })

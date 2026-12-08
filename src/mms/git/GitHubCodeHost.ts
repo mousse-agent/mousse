@@ -23,6 +23,7 @@ import {
   type RepositoryIdentity
 } from '../../shared/pullRequests'
 import { UNCHECKED_ASSOCIATION } from '../../shared/pullRequestSeed'
+import { GITHUB_CAMO_ORIGIN, htmlImageAttribute, safeWebUrl } from '../../shared/pullRequestText'
 import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
 import {
   classifyGhFailure,
@@ -278,6 +279,25 @@ export const PULL_REQUEST_VIEW_JQ = [
  */
 export const LINE_COMMENT_JQ = `[.[] | {id, path, line, start_line, side, created_at, updated_at, in_reply_to_id, html_url, author_association, user: {login: .user.login}, body: .body[:${LINE_COMMENT_BODY_CHARS}], body_truncated: (.body | length > ${LINE_COMMENT_BODY_CHARS})}]`
 
+const IMAGE_PROXY_LIMIT = 300
+const IMAGE_MEDIA_HEADER = 'Accept: application/vnd.github.full+json'
+const IMAGE_TAGS_JQ = `[limit(${IMAGE_PROXY_LIMIT}; (if type == "array" then .[] else . end) | .body_html? // empty | strings | scan("<img [^>]*>") | select(contains("data-canonical-src=") and contains("${GITHUB_CAMO_ORIGIN}/")) | select(utf8bytelength <= 4096))] | if (tojson | utf8bytelength) > 1000000 then [] else . end`
+
+function unescapeAttribute(value: string | null): string | null {
+  return value?.replace(/&(amp|quot|apos|#39|lt|gt);/g, (_, name: string) => ({ amp: '&', quot: '"', apos: "'", '#39': "'", lt: '<', gt: '>' })[name] ?? '') ?? null
+}
+
+function addImageProxies(proxies: Map<string, string>, tags: unknown): void {
+  if (!Array.isArray(tags)) return
+  for (const tag of tags) {
+    if (proxies.size >= IMAGE_PROXY_LIMIT) break
+    if (typeof tag !== 'string') continue
+    const original = safeWebUrl(unescapeAttribute(htmlImageAttribute(tag, 'data-canonical-src')))
+    const proxy = safeWebUrl(unescapeAttribute(htmlImageAttribute(tag, 'src')))
+    if (original && proxy && new URL(proxy).origin === GITHUB_CAMO_ORIGIN && !proxies.has(original)) proxies.set(original, proxy)
+  }
+}
+
 /** Why a pull request read failed; `message` is the host's own, with the folder, host and account added where they explain it. */
 export class PullRequestReadError extends Error {
   constructor(message: string, readonly kind: Exclude<GhFailureKind, 'none'> | 'gh-missing') {
@@ -520,7 +540,8 @@ export function parsePullRequestDetail(
     updatedAt: text(value.updatedAt),
     mergedAt: text(value.mergedAt) || null,
     closedAt: text(value.closedAt) || null,
-    mergeState: parseMergeState(value.mergeable, value.mergeStateStatus)
+    mergeState: parseMergeState(value.mergeable, value.mergeStateStatus),
+    imageProxies: {}
   }
 }
 
@@ -989,7 +1010,8 @@ export class GitHubCodeHost implements CodeHost {
 
   private async readDetail(cwd: string | undefined, pullRequest: PullRequestIdentity, withLines = true, explicitRepo = false): Promise<PullRequestDetail> {
     const [owner, repository] = pullRequest.nameWithOwner.split('/')
-    const pull = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/pulls/${pullRequest.number}`
+    const repo = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}`
+    const pull = `${repo}/pulls/${pullRequest.number}`
     const execOptions = cwd ? { cwd } : {}
     const viewArgs = [
       'pr', 'view', String(pullRequest.number),
@@ -1004,29 +1026,50 @@ export class GitHubCodeHost implements CodeHost {
     const commentEdits = editedConversationIds.size > 0
       ? await this.readConversationCommentEdits(cwd, pullRequest, editedConversationIds)
       : new Map<string, string>()
-    const endpoint = `${pull}/comments`
     const pages: string[] = []
+    const lineImageEndpoints: string[] = []
     let lastCount = 0
     for (let page = 1; withLines && page <= LINE_COMMENT_MAX_PAGES; page++) {
-      const { stdout } = await this.runExecutable(
-        'gh',
-        [
-          'api', '--hostname', pullRequest.host,
-          `${endpoint}?sort=created&direction=desc&per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`,
-          '--jq', LINE_COMMENT_JQ
-        ],
-        execOptions
-      )
+      const endpoint = `${pull}/comments?sort=created&direction=desc&per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`
+      const { stdout } = await this.runExecutable('gh', ['api', '--hostname', pullRequest.host, endpoint, '--jq', LINE_COMMENT_JQ], execOptions)
       const parsed = parseLineCommentPage(stdout)
       if (!parsed) throw new PullRequestReadError('GitHub CLI returned an unexpected comments response.', 'error')
       pages.push(stdout)
       lastCount = parsed.length
+      if (lastCount > 0) lineImageEndpoints.push(endpoint)
       if (lastCount < LINE_COMMENT_PAGE_SIZE) break
     }
     const truncated = pages.length === LINE_COMMENT_MAX_PAGES && lastCount === LINE_COMMENT_PAGE_SIZE
     const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, { authorAssociation, commentEdits })
     if (!detail) throw new PullRequestReadError('GitHub CLI returned an unexpected pull request response.', 'error')
+    // Fetch previews after the detail reads so they cannot exhaust the quota first.
+    if (withLines) {
+      detail.imageProxies = await this.readImageProxies(cwd, pullRequest.host, [
+        pull,
+        `${repo}/issues/${pullRequest.number}/comments?per_page=100`,
+        `${pull}/reviews?per_page=100`,
+        ...lineImageEndpoints
+      ])
+    }
     return detail
+  }
+
+  private async readImageProxies(cwd: string | undefined, host: string, endpoints: readonly string[]): Promise<Record<string, string>> {
+    const pages = await Promise.all(endpoints.map(async (endpoint): Promise<unknown> => {
+      try {
+        const { stdout } = await this.runExecutable(
+          'gh',
+          ['api', '--hostname', host, endpoint, '-H', IMAGE_MEDIA_HEADER, '--jq', IMAGE_TAGS_JQ],
+          { ...(cwd ? { cwd } : {}), timeoutMs: 5_000 }
+        )
+        return JSON.parse(stdout)
+      } catch {
+        return null
+      }
+    }))
+    const proxies = new Map<string, string>()
+    for (const page of pages) addImageProxies(proxies, page)
+    return Object.fromEntries(proxies)
   }
 
   /**

@@ -61,6 +61,7 @@ beforeEach(async () => {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   useAppStore.setState({
     profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false,
+    turnStates: {},
     activeThreadId: 'thread-a',
     threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0 }] as never,
     messages: [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }] as never
@@ -76,6 +77,45 @@ afterEach(() => {
   host.remove()
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
+})
+
+it('shows Antigravity’s measured context only for the selected run', async () => {
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  const { model, snapshot } = await import('../providerSnapshotFixture')
+  const { applySnapshotsEvent, DEVICE_SCOPE } = await import('../../src/renderer/lib/providerSnapshots')
+  const antigravity = snapshot({
+    instanceId: 'antigravity', driver: 'antigravity', displayName: 'Antigravity',
+    caps: { contextUsage: 'window' }, models: { entries: [model('gemini')], source: 'live' }
+  })
+  const now = new Date().toISOString()
+  const turn = { threadId: 'thread-a', turnId: 'agy-turn-1', phase: 'completed', updatedAt: now } as const
+  useAppStore.setState({
+    threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, modelOverride: { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'gemini' } }] as never,
+    turnStates: { 'thread-a': turn }
+  })
+  const reported: ContextUsageSnapshot = {
+    percent: 20, used: 40_000, limit: 200_000, modelName: 'gemini', source: 'measured', categories: [],
+    providerContext: { instanceId: 'antigravity', turnId: turn.turnId }
+  }
+  bridge = {
+    orchestrator: { getContextUsage: async () => reported, isTurnActive: async () => false },
+    providers: { snapshots: async () => [antigravity] },
+    skills: { list: async () => ({ skills: [] }) }
+  }
+  stubBridge()
+  applySnapshotsEvent({ scope: DEVICE_SCOPE, snapshots: [antigravity] })
+  const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+  await act(async () => root.render(createElement(OrchestratorChat)))
+  // The first measurement is read after the render's timer.
+  await settle()
+  const ring = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Context usage:"]')
+  expect(ring()?.getAttribute('aria-label')).toBe('Context usage: 20% · 40K of 200K tokens')
+  await act(async () => ring()!.click())
+  expect(document.querySelector('[role="dialog"][aria-label^="Context usage:"]')?.textContent).toContain('40K of 200K')
+
+  // The gauge read can still be returning the first run's sample while the next one starts.
+  await act(async () => useAppStore.setState({ turnStates: { 'thread-a': { ...turn, turnId: 'agy-turn-2', phase: 'thinking' } } }))
+  expect(ring()).toBeNull()
 })
 
 describe('Compact now from the composer', () => {

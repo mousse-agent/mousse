@@ -6,7 +6,7 @@ import type {
   PullRequestReviewVerdict
 } from '../../shared/pullRequests'
 import { formatMousseFileLink } from '../../shared/chatReferences'
-import { stripHtmlComments } from '../../shared/pullRequestText'
+import { GITHUB_CAMO_ORIGIN, safeWebUrl, stripHtmlComments } from '../../shared/pullRequestText'
 import { isGitHubSignedOut } from '../lib/githubSignIn'
 import type { PullRequestCheckRowTone } from './sideCard/gitSectionLogic'
 
@@ -40,48 +40,23 @@ export function showFirst<T>(items: readonly T[], shown: number): { items: reado
 // Comment text
 // ---------------------------------------------------------------------------------------------
 
-export { stripHtmlComments }
-
-const HTML_IMAGE = /<img\b[^>]*>/gi
-
-function attribute(tag: string, name: string): string | null {
-  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag)
-  return match ? (match[1] ?? match[2] ?? '') : null
-}
-
-/** A web address that is safe to put in a markdown link, or null. */
-export function safeWebUrl(value: string | null | undefined): string | null {
-  if (!value) return null
-  try {
-    const url = new URL(value.trim())
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
-    return url.href.replace(/\(/g, '%28').replace(/\)/g, '%29')
-  } catch {
-    return null
-  }
-}
+export { safeWebUrl, stripHtmlComments }
 
 /**
- * Turns the `<img>` tags that pasted screenshots arrive as into markdown images, since raw HTML is never rendered.
- * A tag without a web address is dropped.
+ * An image address the panel draws inline: GitHub's own attachment and image hosts over https only. An outside image
+ * is drawn through GitHub's proxy copy of it when `proxies` (original address -> camo address, from the host) has one.
+ * Anything else stays a link, so a comment can't make the app fetch from an arbitrary server.
  */
-export function htmlImagesToMarkdown(text: string): string {
-  if (!/<img\b/i.test(text)) return text
-  return text.replace(HTML_IMAGE, (tag) => {
-    const url = safeWebUrl(attribute(tag, 'src'))
-    if (!url) return ''
-    const alt = (attribute(tag, 'alt') ?? '').replace(/[[\]\\`]/g, ' ').replace(/\s+/g, ' ').trim()
-    return `![${alt}](${url})`
-  })
-}
-
-/**
- * An image address the panel draws inline: GitHub's own attachment and image hosts over https only. Anything else
- * stays a link, so a comment can't make the app fetch from an arbitrary server.
- */
-export function inlineImageUrl(value: string | null | undefined): string | null {
+export function inlineImageUrl(value: string | null | undefined, proxies?: Readonly<Record<string, string>>): string | null {
   const safe = safeWebUrl(value)
   if (!safe) return null
+  const direct = githubImageUrl(safe)
+  if (direct || !proxies) return direct
+  const proxied = Object.hasOwn(proxies, safe) ? safeWebUrl(proxies[safe]) : null
+  return proxied && new URL(proxied).origin === GITHUB_CAMO_ORIGIN ? proxied : null
+}
+
+function githubImageUrl(safe: string): string | null {
   const url = new URL(safe)
   if (url.protocol !== 'https:') return null
   const host = url.hostname.toLowerCase()
@@ -89,9 +64,8 @@ export function inlineImageUrl(value: string | null | undefined): string | null 
   return host.endsWith('.githubusercontent.com') ? safe : null
 }
 
-/** What a remark's markdown is drawn from: no HTML comments, HTML images as markdown ones, and at most `bodyChars` characters. */
 export function prepareCommentBody(body: string, limit: number = PANEL_LIMITS.bodyChars): { text: string; clipped: boolean } {
-  const text = htmlImagesToMarkdown(stripHtmlComments(body)).trim()
+  const text = stripHtmlComments(body).trim()
   if (text.length <= limit) return { text, clipped: false }
   // Do not cut a surrogate pair in half.
   let end = limit

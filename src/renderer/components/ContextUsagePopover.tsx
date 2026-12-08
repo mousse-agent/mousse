@@ -22,6 +22,7 @@ function formatTokenCount(tokens: number): string {
  */
 export function contextUsageKnown(usage: ContextUsageSnapshot): boolean {
   if (!Number.isFinite(usage.limit) || usage.limit <= 0) return false
+  if (usage.providerContext) return Number.isFinite(usage.used) && usage.used > 0
   return usage.categories.some((category) => category.label !== CONTEXT_DRAFT_CATEGORY && category.tokens > 0)
 }
 
@@ -150,7 +151,7 @@ export function ContextUsagePopover({
   if (!open) return null
 
   const segmentTotal = usage.categories.reduce((sum, category) => sum + category.tokens, 0)
-  const barScale = Math.max(usage.limit, segmentTotal)
+  const barScale = Math.max(usage.limit, segmentTotal, usage.providerContext ? usage.used : 0)
   const compactionFraction = compactionMarkFraction(compaction, usage)
   // Settings, Agents, focused on the Compact context row.
   const changeCompaction = () => {
@@ -178,6 +179,12 @@ export function ContextUsagePopover({
 
         <div className="context-usage-bar-track" aria-hidden="true">
           <div className="context-usage-bar">
+            {usage.providerContext && (
+              <div
+                className="context-usage-bar-segment"
+                style={{ width: `${(usage.used / barScale) * 100}%`, backgroundColor: 'var(--accent-hover)' }}
+              />
+            )}
             {usage.categories.map((category) => (
               <div
                 key={category.label}
@@ -198,7 +205,7 @@ export function ContextUsagePopover({
           )}
         </div>
 
-        <ul className="context-usage-breakdown">
+        {usage.categories.length > 0 && <ul className="context-usage-breakdown">
           {usage.categories.map((category) => (
             <li key={category.label} className="context-usage-item">
               <span className="context-usage-swatch" style={{ backgroundColor: category.color }} />
@@ -206,7 +213,7 @@ export function ContextUsagePopover({
               <span className="context-usage-item-value">{formatTokenCount(category.tokens)}</span>
             </li>
           ))}
-        </ul>
+        </ul>}
 
         {cache && (
           <div className="context-usage-compaction context-usage-cache">
