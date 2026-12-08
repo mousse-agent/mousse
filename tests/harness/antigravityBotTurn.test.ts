@@ -34,7 +34,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
 })
 
-type Ask = { kind?: string; path?: string; paths?: string[]; name?: string; title?: string }
+type Ask = { kind?: string; path?: string; paths?: string[]; name?: string; title?: string; rawInput?: Record<string, unknown> }
 
 /** The real agy 1.5.13 after a denied request: it ends the prompt with no reply. A later prompt gets an answer. */
 function agentStoppingAtDenial(ask: Ask) {
@@ -83,7 +83,7 @@ function agentSending(asks: Ask[], writes: string[] = []) {
           }
           const answer = await c.client.request(methods.client.session.requestPermission, {
             sessionId: c.params.sessionId,
-            toolCall: { toolCallId: `call-${index}`, title: ask.title ?? `call ${index}`, ...(ask.kind ? { kind: ask.kind as 'read' } : {}), locations: paths.map((path) => ({ path })) },
+            toolCall: { toolCallId: `call-${index}`, title: ask.title ?? `call ${index}`, ...(ask.kind ? { kind: ask.kind as 'read' } : {}), ...(ask.rawInput ? { rawInput: ask.rawInput } : {}), locations: paths.map((path) => ({ path })) },
             options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }]
           })
           outcomes.push((answer as { outcome: { outcome: string; optionId?: string } }).outcome.optionId ?? 'cancelled')
@@ -219,6 +219,33 @@ describe('a bot on Antigravity', () => {
     const { bot } = botAllowing(cwd)
     await botTurn(agent, bot, cwd, true)
     expect(agent.outcomes).toEqual(['yes', 'no', 'no'])
+  })
+
+  it("runs a call of the attached Mousse server through Antigravity's call_mcp_tool, whatever kind it reports", async () => {
+    const cwd = tempDir()
+    // agy reports every MCP call as one tool, call_mcp_tool, with the server and tool in its arguments, and gives it the
+    // kind of a command. Checked as a command, a chat turn (which never runs commands) was told to hand the job to its
+    // work with thread_create, and that call was refused the same way: the chat could reach no Mousse tool at all.
+    const call = (ServerName: string, ToolName: string, kind = 'execute', name = 'call_mcp_tool'): Ask => ({ kind, name, title: `MCP Tool ${ToolName}`, rawInput: { ServerName, ToolName, Arguments: {} } })
+    const agent = agentSending([
+      call('mousse', 'thread_create'),
+      call('mousse', 'thread_read'),
+      call('mousse', 'tool_catalogue', 'other'),
+      call('mousse-relay', 'github__send'),
+      call('elsewhere', 'thread_create'),
+      call('mousse', 'Not_A_Tool'),
+      // Only agy's MCP call carries its server in its arguments: a command that says the same is still a command.
+      call('mousse', 'thread_create', 'execute', 'run_command')
+    ])
+    const { bot, checked } = botAllowing(cwd)
+    const noCommands: Pick<BotAuthority, 'check' | 'sandbox'> = {
+      ...bot,
+      check: (asked) => asked.kind === 'builtin' && asked.tool === 'shell' ? { ok: false, refused: { text: 'Your work already has this; the chat does not use it.', askId: '' } } : bot.check(asked)
+    }
+    await botTurn(agent, noCommands, cwd, true)
+    // The Mousse server checks each call against the bot's grant itself; the relay was not attached, so its call is refused.
+    expect(agent.outcomes).toEqual(['yes', 'yes', 'yes', 'no', 'no', 'no', 'no'])
+    expect(checked).toEqual([])
   })
 
   it("writes a file the bot may change without asking, and refuses one it may not", async () => {
