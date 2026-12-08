@@ -1,4 +1,5 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { createServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -26,6 +27,40 @@ it('gives the configured webhook port back when the system hands it to the Mouss
     expect(start).toHaveBeenCalledTimes(2)
     expect(main.mcpServer.running).toBe(true)
   } finally {
+    await main.stop()
+    vi.restoreAllMocks()
+    vi.unstubAllEnvs()
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 20_000)
+
+it('gives up the Mousse MCP server, rather than the webhook port, when every bind lands on it', async () => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-mcp-webhook-port-'))
+  vi.stubEnv('MOUSSE_HOME', home)
+  vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const port = await new Promise<number>((resolve) => {
+    const probe = createServer().listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as AddressInfo
+      probe.close(() => resolve(port))
+    })
+  })
+  const main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+  const webhooks = (main as unknown as { scheduledWebhookServer: { start(port: number): Promise<void>; stop(): Promise<void> } }).scheduledWebhookServer
+  try {
+    main.config.updateScheduledSection({ webhooks: { enabled: true, port } })
+    // Every bind, the first and each retry, really lands on the webhooks' port.
+    ;(main.mcpServer as unknown as { options: { port?: number } }).options.port = port
+    const start = vi.spyOn(main.mcpServer, 'start')
+    await main.start()
+    expect(start).toHaveBeenCalledTimes(4)
+    expect(main.mcpServer.running).toBe(false)
+    expect((main.orchestrator as unknown as { mcpAttachment: unknown }).mcpAttachment).toBeNull()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('run without Mousse tools'), expect.anything())
+    // The port is free for the webhook listener.
+    await webhooks.start(port)
+  } finally {
+    await webhooks.stop().catch(() => {})
     await main.stop()
     vi.restoreAllMocks()
     vi.unstubAllEnvs()

@@ -3719,9 +3719,15 @@ export class MmsProfileServices {
       // It starts before the webhook listener, on a port the system picks: one that is the webhooks' own is given back.
       const webhooks = this.config.getScheduledSection().webhooks
       const webhookPort = webhooks?.enabled ? String(scheduledWebhookPort(webhooks.port)) : undefined
-      for (let tries = 0; webhookPort && new URL(this.mcpServer.url).port === webhookPort && tries < 3; tries++) {
+      const onWebhookPort = () => webhookPort !== undefined && new URL(this.mcpServer.url).port === webhookPort
+      for (let tries = 0; onWebhookPort() && tries < 3; tries++) {
         await this.mcpServer.stop()
         await this.mcpServer.start()
+      }
+      // Still on it: the webhooks keep their port, and turns run without Mousse tools, as when the server cannot bind.
+      if (onWebhookPort()) {
+        await this.mcpServer.stop()
+        throw new Error(`the system kept giving it the scheduled webhook port ${webhookPort}`)
       }
       this.orchestrator.setMcpAttachment(this.mcpServer)
     } catch (error) {
