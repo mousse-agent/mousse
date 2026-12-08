@@ -1,5 +1,5 @@
 import { createContext, memo, useContext, useState, type ReactNode } from 'react'
-import type { Image, Parent, Root, RootContent } from 'mdast'
+import type { Image, Parent, Root, RootContent, Text } from 'mdast'
 import { parseFragment, type DefaultTreeAdapterMap } from 'parse5'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -67,13 +67,17 @@ const components: Components = {
   img: ({ src, alt }) => <CommentImage src={src} alt={alt} />
 }
 
-function htmlImages(node: DefaultTreeAdapterMap['node']): Image[] {
-  if ('tagName' in node && node.tagName === 'img') {
-    const url = safeWebUrl(node.attrs.find((attribute) => attribute.name === 'src')?.value)
-    const alt = node.attrs.find((attribute) => attribute.name === 'alt')?.value ?? ''
-    return url ? [{ type: 'image', url, alt }] : []
+function htmlImageContent(node: DefaultTreeAdapterMap['node']): Array<Image | Text> {
+  if ('value' in node) return [{ type: 'text', value: node.value }]
+  if ('tagName' in node) {
+    if (node.tagName === 'script' || node.tagName === 'style' || node.tagName === 'noscript') return []
+    if (node.tagName === 'img') {
+      const url = safeWebUrl(node.attrs.find((attribute) => attribute.name === 'src')?.value)
+      const alt = node.attrs.find((attribute) => attribute.name === 'alt')?.value ?? ''
+      return url ? [{ type: 'image', url, alt }] : []
+    }
   }
-  return 'childNodes' in node ? node.childNodes.flatMap(htmlImages) : []
+  return 'childNodes' in node ? node.childNodes.flatMap(htmlImageContent) : []
 }
 
 function replaceHtmlImages(parent: Parent): void {
@@ -82,13 +86,13 @@ function replaceHtmlImages(parent: Parent): void {
       if ('children' in child) replaceHtmlImages(child)
       return [child]
     }
-    // Only image nodes leave the inert fragment. ReactMarkdown still drops raw HTML.
-    const images = htmlImages(parseFragment(child.value))
-    if (images.length === 0) return [child]
+    // Markdown can put the text on the next line in the same HTML block as the image.
+    const content = htmlImageContent(parseFragment(child.value))
+    if (!content.some((node) => node.type === 'image')) return [child]
     if (parent.type === 'root' || parent.type === 'blockquote' || parent.type === 'listItem' || parent.type === 'footnoteDefinition') {
-      return [{ type: 'paragraph', children: images }]
+      return [{ type: 'paragraph', children: content }]
     }
-    return images
+    return content
   })
 }
 

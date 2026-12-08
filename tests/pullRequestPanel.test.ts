@@ -649,6 +649,19 @@ describe('comment text is rendered safely', () => {
     expect(html).not.toContain(`src="${original}"`)
   })
 
+  it('keeps the text directly after an HTML image as plain text', () => {
+    const original = 'https://example.test/before.png'
+    const camo = 'https://camo.githubusercontent.com/before/image'
+    const html = render(ready(detail({
+      body: `<img src="${original}" alt="before">\nThis is the reported result. <strong>More detail</strong>`,
+      imageProxies: { [original]: camo }
+    })))
+    expect(html).toContain(`src="${camo}"`)
+    expect(html).toContain('This is the reported result.')
+    expect(html).toContain('More detail')
+    expect(html).not.toContain('<strong>More detail</strong>')
+  })
+
   it.each([
     ['https://github.com/user-attachments/assets/abc', true],
     ['https://github.com/owner/repo/assets/12/abc', true],
