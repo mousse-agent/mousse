@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { rememberPasswordStore } from './passwordStore'
 
 /**
  * Optional at-rest encryption for secret files (credentials).
@@ -24,10 +25,12 @@ import { createRequire } from 'node:module'
  * stays loadable in plain node and tests.
  */
 
-interface SafeStorageLike {
+export interface SafeStorageLike {
   isEncryptionAvailable(): boolean
   encryptString(plainText: string): Buffer
   decryptString(encrypted: Buffer): string
+  /** Linux: the keyring Chromium opened (`basic_text` when none). */
+  getSelectedStorageBackend?(): string
 }
 
 export interface SecretCodec {
@@ -63,11 +66,15 @@ class PassthroughCodec implements SecretCodec {
   }
 }
 
+/** What a vault operation that worked proves of the keyring it went through (`rememberPasswordStore`). */
+type KeyringProof = 'decrypted' | 'encrypted'
+
 class SafeStorageCodec implements SecretCodec {
   readonly encryptionRequired = true
   constructor(
     private readonly safeStorage: SafeStorageLike,
-    readonly ownKeychainItem = false
+    readonly ownKeychainItem = false,
+    private readonly worked: (proof: KeyringProof) => void = () => {}
   ) {}
 
   canEncrypt(): boolean {
@@ -81,7 +88,9 @@ class SafeStorageCodec implements SecretCodec {
   encrypt(plain: string): Buffer | null {
     try {
       if (!this.safeStorage.isEncryptionAvailable()) return null
-      return this.safeStorage.encryptString(plain)
+      const encrypted = this.safeStorage.encryptString(plain)
+      this.worked('encrypted')
+      return encrypted
     } catch {
       return null
     }
@@ -89,11 +98,53 @@ class SafeStorageCodec implements SecretCodec {
 
   decrypt(stored: Buffer): string | null {
     try {
-      return this.safeStorage.decryptString(stored)
+      const plain = this.safeStorage.decryptString(stored)
+      this.worked('decrypted')
+      return plain
     } catch {
       return null
     }
   }
+}
+
+/** What this process recorded already: each proof once, and nothing more after a decryption. */
+const keyringRecorded = new Set<KeyringProof>()
+
+/**
+ * Linux: a vault operation worked, so the keyring Chromium opened is recorded for the next starts (`passwordStore.ts`),
+ * in the vault's folder that `configureElectronContext` named.
+ */
+export function noteKeyringWorked(
+  safeStorage: Pick<SafeStorageLike, 'getSelectedStorageBackend'>,
+  proof: KeyringProof,
+  userData: string | undefined = process.env.MOUSSE_ELECTRON_USER_DATA
+): void {
+  if (keyringRecorded.has(proof) || keyringRecorded.has('decrypted')) return
+  try {
+    // A record that could not be written is tried again by the next operation.
+    if (rememberPasswordStore(safeStorage.getSelectedStorageBackend?.() ?? 'unknown', userData, proof))
+      keyringRecorded.add(proof)
+  } catch {
+    // Tried again by the next operation.
+  }
+}
+
+/** Test seam: forget what this process recorded. */
+export function resetKeyringRecorded(): void {
+  keyringRecorded.clear()
+}
+
+/** The codec over Electron's `safeStorage`; on Linux each operation that works records its keyring. */
+export function safeStorageCodec(
+  safeStorage: SafeStorageLike,
+  ownKeychainItem = false,
+  platform: NodeJS.Platform = process.platform
+): SecretCodec {
+  return new SafeStorageCodec(
+    safeStorage,
+    ownKeychainItem,
+    platform === 'linux' ? (proof) => noteKeyringWorked(safeStorage, proof) : undefined
+  )
 }
 
 /** Never touches the keychain: reading from it would ask for the login password. */
@@ -186,7 +237,7 @@ export function createSecretCodec(): SecretCodec {
     const electron = requireFromHere('electron') as { safeStorage?: SafeStorageLike }
     if (!electron?.safeStorage) return new PassthroughCodec(true)
     if (process.platform === 'darwin' && !signedMacApp()) return new OwnerFileCodec()
-    return new SafeStorageCodec(electron.safeStorage, process.platform === 'darwin' && ownMacKeychainItem)
+    return safeStorageCodec(electron.safeStorage, process.platform === 'darwin' && ownMacKeychainItem)
   } catch {
     return new PassthroughCodec(true)
   }
