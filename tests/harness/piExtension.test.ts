@@ -188,3 +188,42 @@ describe('Mousse’s Pi extension', () => {
     expect(headers).toEqual({ authorization: null, 'anthropic-beta': null, 'x-ok': 'fine' })
   })
 })
+
+describe('Mousse’s Pi extension compacts', () => {
+  it('puts the thread’s tasks back after the checkpoint, asked of Mousse’s MCP server for the live turn', async () => {
+    const { createServer } = await import('node:http')
+    const { SessionManager } = await import('@earendil-works/pi-coding-agent')
+    const calls: Array<{ name: string; turn: unknown; bearer: string | undefined }> = []
+    const server = createServer((req, res) => {
+      let body = ''
+      req.on('data', (chunk: Buffer) => { body += chunk.toString('utf8') })
+      req.on('end', () => {
+        const { id, params } = JSON.parse(body) as { id: string; params: { name: string; arguments: Record<string, unknown> } }
+        calls.push({ name: params.name, turn: params.arguments._mousse_turn, bearer: req.headers.authorization })
+        const text = params.name === 'task_list' ? '[{"id":"t1","description":"Fix the parser","status":"in_progress"}]' : ''
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } }))
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
+    const port = (server.address() as import('node:net').AddressInfo).port
+    const { handlers } = await loaded(async () => ({ allow: true }), { ...TURN, mcp: { url: `http://127.0.0.1:${port}/mcp`, token: 'bearer' } })
+    await handlers.get('before_agent_start')!({ systemPrompt: '', systemPromptOptions: { selectedTools: [], appendSystemPrompt: '' } })
+
+    const manager = SessionManager.inMemory('/tmp')
+    manager.appendMessage({ role: 'user', content: 'Fix the parser', timestamp: Date.now() })
+    const model = { id: 'm', provider: 'openrouter', api: 'openai-completions', contextWindow: 98_304, maxTokens: 4_096 }
+    const ctx = {
+      model,
+      sessionManager: manager,
+      getContextUsage: () => ({ tokens: 1_000, contextWindow: 98_304, percent: 1 }),
+      modelRegistry: { complete: async () => ({ role: 'assistant', content: [{ type: 'text', text: '## Goal\nFix the parser' }], stopReason: 'stop', usage: {} }) }
+    }
+    const event = { type: 'session_before_compact', preparation: { tokensBefore: 1_000 }, branchEntries: manager.getBranch(), reason: 'manual', willRetry: false, signal: new AbortController().signal }
+    const result = await handlers.get('session_before_compact')!(event, ctx) as { compaction: { summary: string } }
+    expect(result.compaction.summary).toContain('### The thread\'s tasks (task_list)\n[{"id":"t1","description":"Fix the parser"')
+    expect(calls.map((call) => call.name).sort()).toEqual(['list_subagents', 'running_list', 'task_list'])
+    expect(calls.every((call) => call.turn === TURN.attemptToken && call.bearer === 'Bearer bearer')).toBe(true)
+  })
+})

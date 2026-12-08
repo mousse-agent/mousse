@@ -139,6 +139,8 @@ export interface CompactionDetails {
   request: 'prefix' | 'text'
   recentUserMessages: number
   keptStep: boolean
+  /** The task list, running work or recent files were put back after the checkpoint (`rehydrate.ts`). */
+  restored?: boolean
 }
 
 function summaryText(message: AssistantMessage): string {
@@ -180,13 +182,14 @@ export function withoutHiddenDeclarations(messages: Message[], hidden: ReadonlyS
 
 /**
  * Pi's `session_before_compact`: Mousse's compaction, or undefined to leave it to Pi's own. `hidden`: the tools whose
- * declarations the turn hides.
+ * declarations the turn hides. `restore`: what follows the checkpoint (`rehydrate.ts`), from the whole branch.
  */
 export async function mousseCompaction(
   event: SessionBeforeCompactEvent,
   ctx: Pick<ExtensionContext, 'model' | 'sessionManager' | 'getContextUsage'>,
   deps: CompactionDeps = { complete: (model, context, options) => (ctx as ExtensionContext).modelRegistry.complete(model, context, options) },
-  hidden: ReadonlySet<string> = new Set()
+  hidden: ReadonlySet<string> = new Set(),
+  restore?: (branch: SessionEntry[], window: number) => Promise<string>
 ): Promise<SessionBeforeCompactResult | undefined> {
   const model = ctx.model
   const window = model?.contextWindow ?? 0
@@ -235,10 +238,11 @@ export async function mousseCompaction(
   }
   const checkpoint = response.stopReason === 'error' || response.stopReason === 'aborted' ? '' : summaryText(response)
   if (!checkpoint) return undefined
-  const details: CompactionDetails = { mousse: 1, request: prefix ? 'prefix' : 'text', recentUserMessages: userMessages.length, keptStep: Boolean(kept) }
+  const restored = restore ? await restore(event.branchEntries, window).catch(() => '') : ''
+  const details: CompactionDetails = { mousse: 1, request: prefix ? 'prefix' : 'text', recentUserMessages: userMessages.length, keptStep: Boolean(kept), restored: Boolean(restored) }
   return {
     compaction: {
-      summary: checkpointSummary(checkpoint, userMessages, focus),
+      summary: [checkpointSummary(checkpoint, userMessages, focus), restored].filter(Boolean).join('\n\n'),
       firstKeptEntryId: kept?.entryId ?? KEEP_NOTHING,
       tokensBefore: event.preparation.tokensBefore,
       usage: response.usage,

@@ -27,6 +27,7 @@ import { inputBound, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBu
 import { botBashOperations, botBashSpawn, containedBashOperations } from './shell'
 import { toolOutputClearingEdits } from './toolOutputClearing'
 import { mousseCompaction } from './compaction'
+import { rehydrationSection } from './rehydrate'
 import { pinnedFetch } from '../../../providers/local/http'
 
 /** The input key the app-tool registry reads a `per_call` runtime's turn token from (`registry.ts`). */
@@ -559,8 +560,30 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
   // Every compaction (Pi's threshold, an overflow, `/compact <focus>`) is Mousse's full summary (`compaction.ts`);
   // Pi's own runs only when that summary fails. With compaction turned off, Pi's threshold compacts nothing (the turn
   // fetched last says so; Pi compacts before a prompt, ahead of `before_agent_start`).
+  // After the checkpoint come the thread's tasks and running work (asked of Mousse for the live turn; a stale turn's
+  // token is refused and they are left out) and the files used last (`rehydrate.ts`).
+  const mousseToolText = async (name: string): Promise<string | undefined> => {
+    const current = turn
+    if (!current?.mcp || !current.attemptToken) return undefined
+    const id = `compaction-${name}-${Date.now()}`
+    const response = await postJson<{ result?: { content?: Array<Record<string, unknown>>; isError?: boolean }; error?: unknown }>(
+      current.mcp.url,
+      current.mcp.token,
+      { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: { clientRequestId: id, [TURN_TOKEN_KEY]: current.attemptToken } } },
+      AbortSignal.timeout(5_000),
+      { accept: 'application/json, text/event-stream' }
+    )
+    if (response.error || !response.result || response.result.isError) return undefined
+    return resultText(response.result)
+  }
+  const restore = (branch: Parameters<typeof rehydrationSection>[0], window: number) => rehydrationSection(branch, window, {
+    cwd: process.cwd(),
+    // A bot's files are read only through its gate-checked tools.
+    readFiles: !turn?.commandSandbox && !botCommands,
+    mousseTool: mousseToolText
+  })
   pi.on('session_before_compact', (event, ctx: ExtensionContext) =>
-    event.reason === 'threshold' && turn?.compactionOff ? { cancel: true } : mousseCompaction(event, ctx, undefined, hidden))
+    event.reason === 'threshold' && turn?.compactionOff ? { cancel: true } : mousseCompaction(event, ctx, undefined, hidden, restore))
 
   // A second layer only: the request wrapper is what refuses.
   pi.on('before_provider_headers', (event) => {
