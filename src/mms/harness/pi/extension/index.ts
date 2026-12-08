@@ -25,6 +25,7 @@ import { refusalText } from '../../../run/mcp/appTools/refusal'
 import { brokerOAuth, type PiCredentialPost } from './oauth'
 import { inputBound, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../reservation'
 import { botBashOperations, botBashSpawn, containedBashOperations } from './shell'
+import { toolOutputClearingEdits } from './toolOutputClearing'
 import { pinnedFetch } from '../../../providers/local/http'
 
 /** The input key the app-tool registry reads a `per_call` runtime's turn token from (`registry.ts`). */
@@ -543,6 +544,15 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
     if (rewrite === undefined) return undefined
     rewrites.delete(message.toolCallId)
     return { message: { ...message, content: [{ type: 'text', text: rewrite }] } as typeof event.message }
+  })
+
+  // Older tool results are cleared once the context passes half the window (`toolOutputClearing.ts`). The edits are
+  // entries of the session, so the next request, a resumed session and Pi's own compaction all see them.
+  pi.on('turn_end', (event, ctx: ExtensionContext) => {
+    const clearing = turn?.toolOutputClearing
+    if (!clearing) return undefined
+    const entries = toolOutputClearingEdits(event, ctx.getContextUsage(), clearing.sizeTokens)
+    return entries.length ? { entries } : undefined
   })
 
   // A second layer only: the request wrapper is what refuses.

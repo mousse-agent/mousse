@@ -1416,7 +1416,10 @@ export class PiRpcEngine implements ProviderAdapter {
       // A bot's turn: how its `bash` runs. Without its sandbox (never so on a real turn) the extension runs no command.
       ...(turn.host.bot?.sandbox && !turn.host.definition ? { commandSandbox: piCommandSandbox(turn.host.bot, turn.localNetwork) } : {}),
       ...(catalogue ? { catalogue: true as const } : {}),
-      ...(!chatOnly && turn.host.bot?.promptProfile === 'compact' && !turn.host.definition ? { slimBuiltins: true as const } : {})
+      ...(!chatOnly && turn.host.bot?.promptProfile === 'compact' && !turn.host.definition ? { slimBuiltins: true as const } : {}),
+      ...(!chatOnly && !turn.host.context?.compactionOff
+        ? { toolOutputClearing: turn.host.context?.compactionTokens ? { sizeTokens: turn.host.context.compactionTokens } : {} }
+        : {})
     }
   }
 

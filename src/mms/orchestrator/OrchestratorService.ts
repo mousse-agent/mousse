@@ -18673,6 +18673,7 @@ export class OrchestratorService extends EventEmitter {
           },
           ...(contextSettings.compactionEnabled && typeof contextSettings.compactionTokens === 'number'
             ? { compactionTokens: contextSettings.compactionTokens } : {}),
+          ...(!contextSettings.compactionEnabled ? { compactionOff: true as const } : {}),
           nativeHistoryAfterTurn: (text) => {
             commitPromptTurn(text)
             return nativeAgentHistory(this.nativeContext)
