@@ -317,8 +317,15 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.since !== undefined) ok(typeof p.since === 'string' && ISO_TIME.test(p.since))
       // Whether a webhook's chain sent it: a sender at version 2 always says, an older one never does.
       if (p.webhookRooted !== undefined) ok(typeof p.webhookRooted === 'boolean')
+      // The sender asks for replies through this computer's outbox (version 3): only ever true.
+      if (p.replyChannel !== undefined) ok(p.replyChannel === true)
       break
     }
+    case 'bots.botMessage.outboxOutcome':
+      ok(typeof p.id === 'string' && UUID.test(p.id))
+      ok(p.state === 'delivered' || p.state === 'refused' || p.state === 'not_here')
+      if (p.name !== undefined) ok(p.state === 'delivered' && text(p.name, MAX_BOT_NAME_CHARS))
+      break
     case 'bots.botMessage.news': {
       // The bot of the calling computer the message went to, by its id and name there; the message; what it did.
       const from = p.from as Record<string, unknown> | null
@@ -1509,7 +1516,9 @@ export function remoteBotMethods(options: {
           // The computer it came from: the turn it starts is held to that computer's limit here, and a message still
           // queued when that computer loses the bot is not delivered.
           from: { limit: limitOf(context), node: context.caller.node },
-          ...(typeof p.webhookRooted === 'boolean' ? { origin: p.webhookRooted ? 'webhook' as const : 'bot' as const } : {})
+          ...(typeof p.webhookRooted === 'boolean' ? { origin: p.webhookRooted ? 'webhook' as const : 'bot' as const } : {}),
+          // The sender asks that this bot may answer through this computer's outbox (`botOutbox.ts`).
+          ...(p.replyChannel === true ? { replyChannel: true as const } : {})
         })
       } catch (error) {
         // Refused before anything was kept: said plainly, never an outcome to wonder about.
@@ -1527,6 +1536,17 @@ export function remoteBotMethods(options: {
           newsId: p.clientRequestId as string,
           news: { state: p.state as 'asks' | 'done', text: p.text as string, ...(Array.isArray(p.questions) ? { questions: p.questions as string[] } : {}) }
         })
+      } catch (error) {
+        refusal(error)
+      }
+    }),
+    // The messages bot `botId` keeps waiting for the calling computer, by its node as the link authenticated it: replies
+    // to its bots and the owner's tags (`BotEngine.outboxFor`). Never another computer's.
+    method('bots.botMessage.outbox', async (p, port, context) => port.botOutbox({ botId: botId(p), node: context.caller.node })),
+    // What became of one of them, from the computer it waited for alone (`BotEngine.outboxOutcome`).
+    method('bots.botMessage.outboxOutcome', async (p, port, context) => {
+      try {
+        return await port.botOutboxOutcome({ botId: botId(p), node: context.caller.node, id: p.id as string, state: p.state as 'delivered' | 'refused' | 'not_here', ...(typeof p.name === 'string' ? { name: p.name } : {}) })
       } catch (error) {
         refusal(error)
       }

@@ -37,6 +37,11 @@ export type BotFeedRow = BotSummary & {
   /** How far the owner has read its chat, on any device: the bot's computer owns it (`bots.chat.markRead`). */
   readSeq: number
   telling: BotFeedTelling
+  /**
+   * How many messages the bot keeps waiting for the reader (`botOutbox.ts`): replies to its bots and the owner's tags,
+   * which the reader pulls (`bots.botMessage.outbox`). Absent when none, for a phone, and from an older computer.
+   */
+  outbox?: number
 }
 
 /** The bots feed: every bot the reader reaches, oldest first. One snapshot per change. */
@@ -112,6 +117,8 @@ export interface BotStreamsBotsPort {
   }
   liveActivity(botId: string): { chip?: BotChip } | undefined
   feedTelling(botId: string): BotFeedTelling & { readSeq: number }
+  /** How many messages the bot keeps waiting for computer `reader` (`BotEngine.outboxWaiting`). */
+  outboxWaiting?(botId: string, reader: string): number
   /** `changed`, `message` and `activity`, as `bots.changed`, `bots.message` and `bots.activity`. */
   events: Emitter
 }
@@ -143,11 +150,13 @@ function deviceFiles(service: BotStreamsBotsPort['service'], botId: string): Pic
   return folder ? devicePictureFiles(folder, botId, pictureInfos) : NO_PICTURE_FILES
 }
 
-function rowOf(port: BotStreamsBotsPort, bot: BotSummary, phone: boolean): BotFeedRow {
+function rowOf(port: BotStreamsBotsPort, bot: BotSummary, phone: boolean, reader?: string): BotFeedRow {
   const { readSeq, ...telling } = port.feedTelling(bot.id)
   const chip = port.liveActivity(bot.id)?.chip
+  // Messages waiting for the reader to pull: only a computer pulls them, and only its own.
+  const outbox = !phone && reader ? port.outboxWaiting?.(bot.id, reader) ?? 0 : 0
   // A phone gets the bot as its lists carry it: only its threads on this computer.
-  return { ...(phone ? phoneBotSummary(bot) : remoteBotSummary(bot)), ...(chip ? { activity: chip } : {}), readSeq, telling }
+  return { ...(phone ? phoneBotSummary(bot) : remoteBotSummary(bot)), ...(chip ? { activity: chip } : {}), readSeq, telling, ...(outbox > 0 ? { outbox } : {}) }
 }
 
 /** A string's size as the delta encodes it (`canonicalJson` writes a string as `JSON.stringify` does). */
@@ -194,7 +203,7 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
       try {
         const hidden = services.botReach?.hiddenFor(reader)
         const phone = isPhone(services, reader)
-        bots = port.service.list().bots.filter((bot) => !hidden?.(bot.id)).map((bot) => rowOf(port, bot, phone))
+        bots = port.service.list().bots.filter((bot) => !hidden?.(bot.id)).map((bot) => rowOf(port, bot, phone, reader))
       } catch {
         // Bots that can't be read are listed as none, as the lists do.
         bots = []
@@ -304,7 +313,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       throw new NetError('stream_unknown', 'This bot is gone.')
     }
     const told = talk()
-    return { ...rowOf(bots, summary, isPhone(services, reader)), ...(told ? { talk: told } : {}) }
+    return { ...rowOf(bots, summary, isPhone(services, reader), reader), ...(told ? { talk: told } : {}) }
   }
   return {
     snapshot: () => {

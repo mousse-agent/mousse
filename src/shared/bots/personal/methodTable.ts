@@ -276,8 +276,14 @@ export const BOT_METHODS = {
   // `bot:<name>`): it shows in this bot's chat as that bot's and starts a chat turn here that no person started. Use, as
   // any message to the bot. `from`: the sending bot (`{ botId, name, chain }`); `clientRequestId`: the message's id, so
   // a retry is the same message; `since`: when the sender's owner last wrote to it (the repeat guard's start).
-  // Version 2 takes a webhook's origin (`webhookRooted`).
-  'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since', 'webhookRooted'], 2), fromBot: true } },
+  // Version 2 takes a webhook's origin (`webhookRooted`); 3 takes `replyChannel`: the bot may answer through its own
+  // computer's outbox even when the sender is not shared with that computer (`botOutbox.ts`).
+  'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since', 'webhookRooted', 'replyChannel'], 3), fromBot: true } },
+  // The messages bot `botId` here keeps waiting for the calling computer (`botOutbox.ts`): replies to its bots and the
+  // owner's tags. Only the bot's own computer answers it, and only with those for the caller. Use, as reading its chat.
+  'bots.botMessage.outbox': { level: 'use', remote: { ...reads(['botId']), fromBot: true } },
+  // What became of one of them, said by the computer that pulled it; only that computer's say counts.
+  'bots.botMessage.outboxOutcome': { level: 'use', remote: { ...chats(['botId', 'id', 'state', 'clientRequestId'], ['name']), fromBot: true } },
   // News for a bot here from the bot of the calling computer it messaged (`BotEngine.receiveRelayNews`).
   'bots.botMessage.news': { level: 'use', remote: { ...chats(['botId', 'from', 'messageId', 'clientRequestId', 'state', 'text'], ['questions']), fromBot: true } },
   // A message to the bot from a thread's agent on the calling computer, whose person tagged this bot in the message that

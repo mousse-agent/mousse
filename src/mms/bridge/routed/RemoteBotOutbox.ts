@@ -1,0 +1,123 @@
+import type { NodeId } from '../../../shared/net'
+import { BOT_OUTBOX_METHOD, BOT_OUTBOX_OUTCOME_METHOD, type BotOutboxItem, type BotOutboxOutcome } from '../../../shared/bots/personal/botOutbox'
+import type { RemoteBotRow } from './RemoteBotRegistry'
+
+/** How often bots with messages still waiting are pulled again, when no feed change came meanwhile. */
+const RETRY_MS = 2 * 60_000
+/** How long a pull or an outcome waits for the bot's computer. */
+const CALL_DEADLINE_MS = 15_000
+/** The most pulls in a row for one bot in one pass (`more`). */
+const MAX_PULLS = 10
+/** Coalesces a burst of feed changes into one pass. */
+const SETTLE_MS = 300
+
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+
+/** One pulled message, checked for shape before anything here reads it. */
+function itemOf(value: unknown): BotOutboxItem | undefined {
+  if (!isRecord(value) || typeof value.id !== 'string' || (value.kind !== 'reply' && value.kind !== 'tag') || typeof value.text !== 'string' || typeof value.at !== 'string') return undefined
+  const from = value.from
+  if (!isRecord(from) || typeof from.botId !== 'string' || typeof from.name !== 'string') return undefined
+  if (value.kind === 'reply' && (typeof value.replyTo !== 'string' || typeof value.to !== 'string')) return undefined
+  return {
+    id: value.id, kind: value.kind, from: { botId: from.botId, name: from.name.slice(0, 120) }, text: value.text, at: value.at,
+    ...(value.kind === 'reply' ? { replyTo: value.replyTo as string, to: value.to as string } : typeof value.toName === 'string' && value.toName.trim() ? { toName: value.toName.slice(0, 120) } : {})
+  }
+}
+
+/**
+ * Pulls the messages bots of the owner's other computers keep waiting for this one (`botOutbox.ts`): replies to bots
+ * here that are not shared with that computer, and the owner's tags of bots by name. Each computer's bots feed says how
+ * many wait for this one per bot (`BotFeedRow.outbox`); whenever a feed changes, and every few minutes while some
+ * still wait, those bots are pulled (`bots.botMessage.outbox`) over the link this computer already reads them through,
+ * each message is handed to the bots here (`receive`, which checks it against this computer's own records), and what
+ * became of it goes back (`bots.botMessage.outboxOutcome`). A computer away keeps its messages; they come when it is
+ * back and its feed arrives. Nothing here is called by that computer.
+ */
+export class RemoteBotOutbox {
+  private readonly running = new Set<string>()
+  private settle?: ReturnType<typeof setTimeout>
+  private timer?: ReturnType<typeof setInterval>
+  private offChange?: () => void
+  private closed = false
+
+  constructor(private readonly options: {
+    registry: { rows(): RemoteBotRow[]; onChange(listener: () => void): () => void }
+    callBot(node: NodeId, method: string, params: Record<string, unknown>, options: { write: boolean; idem?: string; deadlineMs: number }): Promise<unknown>
+    /** Hands one pulled message to the bots here (`BotEngine.receiveOutboxItem`); undefined while they are not up. */
+    receive(input: { node: string; from: { botId: string; name: string }; item: BotOutboxItem }): Promise<{ state: BotOutboxOutcome; name?: string }> | undefined
+    enabled(): boolean
+    retryMs?: number
+    settleMs?: number
+  }) {}
+
+  start(): void {
+    this.offChange = this.options.registry.onChange(() => this.poke())
+    this.timer = setInterval(() => this.poke(), this.options.retryMs ?? RETRY_MS)
+    this.timer.unref?.()
+    this.poke()
+  }
+
+  close(): void {
+    this.closed = true
+    this.offChange?.()
+    if (this.timer) clearInterval(this.timer)
+    if (this.settle) clearTimeout(this.settle)
+  }
+
+  private poke(): void {
+    if (this.closed || this.settle) return
+    this.settle = setTimeout(() => {
+      this.settle = undefined
+      void this.pass()
+    }, this.options.settleMs ?? SETTLE_MS)
+    this.settle.unref?.()
+  }
+
+  /** One pass: every bot of a computer reached now that keeps messages for this one. Resolves when each is done. */
+  async pass(): Promise<void> {
+    if (this.closed || !this.options.enabled()) return
+    let rows: RemoteBotRow[]
+    try {
+      rows = this.options.registry.rows()
+    } catch {
+      return
+    }
+    await Promise.all(rows.filter((row) => !row.offline && typeof row.outbox === 'number' && row.outbox > 0).map((row) => this.pull(row.node, row.botId)))
+  }
+
+  private async pull(node: NodeId, botId: string): Promise<void> {
+    const key = `${node}:${botId}`
+    if (this.running.has(key)) return
+    this.running.add(key)
+    try {
+      for (let pulls = 0; pulls < MAX_PULLS && !this.closed; pulls += 1) {
+        const page = await this.options.callBot(node, BOT_OUTBOX_METHOD, { botId }, { write: false, deadlineMs: CALL_DEADLINE_MS })
+        const items = isRecord(page) && Array.isArray(page.items) ? page.items.map(itemOf).filter((item): item is BotOutboxItem => !!item) : []
+        for (const item of items) {
+          // Only the bot pulled from speaks: a message naming another sender is not taken.
+          if (item.from.botId !== botId) continue
+          const received = this.options.receive({ node, from: item.from, item })
+          if (!received) return
+          let outcome: { state: BotOutboxOutcome; name?: string }
+          try {
+            outcome = await received
+          } catch {
+            // Not taken now (a full queue, a store that can't be written): it stays waiting there, tried again later.
+            continue
+          }
+          await this.options.callBot(node, BOT_OUTBOX_OUTCOME_METHOD, {
+            botId, id: item.id, state: outcome.state, clientRequestId: item.id,
+            ...(outcome.state === 'delivered' && outcome.name ? { name: outcome.name.slice(0, 100) } : {})
+          }, { write: true, idem: `outbox-outcome:${item.id}`, deadlineMs: CALL_DEADLINE_MS })
+        }
+        if (!isRecord(page) || page.more !== true) return
+      }
+    } catch (error) {
+      // That computer went away or refused: its messages wait there, and the next feed or pass tries again.
+      console.warn('[bots] could not pull messages from a bot of another computer', { node, code: (error as { code?: unknown } | undefined)?.code ?? (error instanceof Error ? error.message : String(error)) })
+    } finally {
+      this.running.delete(key)
+    }
+  }
+}

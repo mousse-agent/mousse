@@ -95,6 +95,11 @@ export interface AddressSources {
   exists(threadId: string): boolean
   /** The bots the caller may reach as `reach` says; never called for `none`. */
   botsFor?(callerThreadId: string, reach: Exclude<BotReach, 'none'>): Array<{ botId: string; name: string; computer?: string }>
+  /**
+   * A bot named `name` that a bot's turn may message though `botsFor` does not list it: one its owner tagged by name in
+   * the message that started the turn, on a computer not shared with this one (`botOutbox.ts`). Undefined: none.
+   */
+  botByChannel?(callerThreadId: string, name: string): { botId: string; name: string } | undefined
 }
 
 /** The reserved word or prefix `title` is or starts with; a subagent may not be titled so. Undefined when it is free. */
@@ -240,6 +245,8 @@ export function resolveAddress(sources: AddressSources, callerThreadId: string, 
         const candidates = bots.map((bot) => ({ botId: bot.botId, title: bot.name, relation: 'bot' as const }))
         if (matches.length === 1) return { ok: true, address, targets: [{ kind: 'bot', botId: matches[0].botId, name: matches[0].name }], many: false }
         if (matches.length > 1) return { ok: false, reason: 'ambiguous_address', message: `More than one bot you may reach is named "${name.trim()}".`, candidates: matches.map((bot) => ({ botId: bot.botId, title: bot.name, relation: 'bot' as const })) }
+        const channel = reach === 'others' ? sources.botByChannel?.(callerThreadId, name) : undefined
+        if (channel) return { ok: true, address, targets: [{ kind: 'bot', botId: channel.botId, name: channel.name }], many: false }
         return unknown(bots.length ? `No bot you may reach is named "${name.trim()}". You may reach: ${quoted(bots.map((bot) => bot.name))}.` : `No bot you may reach is named "${name.trim()}"; you may reach none.`, candidates)
       }
     }

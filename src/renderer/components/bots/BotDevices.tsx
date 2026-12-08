@@ -17,7 +17,7 @@ export function accessOf(nodes: readonly string[]): BotDeviceAccess {
 }
 
 /** What the offered messages switch lets in (`BotDevicesView.offers`). */
-const OFFERS_TIP = 'A bot you chat with from here can offer this bot a message. You see the exact words and send each one yourself.'
+const OFFERS_TIP = "A bot you chat with from here can offer this bot a message, which you send yourself. Bots on computers this bot isn't shared with can also answer its messages, and you can reach it by typing @its name in their chats. Text only. Off stops all of it."
 
 /** Why a device reaches no bot here whatever is ticked: its own switch for bots is off (Settings, Devices). */
 const botsOffTip = (device: BotDeviceChoice) => `Bots are Off for ${device.name} in Settings, Devices, so it reaches none of them.`
