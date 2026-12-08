@@ -1,9 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { methods, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it } from 'vitest'
+import { connectAcpProcess } from '../../src/mms/harness/acp/connection'
 import { agyLastError } from '../../src/mms/harness/acp/presets/antigravity/nativeError'
 import { NO_QUIRKS, type AcpQuirks } from '../../src/mms/harness/acp/quirks'
 import { AcpSessions } from '../../src/mms/harness/acp/session'
@@ -30,6 +34,29 @@ function conversation(sessionId: string, steps: Array<[number, string]>): string
   steps.forEach(([type, text], index) => insert.run(index, type, Buffer.concat([Buffer.from([0x08, type, 0x20, 0x03, 0x2a]), Buffer.from(text, 'utf8')])))
   db.close()
   return appData
+}
+
+/** A fake agent process over NDJSON stdio, as `connectAcpProcess` reads a real one: messages go out in the order sent. */
+function stdioAgent() {
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  const stderr = new PassThrough()
+  const child = Object.assign(new EventEmitter(), { stdin, stdout, stderr, pid: 4242, exitCode: null, signalCode: null, kill: () => true }) as unknown as ChildProcessWithoutNullStreams
+  let handler: (message: { id?: unknown; method?: string }) => void = () => {}
+  let pending = ''
+  stdin.setEncoding('utf8')
+  stdin.on('data', (chunk: string) => {
+    const lines = `${pending}${chunk}`.split('\n')
+    pending = lines.pop() ?? ''
+    for (const line of lines) if (line.trim()) handler(JSON.parse(line))
+  })
+  return {
+    child,
+    onMessage: (next: typeof handler) => { handler = next },
+    // Several messages in one write, as they may reach Mousse in one read.
+    send: (...messages: unknown[]) => stdout.write(messages.map((message) => JSON.stringify(message)).join('\n') + '\n'),
+    close: () => { stdout.destroy(); stdin.destroy(); stderr.destroy() }
+  }
 }
 
 const SESSION = '424f5d01-2561-4a7a-ad4b-f211232c5c73'
@@ -119,19 +146,6 @@ describe('what a streaming reply shows before it ends', () => {
   ])('%j shows its first %s characters', (text, shown) => {
     expect(noticeTailStart(text)).toBe(shown === 'all' ? text.length : shown)
   })
-
-  // A steer's prompt may write its notice straight after the earlier prompt's words, on their line: where its chunk
-  // started is where the hold starts.
-  it.each([
-    ['Answer one.\u26A0 Verification Required', [0, 11], 11],
-    ['Answer one.\u26A0 Verif', [0, 11], 11],
-    ['Answer one.\u26A0Verification Required\n', [0, 11], 11],
-    ['Answer one. \u26A0 Verification Required', [0, 11], 11],
-    ['Answer one.\u26A0 Warning', [0, 11], 'all'],
-    ['Note: \u26A0 Verification Required', [0], 'all']
-  ])('%j with chunks starting at %j shows its first %s characters', (text, starts, shown) => {
-    expect(noticeTailStart(text, starts)).toBe(shown === 'all' ? text.length : shown)
-  })
 })
 
 describe('a reply streamed through the ACP sessions', () => {
@@ -180,38 +194,38 @@ describe('a reply streamed through the ACP sessions', () => {
     if (record) expect((outcome as { error: { details?: { verifyUrl?: string } } }).error.details?.verifyUrl).toBe(VERIFY_URL)
   })
 
-  // When the steer's prompt writes: after Mousse learned the first prompt answered, at once (before that answer is read),
-  // or on the next turn of the event loop (while Mousse waits for the first prompt's last updates).
-  it.each([
-    ['later', () => new Promise((resolve) => setTimeout(resolve, 50))],
-    ['at once', () => Promise.resolve()],
-    ['on the next turn of the event loop', () => new Promise((resolve) => setImmediate(resolve))]
-  ])("fails a steer's prompt that answers with the notice alone, written %s, though an earlier prompt answered and agy's record is unreadable", async (_, wait) => {
-    // agy 1.5 takes a steer as a second prompt: the first answers at once and the steer's prompt carries the turn on.
-    const second = Promise.withResolvers<void>()
+  /**
+   * agy 1.5 over its stdio, with a native steer: the first prompt writes `first`, then answers once the steer's prompt
+   * arrives; the steer's prompt writes `second` (when given) at `when` after that answer, and answers. The order on the
+   * wire is exact, as Mousse reads it from a real agy.
+   */
+  async function steered(first: string, second: string | undefined, when: 'with the answer' | 'next tick' | 'later', record?: () => string | undefined) {
+    const fake = stdioAgent()
     let prompts = 0
     let wrote = false
-    const agent = inProcessAgent((app) => {
-      app
-        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [], agentInfo: { name: 'agy', version: '1.5.0' } }) as never)
-        .onRequest(methods.agent.session.new, () => ({ sessionId: SESSION }) as never)
-        .onRequest(methods.agent.session.prompt, async (c) => {
-          const say = (text: string) => c.client.notify(methods.client.session.update, { sessionId: SESSION, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } })
-          if (++prompts === 1) {
-            await say('Answer one.')
-            wrote = true
-            await second.promise
-          } else {
-            second.resolve()
-            await wait()
-            await say(AGY_VERIFICATION_REPLY)
-          }
-          return { stopReason: 'end_turn' as const }
-        })
+    let firstPromptId: unknown
+    const chunk = (text: string) => ({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } })
+    fake.onMessage((message) => {
+      if (message.method === 'initialize') fake.send({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [], agentInfo: { name: 'agy', version: '1.5.0' } } })
+      else if (message.method === 'session/new') fake.send({ jsonrpc: '2.0', id: message.id, result: { sessionId: SESSION } })
+      else if (message.method === 'session/prompt' && ++prompts === 1) {
+        firstPromptId = message.id
+        fake.send(chunk(first))
+        wrote = true
+      } else if (message.method === 'session/prompt') {
+        const answerFirst = { jsonrpc: '2.0', id: firstPromptId, result: { stopReason: 'end_turn' } }
+        const reply = [...(second === undefined ? [] : [chunk(second)]), { jsonrpc: '2.0', id: message.id, result: { stopReason: 'end_turn' } }]
+        if (when === 'with the answer') fake.send(answerFirst, ...reply)
+        else {
+          fake.send(answerFirst)
+          if (when === 'next tick') setImmediate(() => fake.send(...reply))
+          else setTimeout(() => fake.send(...reply), 50)
+        }
+      } else if (message.id !== undefined) fake.send({ jsonrpc: '2.0', id: message.id, result: {} })
     })
     const sessions = new AcpSessions({
       label: 'Antigravity', usageLimitProvider: 'antigravity', defaultInstanceId: 'acp:fake', questions: new UserQuestionService(),
-      connect: (request) => Object.assign(agent.connect(request), { nativeError: () => { throw new Error('database is locked') } }),
+      connect: (request) => Object.assign(connectAcpProcess(fake.child, request.handlers, { onExit: request.onExit }), { nativeError: record ?? (() => { throw new Error('database is locked') }) }),
       quirks: { ...AGY, nativeSteerFrom: '1.5.0' },
       store: { saved: () => undefined, setSaved: () => {}, models: () => [], setModels: () => {} },
       launchGeneration: () => 0, signInGeneration: () => 0, markSignedOut: () => {}, signInRequiredMessage: 'Sign in'
@@ -223,10 +237,39 @@ describe('a reply streamed through the ACP sessions', () => {
       threadId: 't', instanceId: 'acp:fake', cwd: process.cwd(), model: 'default', prompt: 'hello', onText: (value) => shown.push(value),
       drainSteer: () => (wrote && !steered ? (steered = true, 'and the tests?') : undefined)
     }).then((text) => ({ text }), (error: unknown) => ({ error: error as { code?: string } }))
+    fake.close()
     expect(prompts).toBe(2)
+    return { outcome, shown }
+  }
+
+  it.each(['with the answer', 'next tick', 'later'] as const)(
+    "fails a steer's prompt that answers with the notice alone, written %s, though an earlier prompt answered and agy's record is unreadable",
+    async (when) => {
+      const { outcome, shown } = await steered('Answer one.', AGY_VERIFICATION_REPLY, when)
+      expect(outcome).toMatchObject({ error: { code: VERIFICATION_REQUIRED_CODE } })
+      expect(shown.some((text) => text.includes('Verification Required'))).toBe(false)
+      expect(shown.at(-1)?.trimEnd()).toBe('Answer one.')
+    })
+
+  it.each(['with the answer', 'later'] as const)(
+    "keeps the first prompt's own held line with it, written before its answer, when the steer's prompt writes nothing (%s)",
+    async (when) => {
+      const { outcome, shown } = await steered('The symbol is:\n\u26A0', undefined, when)
+      expect((outcome as { text?: string }).text?.trimEnd()).toBe('The symbol is:\n\u26A0')
+      expect(shown.at(-1)?.trimEnd()).toBe('The symbol is:\n\u26A0')
+    })
+
+  it("keeps a first answer that quotes the notice on its last line as an answer, when the steer's prompt writes nothing", async () => {
+    const first = `The page says:\n${AGY_VERIFICATION_REPLY}`
+    const { outcome, shown } = await steered(first, undefined, 'with the answer', () => undefined)
+    expect((outcome as { text?: string }).text?.trimEnd()).toBe(first)
+    expect(shown.at(-1)?.trimEnd()).toBe(first)
+  })
+
+  it('fails on a first prompt whose own reply is the notice alone, before the steer goes on', async () => {
+    const { outcome, shown } = await steered(AGY_VERIFICATION_REPLY, 'Here are the tests.', 'with the answer')
     expect(outcome).toMatchObject({ error: { code: VERIFICATION_REQUIRED_CODE } })
     expect(shown.some((text) => text.includes('Verification Required'))).toBe(false)
-    expect(shown.at(-1)?.trimEnd()).toBe('Answer one.')
   })
 
   it("shows an Antigravity answer whose last line quotes the notice, when agy's record does not back it", async () => {
