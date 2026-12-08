@@ -39,7 +39,7 @@ import {
 import type { AcpQuirks } from './quirks'
 import { answerBotPermission, checkBotFileRequest } from './botApprovals'
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
-import { acpAgentError, acpQuotaReply, agentCancelledError, promptStopOutcome } from './stopReason'
+import { acpAgentError, acpQuotaReply, acpVerificationReply, agentCancelledError, promptStopOutcome } from './stopReason'
 import { ONE_SHOT_INSTRUCTION } from '../oneShot/runner'
 
 /** A subagent's role from its launch arguments; empty when they name none. */
@@ -2427,6 +2427,11 @@ export class AcpSessions {
           // agy ends a prompt normally whose reply is its quota notice: the turn failed, and the run pauses.
           const quota = this.options.usageLimitProvider ? acpQuotaReply(text, this.options.usageLimitProvider) : undefined
           if (quota) throw quota
+          // agy also ends a prompt normally whose reply is its notice that Google asks to verify the account: never an
+          // answer (a bot would post it as its reply), the verification error, with Google's link from agy's own record.
+          const prompted = active
+          const verify = acpVerificationReply(text, label, this.options.usageLimitProvider, () => prompted.nativeError?.(prompted.sessionId!))
+          if (verify) throw verify
         }
         input.signal?.throwIfAborted()
         if (steerFailure) throw steerFailure
@@ -2644,6 +2649,9 @@ export class AcpSessions {
       // a title, whichever agent sent it: the model's limit, until the reset it names.
       const quota = oneShotQuota(acpQuotaReply(text, this.options.usageLimitProvider), label)
       if (quota) throw quota
+      // Nor is agy's notice that Google asks to verify the account ("⚠ Verification Required").
+      const verify = acpVerificationReply(text, label, this.options.usageLimitProvider, () => active.nativeError?.(active.sessionId!))
+      if (verify) throw verify
       return text
     } catch (error) {
       if (failed) throw failed

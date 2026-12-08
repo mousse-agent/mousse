@@ -342,6 +342,15 @@ describe('Antigravity one-shot', () => {
     expect(classifyOneShotFailure(failed)).toBe('rate_limited')
   })
 
+  it("agy's verification notice sent as the reply fails the request, not a title", async () => {
+    const s = fixture(async (agent) => {
+      agent.update(text('⚠ Verification Required'))
+      return { stopReason: 'end_turn' }
+    })
+    const failed = await s.ask(s.spec(), new AbortController().signal).then(() => undefined, (error: unknown) => error)
+    expect(failed).toMatchObject({ message: expect.stringMatching(/^Google asks you to verify your Antigravity account\./) })
+  })
+
   it('a stop before it starts launches nothing', async () => {
     const s = fixture(async () => ({ stopReason: 'end_turn' }))
     const stop = new AbortController()

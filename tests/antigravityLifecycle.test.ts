@@ -13,6 +13,9 @@ import { pausedLine } from '../src/mms/run/pauseText'
 import { PROFILES_V1_CAPABILITY } from '../src/shared/profiles/types'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
 import type { NativeLlmContext } from '../src/shared/types'
+import type { AppError } from '../src/shared/errors'
+import { VERIFICATION_REQUIRED_CODE } from '../src/shared/harness/verification'
+import { AGY_VERIFICATION_ERROR_TEXT, AGY_VERIFICATION_REPLY, VERIFY_URL } from './fixtures/agyVerification'
 
 const homes: string[] = []
 const services: AntigravityProviderService[] = []
@@ -23,7 +26,8 @@ afterEach(() => {
 })
 
 /** `fail` may return the error a request rejects with; `kind` is the agent that runs once installed. */
-function fixture(blockMethod?: string, installed = false, fail?: (method: string) => unknown, kind: 'native' | 'legacy' = 'native', reply?: string) {
+/** `nativeError` is what the process reads of a session's own record (`AcpConnection.nativeError`). */
+function fixture(blockMethod?: string, installed = false, fail?: (method: string) => unknown, kind: 'native' | 'legacy' = 'native', reply?: string, nativeError?: (sessionId: string) => string | undefined) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-acp-lifecycle-'))
   homes.push(home)
   const processes: Array<ReturnType<typeof createProcess>> = []
@@ -68,7 +72,8 @@ function fixture(blockMethod?: string, installed = false, fail?: (method: string
           notify: vi.fn(async () => { finishPrompt?.(); blockMethod = undefined })
         }
       },
-      onUpdate: undefined as ((update: unknown) => void) | undefined
+      onUpdate: undefined as ((update: unknown) => void) | undefined,
+      nativeError
     }
     return active
   }
@@ -333,6 +338,37 @@ describe('Antigravity quota answers', () => {
   it('keeps a reply that only mentions the notice before going on', async () => {
     const reply = `The log said "Individual quota reached." earlier.\n\nThe build passes now.`
     expect(await replyOutcome(reply)).toEqual({ text: reply })
+  })
+})
+
+describe('Antigravity verification answers', () => {
+  // agy 1.5 ends a prompt Google refused with 403 VALIDATION_REQUIRED normally, with its notice as the whole reply.
+  const verifyOutcome = async (extra: Record<string, unknown>, record: string | undefined) => {
+    const reads: string[] = []
+    const { service, input } = fixture(undefined, false, undefined, 'native', AGY_VERIFICATION_REPLY, (sessionId) => { reads.push(sessionId); return record })
+    ;(service as unknown as { settings: unknown }).settings = { nativeSignedIn: true, models: [{ id: 'account-model', label: 'Account Model' }] }
+    const error = await service.chat({ ...input, ...extra }).then(() => undefined, (caught: unknown) => caught as AppError)
+    return { error, reads, service }
+  }
+
+  it.each([
+    ['a thread turn', {}],
+    ['a bot chat turn', { bot: true, botAuthority: { check: vi.fn() } }]
+  ])("fails %s with Google's verify link instead of answering with the notice", async (_, extra) => {
+    const { error, reads, service } = await verifyOutcome(extra, AGY_VERIFICATION_ERROR_TEXT)
+    expect(error).toBeDefined()
+    expect(error).toMatchObject({ code: VERIFICATION_REQUIRED_CODE, details: { provider: 'antigravity', verifyUrl: VERIFY_URL } })
+    expect(error!.message).toBe(`Google asks you to verify your Antigravity account. Open the link to verify, then retry: ${VERIFY_URL}`)
+    // The link comes from the record of the session the prompt ran in.
+    expect(reads).toEqual(['session-1'])
+    // Signing in again does not clear it: the entry stays signed in.
+    expect((service as unknown as { settings: { nativeSignedIn?: boolean } }).settings.nativeSignedIn).toBe(true)
+  })
+
+  it("still fails, saying what to do, when agy's record has no link", async () => {
+    const { error } = await verifyOutcome({}, undefined)
+    expect(error).toMatchObject({ code: VERIFICATION_REQUIRED_CODE })
+    expect(error!.message).toMatch(/^Google asks you to verify your Antigravity account\. Sign in to that Google account/)
   })
 })
 
