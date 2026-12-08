@@ -123,14 +123,11 @@ function mayBecomeNotice(line: string): boolean {
  * breaks included); so does whitespace after the last line break, which the notice may follow. Nothing
  * `acpVerificationReply` would read as the notice is shown before the prompt ends.
  */
-export function noticeTailStart(text: string, chunkStarts: readonly number[] = []): number {
+export function noticeTailStart(text: string): number {
   const end = text.trimEnd().length
   if (end === 0) return 0
   const start = text.lastIndexOf('\n', end - 1) + 1
   if (mayBecomeNotice(text.slice(start))) return start
-  // A chunk that starts inside that line may be a steer's prompt's notice, written straight after the earlier prompt's
-  // words before Mousse learns that prompt answered (`chunkStarts`, ascending).
-  for (const at of chunkStarts) if (at > start && at < end && mayBecomeNotice(text.slice(at))) return at
   // Whitespace after the last line break may still be followed by the notice's sign.
   return end < text.length ? Math.max(end, text.lastIndexOf('\n') + 1) : text.length
 }

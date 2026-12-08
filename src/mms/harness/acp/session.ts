@@ -1803,11 +1803,12 @@ export class AcpSessions {
     // It is shown once the prompt ends as an answer, or as soon as the line becomes anything else.
     const holdsNotice = this.options.quirks.verificationNotice === true
     let shownText = ''
-    // Where each chunk of the reply's last line started: a steer's prompt may write its notice straight after the
-    // earlier prompt's words, on their line (`noticeTailStart`).
-    let chunkStarts: number[] = []
+    // Once a prompt answered while a steer's prompt rides on, what the agent writes is the steer's prompt's: it waits for
+    // the separator (`appendTextSeparator`), which puts it after the earlier prompt's words.
+    let nextPromptFrom: number | undefined
     const showText = (all = false): void => {
-      const visible = all || !holdsNotice ? text : text.slice(0, noticeTailStart(text, chunkStarts))
+      // The earlier prompt's words are held on their own: the next prompt's words, on the same line, change nothing of it.
+      const visible = all || !holdsNotice ? text : text.slice(0, noticeTailStart(text.slice(0, nextPromptFrom ?? text.length)))
       if (visible.length <= shownText.length) return
       shownText = visible
       input.onText(visible)
@@ -1815,19 +1816,29 @@ export class AcpSessions {
     // Where the reply of the prompt now running starts in `text`: each prompt's reply is read on its own
     // (`acpVerificationReply`), so a steer's prompt that answers with the notice alone is never an earlier answer's quote.
     let promptTextStart = 0
-    const appendTextSeparator = (): void => {
-      if (!text) return
-      // A held tail no one has seen may already be the next prompt's words: a steer's prompt can write before Mousse
-      // learns the earlier prompt answered. It goes after the separator, as the next prompt's reply, never shown here.
-      const held = holdsNotice ? noticeTailStart(text, chunkStarts) : text.length
-      const tail = held >= shownText.length && text.slice(held).trim() ? text.slice(held) : ''
-      if (tail) text = text.slice(0, held)
+    /**
+     * The blank line before the next prompt's reply. `answeredAt` is where `text` ended when the prompt before answered:
+     * the agent wrote what came after it once it had answered, so it is the next prompt's (a steer's prompt that writes
+     * at once), and it goes after the separator, as that prompt's reply. What came before is the earlier prompt's,
+     * shown whole now.
+     */
+    const appendTextSeparator = (answeredAt = text.length): void => {
+      nextPromptFrom = undefined
+      // Words of the next prompt already shown (nothing of them could be its notice) stay where they are; its reply is
+      // still read from where they start.
+      const movable = answeredAt >= shownText.length
+      const next = movable ? text.slice(answeredAt) : ''
+      if (movable) text = text.slice(0, answeredAt)
+      if (!text) {
+        text = next
+        promptTextStart = 0
+        return
+      }
       showText(true)
       input.onTextSeparator?.(text.length, '\n\n')
       text += '\n\n'
-      promptTextStart = text.length
-      chunkStarts = tail ? [text.length] : []
-      text += tail
+      promptTextStart = movable ? text.length : answeredAt
+      text += next
     }
     let turnUsage: AcpTurnUsage | undefined
     interface TrackedTool {
@@ -1938,12 +1949,6 @@ export class AcpSessions {
         const chunk = textContent.text ?? ''
         if (chunk) for (const sub of launchedSubagents.values()) sub.sawTextInStep = true
         if (chunk.length > 0) {
-          if (holdsNotice) {
-            chunkStarts.push(text.length)
-            // Only the starts on the reply's last line with words can begin its notice.
-            const lineStart = text.lastIndexOf('\n', text.trimEnd().length - 1) + 1
-            chunkStarts = chunkStarts.filter((at) => at >= lineStart)
-          }
           text += chunk
           showText()
         }
@@ -2431,8 +2436,12 @@ export class AcpSessions {
         const request: Promise<unknown> = reply
         active.prompting ??= request.then(() => undefined, () => undefined)
         let outcome: unknown
+        // Where the reply ended when the agent answered: what it writes after that belongs to the next prompt.
+        let answeredAt = text.length
         try {
           outcome = await request
+          answeredAt = text.length
+          if (riding) nextPromptFrom = answeredAt
         } finally {
           // A steer's prompt that rides on is still the work a stop waits for.
           active.prompting = riding?.reply.then(() => undefined, () => undefined)
@@ -2447,13 +2456,20 @@ export class AcpSessions {
           // was already ending, and it runs next). The steer's prompt carries the turn on, and its end ends the turn,
           // so this answer's stop reason is not the turn's. Its steers are read once the agent works on them or answers.
           readCarried()
+          // This prompt's own reply, up to its answer, is read now: agy's notice as all of it fails the turn here, and
+          // anything else is its words, shown with it (`appendTextSeparator`).
+          if (holdsNotice && !cancelSent && !active.cancelRequested && !input.signal?.aborted) {
+            const prompted = active
+            const verify = acpVerificationReply(text.slice(promptTextStart, answeredAt), label, this.options.usageLimitProvider, () => prompted.nativeError?.(prompted.sessionId!))
+            if (verify) throw verify
+          }
           const taken = riding
           riding = undefined
           carried.push(...taken.steers.splice(0))
           adopted = taken.reply
           active.prompting ??= adopted.then(() => undefined, () => undefined)
           input.onProviderTurn?.()
-          appendTextSeparator()
+          appendTextSeparator(answeredAt)
           watchSilence()
           continue
         }
