@@ -9,6 +9,7 @@ import type { ProviderCapabilities } from '../../adapter'
 import { ACP_BASE_CAPABILITIES } from '../capabilities'
 import { connectAcpProcess, treeKilledChild, type AcpConnectionFactory, type AcpLaunchRequest } from '../connection'
 import type { AcpQuirks } from '../quirks'
+import { agyLastError } from './antigravity/nativeError'
 
 /**
  * Google's Antigravity agent as an ACP preset: its launch environment (an isolated `GEMINI_HOME`,
@@ -190,7 +191,7 @@ export interface AntigravityLaunchOptions {
  */
 export function antigravityConnectionFactory(options: AntigravityLaunchOptions): AcpConnectionFactory {
   return (request) => {
-    const { binary, args, env: launchEnv, tempDir, place } = prepareAntigravityLaunch(options, request)
+    const { binary, args, env: launchEnv, tempDir, appData, place } = prepareAntigravityLaunch(options, request)
     // A process group on POSIX, so Stop ends the agent's helpers with it (`treeKilledChild`). A single request's tree
     // is its place's (a job, or a group with its watcher).
     const child = place ? options.spawnOneShot!(request.cwd!, { command: binary, args, env: launchEnv }) : spawn(binary, args, {
@@ -219,6 +220,8 @@ export function antigravityConnectionFactory(options: AntigravityLaunchOptions):
     })
     // The launcher starts the real agent and its local harness: closing ends all of them.
     connection.child = treeKilledChild(child)
+    // Why agy ended a prompt, from the conversation it saved in its app data (Google's verify link, `acpVerificationReply`).
+    connection.nativeError = (sessionId) => agyLastError(appData, sessionId)
     return connection
   }
 }
@@ -230,6 +233,8 @@ interface PreparedAntigravityLaunch {
   args: string[]
   env: NodeJS.ProcessEnv
   tempDir: string
+  /** The agent's app data (`--app-data-dir`), where it saves each session's conversation. */
+  appData: string
   /** A single request's place, which owns `tempDir`. */
   place?: { dir: string; id: string }
 }
@@ -299,7 +304,7 @@ function prepareAntigravityLaunch(options: AntigravityLaunchOptions, request: Pi
   if (kind === 'native') args.push(...(options.telemetryArgs?.() ?? []))
   const launchEnv = request.bot || oneShot ? env : options.env(env)
   if (options.privateHome) privateSignInEnv(launchEnv, kind)
-  return { binary, kind, args, env: launchEnv, tempDir, ...(place ? { place } : {}) }
+  return { binary, kind, args, env: launchEnv, tempDir, appData: acpDir, ...(place ? { place } : {}) }
 }
 
 /**
