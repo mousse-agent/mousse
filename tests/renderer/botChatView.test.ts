@@ -1011,17 +1011,29 @@ describe('the transcript', () => {
     expect(['b1', 'b2', 'b3'].map(hasTime)).toEqual([true, false, true])
   })
 
-  it("Verify account opens Google's verify page, and never resumes the bot", async () => {
+  it("Verify account opens Google's verify page beside Retry, and never resumes the bot", async () => {
     const opened = vi.fn()
     vi.stubGlobal('open', opened)
     const url = 'https://accounts.google.com/v3/signin/continue?plt=TEST-token&flowName=GlifWebSignIn'
-    const text = 'Google asks you to verify your Antigravity account. Open the link to verify, then retry.'
-    fake.chats.inbox = [message(1, { kind: 'error', text: '', error: { text, action: { kind: 'open_link', label: 'Verify account', url } } })]
+    const text = 'Google asks you to verify the Google account Antigravity uses. Verify it, then retry.'
+    fake.chats.inbox = [
+      message(1, { author: 'owner', text: 'What came in today?', activationId: 'a1' }),
+      message(2, { kind: 'error', text: '', activationId: 'a1', error: { text, link: { label: 'Verify account', url } } })
+    ]
     await open()
-    expect(transcript().textContent).toContain(text)
-    await click(button('Verify account', transcript().querySelector('article')!))
+    const line = transcript().querySelector('.bot-error')!
+    expect(line.textContent).toContain(text)
+    // Retry stays: after verifying, the owner sends the same words again without typing them.
+    expect([...line.querySelectorAll('button')].map((each) => each.textContent)).toEqual(expect.arrayContaining(['Verify account', 'Retry']))
+    await click(button('Verify account', line as HTMLElement))
     expect(opened).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer')
     expect(fake.calls).not.toContainEqual(['resume', 'inbox'])
+  })
+
+  it('offers no Verify account for a link off Google account pages', async () => {
+    fake.chats.inbox = [message(1, { kind: 'error', text: '', error: { text: 'Verify it, then retry.', link: { label: 'Verify account', url: 'https://evil.example/verify' } } })]
+    await open()
+    expect([...transcript().querySelectorAll('button')].some((each) => each.textContent === 'Verify account')).toBe(false)
   })
 
   it('Pick a model opens About with Runs on open, though the owner had it closed', async () => {

@@ -4,7 +4,10 @@
  * transcript offer its link.
  */
 
-/** The error's code. Its `details.verifyUrl` is Google's page that verifies the account, when known. */
+/**
+ * The error's code. Its `details.verifyUrl` is Google's page that verifies the account, when known: only in structured
+ * fields and links, never in the error's words, which reach logs and a bot's next prompt.
+ */
 export const VERIFICATION_REQUIRED_CODE = 'provider_verification_required'
 
 /** Google's account pages, the only place a verify link may lead. */
@@ -20,11 +23,4 @@ export function googleAccountsUrl(value: unknown): string | undefined {
   } catch {
     return undefined
   }
-}
-
-/** The verify link a verification error's message ends with (`…, then retry: <link>`), and the message without it. */
-export function splitVerifyUrl(message: string): { text: string; url?: string } {
-  const match = /:\s*(\S+)\s*$/.exec(message)
-  const url = match ? googleAccountsUrl(match[1]) : undefined
-  return url ? { text: `${message.slice(0, match!.index).trimEnd()}.`, url } : { text: message }
 }

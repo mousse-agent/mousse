@@ -177,7 +177,7 @@ import { chipCallOf } from '../activity/BotActivitySink'
 import { botFilesFolder, botManifestDigest, compileBotThread, subagentManifest, type BotPermissions, type CompileInput } from '../grants/compile'
 import { shortModelName } from '../../../shared/modelNames'
 import { isCodexBotRefusal } from '../../../shared/harness/codexBotRefusals'
-import { splitVerifyUrl, VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
+import { googleAccountsUrl, VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
 import { BOT_RUN_REPORT_LINE, usableToolsSignature } from '../memory/contextPack'
 import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT } from '../../../shared/bots/personal/memory'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
@@ -3783,8 +3783,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Ends an activation as failed, with an error row in its chat (and, for errors with an action, the
    * bot's stuck error). Run failures count toward the failure streak; chat failures never do.
    */
-  private failActivation(row: BotActivationRow, reason: string, stuck?: BotStoredError): void {
-    const error = stuck?.error ?? failureError(reason)
+  private failActivation(row: BotActivationRow, reason: string, stuck?: BotStoredError, verifyUrl?: string): void {
+    const error = stuck?.error ?? failureError(reason, verifyUrl)
     const ended = this.recorded(row, () => {
       if (!this.store.moveActivation(row.id, ['running', 'queued'], 'failed', { endReason: reason })) return false
       this.store.closeEscalations(row.id, 'cancelled')
@@ -7798,7 +7798,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           if ((row.offline || (run.status === 'failed' && isConnectionFailure(error))) && await this.offlineEnd(row, main)) return
           // The turn reached its runtime's cap on model turns: the turn ended, not the work, which goes on while it has room.
           if (run.status === 'failed' && isProviderTurnCap(error)) return this.continueAfterTurnCap(row, main, text)
-          return this.failActivation(row, error ?? run.status)
+          return this.failActivation(row, error ?? run.status, undefined, run.outcome?.verifyUrl)
         }
       }
       const openWalls = this.store.escalations({ activationId: row.id, status: 'open' }).filter((ask) => ask.mode === 'wall')
@@ -17142,8 +17142,8 @@ export function failureText(reason: string): string {
   const code = coded?.[1]
   const said = coded ? coded[2]! : trimmed
   if (isCodexBotRefusal(said)) return said
-  // What to do is the whole line (the link it ends with is the line's Verify account): never capped, never "failed".
-  if (code === VERIFICATION_REQUIRED_CODE) return splitVerifyUrl(said).text
+  // What to do is the whole line (Google's page is the line's Verify account): never "the provider failed".
+  if (code === VERIFICATION_REQUIRED_CODE) return failureWords(said)
   if (code?.startsWith('provider_')) return `The provider failed, so I stopped: ${failureWords(said)}`
   const key = code ?? said
   const line = Object.hasOwn(FAILURE_LINES, key) ? FAILURE_LINES[key] : undefined
@@ -17154,14 +17154,13 @@ export function failureText(reason: string): string {
 }
 
 /**
- * The chat's error line for a failed activation: `failureText`, with the provider's page that fixes it as the line's
- * action when the error names one (Google's verify link of a `provider_verification_required` failure).
+ * The chat's error line for a failed activation: `failureText`, with Google's page that verifies the account as the
+ * line's link when the run recorded one (`RunOutcome.verifyUrl`, of a `provider_verification_required` failure).
  */
-export function failureError(reason: string): BotError {
+export function failureError(reason: string, verifyUrl?: string): BotError {
   const text = failureText(reason)
-  const coded = CODED_FAILURE.exec(reason.trim())
-  const url = coded?.[1] === VERIFICATION_REQUIRED_CODE ? splitVerifyUrl(coded[2]!).url : undefined
-  return url ? { text, action: { kind: 'open_link', label: 'Verify account', url } } : { text }
+  const url = CODED_FAILURE.exec(reason.trim())?.[1] === VERIFICATION_REQUIRED_CODE ? googleAccountsUrl(verifyUrl) : undefined
+  return url ? { text, link: { label: 'Verify account', url } } : { text }
 }
 
 /** An ask in plain words where no card title was stored (rows of an older build). */

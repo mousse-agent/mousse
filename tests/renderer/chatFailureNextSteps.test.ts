@@ -246,30 +246,30 @@ describe('a failed turn', () => {
     expect(open).toHaveBeenCalledWith('https://chatgpt.com/settings/usage', '_blank', 'noopener,noreferrer')
   })
 
-  it("an account Google asks to verify offers Google's verify page before Retry, with the link out of the words", () => {
+  it("an account Google asks to verify offers Google's verify page before Retry", () => {
     const open = vi.fn()
     vi.stubGlobal('open', open)
-    const words = 'Google asks you to verify your Antigravity account. Open the link to verify, then retry'
+    const words = 'Google asks you to verify the Google account Antigravity uses. Verify it, then retry.'
     const refused: ChatMessage[] = [
       failedThread[0],
       {
         id: 's1', role: 'system', timestamp: '2026-12-08T20:02:59.000Z',
-        content: `[${VERIFICATION_REQUIRED_CODE}] ${words}: ${VERIFY_URL}`,
-        error: { code: VERIFICATION_REQUIRED_CODE, message: `${words}: ${VERIFY_URL}`, details: { provider: 'antigravity', status: 403, verifyUrl: VERIFY_URL } }
+        content: `[${VERIFICATION_REQUIRED_CODE}] ${words}`,
+        error: { code: VERIFICATION_REQUIRED_CODE, message: words, details: { provider: 'antigravity', status: 403, verifyUrl: VERIFY_URL } }
       }
     ]
     render(shown(refused, vi.fn()))
     expect(text()).not.toContain('accounts.google.com')
-    expect(host.querySelector('.an-error-text')!.textContent).toBe(`${words}.` + 'Verify account' + 'Retry' + 'Report')
+    expect(host.querySelector('.an-error-text')!.textContent).toBe(words + 'Verify account' + 'Retry' + 'Report')
     const verify = [...host.querySelectorAll('button')].find((each) => each.textContent === 'Verify account')!
     act(() => verify.click())
     expect(open).toHaveBeenCalledWith(VERIFY_URL, '_blank', 'noopener,noreferrer')
   })
 
-  it('offers no Verify account for a link that is not on Google account pages', () => {
+  it('offers no Verify account for a link that is not an https page on Google account pages', () => {
     const refused: ChatMessage[] = [
       failedThread[0],
-      { id: 's1', role: 'system', timestamp: '2026-12-08T20:02:59.000Z', content: 'x', error: { code: VERIFICATION_REQUIRED_CODE, message: 'Google asks you to verify your Antigravity account. Open the link to verify, then retry: https://evil.example/verify', details: { verifyUrl: 'https://evil.example/verify' } } }
+      { id: 's1', role: 'system', timestamp: '2026-12-08T20:02:59.000Z', content: 'x', error: { code: VERIFICATION_REQUIRED_CODE, message: 'Verify it, then retry.', details: { verifyUrl: 'blob:https://accounts.google.com/0f1e2d3c' } } }
     ]
     render(shown(refused, vi.fn()))
     expect([...host.querySelectorAll('button')].some((each) => each.textContent === 'Verify account')).toBe(false)

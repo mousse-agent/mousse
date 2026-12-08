@@ -38,6 +38,12 @@ describe('Retry on a failed bot turn', () => {
     expect(botRetryOf([asked, signIn], signIn)).toBeNull()
     expect(botRetryOf([asked, failed(2, 'work')], failed(2, 'work'))).toBeNull()
   })
+
+  it("keeps Retry beside a line's link (Google's Verify account): the owner verifies, then sends the same words again", () => {
+    const asked = row(1, 'owner', { text: 'What came in today?', activationId: 'a1' })
+    const verify = failed(2, 'a1', { text: 'Google asks you to verify the Google account Antigravity uses. Verify it, then retry.', link: { label: 'Verify account', url: 'https://accounts.google.com/v3/signin/continue?plt=x' } })
+    expect(botRetryOf([asked, verify], verify)).toEqual({ text: 'What came in today?', attachments: [] })
+  })
 })
 
 describe('the bot error line', () => {

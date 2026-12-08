@@ -156,9 +156,13 @@ export function errorActionShown(bot: Pick<BotSummary, 'lives'>, action: BotErro
 }
 
 export function BotErrorLine({ error, onAction, settled, onRetry }: { error: BotError; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; onRetry?: () => void }) {
+  // A provider's page that fixes the failure (Google's account verification), opened only on Google's account pages.
+  const url = error.link ? googleAccountsUrl(error.link.url) : undefined
+  const link = url ? { label: error.link!.label, url } : undefined
   return <div className={settled ? 'bot-error is-settled' : 'bot-error'} role="status">
     <CircleAlert size={15} aria-hidden /><span>{error.text}</span>
     {error.action && !settled && <button type="button" onClick={() => onAction(error.action!)}>{error.action.label}</button>}
+    {link && !settled && <button type="button" onClick={() => openExternalUrl(link.url)}>{link.label}</button>}
     {onRetry && !settled && <button type="button" onClick={onRetry}>Retry</button>}
     {!settled && error.action?.kind !== 'resume' && <ReportButton error={{ title: 'Bot error', message: error.text, surface: 'bot chat' }} />}
   </div>
@@ -1502,8 +1506,6 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     // A picked model that can't run (#673): About opens at its model rows (a bot of another computer's, which says why
     // they can't be changed from here at Use).
     else if (action.kind === 'pick_model') useBotsStore.setState({ aboutOpen: true, aboutFocus: 'runs-on' })
-    // A provider's own page that fixes the failure (Google's account verification): only a link to Google's account pages.
-    else if (action.kind === 'open_link') { const url = googleAccountsUrl(action.url); if (url) openExternalUrl(url) }
     else void store().resume(bot.id)
   }, [bot.id, home, store])
   const retry = useCallback(() => { if (retryOn) void store().retry(bot.id, retryOn) }, [bot.id, retryOn, store])

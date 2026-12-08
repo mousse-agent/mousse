@@ -1,4 +1,5 @@
 import { isThreadStarted } from '../../shared/threadTitle'
+import { googleAccountsUrl, VERIFICATION_REQUIRED_CODE } from '../../shared/harness/verification'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { profilerService } from '../diagnostics/profilerService'
 import type { BugReportService } from '../bugReports/BugReportService'
@@ -17749,7 +17750,7 @@ export class OrchestratorService extends EventEmitter {
     const engineRunId = this.runEngine ? opts?.runId : undefined
     let runTerminalMarked = false
     // `resultText` is the turn's final reply; a delegated child run publishes it (SPEC §14.1).
-    const markRunTerminal = (status: 'completed' | 'interrupted' | 'failed', outcome?: { error?: string; interruptedBy?: 'user' | 'daemon_restart' | 'bot_wall'; usageLimitUntil?: string; usageLimitKind?: string }, resultText?: string): void => {
+    const markRunTerminal = (status: 'completed' | 'interrupted' | 'failed', outcome?: { error?: string; interruptedBy?: 'user' | 'daemon_restart' | 'bot_wall'; usageLimitUntil?: string; usageLimitKind?: string; verifyUrl?: string }, resultText?: string): void => {
       if (runTerminalMarked) return
       runTerminalMarked = true
       // The reply is kept as the run's result (`thread_wait`, a parent's delegation): masked like the thread's messages,
@@ -18932,7 +18933,9 @@ export class OrchestratorService extends EventEmitter {
         this.emit('connection-failed', { threadId: session.threadId, error: providerError })
       }
       this.setTurnPhase(session.threadId, 'failed', { error: message, errorDescriptor: providerError })
-      markRunTerminal('failed', { error: message, ...(scheduledLimitUntil ? { usageLimitUntil: scheduledLimitUntil, ...(scheduledLimitKind ? { usageLimitKind: scheduledLimitKind } : {}) } : {}) })
+      // Google's page that verifies the account goes with the run, for a bot's Verify account; never in its words.
+      const verifyUrl = providerError.code === VERIFICATION_REQUIRED_CODE ? googleAccountsUrl((providerError.details as { verifyUrl?: unknown } | undefined)?.verifyUrl) : undefined
+      markRunTerminal('failed', { error: message, ...(scheduledLimitUntil ? { usageLimitUntil: scheduledLimitUntil, ...(scheduledLimitKind ? { usageLimitKind: scheduledLimitKind } : {}) } : {}), ...(verifyUrl ? { verifyUrl } : {}) })
       await checkpointTurn('failed')
       this.persist(true)
       const response: OrchestratorResponse = { message, actions: [], error: providerError, ...(capped ? { partial: capped } : {}) }

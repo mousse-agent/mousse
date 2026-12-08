@@ -68,24 +68,33 @@ describe('a chat turn that ends without its reply', () => {
   it("a turn Google refused until the account is verified shows the error with Verify account, never agy's notice as the reply", async () => {
     const activation = await send('What came in today?', 'm1')
     const { payload } = await start(f, activation)
-    // The run failed with the harness's verification error (`acpVerificationReply`), after agy streamed its notice.
-    const error = `[${VERIFICATION_REQUIRED_CODE}] Google asks you to verify your Antigravity account. Open the link to verify, then retry: ${VERIFY_URL}`
-    await finish(f, payload, 'failed', { text: AGY_VERIFICATION_REPLY, outcome: { error } })
+    // The run failed with the harness's verification error (`acpVerificationReply`); its link is the run's, not its words.
+    const words = 'Google asks you to verify the Google account Antigravity uses. Verify it, then retry.'
+    await finish(f, payload, 'failed', { text: AGY_VERIFICATION_REPLY, outcome: { error: `[${VERIFICATION_REQUIRED_CODE}] ${words}`, verifyUrl: VERIFY_URL } })
 
     const chat = chatOf(f, botId)
     expect(chat.some((message) => message.author === 'bot' && message.kind === 'text' && message.text.includes('Verification Required'))).toBe(false)
     const shown = chat.at(-1)
-    expect(shown).toMatchObject({ kind: 'error', error: { text: 'Google asks you to verify your Antigravity account. Open the link to verify, then retry.', action: { kind: 'open_link', label: 'Verify account', url: VERIFY_URL } } })
+    // Its words, with Google's page as a link beside Retry: not an action, which would take Retry's place.
+    expect(shown).toMatchObject({ kind: 'error', error: { text: words, link: { label: 'Verify account', url: VERIFY_URL } } })
+    expect(shown!.error!.action).toBeUndefined()
+    // The link and its sign-in token never reach the bot's next prompt.
+    const pack = await nextPack()
+    expect(pack).toContain('Verify it, then retry')
+    expect(pack).not.toContain('accounts.google.com')
   })
 
-  it('a verification error without a link says what to do, with no action', async () => {
+  it.each([
+    ['no link', undefined],
+    ['a link off Google account pages', 'https://evil.example/verify']
+  ])('a verification error with %s says what to do, with no link', async (_, verifyUrl) => {
     const activation = await send('What came in today?', 'm1')
     const { payload } = await start(f, activation)
-    const words = 'Google asks you to verify your Antigravity account. Sign in to that Google account in your browser and complete the verification Google asks for, then retry.'
-    await finish(f, payload, 'failed', { outcome: { error: `[${VERIFICATION_REQUIRED_CODE}] ${words}` } })
+    const words = 'Google asks you to verify the Google account Antigravity uses. Verify it, then retry.'
+    await finish(f, payload, 'failed', { outcome: { error: `[${VERIFICATION_REQUIRED_CODE}] ${words}`, ...(verifyUrl ? { verifyUrl } : {}) } })
     const shown = chatOf(f, botId).at(-1)
     expect(shown).toMatchObject({ kind: 'error', error: { text: words } })
-    expect(shown!.error!.action).toBeUndefined()
+    expect(shown!.error!.link).toBeUndefined()
   })
 
   it('an interrupted turn leaves one line saying so', async () => {

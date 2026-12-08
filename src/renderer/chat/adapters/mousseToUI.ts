@@ -6,7 +6,7 @@ import type { UIMessage } from 'ai'
 import { isToolTimelineMessage, RESTART_INTERRUPTED_TEXT, TURN_STOPPED_TEXT } from '../../../shared/types'
 import { retriesOf, retriesPhrase } from '../../../shared/providerRetry'
 import { CHATGPT_USAGE_URL } from '../../../shared/providerAuth'
-import { googleAccountsUrl, splitVerifyUrl, VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
+import { googleAccountsUrl, VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
 import {
   filterImageAttachmentNames,
   guessMimeTypeFromFilename,
@@ -472,9 +472,9 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     // A failed turn ends with Mousse's line carrying the error: it shows as the turn's error, where Retry is.
     if (msg.role === 'system' && msg.error) {
       base.role = 'assistant'
-      // Google's verify link goes on the error's Verify account, not in its words.
+      // Google's page that verifies the account is the error's Verify account (it is never in the error's words).
       const verifyUrl = verifyUrlOf(msg.error)
-      const message = errorText(verifyUrl ? { ...msg.error, message: splitVerifyUrl(msg.error.message ?? '').text } : msg.error, msg.content)
+      const message = errorText(msg.error, msg.content)
       base.parts = [{ type: 'error', title: errorTitle(msg.error), message, ...(typeof msg.error.code === 'string' ? { code: msg.error.code } : {}), ...(verifyUrl ? { verifyUrl } : {}) } as unknown as UIMessage['parts'][number]]
       out.push(base)
       lastAssistantText = null

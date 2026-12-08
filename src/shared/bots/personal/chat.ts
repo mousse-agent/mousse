@@ -27,11 +27,14 @@ export interface BotError {
   text: string
   /** The lane that produced an error row. Older services omit this. */
   lane?: BotLane
+  /** `pick_model` opens About → Runs on (#673: a picked model that can't run). */
+  action?: { kind: 'sign_in' | 'open_providers' | 'resume' | 'retry' | 'pick_model'; label: string; instanceId?: string }
   /**
-   * `pick_model` opens About → Runs on (#673: a picked model that can't run). `open_link` opens `url`, a provider's own
-   * page that fixes the failure (Google's account verification).
+   * A provider's page that fixes the failure, offered beside the line's Retry: Google's page that verifies the account
+   * (`provider_verification_required`), only ever on Google's account pages (`googleAccountsUrl`). Not an `action`: a
+   * window of an older build ignores it and shows the line without it, where it would take an unknown action for Resume.
    */
-  action?: { kind: 'sign_in' | 'open_providers' | 'resume' | 'retry' | 'pick_model' | 'open_link'; label: string; instanceId?: string; url?: string }
+  link?: { label: string; url: string }
 }
 
 export type BotChipIcon = 'search' | 'web' | 'read' | 'edit' | 'schedule' | 'memory' | 'ask' | 'think' | 'name' | 'warning'
