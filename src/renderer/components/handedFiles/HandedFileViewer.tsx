@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { HandedFile } from '../../../shared/handedFiles'
 import type { FileAsset } from '../../../shared/types'
 import { VideoPlayerModal } from '../../chat/components/agent-elements/message-video'
@@ -204,7 +205,8 @@ function ThreadFileViewer({ file, read: readFile, save, readKey, failureText, sa
   const shown = read.state === 'ready'
     ? { size: read.size, ...(read.mtimeMs !== undefined ? { mtimeMs: read.mtimeMs } : {}), ...(read.hash !== undefined ? { hash: read.hash } : {}) }
     : undefined
-  return (
+  // On the window, not in the transcript it opened from: the transcript's fade mask and layers would show through it.
+  return createPortal(
     <Modal
       open
       className="pasted-text-preview handed-file-viewer"
@@ -216,6 +218,7 @@ function ThreadFileViewer({ file, read: readFile, save, readKey, failureText, sa
       {read.state === 'loading' ? <DelayedLoader label="Opening" />
         : read.state === 'failed' ? <p className="handed-file-viewer-state" role="alert">{read.message}</p>
         : <Body file={file} read={read} />}
-    </Modal>
+    </Modal>,
+    document.body
   )
 }

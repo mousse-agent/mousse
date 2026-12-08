@@ -109,6 +109,28 @@ describe('a file of another computer’s thread, copied here', () => {
     for (const place of readdirSync(at)) expect(readdirSync(join(at, place))).toEqual([])
   })
 
+  it('asks again for a page refused as busy, and copies the whole file', async () => {
+    const { read: real } = remoteFile(Buffer.from('sixteen bytes!!!'))
+    // The first ask for each page is refused as busy, the next one answered.
+    const refused = new Set<number>()
+    const read = vi.fn(async (threadId: string, path: string, offset: number) => {
+      if (refused.has(offset)) return real(threadId, path, offset)
+      refused.add(offset)
+      throw Object.assign(new Error('The computer is busy.'), { code: 'rate_limited', details: { node: 'n' } })
+    })
+    const copies = new RemoteAttachments({ pageBytes: PAGE, folder: folder(), read, busyWaitsMs: [0, 0] })
+    const copy = await copies.fetch('profile', THREAD, PATH)
+    expect(readFileSync(copy.path, 'utf8')).toBe('sixteen bytes!!!')
+    expect(refused.size).toBeGreaterThan(1)
+  })
+
+  it('fails as busy once every wait for a busy page is used up', async () => {
+    const read = vi.fn().mockRejectedValue(Object.assign(new Error('The computer is busy.'), { code: 'rate_limited' }))
+    const copies = new RemoteAttachments({ pageBytes: PAGE, folder: folder(), read, busyWaitsMs: [0, 0] })
+    await expect(copies.fetch('profile', THREAD, PATH)).rejects.toMatchObject({ code: 'rate_limited' })
+    expect(read).toHaveBeenCalledTimes(3)
+  })
+
   it('passes on the thread’s computer’s refusal and keeps nothing', async () => {
     const at = folder()
     const read = vi.fn().mockRejectedValue(Object.assign(new Error('clip.mp4 is too large to open here.'), { code: 'file_too_large' }))
