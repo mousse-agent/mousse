@@ -23,6 +23,7 @@ import {
   type RepositoryIdentity
 } from '../../shared/pullRequests'
 import { UNCHECKED_ASSOCIATION } from '../../shared/pullRequestSeed'
+import { GITHUB_CAMO_ORIGIN, htmlImageAttribute, safeWebUrl } from '../../shared/pullRequestText'
 import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
 import {
   classifyGhFailure,
@@ -279,56 +280,23 @@ export const PULL_REQUEST_VIEW_JQ = [
  */
 export const LINE_COMMENT_JQ = `[.[] | {id, path, line, start_line, side, created_at, updated_at, in_reply_to_id, html_url, author_association, user: {login: .user.login}, body: .body[:${LINE_COMMENT_BODY_CHARS}], body_truncated: (.body | length > ${LINE_COMMENT_BODY_CHARS})}]`
 
-/** Most outside images mapped to GitHub's image proxy for one pull request. */
 const IMAGE_PROXY_LIMIT = 300
+const IMAGE_MEDIA_HEADER = 'Accept: application/vnd.github.full+json'
+const IMAGE_TAGS_JQ = `[limit(${IMAGE_PROXY_LIMIT}; (if type == "array" then .[] else . end) | .body_html? // empty | strings | scan("<img [^>]*>") | select(contains("data-canonical-src=") and contains("${GITHUB_CAMO_ORIGIN}/")) | select(utf8bytelength <= 4096))]`
 
-/**
- * Reads the rendered HTML of the description, conversation comments, reviews and line comments through GraphQL.
- * GitHub rewrites every outside image there to its own proxy (`camo.githubusercontent.com`), keeping the original
- * address in `data-canonical-src`.
- */
-export const IMAGE_PROXY_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      bodyHTML
-      comments(last: 100) { nodes { bodyHTML } }
-      reviews(last: 100) { nodes { bodyHTML } }
-      reviewThreads(last: 100) { nodes { comments(last: 20) { nodes { bodyHTML } } } }
-    }
-  }
-}`
-
-/**
- * Projects that HTML with gh's own `--jq` to `{src, camo}` pairs only, so the answer stays small whatever was written.
- * Attribute values are still HTML-escaped here; `parseImageProxies` unescapes them.
- */
-export const IMAGE_PROXY_JQ = `[.. | .bodyHTML? // empty | strings | scan("<img [^>]*>") | select(test("data-canonical-src=")) | {src: ([capture("data-canonical-src=\\"(?<v>[^\\"]*)\\"").v] | first), camo: ([capture(" src=\\"(?<v>https://camo[.]githubusercontent[.]com/[^\\"]*)\\"").v] | first)} | select(.src != null and .camo != null)] | unique_by(.src) | .[:${IMAGE_PROXY_LIMIT}]`
-
-function unescapeAttribute(value: string): string {
-  return value.replace(/&(amp|quot|#39|lt|gt);/g, (_, name: string) => ({ amp: '&', quot: '"', '#39': "'", lt: '<', gt: '>' })[name] ?? '')
+function unescapeAttribute(value: string | null): string | null {
+  return value?.replace(/&(amp|quot|apos|#39|lt|gt);/g, (_, name: string) => ({ amp: '&', quot: '"', apos: "'", '#39': "'", lt: '<', gt: '>' })[name] ?? '') ?? null
 }
 
-/**
- * Parses `IMAGE_PROXY_JQ` output into original address -> proxy address. Only https proxies on
- * `camo.githubusercontent.com` are kept; anything unexpected is an empty map.
- */
-export function parseImageProxies(stdout: string): Record<string, string> {
-  const proxies: Record<string, string> = {}
-  let parsed: unknown
-  try { parsed = JSON.parse(stdout) } catch { return proxies }
-  if (!Array.isArray(parsed)) return proxies
-  for (const entry of parsed.slice(0, IMAGE_PROXY_LIMIT)) {
-    if (!entry || typeof entry !== 'object') continue
-    const { src, camo } = entry as { src?: unknown; camo?: unknown }
-    if (typeof src !== 'string' || typeof camo !== 'string') continue
-    const original = unescapeAttribute(src)
-    const proxy = unescapeAttribute(camo)
-    try {
-      if (new URL(proxy).origin !== 'https://camo.githubusercontent.com') continue
-    } catch { continue }
-    if (original && !Object.hasOwn(proxies, original)) proxies[original] = proxy
+function addImageProxies(proxies: Map<string, string>, tags: unknown): void {
+  if (!Array.isArray(tags)) return
+  for (const tag of tags) {
+    if (proxies.size >= IMAGE_PROXY_LIMIT) break
+    if (typeof tag !== 'string') continue
+    const original = safeWebUrl(unescapeAttribute(htmlImageAttribute(tag, 'data-canonical-src')))
+    const proxy = safeWebUrl(unescapeAttribute(htmlImageAttribute(tag, 'src')))
+    if (original && proxy && new URL(proxy).origin === GITHUB_CAMO_ORIGIN && !proxies.has(original)) proxies.set(original, proxy)
   }
-  return proxies
 }
 
 /** Why a pull request read failed; `message` is the host's own, with the folder, host and account added where they explain it. */
@@ -1043,67 +1011,66 @@ export class GitHubCodeHost implements CodeHost {
 
   private async readDetail(cwd: string | undefined, pullRequest: PullRequestIdentity, withLines = true, explicitRepo = false): Promise<PullRequestDetail> {
     const [owner, repository] = pullRequest.nameWithOwner.split('/')
-    const pull = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/pulls/${pullRequest.number}`
+    const repo = `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}`
+    const pull = `${repo}/pulls/${pullRequest.number}`
     const execOptions = cwd ? { cwd } : {}
     const viewArgs = [
       'pr', 'view', String(pullRequest.number),
       ...(explicitRepo ? ['--repo', `${pullRequest.host}/${pullRequest.nameWithOwner}`] : []),
       '--json', PULL_REQUEST_DETAIL_FIELDS, '--jq', PULL_REQUEST_VIEW_JQ
     ]
-    const [{ stdout: view }, authorAssociation, imageProxies] = await Promise.all([
+    const imageProxies = new Map<string, string>()
+    const [{ stdout: view }, authorAssociation, issueComments, reviews] = await Promise.all([
       this.runExecutable('gh', viewArgs, execOptions),
-      this.readAuthorAssociation(cwd, pullRequest.host, pull),
-      this.readImageProxies(cwd, pullRequest)
+      this.readAuthorAssociation(cwd, pullRequest.host, pull, withLines ? imageProxies : undefined),
+      withLines ? this.readImagePage(cwd, pullRequest.host, `${repo}/issues/${pullRequest.number}/comments?per_page=100`) : null,
+      withLines ? this.readImagePage(cwd, pullRequest.host, `${pull}/reviews?per_page=100`) : null
     ])
+    addImageProxies(imageProxies, issueComments?.body_html)
+    addImageProxies(imageProxies, reviews?.body_html)
     const editedConversationIds = editedConversationCommentIds(view)
     const commentEdits = editedConversationIds.size > 0
       ? await this.readConversationCommentEdits(cwd, pullRequest, editedConversationIds)
       : new Map<string, string>()
-    const endpoint = `${pull}/comments`
     const pages: string[] = []
     let lastCount = 0
     for (let page = 1; withLines && page <= LINE_COMMENT_MAX_PAGES; page++) {
-      const { stdout } = await this.runExecutable(
-        'gh',
-        [
-          'api', '--hostname', pullRequest.host,
-          `${endpoint}?sort=created&direction=desc&per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`,
-          '--jq', LINE_COMMENT_JQ
-        ],
-        execOptions
-      )
+      const endpoint = `${pull}/comments?sort=created&direction=desc&per_page=${LINE_COMMENT_PAGE_SIZE}&page=${page}`
+      const enriched = await this.readImagePage(cwd, pullRequest.host, endpoint, LINE_COMMENT_JQ)
+      const stdout = Array.isArray(enriched?.value)
+        ? JSON.stringify(enriched.value)
+        : (await this.runExecutable('gh', ['api', '--hostname', pullRequest.host, endpoint, '--jq', LINE_COMMENT_JQ], execOptions)).stdout
       const parsed = parseLineCommentPage(stdout)
       if (!parsed) throw new PullRequestReadError('GitHub CLI returned an unexpected comments response.', 'error')
+      addImageProxies(imageProxies, enriched?.body_html)
       pages.push(stdout)
       lastCount = parsed.length
       if (lastCount < LINE_COMMENT_PAGE_SIZE) break
     }
     const truncated = pages.length === LINE_COMMENT_MAX_PAGES && lastCount === LINE_COMMENT_PAGE_SIZE
-    const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, { authorAssociation, commentEdits, imageProxies })
+    const detail = parsePullRequestDetail(pullRequest, view, pages, truncated, { authorAssociation, commentEdits, imageProxies: Object.fromEntries(imageProxies) })
     if (!detail) throw new PullRequestReadError('GitHub CLI returned an unexpected pull request response.', 'error')
     return detail
   }
 
-  /**
-   * GitHub's proxy address for each outside image in the pull request, so the panel can show it without contacting
-   * the image's own server. A failed read is an empty map: those images stay links and the pull request still opens.
-   */
-  private async readImageProxies(cwd: string | undefined, pullRequest: PullRequestIdentity): Promise<Record<string, string>> {
-    const [owner, name] = pullRequest.nameWithOwner.split('/')
+  private async readImagePage(
+    cwd: string | undefined,
+    host: string,
+    endpoint: string,
+    projection = 'null'
+  ): Promise<{ value?: unknown; body_html?: unknown } | null> {
+    // Keep the projected response below the runner cap. Preserve the core fields if the tags are too large.
+    const jq = `{value: (${projection}), body_html: (${IMAGE_TAGS_JQ})} | if (tojson | utf8bytelength) > 1000000 then .body_html = [] else . end`
     try {
       const { stdout } = await this.runExecutable(
         'gh',
-        [
-          'api', 'graphql', '--hostname', pullRequest.host,
-          '-f', `query=${IMAGE_PROXY_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pullRequest.number}`,
-          '--jq', IMAGE_PROXY_JQ
-        ],
-        cwd ? { cwd } : {}
+        ['api', '--hostname', host, endpoint, '-H', IMAGE_MEDIA_HEADER, '--jq', jq],
+        { ...(cwd ? { cwd } : {}), timeoutMs: 5_000 }
       )
-      return parseImageProxies(stdout)
-    } catch (error) {
-      rethrowGitPolicyError(error)
-      return {}
+      return JSON.parse(stdout)
+    } catch {
+      // Preview lookup is optional. The caller can retry its core fields with the plain GET.
+      return null
     }
   }
 
@@ -1112,9 +1079,13 @@ export class GitHubCodeHost implements CodeHost {
    * A failed or unreadable answer (often GitHub's rate limit) is `UNCHECKED`: never trusted, as `NONE` is, but not
    * reported as the person being a stranger. A pull request must still open when it cannot be read.
    */
-  private async readAuthorAssociation(cwd: string | undefined, host: string, pull: string): Promise<string> {
+  private async readAuthorAssociation(cwd: string | undefined, host: string, pull: string, imageProxies?: Map<string, string>): Promise<string> {
     try {
-      const { stdout } = await this.runExecutable('gh', ['api', '--hostname', host, pull, '--jq', '.author_association'], cwd ? { cwd } : {})
+      const enriched = imageProxies ? await this.readImagePage(cwd, host, pull, '.author_association') : null
+      if (imageProxies) addImageProxies(imageProxies, enriched?.body_html)
+      const stdout = typeof enriched?.value === 'string'
+        ? enriched.value
+        : (await this.runExecutable('gh', ['api', '--hostname', host, pull, '--jq', '.author_association'], cwd ? { cwd } : {})).stdout
       const association = stdout.trim().toUpperCase()
       return /^[A-Z_]{1,40}$/.test(association) ? association : UNCHECKED_ASSOCIATION
     } catch (error) {

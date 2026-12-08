@@ -6,7 +6,7 @@ import type {
   PullRequestReviewVerdict
 } from '../../shared/pullRequests'
 import { formatMousseFileLink } from '../../shared/chatReferences'
-import { stripHtmlComments } from '../../shared/pullRequestText'
+import { GITHUB_CAMO_ORIGIN, htmlImageAttribute, safeWebUrl, stripHtmlComments } from '../../shared/pullRequestText'
 import { isGitHubSignedOut } from '../lib/githubSignIn'
 import type { PullRequestCheckRowTone } from './sideCard/gitSectionLogic'
 
@@ -40,26 +40,9 @@ export function showFirst<T>(items: readonly T[], shown: number): { items: reado
 // Comment text
 // ---------------------------------------------------------------------------------------------
 
-export { stripHtmlComments }
+export { safeWebUrl, stripHtmlComments }
 
 const HTML_IMAGE = /<img\b[^>]*>/gi
-
-function attribute(tag: string, name: string): string | null {
-  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag)
-  return match ? (match[1] ?? match[2] ?? '') : null
-}
-
-/** A web address that is safe to put in a markdown link, or null. */
-export function safeWebUrl(value: string | null | undefined): string | null {
-  if (!value) return null
-  try {
-    const url = new URL(value.trim())
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
-    return url.href.replace(/\(/g, '%28').replace(/\)/g, '%29')
-  } catch {
-    return null
-  }
-}
 
 /**
  * Turns the `<img>` tags that pasted screenshots arrive as into markdown images, since raw HTML is never rendered.
@@ -68,9 +51,9 @@ export function safeWebUrl(value: string | null | undefined): string | null {
 export function htmlImagesToMarkdown(text: string): string {
   if (!/<img\b/i.test(text)) return text
   return text.replace(HTML_IMAGE, (tag) => {
-    const url = safeWebUrl(attribute(tag, 'src'))
+    const url = safeWebUrl(htmlImageAttribute(tag, 'src'))
     if (!url) return ''
-    const alt = (attribute(tag, 'alt') ?? '').replace(/[[\]\\`]/g, ' ').replace(/\s+/g, ' ').trim()
+    const alt = (htmlImageAttribute(tag, 'alt') ?? '').replace(/[[\]\\`]/g, ' ').replace(/\s+/g, ' ').trim()
     return `![${alt}](${url})`
   })
 }
@@ -85,9 +68,8 @@ export function inlineImageUrl(value: string | null | undefined, proxies?: Reado
   if (!safe) return null
   const direct = githubImageUrl(safe)
   if (direct || !proxies) return direct
-  const proxy = (value && Object.hasOwn(proxies, value) ? proxies[value] : undefined) ?? (Object.hasOwn(proxies, safe) ? proxies[safe] : undefined)
-  const proxied = proxy ? safeWebUrl(proxy) : null
-  return proxied && new URL(proxied).origin === 'https://camo.githubusercontent.com' ? proxied : null
+  const proxied = Object.hasOwn(proxies, safe) ? safeWebUrl(proxies[safe]) : null
+  return proxied && new URL(proxied).origin === GITHUB_CAMO_ORIGIN ? proxied : null
 }
 
 function githubImageUrl(safe: string): string | null {

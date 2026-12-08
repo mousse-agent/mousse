@@ -13,3 +13,22 @@ export function stripHtmlComments(text: string): string {
     return isCode ? match : ''
   })
 }
+
+export const GITHUB_CAMO_ORIGIN = 'https://camo.githubusercontent.com'
+
+export function htmlImageAttribute(tag: string, name: string): string | null {
+  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag)
+  return match ? (match[1] ?? match[2] ?? '') : null
+}
+
+/** A web URL that can also go inside a Markdown link. */
+export function safeWebUrl(value: string | null | undefined): string | null {
+  if (!value) return null
+  try {
+    const url = new URL(value.trim())
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
+    return url.href.replace(/\(/g, '%28').replace(/\)/g, '%29')
+  } catch {
+    return null
+  }
+}

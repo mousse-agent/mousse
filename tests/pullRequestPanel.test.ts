@@ -620,19 +620,24 @@ describe('comment text is rendered safely', () => {
     expect(html).toContain('(not shown)')
   })
 
-  it("draws an outside image through GitHub's proxy copy of it, and never from its own server", () => {
-    const original = 'https://storage.googleapis.com/coderabbit_public_assets/bot.svg'
-    const camo = 'https://camo.githubusercontent.com/59bb/68747470'
+  it('draws a pasted outside GIF with parentheses through camo and leaves a rejected proxy as a link', () => {
+    const original = 'https://example.test/demo(1).gif'
+    const normalized = 'https://example.test/demo%281%29.gif'
+    const camo = 'https://camo.githubusercontent.com/gif/image'
+    const rejected = 'https://camo.githubusercontent.com.example.test/other.gif'
     const html = render(ready(detail({
-      body: `![bot](${original})
+      body: `<img src="${original}" alt="animation">
 
-<img src="https://example.test/no-proxy.png" alt="other">`,
-      imageProxies: { [original]: camo, 'https://example.test/no-proxy.png': 'https://example.test/evil.png' }
+<img src="https://example.test/other.gif" alt="other">`,
+      imageProxies: { [normalized]: camo, 'https://example.test/other.gif': rejected }
     })))
+    expect(count(html, '<img ')).toBe(1)
     expect(html).toContain(`src="${camo}"`)
-    expect(html).not.toContain(`src="${original}"`)
+    expect(html).toMatch(/referrerpolicy="no-referrer"/i)
     expect(html).not.toContain('src="https://example.test')
+    expect(html).not.toContain(`src="${rejected}"`)
     expect(html).toContain('Image: other · External image not loaded')
+    expect(html).toContain('href="https://example.test/other.gif"')
   })
 
   it.each([

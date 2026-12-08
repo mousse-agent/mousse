@@ -85,10 +85,13 @@ export class FakeGh {
     if (list[0] === 'api') {
       const path = list[3]
       if (path === 'user') return { stdout: `${this.viewer}\n`, stderr: '' }
+      const withImages = list.includes('Accept: application/vnd.github.full+json')
+      const project = (value: unknown) => ({ stdout: JSON.stringify(withImages ? { value, body_html: [] } : value), stderr: '' })
       // The pull request itself, projected to its author's association (gh 2.98 refuses that field in `pr view`).
-      if (/\/pulls\/\d+$/.test(path)) return { stdout: `${this.authorAssociation}\n`, stderr: '' }
-      if (/\/issues\/\d+\/comments/.test(path)) return { stdout: JSON.stringify(this.conversationEditsPage(path)), stderr: '' }
-      return { stdout: JSON.stringify(this.linePage(path)), stderr: '' }
+      if (/\/pulls\/\d+$/.test(path)) return withImages ? project(this.authorAssociation) : { stdout: `${this.authorAssociation}\n`, stderr: '' }
+      if (/\/issues\/\d+\/comments/.test(path)) return project(withImages ? null : this.conversationEditsPage(path))
+      if (withImages && /\/pulls\/\d+\/reviews/.test(path)) return project(null)
+      return project(this.linePage(path))
     }
     throw ghFailure(`unexpected gh ${list.join(' ')}`)
   }
