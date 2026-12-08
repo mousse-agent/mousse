@@ -57,9 +57,10 @@ const flush = () => act(async () => { await Promise.resolve(); await Promise.res
 
 describe('the notice of a folder Git refuses because another account owns it', () => {
   it('says so and shows the command that trusts the folder, with the full wording on hover', () => {
-    expect(title()).toBe("Couldn't create the worktree: Git doesn't trust the project's folder.")
+    expect(title()).toBe("Git doesn't trust this project's folder")
     expect(detail()).toBe('git config --global --add safe.directory C:/Users/me/Documents/Projects/repo')
     const hover = notice()?.querySelector('.composer-notice-text')?.getAttribute('title') ?? ''
+    expect(hover).toContain("Couldn't create the worktree: Git doesn't trust the project's folder.")
     expect(hover).toContain(`Git said: ${dubious.detail}`)
     expect(hover).toContain('Another account owns C:/Users/me/Documents/Projects/repo')
   })
@@ -78,7 +79,7 @@ describe('the notice of a folder Git refuses because another account owns it', (
     expect(retrySetup).toHaveBeenCalledWith('t')
     act(() => useAppStore.setState({ threads: [thread(undefined)] }))
     act(() => useAppStore.setState({ threads: [thread({ ...dubious, at: '2026-12-06T05:07:00.000Z' })] }))
-    expect(title()).toBe("Failed again. Couldn't create the worktree: Git doesn't trust the project's folder.")
+    expect(title()).toBe("Failed again. Git doesn't trust this project's folder")
   })
 })
 

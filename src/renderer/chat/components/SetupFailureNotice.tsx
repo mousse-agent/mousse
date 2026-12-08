@@ -30,6 +30,8 @@ export function setupFailureNotice({ failure, busy, error, again = false, copy =
   const fix = setupFailureFix(failure.detail)
   // A failure recorded before Mousse knew this case has the generic reason; the detail still says what it is.
   const reason = fix ? DUBIOUS_OWNERSHIP_REASON : failure.reason
+  // The command is what the person needs, so the line before it stays short enough to leave it room.
+  const line = fix ? "Git doesn't trust this project's folder" : reason
   const tooltip = [
     again ? 'Retry failed the same way: fix the cause first, then Retry.' : '',
     reason,
@@ -45,7 +47,7 @@ export function setupFailureNotice({ failure, busy, error, again = false, copy =
   return {
     tone: 'error',
     label: "This thread's message didn't start",
-    title: error ?? (again ? `Failed again. ${reason}` : reason),
+    title: error ?? (again ? `Failed again. ${line}` : line),
     ...(fix ? { detail: fix.command } : failure.detail ? { detail: failure.detail } : {}),
     tooltip: error ? `${error}\n${tooltip}` : tooltip,
     actions,
