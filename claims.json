@@ -82,6 +82,22 @@
       "expiresAt": "2026-12-08T23:16:35.250Z"
     },
     {
+      "task": "fix/browser-tools-catalogue-and-capabilities",
+      "session": "animatrix-k-08434d",
+      "machine": "animatrix-k",
+      "branch": "fix/browser-tools-catalogue-and-capabilities",
+      "paths": [
+        "src/mms/browser/automation/BrowserToolDispatcher.ts",
+        "src/mms/browser/automation/BrowserSessionManager.ts",
+        "src/mms/orchestrator/browser/tools.ts",
+        "src/mms/orchestrator/browser/dispatch.ts",
+        "src/mms/run/mcp/appTools/registry.ts",
+        "src/mms/run/mcp/appTools/browser.ts"
+      ],
+      "claimedAt": "2026-12-08T21:16:38.430Z",
+      "expiresAt": "2026-12-08T23:16:38.430Z"
+    },
+    {
       "task": "fix/verify-inline-images",
       "session": "animatrix-k-45928e",
       "machine": "animatrix-k",
