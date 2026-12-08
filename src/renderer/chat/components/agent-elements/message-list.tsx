@@ -66,7 +66,7 @@ import { isRunningSubagent } from "../../../../shared/subagents";
 import { useSubagentCards } from "./tools/subagent-cards-context";
 import { collapseMonitorRepeats, isMonitorOnlyNotice, readSubagentNotice } from "../../adapters/subagentNotice";
 import { readSettleNoticeMeta } from "../../adapters/settleNotice";
-import { readBackgroundNotice } from "../../adapters/nativeSubagents";
+import { collapseBackgroundRepeats, readBackgroundNotice } from "../../adapters/nativeSubagents";
 import { openThread } from "../../../lib/openThread";
 import { normalizeAssistantToolParts } from "./utils/tool-part-normalizer";
 import { getToolStatus } from "./utils/format-tool";
@@ -2667,12 +2667,12 @@ function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boo
   if (readSteerGroup(msg)) return { kind: "message", steer: true };
   if (toolsOnly) return { kind: "message", toolsOnly: true, keep: (msg.parts ?? []).some(isUnrecoveredFailure) };
   const metadata = (msg.metadata ?? {}) as Record<string, unknown>;
-  // What this thread's monitors and background commands reported is the work's own bookkeeping: it folds with the
-  // work (the composer shows what still runs).
+  // What this thread's monitors and background commands reported, and the provider's own background tasks that
+  // finished, is the work's own bookkeeping: it folds with the work (the composer shows what still runs).
   const notice = readSubagentNotice(msg);
-  if (notice && isMonitorOnlyNotice(notice)) return { kind: "message" };
+  if ((notice && isMonitorOnlyNotice(notice)) || (!notice && readBackgroundNotice(msg))) return { kind: "message" };
   if (
-    notice || readBackgroundNotice(msg) || readSettleNoticeMeta(msg) || isThreadNotice(msg) || isCompactionRow(msg) || isProviderRetryRow(msg) ||
+    notice || readSettleNoticeMeta(msg) || isThreadNotice(msg) || isCompactionRow(msg) || isProviderRetryRow(msg) ||
     metadata.contextHandoff != null || metadata.contextCleared || metadata.scheduledRun != null
   ) {
     return { kind: "message", keep: true };
@@ -2933,12 +2933,14 @@ const TurnRow = memo(function TurnRow({
           // results add no line of their own. A thought with anything after it in the turn is done (the
           // provider closes it only later). Identical monitor and command rows collapse into one with a count.
           const collapsedNotices = collapseMonitorRepeats(replyMessages.map((msg) => readSubagentNotice(msg)));
+          const collapsedBackground = collapseBackgroundRepeats(replyMessages.map((msg) =>
+            readBackgroundNotice(msg)?.filter((item) => !cardedSubagents.has(item.taskId)) ?? null,
+          ));
           const turnMsgs = settleEarlierThoughts(replyMessages.flatMap((msg, msgIndex) => {
-            const background = readBackgroundNotice(msg);
+            const background = collapsedBackground[msgIndex];
             if (background) {
-              const rest = background.filter((item) => !cardedSubagents.has(item.taskId));
-              if (rest.length === 0) return [];
-              return [{ ...msg, metadata: { ...(msg.metadata as object | undefined), backgroundNotice: rest } }];
+              if (background.length === 0) return [];
+              return [{ ...msg, metadata: { ...(msg.metadata as object | undefined), backgroundNotice: background } }];
             }
             const notice = collapsedNotices[msgIndex];
             if (!notice) return [msg];
