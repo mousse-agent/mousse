@@ -24,6 +24,9 @@ export function worstCaseBackoffMs(retry: { maxRetries: number; baseDelayMs: num
   return total
 }
 
+/** The recent history Pi's own compaction keeps word for word (its default is 20,000 tokens). */
+export const PI_KEEP_RECENT_TOKENS = 4_000
+
 export interface PiSettingsInput {
   /** The shell Pi's `bash` tool runs (Windows: Git Bash). */
   shellPath?: string
@@ -39,7 +42,10 @@ export function piSettings(input: PiSettingsInput = {}): Record<string, unknown>
     // Project-local settings, extensions and skills never load (`--no-approve` too).
     defaultProjectTrust: 'never',
     retry: input.retry ?? PI_RETRY_SETTINGS,
-    compaction: { enabled: input.compaction ?? true },
+    // Pi offers a compaction to extensions only when more than `keepRecentTokens` of history would be summarized.
+    // Mousse's compaction (`extension/compaction.ts`) summarizes everything, so Pi's offer comes past a small history;
+    // Pi's own compaction, which runs only when Mousse's summary fails, then keeps this much word for word.
+    compaction: { enabled: input.compaction ?? true, keepRecentTokens: PI_KEEP_RECENT_TOKENS },
     // Pi 1.x would otherwise send extra requests to keep a prompt cache warm during long tool runs:
     // spend no one asked for. Every request Pi makes is one Mousse's turn asked for.
     cacheWarming: 'off',

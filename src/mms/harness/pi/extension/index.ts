@@ -26,6 +26,7 @@ import { brokerOAuth, type PiCredentialPost } from './oauth'
 import { inputBound, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../reservation'
 import { botBashOperations, botBashSpawn, containedBashOperations } from './shell'
 import { toolOutputClearingEdits } from './toolOutputClearing'
+import { mousseCompaction } from './compaction'
 import { pinnedFetch } from '../../../providers/local/http'
 
 /** The input key the app-tool registry reads a `per_call` runtime's turn token from (`registry.ts`). */
@@ -554,6 +555,12 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
     const entries = toolOutputClearingEdits(event, ctx.getContextUsage(), clearing.sizeTokens)
     return entries.length ? { entries } : undefined
   })
+
+  // Every compaction (Pi's threshold, an overflow, `/compact <focus>`) is Mousse's full summary (`compaction.ts`);
+  // Pi's own runs only when that summary fails. With compaction turned off, Pi's threshold compacts nothing (the turn
+  // fetched last says so; Pi compacts before a prompt, ahead of `before_agent_start`).
+  pi.on('session_before_compact', (event, ctx: ExtensionContext) =>
+    event.reason === 'threshold' && turn?.compactionOff ? { cancel: true } : mousseCompaction(event, ctx, undefined, hidden))
 
   // A second layer only: the request wrapper is what refuses.
   pi.on('before_provider_headers', (event) => {

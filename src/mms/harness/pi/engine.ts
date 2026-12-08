@@ -1419,7 +1419,8 @@ export class PiRpcEngine implements ProviderAdapter {
       ...(!chatOnly && turn.host.bot?.promptProfile === 'compact' && !turn.host.definition ? { slimBuiltins: true as const } : {}),
       ...(!chatOnly && !turn.host.context?.compactionOff
         ? { toolOutputClearing: turn.host.context?.compactionTokens ? { sizeTokens: turn.host.context.compactionTokens } : {} }
-        : {})
+        : {}),
+      ...(turn.host.context?.compactionOff ? { compactionOff: true as const } : {})
     }
   }
 
