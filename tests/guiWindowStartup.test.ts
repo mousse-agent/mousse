@@ -193,6 +193,16 @@ it('loads and shows only the real main window while MMS readiness remains withhe
   expect(startup.featuresWhenReady).toBe('FeatureFromCommandLine,ANGLEPerContextBlobCache')
 })
 
+it('a webview drawing its first frame later does not show the main window again, so it never takes focus from another app', () => {
+  const window = startup.windows[0]
+  const shows = window.show.mock.calls.length
+  // Electron re-emits each <webview> guest's `ready-to-show` on its embedder's window (an applet mounting, a browser
+  // tab loading). `show()` activates the window on Windows: Mousse would jump in front of the app the person is using.
+  window.emit('ready-to-show')
+  window.emit('ready-to-show')
+  expect(window.show).toHaveBeenCalledTimes(shows)
+})
+
 it('a startup retry after the first window fails keeps the one service connection IPC uses', async () => {
   vi.resetModules()
   startup.windows.length = 0
