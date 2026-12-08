@@ -170,8 +170,9 @@ export function acpVerificationReply(reply: string, label: string, provider: str
 }
 
 /**
- * Google's refusal for verification in an error agy recorded: the HTTP body (JSON inside the text) is a 403 whose
- * `error.details` has an `ErrorInfo` with reason `VALIDATION_REQUIRED`. `url` is its `metadata.validation_url` when that
+ * Google's refusal for verification in an error agy recorded: the HTTP body (JSON inside the text) is a 403 (status
+ * `PERMISSION_DENIED` when it names one) whose `error.details` has a detail typed
+ * `type.googleapis.com/google.rpc.ErrorInfo` with reason `VALIDATION_REQUIRED`. `url` is its `metadata.validation_url` when that
  * is an https link to Google's account pages. Undefined when the text holds no such refusal (the words alone, anywhere
  * in the text, are not one).
  */
@@ -187,12 +188,15 @@ export function googleValidationRefusal(text: string): { url?: string } | undefi
     } catch {
       continue
     }
-    const details = (body as { error?: { details?: unknown } } | null)?.error?.details
+    // Google's 403: the code, and its status when the body names one.
+    const error = (body as { error?: { code?: unknown; status?: unknown; details?: unknown } } | null)?.error
+    if (error?.code !== 403 || (error.status !== undefined && error.status !== 'PERMISSION_DENIED')) continue
+    const details = error.details
     if (!Array.isArray(details)) continue
     for (const detail of details) {
       if (!detail || typeof detail !== 'object') continue
       const { reason, '@type': type, metadata } = detail as { reason?: unknown; '@type'?: unknown; metadata?: { validation_url?: unknown } }
-      if (reason !== 'VALIDATION_REQUIRED' || (type !== undefined && type !== 'type.googleapis.com/google.rpc.ErrorInfo')) continue
+      if (reason !== 'VALIDATION_REQUIRED' || type !== 'type.googleapis.com/google.rpc.ErrorInfo') continue
       const url = googleAccountsUrl(metadata?.validation_url)
       if (url) return { url }
       found ??= {}
