@@ -626,7 +626,7 @@ first) and needs a flow that names them.
 **Turned on.** `BOT_COMPACT_AUTO_FOR_LOCAL` is `true`: a bot on a local server (`pi:local-…`) runs compact unless its
 connection's `toolCatalogue` is `off`. The 5,000-token bar stays as written. The owner accepted the 5,645-token cold
 request because every flow does as well as full mode or better, at about a third of its prompt. Other runtimes (Claude
-Code, Codex, cloud Pi) stay full.
+Code, Codex, cloud Pi) stay full by default; a connection's `toolCatalogue: "on"` still makes them compact.
 
 **What waits.**
 
