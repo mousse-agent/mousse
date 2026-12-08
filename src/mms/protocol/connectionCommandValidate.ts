@@ -176,21 +176,27 @@ export function validateAttachedBrowserWorkerRequest(value: unknown): BrowserWor
       const v = exact(['sessionId', 'tabId'], ['turn']); params = { sessionId: id(v.sessionId), tabId: id(v.tabId), ...turnOf(v) }; break
     }
     case 'observe': {
-      const v = exact(['sessionId'], ['tabId', 'ref', 'includeScreenshot', 'maxElements'])
+      const v = exact(['sessionId'], ['tabId', 'ref', 'includeScreenshot', 'maxElements', 'continuation', 'visibleOnly'])
       if (v.includeScreenshot !== undefined && typeof v.includeScreenshot !== 'boolean') throw new Error('invalid screenshot flag')
+      if (v.visibleOnly !== undefined && typeof v.visibleOnly !== 'boolean') throw new Error('invalid visibleOnly flag')
+      const continuation = optionalString(v.continuation, 4096)
       params = { sessionId: id(v.sessionId),
         ...(v.tabId === undefined ? {} : { tabId: id(v.tabId) }),
         ...(v.ref === undefined ? {} : { ref: id(v.ref) }),
         ...(v.includeScreenshot === undefined ? {} : { includeScreenshot: v.includeScreenshot }),
-        ...(v.maxElements === undefined ? {} : { maxElements: integer(v.maxElements, 1, 1000) }) }
+        ...(v.maxElements === undefined ? {} : { maxElements: integer(v.maxElements, 1, 1000) }),
+        ...(continuation === undefined ? {} : { continuation }),
+        ...(v.visibleOnly === undefined ? {} : { visibleOnly: v.visibleOnly }) }
       break
     }
     case 'find': {
-      const v = exact(['sessionId', 'tabId', 'text'], ['role', 'ref'])
+      const v = exact(['sessionId', 'tabId'], ['text', 'role', 'ref'])
       const text = optionalString(v.text, 8192)
-      if (text === undefined) throw new Error('invalid find text')
-      params = { sessionId: id(v.sessionId), tabId: id(v.tabId), text,
-        ...(v.role === undefined ? {} : { role: optionalString(v.role, 128)! }),
+      const role = optionalString(v.role, 128)
+      if (text === undefined && role === undefined) throw new Error('find needs text or role')
+      params = { sessionId: id(v.sessionId), tabId: id(v.tabId),
+        ...(text === undefined ? {} : { text }),
+        ...(role === undefined ? {} : { role }),
         ...(v.ref === undefined ? {} : { ref: id(v.ref) }) }
       break
     }

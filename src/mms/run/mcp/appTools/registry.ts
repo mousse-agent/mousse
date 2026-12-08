@@ -296,21 +296,30 @@ function withSchemaOnArgumentRefusal(outcome: ToolOutcome, schema: JsonSchema | 
 
 /** Above this, a refusal lists the accepted fields instead of the whole schema; tool_catalogue still gives it in full. */
 const REFUSAL_SCHEMA_MAX_CHARS = 2000
+const REFUSAL_ENUM_PREVIEW = 8
+const REFUSAL_FIELDS_MAX_CHARS = 1500
 
 /**
  * The arguments line a refusal of a tool's arguments ends with: the whole schema while it is short, else a summary of
  * its top-level fields (required ones marked) so a model is not sent kilobytes of schema on every miss.
  */
-function refusalArgumentsLine(schema: JsonSchema): string {
+export function refusalArgumentsLine(schema: JsonSchema): string {
   const full = argumentsLine(schema)
   if (full.length <= REFUSAL_SCHEMA_MAX_CHARS) return full
   const properties = ((schema as { properties?: Record<string, unknown> }).properties ?? {}) as Record<string, { type?: unknown; enum?: unknown; anyOf?: unknown }>
   const required = new Set(Array.isArray((schema as { required?: unknown }).required) ? ((schema as { required: string[] }).required) : [])
-  const kind = (field: { type?: unknown; enum?: unknown; anyOf?: unknown }): string =>
-    Array.isArray(field.enum) ? field.enum.map(String).join('|') : typeof field.type === 'string' ? field.type : Array.isArray(field.type) ? field.type.join('|') : field.anyOf ? 'one of several shapes' : 'any'
+  const kind = (field: { type?: unknown; enum?: unknown; anyOf?: unknown }): string => {
+    if (Array.isArray(field.enum)) {
+      const shown = field.enum.slice(0, REFUSAL_ENUM_PREVIEW).map(String).join('|')
+      return field.enum.length > REFUSAL_ENUM_PREVIEW ? `${shown}|... (+${field.enum.length - REFUSAL_ENUM_PREVIEW} more)` : shown
+    }
+    return typeof field.type === 'string' ? field.type : Array.isArray(field.type) ? field.type.join('|') : field.anyOf ? 'one of several shapes' : 'any'
+  }
   const fields = Object.entries(properties).map(([name, field]) => `${name}${required.has(name) ? ' (required)' : ''}: ${kind(field ?? {})}`)
   const closed = (schema as { additionalProperties?: unknown }).additionalProperties === false ? ' No other fields.' : ''
-  return `Accepted fields: ${fields.join('; ') || 'none'}.${closed} Read the full schema with tool_catalogue {"tool": "<name>"}.`
+  const listed = fields.join('; ') || 'none'
+  const bounded = listed.length > REFUSAL_FIELDS_MAX_CHARS ? `${listed.slice(0, REFUSAL_FIELDS_MAX_CHARS)}...` : listed
+  return `Accepted fields: ${bounded}.${closed} Read the full schema with tool_catalogue {"tool": "<name>"}.`
 }
 
 /** A refusal's text with the tool's arguments added to its message, keeping its code and everything else. */
@@ -1151,7 +1160,7 @@ export class ToolRegistry {
     const caller: McpCaller = { threadId: at.threadId, runId: at.runId, provider: '', accessLevel: 'manage' }
     if (tool) {
       const why = this.notUsableNow(tool, turn, caller)
-      return why ? `${name} is not usable now: ${why}` : `The arguments do not match ${name}'s schema. ${refusalArgumentsLine(piFacingSchema(tool.inputSchema))}`
+      return why ? `${name} is not usable now: ${why}` : `The arguments do not match ${name}'s schema. ${refusalArgumentsLine(piFacingSchema(this.shapedForTurn(tool, turn).inputSchema))}`
     }
     const mcp = this.offeredUserMcpOf(turn).find((offered) => offered.providerName === name)
     return mcp ? `The arguments do not match ${name}'s schema. ${refusalArgumentsLine(userMcpSchema(mcp))}` : undefined

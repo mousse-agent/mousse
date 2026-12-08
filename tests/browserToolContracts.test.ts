@@ -15,6 +15,8 @@ import { getBrowserToolDefinitions } from '../src/mms/orchestrator/browser/tools
 import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext, type BrowserToolOutput } from '../src/shared/browser/automation'
 import type { BrowserRuntimePort } from '../src/shared/browser/runtime'
 import type { BrowserObservation } from '../src/shared/browser/types'
+import { validateAttachedBrowserWorkerRequest } from '../src/mms/protocol/connectionCommandValidate'
+import { refusalArgumentsLine } from '../src/mms/run/mcp/appTools/registry'
 
 const PROFILE_ID = '10000000-0000-4000-8000-000000000001'
 const roots: string[] = []
@@ -158,5 +160,33 @@ describe('browser screenshot answer', () => {
     expect((JSON.parse(seeing.text) as { observation: { elements: unknown[] } }).observation.elements).toHaveLength(40)
     const blind = await dispatchBrowserTool({ port: port({ observation: shot }), binding: binding(false), name: 'browser_observe', args: { sessionId: 'session-1', includeScreenshot: true } })
     expect(blind.image).toBeUndefined()
+  })
+})
+
+describe('the in-app browser boundary', () => {
+  const request = (method: string, params: Record<string, unknown>) => validateAttachedBrowserWorkerRequest({ version: 1, id: 'req-1', profileId: PROFILE_ID, method, params })
+
+  it('passes observe paging and visibility through', () => {
+    expect(request('observe', { sessionId: 'session-1', continuation: '200', visibleOnly: false }).params).toEqual({ sessionId: 'session-1', continuation: '200', visibleOnly: false })
+    expect(() => request('observe', { sessionId: 'session-1', visibleOnly: 'no' })).toThrow(/visibleOnly/)
+  })
+
+  it('finds by role alone, text alone, or both, and refuses neither', () => {
+    expect(request('find', { sessionId: 'session-1', tabId: 'tab-1', role: 'checkbox' }).params).toEqual({ sessionId: 'session-1', tabId: 'tab-1', role: 'checkbox' })
+    expect(request('find', { sessionId: 'session-1', tabId: 'tab-1', text: 'Save' }).params).toEqual({ sessionId: 'session-1', tabId: 'tab-1', text: 'Save' })
+    expect(request('find', { sessionId: 'session-1', tabId: 'tab-1', text: 'Save', role: 'button' }).params).toEqual({ sessionId: 'session-1', tabId: 'tab-1', text: 'Save', role: 'button' })
+    expect(() => request('find', { sessionId: 'session-1', tabId: 'tab-1' })).toThrow(/text or role/)
+  })
+})
+
+describe('argument refusal summary', () => {
+  it('stays bounded for a schema with a huge enum and many fields', () => {
+    const properties: Record<string, unknown> = { country: { type: 'string', enum: Array.from({ length: 500 }, (_, i) => `value-${i}`) } }
+    for (let i = 0; i < 300; i += 1) properties[`field_${i}`] = { type: 'string' }
+    const line = refusalArgumentsLine({ type: 'object', required: ['country'], properties } as never)
+    expect(line).toMatch(/^Accepted fields: country \(required\): value-0\|.*value-7\|\.\.\. \(\+492 more\)/)
+    expect(line).not.toContain('value-8|')
+    expect(line).toMatch(/\.\.\.\. Read the full schema with tool_catalogue/)
+    expect(line.length).toBeLessThan(1700)
   })
 })
