@@ -85,8 +85,8 @@ export interface ThreadDeltaEvent {
 export type ThreadSourceEvent =
   | ThreadDisplayEvent
   | ThreadDeltaEvent
-  /** The source changed as a whole; publish a fresh snapshot instead of an event. */
-  | { snapshot: true }
+  /** The source changed as a whole; publish a fresh snapshot instead of an event (reuses `value` when already built). */
+  | { snapshot: true; value?: unknown }
 export interface ThreadSourcePort {
   snapshot(threadId: string): unknown
   /**
@@ -127,6 +127,8 @@ interface ActiveThread {
   lastBusyAt: number
   /** A terminal's output that arrived within a few milliseconds of each other, not yet signed and stored. */
   batch?: { bodies: unknown[]; bytes: number; timer?: { cancel(): void } }
+  /** Highest sequence already truncated on disk for this stream, to skip redundant `trim` calls. */
+  truncatedThrough?: number
   /**
    * Where the snapshot the stream published last begins, while a reader that opens the stream can still be served it:
    * the store holds it whole (no trim cut into it) and no display-only delta went out since, which a new reader would
@@ -653,7 +655,10 @@ export class ThreadStreamAdapter {
         try {
           // A fresh snapshot truncates the records before it, so no ring trim follows.
           if ('snapshot' in event) {
-            this.refreshSnapshot(thread)
+            this.refreshSnapshot(
+              thread,
+              event.value !== undefined ? this.encodeSnapshot(event.value) : undefined
+            )
             return
           }
           const body = { threadId: thread.subject, type: event.type, data: event.data }
@@ -812,7 +817,8 @@ export class ThreadStreamAdapter {
    */
   private appendRecords(
     thread: ActiveThread,
-    items: Iterable<{ type: string; body: unknown }>
+    items: Iterable<{ type: string; body: unknown }>,
+    afterLastBatchInTxn?: () => void
   ): StoredRecord[] {
     if (this.options.db.database.isTransaction)
       throw new NetError('forbidden', 'Display records cannot escape an enclosing transaction.')
@@ -856,8 +862,9 @@ export class ThreadStreamAdapter {
     const records: StoredRecord[] = []
     let batch: Array<ReturnType<typeof seal>> = [],
       batchBytes = 0
-    const flush = (): void => {
-      if (batch.length) records.push(...this.storeSealed(thread, batch))
+    const flush = (final = false): void => {
+      if (batch.length)
+        records.push(...this.storeSealed(thread, batch, final ? afterLastBatchInTxn : undefined))
       batch = []
       batchBytes = 0
     }
@@ -868,13 +875,14 @@ export class ThreadStreamAdapter {
       batch.push(sealed)
       batchBytes += size
     }
-    flush()
+    flush(true)
     return records
   }
   /** Stores signed records in one transaction, then keeps them in the ring and publishes them. */
   private storeSealed(
     thread: ActiveThread,
-    sealed: ReadonlyArray<{ id: Envelope['id']; bytes: Uint8Array; sig: Uint8Array }>
+    sealed: ReadonlyArray<{ id: Envelope['id']; bytes: Uint8Array; sig: Uint8Array }>,
+    afterStoreInTxn?: () => void
   ): StoredRecord[] {
     const records: StoredRecord[] = []
     const store = (): void => {
@@ -887,8 +895,9 @@ export class ThreadStreamAdapter {
         })
         records.push({ ...position, envelope: bytes, sig })
       }
+      afterStoreInTxn?.()
     }
-    if (sealed.length === 1) store()
+    if (sealed.length === 1 && !afterStoreInTxn) store()
     else this.options.db.transaction(store)
     for (const record of records) {
       thread.ring.push(record)
@@ -904,12 +913,36 @@ export class ThreadStreamAdapter {
     }
     return records
   }
-  /** The thread's display snapshot from its source, as the bytes its records carry. */
-  private buildSnapshot(threadId: string): Uint8Array {
-    const bytes = canonicalJson(this.options.source.snapshot(threadId), MAX_DISPLAY_JSON_NODES)
+  /** Canonicalizes and size-checks a display snapshot value. */
+  private encodeSnapshot(value: unknown): Uint8Array {
+    const bytes = canonicalJson(value, MAX_DISPLAY_JSON_NODES)
     if (bytes.byteLength > SNAPSHOT_MAX)
       throw new NetError('too_large', 'Display snapshot exceeds 32 MiB.')
     return bytes
+  }
+  /** The thread's display snapshot from its source, as the bytes its records carry. */
+  private buildSnapshot(threadId: string): Uint8Array {
+    return this.encodeSnapshot(this.options.source.snapshot(threadId))
+  }
+  /** True when truncating `stream` through `previous` fits inside the final append transaction's row budget. */
+  private canTruncateInline(stream: StreamId, previous: number): boolean {
+    const row = this.options.db.database
+      .prepare('SELECT retained FROM net_streams WHERE id=?')
+      .get(stream) as { retained?: number } | undefined
+    if (!row || previous - Number(row.retained ?? 0) > TXN_RECORDS) return false
+    if (
+      this.options.db.database
+        .prepare('SELECT 1 FROM net_event_ids WHERE stream=? LIMIT 1')
+        .get(stream) !== undefined
+    )
+      return false
+    if (
+      this.options.db.database
+        .prepare('SELECT 1 FROM net_blob_refs WHERE stream=? LIMIT 1')
+        .get(stream) !== undefined
+    )
+      return false
+    return true
   }
   /** Publishes a snapshot (`built`, or one built now) and lets go of the records before it. */
   private refreshSnapshot(thread: ActiveThread, built?: Uint8Array): void {
@@ -942,14 +975,31 @@ export class ThreadStreamAdapter {
         }
       yield { type: 'thread.snapshot.end', body: { threadId: subject, snapshot, sha256 } }
     }
-    const begin = this.appendRecords(thread, records())[0]!
-    if (previous) this.options.store.truncate(thread.stream, previous, { forgetIds: true })
+    const inlineTruncate = previous > 0 && this.canTruncateInline(thread.stream, previous)
+    const begin = this.appendRecords(
+      thread,
+      records(),
+      inlineTruncate
+        ? () => this.options.store.truncate(thread.stream, previous, { forgetIds: true })
+        : undefined
+    )[0]!
+    if (previous) {
+      if (!inlineTruncate) this.options.store.truncate(thread.stream, previous, { forgetIds: true })
+      thread.truncatedThrough = Math.max(thread.truncatedThrough ?? 0, previous)
+      while (thread.ring.length && thread.ring[0].seq <= previous) {
+        const dropped = thread.ring.shift()!
+        thread.bytes -= dropped.envelope.byteLength + dropped.sig.byteLength
+      }
+    }
     thread.published = { begin: begin.seq }
   }
   private trim(thread: ActiveThread): void {
     if (!thread.ring.length || thread.ring[0].seq <= 1) return
     const through = thread.ring[0].seq - 1
-    this.options.store.truncate(thread.stream, through, { forgetIds: true })
+    if (through > (thread.truncatedThrough ?? 0)) {
+      this.options.store.truncate(thread.stream, through, { forgetIds: true })
+      thread.truncatedThrough = through
+    }
     // A snapshot larger than the ring loses its first records here; a reader that opens the stream needs a new one.
     if (thread.published && through >= thread.published.begin) thread.published = undefined
   }

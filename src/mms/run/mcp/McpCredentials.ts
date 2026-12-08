@@ -298,6 +298,14 @@ export class McpCredentials {
    */
   pruneExpired(): number {
     const cutoff = new Date(this.db.clock() - CREDENTIAL_IDLE_TTL_MS).toISOString()
+    // Check outside a write transaction so an idle reconciler pass takes no BEGIN IMMEDIATE lock.
+    if (
+      !this.db.inTransaction &&
+      this.db
+        .statement('SELECT 1 FROM credentials WHERE COALESCE(revoked_at, last_seen_at) < ? LIMIT 1')
+        .get(cutoff) === undefined
+    )
+      return 0
     return this.db.transaction(() => {
       const hashes = this.db
         .statement('SELECT token_hash FROM credentials WHERE COALESCE(revoked_at, last_seen_at) < ?')

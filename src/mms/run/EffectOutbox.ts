@@ -374,7 +374,15 @@ export class EffectOutbox {
   }
 
   /** SPEC §12.4 rule 1: expired running leases go back to pending (or failed) without an owner check. */
-  reclaimExpired(now: string): string[] {
+  reclaimExpired(now: string, onReclaimed?: (effect: EffectRecord) => void): string[] {
+    // Check outside a write transaction so an idle reconciler pass never takes BEGIN IMMEDIATE.
+    if (
+      !this.db.inTransaction &&
+      this.db
+        .statement(`SELECT 1 FROM effects WHERE status = 'running' AND lease_expires_at <= ? LIMIT 1`)
+        .get(now) === undefined
+    )
+      return []
     return this.db.transaction(() => {
       const expired = this.db
         .statement(
@@ -382,7 +390,10 @@ export class EffectOutbox {
         )
         .all(now)
         .map(toEffect)
-      for (const effect of expired) this.retryOrFail(effect, now, 'lease expired')
+      for (const effect of expired) {
+        const next = this.retryOrFail(effect, now, 'lease expired')
+        onReclaimed?.(next)
+      }
       return expired.map((effect) => effect.effectId)
     })
   }
