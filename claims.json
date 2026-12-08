@@ -2,6 +2,20 @@
   "version": 1,
   "claims": [
     {
+      "task": "compaction-tool-output-clearing",
+      "session": "animatrix-k-51f92e",
+      "machine": "animatrix-k",
+      "branch": "compaction-tool-output-clearing",
+      "paths": [
+        "src/mms/orchestrator/nativeContext.ts",
+        "src/mms/harness/pi",
+        "src/mms/harness/drivers/pi",
+        "src/shared/settings.ts"
+      ],
+      "claimedAt": "2026-12-08T20:37:51.816Z",
+      "expiresAt": "2026-12-08T22:37:51.816Z"
+    },
+    {
       "task": "fix-main-thread-sqlite-stalls",
       "session": "animatrix-k-08434d",
       "machine": "animatrix-k",
