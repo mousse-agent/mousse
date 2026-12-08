@@ -36,7 +36,7 @@ export function setupFailureNotice({ failure, busy, error, again = false, copy =
     again ? 'Retry failed the same way: fix the cause first, then Retry.' : '',
     reason,
     failure.detail ? `Git said: ${failure.detail}` : '',
-    fix ? `Another account owns ${fix.path}. To trust this folder, run once in a terminal:\n${fix.command}` : '',
+    fix ? `Another account owns ${fix.path}. To trust this folder, run once in ${fix.shell}:\n${fix.command}` : '',
     failure.retryable ? 'Retry sends the same message again on this thread.' : 'Send the message again to retry.'
   ].filter(Boolean).join('\n')
   const copyText = fix?.command ?? failure.detail
@@ -62,8 +62,11 @@ export function useSetupFailure(threadId: string | null | undefined): ThreadSetu
 
 const COPIED_MS = 1500
 
-/** What a failure says, to tell a Retry that failed the same way from one that failed for a new reason. */
-const failureKey = (failure: ThreadSetupFailure): string => `${failure.reason}\n${failure.detail ?? ''}`
+/**
+ * What a failure says, to tell a Retry that failed the same way from one that failed for a new reason. Git's own words
+ * when there are any: a failure stored by an older Mousse has another reason for the same error.
+ */
+const failureKey = (failure: ThreadSetupFailure): string => failure.detail ? `detail:${failure.detail}` : `reason:${failure.reason}`
 
 /** The notice for a thread whose worktree could not be set up. Shows nothing otherwise. */
 export function SetupFailureNotice({ threadId }: { threadId?: string | null }) {
