@@ -6,7 +6,7 @@
  */
 import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { NavigationPace, navigateHistory, navigateTab } from '../src/browser-worker/action/dispatch'
+import { NavigationPace, navigateHistory, navigateTab, waitForLoad } from '../src/browser-worker/action/dispatch'
 import type { CdpTransport } from '../src/browser-worker/cdp/transport'
 import { browserNoteForAgent, browserProblemForAgent } from '../src/shared/browser/navigation'
 
@@ -382,5 +382,19 @@ describe('a connection the site dropped before answering is tried once more', ()
     expect(cdp.navigate).toHaveBeenCalledTimes(1)
     expect(cdp.listeners()).toBe(0)
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('waiting for a page to load after an action', () => {
+  it('ends at once when the navigation stays in the same document (a hash change), not at the ceiling', async () => {
+    const cdp = new NavigationTransport()
+    const started = Date.now()
+    const waited = waitForLoad(cdp, 'tab', 30_000)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    cdp.emit('Page.navigatedWithinDocument', { frameId: 'main', url: 'https://fixture.test/#b' }, 'other')
+    cdp.emit('Page.navigatedWithinDocument', { frameId: 'main', url: 'https://fixture.test/#b' }, 'tab')
+    await waited
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(cdp.listenerCount('Page.navigatedWithinDocument')).toBe(0)
   })
 })

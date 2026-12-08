@@ -39,3 +39,45 @@ describe('a click as a mouse makes one', () => {
     ])
   })
 })
+
+describe("the agent's key presses act as the real key", () => {
+  const keys = async (key: string) => {
+    const sent: Array<{ method: string; params: Record<string, unknown> }> = []
+    const cdp = { connected: true, send: async <T>(method: string, params: Record<string, unknown> = {}) => { sent.push({ method, params }); return {} as T }, on: () => undefined, off: () => undefined } as CdpTransport
+    await dispatchAction(cdp, 'session', { type: 'key', key }, undefined)
+    return sent.filter((entry) => entry.method === 'Input.dispatchKeyEvent').map((entry) => entry.params)
+  }
+  const space = [
+    { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' },
+    { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 }
+  ]
+
+  it('presses the space bar for " " and for "Space", so a checkbox toggles', async () => {
+    expect(await keys(' ')).toEqual(space)
+    expect(await keys('Space')).toEqual(space)
+  })
+
+  it('types a carriage return for Enter, so a form submits', async () => {
+    expect(await keys('Enter')).toEqual([
+      { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' },
+      { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
+    ])
+  })
+
+  it('sends a key that types nothing as a raw key with its code', async () => {
+    expect(await keys('Tab')).toEqual([
+      { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },
+      { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 }
+    ])
+  })
+})
+
+describe("the agent's text goes only into something editable", () => {
+  it('names the container and what to target instead when it takes no focus', async () => {
+    const cdp = { connected: true, send: async (method: string) => { if (method === 'DOM.focus') throw new Error('Element is not focusable'); return {} }, on: () => undefined, off: () => undefined } as unknown as CdpTransport
+    const target = { point: { x: 1, y: 1 }, disabled: false, readOnly: false, tag: 'DIV', backendNodeId: 7, objectId: 'o' } as unknown as ActionableTarget
+    const attempt = dispatchAction(cdp, 'session', { type: 'fill', target: { kind: 'ref', ref: 'r1' }, text: 'hello' }, target)
+    await expect(attempt).rejects.toMatchObject({ code: 'not_actionable' })
+    await expect(attempt).rejects.toThrow('Target <div> is not focusable or editable: target an input, textarea or contenteditable element inside it')
+  })
+})

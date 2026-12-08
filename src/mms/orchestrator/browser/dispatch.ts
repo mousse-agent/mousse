@@ -299,5 +299,6 @@ function formatBrowserError(error: unknown, fallback: string): string {
     : typeof record?.message === 'string'
       ? record.message
       : fallback
-  return code ? `${code}: ${message}` : message
+  // A message may already start with its code (`invalid_action: ...`): say it once.
+  return code && !message.startsWith(`${code}:`) ? `${code}: ${message}` : message
 }

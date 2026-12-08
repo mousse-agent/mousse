@@ -97,7 +97,14 @@ export async function dispatchAction(
     case 'type': {
       if (!target || 'from' in target) fail('invalid_action', 'Text action requires a target')
       if (target.disabled || target.readOnly) fail('not_actionable', 'Target is not editable')
-      await focus(cdp, cdpSessionId, target.backendNodeId, signal)
+      try {
+        await focus(cdp, cdpSessionId, target.backendNodeId, signal)
+      } catch (error) {
+        // A container (a search landmark, a form row) takes no focus: name what to target instead.
+        if (!/not focusable/i.test(error instanceof Error ? error.message : String(error))) throw error
+        const tag = (target.tag || 'element').toLowerCase()
+        fail('not_actionable', `Target <${tag}> is not focusable or editable: target an input, textarea or contenteditable element inside it`)
+      }
       await mouseClick(cdp, pointerSession(target, cdpSessionId), target.point.x, target.point.y, 'left', 1, signal)
       if (action.type === 'fill') {
         await cdp.send('Runtime.callFunctionOn', {
@@ -111,8 +118,12 @@ export async function dispatchAction(
     }
     case 'key': {
       if (target && !('from' in target)) await focus(cdp, cdpSessionId, target.backendNodeId, signal)
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: action.key, text: action.key.length === 1 ? action.key : undefined }, { sessionId: cdpSessionId, signal })
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: action.key }, { sessionId: cdpSessionId, signal })
+      const known = ACTION_KEYS[action.key]
+      const key = known?.key ?? action.key
+      const text = known ? known.text : action.key.length === 1 ? action.key : undefined
+      const codes = known ? { code: known.code, windowsVirtualKeyCode: known.keyCode } : {}
+      await cdp.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key, ...codes, ...(text ? { text } : {}) }, { sessionId: cdpSessionId, signal })
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, ...codes }, { sessionId: cdpSessionId, signal })
       return
     }
     case 'select': {
@@ -200,7 +211,7 @@ export async function dispatchAction(
 }
 
 /** Keys a person may press in a managed tab, with the codes Chromium needs to act on them. */
-const HUMAN_KEYS: Record<string, { code: string; keyCode: number; text?: string }> = {
+const HUMAN_KEYS: Record<string, { key?: string; code: string; keyCode: number; text?: string }> = {
   Enter: { code: 'Enter', keyCode: 13, text: '\r' },
   Tab: { code: 'Tab', keyCode: 9 },
   Backspace: { code: 'Backspace', keyCode: 8 },
@@ -214,6 +225,13 @@ const HUMAN_KEYS: Record<string, { code: string; keyCode: number; text?: string 
   End: { code: 'End', keyCode: 35 },
   PageUp: { code: 'PageUp', keyCode: 33 },
   PageDown: { code: 'PageDown', keyCode: 34 }
+}
+
+/** Keys an agent may press: a person's, plus the space bar by its character or its name (`Space`). */
+const ACTION_KEYS: typeof HUMAN_KEYS = {
+  ...HUMAN_KEYS,
+  ' ': { code: 'Space', keyCode: 32, text: ' ' },
+  Space: { key: ' ', code: 'Space', keyCode: 32, text: ' ' }
 }
 
 /** The input `dispatchHumanInput` sends itself: pointer, wheel, keys and text (the session answers the rest). */
@@ -839,12 +857,20 @@ export async function waitForLoad(cdp: CdpTransport, cdpSessionId: string, timeo
       cleanup()
       reject(Object.assign(new Error('cancelled'), { code: 'cancelled' }))
     }
+    // A same-document navigation (a hash change) fires no load events: it is done when it is reported.
+    const onSameDocument = (_params: unknown, sessionId?: string) => {
+      if (sessionId && sessionId !== cdpSessionId) return
+      cleanup()
+      resolve()
+    }
     const cleanup = () => {
       clearTimeout(timer)
       cdp.off('Page.lifecycleEvent', onEvent)
+      cdp.off('Page.navigatedWithinDocument', onSameDocument)
       signal?.removeEventListener('abort', onAbort)
     }
     cdp.on('Page.lifecycleEvent', onEvent)
+    cdp.on('Page.navigatedWithinDocument', onSameDocument)
     if (signal) {
       if (signal.aborted) {
         cleanup()

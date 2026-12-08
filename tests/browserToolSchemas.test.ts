@@ -73,8 +73,15 @@ describe('model-visible browser tool contract', () => {
     expect(refused({ type: 'scroll', deltaX: 0 })).toBe('invalid_action: deltaY is missing')
     expect(refused({ type: 'tap', target })).toBe('invalid_action: unsupported action type "tap"')
     expect(refused({ type: 'upload', target, artifactIds: [] })).toMatch(/^invalid_action: artifactIds is empty/)
-    expect(() => validateBrowserWait({ type: 'text', text: 'Saved' })).toThrow('invalid_action: present is missing')
+    expect(() => validateBrowserWait({ type: 'text', text: 'Saved', present: 'yes' })).toThrow('invalid_action: present must be true or false')
     expect(() => validateBrowserWait({ type: 'url' })).toThrow('invalid_action: a url condition takes exactly one of equals or includes')
+  })
+
+  it('waits for text to show when present is left out, and takes the space bar as a key', () => {
+    expect(validateBrowserWait({ type: 'text', text: 'Saved' })).toEqual({ type: 'text', text: 'Saved', present: true })
+    expect(validateBrowserWait({ type: 'text', text: 'Saved', present: false })).toEqual({ type: 'text', text: 'Saved', present: false })
+    expect(validateBrowserAction({ type: 'key', key: ' ' })).toEqual({ type: 'key', key: ' ' })
+    for (const key of ['', '  ', 'x'.repeat(65), 3]) expect(() => validateBrowserAction({ type: 'key', key }), JSON.stringify(key)).toThrow(/^invalid_action: key/)
   })
 
   it('only advertises coordinates for vision bindings', () => {
