@@ -5512,7 +5512,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A folder Mousse cannot snapshot (too large) says so where Undo would have been offered.
       const filesOff = snapshotsOffReason(operation.threadDirectory)
       const promptVersions = promptVersionsOf(new ConversationBranchService(operation.threadDirectory).list(), actions, activeBranchId)
+      // An edit (`actions.fork` with `at: 'start'`) needs the thread's own worktree, read as it reads it. A thread whose
+      // folder has no Git of its own, or that has no project, records into a hidden snapshot store instead and has none.
+      const editsUnavailable = new ThreadWorkspaceManager(operation.threadDirectory).load()?.lifecycle !== 'ready' ? true as const : undefined
       const history = { actions, retentionPolicy: retention.policy(), receipts, activeBranchId, journalGeneration: operation.currentGeneration, undoTarget, redoTarget, promptVersions,
+        ...(editsUnavailable ? { editsUnavailable } : {}),
         undoUnavailableReason: undoTarget ? undefined : busy ? 'Wait for active or queued work to finish.' : filesOff && latest?.scope === 'conversation' ? filesOff : latest?.retention?.state === 'expired' || latest?.retention?.state === 'blocked' ? latest.retention.reason : 'This prompt has no eligible recorded Undo boundary. Tool effects or older unrecorded turns cannot be undone safely.' }
       // A window's prompts need only their targets and which prompts can be edited, not every action and receipt.
       return p.view === PROMPT_HISTORY_VIEW ? promptHistoryOf(history) : history
