@@ -102,19 +102,34 @@ function quotaLimit(text: string, provider: string | undefined, cause: unknown, 
 /** The notice agy writes as its reply, or as the reply's last line, when Google asks to verify the account (agy 1.5). */
 const VERIFICATION_NOTICE = /(?:^|\n)[^\S\n]*\u26A0\uFE0F?[^\S\n]*Verification Required\s*$/i
 
-/** The notice's line, as agy writes it, in both forms of its sign, for a line still being written (`noticeTailStart`). */
-const NOTICE_LINES = ['\u26A0 verification required', '\u26A0\uFE0F verification required']
+/** The start of the notice's line up to its words: whitespace, the sign (either form), whitespace (`VERIFICATION_NOTICE`). */
+const NOTICE_SIGN = /^[^\S\n]*\u26A0\uFE0F?[^\S\n]*/
+const NOTICE_WORDS = 'verification required'
 
 /**
- * Where the reply's text stops being safe to show while it streams: at the start of its last line when that line may
- * still become agy's verification notice (it starts the notice, whitespace aside), or is whitespace that may be followed
- * by it. Anything before is shown; the rest waits for the next chunk or the prompt's end (`acpVerificationReply`).
+ * Whether `line` (a reply's text from the start of a line to its end) is agy's notice, or may still become it as more is
+ * written: the form `VERIFICATION_NOTICE` accepts, or any start of it, with any whitespace after the complete words.
+ */
+function mayBecomeNotice(line: string): boolean {
+  const sign = NOTICE_SIGN.exec(line)
+  if (!sign || !sign[0].includes('\u26A0')) return false
+  const rest = line.slice(sign[0].length).toLowerCase()
+  return NOTICE_WORDS.startsWith(rest) || (rest.startsWith(NOTICE_WORDS) && !rest.slice(NOTICE_WORDS.length).trim())
+}
+
+/**
+ * Where the reply's text stops being safe to show while it streams. What follows the start of its last line with any
+ * words in it waits when that line is, or may still become, agy's verification notice (trailing whitespace and line
+ * breaks included); so does whitespace after the last line break, which the notice may follow. Nothing
+ * `acpVerificationReply` would read as the notice is shown before the prompt ends.
  */
 export function noticeTailStart(text: string): number {
-  const start = text.lastIndexOf('\n') + 1
-  const line = text.slice(start).trimStart().replace(/[^\S\n]+/g, ' ').toLowerCase()
-  if (!line) return start
-  return NOTICE_LINES.some((notice) => notice.startsWith(line) || (line.startsWith(notice) && !line.slice(notice.length).trim())) ? start : text.length
+  const end = text.trimEnd().length
+  if (end === 0) return 0
+  const start = text.lastIndexOf('\n', end - 1) + 1
+  if (mayBecomeNotice(text.slice(start))) return start
+  // Whitespace after the last line break may still be followed by the notice's sign.
+  return end < text.length ? Math.max(end, text.lastIndexOf('\n') + 1) : text.length
 }
 
 /**

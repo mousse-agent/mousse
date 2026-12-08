@@ -445,7 +445,13 @@ it('shows Antigravity’s live context window and ignores samples from other ses
   }
 })
 
-it("never keeps agy's verification notice as the thread's reply: the turn's error offers Google's verify page", async () => {
+// What agy 1.5 sends when Google answers 403 VALIDATION_REQUIRED, in the forms and pieces it may come in.
+it.each([
+  ['after a few words, in pieces', ['Reading the repository.\n\n', '\u26A0 Verif', 'ication Required']],
+  ['alone, with a line break after it', ['\u26A0 Verification Required\n']],
+  ['alone, with no space after the sign, in pieces', ['\u26A0Verif', 'ication Required']],
+  ['after a few words, with no space and a line break of its own', ['Reading the repository.\n\n', '\u26A0Verification Required', '\n']]
+])("never keeps agy's verification notice as the thread's reply (%s): the turn's error offers Google's verify page", async (_, chunks) => {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-agy-verify-orch-'))
   const previousHome = process.env.MOUSSE_HOME
   process.env.MOUSSE_HOME = home
@@ -464,7 +470,7 @@ it("never keeps agy's verification notice as the thread's reply: the turn's erro
       }) as never)
       .onRequest(methods.agent.session.setConfigOption, () => ({ configOptions: [] }))
       .onRequest(methods.agent.session.prompt, async (c) => {
-        for (const text of ['Reading the repository.\n\n', '\u26A0 Verif', 'ication Required'])
+        for (const text of chunks)
           await c.client.notify(methods.client.session.update, { sessionId: 'agy-verify-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } })
         return { stopReason: 'end_turn' as const }
       })
@@ -484,7 +490,7 @@ it("never keeps agy's verification notice as the thread's reply: the turn's erro
     const messages = d.orch.getMessages(thread.id)
     // The notice is in no row: not as the reply, nor as the failed turn's incomplete words.
     expect(messages.filter((message) => message.content.includes('Verification Required'))).toEqual([])
-    expect(messages.some((message) => message.role === 'assistant' && message.content.includes('Reading the repository.'))).toBe(true)
+    if (chunks[0]!.startsWith('Reading')) expect(messages.some((message) => message.role === 'assistant' && message.content.includes('Reading the repository.'))).toBe(true)
     const failure = messages.find((message) => message.role === 'system' && message.error)
     expect(failure?.error).toMatchObject({ code: VERIFICATION_REQUIRED_CODE, details: { verifyUrl: VERIFY_URL } })
     // The link is the error's Verify account, never its words.
