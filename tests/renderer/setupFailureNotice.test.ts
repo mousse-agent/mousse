@@ -81,6 +81,18 @@ describe('the notice of a folder Git refuses because another account owns it', (
     act(() => useAppStore.setState({ threads: [thread({ ...dubious, at: '2026-12-06T05:07:00.000Z' })] }))
     expect(title()).toBe("Failed again. Git doesn't trust this project's folder")
   })
+  it('says Failed again after an update, when the retried failure has the new reason for the same Git error', async () => {
+    // `dubious` was stored with the generic reason; the retry's failure gets the ownership reason.
+    act(() => button('Retry')!.click())
+    await flush()
+    act(() => useAppStore.setState({ threads: [thread(undefined)] }))
+    act(() => useAppStore.setState({ threads: [thread({ ...dubious, reason: "Couldn't create the worktree: Git doesn't trust the project's folder.", at: '2026-12-06T05:07:00.000Z' })] }))
+    expect(title()).toBe("Failed again. Git doesn't trust this project's folder")
+  })
+
+  it('names the shell the command is written for', () => {
+    expect(notice()?.querySelector('.composer-notice-text')?.getAttribute('title')).toContain('run once in PowerShell:')
+  })
 })
 
 describe('the notice of any other setup failure', () => {
