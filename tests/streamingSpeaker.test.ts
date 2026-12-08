@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useReadAloudStore } from '../src/renderer/readAloud/readAloudStore'
 import { startStreamingSpeaker } from '../src/renderer/voice/streamingSpeaker'
+import { DEFAULT_SPEECH_PREFERENCES, useSpeechPreferences } from '../src/renderer/speech/speechPreferences'
+import { useAppStore } from '../src/renderer/stores/appStore'
 
 const store = useReadAloudStore.getState
 const played: FakeAudio[] = []
@@ -40,6 +42,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  useSpeechPreferences.setState({ profileId: null, preferences: { ...DEFAULT_SPEECH_PREFERENCES } })
   store().stop()
   store().closePicker()
   vi.restoreAllMocks()
@@ -229,4 +232,108 @@ it('waits for the end of a short opening and of every later sentence', async () 
   expect(voiced()).toEqual(['Hi there, friend.'])
   speaker.abort()
   await speaker.done
+})
+
+it.each([
+  ['a sentence at its line break', ['The build passed.', '\n'], 'The build passed.'],
+  ['a paragraph without a closing mark at its blank line', ['Let me check that', '\n', '\n'], 'Let me check that'],
+  ['a blank line holding only spaces', ['Almost done', '\n  ', '\n'], 'Almost done'],
+  ['a heading at its line break', ['## Results', '\n'], 'Results.'],
+  ['the last list item at its blank line', ['- Apples', '\n\n'], 'Apples']
+] as const)('voices %s without waiting for the next line, and only once', async (_case, deltas, expected) => {
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  for (const delta of deltas) speaker.append(delta)
+  await flush()
+  expect(voiced()).toEqual([expected])
+
+  speaker.append('Next part.')
+  speaker.finish()
+  played[0].onended?.()
+  await flush()
+  played[1]?.onended?.()
+  await speaker.done
+  expect(voiced()).toEqual([expected, 'Next part.'])
+})
+
+it('keeps a line with a pipe until the next line shows whether it heads a table', async () => {
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('Name | Role')
+  speaker.append('\n')
+  await flush()
+  expect(voiced()).toEqual([])
+
+  speaker.append('|---|---|\n| Ada | Lead |\n\nDone.')
+  speaker.finish()
+  await flush()
+  expect(voiced()).toEqual(['Done.'])
+  played[0].onended?.()
+  await speaker.done
+})
+
+it('voices the whole first sentence after a tool row when an opening voiced before it became a table', async () => {
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('Name of the item in this column')
+  speaker.append('\n')
+  speaker.append('|---|\n| Example |\n\n')
+  speaker.append('', 'tool')
+  speaker.append('The build passed.')
+  speaker.finish()
+  for (let index = 0; index < 2; index++) {
+    await flush()
+    played[index]?.onended?.()
+  }
+  await speaker.done
+  expect(voiced()).toEqual(['Name of the item in this column', 'The build passed.'])
+})
+
+it('reads a reply on the computer chosen for read aloud, with no model on this one, sending what arrives meanwhile as one part', async () => {
+  store().setSelection(null)
+  useSpeechPreferences.setState({
+    profileId: useAppStore.getState().profileId,
+    preferences: { ...DEFAULT_SPEECH_PREFERENCES, readAloudNode: 'studio' }
+  })
+  const sent: string[] = []
+  const answers: Array<() => void> = []
+  const request = vi.fn((method: string, params: { node: string; method: string; params: { text: string } }) => {
+    if (method !== 'speech.remote.call') return Promise.resolve(undefined)
+    sent.push(`${params.node}: ${params.params.text}`)
+    // The other computer answers with no audio once the test lets it.
+    return new Promise((resolve) => answers.push(() => resolve({ ok: true, clips: 0 })))
+  })
+  vi.stubGlobal('window', { mousse: { platformRequest: { request }, speech: { onRemoteProgress: () => () => {} } } })
+
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  expect(speaker).not.toBeNull()
+  expect(store().pickerOpen).toBe(false)
+  speaker.append('First sentence. ')
+  await vi.waitFor(() => expect(sent).toEqual(['studio: First sentence.']))
+  speaker.append('Second sentence. Third sentence. ')
+  await flush()
+  expect(sent).toHaveLength(1)
+
+  answers.shift()!()
+  await vi.waitFor(() => expect(sent).toEqual(['studio: First sentence.', 'studio: Second sentence. Third sentence.']))
+  speaker.finish()
+  answers.shift()!()
+  await speaker.done
+  expect(synthesize).not.toHaveBeenCalled()
+})
+
+it('ends a reply read on another computer at once when stopped, even if that computer never answers', async () => {
+  store().setSelection(null)
+  useSpeechPreferences.setState({
+    profileId: useAppStore.getState().profileId,
+    preferences: { ...DEFAULT_SPEECH_PREFERENCES, readAloudNode: 'studio' }
+  })
+  // The speak call and its cancel both stay unanswered.
+  const request = vi.fn(() => new Promise(() => {}))
+  vi.stubGlobal('window', { mousse: { platformRequest: { request }, speech: { onRemoteProgress: () => () => {} } } })
+
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('First sentence. ')
+  await vi.waitFor(() => expect(request).toHaveBeenCalledWith('speech.remote.call', expect.objectContaining({ node: 'studio' })))
+  speaker.abort()
+  await speaker.done
+  expect(request).toHaveBeenCalledWith('speech.remote.cancel', expect.anything())
+  expect(store().status).toBe('idle')
 })

@@ -89,10 +89,70 @@
     "digest": "402ff47a04e385f6",
     "security": "926c4af141d1208d"
   },
+  "automations.inbox.calibrate": {
+    "version": 1,
+    "digest": "ca5f4e28b70101a4",
+    "security": "f6de1278fc74cc34"
+  },
+  "automations.inbox.counts": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
+    "security": "412a1de3adf5afef"
+  },
+  "automations.inbox.list": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
+    "security": "412a1de3adf5afef"
+  },
+  "automations.inbox.resolve": {
+    "version": 1,
+    "digest": "8393dffbd4ee435b",
+    "security": "f6de1278fc74cc34"
+  },
+  "automations.inbox.undo": {
+    "version": 1,
+    "digest": "ee382b28199e9562",
+    "security": "f6de1278fc74cc34"
+  },
+  "automations.keep": {
+    "version": 1,
+    "digest": "89ae1b33cd4fa6be",
+    "security": "f6de1278fc74cc34"
+  },
   "automations.list": {
     "version": 1,
     "digest": "e1b2634dfa7c5469",
     "security": "412a1de3adf5afef"
+  },
+  "automations.request.resend": {
+    "version": 1,
+    "digest": "b816ec17727d7856",
+    "security": "bcd36d70041b9b3d"
+  },
+  "automations.tuning.remove": {
+    "version": 1,
+    "digest": "a7b1d371766a3165",
+    "security": "f6de1278fc74cc34"
+  },
+  "browser.view.files": {
+    "version": 2,
+    "digest": "195b2e5243bf80a1",
+    "security": "47802bb364681d96"
+  },
+  "browser.view.get": {
+    "version": 1,
+    "digest": "e65b8538fa7d816f",
+    "security": "60219ce49c8ee245"
+  },
+  "browser.view.hold": {
+    "version": 1,
+    "digest": "c92eb16b0510865c",
+    "security": "bd61f8ed269941e4"
+  },
+  "browser.view.send": {
+    "version": 1,
+    "digest": "ef56c7640a09e8f8",
+    "security": "bd61f8ed269941e4"
   },
   "chatReferences.resolve": {
     "version": 1,
@@ -100,8 +160,8 @@
     "security": "2455464eaace895f"
   },
   "composer.options": {
-    "version": 1,
-    "digest": "2a27f073e7829290",
+    "version": 2,
+    "digest": "6ddcd18d1392f10c",
     "security": "4f2aa5f92e3a87e6"
   },
   "devices.block": {
@@ -395,9 +455,9 @@
     "security": "926c4af141d1208d"
   },
   "orchestrator.send": {
-    "version": 11,
-    "digest": "0165e6a475253604",
-    "security": "be5412b6059d3319"
+    "version": 13,
+    "digest": "cfde7b8fba9ce5f6",
+    "security": "3c57741c7d7e24e3"
   },
   "orchestrator.sendAccepted": {
     "version": 1,
@@ -439,6 +499,11 @@
     "digest": "2f201305d9b6a7be",
     "security": "de3ef6c62fff7e7d"
   },
+  "projects.quickActions": {
+    "version": 1,
+    "digest": "0b514123a517746d",
+    "security": "066fa977e9dd8084"
+  },
   "projects.remove": {
     "version": 1,
     "digest": "0b514123a517746d",
@@ -460,8 +525,8 @@
     "security": "dd3394ef8e4f6b34"
   },
   "projects.setSettings": {
-    "version": 1,
-    "digest": "06a7f303fefb8b5a",
+    "version": 2,
+    "digest": "92db4b20d49fbd3d",
     "security": "de3ef6c62fff7e7d"
   },
   "projects.trustGitSettings": {
@@ -574,6 +639,11 @@
     "digest": "d0958f14ecb183be",
     "security": "6f4539c345ae2836"
   },
+  "providers.limitTrends": {
+    "version": 1,
+    "digest": "df46d24a9d441c13",
+    "security": "2455464eaace895f"
+  },
   "providers.local.checkTools": {
     "version": 1,
     "digest": "637569c737339148",
@@ -603,6 +673,11 @@
     "version": 1,
     "digest": "232e8492957800bd",
     "security": "2455464eaace895f"
+  },
+  "pty.agentRead": {
+    "version": 1,
+    "digest": "380c8fe75ddb98c7",
+    "security": "93fe361153e38aaa"
   },
   "pty.bot.create": {
     "version": 1,
@@ -759,6 +834,11 @@
     "digest": "2a27f073e7829290",
     "security": "ceacd93869361a7a"
   },
+  "pullRequests.view": {
+    "version": 1,
+    "digest": "7250765e1f6d52d3",
+    "security": "04f7c680ffd36337"
+  },
   "pullRequests.watch": {
     "version": 1,
     "digest": "4bcc011389a86ed9",
@@ -775,7 +855,7 @@
     "security": "b4dd46cdf246cfd1"
   },
   "queue.enqueue": {
-    "version": 4,
+    "version": 5,
     "digest": "8f8b3394da3c3533",
     "security": "be5412b6059d3319"
   },
@@ -810,8 +890,8 @@
     "security": "23c8269058d1b9db"
   },
   "review.turnFile": {
-    "version": 1,
-    "digest": "6d5b99310362d524",
+    "version": 2,
+    "digest": "5b705755fbbac6e9",
     "security": "f1257d2ae9d126db"
   },
   "routed.page": {
@@ -880,18 +960,23 @@
     "security": "ade27276cc757950"
   },
   "scheduled.create": {
-    "version": 1,
-    "digest": "2e60c015cf6b49d7",
+    "version": 2,
+    "digest": "2880088c3d311839",
     "security": "72e89bafebed915a"
   },
   "scheduled.delete": {
-    "version": 1,
-    "digest": "23ee4261bf80dd28",
+    "version": 2,
+    "digest": "c3739f6a5427e219",
     "security": "6f4539c345ae2836"
   },
-  "scheduled.pause": {
+  "scheduled.list": {
     "version": 1,
-    "digest": "fd67e884be73e8e3",
+    "digest": "1f88e5b0b1117b1d",
+    "security": "2455464eaace895f"
+  },
+  "scheduled.pause": {
+    "version": 2,
+    "digest": "050fbf5b216c8c2a",
     "security": "6f4539c345ae2836"
   },
   "scheduled.resume": {
@@ -900,13 +985,13 @@
     "security": "6f4539c345ae2836"
   },
   "scheduled.run": {
-    "version": 1,
-    "digest": "23ee4261bf80dd28",
+    "version": 2,
+    "digest": "c3739f6a5427e219",
     "security": "72e89bafebed915a"
   },
   "scheduled.update": {
-    "version": 1,
-    "digest": "b477a176fd68d228",
+    "version": 2,
+    "digest": "d0c80e301dd9220b",
     "security": "72e89bafebed915a"
   },
   "secrets.share": {
@@ -1000,9 +1085,19 @@
     "security": "04f7c680ffd36337"
   },
   "thread.fork": {
-    "version": 2,
-    "digest": "4fe5a7196c7af50f",
+    "version": 3,
+    "digest": "6820b4c21b7ffa74",
     "security": "1752fa5bd745efcc"
+  },
+  "thread.handedFile": {
+    "version": 1,
+    "digest": "7add8fa604c11029",
+    "security": "04f7c680ffd36337"
+  },
+  "thread.handedFileStates": {
+    "version": 1,
+    "digest": "c0bc47d18a31fef3",
+    "security": "04f7c680ffd36337"
   },
   "thread.mergeBack": {
     "version": 1,
@@ -1020,7 +1115,7 @@
     "security": "04f7c680ffd36337"
   },
   "thread.replyImage": {
-    "version": 1,
+    "version": 2,
     "digest": "7027d27fed6e34dd",
     "security": "04f7c680ffd36337"
   },
@@ -1168,6 +1263,11 @@
     "version": 1,
     "digest": "2a27f073e7829290",
     "security": "926c4af141d1208d"
+  },
+  "usage.history": {
+    "version": 1,
+    "digest": "f3df56718390264d",
+    "security": "4f2aa5f92e3a87e6"
   },
   "workflowRuns.answer": {
     "version": 1,

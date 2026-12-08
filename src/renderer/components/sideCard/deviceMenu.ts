@@ -147,18 +147,20 @@ export function projectsUnread(name: string, failure: ProjectListFailure = 'erro
 }
 
 /**
- * The Run on rows for a draft with a project: this computer, the computers that have it, and the ones whose list is
+ * The Run on rows for a draft with a project: the computers that have it and the ones whose list is
  * loading (disabled, with a spinner) or failed (picking it reads the list again). The computer picked stays listed, so
  * a person can see where the chat runs and leave it.
  */
 export function runOnWithProject(options: readonly RunOnOption[], places: DraftProjectPlaces): RunOnOption[] {
   const rows: RunOnOption[] = []
   for (const option of options) {
-    if (option.id === LOCAL_RUN_ON_ID || option.active) {
+    if (option.active) {
       rows.push(option)
       continue
     }
-    const place = places.computers.get(option.id) ?? places.unlisted
+    const place = option.id === LOCAL_RUN_ON_ID
+      ? (places.here ? 'yes' : 'no')
+      : places.computers.get(option.id) ?? places.unlisted
     if (place === 'yes') rows.push(option)
     // An offline computer can only be shown for a project it was last known to have.
     else if (option.offline) continue

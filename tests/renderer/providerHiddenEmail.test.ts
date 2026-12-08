@@ -64,6 +64,15 @@ describe('Signed-in email in the provider status', () => {
     expect(exposed()).toBe(false)
   })
 
+  it('hides a new account\'s email even when the previous one was revealed', () => {
+    mount(EMAIL)
+    act(() => chip()!.click())
+    expect(chip()!.textContent).toBe(EMAIL)
+    mount('john.roe@example.com')
+    expect(chip()!.getAttribute('aria-pressed')).toBe('false')
+    expect(host.innerHTML.includes('john.roe@example.com')).toBe(false)
+  })
+
   it('keeps an account name that is not an email in the tooltip, without the hidden chip', () => {
     mount('Max plan')
     expect(chip()).toBeNull()

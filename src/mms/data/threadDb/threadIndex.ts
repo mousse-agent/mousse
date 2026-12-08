@@ -52,12 +52,14 @@ export interface IndexSearchRequest {
 export interface IndexHit { threadId: string; messageId: string; body: string }
 
 /** What a thread's database files look like on disk; a different stamp means a write happened since. */
-export function stampOf(dir: string): string {
+export function stampOf(dir: string, options?: { ignoreEmptyWal?: boolean }): string {
   const parts: string[] = []
   for (const name of [THREAD_DB_FILE, `${THREAD_DB_FILE}-wal`]) {
     try {
       const stat = statSync(join(dir, name))
-      parts.push(`${stat.ino}:${stat.size}:${stat.mtimeMs}`)
+      const emptyWal = options?.ignoreEmptyWal && name !== THREAD_DB_FILE && stat.size === 0
+      if (emptyWal) parts.push('-')
+      else parts.push(`${stat.ino}:${stat.size}:${stat.mtimeMs}`)
     } catch {
       parts.push('-')
     }
@@ -193,11 +195,15 @@ export class ThreadIndex {
 
   /** Runs `work` on the open index; an error closes it, so the next request opens (and checks) it again. */
   private withIndex<T>(profileHome: string, work: (db: DatabaseSync) => T): T {
-    const db = this.open(profileHome)
     try {
-      return work(db)
+      return work(this.open(profileHome))
     } catch (error) {
       this.close()
+      const code = sqliteCode(error)
+      if (code === 5 /* SQLITE_BUSY */ || code === 6 /* SQLITE_LOCKED */) {
+        // The worker sends the string code to the daemon, which can retry a purge blocked by a lock.
+        throw Object.assign(new Error((error as Error).message, { cause: error }), { code: 'EBUSY' })
+      }
       throw error
     }
   }

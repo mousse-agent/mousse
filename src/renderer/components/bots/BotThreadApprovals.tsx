@@ -10,21 +10,28 @@ import {
 } from '../../chat/components/agent-elements/tools/permission-request'
 import { personalBotsEvents } from '../../services/personalBotsClient'
 import { useAppStore } from '../../stores/appStore'
+import { launchedThreadBlock, useComputersStore } from '../../lib/computers'
 
 interface Worker {
   threadId: string
   title: string
 }
 
-/** Read through the same owner route as an open thread, including for a worker on another computer. */
+/**
+ * Read through the same owner route as an open thread, including for a worker on another computer. A worker on a
+ * computer this one can't reach (one a bot of another computer started there) has nothing to answer from here, and one
+ * on a further computer is not read until this computer has read its computers (`launchedThreadBlock`).
+ */
 export function BotThreadApprovals({ botId, threads }: { botId: string; threads: readonly BotLaunchedThread[] }) {
   const inventory = useAppStore((state) => state.threads)
   const activity = useAppStore((state) => state.threadActivity)
+  const computers = useComputersStore()
   const waiting = useMemo(() => {
     const workers = new Map<string, Worker>()
     const below = subagentDescendantsIn(inventory)
     const byId = new Map(inventory.map((thread) => [thread.id, thread]))
     for (const thread of threads) {
+      if (launchedThreadBlock(thread, botId, computers) !== undefined) continue
       if (thread.status === 'needs_input' || activity[thread.threadId] === 'awaiting_input') workers.set(thread.threadId, thread)
       for (const id of below(thread.threadId)) {
         const child = byId.get(id)
@@ -34,7 +41,7 @@ export function BotThreadApprovals({ botId, threads }: { botId: string; threads:
       }
     }
     return [...workers.values()]
-  }, [threads, inventory, activity])
+  }, [botId, threads, inventory, activity, computers])
 
   return <div className="bot-thread-approvals">
     {waiting.map((worker) => <WorkerApprovals key={worker.threadId} botId={botId} {...worker} />)}

@@ -1,16 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import {
-  DEFAULT_EVENT_WAKE_HOURS,
-  MAX_EVENT_WAKE_HOURS,
-  MAX_SAME_WAKES,
   MAX_WAKE_BRIEF_CHARS,
+  pendingWakeKey,
+  wakeDeadline,
   wakeEventLabel,
   wakeFiredLabel,
   wakeInput,
-  wakeLoopKey,
   type BotWakeEvent,
-  type BotWakeFired
+  type BotWakeFired,
+  type PullRequestWakeOn,
+  type ThreadWakeOn
 } from '../../shared/bots/personal/wakes'
 import { notice } from '../../shared/mousseContext'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
@@ -26,7 +26,7 @@ import { WakeDetector, type WakeCheckOnly } from './wakeDetector'
 
 /**
  * A thread agent's wake-ups (`wake`): it carries on later in its own thread without the person writing, at a time, when
- * another thread finishes its turn, or when a pull request merges, its checks settle or it gets a review. The same tool,
+ * another thread is done, finishes its turn or is archived, or when a pull request merges, its checks settle or it gets a review. The same tool,
  * limits and decisions as a personal bot's wakes (`shared/bots/personal/wakes`, `bots/wakeSources`); only where they are
  * kept and how they are said differ:
  *
@@ -40,8 +40,7 @@ import { WakeDetector, type WakeCheckOnly } from './wakeDetector'
  *
  * Wakes on a thread or a pull request are looked at by the poll bots' wakes use too (`WakeDetector`).
  *
- * Loop detection is the one limit, as for bots: the same brief waiting on the same thing, set `MAX_SAME_WAKES` times since
- * the person last wrote in the thread, is refused. A wake on an event gives up after its hours and still wakes once.
+ * Duplicate pending wakes are refused. A wake on an event gives up after its hours and still wakes once.
  * Nothing here runs at a turn's start: timers run only while a wake waits.
  */
 
@@ -49,12 +48,23 @@ import { WakeDetector, type WakeCheckOnly } from './wakeDetector'
 export const THREAD_WAKE_TICK_MS = 30_000
 /** A time wake fired this much after its time is said to be late (Mousse was off, or the computer slept). */
 const LATE_MS = 60_000
-const HOUR_MS = 60 * 60_000
-/** Wakes set are remembered this long for loop detection, and at most this many per thread. */
-const HISTORY_MS = 30 * 24 * HOUR_MS
-const HISTORY_PER_THREAD = 200
+
+/** A time wake this close keeps its thread Waiting; one further off leaves it Done until then. */
+export const WAKE_SOON_MS = 15 * 60_000
 
 export class ThreadWakeError extends Error {}
+
+/**
+ * Whether `wake` keeps its thread Waiting rather than Done: a time wake due within `WAKE_SOON_MS`, or a wake on an event
+ * that comes without a person (a pull request's checks or a review, another thread's turn or its end). One that waits
+ * for a merge or an archive waits on a person, and one far off is a later follow-up: the thread shows Done meanwhile.
+ */
+export function wakeKeepsThreadWaiting(wake: Pick<ThreadWake, 'dueAt' | 'event'>, now: number): boolean {
+  const event = wake.event
+  if (!event) return Date.parse(wake.dueAt) - now <= WAKE_SOON_MS
+  if (event.kind === 'pr') return event.on === 'checks' || event.on === 'review'
+  return event.on !== 'archived'
+}
 
 /** A wake the file keeps until it fires or is cancelled. */
 export interface ThreadWake {
@@ -65,8 +75,6 @@ export interface ThreadWake {
   /** A time wake's time; a wake on an event gives up then. */
   dueAt: string
   event: Extract<BotWakeEvent, { kind: 'thread' | 'pr' }> | null
-  /** Wakes set in the thread since the person last wrote, this one included. */
-  chain: number
 }
 
 /** One wake as the tools and the app show it. */
@@ -79,17 +87,9 @@ export interface ThreadWakeView {
   waitsFor?: string
 }
 
-interface SetEntry {
-  threadId: string
-  key: string
-  at: string
-}
-
 interface StoredRecord {
   version: 1
   wakes: ThreadWake[]
-  /** Every wake set, for loop detection: cancelled and fired ones count. */
-  set: SetEntry[]
 }
 
 export interface ThreadWakesDeps {
@@ -99,12 +99,12 @@ export interface ThreadWakesDeps {
   post(threadId: string, payload: ThreadWakePayload, key: string): void
   /** The thread's wakes changed: the app is told (`thread.backgroundWork`). */
   changed?(threadId: string): void
+  /** Whether the thread's wakes keep it Waiting (`wakeKeepsThreadWaiting`); told on each change and tick, once started. */
+  holding?(threadId: string, holds: boolean): void
   /** How thread `threadId` stands for the agent of thread `from`, for a wake on run `runId`'s end (`wakeThreadState`). */
-  threadState(from: string, threadId: string, runId?: string): WakeThreadState
+  threadState(from: string, threadId: string, runId?: string, settled?: boolean): WakeThreadState
   /** A pull request of one of the person's projects (`pullRequestStateOf`); with `fresh`, as read from then on. */
   pullRequestState(repo: string, number: number, fresh?: { notBefore: number }): Promise<WakePullRequestState | { none: true } | { problem: string }>
-  /** When the person last wrote in the thread; undefined when they never did. */
-  personLastWroteAt(threadId: string): string | undefined
   /** Whether the thread still exists (a wake of a deleted one is dropped). */
   threadExists(threadId: string): boolean
   now?(): number
@@ -116,10 +116,9 @@ function parseRecord(text: string): StoredRecord {
   try {
     const parsed = JSON.parse(text) as Partial<StoredRecord>
     const wakes = Array.isArray(parsed.wakes) ? parsed.wakes.filter((wake): wake is ThreadWake => Boolean(wake && typeof wake.id === 'string' && typeof wake.threadId === 'string' && typeof wake.dueAt === 'string' && typeof wake.brief === 'string')) : []
-    const set = Array.isArray(parsed.set) ? parsed.set.filter((entry): entry is SetEntry => Boolean(entry && typeof entry.threadId === 'string' && typeof entry.key === 'string' && typeof entry.at === 'string')) : []
-    return { version: 1, wakes, set }
+    return { version: 1, wakes }
   } catch {
-    return { version: 1, wakes: [], set: [] }
+    return { version: 1, wakes: [] }
   }
 }
 
@@ -130,11 +129,13 @@ export class ThreadWakes {
   private closed = false
   /** What each wake on an event waits for, looked at as a bot's wakes are. */
   private readonly detector: WakeDetector<ThreadWake>
+  /** The threads last told their wakes keep them Waiting (`holding`). */
+  private readonly held = new Set<string>()
 
   constructor(private readonly deps: ThreadWakesDeps) {
     this.detector = new WakeDetector<ThreadWake>({
       waiting: () => this.record.wakes.filter((wake) => wake.event),
-      threadState: (wake, threadId, runId) => this.deps.threadState(wake.threadId, threadId, runId),
+      threadState: (wake, threadId, runId, settled) => this.deps.threadState(wake.threadId, threadId, runId, settled),
       pullRequestState: (_wake, repo, number, fresh) => this.deps.pullRequestState(repo, number, fresh),
       // A wake whose pull request was read past its deadline, and shows nothing that happened by then, gives up.
       expire: (wake, _now, why) => !this.closed && this.record.wakes.includes(wake) && this.fire(wake, why),
@@ -148,7 +149,7 @@ export class ThreadWakes {
     } catch {
       text = ''
     }
-    this.record = text ? parseRecord(text) : { version: 1, wakes: [], set: [] }
+    this.record = text ? parseRecord(text) : { version: 1, wakes: [] }
   }
 
   private now(): number {
@@ -161,42 +162,40 @@ export class ThreadWakes {
    * `wake`: thread `threadId`'s agent carries on later, at `dueAt` or once `event` happens (giving up after `hours`).
    * Throws `ThreadWakeError`, in words for the agent, when it can't be set.
    */
-  async add(threadId: string, input: { brief: string; dueAt?: string; event?: { kind: 'thread'; threadId: string } | { kind: 'pr'; repo: string; number: number; on?: 'merged' | 'checks' | 'review' }; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string }> {
+  async add(threadId: string, input: { brief: string; dueAt?: string; event?: { kind: 'thread'; threadId: string; on?: ThreadWakeOn } | { kind: 'pr'; repo: string; number: number; on?: PullRequestWakeOn }; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string }> {
     const brief = input.brief.trim()
     if (!brief) throw new ThreadWakeError('A wake-up needs a brief: what you will do then.')
     if (brief.length > MAX_WAKE_BRIEF_CHARS) throw new ThreadWakeError(`Keep the brief to ${MAX_WAKE_BRIEF_CHARS.toLocaleString('en-US')} characters: say what to do more briefly, then try again.`)
     let event: ThreadWake['event'] = null
-    let dueAt: string
     if (input.event) {
-      const hours = input.hours === undefined ? DEFAULT_EVENT_WAKE_HOURS : input.hours
-      if (!Number.isFinite(hours) || hours <= 0 || hours > MAX_EVENT_WAKE_HOURS) throw new ThreadWakeError(`hours is how long to wait for it: more than 0, at most ${MAX_EVENT_WAKE_HOURS}.`)
       let checked: ThreadWake['event'] | { problem: string }
       if (input.event.kind === 'thread') {
         if (input.event.threadId === threadId) throw new ThreadWakeError('That is this thread. To carry on after this turn, wake at a time (inMinutes).')
-        checked = threadWakeEvent(input.event, this.deps.threadState(threadId, input.event.threadId), clockTime)
+        checked = threadWakeEvent(input.event, this.deps.threadState(threadId, input.event.threadId, undefined, input.event.on === 'settled'), clockTime)
       } else {
         checked = pullRequestWakeEvent(input.event, await this.deps.pullRequestState(input.event.repo, input.event.number), "the person's")
       }
       if ('problem' in checked) throw new ThreadWakeError(checked.problem)
       event = checked
-      dueAt = new Date(this.now() + hours * HOUR_MS).toISOString()
+    }
+    const now = this.now()
+    const setAt = new Date(now).toISOString()
+    let dueAt: string
+    if (event) {
+      const deadline = wakeDeadline(now, input.hours)
+      if (!deadline) throw new ThreadWakeError('hours must be positive and give a valid date.')
+      dueAt = deadline
     } else {
       const due = Date.parse(input.dueAt ?? '')
       if (!Number.isFinite(due)) throw new ThreadWakeError('A wake-up needs a time or something to wait for.')
-      if (due < this.now() - 60_000) throw new ThreadWakeError('That time has passed. Pick a time from now on.')
-      if (due > this.now() + MAX_EVENT_WAKE_HOURS * HOUR_MS) throw new ThreadWakeError(`A wake-up is at most ${MAX_EVENT_WAKE_HOURS / 24} days ahead. For later, create a scheduled job.`)
-      dueAt = new Date(Math.max(due, this.now())).toISOString()
+      if (due < now - 60_000) throw new ThreadWakeError('That time has passed. Pick a time from now on.')
+      dueAt = new Date(Math.max(due, now)).toISOString()
     }
-    // Loop detection, the one limit: the same wake set again and again since the person last wrote.
-    const key = wakeLoopKey(brief, event)
-    const since = this.setSincePersonWrote(threadId)
-    const same = since.filter((entry) => entry.key === key).length
-    if (same >= MAX_SAME_WAKES)
-      throw new ThreadWakeError(`You have set this same wake-up ${same} times since the person last wrote, with nothing new in it: that is a loop. Don't set it again: say where things stand and what you are waiting on, and carry on when they write. If something did change, say what in the brief.`)
-    const setAt = new Date(this.now()).toISOString()
-    const wake: ThreadWake = { id: `wake-${randomUUID().slice(0, 8)}`, threadId, brief, setAt, dueAt, event, chain: since.length + 1 }
+    const key = pendingWakeKey(brief, event, dueAt, setAt)
+    const pending = this.record.wakes.find((wake) => wake.threadId === threadId && pendingWakeKey(wake.brief, wake.event, wake.dueAt, wake.setAt) === key)
+    if (pending) throw new ThreadWakeError(`This same wake-up is already pending (${pending.id}).`)
+    const wake: ThreadWake = { id: `wake-${randomUUID().slice(0, 8)}`, threadId, brief, setAt, dueAt, event }
     this.record.wakes.push(wake)
-    this.record.set.push({ threadId, key, at: setAt })
     this.persist()
     this.arm()
     this.deps.changed?.(threadId)
@@ -211,8 +210,12 @@ export class ThreadWakes {
       .map((wake) => ({ wakeId: wake.id, brief: wake.brief, setAt: wake.setAt, dueAt: wake.dueAt, ...(wake.event ? { waitsFor: wakeEventLabel(wake.event) } : {}) }))
   }
 
-  has(threadId: string): boolean {
-    return this.record.wakes.some((wake) => wake.threadId === threadId)
+  /**
+   * Whether the thread has a wake-up still to come; with `doneOf`, besides one waiting for that thread to be done (so two
+   * threads waiting for each other to be done don't hold each other for ever).
+   */
+  has(threadId: string, doneOf?: string): boolean {
+    return this.record.wakes.some((wake) => wake.threadId === threadId && !(doneOf && wake.event?.kind === 'thread' && wake.event.on === 'settled' && wake.event.threadId === doneOf))
   }
 
   /** Cancels one of the thread's wakes (the agent's `reminder_cancel`, or the person's Stop on its row). */
@@ -284,6 +287,7 @@ export class ThreadWakes {
   private arm(): void {
     if (this.timer) (this.deps.clearTimer ?? clearTimeout)(this.timer)
     this.timer = undefined
+    this.reportHolds()
     if (!this.started || this.closed || !this.record.wakes.length) return
     // A wake on a pull request past its deadline waits for its last read (`WakeDetector.atDeadline`), not for a timer.
     const now = this.now()
@@ -337,7 +341,7 @@ export class ThreadWakes {
 
   /** Posts the wake's notice to its thread's inbox, then forgets it. A failed post keeps it for the next tick (false). */
   private fire(wake: ThreadWake, fired: BotWakeFired | null, late?: string): boolean {
-    const text = wakeInput({ thread: true, brief: wake.brief, setAt: wake.setAt, event: wake.event, fired, ...(late ? { late } : {}), chain: wake.chain, clock: clockTime, wakeId: wake.id })
+    const text = wakeInput({ thread: true, brief: wake.brief, setAt: wake.setAt, event: wake.event, fired, ...(late ? { late } : {}), clock: clockTime, wakeId: wake.id })
     // A time wake fired late says so on its row too ("Wake-up · was for 19:21").
     const label = !fired && late ? `${wakeFiredLabel(fired)} · was for ${late}` : wakeFiredLabel(fired)
     const payload: ThreadWakePayload = { kind: 'thread_wake', wakeId: wake.id, label, brief: wake.brief, text, attention: 'needed' }
@@ -355,29 +359,40 @@ export class ThreadWakes {
     this.record.wakes = this.record.wakes.filter((kept) => kept !== wake)
     this.detector.forget(wake.id)
     this.persist()
+    this.reportHolds()
     this.deps.changed?.(wake.threadId)
+  }
+
+  /**
+   * Tells `holding` which threads' wakes keep them Waiting now, for those that changed. Each tick looks again, so a far
+   * wake turns its thread Waiting within a tick of coming within `WAKE_SOON_MS`.
+   */
+  private reportHolds(): void {
+    if (!this.started || this.closed || !this.deps.holding) return
+    const now = this.now()
+    const holding = new Set(this.record.wakes.filter((wake) => wakeKeepsThreadWaiting(wake, now)).map((wake) => wake.threadId))
+    // Kept as told only once the telling worked: one that failed is told again at the next report.
+    for (const threadId of [...this.held]) {
+      if (!holding.has(threadId) && this.tellHolding(threadId, false)) this.held.delete(threadId)
+    }
+    for (const threadId of holding) {
+      if (!this.held.has(threadId) && this.tellHolding(threadId, true)) this.held.add(threadId)
+    }
+  }
+
+  private tellHolding(threadId: string, holds: boolean): boolean {
+    try {
+      this.deps.holding?.(threadId, holds)
+      return true
+    } catch (error) {
+      console.warn('a thread could not be told whether its wake-ups keep it waiting', { threadId, error: error instanceof Error ? error.message : String(error) })
+      return false
+    }
   }
 
   // ---------------------------------------------------------------- the file
 
-  /** The wakes set in the thread since the person last wrote there. */
-  private setSincePersonWrote(threadId: string): SetEntry[] {
-    const wrote = this.deps.personLastWroteAt(threadId)
-    const after = wrote ? Date.parse(wrote) : Number.NEGATIVE_INFINITY
-    return this.record.set.filter((entry) => entry.threadId === threadId && Date.parse(entry.at) > after)
-  }
-
   private persist(): void {
-    const oldest = this.now() - HISTORY_MS
-    const counts = new Map<string, number>()
-    // Newest first, so the cap per thread keeps the latest.
-    const set = [...this.record.set].reverse().filter((entry) => {
-      if (Date.parse(entry.at) < oldest) return false
-      const count = (counts.get(entry.threadId) ?? 0) + 1
-      counts.set(entry.threadId, count)
-      return count <= HISTORY_PER_THREAD
-    }).reverse()
-    this.record = { version: 1, wakes: this.record.wakes, set }
     try {
       atomicWriteJsonSync(this.deps.file, this.record)
     } catch (error) {

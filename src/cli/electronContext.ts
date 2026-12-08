@@ -3,6 +3,7 @@ import { join, resolve } from 'path'
 import { parseArgs } from './parseArgs'
 import { addToSwitchList, type SwitchCommandLine } from '../shared/chromiumSwitches'
 import { MAC_KEYCHAIN_NAME, markOwnMacKeychainItem, teamSignedMacApp } from '../mms/providers/secretCodec'
+import { usePasswordStore } from '../mms/providers/passwordStore'
 
 /** Resolve before app.ready: safeStorage and Chromium share this vault context. */
 export function resolveElectronUserData(
@@ -50,12 +51,19 @@ export function useOwnMacKeychainItem(
 }
 
 export function configureElectronContext(
-  app: NamedApp & { getPath(name: 'appData' | 'userData'): string; setPath(name: 'userData', value: string): void },
-  argv: string[] = []
+  app: NamedApp & {
+    getPath(name: 'appData' | 'userData'): string
+    setPath(name: 'userData', value: string): void
+    commandLine: Pick<SwitchCommandLine, 'appendSwitch'> & { hasSwitch(name: string): boolean }
+  },
+  argv: string[] = [],
+  platform: NodeJS.Platform = process.platform
 ): void {
   useOwnMacKeychainItem(app)
   const userData = resolveElectronUserData(app.getPath('appData'), process.env, argv)
   app.setPath('userData', userData)
+  // Linux: the keyring this vault's secrets went through, whatever desktop variables this process inherited.
+  usePasswordStore(app.commandLine, userData, platform)
   // GUI bootstrap and service start normalize MOUSSE_HOME later. Preserve the
   // already selected vault when spawning their headless Electron child.
   process.env.MOUSSE_ELECTRON_USER_DATA = userData

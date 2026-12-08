@@ -9,6 +9,8 @@ import {
 import { NetError, newId, type NodeId } from '../../src/shared/net'
 import { NET_LOCAL_CAPABILITY } from '../../src/shared/net/local'
 import { SPEECH_REMOTE_PROGRESS_EVENT } from '../../src/shared/speechRelay'
+import { LOCAL_STT_MODELS } from '../../src/shared/dictation'
+import { LOCAL_TTS_MODELS } from '../../src/shared/readAloud'
 import type { BridgeClient } from '../../src/mms/bridge/peers'
 
 function makeContext(
@@ -83,6 +85,38 @@ describe('registerSpeechRemoteMethods', () => {
     ).toThrow()
     expect(() => validateSpeechRemoteParams('speech.remote.cancel', { requestId: 'sr_1234' })).not.toThrow()
     expect(() => validateSpeechRemoteParams('speech.remote.cancel', { requestId: 'x' })).toThrow()
+  })
+
+  it('accepts every local speech model in the catalog, including ids with a dot like parakeet-tdt-0.6b-v3', () => {
+    const node = newId('node')
+    const catalog = [
+      ...LOCAL_STT_MODELS.map((model) => ({ kind: 'dictation', modelId: model.id })),
+      ...LOCAL_TTS_MODELS.map((model) => ({ kind: 'readAloud', modelId: model.id }))
+    ]
+    for (const { kind, modelId } of catalog) {
+      for (const method of ['speech.download', 'speech.cancelDownload', 'speech.delete'])
+        expect(() =>
+          validateSpeechRemoteParams('speech.remote.call', { node, method, params: { kind, modelId } }),
+          `${method} ${modelId}`
+        ).not.toThrow()
+      expect(() =>
+        validateSpeechRemoteParams('speech.remote.call', {
+          node,
+          method: 'speech.choose',
+          params: { kind, selection: { source: 'local', modelId } }
+        }),
+        `speech.choose ${modelId}`
+      ).not.toThrow()
+    }
+    for (const modelId of ['../bad', '.hidden', 'a/b', 'A-b'])
+      expect(() =>
+        validateSpeechRemoteParams('speech.remote.call', {
+          node,
+          method: 'speech.download',
+          params: { kind: 'dictation', modelId }
+        }),
+        modelId
+      ).toThrow()
   })
 
   it('forwards read and mutating speech RPCs, passing idem only for mutations and streaming progress back', async () => {

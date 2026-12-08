@@ -4,9 +4,11 @@ import type { NodeId } from '../../shared/net'
 import type { NetStatus } from '../../shared/net/local'
 import type { NetEngineStatus } from '../../shared/netEngine/local'
 import { deviceStateOf, type ComputerStatus, type ComputerStatusChange } from '../../shared/netEngine/computerStatus'
+import type { BotLaunchedThread } from '../../shared/bots/personal/chat'
 import type { Thread } from '../../shared/types'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { useAppStore } from '../stores/appStore'
+import { followSelfNickname } from './deviceNicknames'
 import { lastSeenLabel, type Device } from './netDevices'
 import { profileBound, readWhenIdleAfterBinding } from './readAfterBinding'
 import { tellCutOff } from './versionNotices'
@@ -312,6 +314,7 @@ export function followComputerChanges(): void {
   if (following || typeof window === 'undefined' || !window.mousse) return
   following = true
   followComputerStatuses()
+  followSelfNickname()
   let last = 0
   let waiting: ReturnType<typeof setTimeout> | undefined
   // Nothing is read before the profile is bound; the first read after the binding catches up on changes before it.
@@ -396,6 +399,31 @@ export function threadIdOfHere(id: string, computers = useComputersStore.getStat
   if (!qualified) return id
   const here = qualified.node === computers.selfNode || computers.devices.some((device) => device.self && device.node === qualified.node)
   return here ? qualified.id : id
+}
+
+/**
+ * Why a thread a bot started doesn't open from here, if it doesn't: undefined when it opens; an empty string while this
+ * computer has not read its computers yet, for a thread a bot of another computer started on a further computer (it
+ * waits, neither opened nor read); otherwise where it runs, "on AEONIX, not reachable from here". Such a thread is one
+ * the router could not name (`unreached`), or one on a computer that is not one of this one's own other computers (or
+ * one it never uses). A thread here, one on the bot's own computer (reached as the bot is), and the threads of a bot
+ * here, which are named by this computer, open as before while the computers are read.
+ */
+export function launchedThreadBlock(
+  thread: Pick<BotLaunchedThread, 'threadId' | 'computer' | 'unreached'>,
+  botId: string,
+  computers: Pick<ComputersState, 'loaded' | 'selfNode' | 'byNode'>
+): string | undefined {
+  const line = (name: string | undefined) => `on ${name || 'another computer'}, not reachable from here`
+  if (thread.unreached) return line(thread.computer)
+  const there = parseQualifiedId(thread.threadId)?.node
+  const botNode = parseQualifiedId(botId)?.node
+  if (!there || there === botNode) return undefined
+  if (!computers.loaded) return botNode ? '' : undefined
+  if (there === computers.selfNode) return undefined
+  const computer = computers.byNode[there]
+  if (computer && computer.status?.kind !== 'not_used') return undefined
+  return line(computer?.name ?? thread.computer)
 }
 
 /**

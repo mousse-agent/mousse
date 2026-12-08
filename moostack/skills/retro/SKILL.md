@@ -1,6 +1,6 @@
 ---
 name: retro
-description: After work that ran long (several PRs, more than a day, or repeated fix rounds), find where the time went and change a skill, script or check so it does not happen again. Use when asked for a retro, or asked why something took so long.
+description: Use when asked for a retro or why work took so long (several PRs, over a day, or repeated fix rounds). Measures where time went from git and PR history and updates a skill, script, or check.
 ---
 
 # Retro

@@ -18,6 +18,9 @@ describe("a new chat's thread setup", () => {
   it('names a bound send the daemon refused, and leaves any other refusal to the usual line', () => {
     expect(boundSendRefusal({ code: 'thread_settings_changed', message: 'changed' })).toBe('Not sent: settings changed. Check and send again.')
     expect(boundSendRefusal({ code: 'computer_outdated', message: 'x', details: { name: 'Studio' } })).toBe('Update Mousse on Studio to send from here.')
+    // Files that computer can't take keep its own words: the message without them still goes.
+    expect(boundSendRefusal({ code: 'computer_outdated', message: 'Update Mousse on Studio to send it files.', details: { name: 'Studio', key: 'files' } }))
+      .toBe('Update Mousse on Studio to send it files.')
     expect(boundSendRefusal({ code: 'thread_busy', message: 'Wait for the current turn to finish.' })).toBeUndefined()
     expect(boundSendRefusal({ code: 'thread_busy', message: 'Wait for the current turn to finish.' }, true)).toBe('Not sent: this chat is busy. Send again when it is free.')
   })
@@ -244,5 +247,57 @@ describe("the sidebar's New thread in a project of another computer", () => {
     const state = useAppStore.getState()
     expect(state.activeThreadId).toBe('draft')
     expect(state.composerWorkspaceDrafts.draft).toMatchObject({ projectId: 'mac:p', node: 'mac' })
+  })
+})
+
+describe('New thread opens on the computer last picked for a new thread', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  async function setup() {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const { createAndSelectThread, createAndSelectNoProjectThread } = await import('../../src/renderer/lib/threadActions')
+    const empty = { id: 'empty', name: 'New Chat', createdAt: '', updatedAt: '', order: 0 }
+    useAppStore.setState({
+      profileId: 'default', threads: [empty as never], activeThreadId: null, composerWorkspaceDrafts: {}, composerDrafts: {},
+      lastNewThreadProjectId: null, lastNewThreadNode: null,
+      projects: [{ id: 'mac:p', name: 'mac-proj', path: '/Users/me/mac-proj', createdAt: '', order: 0, node: 'mac' }]
+    })
+    const create = vi.fn(async () => ({ ...empty, id: 'made' }))
+    vi.stubGlobal('window', { mousse: { threads: { create, select: vi.fn(async () => undefined) } } })
+    return { useAppStore, createAndSelectThread, createAndSelectNoProjectThread, create }
+  }
+
+  it('reopens a project of another computer, not a chat here with no project', async () => {
+    const page = await setup()
+    page.useAppStore.setState({ lastNewThreadProjectId: 'mac:p', lastNewThreadNode: 'mac' })
+    await page.createAndSelectThread()
+    expect(page.useAppStore.getState().activeThreadId).toBe('empty')
+    expect(page.useAppStore.getState().composerWorkspaceDrafts.empty).toMatchObject({ projectId: 'mac:p', node: 'mac' })
+  })
+
+  it('reopens that computer with no project while it is listed, and this one once No project is picked here', async () => {
+    const page = await setup()
+    page.useAppStore.setState({ lastNewThreadNode: 'mac' })
+    await page.createAndSelectThread()
+    expect(page.useAppStore.getState().composerWorkspaceDrafts.empty).toEqual({ node: 'mac', worktreeEnabled: false })
+
+    // A computer whose projects are not listed here (offline, unpaired) is not opened.
+    page.useAppStore.setState({ projects: [], composerWorkspaceDrafts: {}, activeThreadId: null })
+    await page.createAndSelectThread()
+    expect(page.useAppStore.getState().composerWorkspaceDrafts.empty).toBeUndefined()
+
+    await page.createAndSelectNoProjectThread()
+    expect(page.useAppStore.getState().lastNewThreadNode).toBeNull()
+  })
+
+  it('No project brings an empty thread set to run on that computer back here', async () => {
+    const page = await setup()
+    page.useAppStore.setState({ lastNewThreadNode: 'mac' })
+    await page.createAndSelectThread()
+    expect(page.useAppStore.getState().composerWorkspaceDrafts.empty?.node).toBe('mac')
+
+    await page.createAndSelectNoProjectThread()
+    expect(page.useAppStore.getState().activeThreadId).toBe('empty')
+    expect(page.useAppStore.getState().composerWorkspaceDrafts.empty).toEqual({ worktreeEnabled: false })
   })
 })

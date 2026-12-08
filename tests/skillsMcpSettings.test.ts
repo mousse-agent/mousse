@@ -126,7 +126,7 @@ describe('Skills & MCP settings', () => {
     expect(html).toContain('Other agents reach the servers that are on through Mousse.')
     // Where the tools come from, and why they can show twice, is one Details away.
     expect(html).toMatch(/<button[^>]*class="settings-more-btn"[^>]*aria-expanded="false"[^>]*>Details<\/button><span[^>]*hidden=""[^>]*>[^<]*mousse-relay[^<]*appear twice/)
-    for (const label of ['Claude Code', 'Codex', 'Cursor', 'ACP agents', 'Antigravity', 'Grok', 'OpenCode']) expect(html).toContain(`Share MCP servers with ${label}`)
+    for (const label of ['Claude Code', 'Codex', 'Grok Build', 'ACP agents', 'Antigravity', 'OpenCode']) expect(html).toContain(`Share MCP servers with ${label}`)
     for (const runtime of MCP_RELAY_RUNTIMES) {
       expect(html).toMatch(new RegExp(`id="mcp-relay-${runtime}"[^>]*aria-checked="true"|aria-checked="true"[^>]*id="mcp-relay-${runtime}"`))
     }
@@ -134,18 +134,18 @@ describe('Skills & MCP settings', () => {
 
   it('turns the relay off for one runtime and leaves the others alone', async () => {
     const settings = getDefaultSettings()
-    settings.integrations.mcp.relay = { runtimes: { grok: false } }
+    settings.integrations.mcp.relay = { runtimes: { opencode: false } }
     const onUpdate = vi.fn(async () => {})
     const host = document.createElement('div')
     const root = createRoot(host)
     await act(async () => { root.render(createElement(RelayAvailability, { settings, onUpdate })) })
     const toggle = (runtime: string) => host.querySelector<HTMLButtonElement>(`#mcp-relay-${runtime}`)!
-    expect(toggle('grok').getAttribute('aria-checked')).toBe('false')
+    expect(toggle('opencode').getAttribute('aria-checked')).toBe('false')
     expect(toggle('codex').getAttribute('aria-checked')).toBe('true')
     await act(async () => { toggle('codex').click() })
     expect(onUpdate).toHaveBeenCalledWith({ integrations: { mcp: { relay: { runtimes: { codex: false } } } } })
-    await act(async () => { toggle('grok').click() })
-    expect(onUpdate).toHaveBeenLastCalledWith({ integrations: { mcp: { relay: { runtimes: { grok: true } } } } })
+    await act(async () => { toggle('opencode').click() })
+    expect(onUpdate).toHaveBeenLastCalledWith({ integrations: { mcp: { relay: { runtimes: { opencode: true } } } } })
     act(() => root.unmount())
   })
 

@@ -71,6 +71,7 @@ export interface CursorOneShotRequest {
   apiKey: string
   model?: CursorModelSelection
   text: string
+  images?: Array<{ data: string; mimeType: string }>
   cwd: string
   storeDir: string
 }

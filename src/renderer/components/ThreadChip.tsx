@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FocusEvent, type Mous
 import { Bot, MessageSquare } from '../lib/icons'
 import { UNKNOWN_COMPUTER_NAME, threadComputerState, threadIdOfHere, useComputers, type Computer } from '../lib/computers'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
-import { groupProjects } from '../lib/projectGroups'
+import { groupFolderMissing, groupProjects } from '../lib/projectGroups'
 import { projectHues } from '../lib/projectHues'
 import { useReplyPreviews } from '../lib/replyPreviewSetting'
 import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
@@ -148,6 +148,7 @@ function ThreadLinkCard({ id, thread, note, anchorRef }: { id: string; thread: T
           thread={thread}
           projectName={group?.project.name}
           project={group?.project}
+          folderMissing={groupFolderMissing(group)}
           hue={hue}
           threadId={thread.id}
           liveActivity

@@ -114,11 +114,11 @@ describe('the Usage page', () => {
   })
 
   it('shows each provider as one group, with its own usage page behind an icon', () => {
-    const html = view({ usage: response([claude, { id: 'codex', label: 'Codex', status: 'unavailable', windows: [], message: "ChatGPT shows this plan's usage on its own page.", manageUrl: 'https://chatgpt.com/settings/usage' }]) })
+    const html = view({ usage: response([claude, { id: 'codex', label: 'Codex', status: 'unavailable', windows: [], message: 'For current limits, open ChatGPT Usage.', manageUrl: 'https://chatgpt.com/settings/usage' }]) })
     expect(html.match(/class="settings-group[^"]*usage-provider/g)).toHaveLength(2)
     expect(html).toContain('aria-label="Open Codex usage page"')
     expect(html).not.toContain('aria-label="Open Claude usage page"')
-    expect(text(html)).toContain("ChatGPT shows this plan's usage on its own page.")
+    expect(text(html)).toContain('For current limits, open ChatGPT Usage.')
   })
 
   it('shows only the delayed loader before the first reading, with no words', () => {

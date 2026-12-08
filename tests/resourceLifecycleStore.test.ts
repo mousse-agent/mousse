@@ -24,6 +24,31 @@ function fixture() {
 }
 
 describe('stable task lifecycle storage and admission', () => {
+  it('a reading of the list reads the records once, sees this store’s writes at once, and another writer’s at the next reading', async () => {
+    const { home, store, make } = fixture()
+    make('a'); make('b', 'a')
+    const ids = () => store.list().map((record) => record.taskId).sort()
+    const other = new ResourceLifecycleStore({ profileId: 'profile-a', profileHome: home })
+    await store.withListReading(async () => {
+      expect(ids()).toEqual(['a', 'b'])
+      // This store's own writes: an update and a new task.
+      store.update('b', (record) => { record.blockedReason = 'held' })
+      make('c')
+      expect(store.list().find((record) => record.taskId === 'b')?.blockedReason).toBe('held')
+      expect(ids()).toEqual(['a', 'b', 'c'])
+      // Another writer: not in this reading (it is not read again), while a single record is still read fresh.
+      other.update('a', (record) => { record.blockedReason = 'elsewhere' })
+      expect(store.list().find((record) => record.taskId === 'a')?.blockedReason).toBeUndefined()
+      expect(store.get('a')?.blockedReason).toBe('elsewhere')
+      // Records handed out are copies: changing one changes nothing in the reading.
+      store.list()[0]!.blockedReason = 'changed by a caller'
+      expect(store.list().every((record) => record.blockedReason !== 'changed by a caller')).toBe(true)
+    })
+    // Outside a reading, and in the next one, the folder is read again.
+    expect(store.list().find((record) => record.taskId === 'a')?.blockedReason).toBe('elsewhere')
+    await store.withListReading(async () => expect(store.list().find((record) => record.taskId === 'a')?.blockedReason).toBe('elsewhere'))
+  })
+
   it('requires explicit registration before directory birth and supports nested atomic writes', () => {
     const { home, store, make } = fixture()
     const path = join(home, 'thread-data', 'standalone', 'unregistered')

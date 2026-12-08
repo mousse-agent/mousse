@@ -64,8 +64,7 @@ describe('the sign-in path of a picked provider', () => {
   it.each([
     ['Codex', 'Continue with ChatGPT'],
     ['Antigravity', 'Continue with Google'],
-    ['Cursor', 'Continue with Cursor'],
-    ['Grok', 'Continue with Grok']
+    ['Grok Build', 'Continue with Grok Build']
   ])('offers %s with "%s" beside Configure manually', async (label, signIn) => {
     open([snapshot()])
     await click(choice(label))

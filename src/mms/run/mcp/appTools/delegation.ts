@@ -110,7 +110,8 @@ const DELEGATION_TOOLS: Tool[] = [
     parameters: Type.Object({ prompt: Type.String(), title: Type.String(), instanceId: Type.Optional(Type.String()), provider: Type.Optional(Type.String()), model: Type.Optional(Type.String()), effort: Type.Optional(Type.String()), role: Type.Optional(Type.String()),
       workspace: Type.Union([Type.Literal('isolated'), Type.Literal('shared')]), readOnly: Type.Optional(Type.Boolean()),
       wake: Type.Optional(Type.Union([Type.Literal('always'), Type.Literal('settled_only')])),
-      computer: Type.Optional(Type.String()), maxMinutes: Type.Optional(Type.Integer({ minimum: 1 })) }) },
+      computer: Type.Optional(Type.String()),
+      maxMinutes: Type.Optional(Type.Integer({ minimum: 1, description: 'Use only when you specify another computer in the computer field. Caps running time in minutes.' })) }) },
   { name: 'continue_subagent', description: 'Send a follow-up to a subagent you already started, by title (or childThreadId, or delegationId). It continues on the same thread with the context it has, so use it when the next step builds on what it read or did. Starts a new task, returns at once with its delegationId, and Mousse sends you a notice with the result. A subagent that is busy runs the follow-up after its current task (status queued). A subagent waiting for an answer returns needs_answer with its question; answer it with request_answer. It cannot change workspace, provider or model; start a new subagent for that.',
     parameters: Type.Object({ subagent: Type.String(), prompt: Type.String() }) },
   { name: 'answer_subagent', description: 'Answer a question one of your subagents asked (question_ask), using the requestId from continue_subagent (needs_answer) or from the question notice. answers maps each question id to the chosen option id (an array when several are allowed) or free text.',
@@ -187,7 +188,8 @@ export async function dispatchDelegationTool(host: DelegationToolHost, toolCall:
       if (args.computer !== undefined && (typeof args.computer !== 'string' || !args.computer.trim())) throw new Error('computer must be a non-empty string: a name from computer_list')
       if (args.maxMinutes !== undefined && !(Number.isInteger(args.maxMinutes) && (args.maxMinutes as number) >= 1))
         throw new Error('maxMinutes must be a whole number, at least 1')
-      if (args.maxMinutes !== undefined && args.computer === undefined) throw new Error('maxMinutes applies only with computer')
+      if (args.maxMinutes !== undefined && args.computer === undefined)
+        throw new Error('This subagent would run on this computer. Remove maxMinutes and retry.')
       if (args.effort !== undefined && args.model === undefined) throw new Error('effort needs model: name the model (model_list shows yours as current) with its reasoning level')
       const title = requireString(args, 'title', 'thread_create kind "subagent" needs title: a short role-like name, such as "API reviewer", that you address it by later.').trim()
       return host.delegateTask({ prompt, title, workspace, wake: args.wake as DelegateTaskInput['wake'],
@@ -199,17 +201,17 @@ export async function dispatchDelegationTool(host: DelegationToolHost, toolCall:
     }
     case 'continue_subagent':
       return host.continueSubagent({
-        subagent: requireString(args, 'subagent', 'continue_subagent requires a subagent: its title, childThreadId or delegationId'),
-        prompt: requireString(args, 'prompt', 'continue_subagent requires a prompt')
+        subagent: requireString(args, 'subagent', 'thread_send needs subagent: its title, childThreadId or delegationId'),
+        prompt: requireString(args, 'prompt', 'thread_send needs content (prompt): the follow-up to send')
       }, call)
     case 'answer_subagent': {
       const answers = args.answers
       if (!answers || typeof answers !== 'object' || Array.isArray(answers) ||
         Object.values(answers).some((value) => typeof value !== 'string' && !(Array.isArray(value) && value.every((item) => typeof item === 'string'))))
-        throw new Error('answer_subagent requires answers: an object mapping each question id to an option id, an array of option ids, or text')
+        throw new Error('request_answer needs answers: an object mapping each question id to an option id, an array of option ids, or text')
       return host.answerSubagent({
-        subagent: requireString(args, 'subagent', 'answer_subagent requires a subagent: its title, childThreadId or delegationId'),
-        requestId: requireString(args, 'requestId', 'answer_subagent requires the requestId of the question'),
+        subagent: requireString(args, 'subagent', 'request_answer needs the subagent: its title, childThreadId or delegationId'),
+        requestId: requireString(args, 'requestId', 'request_answer needs the requestId of the question'),
         answers: answers as Record<string, string | string[]>
       }, call)
     }

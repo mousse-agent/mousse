@@ -17,6 +17,7 @@ import { translateNetError } from '../../../../src/mms/bridge/routed/computerErr
 import { queueFullError } from '../../../../src/mms/net/link/mux'
 import { cleanup } from '../hub/fixture'
 import { repo, routedOwner, testClock } from './routedFixture'
+import { pngData } from '../../../support/imageData'
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -71,7 +72,7 @@ describe('routed.stage', () => {
     const send = vi
       .spyOn(f.mms.orchestrator, 'send')
       .mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
-    const images = [{ name: 'shot.png', mimeType: 'image/png', data: 'QUJD'.repeat(40_000) }]
+    const images = [{ name: 'shot.png', mimeType: 'image/png', data: pngData(160_000) }]
     const text = 'a long message '.repeat(8000)
     const imagesId = stageId(await stage(images))
     const contentId = stageId(await stage(text))
@@ -347,7 +348,7 @@ describe('routed.stage.part', () => {
     const send = vi
       .spyOn(f.mms.orchestrator, 'send')
       .mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
-    const images = [{ name: 'shot.png', mimeType: 'image/png', data: 'QUJD'.repeat(20_000) }]
+    const images = [{ name: 'shot.png', mimeType: 'image/png', data: pngData(80_000) }]
     const bytes = Buffer.from(JSON.stringify(images))
     let stage: string | undefined
     for (let offset = 0; offset < bytes.length; ) {
@@ -715,5 +716,33 @@ describe('the staged key of a call', () => {
     expect(
       await call('files.write', { threadId: thread().id, path: 'x', stagedValues: { content: id } })
     ).toMatchObject({ ok: false, error: { code: 'stage_unavailable' } })
+  }, 120_000)
+})
+
+describe('a send with a value of no bytes', () => {
+  const EMPTY = `blb_${createHash('sha256').digest('hex')}` as never
+  const send = (blob: never) => ({ send: `snd_${'e'.repeat(32)}`, method: 'orchestrator.send', items: [{ size: 0, blob }] })
+
+  it('holds it complete once its digest is the empty one, across a restart, and the call uses it once', async () => {
+    const { f, staging, stagingFolder } = await routedOwner({ staging: {} })
+    const opened = staging!.openSend(send(EMPTY), f.callerNode) as { ok: true; result: { state: string; items: Array<{ stage: string; received: number }> } }
+    expect(opened.result).toMatchObject({ state: 'complete', items: [{ received: 0 }] })
+    const { stage } = opened.result.items[0]!
+    const restarted = new RoutedStaging({ db: f.targetDb, blobs: f.targetBlobs, store: f.targetStore, clock: { now: () => Date.now() }, readInput: () => new Uint8Array(), folder: stagingFolder! })
+    expect(restarted.openSend(send(EMPTY), f.callerNode)).toMatchObject({ ok: true, result: { state: 'complete', items: [{ stage, received: 0 }] } })
+    const paths = await restarted.claimFiles(f.callerNode, [stage], 'orchestrator.send')
+    expect(statSync(paths.get(stage)!).size).toBe(0)
+    restarted.consume([stage])
+    // The same send again is answered as accepted, with nothing held.
+    expect(restarted.openSend(send(EMPTY), f.callerNode)).toMatchObject({ ok: true, result: { state: 'accepted' } })
+    expect(restarted.count(f.callerNode)).toBe(0)
+  }, 120_000)
+
+  it('is refused, with nothing held, under any other digest', async () => {
+    const { f, staging } = await routedOwner({ staging: {} })
+    const other = `blb_${createHash('sha256').update('x').digest('hex')}` as never
+    expect(staging!.openRefusal(send(other), f.callerNode)).toMatchObject({ ok: false, error: { code: 'stage_corrupt' } })
+    expect(staging!.openSend(send(other), f.callerNode)).toMatchObject({ ok: false, error: { code: 'stage_corrupt' } })
+    expect(staging!.count(f.callerNode)).toBe(0)
   }, 120_000)
 })

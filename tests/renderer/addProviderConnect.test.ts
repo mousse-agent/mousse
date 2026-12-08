@@ -178,15 +178,15 @@ describe('Add provider: connecting a model API', () => {
 
   // One agent per case: the snapshot store outlives each test's mount, so an agent added once is offered as "<Label> 2".
   it.each([
-    ['signed out', 'cursor', 'Cursor', 'signed_out', true],
-    ['signed in already', 'grok', 'Grok', 'signed_in', false]
-  ] as const)('the sign-in path of a first agent checks it after adding, and starts its sign-in only when %s', async (_name, driver, label, state, starts) => {
+    ['signed out', 'cursor', 'Grok Build', 'Continue with Grok Build', 'signed_out', true],
+    ['signed in already', 'antigravity', 'Antigravity', 'Continue with Google', 'signed_in', false]
+  ] as const)('the sign-in path of a first agent checks it after adding, and starts its sign-in only when %s', async (_name, driver, label, signInLabel, state, starts) => {
     const added = snapshot({ instanceId: driver, driver, displayName: label, builtIn: false, auth: { state: 'signed_out' } })
     instances.add!.mockImplementationOnce(async () => added)
     instances.recheck!.mockImplementationOnce(async () => ({ ...added, auth: state === 'signed_in' ? { state, account: { id: 'acct-2', label: 'Pro' } } : { state } }))
     await click(button('Add provider'))
     await click(choice(label))
-    await click(button(`Continue with ${label}`))
+    await click(button(signInLabel))
     expect(instances.add).toHaveBeenCalledWith({ driver, config: { displayName: label, home: 'default' } })
     expect(instances.recheck).toHaveBeenCalledWith(driver)
     if (starts) expect(instances.signIn).toHaveBeenCalledWith(driver)

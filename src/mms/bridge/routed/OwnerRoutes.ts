@@ -11,8 +11,10 @@ import {
   ROUTED_SECRET_KEYS,
   ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
+  ROUTED_SEND_PERSON_KEYS,
   routedKeyForbidden,
-  ROUTED_JOB_METHODS,
+  ROUTED_INBOX_ID_KEYS,
+  ROUTED_JOB_ID_KEYS,
   ROUTED_LARGE_READS,
   ROUTED_LARGE_READS_PER_CALLER,
   ROUTED_LEDGER_RESULT_MAX_BYTES,
@@ -78,6 +80,8 @@ import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type Remot
 import { DevicesHost, devicesHostPorts } from './devicesHost'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
+import { asDomainError, holdRequest, isHoldId, isWatchId, sentInputs } from '../../browser/viewer/watchedParams'
+import type { RemoteThreadBrowsers } from '../remote/RemoteThreadBrowsers'
 import { checkThreadFiles, keepThreadFiles, withAttachedFiles, type KeptThreadFiles } from './threadFiles'
 import { ROUTED_FILES_KEY } from '../../../shared/bridge/threadFiles'
 
@@ -168,6 +172,8 @@ export interface OwnerRoutesOptions {
   /** How long a device may be away before its terminals end, and how often that is looked at (tests shorten them). */
   terminalAwayMs?: number
   terminalSweepMs?: number
+  /** The threads' browsers as other computers watch and use them (`browser.view.*`); without it those rows are refused. */
+  threadBrowsers?: Pick<RemoteThreadBrowsers, 'view' | 'hold' | 'send' | 'checkFiles' | 'chooseFiles'>
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -315,6 +321,11 @@ export function validateRoutedParams(
   // So does the sender's chain, which only lets an agent's message be held there instead of refused.
   if (value[ROUTED_AGENT_CHAIN_KEY] !== undefined && value[ROUTED_AGENT_KEY] === undefined)
     throw new NetError('bad_request', `${ROUTED_AGENT_CHAIN_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
+  // A person's Steer and a voice chat's message come from a window: an agent's message never carries them.
+  if (method === 'orchestrator.send' && value[ROUTED_AGENT_KEY] !== undefined) {
+    const personal = ROUTED_SEND_PERSON_KEYS.find((key) => value[key] !== undefined)
+    if (personal) throw new NetError('bad_request', `${personal} never comes with ${ROUTED_AGENT_KEY}.`)
+  }
   const threadKey = row.threadIds?.[0] ?? 'threadId'
   switch (row.target) {
     case 'thread':
@@ -868,6 +879,8 @@ export class OwnerRoutes {
       else if (method === 'providers.events')
         // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
         result = this.options.providerEvents?.read(node, params.after, params.ack) ?? { cursor: 0, events: [] }
+      // A thread agent's browser: its hold and input are the device's, bound to it, never to a window here.
+      else if (method.startsWith('browser.view.')) result = await this.threadBrowser(method, params, context.caller)
       else result = marked ? await this.remoteAgent.run(method, params, marked) : await this.dispatch(method, row, params, context, head, slot)
       if (method.startsWith('providers.')) {
         this.options.providerEvents?.called(node, method, result)
@@ -1138,6 +1151,64 @@ export class OwnerRoutes {
     return Boolean(thread) && !thread!.botOwned && !isLocalOnlyThread(thread!, threads.listAllThreads())
   }
 
+  /**
+   * Throws unless `caller` may watch the browser of `threadId` here now, as its `browser.view.get` call would be checked:
+   * the pairing and the routed family's policy (Works on threads, not blocked, the owner's switch), and a thread of this
+   * profile this computer shares. A thread that is not (any more) is refused as gone (`stream_unknown`). Read on every
+   * watch of a view's stream (`RemoteThreadBrowsers`), which carries no call of its own.
+   */
+  admitThreadView(caller: RpcContext['caller'], threadId: string): void {
+    this.options.rpc.authorizedMethod(routedNetMethod('browser.view.get'), caller)
+    if (!text(threadId) || !this.sharedThread(threadId)) throw new NetError('stream_unknown', 'This thread is gone.')
+  }
+
+  /** Throws unless `caller` may still take and use a thread's browser here, as its `browser.view.hold` would be checked. */
+  mayUseThreadBrowser(caller: RpcContext['caller']): void {
+    this.options.rpc.authorizedMethod(routedNetMethod('browser.view.hold'), caller)
+  }
+
+  /** `browser.view.get`, `hold`, `send` and `files`, after the row's checks: the params' shapes, then the thread's browser. */
+  private async threadBrowser(method: string, params: Record<string, unknown>, caller: RpcContext['caller']): Promise<unknown> {
+    const browsers = this.options.threadBrowsers
+    if (!browsers) throw new DomainRpcError('not_supported', "This computer can't show its threads' browsers.")
+    const threadId = params.threadId as string
+    if (params.viewId !== undefined && !isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'viewId must be an id')
+    try {
+      switch (method) {
+        case 'browser.view.get':
+          return await browsers.view(caller, threadId, params.viewId as string | undefined)
+        case 'browser.view.hold':
+          if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+          return await browsers.hold(caller, threadId, params.viewId, holdRequest(params.request))
+        case 'browser.view.send':
+          if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+          if (!isHoldId(params.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
+          return await browsers.send(caller, threadId, params.viewId, params.holdId, checkedInputs(params.inputs))
+        case 'browser.view.files': {
+          if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+          if (!isHoldId(params.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
+          // Checked as a message's files are (count, size, types, bytes), and against the browser: the hold is this
+          // device's, as for its input, and the page asks for that many files now. Only then are they kept in the thread's
+          // attachment folder under their own names, which the page sees, and the browser checks again as it answers the
+          // token. A refusal takes the files back off the disk, and so does a token that goes unused.
+          const checked = checkThreadFiles(params[ROUTED_FILES_KEY])
+          browsers.checkFiles(caller, threadId, params.viewId, params.holdId, checked.length)
+          const kept = await keepThreadFiles(threadId, checked, { keepNames: true })
+          try {
+            return await browsers.chooseFiles(caller, threadId, params.viewId, params.holdId, kept.entries.map((entry) => entry.path), kept.discard)
+          } catch (error) {
+            await kept.discard()
+            throw error
+          }
+        }
+        default:
+          throw new DomainRpcError('invalid_params', `${method} is not a browser call.`)
+      }
+    } catch (error) {
+      throw error instanceof DomainRpcError ? error : asDomainError(error)
+    }
+  }
+
   /** The thread, project and secondary ids the call names are this profile's, and the thread's. */
   /**
    * A bot's terminal is the computer's that opened it, and no other's: bots' ids are the callers' own, so two computers
@@ -1163,8 +1234,13 @@ export class OwnerRoutes {
       const record = services.threads.lifecycleStore?.get(id)
       return Boolean(record) && !threadFolderIsLocalOnly(record!.location, true)
     }
-    if (typeof threadId === 'string' && !known(threadId))
-      throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+    if (typeof threadId === 'string' && !known(threadId)) {
+      // As this computer's own read says it: a thread whose delete is under way (not yet purged) may still be put back,
+      // so a window showing it waits instead of leaving it. A private one stays unknown.
+      const record = method === 'threads.get' ? services.threads.lifecycleStore?.get(threadId) : undefined
+      const deleting = Boolean(record) && record!.state !== 'active' && record!.state !== 'purged' && !threadFolderIsLocalOnly(record!.location, true)
+      throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId, ...(deleting ? { deleting: true } : {}) })
+    }
     // Every other thread the call names must be one another computer may see as well.
     for (const key of row.threadIds?.slice(1) ?? []) {
       const other = params[key]
@@ -1202,7 +1278,23 @@ export class OwnerRoutes {
       if (!(await this.belongs(kind, id, owner))) throw notFoundFor(kind, id, owner)
       if (row.target === 'bot' && kind === 'pty' && !this.openedBy(node, id)) throw notFoundFor(kind, id, owner)
     }
-    if (method.startsWith('scheduled.')) this.assertAutomation(method, params)
+    if (method.startsWith('scheduled.') || Object.hasOwn(ROUTED_JOB_ID_KEYS, method)) this.assertAutomation(method, params)
+    if (Object.hasOwn(ROUTED_INBOX_ID_KEYS, method)) this.assertInboxEntry(method, params)
+  }
+
+  /**
+   * Resolve, calibrate or remove a Tuning note from another computer: only for a run (or a note) of an automation that
+   * computer may see, the same rule as the inbox it is given (`automationInboxForComputer`). Anything else is gone.
+   */
+  private assertInboxEntry(method: string, params: Record<string, unknown>): void {
+    const { services } = this.options
+    const key = ROUTED_INBOX_ID_KEYS[method]
+    const id = key ? params[key] : undefined
+    if (key === 'noteId') {
+      if (typeof id !== 'string' || !services.inboxNoteShared(id)) throw new DomainRpcError('note_not_found', 'This note is gone.', { noteId: id })
+      return
+    }
+    if (typeof id !== 'string' || !services.inboxRunShared(id)) throw new DomainRpcError('run_not_found', 'This run is gone.', { runId: id })
   }
 
   /**
@@ -1213,8 +1305,9 @@ export class OwnerRoutes {
   private assertAutomation(method: string, params: Record<string, unknown>): void {
     const { services } = this.options
     const isPrivate = privateThreadOf(services.threads)
-    if (ROUTED_JOB_METHODS.includes(method)) {
-      const id = params.id
+    const key = Object.hasOwn(ROUTED_JOB_ID_KEYS, method) ? ROUTED_JOB_ID_KEYS[method] : undefined
+    if (key) {
+      const id = params[key]
       const job = typeof id === 'string' ? services.scheduled.getJob(id) : null
       if (!job || !jobSharedWithComputers(job, isPrivate))
         throw new DomainRpcError('job_not_found', 'This automation is gone.', { id })
@@ -1285,6 +1378,11 @@ export class OwnerRoutes {
     // A routed send returns once the turn is admitted, however long the turn runs.
     if (method === 'orchestrator.send') forwarded.await = 'ack'
     if (row.via === 'backend') {
+      // `routed.usage.history` names its provider filter `provider` so it does not collide with `ROUTED_AGENT_KEY`.
+      if (method === 'usage.history' && forwarded.provider !== undefined) {
+        forwarded.agent = forwarded.provider
+        delete forwarded.provider
+      }
       // The backend answers without the request barrier of the protocol handlers; hold it here.
       const result = await services.runOwnedRequest(routedNetMethod(method), () =>
         this.backend.execute(method as BridgeOrdinaryMethod, forwarded, {
@@ -1401,4 +1499,14 @@ export function refusalOf(error: unknown): RoutedRefusal | undefined {
   if (!shaped) return undefined
   const { code, message, details } = serializeAppError(shaped)
   return { code, message, ...(details === undefined ? {} : { details }) }
+}
+
+/** A hold's numbered inputs, as the browser takes them; anything else is the caller's mistake (`invalid_params`). */
+function checkedInputs(value: unknown): ReturnType<typeof sentInputs> {
+  try {
+    return sentInputs(value)
+  } catch (error) {
+    if (error instanceof DomainRpcError) throw error
+    throw new DomainRpcError('invalid_params', error instanceof Error ? error.message : String(error))
+  }
 }

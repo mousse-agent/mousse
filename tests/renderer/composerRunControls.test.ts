@@ -27,7 +27,6 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   document.body.innerHTML = ''
-  useAppStore.setState({ hidePermissionsWhileRunning: true })
 })
 
 const opus: LlmModelOption = { id: 'opus', label: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'], defaultEffort: 'medium', thinkingOff: false }
@@ -42,7 +41,7 @@ function provider(models: LlmModelOption[], autoPermissionMode = true, label = '
   return { id, label, models, caps: { toolControl: 'exact', autoPermissionMode, contextUsage: 'none' } as ProviderWithStatus['caps'] }
 }
 
-function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; instanceId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
+function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; instanceId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; permissionDisabled?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
   const onModelMenuOpenChange = vi.fn()
   const onModelSelect = vi.fn()
   const onPermission = vi.fn()
@@ -63,7 +62,7 @@ function render(options: { models?: LlmModelOption[]; modelId?: string; provider
       onContextOpenChange: vi.fn()
     },
     onAttachClick: vi.fn(),
-    ...(options.permission === false ? {} : { permission: { mode: options.mode ?? 'accept_edits', ...(options.ceiling ? { ceiling: options.ceiling, ceilingReason: 'This computer allows up to Auto-accept edits.' } : {}), onSelect: onPermission } })
+    ...(options.permission === false ? {} : { permission: { mode: options.mode ?? 'accept_edits', disabled: options.permissionDisabled, ...(options.ceiling ? { ceiling: options.ceiling, ceilingReason: 'This computer allows up to Auto-accept edits.' } : {}), onSelect: onPermission } })
   }
   act(() => root.render(createElement(ComposerFooter, props)))
   return { onModelMenuOpenChange, onModelSelect, onPermission }
@@ -233,23 +232,79 @@ describe('composer model picker', () => {
     expect(modelButton().textContent).not.toContain('gpt-6.1-sol')
   })
 
-  it('lists the models, checks the selected one, and shows its reasoning levels beside them', () => {
+  it('lists the models, checks the selected one beside its name, shows its reasoning levels, and puts Ultracode in the footer', () => {
     render()
     expect([...document.querySelectorAll('.model-picker-row-title')].map((title) => title.textContent)).toEqual(['Opus 5.5', 'Sonnet 5', 'Plain 1'])
-    // The selected model carries a check, the others an empty slot.
-    expect([...document.querySelectorAll('.model-picker-row-check')].map((check) => Boolean(check.querySelector('svg')))).toEqual([true, false, false])
+    // The selected model carries a check beside its name, the others an empty slot.
+    expect([...document.querySelectorAll('.model-picker-row-title-line .model-picker-row-check')].map((check) => Boolean(check.querySelector('svg')))).toEqual([true, false, false])
     // The header says only "Reasoning": the checked row already names the model.
     expect(column()!.querySelector('.model-picker-run-head')!.textContent).toBe('Reasoning')
     expect(columnModel()).toBe('Opus 5.5')
-    expect(levels()).toEqual(['Low', 'MediumDefault', 'High', 'Extra high', 'Max', 'Ultracode'])
+    expect(levels()).toEqual(['Low', 'MediumDefault', 'High', 'Extra high', 'Max'])
     expect(checkedLevel()).toBe('High')
     expect(level('High').querySelector('.model-picker-level-check svg')).not.toBeNull()
     expect(level('Low').querySelector('.model-picker-level-check svg')).toBeNull()
-    // Speed and permissions are not in the column; Opus has one speed, so there is no footer.
+    // Speed and permissions are not in the column; Opus offers Ultracode as a footer toggle.
     expect(column()!.querySelector('[aria-label="Speed"], .composer-run-menu-permission')).toBeNull()
     expect(speeds()).toHaveLength(0)
-    expect(footer()).toBeNull()
+    const ultracode = footer()!.querySelector<HTMLButtonElement>('.model-picker-ultracode')!
+    expect(ultracode.textContent).toBe('Ultracode')
+    expect(ultracode.getAttribute('aria-pressed')).toBe('false')
     expect(document.querySelector('[role="menu"][aria-label="Run options"]')).toBeNull()
+  })
+
+  it('toggles Ultracode from the footer while preserving speed, and hides it for models without Ultracode', () => {
+    const fastOpusStandard: LlmModelOption = { id: 'opus', label: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'ultracode'], defaultEffort: 'medium', thinkingOff: false }
+    const fastOpusFast: LlmModelOption = { id: 'opus-fast', label: 'Opus 5.5 (fast)', efforts: ['low', 'medium', 'high', 'ultracode'], defaultEffort: 'medium', speed: 'fast', thinkingOff: false }
+    const first = render({ models: [fastOpusStandard, fastOpusFast, sonnet], modelId: 'opus-fast:high' })
+    const ultracodeButton = () => footer()!.querySelector<HTMLButtonElement>('.model-picker-ultracode')
+    expect(ultracodeButton()!.getAttribute('aria-pressed')).toBe('false')
+    // Turning Ultracode on keeps the Fast speed variant.
+    act(() => ultracodeButton()!.click())
+    expect(first.onModelSelect).toHaveBeenCalledWith('claude-subscription', 'opus-fast:ultracode', undefined)
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    const second = render({ models: [fastOpusStandard, fastOpusFast, sonnet], modelId: 'opus-fast:ultracode' })
+    expect(ultracodeButton()!.getAttribute('aria-pressed')).toBe('true')
+    expect(column()!.querySelector('[role="menuitemradio"][aria-checked="true"]')).toBeNull()
+    // ArrowRight moves from the last speed radio to Ultracode, and ArrowLeft moves back.
+    act(() => speeds()[1]!.focus())
+    key(speeds()[1]!, 'ArrowRight')
+    expect(document.activeElement).toBe(ultracodeButton())
+    key(ultracodeButton()!, 'ArrowLeft')
+    expect(document.activeElement).toBe(speeds()[1])
+    // Turning Ultracode off returns to the model's default level while keeping Fast speed.
+    act(() => ultracodeButton()!.click())
+    expect(second.onModelSelect).toHaveBeenCalledWith('claude-subscription', 'opus-fast:medium', undefined)
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    // A selected model with neither speeds nor Ultracode leaves no footer bar, even when another listed model has Ultracode.
+    render({ models: [fastOpusStandard, sonnet], modelId: 'sonnet:high' })
+    expect(footer()).toBeNull()
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    // When no listed model has speed or Ultracode, there is no footer at all.
+    render({ models: [sonnet, plain], modelId: 'sonnet:high' })
+    expect(footer()).toBeNull()
+  })
+
+  it('turns Ultracode off on a model whose only level is Ultracode, and shows it off afterwards', () => {
+    const solo: LlmModelOption = { id: 'solo', label: 'Solo 1', efforts: ['ultracode'], thinkingOff: false }
+    const ultracodeButton = () => footer()!.querySelector<HTMLButtonElement>('.model-picker-ultracode')!
+    const on = render({ models: [solo, sonnet], modelId: 'solo:ultracode' })
+    expect(ultracodeButton().getAttribute('aria-pressed')).toBe('true')
+    act(() => ultracodeButton().click())
+    // No other level to fall back to: the model runs with no level saved, at its agent's default.
+    expect(on.onModelSelect).toHaveBeenCalledWith('claude-subscription', 'solo', undefined)
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    render({ models: [solo, sonnet], modelId: 'solo' })
+    expect(ultracodeButton().getAttribute('aria-pressed')).toBe('false')
+    expect(modelButton().textContent).not.toContain('Ultracode')
   })
 
   it('puts the favorites star at the top of the provider rail, with no "All" item', () => {
@@ -266,12 +321,32 @@ describe('composer model picker', () => {
     await hover('Fast 1')
     expect(columnModel()).toBe('Opus 5.5')
     expect(checkedLevel()).toBe('High')
-    // Fast 1 has two speeds and Opus one: the footer stays empty for Opus.
-    expect(footer()).not.toBeNull()
+    // Fast 1 has two speeds but the selected Opus has one: the footer holds only Opus's Ultracode toggle.
     expect(speeds()).toHaveLength(0)
+    expect([...footer()!.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Ultracode'])
     act(() => level('Extra high').click())
     expect(onModelSelect).toHaveBeenCalledTimes(1)
     expect(onModelSelect).toHaveBeenCalledWith('claude-subscription', 'opus:xhigh', undefined)
+  })
+
+  it('shows the provider logo on every row, and the upstream source after the model name', () => {
+    const rowIcons = () => [...document.querySelectorAll('.model-picker-row')].map((row) => Boolean(row.querySelector('.model-picker-row-icon')?.firstElementChild))
+    const upstreams = () => [...document.querySelectorAll('.model-picker-row')].map((row) => row.querySelector('.model-picker-row-upstream')?.textContent ?? null)
+    // One single-source provider: logo on each row, no upstream label.
+    render({ models: [opus, sonnet] })
+    expect(rowIcons()).toEqual([true, true])
+    expect(upstreams()).toEqual([null, null])
+    act(() => root.unmount())
+    root = createRoot(host)
+    // A provider routing to many sources names each row's source, so the same model from two can be told apart.
+    const routed = [
+      { id: 'opencode-go/deepseek-v4-flash', label: 'DeepSeek V4 Flash (Go)' },
+      { id: 'opencode/deepseek-v4-flash', label: 'DeepSeek V4 Flash' },
+      { id: 'openai/o3', label: 'o3' }
+    ]
+    render({ providers: [provider(routed, false, 'OpenCode', 'opencode')], providerId: 'opencode', modelId: 'openai/o3' })
+    expect(rowIcons().every(Boolean)).toBe(true)
+    expect(upstreams()).toEqual(['opencode-go', 'opencode', 'openai'])
   })
 
   // Starting from Opus at Low, a level every model below offers: it never carries over.
@@ -433,8 +508,8 @@ describe('composer model picker', () => {
   it('keeps room for the longest level list whichever model is selected', () => {
     render({ modelId: 'sonnet:high', permission: false })
     const run = () => document.querySelector<HTMLElement>('.model-picker-run')!
-    // Opus lists six levels; the column holds room for six while Sonnet, with three, is selected.
-    expect(run().style.getPropertyValue('--model-picker-run-rows')).toBe('6')
+    // Opus lists five column levels (Ultracode lives in the footer); the column holds room for five while Sonnet, with three, is selected.
+    expect(run().style.getPropertyValue('--model-picker-run-rows')).toBe('5')
     // The column's own content does not size the picker; the reserved rows do.
     const css = readFileSync('src/renderer/styles/composer-run-controls.css', 'utf8')
     const rule = css.slice(css.indexOf('.model-picker-run {'), css.indexOf('}', css.indexOf('.model-picker-run {')))
@@ -658,33 +733,19 @@ describe('composer model picker', () => {
     expect(host.querySelector('.composer-permission-chip')).toBeNull()
   })
 
-  it('hides the permission chip and closes its menu while running or stoppable, then shows it again when idle', () => {
+  it('keeps the permission button in place and closes its menu while the first message starts', () => {
     render({ mode: 'ask', open: false })
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
+    const chip = permissionButton()
     openPermissions()
     expect(permissionMenu()).not.toBeNull()
 
-    // Running: chip and open menu go away; the model button stays.
-    render({ mode: 'ask', open: false, footer: { loading: true } })
-    expect(host.querySelector('.composer-permission-chip')).toBeNull()
+    render({ mode: 'ask', open: false, permissionDisabled: true })
+    expect(permissionButton()).toBe(chip)
+    expect(chip.disabled).toBe(true)
     expect(permissionMenu()).toBeNull()
-    expect(modelButton()).not.toBeNull()
 
-    // Waiting on an approval or question (stoppable without loading): still hidden.
-    render({ mode: 'ask', open: false, footer: { loading: false, stoppable: true } })
-    expect(host.querySelector('.composer-permission-chip')).toBeNull()
-
-    // Turning the Labs toggle off shows the chip even while running or stoppable.
-    act(() => useAppStore.setState({ hidePermissionsWhileRunning: false }))
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
     render({ mode: 'ask', open: false, footer: { loading: true } })
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
-
-    // Turning it back on hides the chip again until the run stops or finishes.
-    act(() => useAppStore.setState({ hidePermissionsWhileRunning: true }))
-    expect(host.querySelector('.composer-permission-chip')).toBeNull()
-    render({ mode: 'ask', open: false, footer: { loading: false, stoppable: false } })
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
+    expect(chip.disabled).toBe(false)
     expect(permissionMenu()).toBeNull()
   })
 })

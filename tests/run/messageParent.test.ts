@@ -10,15 +10,19 @@ import type { BotAppToolDeps } from '../../src/mms/run/mcp/appTools'
 import type { AgentNotePayload } from '../../src/mms/run/types'
 import { appToolRegistry, appTurn, denied, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { getDefaultSettings } from '../../src/shared/settings'
 
 const NOW = '2026-11-18T00:00:00.000Z'
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({ id, name: `Thread ${id}`, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1', ...patch }) as Thread
 
 describe('message_parent', () => {
   let fx: DelegationFixture | undefined
+  /** The person's "Bot message length" (Settings → Agents → Guardrails), read at each call. */
+  const limit = { chars: 16_000 }
   afterEach(() => {
     fx?.dispose()
     fx = undefined
+    limit.chars = 16_000
   })
 
   /** `parent` runs with a read-only subagent; `job` is a thread bot `b1` started; `plain` is a thread nobody started. */
@@ -37,7 +41,7 @@ describe('message_parent', () => {
       ['job', thread('job', { name: 'Fix login', createdByThreadId: 'home', startedByBot: { botId: 'b1', name: 'Alpha' } })],
       ['plain', thread('plain', { createdByThreadId: 'parent' })]
     ])
-    const fake = fakeAppToolHost({ threadMeta: (id) => threads.get(id), readOnlyThread: (id) => id === child.childThreadId, steerStrategyOf: () => 'interrupt_restart', showAgentAction: vi.fn() })
+    const fake = fakeAppToolHost({ guardrails: () => ({ ...getDefaultSettings().guardrails, botMessageMaxChars: limit.chars }), threadMeta: (id) => threads.get(id), readOnlyThread: (id) => id === child.childThreadId, steerStrategyOf: () => 'interrupt_restart', showAgentAction: vi.fn() })
     const deps = { host: { activationOf: () => undefined, ...(message ? { jobs: { open: vi.fn(), message } } : {}) } } as unknown as BotAppToolDeps
     const { registry, turns, request } = appToolRegistry(f.engine, fake.host, { bots: () => deps })
     const runs: Record<string, string> = { parent: parentRun.runId, [child.childThreadId]: childRun.runId, job: jobRun.runId, plain: plainRun.runId }
@@ -47,15 +51,28 @@ describe('message_parent', () => {
     return { registry, call, notes, child: child.childThreadId }
   }
 
-  it('a read-only subagent\'s message reaches its parent as a note from it; the same text again is refused, a retry replays', async () => {
+  it('delivers a 16,000-character parent note, accepts the same text with a fresh key, and replays a retry', async () => {
     const { registry, call, notes, child } = await world()
     expect(registry.listForThread(child).map((tool) => tool.name)).toContain('message_parent')
-    const sent = JSON.parse((await call(child, { content: 'Blocked: which branch?', clientRequestId: 'r1' })).text)
+    const content = 'x'.repeat(16_000)
+    expect(await denied(call(child, { content: content + 'x' }))).toMatchObject({ message: expect.stringContaining('at most 16,000 characters') })
+    expect(notes('parent')).toHaveLength(0)
+    const sent = JSON.parse((await call(child, { content, clientRequestId: 'r1' })).text)
     expect(sent).toMatchObject({ threadId: 'parent', intent: 'note', attention: 'needed', replayed: false })
-    expect(notes('parent').map((row) => row.payload)).toEqual([expect.objectContaining({ senderThreadId: child, from: 'subagent', senderAccess: 'read_only', text: 'Blocked: which branch?' } satisfies Partial<AgentNotePayload>)])
+    expect(notes('parent').map((row) => row.payload)).toEqual([expect.objectContaining({ senderThreadId: child, from: 'subagent', senderAccess: 'read_only', text: content } satisfies Partial<AgentNotePayload>)])
 
-    expect(JSON.parse((await call(child, { content: 'Blocked: which branch?', clientRequestId: 'r1' })).text)).toMatchObject({ replayed: true })
-    expect(await denied(call(child, { content: 'Blocked: which branch?', clientRequestId: 'r2' }))).toMatchObject({ code: 'mousse_conflict', details: expect.objectContaining({ conflict: 'duplicate_message' }) })
+    expect(JSON.parse((await call(child, { content, clientRequestId: 'r2' })).text)).toMatchObject({ replayed: false })
+    expect(JSON.parse((await call(child, { content, clientRequestId: 'r1' })).text)).toMatchObject({ replayed: true })
+    expect(notes('parent').map((row) => (row.payload as AgentNotePayload).text)).toEqual([content, content])
+  })
+
+  it('holds a new message to the length set in Settings, but a retry of one that went replays after the limit is lowered', async () => {
+    const { call, notes, child } = await world()
+    const content = 'y'.repeat(3_000)
+    expect(JSON.parse((await call(child, { content, clientRequestId: 'long-1' })).text)).toMatchObject({ replayed: false })
+    limit.chars = 2_000
+    expect(JSON.parse((await call(child, { content, clientRequestId: 'long-1' })).text)).toMatchObject({ replayed: true })
+    expect(await denied(call(child, { content, clientRequestId: 'long-2' }))).toMatchObject({ message: expect.stringContaining('at most 2,000 characters') })
     expect(notes('parent')).toHaveLength(1)
   })
 
@@ -71,7 +88,7 @@ describe('message_parent', () => {
     expect(registry.listForThread('job').map((tool) => tool.name)).toContain('message_parent')
     const sent = JSON.parse((await call('job', { content: 'Found the cause: the token expires early.', clientRequestId: 'q1' })).text)
     expect(sent).toMatchObject({ to: 'bot', bot: 'Alpha', replayed: false })
-    expect(message).toHaveBeenCalledWith('b1', 'job', { message: 'Found the cause: the token expires early.', title: 'Fix login', requestKey: 'message_parent:job:q1' })
+    expect(message).toHaveBeenCalledWith('b1', 'job', { message: 'Found the cause: the token expires early.', title: 'Fix login', requestKey: 'message_parent:job:q1', maxChars: 16_000 })
 
     message.mockRejectedValueOnce(Object.assign(new Error('Alpha is paused.'), { code: 'bot_paused' }))
     expect(await denied(call('job', { content: 'Another thing.' }))).toMatchObject({ code: 'mousse_conflict', message: 'Alpha is paused.', details: expect.objectContaining({ conflict: 'bot_paused' }) })

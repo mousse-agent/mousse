@@ -1,8 +1,9 @@
-import { BOT_CATALOGUE, BOT_CATALOGUE_TOOL, BOT_USE_TOOL, botCatalogueGroup, botCatalogueLine } from '../../../../shared/bots/personal/catalogue'
+import { BOT_CATALOGUE, BOT_CATALOGUE_TOOL, BOT_USE_TOOL, botCatalogueGroup, botCatalogueGroups, botCatalogueLine } from '../../../../shared/bots/personal/catalogue'
 import { BOT_COMPUTER_PERMISSION } from '../../../../shared/bots/personal/manifest'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL, COMPUTER_USE_TOOL } from '../../../../shared/computerUse'
 import type { MousseTool, ToolCallContext } from './types'
-import type { ToolRegistry } from './registry'
+import { piBotCatalogueTurn, threadCatalogueTurn, type ToolRegistry } from './registry'
+import { piFacingSchema } from './threadCatalogue'
 
 /**
  * A bot's tool catalogue (docs/plans/bot-context.md §15): `tool_catalogue` reads a group's entry (its guidance, and the
@@ -15,7 +16,8 @@ import type { ToolRegistry } from './registry'
 const CATALOGUE_SCHEMA = {
   type: 'object',
   properties: {
-    group: { type: 'string', description: `The group to read, as your instructions name it (${BOT_CATALOGUE.map((group) => group.id).join(', ')}). Leave it out for the list of groups.` }
+    group: { type: 'string', description: `The group to read, as your instructions name it (${BOT_CATALOGUE.map((group) => group.id).join(', ')}). Leave it out for the list of groups.` },
+    tool: { type: 'string', description: 'One tool to read instead, by its exact name.' }
   },
   additionalProperties: false
 } as const
@@ -33,10 +35,12 @@ const USE_TOOL_SCHEMA = {
 /** A group's entry as the turn reads it: its guidance, how to call its tools here, and each tool it holds. */
 function entry(groupId: unknown, ctx: ToolCallContext, registry: () => ToolRegistry): string {
   const bot = ctx.turn.bot
-  const group = typeof groupId === 'string' ? botCatalogueGroup(groupId.trim()) : undefined
+  // A compact turn's groups also hold the core tools it does not declare (`botCatalogueGroups`).
+  const profile = bot?.promptProfile ?? 'full'
+  const group = typeof groupId === 'string' ? botCatalogueGroup(groupId.trim(), profile) : undefined
   if (!group) {
     const asked = typeof groupId === 'string' && groupId.trim() ? `There is no group named ${groupId.trim()}. ` : ''
-    return `${asked}The groups:\n${BOT_CATALOGUE.map(botCatalogueLine).join('\n')}`
+    return `${asked}The groups:\n${botCatalogueGroups(profile).map(botCatalogueLine).join('\n')}`
   }
   const held = registry().catalogued(ctx.caller.threadId, ctx.turn, group.tools)
   const missing = group.tools.filter((name) => !held.some((tool) => tool.name === name))
@@ -60,7 +64,9 @@ function entry(groupId: unknown, ctx: ToolCallContext, registry: () => ToolRegis
   }
   if (bot?.catalogue === 'use_tool') {
     lines.push('', `Call these with ${BOT_USE_TOOL}: {"tool": "<name>", "arguments": {...}}. Each runs exactly as if you called it directly.`)
-    for (const tool of held) lines.push('', `## ${tool.name}`, tool.description, `Arguments: ${JSON.stringify(tool.inputSchema)}`)
+    // On Pi, each schema as Pi's model reads it: its call id is Pi's own, never a field the model fills in.
+    const pi = piBotCatalogueTurn(ctx.turn)
+    for (const tool of held) lines.push('', `## ${tool.name}`, tool.description, `Arguments: ${JSON.stringify(pi ? piFacingSchema(tool.inputSchema) : tool.inputSchema)}`)
     // An MCP tool by the name `use_tool` runs it under (`ToolRegistry.dispatch`), its server's words framed as such.
     for (const tool of mcp) lines.push('', `## ${tool.providerName}`, tool.description, `Arguments: ${JSON.stringify(tool.inputSchema)}`)
   } else {
@@ -83,10 +89,16 @@ export function botCatalogueTools(registry: () => ToolRegistry): MousseTool[] {
       // Claude Code defers listed tools behind its tool search: this one is how a bot finds the rest, so it is loaded.
       alwaysLoad: true,
       listed: (listing) => listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_CATALOGUE_TOOL)),
-      available: (turn) => (turn.bot?.appTools.has(BOT_CATALOGUE_TOOL) ? true : 'The tool catalogue is only for a bot\'s own turns.'),
-      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_CATALOGUE_TOOL)),
-      describe: (args) => `Read tool group${typeof args.group === 'string' ? ` ${args.group}` : 's'}`,
-      handler: async (args, ctx) => ({ text: entry(args.group, ctx, registry) })
+      // A thread's catalogue turn on Pi reads the thread's catalogue (`threadCatalogue.ts`), declared by `listForTurn`.
+      available: (turn) => (turn.bot?.appTools.has(BOT_CATALOGUE_TOOL) || threadCatalogueTurn(turn) ? true : 'The tool catalogue is only for a bot\'s own turns.'),
+      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_CATALOGUE_TOOL)) || threadCatalogueTurn(turn),
+      describe: (args) => (typeof args.tool === 'string' && args.tool ? `Read tool ${args.tool}` : `Read tool group${typeof args.group === 'string' ? ` ${args.group}` : 's'}`),
+      handler: async (args, ctx) => {
+        if (!ctx.turn.bot && threadCatalogueTurn(ctx.turn)) return { text: registry().threadCatalogueEntry(args, ctx.turn, ctx.caller) }
+        // One tool by its exact name: only one the turn holds comes with its schema.
+        if (typeof args.tool === 'string' && args.tool.trim()) return { text: registry().botToolEntry(args.tool, ctx.turn) }
+        return { text: entry(args.group, ctx, registry) }
+      }
     },
     {
       name: BOT_USE_TOOL,

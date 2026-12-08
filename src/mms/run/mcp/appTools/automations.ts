@@ -1,5 +1,6 @@
 import { AutomationDraftError, type AutomationDrafts, type AutomationEditor, type DraftAuthor } from '../../../automations/AutomationDrafts'
 import { RunReportError } from '../../../automations/AutomationRuns'
+import { deviceToSave, type SavedDevice } from '../../../../shared/bots/personal/definition'
 import type { InboxRun } from '../../../../shared/automationInbox'
 import type { AppToolHost } from './host'
 import { checkedInHandler, json, McpToolError, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
@@ -15,6 +16,8 @@ export interface AutomationToolHost {
   botOf(threadId: string): string | undefined
   /** The bot activation a thread belongs to, for a bot's scheduled run. */
   activationOf?(threadId: string): string | undefined
+  /** A device limit inherited by this turn and by changes it makes to a bot schedule. */
+  deviceOf?(activationId: string): SavedDevice | undefined
   /** Saves only a bot schedule cursor, through its engine and bot store. */
   saveLeftOff?(activationId: string, text: string): string | undefined
   /**
@@ -87,10 +90,14 @@ export function automationTools(host: AppToolHost): MousseTool[] {
     if (botId) return { botId }
     return tools.isManagerThread(ctx.caller.threadId) ? { managerThreadId: ctx.caller.threadId } : { originThreadId: ctx.caller.threadId }
   }
-  /** Who edits: a bot (its own drafts only), or any other agent's thread. */
+  /** Who edits: a bot (its own drafts and schedules), or any other agent's thread. */
   const editor = (tools: AutomationToolHost, ctx: ToolCallContext): AutomationEditor => {
     const botId = tools.botOf(ctx.caller.threadId)
-    return botId ? { botId } : { threadId: ctx.caller.threadId }
+    if (botId) {
+      const activationId = tools.activationOf?.(ctx.caller.threadId)
+      return { botId, device: activationId ? deviceToSave(tools.deviceOf?.(activationId)) : undefined }
+    }
+    return { threadId: ctx.caller.threadId, permissionMode: ctx.turn.permissionMode }
   }
   const run = (ctx: ToolCallContext, act: (tools: AutomationToolHost) => unknown, find: (threadId: string) => AutomationToolHost | undefined = reach): ToolOutcome => {
     const tools = find(ctx.caller.threadId)
@@ -162,25 +169,25 @@ export function automationTools(host: AppToolHost): MousseTool[] {
     {
       ...common,
       name: 'automation_list',
-      description: 'List the automations and drafts, each as { id, name, draft, enabled, paused, trigger, agent (who does it: {kind:"default"} or {kind:"bot", botId}), prompt, project, result, permissionMode, nextRunAt, cliName?, problems?, ask? }.',
+      description: 'List the automations and drafts, each as { id, name, draft, enabled, paused, trigger, agent (who does it: {kind:"default"} or {kind:"bot", botId}), prompt, project, result, permissionMode, nextRunAt, resumeAt?, cliName?, problems?, ask? }.',
       inputSchema: { type: 'object', properties: {} },
       class: 'read',
-      handler: (_args, ctx) => run(ctx, (tools) => ({ automations: tools.drafts.list() }))
+      handler: (_args, ctx) => run(ctx, (tools) => ({ automations: tools.drafts.list(tools.botOf(ctx.caller.threadId)) }))
     },
     {
       ...common,
       name: 'automation_update',
       description:
-        'Change an automation (or a draft) by id: pass only the fields to change (not who does it: the person picks that). You may change any automation and any draft (a bot: only the drafts it wrote). A change to what it does, when, where or its context pauses it until the person resumes it, and must leave it with no problems. Its permission mode can only be lowered here.',
-      inputSchema: { type: 'object', properties: { id: { type: 'string' }, ...FIELDS }, required: ['id'] },
+        'Change an automation (or a draft) by id: pass only the fields to change (not who does it: the person picks that). A bot can change its own drafts and bot schedules. Changes to a running automation take effect without pausing it. Pass enabled: true to resume a paused automation. Its permission mode can only be lowered here.',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' }, ...FIELDS, enabled: { type: 'boolean', const: true, description: 'Resume a paused automation.' } }, required: ['id'] },
       class: 'mutation',
       handler: (args, ctx) => run(ctx, (tools) => ({ automation: tools.drafts.update(args, editor(tools, ctx)) }))
     },
     {
       ...common,
       name: 'automation_pause',
-      description: 'Pause an automation by id, until the person resumes it. Only the person pauses until a time. A pause already there stays. A run in progress finishes.',
-      inputSchema: { type: 'object', properties: { id: { type: 'string' }, reason: { type: 'string' } }, required: ['id'] },
+      description: 'Pause an automation by id. Set until to resume automatically at that time, or resume it with automation_update. A run in progress finishes.',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' }, reason: { type: 'string' }, until: { type: 'string', description: 'A future ISO date and time to resume automatically.' } }, required: ['id'] },
       class: 'mutation',
       handler: (args, ctx) => run(ctx, (tools) => ({ automation: tools.drafts.pause(args, editor(tools, ctx)) }))
     },

@@ -1,6 +1,6 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
-import { MAX_BOT_MESSAGE_CHARS } from '../../../shared/bots/personal/botMessages'
-import { PARENT_MESSAGE_MAX_CHARS } from '../../../shared/bots/personal/jobs'
+import { GUARDRAIL_RANGES } from '../../../shared/settings'
+import { MAX_RELAY_NEWS_QUESTIONS } from '../../../shared/bots/personal/botMessages'
 import { BOT_OFFERS_REPORTED, MAX_OFFER_TO_CHARS, isBotOfferOutcome, isOfferId, isOffersTaken, isRunToken, offerCardFor, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
 import { NetError, isBlobId, isId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
@@ -11,7 +11,7 @@ import { managingLine } from '../../bots/chat/projection'
 import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_BYTES, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
-import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
+import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_REMOTE_BOT_CHAT_BYTES, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
 import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
 import { BOT_SANDBOX_LAUNCH_ANSWERS, isBotSandboxNetwork, isNewBotSandbox, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type NewBotSandbox } from '../../../shared/bots/personal/sandbox'
 import { fileAccessChangeProblem, type BotFileAccessChange } from '../../../shared/bots/personal/fileAccess'
@@ -21,7 +21,7 @@ import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifes
 import type { BotChatService } from '../../bots/chat/BotChatService'
 import type { RpcContext, RpcMethod } from '../../net/contracts'
 import { RpcRefusal } from '../../net/sync/rpcDispatcher'
-import { BotFileAccessRefusal } from '../../bots/activation/BotEngine'
+import { BotCreateModelRefused, BotFileAccessRefusal } from '../../bots/activation/BotEngine'
 import { isStricter, type PermissionMode } from '../../../shared/permissionMode'
 import { canonicalJson } from '../../net/sync/codec'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
@@ -31,7 +31,7 @@ import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAcces
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
-import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
 import { WEB_PICTURE_MAX_BYTES } from '../../net-public/publicImageFetch'
 import { botFileRef, devicePictureFiles, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
 import type { PictureInfo } from '../../../shared/pictureInfo'
@@ -148,9 +148,9 @@ const MAX_MEMORY_EDIT = 4096
 const LOOK_KEYS = new Set(['colour', 'accessory', 'kind', 'eyes', 'eyeColour'])
 /**
  * A remote message, in bytes. The desktop's limit is 64K characters; a remote one is smaller so the message the
- * send returns stays within one RPC reply.
+ * send returns stays within one RPC reply. The sending window checks the same limit (`MAX_REMOTE_BOT_CHAT_BYTES`).
  */
-export const REMOTE_BOT_MESSAGE_BYTES = 32 * 1024
+export const REMOTE_BOT_MESSAGE_BYTES = MAX_REMOTE_BOT_CHAT_BYTES
 /** A read's result stays below one RPC reply (63 KiB); older messages are left for the next page. */
 const RESULT_BYTES = 56 * 1024
 /** The largest image another device may read from a bot's chat with `bots.chat.attachment`. */
@@ -227,12 +227,22 @@ export function remoteBotLedgerMatch(name: RemoteBotMethod): ((params: unknown) 
   return (params) => (params && typeof params === 'object' && !Array.isArray(params) ? Object.fromEntries(Object.entries(params).filter(([key]) => !secret.includes(key))) : params)
 }
 
+/**
+ * The most bytes a call's params may take. A message to a bot or a parent may be as long as the sending computer's
+ * guardrail allows (`GUARDRAIL_RANGES.botMessageMaxChars.max` characters): up to 4 bytes each in UTF-8, more where JSON
+ * escapes them, plus the sender and ids, so those two take 512 KiB; every other call 64 KiB.
+ */
+const MESSAGE_PARAMS_BYTES = 512 * 1024
+const PARAMS_BYTES = 64 * 1024
+const paramsBytesOf = (method: RemoteBotMethod): number =>
+  method === 'bots.botMessage.send' || method === 'bots.threadMessage.send' || method === 'bots.botMessage.news' ? MESSAGE_PARAMS_BYTES : PARAMS_BYTES
+
 export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown): Record<string, unknown> {
   if (
     !value ||
     typeof value !== 'object' ||
     Array.isArray(value) ||
-    Buffer.byteLength(canonicalJson(value)) > 64 * 1024
+    Buffer.byteLength(canonicalJson(value)) > paramsBytesOf(method)
   )
     throw new NetError('bad_request')
   const p = value as Record<string, unknown>
@@ -265,7 +275,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.chat.file':
       ok(isBotFileRef(p.path))
-      if (p.offset !== undefined) ok(whole(p.offset, 0, REMOTE_BOT_FILE_BYTES))
+      if (p.offset !== undefined) ok(whole(p.offset, 0, REMOTE_BOT_LARGE_FILE_BYTES))
       if (p.width !== undefined) ok(whole(p.width, BOT_FILE_MIN_WIDTH, BOT_FILE_MAX_WIDTH))
       if (p.describe !== undefined) ok(p.describe === true)
       break
@@ -286,13 +296,13 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       }
       break
     case 'bots.stage': {
-      ok(whole(p.offset, 0, REMOTE_BOT_FILE_BYTES))
+      ok(whole(p.offset, 0, REMOTE_BOT_LARGE_FILE_BYTES))
       ok(typeof p.dataB64 === 'string' && p.dataB64.length <= STAGE_PART_B64 && p.dataB64.length % 4 === 0 && BASE64.test(p.dataB64))
       const length = ((p.dataB64 as string).length / 4) * 3 - ((p.dataB64 as string).endsWith('==') ? 2 : (p.dataB64 as string).endsWith('=') ? 1 : 0)
       // Every part carries bytes, never more than one part's worth.
       ok(length >= 1 && length <= BOT_STAGE_PART_BYTES)
       // The first part names the file and its size, and is no longer than that size; each later one the file it adds to.
-      if (p.stage === undefined) ok(p.offset === 0 && text(p.name, 255) && whole(p.size, 1, REMOTE_BOT_FILE_BYTES) && length <= (p.size as number))
+      if (p.stage === undefined) ok(p.offset === 0 && text(p.name, 255) && whole(p.size, 1, REMOTE_BOT_LARGE_FILE_BYTES) && length <= (p.size as number))
       else ok(isBotStageId(p.stage) && p.name === undefined && p.size === undefined)
       break
     }
@@ -300,17 +310,30 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // The sending bot, its id there and its name; which turn in a row without the owner this one is.
       const from = p.from as Record<string, unknown> | null
       ok(!!from && typeof from === 'object' && !Array.isArray(from) && Object.keys(from).length === 3 && isBotId(from.botId) && text(from.name, MAX_BOT_NAME_CHARS) && whole(from.chain, 1, 1_000_000))
-      ok(text(p.message, MAX_BOT_MESSAGE_CHARS))
+      // As long as the sending computer's guardrail allows (Settings → Agents → Guardrails), at most its range's top.
+      ok(text(p.message, GUARDRAIL_RANGES.botMessageMaxChars.max))
       // Its id names the message's row there, as a message between bots of one computer does.
       ok(UUID.test(p.clientRequestId as string))
       if (p.since !== undefined) ok(typeof p.since === 'string' && ISO_TIME.test(p.since))
+      // Whether a webhook's chain sent it: a sender at version 2 always says, an older one never does.
+      if (p.webhookRooted !== undefined) ok(typeof p.webhookRooted === 'boolean')
+      break
+    }
+    case 'bots.botMessage.news': {
+      // The bot of the calling computer the message went to, by its id and name there; the message; what it did.
+      const from = p.from as Record<string, unknown> | null
+      ok(!!from && typeof from === 'object' && !Array.isArray(from) && Object.keys(from).sort().join() === 'botId,name' && isBotId(from.botId) && text(from.name, MAX_BOT_NAME_CHARS))
+      ok(UUID.test(p.messageId as string) && UUID.test(p.clientRequestId as string))
+      ok(p.state === 'asks' || p.state === 'done')
+      ok(typeof p.text === 'string' && p.text.length <= GUARDRAIL_RANGES.botMessageMaxChars.max)
+      if (p.questions !== undefined) ok(Array.isArray(p.questions) && p.questions.length <= MAX_RELAY_NEWS_QUESTIONS && p.questions.every((question) => text(question, GUARDRAIL_RANGES.botMessageMaxChars.max)))
       break
     }
     case 'bots.threadMessage.send': {
       // The thread there, by its own id there and its title; the message, as long as `message_parent`'s.
       const thread = p.thread as Record<string, unknown> | null
       ok(!!thread && typeof thread === 'object' && !Array.isArray(thread) && Object.keys(thread).sort().join() === 'id,title' && typeof thread.id === 'string' && THREAD_ID.test(thread.id) && typeof thread.title === 'string' && thread.title.length <= 200)
-      ok(text(p.message, PARENT_MESSAGE_MAX_CHARS))
+      ok(text(p.message, GUARDRAIL_RANGES.botMessageMaxChars.max))
       ok(UUID.test(p.clientRequestId as string))
       // The other computers whose person wrote the turn: each a node, at most a few, none twice.
       if (p.from !== undefined) ok(Array.isArray(p.from) && p.from.length > 0 && p.from.length <= MAX_THREAD_MESSAGE_FROM && p.from.every((node) => isId('node', node)) && new Set(p.from).size === p.from.length)
@@ -326,7 +349,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
           items.length <= MAX_BOT_CHAT_ATTACHMENTS &&
           items.every((item: unknown) => {
             const file = (item && typeof item === 'object' && !Array.isArray(item) ? item : {}) as Record<string, unknown>
-            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, REMOTE_BOT_FILE_BYTES) && isBlobId(file.blob)
+            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, REMOTE_BOT_LARGE_FILE_BYTES) && isBlobId(file.blob)
           })
       )
       break
@@ -356,6 +379,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // (version 4); a message from the window that holds its chat grant carries its run token, with that mark only.
       if (p.offers !== undefined) ok(isOffersTaken(p.offers))
       if (p.run !== undefined) ok(p.offers === BOT_OFFERS_REPORTED && isRunToken(p.run))
+      // A voice chat's message (version 5).
+      if (p.spoken !== undefined) ok(p.spoken === true)
       break
     }
     // What became of an offer, from the computer it is for (its router, never a window).
@@ -603,25 +628,47 @@ export function remoteBotError(error: BotError): BotError {
   }
 }
 
-/** A bot as another device sees it. */
+/**
+ * A bot as another device sees it. Its threads are all those it started, a thread on a further computer too (by this
+ * computer's id for it, with that computer's name and helper identity, `computerKey`, which the device's router turns
+ * into its own id for it): the device opens it there when it reaches that computer, and otherwise lists it as not
+ * reachable from there. Each row says no more than a row of a thread here does.
+ */
 export function remoteBotSummary(bot: BotSummary): BotSummary {
   // Which devices reach the bot is set and shown on its own computer only, and only its own computer's app draws its face picture.
   const { error, reach: _reach, facePicture: _face, ...rest } = bot
-  return { ...rest, ...withoutOtherComputersThreads(bot), ...(error ? { error: remoteBotError(error) } : {}) }
+  return { ...rest, ...(error ? { error: remoteBotError(error) } : {}) }
 }
 
 /**
- * The bot's threads as another device sees them: only those on this computer. A thread the bot started on a further
- * computer (a qualified id) is that computer's to share, and it may block the device reading this bot; "Managing …",
- * which names threads, then names only the threads left.
+ * A bot as a phone's lists carry it (`MmsListsSource`): only its threads on this computer. A thread on a further
+ * computer is named by this computer's own id for that computer, which a phone can't turn into a computer it reaches;
+ * "Managing …", which names threads, then names only the threads left.
  */
-function withoutOtherComputersThreads(bot: BotSummary): Partial<Pick<BotSummary, 'threads' | 'stateText'>> {
-  const threads = bot.threads ?? []
+export function phoneBotSummary(bot: BotSummary): BotSummary {
+  const summary = remoteBotSummary(bot)
+  const threads = summary.threads ?? []
   const here = threads.filter((thread) => !isQualifiedId(thread.threadId))
-  if (here.length === threads.length) return {}
+  if (here.length === threads.length) return summary
   const managing = here.filter(launchedActive)
-  const stateText = bot.stateText.startsWith('Managing ') ? (managing.length ? managingLine(managing) : 'Working…') : bot.stateText
-  return { threads: here, stateText }
+  const stateText = summary.stateText.startsWith('Managing ') ? (managing.length ? managingLine(managing) : 'Working…') : summary.stateText
+  return { ...summary, threads: here, stateText }
+}
+
+/**
+ * An answer about a bot as a phone gets it: each bot in it (`summary`, `bot`) as a phone's lists carry it
+ * (`phoneBotSummary`). Anything else stays as it is.
+ */
+export function phoneBotResult(result: unknown): unknown {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return result
+  const record = result as Record<string, unknown>
+  const isBot = (value: unknown): value is BotSummary => !!value && typeof value === 'object' && Array.isArray((value as BotSummary).threads)
+  if (!isBot(record.summary) && !isBot(record.bot)) return result
+  return {
+    ...record,
+    ...(isBot(record.summary) ? { summary: phoneBotSummary(record.summary) } : {}),
+    ...(isBot(record.bot) ? { bot: phoneBotSummary(record.bot) } : {})
+  }
 }
 
 /** About a bot as another device sees it. */
@@ -915,7 +962,7 @@ export function remoteBotMethods(options: {
    * gate a computer named but not calling (a thread message's `from`) passes, as a bot turn held to it does: not blocked
    * here, still on the account, reaching the bot; without it only the bot level and the bot's Devices are checked.
    */
-  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit'>>
+  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit' | 'isPhone'>>
   /**
    * A bot a device just made: it is kept within reach of that device (its choice gains the device), so the device is not
    * locked out of what it made. A bot with a choice of its own saved (asked for at creation, or set since) is left as it
@@ -1009,6 +1056,8 @@ export function remoteBotMethods(options: {
    * service restarted since) goes only to a device that no bot is held from.
    */
   const named = new Map<string, string>()
+  /** In `named`: the call named no bot (a create refused before anything was made). */
+  const NO_BOT = ''
   const remember = (execution: string | undefined, botId: string): void => {
     if (!execution) return
     named.delete(execution)
@@ -1021,6 +1070,9 @@ export function remoteBotMethods(options: {
     if (!options.reach) return
     const botId = named.get(execution)
     if (botId !== undefined) {
+      // A create refused before anything was made: its kept refusal names no bot. Forgotten on restart, when the result
+      // is unknown again.
+      if (botId === NO_BOT) return
       if (!options.reach.canReach(botId, caller.node)) absent()
       return
     }
@@ -1040,6 +1092,13 @@ export function remoteBotMethods(options: {
    * One remote row. Every way in (admission, a new call's check, the run, a saved result's lookup) passes the gate with
    * this row's level; `firstCheck` (`first`) adds a check for a new call only, after the gate.
    */
+  const phone = (context: RpcContext): boolean => {
+    try {
+      return options.reach?.isPhone?.(context.caller.node) === true
+    } catch {
+      return false
+    }
+  }
   const method = (
     name: RemoteBotMethod,
     handle: (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => Promise<unknown>,
@@ -1073,15 +1132,17 @@ export function remoteBotMethods(options: {
         reachable(p.botId, context)
         remember(context.execution, p.botId)
       }
+      // A phone gets a bot as its lists carry it, in every answer (`phoneBotResult`).
+      const shown = (result: unknown): unknown => (phone(context) ? phoneBotResult(result) : result)
       // A read refuses plainly whatever happens; a change refused after it started is reported as it is.
       if (!REMOTE_BOT_METHODS[name].mutating) {
         try {
-          return await handle(p, port, context)
+          return shown(await handle(p, port, context))
         } catch (error) {
           refusal(error)
         }
       }
-      return handle(p, port, context)
+      return shown(await handle(p, port, context))
     }
   })
   /** For a new call only (a retry of one that went through gets its saved result): `check` refuses plainly. */
@@ -1146,10 +1207,12 @@ export function remoteBotMethods(options: {
     if (!options.sends) throw new NetError('stream_unknown', 'That file is no longer held. Send it again.', { details: { reason: 'stage_not_found' } })
     return options.sends
   }
-  const sendOpening = (p: Record<string, unknown>): { send: string; method: string; items: Array<{ size: number; blob: BlobId }> } => ({
+  // A bot's file may be as large as one attached here, larger than a thread call's value.
+  const sendOpening = (p: Record<string, unknown>): { send: string; method: string; items: Array<{ size: number; blob: BlobId }>; item: number } => ({
     send: p.send as string,
     method: botSendMethod(botId(p)),
-    items: p.items as Array<{ size: number; blob: BlobId }>
+    items: p.items as Array<{ size: number; blob: BlobId }>,
+    item: REMOTE_BOT_LARGE_FILE_BYTES
   })
   const sentIds = (p: Record<string, unknown>): string[] => ((p.sent as Array<{ stage: string }> | undefined) ?? []).map((file) => file.stage)
   /**
@@ -1310,8 +1373,9 @@ export function remoteBotMethods(options: {
     ),
     // A file of the bot's files folder, a page at a time: only inside that folder, never SVG (`readBotFilePage`).
     // Version 2: `width` reads the picture drawn that wide (a few pages, not the whole file), `describe` has its first page
-    // say what it is; a device sends either only to a computer that says it takes them.
+    // say what it is; a device sends either only to a computer that says it takes them. Version 3: up to 50 MiB.
     method('bots.chat.file', async (p, port) => readBotFilePage(port.filesFolderOf(botId(p)), p.path as string, (p.offset as number | undefined) ?? 0, {
+      limit: REMOTE_BOT_LARGE_FILE_BYTES,
       infos: pictureInfos,
       thumbs: pictureThumbs,
       ...(typeof p.width === 'number' ? { width: p.width } : {}),
@@ -1403,6 +1467,7 @@ export function remoteBotMethods(options: {
           ...(files.length ? { attachments: files } : {}),
           clientRequestId: p.clientRequestId as string,
           ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}),
+          ...(p.spoken === true ? { spoken: true as const } : {}),
           // The device it came from: a message still queued when the device loses the bot is not delivered. One whose
           // router said it takes offered messages: a turn it starts may offer it one (`bot_offer`), carrying back the
           // run token of a message from the window that holds that chat's grant.
@@ -1443,10 +1508,26 @@ export function remoteBotMethods(options: {
           ...(typeof p.since === 'string' ? { since: p.since } : {}),
           // The computer it came from: the turn it starts is held to that computer's limit here, and a message still
           // queued when that computer loses the bot is not delivered.
-          from: { limit: limitOf(context), node: context.caller.node }
+          from: { limit: limitOf(context), node: context.caller.node },
+          ...(typeof p.webhookRooted === 'boolean' ? { origin: p.webhookRooted ? 'webhook' as const : 'bot' as const } : {})
         })
       } catch (error) {
         // Refused before anything was kept: said plainly, never an outcome to wonder about.
+        refusal(error)
+      }
+    }),
+    method('bots.botMessage.news', async (p, port, context) => {
+      const from = p.from as { botId: string; name: string }
+      try {
+        // From the bot of the calling computer a bot here messaged: checked there (`BotEngine.receiveRelayNews`). A retry with the same `clientRequestId` is the same news.
+        return await port.botNewsAccept({
+          botId: botId(p),
+          from: { node: context.caller.node, botId: from.botId, name: from.name },
+          messageId: p.messageId as string,
+          newsId: p.clientRequestId as string,
+          news: { state: p.state as 'asks' | 'done', text: p.text as string, ...(Array.isArray(p.questions) ? { questions: p.questions as string[] } : {}) }
+        })
+      } catch (error) {
         refusal(error)
       }
     }),
@@ -1457,7 +1538,8 @@ export function remoteBotMethods(options: {
       // its bot level not Off, the bot's Devices include it), and the turn is held to the narrower limit. It only
       // narrows: the calling computer was checked as it always is.
       let limit = limitOf(context)
-      for (const node of (p.from as string[] | undefined) ?? []) {
+      const writers = p.from as string[] | undefined
+      for (const node of writers ?? []) {
         admit(node, 'use')
         reachable(botId(p), { ...context, caller: { ...context.caller, node } } as RpcContext)
         let theirs: PermissionMode | null = 'ask'
@@ -1477,7 +1559,7 @@ export function remoteBotMethods(options: {
           thread: { node: context.caller.node, threadId: thread.id, title: thread.title },
           message: p.message as string,
           messageId: p.clientRequestId as string,
-          from: { limit, node: context.caller.node }
+          from: { limit, node: context.caller.node, ...(writers ? { checkedWriters: writers } : {}) }
         })
       } catch (error) {
         refusal(error)
@@ -1614,16 +1696,28 @@ export function remoteBotMethods(options: {
       // New bot's Devices step ticked (`access`), so no other device lists the bot even for a moment. Whatever `reach`
       // says: `all`, from a phone made before the lists were explicit, is taken as `home_and_maker`, and so is none.
       const access = keepingCaller((p.access as BotDeviceAccess | undefined) ?? { mode: 'this_computer' }, context.caller.node)
-      const { bot } = await port.create({
-        look: p.look as BotLook,
-        ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name } : {}),
-        description: p.description as string,
-        clientRequestId: p.clientRequestId as string,
-        ...(p.slots !== undefined ? { slots: p.slots as BotModelSlots } : {}),
-        ...(p.image !== undefined ? { image: p.image as BotModelPick } : {}),
-        ...(p.sandbox !== undefined ? { sandbox: p.sandbox as NewBotSandbox } : {}),
-        access
-      })
+      let made: { bot: BotSummary }
+      try {
+        made = await port.create({
+          look: p.look as BotLook,
+          ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name } : {}),
+          description: p.description as string,
+          clientRequestId: p.clientRequestId as string,
+          ...(p.slots !== undefined ? { slots: p.slots as BotModelSlots } : {}),
+          ...(p.image !== undefined ? { image: p.image as BotModelPick } : {}),
+          ...(p.sandbox !== undefined ? { sandbox: p.sandbox as NewBotSandbox } : {}),
+          access
+        })
+      } catch (error) {
+        // A pick refused before anything of the bot existed is certain: kept with this request for its repeats, and
+        // said by the device in its own words (`BOT_SETUP_REFUSALS`). Anything else stays an outcome to wonder about.
+        if (error instanceof BotCreateModelRefused) {
+          remember(context.execution, NO_BOT)
+          throw new RpcRefusal('conflict', 'model_unavailable')
+        }
+        throw error
+      }
+      const { bot } = made
       remember(context.execution, bot.id)
       // The device that made it keeps it within reach; a request id that names a bot made before is answered only if the
       // device reaches that bot, and never widens it.

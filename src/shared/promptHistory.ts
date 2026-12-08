@@ -30,6 +30,11 @@ export interface PromptHistorySource {
   redoTarget?: PromptHistory['redoTarget']
   undoUnavailableReason?: string
   promptVersions?: PromptHistory['promptVersions']
+  /**
+   * Set when no prompt of the thread can be edited: an edit needs the thread's Git worktree, which a thread whose folder
+   * has no Git of its own (or that has no project) does not have; its files are recorded in a hidden snapshot store.
+   */
+  editsUnavailable?: true
 }
 
 /**
@@ -54,7 +59,7 @@ export function promptHistoryOf(history: PromptHistorySource): PromptHistory {
   // The first action of a turn on the branch decides, as `editablePromptAction` finds it.
   const seen = new Set<string>()
   const editableTurnIds: string[] = []
-  for (const action of history.actions ?? []) {
+  for (const action of history.editsUnavailable ? [] : history.actions ?? []) {
     if (action.conversationBranchId !== branchId || seen.has(action.turnId)) continue
     seen.add(action.turnId)
     if (editable(action)) editableTurnIds.push(action.turnId)

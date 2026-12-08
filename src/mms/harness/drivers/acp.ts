@@ -65,8 +65,6 @@ interface AcpState {
   signedOut?: boolean
   /** The installed files (of the install record `hash`) no longer match it. */
   filesChanged?: { hash: string; message: string }
-  /** The home the saved sessions were made in (`AcpRuntimeHooks.sessionsHome`). */
-  sessionsHome?: string
 }
 
 export interface AcpDriverOptions {
@@ -79,49 +77,6 @@ export interface AcpDriverOptions {
   agents?: AgentInstalls
   /** Test seam: how long a prompt may get no sign of life before the turn fails. */
   promptSilenceMs?: number
-}
-
-/**
- * What a driver built on this runtime (a preset with an executable of its own, like Grok) adds to
- * it: where its program is, the last word on its variables, and its own check before a launch.
- */
-export interface AcpRuntimeHooks {
-  /** The driver kind its turns report (default `acp`). */
-  driver?: HarnessDriverKind
-  /**
-   * The program the preset runs when the entry has no command of its own (an override, a managed
-   * copy or the one on PATH); `track` marks a process running from a managed copy. `launch`, when
-   * given, replaces the preset's arguments and variables (a managed copy starts as its install record
-   * says, `resolved.args` included).
-   */
-  program?(purpose: AcpPurpose): { resolved: CliLaunch; launch?: AcpLaunch; track?: () => () => void } | undefined
-  /** The variables of a process, last (the instance's secrets win). */
-  env?(env: NodeJS.ProcessEnv, purpose: AcpPurpose): NodeJS.ProcessEnv
-  /** Every process, whatever its executable came from, just before it starts; a throw stops the launch. */
-  launching?(purpose: AcpPurpose, executable: string): void
-  /**
-   * The preset's own file check, run wherever a registry agent's install is checked: before every
-   * new process (turns, checks, sign-in and sign-out included) and on Recheck. A throw stops the launch.
-   */
-  checkInstall?(options: { signal?: AbortSignal; reuse: boolean }): Promise<void>
-  /** Whether sign-out may ask the agent to sign out (`logout`); false leaves the agent's own sign-in alone. */
-  agentLogout?(): boolean
-  /**
-   * The home the agent keeps its sessions in, when its turns run on one of the preset's choosing (Grok's held home).
-   * Sessions saved under another home cannot be reopened there: they are forgotten, and each thread's next turn hands
-   * its history to a new session.
-   */
-  sessionsHome?: string
-  /**
-   * The single requests of a driver built on this runtime (`acpOneShot` with its preset's inputs): the route its places
-   * are named after, and the narrow inputs its sealed launch adds (named variables or files, never a whole folder;
-   * written under `root`, the place's own folder for them). Without it, only an agent known by its command runs single
-   * requests here.
-   */
-  oneShot?: {
-    route: OneShotRouteId
-    inputs(root: string): Record<string, string>
-  }
 }
 
 /**
@@ -229,9 +184,10 @@ export interface AcpRuntime extends DriverRuntime {
   closeSessions(): void
 }
 
-export function createAcpRuntime(context: DriverContext, preset: AcpPreset, options: AcpDriverOptions, ptyRuns: () => boolean, hooks: AcpRuntimeHooks = {}): AcpRuntime {
-  // An agent known by its command runs single requests here, and a driver built on this runtime that names its inputs.
-  const oneShotRoute: AcpRuntimeHooks['oneShot'] = hooks.oneShot ?? (preset === GENERIC_ACP_PRESET && !hooks.driver ? { route: 'acp:generic', inputs: () => ({}) } : undefined)
+export function createAcpRuntime(context: DriverContext, preset: AcpPreset, options: AcpDriverOptions, ptyRuns: () => boolean): AcpRuntime {
+  // An agent known by its command runs single requests here.
+  const oneShotRoute: { route: OneShotRouteId; inputs(root: string): Record<string, string> } | undefined =
+    preset === GENERIC_ACP_PRESET ? { route: 'acp:generic', inputs: () => ({}) } : undefined
   const statePath = join(context.stateDir, 'acp.json')
   let state: AcpState = {}
   try {
@@ -243,12 +199,6 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
   const save = () => {
     mkdirSync(context.stateDir, { recursive: true, mode: 0o700 })
     atomicWriteJsonSync(statePath, state, { mode: 0o600 })
-  }
-  if (hooks.sessionsHome !== undefined && state.sessionsHome !== hooks.sessionsHome) {
-    const had = Boolean(state.sessions && Object.keys(state.sessions).length) || state.sessionsHome !== undefined
-    state.sessions = {}
-    state.sessionsHome = hooks.sessionsHome
-    if (had) save()
   }
   const source = acpSourceOf(context.config)
   const registrySource = source?.kind === 'registry' ? source : undefined
@@ -270,28 +220,17 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
   const bindingHash = (methodId: string) => createHash('sha256')
     .update(JSON.stringify(source?.kind === 'registry'
       ? [source.agentId, source.version, source.distribution, source.receiptHash, context.config.args, sortedEnv(context.config.env), methodId]
-      : !source && hooks.program
-        // A preset that finds its own program: the entry's arguments and variables are its launch.
-        ? [hooks.driver, context.config.args, sortedEnv(context.config.env), methodId]
-        : [source?.command, source?.args, sortedEnv(source?.env), methodId]))
+      : [source?.command, source?.args, sortedEnv(source?.env), methodId]))
     .digest('hex')
 
   /** The instance's variables over its environment (on Windows a user `PATH` replaces `Path`). */
-  const launchEnv = (purpose: AcpPurpose, variables: Record<string, string>, extra: Record<string, string> = {}) => {
-    const env = withUserEnv(withUserEnv(context.env.env, variables), extra)
-    return hooks.env ? hooks.env(env, purpose) : env
-  }
+  const launchEnv = (variables: Record<string, string>, extra: Record<string, string> = {}) =>
+    withUserEnv(withUserEnv(context.env.env, variables), extra)
 
   /** The registry entry's published install, when there is one. */
   const installedNow = (): InstalledAgent | undefined => (registrySource && agents ? agents.installed(registrySource) : undefined)
 
-  const launchOf = (purpose: AcpLaunchRequest['purpose']): { resolved: CliLaunch; launch: AcpLaunch; root?: string; track?: () => () => void } => {
-    if (!source && hooks.program) {
-      const program = hooks.program(purpose)
-      if (!program) throw new Error(`${label} is not installed. Install it, or set its executable in Settings → Providers.`)
-      const launch = program.launch ?? preset.launch({ config: context.config, source: { kind: 'local', command: program.resolved.path, args: [], env: {} }, purpose })
-      return { resolved: program.resolved, launch, ...(program.track ? { track: program.track } : {}) }
-    }
+  const launchOf = (purpose: AcpLaunchRequest['purpose']): { resolved: CliLaunch; launch: AcpLaunch; root?: string } => {
     if (!source) throw new Error(`${label} has no command. Set one in its settings.`)
     if (source.kind === 'registry') {
       const installed = installedNow()
@@ -315,7 +254,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
    * and every file still matches it. A mismatch is kept (the card offers Reinstall) and stops the launch.
    */
   const checkInstall = async (signal?: AbortSignal, options: { reuse?: boolean } = {}): Promise<void> => {
-    if (!registrySource) return hooks.checkInstall?.({ ...(signal ? { signal } : {}), reuse: options.reuse === true })
+    if (!registrySource) return
     const installed = installedNow()
     if (!agents || !installed) throw new Error(`${label} is not installed. Install it in Settings → Providers.`)
     // Only a launch reuses a check made moments ago; Recheck always hashes every file.
@@ -347,7 +286,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
   const spawnOneShot = (request: AcpLaunchRequest): AcpConnection => {
     const held = request.cwd ? oneShotPlaces.get(request.cwd) : undefined
     if (!held) throw new Error(`${label} runs a single request only in a place of its own.`)
-    const { resolved, launch, root, track } = launchOf(request.purpose)
+    const { resolved, launch, root } = launchOf(request.purpose)
     if (root && (!verified || verified.hash !== installedNow()?.hash || Date.now() - verified.atMs > 60_000))
       throw new Error(`Mousse did not check the files of ${label} before starting it.`)
     // The program as it resolves now must be the one admitted (`OneShotEvents.launching`), or nothing starts.
@@ -356,7 +295,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
     const env = sealedEnv({ base: context.env.env, entry: launch.env, preset: { ...(context.env.enforced ?? {}), ...inputs }, root: join(held.place.dir, ONE_SHOT_ROOT) })
     const proc = spawnInPlace(held.place, { command: resolved.command, args: [...resolved.args, ...GENERIC_ACP_ARGUMENTS(launch.args)], env, purpose: 'acp-one_shot', instanceId: context.instanceId, cwd: request.cwd! })
     held.proc = proc
-    const untrack = root && agents ? agents.track(root) : track?.()
+    const untrack = root && agents ? agents.track(root) : undefined
     const connection = connectAcpProcess(proc.child, request.handlers, {
       onExit: () => {
         untrack?.()
@@ -375,15 +314,14 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
 
   const spawnAgent = (request: AcpLaunchRequest): AcpConnection => {
     if (request.purpose === 'one_shot') return spawnOneShot(request)
-    const { resolved, launch, root, track } = launchOf(request.purpose)
-    hooks.launching?.(request.purpose, resolved.path)
+    const { resolved, launch, root } = launchOf(request.purpose)
     // Every registry launch follows a file check (`beforeLaunch`); none starts without one.
     if (root && (!verified || verified.hash !== installedNow()?.hash || Date.now() - verified.atMs > 60_000))
       throw new Error(`Mousse did not check the files of ${label} before starting it.`)
-    const untrack = root && agents ? agents.track(root) : track?.()
+    const untrack = root && agents ? agents.track(root) : undefined
     // Checks and sign-in verification run in a folder of their own, removed when the process ends.
     const scratch = request.purpose === 'turn' ? undefined : mkdtempSync(join(tmpdir(), 'mousse-acp-'))
-    const child = spawnHarness({ ...context.env, env: launchEnv(request.purpose, launch.env) }, `acp-${request.purpose}`, resolved.command, [...resolved.args, ...launch.args], {
+    const child = spawnHarness({ ...context.env, env: launchEnv(launch.env) }, `acp-${request.purpose}`, resolved.command, [...resolved.args, ...launch.args], {
       stdio: ['pipe', 'pipe', 'pipe'],
       ...(scratch ? { cwd: scratch } : {})
     }) as ChildProcessWithoutNullStreams
@@ -579,7 +517,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
         // Mousse types nothing into an agent's terminal sign-in: it shows the link or device code the agent prints.
         let run: ReturnType<typeof runInPty> | undefined
         run = runInPty(resolved.command, [...resolved.args, ...launch.args, ...method.args], {
-          env: launchEnv('sign_in', launch.env, method.env),
+          env: launchEnv(launch.env, method.env),
           ...(options.pty?.spawn ? { spawn: options.pty.spawn } : {}),
           onOutput: (transcript) => {
             const found = signInPrompts(transcript)
@@ -632,7 +570,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
   }
 
   const adapter = new AcpAdapter(() => client, {
-    driver: hooks.driver ?? 'acp',
+    driver: 'acp',
     label,
     capabilities: preset.staticCaps
   })
@@ -715,8 +653,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
     ...registryRuntime,
     closeSessions: () => sessions.closeAll(),
     configured: () => {
-      // A preset with a program of its own (`hooks.program`) needs no command: `launchOf` finds it.
-      if ((!source && !hooks.program) || state.signedOut) return false
+      if (!source || state.signedOut) return false
       if (registrySource && (!installedNow() || managed()?.broken)) return false
       try {
         launchOf('turn')
@@ -750,7 +687,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
     signIn,
     signOut: async () => {
       sessions.closeAll()
-      if (hooks.agentLogout?.() !== false && state.auth?.methodId && authMethods().some((method) => method.id === state.auth?.methodId && method.type === 'agent')) {
+      if (state.auth?.methodId && authMethods().some((method) => method.id === state.auth?.methodId && method.type === 'agent')) {
         try {
           await checkInstall()
           const active = sessions.launch('sign_out')
@@ -769,8 +706,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
       save()
     },
     /**
-     * `acp:generic` (`acpOneShot`), or a driver's own ACP route with its preset's inputs (`AcpRuntimeHooks.oneShot`,
-     * Grok's `acp:grok`): the runner's request on a fresh agent process and session in a place of its own
+     * `acp:generic` (`acpOneShot`): the runner's request on a fresh agent process and session in a place of its own
      * (`oneShot/places.ts`): its record first, then its folder; the session's workspace and the process's folder are
      * its `work` folder, with no MCP server; every permission, file, terminal, question or unknown request and every
      * tool the agent reports ends the request (`AcpSessions.oneShot`). Once the tree has gone, with proof, anything
@@ -794,6 +730,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
               model: spec.model,
               system: wire.system,
               prompt: wire.prompt,
+              ...(wire.images?.length ? { images: wire.images } : {}),
               signal,
               onActivity: () => events.activity(),
               onText: (chunk) => events.text(chunk),

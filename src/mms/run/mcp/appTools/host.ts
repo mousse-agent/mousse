@@ -3,6 +3,7 @@ import type { ComputerStatusKind } from '../../../../shared/netEngine/computerSt
 import type { BugReportService } from '../../../bugReports/BugReportService'
 import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
 import type { PermissionMode } from '../../../../shared/permissionMode'
+import type { GuardrailSettings } from '../../../../shared/settings'
 import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { BotWorkLevel } from '../../../../shared/bots/personal/definition'
 import type { ApprovalTag } from '../../../orchestrator/UserQuestionService'
@@ -10,7 +11,7 @@ import type { OwnerRelaySource } from '../../../../shared/ownerRelay'
 import type { RemoteComputerReach, RemoteHeld, RemoteListedThread, RemoteReach, RemoteSearchResult, RemoteSent, RemoteTarget, RemoteUncertain, RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
 import type { MessageRow } from './messageRows'
 import type { ThreadEvent } from '../../types'
-import type { ChatMessage, ThreadActivityState, CreateScheduledJobInput, PendingUserQuestions, QueuedMessage, ScheduledJob, Thread, ThreadSetupFailure, UserQuestion, UserQuestionAnswers, UserQuestionAttachments } from '../../../../shared/types'
+import type { ChatMessage, GitStatusSnapshot, ThreadActivityState, CreateScheduledJobInput, PendingUserQuestions, QueuedMessage, ScheduledJob, Thread, ThreadSetupFailure, UserQuestion, UserQuestionAnswers, UserQuestionAttachments } from '../../../../shared/types'
 import type { ArchiveBlocker } from '../../../../shared/archiveBlockers'
 import type { ScheduledJobOptionsInput } from '../../../scheduled/validateJobOptions'
 import type { DevGuiTools } from '../../../devgui/DevGuiTools'
@@ -57,6 +58,8 @@ export interface AgentSendResult {
   replayed: boolean
   /** The same message was still waiting under another request, and this one joined it: its result is that one's (issue #2044). */
   joined?: true
+  /** A reminder that its chain of agent messages has gone long without a person (`chainNudgeNote`); the message went. */
+  chainNote?: string
 }
 
 interface BotThreadWork {
@@ -66,7 +69,8 @@ interface BotThreadWork {
 
 /** What `thread_create` asks for, checked for shape by the tool. */
 export interface AgentThreadRequest extends BotThreadWork {
-  projectId: string
+  /** A project here, or null for No project: a standalone thread in its own folder, never a worktree. */
+  projectId: string | null
   title?: string
   /** `project`: the project's own folder. `new_worktree`: a worktree of its own, made when the thread first runs. */
   workspace: 'project' | 'new_worktree'
@@ -178,6 +182,9 @@ export interface RemoteThreadsHost {
   messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number }>
   /** `thread_read` view `summary`: the thread record there and its newest runs (newest first), as that computer answers them. */
   summary(target: RemoteTarget): Promise<{ thread: Record<string, unknown>; runs: Array<Record<string, unknown>> }>
+  /** `git_status` and `git_diff` with a thread there: the Git panel's reads of its checkout, as that computer allows them. */
+  gitStatus?(target: RemoteTarget): Promise<GitStatusSnapshot>
+  gitDiff?(target: RemoteTarget, path: string, staged: boolean): Promise<string>
   wait(target: RemoteTarget, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RemoteWaitResult>
   /** `notify`: the sender asked to be told when its message's work settles; for one held there, once Continue sends it. */
   send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: boolean }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>
@@ -188,20 +195,38 @@ export interface RemoteThreadsHost {
    * too old, offline) is thrown with its code; an answer the link lost is `uncertain`.
    */
   archive(target: RemoteTarget, archived: boolean, options: { actor: AgentActor; idem: string }): Promise<{ status: 'done'; archived: boolean; changed: boolean } | RemoteUncertain>
+  /**
+   * A schedule tool on that computer's jobs (a marked `scheduled.*` call): what its own tool answers, ids qualified. A
+   * refusal is thrown with its code (`RemoteThreadRefusal`); a change whose answer the link lost is `uncertain`.
+   */
+  schedules?(target: { node: string; computer: string }, method: string, params: Record<string, unknown>, options: { actor: AgentActor; idem?: string }): Promise<{ status: 'done'; value: Record<string, unknown> } | RemoteUncertain>
+  /**
+   * `terminal_read` of a thread there: that computer's own read of its terminals (`pty.agentRead`), with its secrets
+   * hidden there and its ids qualified. `isError`: it has no such terminal (the read lists the ones it has).
+   */
+  terminals?(target: RemoteTarget, args: { terminalId?: string; lines?: number; before?: number }): Promise<{ read: Record<string, unknown>; isError?: true }>
+  /**
+   * `thread_fork` of a thread there: that computer forks it for the calling agent (marked `thread.fork`), and this computer
+   * records the fork as a thread the caller launched there. A refusal is thrown with its code (`RemoteThreadRefusal`);
+   * an answer the link lost is `uncertain`, and the same `clientRequestId` learns what became of it.
+   */
+  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string; seedFrom?: 'checkpoint' | 'current_head' }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain>
 }
 
 /** A thread an agent created, as the creation decided it (never as the retry's arguments say). */
 export interface AgentCreatedThread {
   threadId: string
-  projectId: string
+  /** null: No project. */
+  projectId: string | null
   title: string
   /** What was asked for and recorded on the thread. */
   workspace: 'project' | 'new_worktree'
   /**
    * Where the thread really works: on a Git project a turn that edits gets a worktree of its own, whichever workspace was
-   * asked for; on any other project it works in the project folder.
+   * asked for; on any other project it works in the project folder; with No project, in the folder its runtime keeps
+   * for a standalone thread.
    */
-  runsIn: 'own_worktree' | 'project_folder'
+  runsIn: 'own_worktree' | 'project_folder' | 'own_folder'
   /** The model the thread runs; null: the profile's default. */
   model: { instanceId: string; model: string; effort?: string } | null
   /** The mode the thread's turns run in: no wider than the creator's. */
@@ -351,8 +376,7 @@ export type AgentApprovalResult =
  */
 export interface AgentScheduleHost {
   /**
-   * The limits on jobs agents create as they are now (`scheduled.agentJobMaxActive`, `agentJobMinIntervalMinutes`,
-   * `agentJobLifetimeDays`), read at every call. Read only: a person sets them on the Scheduled page, and no tool does.
+   * The minimum cadence for jobs agents create or change. A person sets it in Settings.
    */
   jobLimits(): AgentJobLimits
   list(): ScheduledJob[]
@@ -450,6 +474,8 @@ export interface AppToolHost extends DelegationToolsHost {
   monitors?(): ThreadMonitors | undefined
   /** The thread's own wake-ups (`wake`, `reminder_list`, `reminder_cancel`); read at call time. */
   threadWakes?(): import('../../../wakes/ThreadWakes').ThreadWakes | undefined
+  /** Continuous daemon PR watching (`watch_pull_request`, `unwatch_pull_request`); read at call time. */
+  pullRequestWatch?(): import('../../../git/PullRequestWatchService').PullRequestWatchService | undefined
   web?: WebTools
   devGui?: DevGuiTools
   /**
@@ -468,6 +494,12 @@ export interface AppToolHost extends DelegationToolsHost {
   readOnlyThread?(threadId: string): boolean
   /** The thread's project directory, which scopes the MCP relay's servers; absent: global servers only. */
   projectPathFor?(threadId: string): string | undefined
+  /**
+   * Where a thread with no project folder runs its background commands and monitors: the private folder the run's
+   * runtime keeps for the thread (`ProviderAdapter.standaloneWorkspace`), where its own shell commands run. Undefined
+   * for a thread in a project, a bot, and a runtime that keeps no such folder.
+   */
+  commandFolderFor?(threadId: string, runId: string): string | undefined
   /** The thread is a Mousse subagent, from its lineage. */
   subagentThread?(threadId: string): boolean
   /** The parent a subagent's lineage names; undefined for a thread that is not a subagent. */
@@ -546,7 +578,10 @@ export interface AppToolHost extends DelegationToolsHost {
    * Counts a note that asks for attention as one message of `actor`'s chain (issue #1442). Past the chain's budget the
    * note is kept for the person's Continue or Stop and `AgentMessageHeld` is thrown.
    */
-  admitAgentNote?(threadId: string, requestKey: string, payload: AgentNotePayload, actor: AgentActor): void
+  /** Counts a note that asks for attention in its sender's chain; returns a reminder when the chain has gone long (`chainNudgeNote`). */
+  /** The profile's guardrails now (Settings → Agents → Guardrails); absent: the defaults. */
+  guardrails?(): GuardrailSettings
+  admitAgentNote?(threadId: string, requestKey: string, payload: AgentNotePayload, actor: AgentActor): string | undefined | void
   /**
    * Watches the message `messageKey` sent to `targetThreadId` (`notify` on `thread_send` and `thread_create`): Mousse
    * tells the sending thread when the work it started waits on a person (once) and when it ends (SPEC §15.1). Once per
@@ -610,9 +645,11 @@ export interface AppToolHost extends DelegationToolsHost {
   steerStrategyOf?(threadId: string): SteerStrategy | null
   /**
    * Steers run `runId` of another thread with `text` as `actor`'s message: a note that joins it (`thread_send` intent
-   * note, once `thread_steer`), and a personal bot's `thread_send` to a working thread.
+   * note, once `thread_steer`), and a personal bot's `thread_send` to a working thread. `asOwner`: a personal bot's steer
+   * to a thread it started or that works for its owner's saved ask, which reaches the turn as the owner's Steer does.
+   * `joinOnly`: refused (`run_input_closed`) when the run's answer is already complete, rather than run as the next turn.
    */
-  steerRun?(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<AgentRunCommandResult>
+  steerRun?(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor; asOwner?: true; joinOnly?: true }): Promise<AgentRunCommandResult>
   /**
    * A personal bot's note to a thread it started: throws unless its turn may message threads and the thread runs no wider
    * than the device the owner wrote from may run (`device_limit`).

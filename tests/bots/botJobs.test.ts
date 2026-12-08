@@ -12,6 +12,7 @@ import { threadsActOf } from '../../src/mms/bots/activation/BotEngine'
 import { endedLine, jobAskerOf, jobResultOf, jobStateOf, jobStep, jobStopCauseOf, resultLine, type JobThreadView } from '../../src/mms/bots/jobs'
 import { BOT_JOB_LINE_CHARS, BOT_REPORT_MAX_CHARS, jobLine } from '../../src/shared/bots/personal/jobs'
 import type { ChatMessage } from '../../src/shared/types'
+import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../src/shared/bots/personal/botMessages'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 describe('a thread\'s standing as a job', () => {
@@ -485,28 +486,32 @@ describe('the ledger in the bot engine', () => {
     expect(input.startsWith('<mousse_notice kind="thread_message" reply="if-needed" ref="t6">\n')).toBe(true)
     expect(input).toContain('mousse://thread/t6')
     expect(input).toContain('<quoted from="its message">\nWhich branch should I base the fix on?\n</quoted>')
-    const visible = () => chatOf(f, botId).filter((message) => message.fromThread?.threadId === 't6')
-    expect(visible()).toMatchObject([{ text: 'Which branch should I base the fix on?', fromThread: { threadId: 't6', title: 'Fix the login page' } }])
+    // It reaches the bot alone: the owner sees none of the thread's words, yet its row counts for the flood guard.
+    const shown = () => chatOf(f, botId).filter((message) => message.text.includes('Which branch'))
+    expect(shown()).toEqual([])
     expect(f.store.chatRowsAfter(botId, 'bm_wake_threadmsg_t6_', 0)).toBe(1)
 
-    // A retry of the same request: the same turn, nothing posted again.
+    // A retry of the same request: the same turn, nothing kept again.
     expect(await send('Which branch should I base the fix on?', 'k1')).toEqual({ bot: 'Alpha', replayed: true })
     expect(messageTurns()).toHaveLength(1)
-    expect(visible()).toHaveLength(1)
+    expect(f.store.chatRowsAfter(botId, 'bm_wake_threadmsg_t6_', 0)).toBe(1)
 
     // While the bot answers, more wait.
     await send('Also: the tests need a database.', 'k2')
-    // Past the messages a thread may send since the owner last wrote, it is refused too.
-    for (let n = 3; n <= 6; n += 1) await send(`Finding ${n}`, `k${n + 1}`)
-    await expect(send('Finding 7', 'k8')).rejects.toMatchObject({ code: 'agent_hops_exceeded' })
-    expect(messageTurns()).toHaveLength(6)
+    // Past the messages a thread may send in an hour since the owner last wrote, it is refused too; an hour on, it may
+    // send again, so a thread that messages a bot now and then never runs out.
+    for (let n = 3; n <= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER; n += 1) await send(`Finding ${n}`, `k${n + 1}`)
+    await expect(send('One too many', 'k-over')).rejects.toMatchObject({ code: 'agent_hops_exceeded' })
+    expect(messageTurns()).toHaveLength(MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER)
+    f.clock.now += 61 * 60_000
+    expect(await send('An hour later.', 'k-later')).toEqual({ bot: 'Alpha', replayed: false })
 
     // A paused bot reads no messages: the thread is told, and no turn starts.
     const settings = getDefaultSettings(); settings.experimental.botAsksFirstOff = false
     f.host.settings = { get: () => settings } as never
     await f.bots.service.pause(botId)
     await expect(f.bots.threadMessage(botId, 't7', { message: 'Hello?', title: 'Other', requestKey: 'p1' })).rejects.toMatchObject({ code: 'bot_paused' })
-    expect(messageTurns()).toHaveLength(6)
+    expect(messageTurns()).toHaveLength(MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER + 1)
   })
 
   it('a message from a thread whose person tagged the bot (thread_send to bot:<id>) says so, not that the bot started it', async () => {
@@ -514,7 +519,7 @@ describe('the ledger in the bot engine', () => {
     await flush()
     const turn = f.store.listActivations(botId).find((row) => row.idempotencyKey.startsWith('threadmsg:t8:'))!
     const input = (turn.trigger as { input: string }).input
-    expect(input).toContain('Your owner tagged you')
+    expect(input).toContain("The agent of one of your owner's threads sent you this message")
     expect(input).not.toContain('A thread you started')
     expect(input).toContain('<quoted from="its message">\nPlease review PR 12.\n</quoted>')
     expect(chatOf(f, botId)).toContainEqual(expect.objectContaining({ text: 'Please review PR 12.', fromThread: { threadId: 't8', title: 'Desk' } }))
@@ -550,6 +555,26 @@ describe('the ledger in the bot engine', () => {
     expect(turns()).toHaveLength(1)
     expect(turns()[0]!.trigger).toMatchObject({ owner: { limit: 'ask', node: STUDIO } })
   })
+
+  it('withdraws a queued tagged message when any required device loses access', async () => {
+    const studio = 'nod_00000000000000000000000002'
+    const laptop = 'nod_00000000000000000000000003'
+    f.host.deviceLevel = () => 'use'
+    f.host.deviceLimit = (_botId, node) => node === studio ? 'ask' : 'accept_edits'
+    const busy = await f.bots.enqueueChat(botId, 'wake:busy', 'Earlier notice')
+    const { payload } = await start(f, busy.id)
+    await f.bots.threadMessage(botId, 't9', { message: 'Please follow up.', title: 'Desk', requestKey: 'k2', tagged: true, from: [studio, laptop] })
+    await f.bots.threadMessage(botId, 't9', { message: 'Also check the tests.', title: 'Desk', requestKey: 'k3', tagged: true, from: [studio, laptop] })
+    const queued = f.store.laneActivations(botId, 'chat', ['queued'])
+    expect(queued.map((row) => row.idempotencyKey)).toEqual(['threadmsg:t9:k2', 'threadmsg:t9:k3'])
+
+    expect(await f.bots.service.withdrawQueued((_botId, node) => node === laptop)).toBe(2)
+    await finish(f, payload)
+    for (const row of queued) {
+      expect(f.store.activation(row.id)?.status).toBe('cancelled')
+      expect(f.store.lastMainDispatch(row.id)).toBeUndefined()
+    }
+  })
 })
 
 describe('wake-ups and thread notices stay out of the chat', () => {
@@ -563,14 +588,14 @@ describe('wake-ups and thread notices stay out of the chat', () => {
   }
   afterEach(() => f.close())
 
-  it('shows the agent message without telling the owner or showing the bot typing', async () => {
+  it('shows a tagged thread’s message without telling the owner or showing the bot typing', async () => {
     await setUp()
     const events: unknown[] = []
     f.bots.events.on('activity', (event) => events.push(event))
     const emitted: unknown[] = []
     f.bots.events.on('message', (event) => emitted.push(event))
     f.bots.events.on('tell', (event) => emitted.push(event))
-    await f.bots.threadMessage(botId, 't1', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1' })
+    await f.bots.threadMessage(botId, 't1', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1', tagged: true })
     await flush()
     const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     expect(turn.idempotencyKey.startsWith('threadmsg:')).toBe(true)

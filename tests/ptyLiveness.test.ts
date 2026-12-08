@@ -77,7 +77,7 @@ describe('thread switching terminal lifecycle', () => {
     expect(panelSource).not.toMatch(/clearProjectTerminalTabs/)
     expect(panelSource).not.toMatch(/prevCwd/)
     // A tab on another computer names no folder; any other tab starts in its own folder, else the thread's.
-    expect(panelSource).toMatch(/let cwd = remoteTab \? undefined : tab\?\.cwd \|\| terminalCwd/)
+    expect(panelSource).toMatch(/let cwd = remoteTab\s+\? undefined\s+: localInRemote \? [^:]+: tab\?\.cwd \|\| terminalCwd/)
   })
 
   it('keeps the terminal and browser panel mounted while collapsed', () => {
@@ -147,7 +147,8 @@ describe('terminals on another computer', () => {
   it('passes the terminal’s thread for every call that reaches a terminal, so a thread on another computer is found', () => {
     expect(panelSource).toMatch(/pty\.write\(ptyId, data, threadId\)/)
     expect(panelSource).toMatch(/pty\.resize\(ptyId, dims\.cols, dims\.rows, inst\.threadId\)/)
-    expect(panelSource).toMatch(/pty\.kill\(tab\.ptyId, tab\.ownerThreadId \?\? undefined\)/)
+    // Its thread, or none for a shell of this computer shown in that thread (`terminalRoute`).
+    expect(panelSource).toMatch(/pty\.kill\(tab\.ptyId, terminalRoute\(tab\)\)/)
   })
 
   it('shows the owner who holds a terminal on the thread, with Stop, and a desktop notification for a first one', () => {

@@ -6,6 +6,12 @@ import { X } from '../../lib/icons'
  * dialog for assistive tech; set `hideTitle` when the content already says what the dialog is
  * for (a choice of actions, a list), so the content leads. It sits on the modal surface (modal-surface.css), the
  * search palette's look, as every modal does; add `is-closing` to `className` to play its close before `open` turns false.
+ *
+ * A click on the dimmed area outside closes the dialog, but only when it can do no harm: the
+ * press must have started out there too (a drag from inside that ends outside selects text and
+ * must not close), the body must hold no filled-in field (a stray click must not throw away
+ * typing), and `keepOnBackdrop` turns it off entirely for dialogs whose state an outside click
+ * would lose, like a pairing invite. Escape and the close button always close.
  */
 export function Modal({
   open,
@@ -16,7 +22,8 @@ export function Modal({
   footer,
   className,
   closeDisabled = false,
-  headerStart
+  headerStart,
+  keepOnBackdrop = false
 }: {
   open: boolean
   title: string
@@ -30,9 +37,13 @@ export function Modal({
   closeDisabled?: boolean
   /** Before the title, e.g. a back button for a dialog with a second view. */
   headerStart?: ReactNode
+  /** A click on the dimmed area outside never closes, whatever the dialog holds (a pairing invite).
+   * Without it, outside clicks close only when nothing was typed: see the note above. */
+  keepOnBackdrop?: boolean
 }) {
   const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
+  const pressedOutside = useRef(false)
   useDialogFocus(panelRef, open, onClose)
   if (!open) return null
   return (
@@ -42,7 +53,13 @@ export function Modal({
       aria-modal="true"
       aria-labelledby={hideTitle ? undefined : titleId}
       aria-label={hideTitle ? title : undefined}
-      onClick={onClose}
+      onPointerDown={(event) => { pressedOutside.current = event.target === event.currentTarget }}
+      onClick={(event) => {
+        if (event.target !== event.currentTarget || !pressedOutside.current) return
+        if (keepOnBackdrop) return
+        if (panelRef.current && holdsTypedDraft(panelRef.current)) return
+        onClose()
+      }}
     >
       <div ref={panelRef} tabIndex={-1} className={`modal ui-modal-surface${hideTitle ? ' untitled' : ''}`} onClick={(e) => e.stopPropagation()}>
         <header className="modal-header">
@@ -72,6 +89,17 @@ export function ModalClose({ onClose, disabled = false, label = 'Close' }: { onC
 }
 
 const FIELDS = 'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), [contenteditable="true"]'
+
+/** Text-ish fields: the ones a stray outside click must not erase. Checkboxes and radios are choices, not typing. */
+const TEXT_FIELDS =
+  'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]), textarea, [contenteditable="true"]'
+
+/** Whether any field in the dialog holds what the person typed or pasted. */
+export function holdsTypedDraft(dialog: HTMLElement): boolean {
+  return [...dialog.querySelectorAll<HTMLElement>(TEXT_FIELDS)].some((field) =>
+    'value' in field ? (field as HTMLInputElement).value !== '' : (field.textContent ?? '') !== ''
+  )
+}
 const FOCUSABLE = `${FIELDS}, button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])`
 
 const focusables = (root: HTMLElement, selector: string) =>

@@ -50,6 +50,8 @@ type NetMethod =
   | 'bridge.nodes'
   | 'bridge.revoke'
   | 'bridge.rename'
+  | 'bridge.nickname'
+  | 'bridge.nicknames'
   | 'bridge.setCaps'
   | 'bridge.setKind'
   | 'bridge.policy'
@@ -249,6 +251,8 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
     'bridge.nodes': [],
     'bridge.revoke': [],
     'bridge.rename': [],
+    'bridge.nickname': ['clear'],
+    'bridge.nicknames': [],
     'bridge.setCaps': ['caps'],
     'bridge.setKind': [],
     'bridge.policy': args.subcommand === 'limits' ? ['max-mode', 'terminal', 'editor', 'bots', 'agent-reach', 'work'] : [],
@@ -274,7 +278,8 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
         'become-authority',
         'revoke',
         'bind-root',
-        'start-over'
+        'start-over',
+        'clear'
       ].includes(key)
     ) {
       if (args.flags.get(key) !== true) invalid('This option is a switch; do not supply a value.')
@@ -303,6 +308,7 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
                 method === 'bridge.policy'
               ? 1
               : method === 'bridge.join' ||
+                  method === 'bridge.nickname' ||
                   method === 'net.link.paste' ||
                   method === 'bridge.workOnThreads' ||
                   method === 'bridge.editorServer'
@@ -507,6 +513,16 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
       )
     params.node = node
     if (method === 'bridge.rename') params.name = name(args.positional[1])
+  }
+  if (method === 'bridge.nickname') {
+    const [node, nickname, extra] = args.positional
+    if (node !== 'self' && !isId('node', node))
+      invalid('bridge nickname requires a nod_ node identifier from bridge nodes, or self for this computer.')
+    const clear = args.flags.has('clear')
+    if (extra !== undefined || (clear ? nickname !== undefined : nickname === undefined))
+      invalid('bridge nickname takes a name, or --clear to show the device under its own name again.')
+    params.node = node
+    params.name = clear ? null : name(nickname)
   }
   if (method === 'bridge.workOnThreads') {
     const [setting, extra] = args.positional

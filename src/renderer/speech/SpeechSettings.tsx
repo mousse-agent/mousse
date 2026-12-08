@@ -431,6 +431,7 @@ function DictationSpeechSettings({
 }) {
   const serviceSelectId = useId()
   const noiseSwitchId = useId()
+  const voiceSwitchId = useId()
   const profileId = useAppStore((state) => state.profileId)
   const selection = useDictationStore((state) => state.selection)
   const setSelection = useDictationStore((state) => state.setSelection)
@@ -438,6 +439,8 @@ function DictationSpeechSettings({
   const reduceNoise = useSpeechPreferences((state) => state.preferences.reduceNoise)
   const syncPreferences = useSpeechPreferences((state) => state.syncProfile)
   const setReduceNoise = useSpeechPreferences((state) => state.setReduceNoise)
+  const isolateVoice = useSpeechPreferences((state) => state.preferences.isolateVoice)
+  const setIsolateVoice = useSpeechPreferences((state) => state.setIsolateVoice)
   const vocabulary = useSpeechPreferences((state) => state.preferences.vocabulary)
   const setVocabulary = useSpeechPreferences((state) => state.setVocabulary)
   const remoteNode = useSpeechPreferences((state) => state.preferences.dictationNode)
@@ -528,6 +531,15 @@ function DictationSpeechSettings({
           description="Removes fans, typing and street noise before your speech is turned into text."
           htmlFor={noiseSwitchId}
           control={<Switch id={noiseSwitchId} checked={reduceNoise} onChange={setReduceNoise} />}
+        />
+      )}
+      {(selection || remoteNode) && (
+        <SettingsRow
+          title="Ignore other voices"
+          anchor="speech-isolate-voice"
+          description="Listens to whoever starts speaking and leaves out other people talking nearby."
+          htmlFor={voiceSwitchId}
+          control={<Switch id={voiceSwitchId} checked={isolateVoice} onChange={setIsolateVoice} />}
         />
       )}
     </SettingsGroup>

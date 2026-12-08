@@ -10,7 +10,7 @@ import type { AcpRpc } from './connection'
  */
 export const ACP_BASE_CAPABILITIES: ProviderCapabilities = Object.freeze({
   steer: 'interrupt_restart',
-  // An agent reports a tool when it starts. A preset whose gaps were measured declares its window (Grok); for any
+  // An agent reports a tool when it starts. A preset whose gaps were measured may declare its window; for any
   // other agent a held steer waits for the prompt to end, or Send now (strict release).
   steerBoundary: 'start',
   steerSettleMs: null,

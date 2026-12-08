@@ -2,12 +2,14 @@ import { EventEmitter } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import { createAssistantMessageEventStream, type AssistantMessage } from '@earendil-works/pi-ai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runChatgptToken } from '../../src/cli/fastpath/chatgptToken'
 import { ChatGptAuth } from '../../src/mms/harness/chatgpt/chatgptAuth'
 import { ChatGptTokenBroker } from '../../src/mms/harness/vendors/codex/broker'
+import type { CodexResponsesStream } from '../../src/mms/harness/vendors/codex/directOneShot'
 import type { CodexInstallation } from '../../src/mms/harness/vendors/codex/installation'
-import { createManagedCodexRuntime, MANAGED_MODEL_PROVIDER, type ManagedCodexDependencies } from '../../src/mms/harness/vendors/codex/managedRuntime'
+import { CHATGPT_API_BASE_URL, createManagedCodexRuntime, MANAGED_MODEL_PROVIDER, type ManagedCodexDependencies } from '../../src/mms/harness/vendors/codex/managedRuntime'
 import type { DriverContext } from '../../src/mms/harness/driver'
 import { decodeCodexConfig } from '../../src/mms/harness/drivers/codex'
 import { instanceEnv } from '../../src/mms/harness/env'
@@ -118,7 +120,7 @@ afterEach(async () => {
   await issuer.stop()
 })
 
-function setup(shared?: { profileHome: string; installationHome: string }, serviceDeps: Record<string, unknown> = {}, extra: Pick<ManagedCodexDependencies, 'userCodex'> = {}) {
+function setup(shared?: { profileHome: string; installationHome: string }, serviceDeps: Record<string, unknown> = {}, extra: Pick<ManagedCodexDependencies, 'userCodex' | 'responsesStream' | 'baseUrl'> = {}) {
   const { profileHome, installationHome } = shared ?? homes()
   const instanceId = 'codex:managed'
   const stateDir = join(profileHome, 'harness', 'codex-managed')
@@ -210,14 +212,14 @@ describe('managed Codex: launch', () => {
     expect(server.methods()).not.toContain('account/read')
   })
 
-  it('before any turn has reported limits it says so beside the ChatGPT link, and starts nothing and contacts nothing to say so', async () => {
+  it('points to ChatGPT Usage before any turn reports limits, without starting or contacting anything', async () => {
     const { runtime, auth, server } = setup()
     await signIn(issuer, auth, alice)
     const requests = issuer.modelRequests.length
     expect(await runtime.usage!(new AbortController().signal)).toEqual({
       status: 'unavailable',
       windows: [],
-      message: 'Limits show after the next turn.',
+      message: 'For current limits, open ChatGPT Usage.',
       manageUrl: CHATGPT_USAGE_URL
     })
     expect(server.launches).toHaveLength(0)
@@ -244,11 +246,11 @@ describe('managed Codex: launch', () => {
     expect(rateLimits).not.toHaveBeenCalled()
   })
 
-  it('without a matching Codex CLI it still says limits come after the next turn', async () => {
+  it('points to ChatGPT Usage instead of reading limits from another CLI account', async () => {
     const userCodex = { status: async () => ({}) as never, account: () => ({ subject: 'chatgpt:other@example.com' }), rateLimits: vi.fn() }
     const { runtime, auth } = setup(undefined, {}, { userCodex: () => userCodex })
     await signIn(issuer, auth, alice)
-    expect(await runtime.usage!(new AbortController().signal)).toMatchObject({ status: 'unavailable', message: 'Limits show after the next turn.' })
+    expect(await runtime.usage!(new AbortController().signal)).toMatchObject({ status: 'unavailable', message: 'For current limits, open ChatGPT Usage.', manageUrl: CHATGPT_USAGE_URL })
     expect(userCodex.rateLimits).not.toHaveBeenCalled()
   })
 
@@ -478,5 +480,84 @@ describe('managed Codex: a listing for the previous account', () => {
     // The new account's check lists its models at once, without waiting out a retry delay.
     await runtime.auth({ force: true })
     await vi.waitFor(() => expect(runtime.models().map((model) => model.id)).toEqual(['gpt-a']))
+  })
+})
+
+describe('managed Codex: direct one-shot', () => {
+  it('offers all models for titles and runs a direct openai-responses request at the lowest effort without launching app-server', async () => {
+    issuer.onModels = () => ({
+      status: 200,
+      body: {
+        models: [
+          {
+            slug: 'gpt-6.2-sol',
+            display_name: 'GPT-6.2-Sol',
+            visibility: 'list',
+            multi_agent_version: 'v2',
+            supported_reasoning_levels: [
+              { effort: 'low', description: '' },
+              { effort: 'medium', description: '' },
+              { effort: 'high', description: '' }
+            ],
+            default_reasoning_level: 'medium'
+          }
+        ]
+      }
+    })
+    const requests: Array<{ model: any; context: any; options: any }> = []
+    const responsesStream = vi.fn((model: unknown, context: unknown, options: any) => {
+      requests.push({ model, context, options })
+      const stream = createAssistantMessageEventStream()
+      queueMicrotask(() => {
+        const message: AssistantMessage = {
+          role: 'assistant', api: 'openai-responses', provider: 'openai', model: 'gpt-6.2-sol',
+          content: [{ type: 'text', text: 'Managed title' }], stopReason: 'stop', timestamp: 0,
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
+        }
+        stream.push({ type: 'text_delta', contentIndex: 0, delta: 'Managed title', partial: message })
+        stream.push({ type: 'done', reason: 'stop', message })
+        stream.end(message)
+      })
+      return stream
+    }) as unknown as CodexResponsesStream
+    const { runtime, auth, server } = setup(undefined, {}, { responsesStream })
+    await signIn(issuer, auth, alice)
+    await runtime.refreshModels!()
+    const listed = runtime.models()
+    expect(listed).toEqual([expect.objectContaining({ id: 'gpt-6.2-sol' })])
+    expect(listed[0]!.oneShot).toBeUndefined()
+
+    const text = await runtime.oneShotTransport!({ model: 'gpt-6.2-sol', task: 'title' }).send(
+      { model: 'gpt-6.2-sol', system: 'Name the chat.', prompt: 'Fix build' },
+      { activity: () => {}, text: () => {}, tool: () => {}, launching: () => {}, sending: () => {} },
+      new AbortController().signal
+    )
+    expect(text).toBe('Managed title')
+    expect(server.launches).toHaveLength(0)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.model).toMatchObject({ id: 'gpt-6.2-sol', api: 'openai-responses', provider: 'openai', baseUrl: CHATGPT_API_BASE_URL, reasoning: true })
+    expect(requests[0]!.options).toMatchObject({ maxRetries: 0, cacheRetention: 'none', reasoningEffort: 'low' })
+    expect(typeof requests[0]!.options.apiKey).toBe('string')
+  })
+
+  it('aborts an in-flight managed direct one-shot when signing out', async () => {
+    issuer.onModels = () => ({ status: 200, body: { models: [{ slug: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', visibility: 'list', multi_agent_version: 'v2' }] } })
+    let seenSignal: AbortSignal | undefined
+    const responsesStream = vi.fn((_model: unknown, _context: unknown, options: { signal: AbortSignal }) => {
+      seenSignal = options.signal
+      return createAssistantMessageEventStream()
+    }) as unknown as CodexResponsesStream
+    const { runtime, auth } = setup(undefined, {}, { responsesStream })
+    await signIn(issuer, auth, alice)
+    await runtime.refreshModels!()
+    const pending = runtime.oneShotTransport!({ model: 'gpt-6.2-sol', task: 'title' }).send(
+      { model: 'gpt-6.2-sol', system: 'Name the chat.', prompt: 'Fix build' },
+      { activity: () => {}, text: () => {}, tool: () => {}, launching: () => {}, sending: () => {} },
+      new AbortController().signal
+    ).then(() => undefined, (error) => error)
+    await vi.waitFor(() => expect(seenSignal).toBeDefined())
+    await runtime.signOut!()
+    expect(await pending).toBeInstanceOf(Error)
+    expect(seenSignal!.aborted).toBe(true)
   })
 })

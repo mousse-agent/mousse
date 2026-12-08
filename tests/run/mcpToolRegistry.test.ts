@@ -22,6 +22,7 @@ const PHASE5_TOOLS: Record<string, string> = {
   question_ask: 'actsAsCaller',
   task_create: 'actsAsCaller',
   task_update: 'actsAsCaller',
+  task_delete: 'actsAsCaller',
   task_list: 'actsAsCaller',
   thread_read: 'readsOthers',
   thread_wait: 'readsOthers',

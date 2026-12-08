@@ -1,8 +1,9 @@
 /**
  * Which devices reach a bot, over real sessions: an owner computer with its real profile services and Bridge, and two
  * phones that joined it. What crosses the wire is checked here: an earlier build's "every device" reaches no phone
- * until the one-time snapshot, which gives it the devices linked then (none on a computer with no networking set up, so
- * a phone linked later reaches no bot); a bot left out of a phone's list is not there for that phone, a phone whose
+ * until the one-time snapshot, which gives it the devices linked then (none on a computer with no networking set up); a
+ * phone that joins later with bot access on is put on every bot once, and a bot turned off for it later stays off until
+ * its bot access goes Off and on again; a bot left out of a phone's list is not there for that phone, a phone whose
  * switch is off reaches no bot, and each phone's lists stream is its own.
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -19,6 +20,9 @@ import { NetService } from '../../../../src/mms/net/NetService'
 import { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProfileService'
 import { NetError, newId, type NodeId, type StreamDescriptor } from '../../../../src/shared/net'
 import { EventEmitter } from 'node:events'
+import { ThreadDisplayProjection } from '../../../../src/mms/bridge/remote/ThreadDisplayProjection'
+import { LISTS_STREAM_THREAD_ID } from '../../../../src/mms/bridge/remote/MmsListsSource'
+import { decodeEnvelope } from '../../../../src/mms/net/sync/codec'
 
 const cleanup: Array<() => void | Promise<void>> = []
 afterEach(async () => {
@@ -97,7 +101,25 @@ async function owner(at?: { home: string; profileId: string }) {
         onError: (code) => { seen.error = code }
       })
       cleanup.push(() => subscription.close())
-      return seen
+      /** The bots in the newest lists snapshot this phone stored from the stream. */
+      const bots = (): string[] | undefined => {
+        const reader = device.runtime().streams.openSnapshot(descriptor.id)
+        const projection = new ThreadDisplayProjection(LISTS_STREAM_THREAD_ID)
+        let snapshot: { bots?: Array<{ id: string }> } | undefined
+        try {
+          for (;;) {
+            const page = reader.next(4 * 1024 * 1024)
+            for (const record of page.records) {
+              const update = projection.accept(decodeEnvelope(record.envelope).envelope)
+              if (update?.kind === 'snapshot') snapshot = update.value as typeof snapshot
+            }
+            if (page.done) return snapshot?.bots?.map((bot) => bot.id).sort()
+          }
+        } finally {
+          reader.close()
+        }
+      }
+      return Object.assign(seen, { bots })
     }
     return { node: joined.node, rpc, answer, watch }
   }
@@ -208,7 +230,7 @@ it('on a computer with networking set up, an old bot reaches no phone until the 
   expect(await sisters.answer('bots.get', { botId })).toMatchObject({ ok: { summary: { id: botId } } })
 }, 120_000)
 
-it('on a computer with no networking set up, an old bot becomes this computer\'s alone when the bots open, and a phone linked later never reaches it', async () => {
+it('on a computer with no networking set up, an old bot becomes this computer\'s alone when the bots open; a phone linked later reaches it only because it joined with bot access on', async () => {
   const home = directory('bot-devices-owner-')
   const profileId = randomUUID()
   const botId = await oldBot(home, profileId, 'Server keeper')
@@ -219,11 +241,53 @@ it('on a computer with no networking set up, an old bot becomes this computer\'s
   expect(storedAt(home)).toEqual({ version: 2, bots: { [botId]: { mode: 'this_computer' } } })
   expect(o.services.botReach!.canReach(botId, already)).toBe(false)
   joined.mockRestore()
+  // The snapshot gave the bot no device. A phone that joins through Mousse ID with bot access on (Use, the default) is
+  // then put on every bot, as Yes to a paired phone's bot access question would (`offerBotsToPhones`); the device that
+  // was already on the account is not.
   const mine = await o.phone('pocket')
-  expect(storedAt(home)).toEqual({ version: 2, bots: { [botId]: { mode: 'this_computer' } } })
+  await vi.waitFor(() => expect(storedAt(home)).toEqual({ version: 2, bots: { [botId]: { mode: 'chosen', nodes: [mine.node] } } }))
+  expect(await mine.answer('bots.get', { botId })).toMatchObject({ ok: { summary: { id: botId } } })
+  expect(o.services.botReach!.canReach(botId, already)).toBe(false)
+}, 120_000)
+
+it('a phone that joins through Mousse ID finds every bot; a bot turned off for it stays off through roster changes and Use to Full, until its bot access goes Off and back on', async () => {
+  const o = await owner()
+  vi.spyOn(o.services.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
+  const make = async (name: string) =>
+    (await o.services.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: 'Keep the servers up', clientRequestId: `make-${name}` })).bot.id
+  const keeper = await make('Server keeper')
+  const writer = await make('Writer')
+  const mine = await o.phone('pocket')
+  // What the phone's lists stream lists (`MmsListsSource` filters with this, and repushes when the reach changes).
+  const finds = (node: NodeId) => [keeper, writer].filter((botId) => !o.services.botReach!.hiddenFor(node)?.(botId))
+  await vi.waitFor(() => expect(finds(mine.node)).toEqual([keeper, writer]))
+  expect(await mine.answer('bots.get', { botId: writer })).toMatchObject({ ok: { summary: { id: writer } } })
+
+  // The phone's own lists stream, opened once and kept open through every change below.
+  const lists = mine.watch(((await mine.rpc('bridge.lists.open', {})) as { descriptor: StreamDescriptor }).descriptor)
+  await vi.waitFor(() => expect(lists.bots()).toEqual([keeper, writer].sort()), { timeout: 15_000 })
+
+  // About → Devices of Writer: the phone turned off.
+  o.services.botDeviceAccess.set(writer, { mode: 'this_computer' })
+  await vi.waitFor(() => expect(lists.bots()).toEqual([keeper]), { timeout: 15_000 })
   const missing = await mine.answer('bots.get', { botId: 'bot-ffffffffffff' })
-  expect(missing).toMatchObject({ code: 'stream_unknown' })
-  expect(await mine.answer('bots.get', { botId })).toEqual(missing)
+  expect(await mine.answer('bots.get', { botId: writer })).toEqual(missing)
+  // Another phone joining (a roster change, and a connection) and Use to Full leave Writer off for it.
+  const sisters = await o.phone('tablet')
+  // The tablet is new here: it gets every bot, Writer too.
+  await vi.waitFor(() => expect(finds(sisters.node)).toEqual([keeper, writer]))
+  await o.net.request('bridge.policy', { node: mine.node, bots: 'full' })
+  expect(await mine.answer('bots.get', { botId: writer })).toEqual(missing)
+  expect(finds(mine.node)).toEqual([keeper])
+
+  // Settings → Devices: Off, then Use. Every bot again, as soon as the setting is saved.
+  await o.net.request('bridge.policy', { node: mine.node, bots: 'off' })
+  await o.net.request('bridge.policy', { node: mine.node, bots: 'use' })
+  expect(finds(mine.node)).toEqual([keeper, writer])
+  expect(await mine.answer('bots.get', { botId: writer })).toMatchObject({ ok: { summary: { id: writer } } })
+  // The same open stream gets both bots, with no reconnect.
+  await vi.waitFor(() => expect(lists.bots()).toEqual([keeper, writer].sort()), { timeout: 15_000 })
+  expect(lists.error).toBeUndefined()
 }, 120_000)
 
 it('a bot turn held to a phone acts up to the phone\'s limit here, and only reads once the phone is blocked, off, off the bot\'s list or out of the account', async () => {

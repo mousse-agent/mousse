@@ -13,7 +13,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BOT_MESSAGE_PREFIX, McpToolError, type AgentCreatedThread } from '../../src/mms/run/mcp/appTools'
 import { agentMessageWords } from '../../src/shared/agentMessageWords'
 import { OWNER_ASK_REQUEST_PREFIX } from '../../src/mms/bots/ownerAsks'
-import { AGENT_MESSAGE_MAX_HOPS } from '../../src/mms/orchestrator/OrchestratorService'
+import { readAgentThreadReceipt } from '../../src/mms/orchestrator/agentThreadIntent'
+import { TEST_CHAIN_PAUSE } from './chainFixture'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import { permissionModeAllows } from '../../src/shared/permissionMode'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
@@ -197,6 +198,81 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     expect(w.d.orch.getMessages(made.threadId).filter((row) => row.role === 'user')).toHaveLength(1)
     assigned = false
     await expect(create()).rejects.toThrow('not assigned')
+  })
+
+  describe('a thread it starts in No project (projectId null), from a saved ask', () => {
+    /** A world whose bot launches saved ask `ask`, with the service's own planning and receipt. */
+    const saved = (ask: string) => {
+      const w = world({ defaultMode: 'full' })
+      const key = `${OWNER_ASK_REQUEST_PREFIX}${ask}:1`
+      w.d.orch.setBotThreads({
+        roleOf: (id) => id === w.chat.id ? 'activation' : undefined,
+        botOf: () => ({ botId: 'b1', name: 'alpha' }),
+        ownerTurn: () => ({}),
+        ownerAskLaunchAllowed: (bot, _activation, request) => bot === 'b1' && request === key
+      })
+      const create = (projectId: string | null = null) => w.orch.createThreadAsAgent({ projectId, title: 'Tidy notes', workspace: 'project', firstMessage: 'Tidy my notes.' }, { clientRequestId: key, actor: w.actor })
+      const firstMessages = (threadId: string) => w.d.orch.getMessages(threadId).filter((row) => row.role === 'user')
+      return { w, key, create, firstMessages }
+    }
+
+    it('is a standalone thread, made once: its stored launch keeps null for both, and a retry in a later run sends nothing twice', async () => {
+      const { w, key, create, firstMessages } = saved('ask-np')
+      const made = await create()
+      expect(made).toMatchObject({ projectId: null, runsIn: 'own_folder', title: 'Tidy notes', permissionMode: 'full', replayed: false, firstMessage: { sent: true } })
+      const stored = w.d.store.getThread(made.threadId)!
+      expect(stored.projectId).toBeUndefined()
+      expect(stored).toMatchObject({ createdByThreadId: w.chat.id, startedByBot: { botId: 'b1', name: 'alpha' }, hidden: true })
+      const receipt = readAgentThreadReceipt(w.d.engine.store.getReceipt(key))
+      expect(receipt?.intent).toMatchObject({ threadId: made.threadId, projectPath: null, worktreeEnabled: false, request: { projectId: null } })
+      const first = made.firstMessage as { runId: string }
+      await w.settled(first.runId)
+      // The turn ran in the standalone thread with no project folder.
+      expect(w.d.engine.getRun(first.runId)?.status).toBe('completed')
+      w.turnRun('act-recovered')
+      const again = await create()
+      expect(again).toMatchObject({ threadId: made.threadId, projectId: null, runsIn: 'own_folder', replayed: true, firstMessage: { sent: true, runId: first.runId } })
+      expect(firstMessages(made.threadId)).toHaveLength(1)
+      // The same saved launch never becomes a project thread on a later call.
+      await expect(create(w.project.id)).rejects.toThrow(/clientRequestId/)
+    })
+
+    it('cut off before its marker, is discarded at boot and made again once under the same id by the retry', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const { w, key, create, firstMessages } = saved('ask-np-crash')
+      const real = w.d.engine.store.appendEvent.bind(w.d.engine.store)
+      let armed = true
+      const marker = vi.spyOn(w.d.engine.store, 'appendEvent').mockImplementation((input) => {
+        if (armed && input.type === 'agent.action' && (input.payload as { action?: string }).action === 'created_thread') {
+          armed = false
+          throw new Error('crash before the marker')
+        }
+        return real(input)
+      })
+      await expect(create()).rejects.toThrow('crash before the marker')
+      marker.mockRestore()
+      const id = readAgentThreadReceipt(w.d.engine.store.getReceipt(key))!.intent.threadId
+      expect(w.d.store.getThread(id)).toBeDefined()
+      // Boot: the half-made standalone thread is read from its stored launch and discarded, never listed.
+      ;(w.d.orch as unknown as { recoverAgentThreadCreations(): void }).recoverAgentThreadCreations()
+      expect(w.d.store.getThread(id)).toBeUndefined()
+      w.turnRun('act-after-boot')
+      const made = await create()
+      expect(made).toMatchObject({ threadId: id, projectId: null, replayed: false, firstMessage: { sent: true } })
+      expect(w.d.store.getThread(id)?.projectId).toBeUndefined()
+      await w.settled((made.firstMessage as { runId: string }).runId)
+      expect(firstMessages(id)).toHaveLength(1)
+    })
+
+    it('an unknown project ID is refused with no effect, before anything is recorded or made', async () => {
+      const { w, key, create } = saved('ask-unknown')
+      const before = w.d.store.listAllThreads().length
+      const refused = await create('no-such-project').catch((error: unknown) => error)
+      expect(refused).toBeInstanceOf(McpToolError)
+      expect(refused).toMatchObject({ code: 'mousse_conflict', details: { noEffect: true }, message: expect.stringMatching(/Project no-such-project was not found\. Use a project ID from thread_list, or projectId null for No project/) })
+      expect(w.d.engine.store.getReceipt(key)).toBeNull()
+      expect(w.d.store.listAllThreads()).toHaveLength(before)
+    })
   })
 
   it('uses the new device ceiling if it changes while a saved launch checks its project', async () => {
@@ -422,7 +498,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const gate = new Promise<void>((resolve) => { release = resolve })
     const w = world({ script: async () => { await gate; return 'done' } })
     // Its turn runs as the last agent message in a row an agent may send: an agent's next message would be refused.
-    const deep = w.d.engine.store.createRun({ threadId: w.chat.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: AGENT_MESSAGE_MAX_HOPS } })
+    const deep = w.d.engine.store.createRun({ threadId: w.chat.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: TEST_CHAIN_PAUSE } })
     w.turnRun('act-deep', deep.runId)
     const made: AgentCreatedThread[] = []
     for (let index = 0; index < 11; index += 1) made.push(await w.create(`busy${index}`, { title: `Busy ${index}` }))
@@ -437,7 +513,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     await waitFor(() => [...runs, sent.runId].every((runId) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(w.d.engine.getRun(runId)?.status ?? '')), 'the runs', 120_000)
   }, 180_000)
 
-  it('a message that joins a running turn is held to the repeat check, and a retry replays it', async () => {
+  it('accepts the same message into a running turn with a fresh key, and replays a retry', async () => {
     let busy = ''
     let release!: () => void
     const held = new Promise<string>((resolve) => { release = () => resolve('done late') })
@@ -449,10 +525,86 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
     const join = (key: string) => s.steerRunAsAgent(target.id, owner.runId!, 'Use staging.', { clientRequestId: `thread_send:${w.chat.id}:${key}`, actor: w.actor })
     expect(await join('j1')).toMatchObject({ status: 'accepted', replayed: false })
-    await expect(join('j2')).rejects.toMatchObject({ code: 'duplicate_message' })
+    expect(await join('j2')).toMatchObject({ status: 'accepted', replayed: false })
     expect(await join('j1')).toMatchObject({ status: 'accepted', replayed: true })
     release()
     await w.settled(owner.runId!)
+  })
+
+  it('a saved ask\'s work that joins a running turn is held to the limit the ask was saved with', async () => {
+    let release!: () => void
+    const held = new Promise<string>((resolve) => { release = () => resolve('done late') })
+    const w = world({ defaultMode: 'full', script: (input) => (input.prompt.includes('Work on this.') ? held : 'done') })
+    const key = `${OWNER_ASK_REQUEST_PREFIX}ask-join:2`
+    w.d.orch.setBotThreads({
+      roleOf: (id) => id === w.chat.id ? 'activation' : undefined,
+      botOf: () => ({ botId: 'b1', name: 'alpha' }),
+      ownerTurn: () => ({}),
+      ownerAskLaunchAllowed: (bot, _activation, request) => bot === 'b1' && request === key,
+      ownerAskLaunchLimit: () => 'ask'
+    })
+    const s = service(w) as ReturnType<typeof service> & { steerRunAsAgent(threadId: string, runId: string, text: string, options: Record<string, unknown>): Promise<{ status: string }> }
+    const target = w.d.store.createThread('Busy', w.project.id)
+    const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
+    await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
+    expect(await s.steerRunAsAgent(target.id, owner.runId!, 'Also this.', { clientRequestId: key, actor: w.actor, asOwner: true, joinOnly: true })).toMatchObject({ status: 'ceiling_exceeded', callerMode: 'ask' })
+    release()
+    await w.settled(owner.runId!)
+  })
+
+  it('its message into a thread it steers as the owner joins the turn marked so; any other joins as the bot\'s', async () => {
+    let release!: () => void
+    const held = new Promise<string>((resolve) => { release = () => resolve('done late') })
+    const w = world({ script: (input) => (input.prompt.includes('Work on this.') ? held : 'done') })
+    const s = service(w) as ReturnType<typeof service> & { steerRunAsAgent(threadId: string, runId: string, text: string, options: Record<string, unknown>): Promise<{ status: string }> }
+    const target = w.d.store.createThread('Busy', w.project.id)
+    const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
+    await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
+    expect(await s.steerRunAsAgent(target.id, owner.runId!, 'As the owner.', { clientRequestId: `thread_send:${w.chat.id}:o1`, actor: w.actor, asOwner: true })).toMatchObject({ status: 'accepted' })
+    expect(await s.steerRunAsAgent(target.id, owner.runId!, 'As the bot.', { clientRequestId: `thread_send:${w.chat.id}:o2`, actor: w.actor })).toMatchObject({ status: 'accepted' })
+    const originOf = (words: string) => w.d.orch.getMessages(target.id).find((message) => message.role === 'user' && message.content.includes(words))?.origin
+    await waitFor(() => originOf('As the bot.') !== undefined, 'both steers in the turn')
+    expect(originOf('As the owner.')).toMatchObject({ kind: 'agent', bot: { id: 'b1' }, asOwner: true })
+    expect(originOf('As the bot.')).toMatchObject({ kind: 'agent', bot: { id: 'b1' } })
+    expect(originOf('As the bot.')).not.toHaveProperty('asOwner')
+    release()
+    await w.settled(owner.runId!)
+  })
+
+  it.each([
+    ['its own Stop', 'bot', true],
+    ['the owner\'s Stop', 'person', false]
+  ] as const)('a message it queued behind a running turn runs after %s only if it made the Stop; others it holds', async (_name, who, runs) => {
+    const w = world({ script: (input) => (input.prompt.includes('Work on this.')
+      ? new Promise<string>((resolve) => input.signal.addEventListener('abort', () => resolve(''), { once: true }))
+      : 'done') })
+    const target = w.d.store.createThread('Busy', w.project.id)
+    const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
+    await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
+    // The owner queues a message, then the bot does: both wait behind the running turn.
+    const person = await w.d.orch.send('Owner queued this.', false, { threadId: target.id, clientRequestId: 'owner-queued' })
+    expect(person.queued).toBe(true)
+    const bot = await w.send(target.id, 'b-queued')
+    const queue = () => w.d.store.loadMessageQueue(target.id)
+    expect(queue().map((item) => item.runId)).toEqual([person.runId, bot.runId])
+    if (who === 'bot') expect(await w.stop(target.id, owner.runId!, 's1')).toMatchObject({ status: 'accepted' })
+    else await w.d.orch.stopThread(target.id, 'user')
+    // At the Stop: the owner's message is held for them either way.
+    expect(queue().find((item) => item.runId === person.runId)?.heldAfterStop).toBe(true)
+    await w.settled(owner.runId!)
+    if (runs) {
+      // The bot's own message was not held: it went first and runs after the stopped turn.
+      await w.settled(bot.runId)
+      expect(w.d.engine.getRun(bot.runId)?.status).toBe('completed')
+      const prompts = w.pi.turns.map((turn) => turn.prompt)
+      expect(prompts.findIndex((prompt) => prompt.includes('Please also check the signup page.'))).toBeGreaterThan(prompts.findIndex((prompt) => prompt.includes('Work on this.')))
+    } else {
+      // The owner's Stop runs nothing after it: the bot's message never runs.
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(w.d.engine.getRun(bot.runId)?.status).not.toBe('completed')
+      expect(w.pi.turns.some((turn) => turn.prompt.includes('Please also check the signup page.'))).toBe(false)
+      expect(w.d.engine.getRun(person.runId!)?.status).toBe('queued')
+    }
   })
 
   it('a note from a turn held to a device\'s limit may not direct a thread that runs wider', () => {

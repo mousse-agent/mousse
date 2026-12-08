@@ -103,7 +103,7 @@ export interface BotToolHost {
     trackedThread(botId: string, threadId: string): string | undefined
     /** A job's thread on another computer ended (`thread_wait` there); `stoppedBy`: who or what stopped it, when known. */
     remoteEnded(botId: string, threadId: string, runId: string, status: 'done' | 'failed' | 'stopped', stoppedBy?: BotJobStopCause): void
-    item(botId: string, from: string, input: { ask?: string; id?: string; source?: string }): string | undefined
+    item(botId: string, from: string, input: { ask?: string; id?: string; source?: string; state?: string }): string | undefined
     attempt(botId: string, ask: string): string | undefined
   }
   /**
@@ -132,6 +132,12 @@ export interface BotToolHost {
   setModel(botId: string, activationId: string, scope: 'now' | 'always', change: BotModelChange): { changed: boolean }
   /** The owner's own words in a chat activation: its owner messages, oldest first (`use_model` checks them). */
   ownerWords(botId: string, activationId: string): string
+  /**
+   * Whether a turn the owner's message did not start may still name a model for work (`work_start`): one that carries on
+   * their request (a wake, a notice, work, a schedule), never outside input (`BotEngine.outsideRooted`). Absent: only the
+   * owner's own words do.
+   */
+  mayPickWorkModel?(botId: string, activationId: string): boolean
   /**
    * `save_owner_name` (docs/plans/what-bots-call-you.md): saves what every bot calls the owner when one message the owner
    * typed in this chat activation names it; otherwise why not. Absent: not here.
@@ -241,8 +247,7 @@ export interface BotToolHost {
    */
   wakes?: {
     wait?(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string }>
-    /** A chat's same wake set again and again is held for the owner instead (`BotChainHeld`). */
-    add(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number; ask?: string }): Promise<{ wakeId: string; dueAt: string; label: string } | BotChainHeld>
+    add(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number; ask?: string }): Promise<{ wakeId: string; dueAt: string; label: string }>
   }
   /**
    * The ledger (docs/plans/bot-context.md §16): a job the turn `from` handed to one of the owner's threads, by sending it
@@ -265,12 +270,13 @@ export interface BotToolHost {
     /**
      * A message thread `threadId`, which bot `botId` started, sends the bot while it works (`message_parent`): a notice
      * turn in the bot's chat, keyed by `requestKey` so a retry replays. `tagged`: the thread did not start the bot; the
-     * person tagged the bot in the message that opened the thread's turn (`thread_send` to `bot:<id>`). Throws, with why
+     * person tagged the bot in that thread (`thread_send` to `bot:<id>`). Throws, with why
      * in words for the thread, when it can't be sent. `from`: the other computers whose person wrote that turn
      * (`run.sent_from`); each must reach the bot here (`bots_off_there`, `bot_not_shared` when not). Absent: threads here
      * can't message their bot.
      */
-    message?(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }>
+    /** `maxChars`: the longest a new message may be; a retry of one that went replays whatever its length. */
+    message?(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; from?: readonly string[]; maxChars?: number }): Promise<{ bot: string; replayed: boolean }>
     /**
      * `message` with `tagged` to bot `botId` of another of the owner's computers (`node`), from thread `threadId` here
      * (`bots.threadMessage.send` there). Throws, with a typed code (`OtherComputerBotRefusal`), when it did not go:
@@ -387,7 +393,8 @@ export type BotDispatchEnd = 'settled' | 'wall' | 'reload' | 'stopped' | 'failed
  */
 export interface BotContextProvider {
   /** The chat pack, placed in `turnPreamble` right after `clearConversationContext(homeThreadId)`. */
-  chatPreamble(input: { botId: string; activationId: string }): Promise<string>
+  /** `compact`: a compact turn's (`BotPromptProfile`), with the short memory protocol (`BOT_LOCAL_MEMORY_PROTOCOL`). */
+  chatPreamble(input: { botId: string; activationId: string; compact?: true }): Promise<string>
   /**
    * With chat epochs on (docs/plans/bot-context.md §14): the chat turn's pack, the base of a new epoch (`fresh`: the
    * engine clears the home context first) or the delta of the running one (the turn resumes the thread's conversation).
@@ -397,7 +404,7 @@ export interface BotContextProvider {
    * The whole chat pack, built now and not frozen: what a turn on a running epoch is given again after its runtime
    * compacted the conversation (its own pack holds only what was new).
    */
-  chatPackNow?(input: { botId: string; activationId: string }): string
+  chatPackNow?(input: { botId: string; activationId: string; compact?: true }): string
   /**
    * Ends a side's chat epoch (`BotChatEpochSide`), or both when `side` is absent: that side's next turn starts from a
    * cleared context (`/clear`, a runtime compaction).
@@ -406,7 +413,7 @@ export interface BotContextProvider {
   /** The list of Mousse tools the running chat epoch `epochId` holds: a later turn of it lists them only when they changed. */
   epochTools?(botId: string, epochId: string): BotEpochTools | undefined
   /** The run brief. `scheduleId` absent: a manual run. */
-  runPreamble(input: { botId: string; activationId: string; scheduleId?: string; input: string }): Promise<string>
+  runPreamble(input: { botId: string; activationId: string; scheduleId?: string; input: string; compact?: true }): Promise<string>
   /**
    * After every dispatch, including one ended by a wall or a reload. It runs capture for the dispatch's
    * thread and moves the chat window and summary. If it throws `bot_journal_failed`, the engine fails
@@ -423,9 +430,6 @@ export interface BotContextProvider {
 }
 
 /** One journal row to write. `kind` follows bot-context.md §3. */
-/** A step held for the owner past its chain's limit (issue #1443): it waits for their Continue or Stop. */
-export interface BotChainHeld { held: { holdId: string } }
-
 export interface BotJournalInput {
   botId: string
   kind: BotJournalKind

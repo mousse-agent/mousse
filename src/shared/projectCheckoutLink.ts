@@ -1,3 +1,4 @@
+import { narrowPermissionMode, type PermissionMode } from './permissionMode'
 import { readProjectThreadDefaults, type ProjectThreadDefaults } from './projectThreadDefaults'
 import type { Project } from './types'
 import { parseQualifiedId } from './threadRef'
@@ -30,6 +31,15 @@ export function checkoutLinkOf(project: Project): ProjectCheckoutLink {
     ...(project.repositories ? { repositories: project.repositories } : {}),
     ...project.threadDefaults
   }
+}
+
+export function checkoutLinkWithinPermission(
+  link: ProjectCheckoutLink | undefined,
+  limit: PermissionMode | undefined
+): ProjectCheckoutLink | undefined {
+  return link?.permissionMode && limit
+    ? { ...link, permissionMode: narrowPermissionMode(link.permissionMode, limit) }
+    : link
 }
 
 export function repositoryNames(value: unknown): string[] | undefined {

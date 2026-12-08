@@ -74,6 +74,11 @@ export interface SubagentSummary {
    * otherwise, and when it waits on something that is not a subagent.
    */
   waitingOn: SubagentWaitingOn[]
+  /**
+   * Set while the subagent is idle with a wake-up of its own still to come (`wake`): it reads as `waiting`, not
+   * finished, though its task already reported back.
+   */
+  wakeSet?: true
   /** Every task given to this child, oldest first. */
   tasks: SubagentTaskSummary[]
   /** Set on a remote subagent (issue #469): the computer that runs it. */
@@ -169,9 +174,11 @@ const WORKING_SUBAGENT_STATES: ReadonlySet<SubagentState> = new Set<SubagentStat
  * person's answer is not, however long that lasts. One waiting on subagents of its own is while one of those works
  * (or while it waits on something that is not a subagent).
  */
-export function isWorkingSubagent(subagent: Pick<SubagentSummary, 'state' | 'waitingOn'>): boolean {
+export function isWorkingSubagent(subagent: Pick<SubagentSummary, 'state' | 'waitingOn' | 'wakeSet'>): boolean {
   if (WORKING_SUBAGENT_STATES.has(subagent.state)) return true
   if (subagent.state !== 'waiting') return false
+  // A wake-up may be hours away: nothing works until it comes.
+  if (subagent.wakeSet && subagent.waitingOn.length === 0) return false
   return subagent.waitingOn.length === 0 || subagent.waitingOn.some((entry) => entry.state === 'waiting' || WORKING_SUBAGENT_STATES.has(entry.state))
 }
 

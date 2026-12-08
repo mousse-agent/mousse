@@ -18,6 +18,7 @@ import { setReplyPacing } from '../../src/renderer/lib/replyPacingSetting'
 
 const CLIENT = 800
 const ROW = 300
+const PROMPT = 80
 
 let root: Root
 let host: HTMLElement
@@ -58,8 +59,10 @@ beforeEach(() => {
     const el = this as HTMLElement
     if (el.classList?.contains('an-message-list')) return rect(0, CLIENT)
     if (el.hasAttribute?.('data-end-reserve')) { clamp(); return rect(layout.content - layout.scrollTop, reserve()) }
-    const row = el.dataset?.turnKey === undefined ? -1 : layout.keys.indexOf(el.dataset.turnKey)
-    if (row >= 0) { clamp(); return rect(24 + row * ROW - layout.scrollTop, ROW) }
+    const isPrompt = el.hasAttribute('data-prompt-id')
+    const turnKey = isPrompt ? el.parentElement?.dataset.turnKey : el.dataset.turnKey
+    const row = turnKey === undefined ? -1 : layout.keys.indexOf(turnKey)
+    if (row >= 0) { clamp(); return rect(24 + row * ROW - layout.scrollTop, isPrompt ? PROMPT : ROW) }
     return realRect.call(this)
   }
   layout.content = 0

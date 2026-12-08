@@ -1,7 +1,7 @@
 import { normalizeErrorReportSettings } from '../../shared/bugReports'
 import type { ContextSettings, MousseSettings, MousseSettingsUpdate } from '../../shared/settings'
 import { THEME_CSS_MAX_LENGTH, themeCssTooLong } from '../../shared/themes/cssSafety'
-import { CONTEXT_COMPACTION_DEFAULT_MARKER, DEFAULT_CONTEXT_COMPACTION_TOKENS, REMOVED_THEME_IDS, getDefaultSettings, normalizeAgentAccessSettings, normalizeAppearance, normalizeContextSettings, normalizeExperimentalSettings, normalizePermissionSettings, normalizeRunSettings, normalizeStorageSettings, normalizeBranchNamingSettings } from '../../shared/settings'
+import { CONTEXT_COMPACTION_DEFAULT_MARKER, DEFAULT_CONTEXT_COMPACTION_TOKENS, REMOVED_THEME_IDS, getDefaultSettings, normalizeAgentAccessSettings, normalizeAppearance, normalizeContextSettings, normalizeExperimentalSettings, normalizePermissionSettings, normalizeRunSettings, normalizeGuardrailSettings, normalizeStorageSettings, normalizeBranchNamingSettings } from '../../shared/settings'
 import { MOUSSE_BUILTIN_TOOL_IDS } from '../../shared/integrations'
 import { canonicalToolName } from '../../shared/toolAliases'
 import { normalizeShortcuts } from '../../shared/commands'
@@ -129,6 +129,7 @@ function normalizeSettings(settings: MousseSettings): MousseSettings {
     permissions: normalizePermissionSettings(settings.permissions),
     agentAccess: normalizeAgentAccessSettings(settings.agentAccess),
     runs: normalizeRunSettings(settings.runs),
+    guardrails: normalizeGuardrailSettings(settings.guardrails),
     experimental: normalizeExperimentalSettings(settings.experimental),
     storage: normalizeStorageSettings(settings.storage),
     branches: normalizeBranchNamingSettings(settings.branches),

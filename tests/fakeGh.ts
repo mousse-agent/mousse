@@ -39,13 +39,15 @@ export class FakeGh {
   title = 'Add thing'
   state: 'OPEN' | 'MERGED' | 'CLOSED' = 'OPEN'
   headSha = 'a'.repeat(40)
+  mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN' = 'MERGEABLE'
+  mergeStateStatus = 'CLEAN'
   /** How the pull request's author relates to the repository, and whether the branch is in a fork. */
   authorAssociation = 'OWNER'
   fork = false
   viewer = 'me'
   checks: FakeCheck[] = []
-  reviews: Array<{ id: string; login: string; association: string; state: string; body: string; submittedAt: string }> = []
-  conversation: Array<{ id: string; login: string; association: string; body: string; createdAt: string }> = []
+  reviews: Array<{ id: string; login: string; association: string; state: string; body: string; submittedAt: string; editedAt?: string | null }> = []
+  conversation: Array<{ id: string; login: string; association: string; body: string; createdAt: string; editedAt?: string | null }> = []
   lines: FakeLineComment[] = []
   /** Throws for the call when it returns an error. */
   fail: ((args: readonly string[]) => Error | null) | null = null
@@ -63,7 +65,7 @@ export class FakeGh {
   }
 
   linePages(): string[][] {
-    return this.calls.filter((args) => args[0] === 'api' && String(args[3]).includes('/comments'))
+    return this.calls.filter((args) => args[0] === 'api' && String(args[3]).includes('/pulls/') && String(args[3]).includes('/comments'))
   }
 
   readonly runner: ExecutableRunner = async (executable, args) => {
@@ -85,6 +87,7 @@ export class FakeGh {
       if (path === 'user') return { stdout: `${this.viewer}\n`, stderr: '' }
       // The pull request itself, projected to its author's association (gh 2.98 refuses that field in `pr view`).
       if (/\/pulls\/\d+$/.test(path)) return { stdout: `${this.authorAssociation}\n`, stderr: '' }
+      if (/\/issues\/\d+\/comments/.test(path)) return { stdout: JSON.stringify(this.conversationEditsPage(path)), stderr: '' }
       return { stdout: JSON.stringify(this.linePage(path)), stderr: '' }
     }
     throw ghFailure(`unexpected gh ${list.join(' ')}`)
@@ -107,6 +110,8 @@ export class FakeGh {
       headRepositoryOwner: { login: this.fork ? 'forker' : owner },
       isCrossRepository: this.fork,
       reviewDecision: '',
+      mergeable: this.mergeable,
+      mergeStateStatus: this.mergeStateStatus,
       updatedAt: stamp(Date.now()),
       mergedAt: this.state === 'MERGED' ? stamp(Date.now()) : null,
       closedAt: this.state === 'CLOSED' ? stamp(Date.now()) : null,
@@ -117,7 +122,7 @@ export class FakeGh {
         state: review.state,
         body: review.body,
         submittedAt: review.submittedAt,
-        includesCreatedEdit: false
+        includesCreatedEdit: Boolean(review.editedAt)
       })),
       comments: this.conversation.map((comment) => ({
         id: comment.id,
@@ -125,11 +130,24 @@ export class FakeGh {
         authorAssociation: comment.association,
         body: comment.body,
         createdAt: comment.createdAt,
-        includesCreatedEdit: false,
+        includesCreatedEdit: Boolean(comment.editedAt),
         url: `https://${this.host}/${this.repository}/pull/${this.number}#issuecomment-${comment.id}`
       })),
       statusCheckRollup: this.checks.map((check) => ({ __typename: 'CheckRun', name: check.name, status: check.status, conclusion: check.conclusion, detailsUrl: check.detailsUrl ?? '', workflowName: 'CI' }))
     }
+  }
+
+  private conversationEditsPage(path: string): unknown[] {
+    const query = new URL(`http://host/${path}`).searchParams
+    const page = Number(query.get('page') ?? '1')
+    const perPage = Number(query.get('per_page') ?? '100')
+    return this.conversation
+      .slice((page - 1) * perPage, page * perPage)
+      .map((comment) => ({
+        id: comment.id,
+        created_at: comment.createdAt,
+        updated_at: comment.editedAt ?? comment.createdAt
+      }))
   }
 
   private linePage(path: string): unknown[] {

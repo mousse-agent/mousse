@@ -86,7 +86,7 @@ describe('Roll back in Setup', () => {
     expect(rollback).toHaveBeenCalledWith('2.1.0')
     expect(state()).toBe("Couldn't roll back: Still 2.1.4 after claude install 2.1.0.")
     expect(button('Retry')).toBeDefined()
-    expect(host.textContent).toContain('Or run this in a terminal:')
+    expect(host.textContent).toContain('Run in a terminal.')
     // In the page's own type: not a code element, which the font sheet forces to monospace.
     expect(host.querySelector('.prov-command-text')?.tagName).toBe('SPAN')
     expect(host.querySelector('.prov-command-text')?.textContent).toBe('claude install 2.1.0')
@@ -94,15 +94,16 @@ describe('Roll back in Setup', () => {
 
   it('one Mousse cannot run gets the steps in plain words, and no button', () => {
     const rows: Array<[RollbackOffer, InstanceSnapshot['binary'], string, string | undefined]> = [
-      [{ version: '2.1.0', command: 'sudo npm i -g @anthropic-ai/claude-code@2.1.0', manual: true }, { path: '/usr/lib/node_modules/x/claude', version: '2.1.4', source: 'path', owner: 'npm' }, 'To roll back, run this in a terminal with administrator rights:', 'sudo npm i -g @anthropic-ai/claude-code@2.1.0'],
-      [{ version: '2.1.0' }, { path: 'C:\\winget\\claude.exe', version: '2.1.4', source: 'path', owner: 'winget' }, 'To roll back, install v2.1.0 with WinGet.', undefined],
-      [{ version: '2.1.0' }, { path: '/x/claude', version: '2.1.4', source: 'path', owner: 'unknown' }, 'To roll back, install v2.1.0 the way you installed it.', undefined]
+      [{ version: '2.1.0', command: 'sudo npm i -g @anthropic-ai/claude-code@2.1.0', manual: true }, { path: '/usr/lib/node_modules/x/claude', version: '2.1.4', source: 'path', owner: 'npm' }, 'Run in a terminal with administrator rights.', 'sudo npm i -g @anthropic-ai/claude-code@2.1.0'],
+      [{ version: '2.1.0' }, { path: 'C:\\winget\\claude.exe', version: '2.1.4', source: 'path', owner: 'winget' }, 'Reinstall v2.1.0 with WinGet.', undefined],
+      [{ version: '1.5.21' }, { path: '/x/agy', version: '1.5.22', source: 'path', owner: 'standalone' }, 'Reinstall v1.5.21 manually.', undefined],
+      [{ version: '2.1.0' }, { path: '/x/claude', version: '2.1.4', source: 'path', owner: 'unknown' }, 'Reinstall v2.1.0 manually.', undefined]
     ]
     for (const [offer, binary, howTo, command] of rows) {
       mount(snapshot({ binary, rollback: offer }))
-      expect(state()).toBe('v2.1.4 now · v2.1.0 before')
+      expect(state()).toBe(howTo)
       expect(button('Roll back')).toBeUndefined()
-      expect(host.textContent).toContain(howTo)
+      expect(host.textContent).not.toContain(' now · ')
       if (command) {
         // In the page's own type: not a code element, which the font sheet forces to monospace.
         expect(host.querySelector('.prov-command-text')?.tagName).toBe('SPAN')

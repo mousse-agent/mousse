@@ -1,9 +1,8 @@
 import { canonicalJson, shortHash } from '../integrations/revision'
 import { guardMemoryText } from '../bots/memory/guard'
 import { randomUUID } from 'node:crypto'
-import type { BotModelPick, BotSchedule } from '../../shared/bots/personal/definition'
+import { narrowerDevice, type BotModelPick, type BotSchedule, type SavedDevice } from '../../shared/bots/personal/definition'
 import type { BotTransferScheduleRow } from '../../shared/bots/personal/transfer'
-import { MAX_BOT_SCHEDULES } from '../../shared/bots/personal/definition'
 import { copyPick, isPinned, modelPickProblem } from '../../shared/bots/personal/modelSlots'
 import { parseTellMe, tellMeOf, type JobSchedule, type ScheduledJob, type ScheduledJobPatch, type TellMe } from '../../shared/types'
 import { computeNextRun, cronProblem } from './computeNextRun'
@@ -11,13 +10,11 @@ import { computeNextRun, cronProblem } from './computeNextRun'
 /**
  * Bots' schedules in the shared scheduled-job store (Path step 3, "One scheduler"). A bot's schedule is an automation
  * whose Who is the bot (`ScheduledJob.bot`): the one `ScheduledJobService` claims it, and the bot engine runs each
- * occurrence in the bot's run lane. What stays a bot's own: at most once a minute (and `MAX_BOT_SCHEDULES`, a ceiling
- * only a runaway reaches), only a repeating time (an interval or cron) for a schedule the bot adds, and Who, Where and
+ * occurrence in the bot's run lane. What stays a bot's own: at most once a minute, only a repeating time (an interval or cron) for a schedule the bot adds, and Who, Where and
  * May are the bot's (its grant), never the job's fields. One the owner turns on from the Automations page may also run
  * once, or only when started (Run now, `mousse automation run`, a request URL).
  */
 
-export { MAX_BOT_SCHEDULES }
 
 const SCHEDULE_ID = /^[a-z0-9][a-z0-9-]{0,31}$/
 
@@ -153,7 +150,7 @@ export interface BotScheduleJobs {
 
 /** A bot schedule's edit was refused; the message is shown to the person or the bot. */
 export class BotScheduleError extends Error {
-  constructor(readonly code: 'schedule_limit' | 'schedule_invalid' | 'schedule_not_found' | 'schedule_locked', message: string) {
+  constructor(readonly code: 'schedule_invalid' | 'schedule_not_found' | 'schedule_locked', message: string) {
     super(message)
     this.name = 'BotScheduleError'
   }
@@ -287,13 +284,11 @@ export class BotScheduleBook {
   }
 
   /**
-   * Adds a schedule: at least a minute apart, and at most `MAX_BOT_SCHEDULES` per bot (only a runaway reaches it). It needs no approval (a schedule is not a permission)
+   * Adds a schedule at least a minute apart
    * and starts from now, so it never runs for times before it existed.
    */
   add(botId: string, input: { when: BotJobWhen; prompt?: string; say?: string; until?: string; model?: string; pick?: BotModelPick; name?: string; tellMe?: TellMe; cliName?: string }, createdBy: 'owner' | 'bot', options: { scheduleId?: string; ownerAsked?: boolean; device?: NonNullable<ScheduledJob['bot']>['device'] } = {}): BotScheduleEntry {
-    if (this.list(botId).length >= MAX_BOT_SCHEDULES) throw new BotScheduleError('schedule_limit', `A bot can have at most ${MAX_BOT_SCHEDULES} schedules, a ceiling only a runaway reaches. Remove some first.`)
     const ownerAsked = options.ownerAsked === true || (input.say !== undefined && createdBy === 'owner')
-    if (input.say !== undefined && !ownerAsked) throw new BotScheduleError('schedule_invalid', 'Only the owner’s message or tap can set a fixed line. Use prompt instead of say.')
     const prompt = schedulePrompt(input)
     // A bot's own schedules repeat; once or on demand is the owner's (the Automations page), and has no end.
     const repeating = input.when.kind === 'interval' || input.when.kind === 'cron'
@@ -319,7 +314,7 @@ export class BotScheduleBook {
       threadId: botJobThreadGuard(botId),
       // Only the owner picks a model by hand; a bot's own schedule runs on its own rows. The name stays beside the pick,
       // for builds that read only the name. One added for another device keeps that device and its limit (`device`).
-      bot: { botId, scheduleId, createdBy, ...(ownerAsked ? { ownerAsked: true } : {}), ...(input.say !== undefined ? { say: input.say.trim() } : {}), ...(createdBy === 'owner' && input.model?.trim() ? { model: input.model.trim(), ...(isPinned(input.pick) ? { pick: { ...copyPick(input.pick), instanceId: input.pick.instanceId } } : {}) } : {}), ...(options.device ? { device: { ...options.device } } : {}) }
+      bot: { botId, scheduleId, createdBy, ...(input.say !== undefined || ownerAsked ? { ownerAsked } : {}), ...(input.say !== undefined ? { say: input.say.trim() } : {}), ...(createdBy === 'owner' && input.model?.trim() ? { model: input.model.trim(), ...(isPinned(input.pick) ? { pick: { ...copyPick(input.pick), instanceId: input.pick.instanceId } } : {}) } : {}), ...(options.device ? { device: { ...options.device } } : {}) }
     }, { id: botJobId(botId, scheduleId), nextRunAt: computeNextRun(jobScheduleOfAny(when), null, this.now()) })
     this.options.jobs.wake()
     return this.entryOf(job)!
@@ -414,7 +409,7 @@ export class BotScheduleBook {
    * once a minute; one the owner added may also run once or only when started. A new time starts from now, as a new
    * schedule does.
    */
-  update(job: ScheduledJob, patch: ScheduledJobPatch & { enabled?: boolean }): ScheduledJob | null {
+  update(job: ScheduledJob, patch: ScheduledJobPatch, editor?: { device?: SavedDevice }): ScheduledJob | null {
     if (!job.bot) throw new BotScheduleError('schedule_not_found', 'This is not a bot\'s automation.')
     for (const [key, value] of Object.entries(patch)) {
       if (value === undefined || BOT_PATCH_KEYS.has(key)) continue
@@ -431,7 +426,7 @@ export class BotScheduleBook {
         changes.bot = { ...job.bot, say }
         if (say !== undefined) {
           changes.prompt = schedulePrompt({ say })
-          changes.bot.ownerAsked = true
+          changes.bot.ownerAsked = !editor || (say === job.bot.say && job.bot.ownerAsked === true)
         }
       }
     }
@@ -459,6 +454,7 @@ export class BotScheduleBook {
       if (!level) throw new BotScheduleError('schedule_invalid', 'Tell me is needs_you, look, fyi or every.')
       changes.tellMe = level
     }
+    if (editor?.device) changes.bot = { ...(changes.bot ?? job.bot), device: narrowerDevice(job.bot.device, editor.device) }
     const updated = this.options.jobs.updateJob(job.id, changes)
     this.options.jobs.wake()
     return updated

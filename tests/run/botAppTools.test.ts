@@ -7,13 +7,13 @@ import { describe, expect, it } from 'vitest'
 import { createBotActivitySink } from '../../src/mms/bots/activity/BotActivitySink'
 import type { BotModelChange, BotToolHost } from '../../src/mms/bots/seams'
 import type { BotProfileFacts } from '../../src/mms/bots/profile'
+import { watcherMatchProblem } from '../../src/mms/bots/watchers'
 import { createAppToolRegistry } from '../../src/mms/run/mcp/appTools'
 import { botTools, USE_MODEL_REFUSED, workNoteAnswer, type BotAppToolDeps } from '../../src/mms/run/mcp/appTools/bots'
 import { SILENT_REPLY, WATCH_REQUEST_REPLAYED } from '../../src/shared/bots/personal/wakes'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import type { BotLane, BotModelSlots, BotSchedule } from '../../src/shared/bots/personal/definition'
-import { MAX_BOT_SCHEDULES } from '../../src/shared/bots/personal/definition'
 import { BOT_FILE_TOOLS } from '../../src/shared/bots/personal/manifest'
 import type { BotModelOption } from '../../src/shared/bots/personal/methods'
 import { BOT_ITEM_TOOLS } from '../../src/shared/bots/personal/items'
@@ -70,7 +70,8 @@ function fakeBots(lane: BotLane = 'chat', options: { owner?: string; changes?: b
     },
     watchers: {
       start: (_botId, from, input) => {
-        if (input.match === '(a+)+') throw new Error('match may not repeat a group that repeats itself, such as (a+)+.')
+        const problem = input.match ? watcherMatchProblem(input.match) : undefined
+        if (problem) throw new Error(problem)
         // A retry under the key of a call already made starts nothing (the engine's receipt).
         const first = watched.findIndex((entry) => entry.input.requestKey === input.requestKey)
         if (input.requestKey && first >= 0) return { watcherId: `rem_w${first + 1}`, until: '2026-11-08T10:00:00.000Z', replayed: true }
@@ -147,12 +148,12 @@ describe('schedule tools', () => {
     expect(bots.activity.drain('d1')).toEqual([])
   })
 
-  it('refuses a schedule past the ceiling, an interval under a minute, and a bad time', async () => {
+  it('adds a schedule past the former ceiling and still validates the time', async () => {
     const bots = fakeBots()
-    for (let n = 0; n < MAX_BOT_SCHEDULES; n += 1) expect((await bots.call('bot_schedule_add', { when: { kind: 'interval', minutes: 30 + n }, prompt: `task ${n}` })).isError).toBeFalsy()
+    for (let n = 0; n < 1000; n += 1) expect((await bots.call('bot_schedule_add', { when: { kind: 'interval', minutes: 30 + n }, prompt: `task ${n}` })).isError).toBeFalsy()
     const past = await bots.call('bot_schedule_add', { when: { kind: 'interval', minutes: 60 }, prompt: 'one more' })
-    expect(past).toMatchObject({ isError: true, text: expect.stringContaining(`${MAX_BOT_SCHEDULES} schedules`) })
-    expect(bots.schedules).toHaveLength(MAX_BOT_SCHEDULES)
+    expect(past.isError).toBeFalsy()
+    expect(bots.schedules).toHaveLength(1001)
     const fresh = fakeBots()
     expect(await fresh.call('bot_schedule_add', { when: { kind: 'interval', minutes: 0 }, prompt: 'x' })).toMatchObject({ isError: true, text: expect.stringContaining('at least 1') })
     expect(await fresh.call('bot_schedule_add', { when: { kind: 'cron', expr: '0 9 * *' }, prompt: 'x' })).toMatchObject({ isError: true })
@@ -523,6 +524,11 @@ describe('registration', () => {
 })
 
 describe('wake', () => {
+  it.each(['turn', 'settled', 'archived'] as const)('passes the thread %s condition to the engine', async (on) => {
+    const bots = fakeBots()
+    await bots.call('wake', { brief: 'Report.', thread: 't1', on }, bots.ctx('home', 'a1', ['thread_list', 'thread_read', 'thread_wait']))
+    expect(bots.wakes[0]?.input.event).toEqual({ kind: 'thread', threadId: 't1', on })
+  })
   it.each(['checks', 'review'] as const)('passes the PR %s condition to the engine', async (on) => {
     const bots = fakeBots()
     await bots.call('wake', { brief: 'Report.', pr: 'acme/app#12', on })
@@ -545,7 +551,7 @@ describe('wake', () => {
     expect(bots.wakes.map((entry) => ({ from: entry.from, event: entry.input.event, hours: entry.input.hours }))).toEqual([
       { from: 'a1', event: undefined, hours: undefined },
       { from: 'a1', event: { kind: 'pr', repo: 'acme/app', number: 12 }, hours: 48 },
-      { from: 'a1', event: { kind: 'thread', threadId: 't1' }, hours: undefined }
+      { from: 'a1', event: { kind: 'thread', threadId: 't1', on: 'settled' }, hours: undefined }
     ])
     expect(bots.activity.drain('d1').map((chip) => chip.highlight)).toEqual([expect.any(String), 'when acme/app#12 merges', 'when "Fix login" finishes'])
   })
@@ -600,7 +606,7 @@ describe('background commands', () => {
   it.each([
     ['no command', { brief: 'x' }, 'command'],
     ['no brief', { command: 'make' }, 'brief'],
-    ['a match the engine refuses', { command: 'make', brief: 'x', match: '(a+)+' }, 'repeats itself']
+    ['a match the engine refuses', { command: 'make', brief: 'x', match: 'x(?=y)' }, 'not a regular expression supported by RE2']
   ])('watch_start refuses %s', async (_name, args, words) => {
     const bots = fakeBots()
     expect(await bots.call('watch_start', args)).toMatchObject({ isError: true, text: expect.stringContaining(words) })

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PROFILER_TOOL_NAMES } from '../../../shared/diagnostics/profiler'
+import { HEADLESS_DISPLAY_SWITCHES } from '../../../shared/headlessSwitches'
 import { canonicalToolName } from '../../../shared/toolAliases'
 import type { McpAttachment } from './MousseMcpServer'
 
@@ -107,7 +108,12 @@ export function chatgptTokenCommand(endpoint: string, leaseId: string, cli?: Cli
   const script = cli ? undefined : standaloneChatgptTokenScript()
   if (script) return { command: process.execPath, args: [script, endpoint, leaseId], env: {} }
   const command = cli ?? defaultMousseCliCommand()
-  return { command: command.command, args: [...command.args, 'engine', 'chatgpt-token', endpoint, leaseId], env: { ...command.env } }
+  // Only the default Electron CLI command sets MOUSSE_CLI. Chromium reads the switches from the helper's own argv.
+  const defaultApp = (process as NodeJS.Process & { defaultApp?: boolean }).defaultApp
+  const switches = !cli && process.platform === 'linux' && command.env.MOUSSE_CLI === '1' && !defaultApp
+    ? HEADLESS_DISPLAY_SWITCHES
+    : []
+  return { command: command.command, args: [...command.args, ...switches, 'engine', 'chatgpt-token', endpoint, leaseId], env: { ...command.env } }
 }
 
 /**
@@ -192,7 +198,7 @@ export function isMousseServerTool(toolName: string): boolean {
  * Runtimes that decide per tool name use it; the server refuses the rest in any case (and `thread_create`'s kind
  * `thread`, which a read-only child lacks: its kind `subagent` is a reader's too).
  */
-export const READ_ONLY_MOUSSE_TOOLS: ReadonlySet<string> = new Set(['thread_read', 'thread_list', 'thread_search', 'thread_wait', 'queue_list', 'question_ask', 'question_withdraw', 'thread_create', 'continue_subagent', 'recall_subagent', 'request_answer', 'task_status', 'task_cancel', 'list_subagents', 'list_delegations', 'message_parent', 'computer_list', 'model_list', 'skill_list', 'skill_load', 'web_search', 'web_fetch', 'git_status', 'git_diff', 'theme_read', 'terminal_read', 'read_applet', 'running_list', 'tool_catalogue', ...PROFILER_TOOL_NAMES])
+export const READ_ONLY_MOUSSE_TOOLS: ReadonlySet<string> = new Set(['thread_read', 'thread_list', 'thread_search', 'thread_wait', 'queue_list', 'question_ask', 'question_withdraw', 'thread_create', 'continue_subagent', 'recall_subagent', 'request_answer', 'task_status', 'task_cancel', 'list_subagents', 'list_delegations', 'message_parent', 'computer_list', 'model_list', 'skill_list', 'skill_load', 'web_search', 'web_fetch', 'git_status', 'git_diff', 'theme_read', 'terminal_read', 'read_applet', 'running_list', 'tool_catalogue', 'view_chat_attachment', ...PROFILER_TOOL_NAMES])
 
 export type AcpMcpServer =
   | { name: string; type: 'http'; url: string; headers: Array<{ name: string; value: string }> }

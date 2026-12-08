@@ -229,7 +229,7 @@ describe('modelVariants', () => {
     })
     expect(inferModelBrand('composer-2-5', 'Composer 2.5')).toMatchObject({
       brandId: 'cursor',
-      brandLabel: 'Cursor'
+      brandLabel: 'Grok Build'
     })
     expect(inferModelBrand('gemini-3-flash', 'Gemini 3 Flash')).toMatchObject({
       brandId: 'google',
@@ -371,6 +371,13 @@ describe('reasoning levels each model reports', () => {
   it('runs a model without a chosen level at its reported default', () => {
     expect(resolveReasoning('codex', 'gpt-6.1-sol', codex).current).toBe('low')
     expect(getCurrentEffort('gpt-6.1-sol', codex, 'codex')).toBe('low')
+  })
+
+  it('never falls back to Ultracode: a model that lists only Ultracode runs at its agent default until Ultracode is picked', () => {
+    const solo = [{ id: 'solo', label: 'Solo', efforts: ['ultracode'], thinkingOff: false as const }]
+    expect(resolveReasoning('claude-subscription', 'solo', solo)).toMatchObject({ levels: ['ultracode'], current: undefined })
+    expect(getCurrentEffort('solo', solo, 'claude-subscription')).toBeUndefined()
+    expect(resolveReasoning('claude-subscription', 'solo:ultracode', solo).current).toBe('ultracode')
   })
 
   it('falls back to the default for a saved level the model does not offer', () => {

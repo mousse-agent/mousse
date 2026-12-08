@@ -752,8 +752,12 @@ html.platform-darwin .titlebar-left {
 }
 
 .surface-menu-state {
+  min-width: 0;
+  overflow: hidden;
   color: var(--ui-faint, var(--text-secondary));
   font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .surface-menu-row-label {
@@ -922,6 +926,7 @@ html.platform-darwin .titlebar-left {
   width: 16px;
   height: 16px;
   flex-shrink: 0;
+  color: var(--text-secondary);
 }
 
 .turn-edits-file-name {
@@ -1251,9 +1256,13 @@ html[data-chat-width='full'] .chat {
   text-overflow: ellipsis;
 }
 
-/* With a detail after it, the title keeps its width and the detail is the part that is cut. */
+/*
+ * With a detail after it, the title keeps its width and the detail is the part that is cut. On a narrow line the title
+ * is cut too, leaving the detail a short stub, so neither ever runs under the notice's buttons.
+ */
 .composer-notice-title:has(+ .composer-notice-detail) {
   flex: none;
+  max-width: calc(100% - 8px - min(6em, 35%));
 }
 
 /* A notice with a shorter title switches to it when the line is narrow. */
@@ -1790,8 +1799,8 @@ html[data-chat-width='full'] .chat {
 .model-picker-panel {
   display: flex;
   flex-direction: column;
-  min-width: min(340px, calc(100vw - 48px));
-  max-width: min(420px, calc(100vw - 48px));
+  min-width: min(380px, calc(100vw - 48px));
+  max-width: min(460px, calc(100vw - 48px));
   max-height: var(--floating-max-height, none);
   border: 1px solid var(--ui-line-strong);
   border-radius: var(--ui-menu-radius);
@@ -1941,9 +1950,9 @@ html[data-chat-width='full'] .chat {
 }
 
 .model-picker-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 2px;
   border-radius: var(--ui-menu-row-radius);
   transition: background 0.12s;
 }
@@ -1954,13 +1963,27 @@ html[data-chat-width='full'] .chat {
   background: var(--ui-hover);
 }
 
-/* The selected model is marked by a check on the right; hover and the keyboard highlight fill the row. */
+/* The selected model is marked by a check right after its name. The name keeps its room ahead of the
+   quiet extras after it, and is cut short only when it alone is wider than the row. */
+.model-picker-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .model-picker-row-check {
   display: inline-flex;
-  flex: 0 0 14px;
+  align-items: center;
   justify-content: center;
-  margin-left: 2px;
+  flex-shrink: 0;
   color: var(--text-primary);
+}
+
+.model-picker-row-check:empty {
+  display: none;
 }
 
 .model-picker-row-main {
@@ -1969,7 +1992,7 @@ html[data-chat-width='full'] .chat {
   gap: var(--ui-menu-row-x);
   flex: 1;
   min-width: 0;
-  padding: 4px 4px 4px var(--ui-menu-row-x);
+  padding: 4px 6px 4px var(--ui-menu-row-x);
   text-align: left;
   color: color-mix(in srgb, var(--text-primary) 80%, transparent);
 }
@@ -1987,21 +2010,23 @@ html[data-chat-width='full'] .chat {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
   color: var(--text-secondary);
 }
 
+/* One line: the name, then quiet extras (upstream source, provider, status) that give way first. */
 .model-picker-row-text {
   display: flex;
-  flex-direction: column;
-  gap: 1px;
+  align-items: baseline;
+  gap: 6px;
   min-width: 0;
   flex: 1;
 }
 
 .model-picker-row-title {
+  min-width: 0;
   font-size: 13px;
   font-weight: 400;
   line-height: 1.3;
@@ -2022,6 +2047,20 @@ html[data-chat-width='full'] .chat {
   font-size: 11.5px;
   color: var(--text-secondary);
   line-height: 1.25;
+}
+
+/* The upstream source a routing provider sends the model to ("openai"), muted and cut short when long. */
+.model-picker-row-upstream {
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-picker-row-subtitle {
+  overflow: hidden;
 }
 
 /* The instance name stays whole; its status gives way first. */
@@ -2147,42 +2186,45 @@ html[data-chat-width='full'] .chat {
   color: var(--ui-faint);
 }
 
-/* In a multi-brand provider's list, a model with no maker line keeps the height of its neighbours. */
-.model-picker-row.bare .model-picker-row-main {
-  min-height: 38px;
-}
-
-/* Shortcut hints and stars are quiet chrome: faint, no fill, no colour. */
+/* Shortcut hints are quiet filled tags (no border) flush right; stars only take space on hover, focus, or when favorited. */
 .model-picker-shortcut {
   flex-shrink: 0;
-  margin-left: 4px;
-  padding: 0 5px;
-  border: 1px solid var(--ui-line);
-  border-radius: 4px;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
   font-size: 11px;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
-  color: var(--ui-faint);
+  color: var(--text-secondary);
+  cursor: pointer;
 }
 
 .model-picker-star {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  margin-right: 4px;
+  width: 0;
+  height: 20px;
+  padding: 0;
+  margin-right: 0;
+  overflow: hidden;
   border-radius: var(--ui-menu-row-radius);
   color: var(--ui-faint);
   opacity: 0;
   flex-shrink: 0;
+  pointer-events: none;
   transition: opacity 0.12s, color 0.12s, background 0.12s;
 }
 
-.model-picker-row:is(:hover, .highlighted) .model-picker-star,
+.model-picker-row:hover .model-picker-star,
 .model-picker-star:focus-visible,
 .model-picker-star.active {
+  width: 22px;
+  margin-right: 4px;
+  color: var(--text-secondary);
   opacity: 1;
+  pointer-events: auto;
 }
 
 .model-picker-star:hover {
@@ -2486,6 +2528,89 @@ html[data-chat-width='full'] .chat {
   padding: 8px 10px 0;
   border-bottom: none;
   border-radius: 12px 12px 0 0;
+}
+
+/* The message the next one replies to (#1049): one line above the text box, tinted as the git card's next step. */
+.composer-reply {
+  padding: 8px 8px 0;
+}
+
+.composer-reply-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 3px 0 8px;
+  border-radius: var(--ui-row-radius);
+  background: rgba(var(--accent-rgb), 0.15);
+  color: var(--accent-hover, var(--accent));
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.composer-reply-bar:has(button.composer-reply-quote:hover) {
+  background: rgba(var(--accent-rgb), 0.2);
+}
+
+.composer-reply-bar:has(.composer-reply-quote:focus-visible) {
+  background-image: var(--ui-focus-layer);
+}
+
+.composer-reply-quote {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.composer-reply-quote {
+  cursor: pointer;
+}
+
+.composer-reply-quote:focus-visible {
+  outline: none;
+}
+
+.composer-reply-icon {
+  flex: none;
+}
+
+.composer-reply-text {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-reply-cancel {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--ui-row-radius) - 2px);
+  background: transparent;
+  color: currentColor;
+  cursor: pointer;
+}
+
+.composer-reply-cancel:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.composer-reply-cancel:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
 }
 
 /* What an attached image's preparation came to: one short line on a tinted background (details in its tooltip). */
@@ -4663,6 +4788,12 @@ div.files-asset-preview { display: grid; place-items: center; overflow: auto; pa
 .files-text-preview { flex: 1; min-height: 0; overflow: auto; padding: 28px clamp(24px, 6vw, 72px); color: var(--text-primary); background: var(--terminal-bg); }
 .files-text-preview > :first-child { margin-top: 0; }
 .files-text-preview > :last-child { margin-bottom: 0; }
+/* A Markdown preview with reading choices: side margins, a text size that scales each block (code, tables and
+   images too) while the margins stay put, and long code lines that wrap. */
+.markdown-reading > .files-text-preview { padding-inline: var(--markdown-reading-margin, clamp(24px, 6vw, 72px)); }
+.markdown-reading > .files-text-preview > * { zoom: var(--markdown-reading-zoom, 1); }
+.markdown-reading.wrap pre,
+.markdown-reading.wrap pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .files-editor-empty,
 .file-tree-empty {
@@ -6842,6 +6973,12 @@ html[data-theme='high-contrast'] .composer-input::placeholder {
 }
 .pasted-text-preview-body:focus-visible { outline: none; }
 .modal-body > .pasted-text-preview-cut { margin: 12px 0 0; color: var(--text-tertiary, var(--text-secondary)); font-size: 12px; }
+/* A file a reply of another computer's thread hands over, opened read-only from its chip. */
+.handed-file-viewer-state { margin: 0 0 12px; color: var(--text-secondary); font-size: 12.5px; }
+.modal-footer > .handed-file-save { gap: 6px; padding: 0 12px 0 10px; }
+.handed-file-viewer-image { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; object-fit: contain; }
+/* Its text as the Files panel shows it (code, or rendered Markdown), in a box the editor fills. */
+.handed-file-viewer-text { display: flex; flex-direction: column; height: min(70vh, 640px); min-height: 0; }
 
 /* The private card an agent's secret request puts above the composer (#595); it shares the question card's surface. */
 .secret-request-meta {
@@ -7129,3 +7266,5 @@ html[data-theme='high-contrast'] .composer-input::placeholder {
   max-width: 640px;
   box-shadow: var(--ui-dialog-edge);
 }
+.handed-file-save-ring circle:last-child { transition: stroke-dashoffset 150ms linear; }
+@media (prefers-reduced-motion: reduce) { .handed-file-save-ring circle:last-child { transition: none; } }

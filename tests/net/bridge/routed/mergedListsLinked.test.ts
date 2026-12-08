@@ -151,7 +151,7 @@ describe('another computer’s lists over a real link', () => {
               (event) => event.type === 'activity' && event.threadId === t.qualified(thread.id)
             )
             .map((event) => event.data.state)
-        ).toEqual(['completed']),
+        ).toEqual(['waiting', 'completed']),
       { timeout: 20_000 }
     )
   }, 90_000)
@@ -327,6 +327,8 @@ describe('another computer’s lists over a real link', () => {
     // Archived again, a window's confirmed delete removes it on the computer that runs it.
     await t.dispatch('threads.archive', { threadId, archived: true })
     await t.dispatch('threads.delete', { threadId, discard: true })
+    // It answers once the thread is in the trash there; that computer's storage cleanup removes it right after.
+    await t.owner.storageCleanup.deletesSettled()
     expect(t.owner.threads.getThread(thread.id)).toBeUndefined()
     expect(t.owner.threads.lifecycleStore.get(thread.id)?.state).toBe('purged')
   }, 90_000)

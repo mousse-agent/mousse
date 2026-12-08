@@ -8,8 +8,6 @@ import type { MonitorEnd, MonitorEventPayload, MonitorKind } from '../run/types'
 export {
   MONITOR_BATCH_MAX_MS,
   MONITOR_BATCH_MS,
-  MONITOR_CHATTY_EVENTS_PER_MINUTE,
-  MONITOR_CHATTY_NOTICES_PER_MINUTE,
   MONITOR_CONNECT_TIMEOUT_MS,
   MONITOR_EVENT_CHARS,
   MONITOR_EXIT_DRAIN_MS,
@@ -29,7 +27,7 @@ export {
  * - a `keep_working` hold: nothing runs, the thread only shows as Working until it ends.
  *
  * Each one keeps its thread Working while it runs, and its end always reaches the agent as a notice: the script exited
- * or the socket closed (with the code), it could not start, its time ran out, it printed too much, the agent stopped
+ * or the socket closed (with the code), it could not start, its time ran out, the agent stopped
  * it, its thread was stopped, or the daemon restarted (told on the next start, from a small record kept per profile).
  * A hold ends quietly unless its time runs out. Notices go to the thread's inbox (`post`), the path agents' notes take.
  * Every limit is named; nothing caps how many run at once. The processes, sockets, batches and output are the shared
@@ -104,6 +102,11 @@ export interface ThreadMonitorsDeps {
   env: () => NodeJS.ProcessEnv
   /** The shared background jobs; tests and a lone caller get their own. */
   jobs?: BackgroundJobService
+  /**
+   * The longest a background command may run, in minutes, read at each start (Settings → Agents → Guardrails);
+   * `Infinity` for no limit. Absent: `BACKGROUND_MAX_MINUTES`.
+   */
+  backgroundMaxMinutes?: () => number
   spawn?: (command: string, options: SpawnOptions) => ChildProcess
   connect?: (url: string) => MonitorSocket
   kill?: (pid: number, signal: NodeJS.Signals) => void
@@ -217,7 +220,7 @@ export class ThreadMonitors {
     if (!command) throw new MonitorInputError('A command is required.')
     if (command.length > MONITOR_COMMAND_CHARS) throw new MonitorInputError(`Keep command to ${MONITOR_COMMAND_CHARS} characters.`)
     if (!input.cwd) throw new MonitorInputError('background_run needs a project folder, and this thread has none.')
-    const minutes = monitorMinutes(input.timeoutMinutes, BACKGROUND_DEFAULT_MINUTES, BACKGROUND_MAX_MINUTES)
+    const minutes = monitorMinutes(input.timeoutMinutes, BACKGROUND_DEFAULT_MINUTES, this.deps.backgroundMaxMinutes?.() ?? BACKGROUND_MAX_MINUTES)
     return this.start({ threadId: input.threadId, kind: 'background', description, command, cwd: input.cwd, minutes }, input.requestKey)
   }
 

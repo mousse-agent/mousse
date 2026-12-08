@@ -316,7 +316,7 @@ describe('the Thread titles row reads the cached title listing', () => {
   })
 
   it("a model whose request runs as another names that model in its row's tooltip", async () => {
-    const GROK = { id: 'grok', instanceId: 'grok', label: 'Grok', models: [{ id: 'default', label: 'Agent default', title: { state: 'held', route: 'grok:direct', runsAs: 'grok-4.7' } }] } as LlmProviderOption
+    const GROK = { id: 'grok', instanceId: 'grok', label: 'Grok', models: [{ id: 'default', label: 'Agent default', title: { state: 'held', route: 'pi:direct', runsAs: 'grok-4.7' } }] } as LlmProviderOption
     // One provider: the menu shows a single list, with no rail to choose from.
     const { row } = await show({ llmProviders: [GROK] })
     await act(async () => row.querySelector<HTMLButtonElement>('#agents-title-model')!.click())
@@ -335,5 +335,78 @@ describe('the Thread titles row reads the cached title listing', () => {
     // Haiku chosen since: the listing read before still describes the old choice.
     const later = await show(listing, { llmProvider: 'claude-subscription', instanceId: 'claude', model: 'haiku' })
     expect(later.row.textContent).not.toContain("can't name threads")
+  })
+
+  it('picks a title model in one click with no reasoning column and saves no effort', async () => {
+    const CODEX = {
+      id: 'codex', instanceId: 'codex', label: 'Codex',
+      models: [{ id: 'gpt-6.2-sol', label: 'GPT 6.2 Sol', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', title: { state: 'held', route: 'codex:direct' } }]
+    } as LlmProviderOption
+    const onUpdate = vi.fn(async () => {})
+    const getTitleOptions = vi.fn(async () => ({ llmProviders: [CODEX] }))
+    mousse.mousse = { settings: { getTitleOptions } }
+    const settings = getDefaultSettings()
+    await act(async () => root.render(createElement(AgentsSettings, {
+      settings: { ...settings, title: { ...settings.title, llmProvider: 'codex', instanceId: 'codex', model: 'gpt-6.2-sol', effort: 'medium' } },
+      options: { ...OPTIONS, llmProviders: [CODEX] },
+      updateSettings: onUpdate
+    })))
+    const button = host.querySelector<HTMLButtonElement>('#agents-title-model')!
+    // No effort level shown on the button.
+    expect(button.getAttribute('aria-label')).toBe('Thread title model: GPT 6.2 Sol')
+    await act(async () => button.click())
+    // No reasoning column in Thread titles.
+    expect(document.querySelector('.model-picker-run-settings')).toBeNull()
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((entry) => entry.textContent?.includes('GPT 6.2 Sol'))!
+    await act(async () => option.click())
+    expect(onUpdate).toHaveBeenCalledWith({ title: { instanceId: 'codex', llmProvider: 'codex', model: 'gpt-6.2-sol', mode: 'auto' } })
+    // Picker closes right after choosing the model.
+    expect(document.querySelector('[role="listbox"]')).toBeNull()
+  })
+
+  it('hides other providers\' unavailable rows inside a selected provider tab, and shows them when searching', async () => {
+    const CODEX = {
+      id: 'codex', instanceId: 'codex', label: 'Codex',
+      models: [{ id: 'gpt-6.2-sol', label: 'GPT 6.2 Sol', title: { state: 'held', route: 'codex:direct' } }]
+    } as LlmProviderOption
+    const entries = [OFF]
+    const { row } = await show({ llmProviders: [CLAUDE, CODEX], titleListing: { entries } })
+    await act(async () => row.querySelector<HTMLButtonElement>('#agents-title-model')!.click())
+    // Two providers -> rail tab is active, so unrelated unavailable entries do not appear under it.
+    expect(document.querySelectorAll('[role="option"][aria-disabled="true"]')).toHaveLength(0)
+    // Searching shows matching unavailable entries.
+    const search = document.querySelector<HTMLInputElement>('.model-picker-search-field input')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(search, 'Turned-off')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const disabled = [...document.querySelectorAll<HTMLElement>('[role="option"][aria-disabled="true"]')].map((option) => option.title)
+    expect(disabled).toEqual(['Turned-off agent is turned off.'])
+  })
+})
+
+describe('explicit title model uses lowest effort by default', () => {
+  const messages = [{ id: 'm1', role: 'user', content: 'Fix the OAuth callback retries in the login flow', timestamp: 1 }] as ChatMessage[]
+
+  it('fills in the model\'s lowest reasoning effort when no effort is saved, and keeps an explicit effort', async () => {
+    const run = async (savedEffort?: string) => {
+      const settings = { ...getDefaultSettings(), title: { llmProvider: 'codex', model: 'gpt-6.2-sol', instanceId: 'codex', ...(savedEffort ? { effort: savedEffort } : {}) } }
+      const oneShot = vi.fn(async (_request: OneShotRequest) => ({ text: 'Fix OAuth retries' }))
+      const orch = Object.assign(Object.create(OrchestratorService.prototype), {
+        settingsStore: { get: () => settings },
+        harness: {
+          oneShot,
+          resolveStored: () => ({ instanceId: 'codex', model: 'gpt-6.2-sol' }),
+          instanceMap: { get: () => ({ driver: 'codex' }) },
+          catalog: { models: () => [{ id: 'gpt-6.2-sol', label: 'GPT 6.2 Sol', capabilities: { efforts: ['low', 'medium', 'high'], images: false } }] }
+        },
+        threadScope: () => undefined
+      }) as OrchestratorService
+      await orch.generateThreadTitle(messages, 't1')
+      return oneShot.mock.calls[0]![0].selection.effort
+    }
+    expect(await run()).toBe('low')
+    expect(await run('high')).toBe('high')
   })
 })

@@ -160,6 +160,17 @@ describe('MCP relay at turn start', () => {
     expect(s.credentials.resolve(tokens[0])).not.toHaveProperty('relay')
   })
 
+  it('tells threads to load listed Mousse tools on demand and names the tools for common requests', () => {
+    const instructions = sessionInstructions({ mcp: true })
+    expect(instructions).toMatch(/listed Mousse tool.*load its schema.*ToolSearch.*use it/i)
+    expect(instructions).toMatch(/track.*thread.*task_list.*task_create.*task_update/i)
+    expect(instructions).toMatch(/recurring.*schedule_create/i)
+    expect(instructions).toMatch(/one-shot.*wake/i)
+    expect(instructions).toMatch(/watch.*monitor_start/i)
+    expect(instructions).toMatch(/notify applies only to threads.*bots.*done notice/i)
+    expect(instructions).toMatch(/owner's bots.*thread_send.*bot:<name>.*tagged in this thread or not/i)
+  })
+
   it('the session text gains one sentence for the relay, and stays the same without it', () => {
     const plain = sessionInstructions({ mcp: true, appletGuidance: 'APPLETS' })
     expect(plain).toBe(`${LAST_REPLY_SESSION_INSTRUCTION}\n\n${mousseOrchestrationInstructions()}\n\nAPPLETS`)

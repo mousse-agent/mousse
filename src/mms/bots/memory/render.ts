@@ -143,8 +143,10 @@ export function usedTokens(entries: readonly Pick<BotMemoryEntry, 'text'>[]): nu
   return entries.reduce((sum, entry) => sum + estimateTokens(entry.text ?? ''), 0)
 }
 
+/** "core 1,241/2,000 (owner 597/600)": owner entries have their own cap inside core, so the bot sees when it is near full. */
 export function coreGauge(active: readonly Pick<BotMemoryEntry, 'kind' | 'text'>[]): string {
-  return memoryGauge('core', usedTokens(active.filter((entry) => entry.kind !== 'run_note')), BOT_CORE_MEMORY_TOKENS)
+  const core = memoryGauge('core', usedTokens(active.filter((entry) => entry.kind !== 'run_note')), BOT_CORE_MEMORY_TOKENS)
+  return `${core} (${memoryGauge('owner', usedTokens(active.filter((entry) => entry.kind === 'owner')), BOT_MEMORY_CAPS.owner)})`
 }
 
 export function runNotesGauge(active: readonly Pick<BotMemoryEntry, 'kind' | 'text'>[]): string {

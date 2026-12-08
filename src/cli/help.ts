@@ -43,7 +43,8 @@ Global options:
   --api-key <key>             With --provider: replace the saved key of that added model provider
                               (shared by every profile on this device). Add one with config providers
   -c, --continue              Continue the most recent thread session
-  --session <id>              Use a specific thread/session id
+  --session <id>              Use a specific thread/session id. A thread on another of your
+                              computers is named <computer id>:<thread id>
   --home <dir>                MOUSSE_HOME directory (default: ~/.mousse)
   --profile <id|slug>         Bind this invocation to a profile (providers stay shared)
   -v, --version               Show version (with --json, also contract versions)
@@ -53,7 +54,8 @@ Interactive chat (default on a TTY without -p):
   Ongoing transcript + input (pi-style TUI when pi-tui is available).
   Messages while busy stack FIFO. Ctrl+C stops a turn; twice or /exit quits.
 
-  /threads [id|index|name]    List or select a thread (history preserved)
+  /threads [id|index|name]    List or select a thread (history preserved); other computers'
+                              threads are listed by <computer id>:<thread id>
   /thread …                   Alias of /threads
   /models [name]              List or switch models (* marks current)
   /model [name]               Same as /models
@@ -99,7 +101,7 @@ export const AUTOMATION_HELP = `Usage ("schedule" is an alias of "automation"):
   mousse-cli automation add --name <name> --prompt <text> --manual
   mousse-cli automation remove <id>
   mousse-cli automation run <id|name>   An automation's id, or the name of one with a CLI trigger
-  mousse-cli automation extend <id> [--days 7]   Give an automation an agent added more time (default 7 days; Settings → Agent access sets it)
+  mousse-cli automation extend <id> [--days 7]   Give an automation an agent added more time (default 7 days)
   mousse-cli automation enable <id>
   mousse-cli automation disable <id>
   mousse-cli automation webhook enable <id> [--port <port>]   (on a job that has one, --port moves the listener)
@@ -186,6 +188,9 @@ export const THREAD_ACTION_HELP = `Usage:
   mousse-cli fork --session <thread> --action <action> [--name <name>]
   mousse-cli operation abort <operation> --session <thread>
   mousse-cli operation recover --session <thread>
+
+A thread on another of your computers is named <computer id>:<thread id>; that computer does the
+action, with its own checks.
 `
 
 export const CONFIG_HELP = `Usage:
@@ -319,7 +324,7 @@ export function commandHelp(command: string): string | null {
 
 export const APPROVALS_HELP = `Usage:
   mousse-cli approvals [--thread <id>]
-  mousse-cli approvals answer <requestId> <optionId> [--feedback <text>]
+  mousse-cli approvals answer <requestId> <optionId> [--thread <id>] [--feedback <text>]
   mousse-cli approvals rules <threadId>
   mousse-cli approvals reset <threadId> [ruleId]
 
@@ -331,6 +336,9 @@ A request may offer the option allow_always ("Always for this thread"): answer i
 this exact request again, in this thread only, without asking. Other commands, folders and tools still
 ask, and the rule is ignored while the thread's permission mode is stricter than when it was made.
 "rules" lists a thread's rules; "reset" revokes one (by the start of its id) or all of them.
+
+Without --thread, only this computer's requests are listed and answered. For a thread on another of
+your computers, give --thread <computer id>:<thread id>: that computer lists and answers them.
 `
 
 export const BOTS_HELP = `Usage:
@@ -510,6 +518,8 @@ export const BRIDGE_HELP = `Usage:
   mousse-cli bridge nodes
   mousse-cli bridge revoke <node-id>
   mousse-cli bridge rename <node-id> <name>
+  mousse-cli bridge nickname <node-id>|self <name>|--clear
+  mousse-cli bridge nicknames
   mousse-cli bridge block <node-id>
   mousse-cli bridge unblock <node-id>
   mousse-cli bridge connect <node-id>
@@ -552,6 +562,10 @@ connected here gets nothing from it, and two computers open no session until eac
 other. Disconnect ends the device's streams and editor connections here; what it started runs on.
 caps settings is "works on threads"; it is refused for a device not known to be a computer.
 revoke and rename require the nod_ identifier shown by bridge nodes.
+nickname gives a device a name on this computer only (self is this computer): this computer's
+windows and CLI show it in place of the device's own name, which stays the same on the list and on
+your other computers. It works on any computer. --clear goes back to the device's own name.
+nicknames lists the names given here.
 An invite without --caps is for another computer: read, chat, write and settings
 ("works on threads"). Name --caps read,chat,write for a device that should not.
 bridge nodes also reports each device's version, the route in use, every known

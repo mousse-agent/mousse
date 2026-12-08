@@ -48,8 +48,12 @@ describe('resource error boundary and frozen purge recovery', () => {
       // The actual purge ownership, ledger, protocol and subsequent removal run.
       const remove = vi.spyOn(f.services.lifecycle.cleanup as unknown as { remove: (...args: unknown[]) => Promise<void> }, 'remove')
         .mockRejectedValueOnce(Object.assign(new Error(raw), { code: 'EBUSY' }))
-      // The app's delete: it reaches the purge, whose first removal fails.
-      const failure = await client.request('threads.delete', { threadId: thread.id }).catch((error) => error)
+      // The app's delete answers once the thread is in the trash; the purge that follows fails at its first removal.
+      const purge = vi.spyOn(f.services.lifecycle.cleanup, 'purge')
+      await client.request('threads.delete', { threadId: thread.id })
+      await f.services.storageCleanup.deletesSettled()
+      const failure = await purge.mock.results[0]!.value.catch((error: unknown) => error)
+      purge.mockRestore()
       expect(failure).toMatchObject({ code: 'resource_purge_io_error',
         errorInfo: { category: 'conflict', retryable: false }, details: { code: 'EBUSY' } })
       expect(failure.message).toMatch(/locked|permission/)
@@ -67,6 +71,7 @@ describe('resource error boundary and frozen purge recovery', () => {
       await expect(f.services.restoreThread(thread.id)).rejects.toMatchObject({ code: 'unavailable', message: 'Cannot restore a purge-started task' })
       // Delete again resumes the same frozen ledger.
       await client.request('threads.delete', { threadId: thread.id })
+      await f.services.storageCleanup.deletesSettled()
       const complete = f.services.threads.lifecycleStore.require(thread.id)
       expect(complete.state).toBe('purged')
       expect(complete.purge).toMatchObject({ operationId: pending.purge!.operationId, digest: pending.purge!.digest,

@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { realpathSync } from 'node:fs'
 import type { BotManifest, BotThreadSpec } from '../../../shared/bots/personal/definition'
 import { BOT_OFFER_TOOL } from '../../../shared/bots/personal/offers'
-import { BOT_APP_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, BOT_RETIRED_APP_TOOLS, BOT_APPLET_TOOL, BOT_READ_APPLET_TOOL, BOT_PREVIEW_APPLET_TOOL, BOT_CARD_TOOL, BOT_FILE_TOOLS, BOT_REPORT_BUG_TOOL, BOT_GROUP_PERMISSIONS, BOT_MESSAGE_TOOLS, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_COMPUTER_REQUEST_TOOL, BOT_COMPUTER_TOOLS, BOT_IMAGE_TOOL, BOT_BROWSER_TOOLS, BOT_MCP_LIST_TOOL, BOT_PROFILE_TOOL, BOT_RUNNING_TOOL, BOT_PROFILER_CHAT_TOOLS, BOT_PROFILER_TOOLS, BOT_QUICK_ACTION_TOOLS, BOT_SCHEDULE_ACT_TOOLS, BOT_SCHEDULE_READ_TOOLS, BOT_SECRET_TOOLS, BOT_TASK_TOOLS, BOT_THEME_TOOLS, BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, BOT_WORK_TOOLS, BOT_OWNER_NAME_TOOL, canonicalManifest, intersectManifest, narrowManifest, BOT_SUBAGENT_APP_TOOLS, BOT_SUBAGENT_TOOLS } from '../../../shared/bots/personal/manifest'
+import { BOT_APP_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, BOT_RETIRED_APP_TOOLS, BOT_APPLET_TOOL, BOT_READ_APPLET_TOOL, BOT_PREVIEW_APPLET_TOOL, BOT_ATTACH_TOOL, BOT_CARD_TOOL, BOT_FILE_TOOLS, BOT_REPORT_BUG_TOOL, BOT_GROUP_PERMISSIONS, BOT_MESSAGE_TOOLS, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_COMPUTER_REQUEST_TOOL, BOT_COMPUTER_TOOLS, BOT_IMAGE_TOOL, BOT_BROWSER_TOOLS, BOT_MCP_LIST_TOOL, BOT_PROFILE_TOOL, BOT_RUNNING_TOOL, BOT_PROFILER_CHAT_TOOLS, BOT_PROFILER_TOOLS, BOT_QUICK_ACTION_TOOLS, BOT_SCHEDULE_ACT_TOOLS, BOT_SCHEDULE_READ_TOOLS, BOT_SECRET_TOOLS, BOT_THEME_TOOLS, BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, BOT_WORK_TOOLS, BOT_OWNER_NAME_TOOL, canonicalManifest, intersectManifest, narrowManifest, BOT_SUBAGENT_APP_TOOLS, BOT_SUBAGENT_TOOLS } from '../../../shared/bots/personal/manifest'
 import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from '../../../shared/bots/personal/catalogue'
 import { BOT_MEMORY_TOOLS } from '../../../shared/bots/personal/memory'
 import { BOT_ITEM_TOOLS } from '../../../shared/bots/personal/items'
@@ -68,6 +68,8 @@ export interface BotPermissions {
    * through `use_tool`. Absent: no catalogue (a consult, a subagent).
    */
   catalogue?: 'search' | 'use_tool'
+  /** How the main turn is prompted (`BotPromptProfile`): `compact` only; absent is `full`. */
+  promptProfile?: 'compact'
 }
 
 export interface CompileInput {
@@ -137,11 +139,6 @@ export interface CompileInput {
      * `create_quick_action`. Absent: none (a consult; a subagent never has them).
      */
     owner?: boolean
-    /**
-     * The task list of the turn's own thread (`BOT_TASK_TOOLS`): always on, on main turns and subagents. Absent: none (a
-     * consult).
-     */
-    tasks?: boolean
     /** `make_image` (#1088): the owner picked a model in Runs on's Images row. Chat and work alike; never a consult or a subagent. */
     images?: boolean
     /** `publish_applet`, `read_applet` and `preview_applet`: a main turn, chat or work, publishes and reads applets; they need no permission. Never a consult. */
@@ -154,6 +151,11 @@ export interface CompileInput {
     /** Work (including a reminder's work) and a scheduled run may park on time or events (`BOT_TURN_KINDS`). */
     workWaiting?: boolean
     /**
+     * A run's main turn may hand a job to separate work (`work_start`) where its start allows (`BOT_TURN_KINDS`). The
+     * chat has it as its front desk.
+     */
+    workStart?: boolean
+    /**
      * A run's main turn sets reminders (`remind`) and, with `watcherStart`, starts background commands (`watch_start`),
      * detached: the run never waits for them. The chat has them as its front desk.
      */
@@ -163,10 +165,12 @@ export interface CompileInput {
      * the runtime has no tool search of its own (Codex, Pi). Never a consult or a subagent.
      */
     catalogue?: 'search' | 'use_tool'
+    /** How the main turn is prompted (`BotPromptProfile`): `compact` only; absent is `full`. */
+    promptProfile?: 'compact'
     /**
      * This turn is one of a run's subagents: it holds what its work holds of the built-ins, files, MCP tools and skills,
      * and of the app tools what a thread's subagent may use (`subagentManifest`): the web, the browser, and, as `threads`,
-     * `profiler`, `tasks` and `subagents` here say, the owner's threads, the profiler, its task list and subagents of its
+     * `profiler` and `subagents` here say, the owner's threads, the profiler and subagents of its
      * own. Every other bot tool is left out whatever the rest of `botTools` says: no asks, memory, schedules, reminders,
      * pictures, work or secrets.
      */
@@ -221,11 +225,11 @@ export function compileBotThread(input: CompileInput): CompileResult {
   // name gives the tool it was renamed to; the stored grant and its digest stay as approved.
   const held = { ...narrowed, appTools: narrowed.appTools.filter((tool) => !BOT_RETIRED_APP_TOOLS.has(tool)).map(canonicalGrantName) }
   // A subagent is the work, never more: what the work holds, less what is the bot's alone, and none of the bot's tools
-  // but what a thread's subagent may use (the owner's threads, the profiler, its task list, subagents of its own) and
+  // but what a thread's subagent may use (the owner's threads, the profiler, subagents of its own) and
   // what its work shows and says (cards, and messages to the owner's other bots where its work sends them).
   const subagent = input.botTools?.subagent === true
   const own = subagent ? undefined : input.botTools
-  const shared = subagent ? { threads: input.botTools?.threads, profiler: input.botTools?.profiler, tasks: input.botTools?.tasks, subagents: input.botTools?.subagents, cards: input.botTools?.cards, bots: input.botTools?.bots } : own
+  const shared = subagent ? { threads: input.botTools?.threads, profiler: input.botTools?.profiler, subagents: input.botTools?.subagents, cards: input.botTools?.cards, bots: input.botTools?.bots } : own
   const manifest = subagent ? subagentManifest(held) : own?.frontDesk ? frontDeskManifest(held) : held
   // Checked again here, so a grant stored before a tool was refused can never widen later.
   const refusedApp = manifest.appTools.find((tool) => !BOT_APP_TOOLS.has(tool))
@@ -290,11 +294,11 @@ export function compileBotThread(input: CompileInput): CompileResult {
     // bound service's read is a quick call: the chat makes it too, within its budgets.
     ...(secrets ? BOT_SECRET_TOOLS.filter((tool) => tool !== 'secret_run' || manifest.tools.includes('shell')) : []),
     ...(quickActions ? BOT_QUICK_ACTION_TOOLS : []),
-    ...(shared?.tasks ? BOT_TASK_TOOLS : []),
     ...(skills.length || allSkills ? ['skill_list', 'skill_load'] : []),
     ...(own?.escalate ? ['permission_ask'] : []),
     ...(own?.consult ? ['consult'] : []),
     ...(own?.workWaiting ? ['work_wait'] : []),
+    ...(!own?.frontDesk && own?.workStart ? ['work_start'] : []),
     ...(own?.scheduled ? ['schedule_done'] : []),
     // Always on, like memory: the listing of the owner's MCP servers, so the bot can ask for the right one, and its own
     // profile, so it can say who it is and what it holds.
@@ -310,7 +314,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
     ...(own?.viewAttachments ? [BOT_CHAT_ATTACHMENT_TOOL] : []),
     ...(!own?.frontDesk && own?.timers ? ['remind', ...(own.watcherStart ? ['watch_start'] : [])] : []),
     ...(own?.images ? [BOT_IMAGE_TOOL] : []),
-    ...(own?.applets ? [BOT_APPLET_TOOL, BOT_READ_APPLET_TOOL, BOT_PREVIEW_APPLET_TOOL] : []),
+    ...(own?.applets ? [BOT_APPLET_TOOL, BOT_READ_APPLET_TOOL, BOT_PREVIEW_APPLET_TOOL, BOT_ATTACH_TOOL] : []),
     ...(own?.questions ? [BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL, ...(own.frontDesk ? [BOT_QUESTION_ANSWER_TOOL] : [])] : []),
     ...(shared?.cards ? [BOT_CARD_TOOL, BOT_REPORT_BUG_TOOL] : []),
     ...(shared?.bots ? BOT_MESSAGE_TOOLS : []),
@@ -347,6 +351,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
       ...(secrets ? { secrets: true as const } : {}),
       ...(quickActions ? { quickActions: true as const } : {}),
       ...(own?.catalogue ? { catalogue: own.catalogue } : {}),
+      ...(own?.catalogue && own.promptProfile === 'compact' ? { promptProfile: 'compact' as const } : {}),
       workspace: files !== undefined ? { roots: [], access: 'read', writeRoots: [], scratch, files } : null
     }
   }

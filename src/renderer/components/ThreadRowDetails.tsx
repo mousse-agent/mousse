@@ -10,6 +10,7 @@ import { useThreadBranch } from '../hooks/useThreadBranch'
 import { useAppStore } from '../stores/appStore'
 import { ProjectIcon } from './ProjectIcon'
 import { ThreadPullRequestCount } from './ThreadRowExtras'
+import { ThreadBotFacesView, useThreadBots } from './ThreadBotFaces'
 import { canonicalModelName, shortModelName } from '../../shared/modelNames'
 import type { InstanceSnapshot } from '../../shared/harness/status'
 import type { ThreadPullRequestSummary } from '../../shared/pullRequests'
@@ -62,7 +63,12 @@ export function ThreadModelIcon({ thread, fallback = null }: { thread: ModelThre
   )
 }
 
-type LineThread = Pick<Thread, 'projectId' | 'node' | 'offline' | 'notShared' | 'worktreeEnabled' | 'modelOverride'>
+type LineThread = Pick<Thread, 'projectId' | 'node' | 'offline' | 'notShared' | 'worktreeEnabled' | 'modelOverride'> & Partial<Pick<Thread, 'startedByBot' | 'answeredAs'>>
+
+/** The " · " between the computer and the bots' faces after it. */
+function FacesSep() {
+  return <span className="thread-bot-faces-sep" aria-hidden="true">·</span>
+}
 
 /** What a thread's lower line names first: its branch, the computer it runs on, or both (the computer on a line of its own). */
 export type ThreadLineShows = 'branch' | 'device' | 'both'
@@ -84,15 +90,13 @@ function ThreadDevice({ thread }: { thread: Pick<Thread, 'node' | 'offline' | 'n
 /**
  * A thread's lower line, on a Projects tree row and a Threads tab card alike: its pull requests, then `end` (a tree
  * row's time) and its model's logo, after what `shows` names:
- * - `branch`: the computer it runs on (when another) and its branch, with the branch icon when the thread has a
- *   worktree of its own;
- * - `device`: the computer it runs on, this one by name too (a project on several computers); the branch is in the
- *   row's hover card;
+ * - `branch`: the computer it runs on (when another);
+ * - `device`: the computer it runs on, this one by name too (a project on several computers);
  * - `both`: the computer on a line of its own, then the branch line.
  *
- * A branch line with nothing of its own (no Git, no other computer, no pull request) is marked `data-single`, so a
- * tree row puts what is left on its title's line, and with `hideEmpty` (a card, whose logo sits on its top line) it
- * shows nothing.
+ * The line never names the branch; the row's hover card does. A branch line with nothing of its own (no other
+ * computer, no bots, no pull request) is marked `data-single`, so a tree row puts what is left on its title's line,
+ * and with `hideEmpty` (a card, whose logo sits on its top line) it shows nothing.
  */
 export function ThreadBranchLine({ thread, threadId, pullRequests, end, wordy = false, model = true, hideEmpty = false, shows = 'branch', className }: {
   thread: LineThread
@@ -108,8 +112,10 @@ export function ThreadBranchLine({ thread, threadId, pullRequests, end, wordy = 
   shows?: ThreadLineShows
   className: string
 }) {
-  // None in a project without Git (or another computer's).
-  const branch = useThreadBranch(thread, threadId)
+  // The bots engaging with it, right after the computer (at the line's start when no computer is shown).
+  const bots = useThreadBots(thread, threadId)
+  const faces = bots.length > 0 ? <ThreadBotFacesView bots={bots} /> : null
+  const afterComputer = faces && <><FacesSep />{faces}</>
   const tail = (
     <>
       <ThreadPullRequestCount pullRequests={pullRequests} />
@@ -120,20 +126,19 @@ export function ThreadBranchLine({ thread, threadId, pullRequests, end, wordy = 
   if (shows === 'device') {
     return (
       <span className={className}>
-        <span className="threads-sidebar-branch"><ThreadDevice thread={thread} /></span>
+        <span className="threads-sidebar-branch"><ThreadDevice thread={thread} />{afterComputer}</span>
         {tail}
       </span>
     )
   }
   const withComputer = shows === 'branch' && !!thread.node
-  const single = !wordy && !withComputer && !branch?.branch && pullRequests.length === 0
+  const single = !wordy && !withComputer && !(shows === 'branch' && faces) && pullRequests.length === 0
   const branchLine = single && hideEmpty ? null : (
     <span className={className} data-single={single || undefined}>
       {!single && (
         <span className="threads-sidebar-branch">
           {withComputer && <ThreadComputerBadge thread={thread} withName tooltip={false} className="threads-sidebar-card-device" />}
-          {branch?.worktree && <GitBranch size={11} strokeWidth={2} className="threads-sidebar-branch-icon" aria-label="Own worktree" />}
-          {branch?.branch && <span className="threads-sidebar-branch-name">{branch.branch}</span>}
+          {shows === 'branch' && (withComputer ? afterComputer : faces)}
         </span>
       )}
       {tail}
@@ -143,7 +148,7 @@ export function ThreadBranchLine({ thread, threadId, pullRequests, end, wordy = 
   return (
     <>
       <span className={className}>
-        <span className="threads-sidebar-branch"><ThreadDevice thread={thread} /></span>
+        <span className="threads-sidebar-branch"><ThreadDevice thread={thread} />{afterComputer}</span>
       </span>
       {branchLine}
     </>

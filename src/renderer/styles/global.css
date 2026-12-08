@@ -40,10 +40,9 @@
   --an-tool-background: #242832;
   --an-tool-border-color: rgba(255,255,255,0.10);
   --an-tool-color: #f0f0f0;
-  /* The running shimmer (agent-ui.css): the label rests in the muted colour and a band of the foreground sweeps it.
-     Without these it fell back to agent-ui's light-theme subtle grey, about the muted colour itself, so the band
-     could not be seen. A theme's own muted and foreground colours carry through. */
-  --an-shimmer-base: var(--an-foreground-muted);
+  /* The running shimmer (agent-ui.css): the label rests in a soft base and a wide foreground wave sweeps it.
+     A theme's own foreground and surface carry through. */
+  --an-shimmer-base: color-mix(in srgb, var(--an-foreground) 48%, var(--surface-base));
   --an-shimmer-peak: var(--an-foreground);
   --an-input-background: var(--surface-strong);
   --an-input-border-color: var(--border);
@@ -126,7 +125,7 @@ html[data-theme='light'] {
   --space-16: 16px;
 }
 /* Quiet status under each prompt: "Working" while the turn runs, then
-   "Worked for …", a hairline, and a gap before the reply. */
+   "Worked for …" above the reply. */
 .an-message-list .turn-work {
   display: flex;
   flex-direction: column;
@@ -135,17 +134,16 @@ html[data-theme='light'] {
 }
 .an-message-list .turn-work-label {
   color: color-mix(in srgb, var(--text-secondary) 85%, transparent);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 400;
   letter-spacing: -0.011em;
   line-height: 1.3;
 }
-/* A finished turn's line is the control that opens its work in place: "Worked for 32s ›". Only its text
-   brightens on hover; the chevron turns down while the work is open. */
+/* The label and chevron brighten on hover. The chevron turns down while the work is open. */
 .an-message-list .turn-work-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-4);
   align-self: flex-start;
   padding: 0;
   border: 0;
@@ -175,23 +173,14 @@ html[data-theme='light'] {
   height: 13px;
   flex-shrink: 0;
 }
-/* Light like the chat's other disclosure chevrons (.an-row-chevron, tool-icon.css); it brightens with its line. */
 .an-message-list .turn-work-chevron {
   width: 13px;
   height: 13px;
   flex-shrink: 0;
-  color: color-mix(in srgb, var(--text-secondary) 70%, transparent);
   transition: transform 150ms ease-out;
-}
-.an-message-list .turn-work-toggle:is(:hover, :focus-visible) .turn-work-chevron {
-  color: inherit;
 }
 .an-message-list .turn-work-chevron[data-open] {
   transform: rotate(90deg);
-}
-.an-message-list .turn-work-rule {
-  height: 1px;
-  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
 }
 /* `/clear`: a hairline across the thread with a quiet label, where the model context starts again. */
 .an-message-list .context-cleared {

@@ -1,6 +1,6 @@
 {
   "name": "mousse",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Electron orchestrator for vibe coding with CLI agents",
   "author": "RYSPA",
   "engines": {
@@ -82,6 +82,7 @@
     "node-pty": "^1.0.0",
     "pele": "^1.10.0",
     "qrcode-generator": "^1.5.2",
+    "re2js": "2.10.0",
     "sharp": "^0.34.5",
     "shiki": "^3.23.0",
     "simple-git": "^3.27.0",
@@ -99,6 +100,10 @@
     "@node-datachannel/win32-x64-msvc": "0.33.4"
   },
   "devDependencies": {
+    "@betteroffice/docx": "^0.6.1",
+    "@betteroffice/fonts": "^0.5.0",
+    "@betteroffice/pptx": "^0.6.1",
+    "@betteroffice/xlsx": "^0.6.1",
     "@huggingface/transformers": "3.8.1",
     "@monaco-editor/react": "^4.7.0",
     "@sapphi-red/web-noise-suppressor": "0.4.1",
@@ -132,6 +137,7 @@
     "micromark-util-types": "^2.0.3",
     "monaco-editor": "^0.52.2",
     "onnxruntime-web": "1.22.0-dev.20250409-89f8206ba4",
+    "pdfjs-dist": "^6.5.438",
     "phonemizer": "1.2.1",
     "prettier": "3.9.9",
     "react": "^19.2.8",
@@ -238,7 +244,9 @@
       "out/main/threadDbWorker.js",
       "out/cli/threadDbWorker.js",
       "out/main/usageHistoryWorker.js",
-      "out/cli/usageHistoryWorker.js"
+      "out/cli/usageHistoryWorker.js",
+      "out/main/lanFrontWorker.cjs",
+      "out/cli/lanFrontWorker.cjs"
     ],
     "npmRebuild": false,
     "extraResources": [

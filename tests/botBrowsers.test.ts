@@ -95,7 +95,17 @@ async function fixture() {
     }
     return asked
   }
-  return { browser, bots, turn, call, idle, origin: site.origin, workerCalls, slowTabList }
+  /** For `ms` from now, the worker's view updates of `tabId` reach the host that much later (what the view is told of it waits). */
+  const holdUpdatesOf = (tabId: string, ms: number) => {
+    const until = Date.now() + ms
+    const original = broker.call.bind(broker)
+    broker.call = async (request, options) => {
+      const result = await original(request, options)
+      if (request.method === 'frame.next' && request.params.tabId === tabId && Date.now() < until) await sleep(until - Date.now())
+      return result
+    }
+  }
+  return { browser, bots, turn, call, idle, origin: site.origin, workerCalls, slowTabList, holdUpdatesOf }
 }
 
 /** A view watching a bot's browser: what it was sent, and how long each delivery takes. */
@@ -926,11 +936,109 @@ describe.skipIf(!chrome.ok)('watching a bot\'s browser', () => {
     const link = seen.elements.find((element) => element.role === 'link')!
     expect((await call(bot, 'browser_act', { tabId, generation: seen.generation, observationId: seen.observationId, controlLeaseId: opened.session!.controlLeaseId,
       action: { type: 'click', target: { kind: 'ref', ref: link.ref } } })).error).toBeUndefined()
-    // The site's tab opened (it is the site's, not the bot's: the bot's list does not show it), and the bot's tab is still painted.
+    // The site's tab opened behind (no run uses it: the bot's list shows it as free to take), and the bot's tab is still painted.
     await sleep(6_000)
-    expect((await call(bot, 'browser_tabs', { operation: 'list' })).tabs!.map((tab) => tab.id)).toEqual([tabId])
+    const listed = (await call(bot, 'browser_tabs', { operation: 'list' })).tabs as Array<{ id: string; free?: boolean }>
+    expect(listed.map((tab) => tab.id)[0]).toBe(tabId)
+    expect(listed.slice(1)).toEqual([expect.objectContaining({ free: true })])
     expect((await call(bot, 'browser_extract', { tabId })).extraction!.text).toMatch(/StaticText visible/)
     expect(view.events.some((event) => event.behind === true)).toBe(false)
+    bots.unwatch(BOT_A, 'w1', 'c1')
+  }, 60_000)
+
+  it.each([
+    ['closes itself', '1'],
+    ['closes itself and the page that opened it loads again (a site once signed in)', 'reload-opener']
+  ])('a pop-up the page opens while the owner holds the browser shows in their view and takes their input; once it %s the view is back on their tab', async (_case, closer) => {
+    const { bots, turn, call, origin } = await fixture()
+    const bot = turn(BOT_A, 'act-1')
+    const page = (params: Record<string, string>) => `${origin}/automation-page.html?${new URLSearchParams(params).toString()}`
+    // The pop-up is another site's (as a sign-in provider's is), and the page that opened it goes on to another address as it closes.
+    const back = page({ name: 'signed-in', popup: page({ name: 'again' }) })
+    const popupUrl = page({ name: 'signin-popup', closer, back }).replace('127.0.0.1', 'localhost')
+    const opened = await call(bot, 'browser_open', { url: page({ name: 'signin-opener', popup: popupUrl }) })
+    const first = opened.observation!.tabId
+    const center = (observation: BrowserObservation, name: string) => {
+      const bounds = observation.elements.find((element) => (element.name ?? element.text ?? '').includes(name))!.bounds!
+      return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+    }
+    // The owner's window watches and takes the browser over, and clicks on the pictures it was sent, as the app does.
+    const view = viewer()
+    await bots.watch(BOT_A, 'w1', { width: 960, fps: 15, connectionId: 'c1', viewId: 'view-a', lifetime: view.lifetime, emit: view.emit })
+    const pictureOf = async (tabId: string) => {
+      await expect.poll(() => view.events.some((event) => event.frame?.pageKey?.includes(tabId)), { timeout: 5_000 }).toBe(true)
+      return view.events.filter((event) => event.frame?.pageKey?.includes(tabId)).at(-1)!.frame!.id!
+    }
+    const taken = await bots.hold(BOT_A, 'view-a', { op: 'take', platform: 'other' }, 'c1')
+    const holdId = taken.hold!.id
+    let seq = 0
+    const click = async (tabId: string, at: { x: number; y: number }) => {
+      const picture = await pictureOf(tabId)
+      const { acks } = await bots.send(BOT_A, 'view-a', holdId, [{ seq: ++seq, input: { kind: 'click', ...at }, picture }], 'c1')
+      expect(acks.map((ack) => ack.status)).toEqual(['applied'])
+    }
+    const shown = () => bots.view(BOT_A, { viewId: 'view-a', connectionId: 'c1' })
+    await click(first, center(opened.observation!, 'Open popup'))
+    // The view moves to the pop-up by itself, and lists it beside the owner's tab.
+    await expect.poll(async () => (await shown()).tabId, { timeout: 10_000 }).not.toBe(first)
+    const popup = (await shown()).tabId!
+    expect((await shown()).tabs?.map((tab) => tab.id)).toEqual([first, popup])
+    // The owner's click lands in the pop-up: it closes, and the view is back on their tab, in front, still theirs.
+    const inPopup = (await call(bot, 'browser_observe', { tabId: popup })).observation!
+    const closedFrom = view.events.length
+    await click(popup, center(inPopup, 'Finish sign-in'))
+    await expect.poll(async () => (await shown()).tabId, { timeout: 10_000 }).toBe(first)
+    expect(await shown()).toMatchObject({ control: 'owner', holder: 'this-view' })
+    expect((await shown()).tabs?.map((tab) => tab.id)).toEqual([first])
+    // The view shows the owner's tab again: pictures of it, not the pop-up's last one, and not loading.
+    await expect.poll(() => view.events.slice(closedFrom).some((event) => event.frame?.pageKey?.includes(first)), { timeout: 5_000 }).toBe(true)
+    await expect.poll(async () => { const now = await shown(); return { behind: now.behind, loading: now.loading, stalled: now.stalled } }, { timeout: 5_000 }).toEqual({ behind: undefined, loading: undefined, stalled: undefined })
+    // And they can carry on there: a click on its new picture lands.
+    await click(first, center(opened.observation!, 'Open popup'))
+    await expect.poll(async () => (await shown()).tabs?.length, { timeout: 10_000 }).toBe(2)
+    await bots.hold(BOT_A, 'view-a', { op: 'release', holdId }, 'c1')
+    bots.unwatch(BOT_A, 'w1', 'c1')
+  }, 60_000)
+
+  it('a pop-up the owner shows from the tab list before the view moves to it by itself: once it closes itself the view is back on the tab that opened it', async () => {
+    const { bots, turn, call, origin, holdUpdatesOf } = await fixture()
+    const bot = turn(BOT_A, 'act-1')
+    const page = (params: Record<string, string>) => `${origin}/automation-page.html?${new URLSearchParams(params).toString()}`
+    const opened = await call(bot, 'browser_open', { url: page({ name: 'shown-opener', popup: page({ name: 'shown-popup', closer: '1' }) }) })
+    const first = opened.observation!.tabId
+    const center = (observation: BrowserObservation, name: string) => {
+      const bounds = observation.elements.find((element) => (element.name ?? element.text ?? '').includes(name))!.bounds!
+      return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+    }
+    const view = viewer()
+    await bots.watch(BOT_A, 'w1', { width: 960, fps: 15, connectionId: 'c1', viewId: 'view-a', lifetime: view.lifetime, emit: view.emit })
+    const pictureOf = async (tabId: string) => {
+      await expect.poll(() => view.events.some((event) => event.frame?.pageKey?.includes(tabId)), { timeout: 5_000 }).toBe(true)
+      return view.events.filter((event) => event.frame?.pageKey?.includes(tabId)).at(-1)!.frame!.id!
+    }
+    const holdId = (await bots.hold(BOT_A, 'view-a', { op: 'take', platform: 'other' }, 'c1')).hold!.id
+    let seq = 0
+    const click = async (tabId: string, at: { x: number; y: number }) => {
+      const picture = await pictureOf(tabId)
+      const { acks } = await bots.send(BOT_A, 'view-a', holdId, [{ seq: ++seq, input: { kind: 'click', ...at }, picture }], 'c1')
+      expect(acks.map((ack) => ack.status)).toEqual(['applied'])
+    }
+    const shown = () => bots.view(BOT_A, { viewId: 'view-a', connectionId: 'c1' })
+    // What the view hears of the owner's tab waits a while, so the owner gets to the pop-up first: from the tab list.
+    holdUpdatesOf(first, 4_000)
+    await click(first, center(opened.observation!, 'Open popup'))
+    await expect.poll(async () => (await call(bot, 'browser_tabs', { operation: 'list' })).tabs?.length, { timeout: 8_000 }).toBe(2)
+    const popup = (await call(bot, 'browser_tabs', { operation: 'list' })).tabs!.find((tab) => tab.id !== first)!.id
+    expect((await bots.tab(BOT_A, 'view-a', { op: 'show', tabId: popup }, 'c1')).browser.tabId).toBe(popup)
+    // It closes itself: the view is back on the owner's tab, with fresh pictures of it, still theirs.
+    const inPopup = (await call(bot, 'browser_observe', { tabId: popup })).observation!
+    const closedFrom = view.events.length
+    await click(popup, center(inPopup, 'Finish sign-in'))
+    await expect.poll(async () => (await shown()).tabId, { timeout: 10_000 }).toBe(first)
+    await expect.poll(() => view.events.slice(closedFrom).some((event) => event.frame?.pageKey?.includes(first)), { timeout: 8_000 }).toBe(true)
+    expect(await shown()).toMatchObject({ control: 'owner', holder: 'this-view' })
+    expect((await shown()).stalled).toBeUndefined()
+    await bots.hold(BOT_A, 'view-a', { op: 'release', holdId }, 'c1')
     bots.unwatch(BOT_A, 'w1', 'c1')
   }, 60_000)
 

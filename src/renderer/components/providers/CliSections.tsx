@@ -183,7 +183,7 @@ export function SetupRow({
       <SettingsRow
         title="Status"
         anchor="providers-status"
-        description={withError(progress ?? <StatusLine status={updateRow ? withoutUpdateDetail(status, snapshot) : status} title={accountLine || undefined} account={email && <HiddenEmail email={email} />} />, error)}
+        description={withError(progress ?? <StatusLine status={updateRow ? withoutUpdateDetail(status, snapshot) : status} title={accountLine || undefined} account={email && <HiddenEmail key={email} email={email} />} />, error)}
         control={
           <>
             {usage}
@@ -269,16 +269,15 @@ export function UpdateChip({ snapshot, operation, actions }: { snapshot: Instanc
 }
 
 /**
- * How to roll back a copy the user installed by hand, said plainly: with a command, the line above it (Mousse ran it
- * and it failed, or it needs administrator rights); without one, the whole sentence.
+ * Instructions for a rollback the user needs to run.
  */
 export function rollbackHowTo(offer: RollbackOffer, owner: InstallOwner | undefined): string {
   const version = formatVersion(offer.version) ?? offer.version
-  if (offer.command) return offer.manual ? 'To roll back, run this in a terminal with administrator rights:' : 'Or run this in a terminal:'
-  if (owner === 'nix') return `To roll back, set ${version} in your Nix configuration.`
-  if (owner === 'mise') return `To roll back, set ${version} in your mise config.`
-  const label = owner && owner !== 'unknown' && owner !== 'managed' ? INSTALL_OWNER_LABELS[owner] : undefined
-  return label ? `To roll back, install ${version} with ${label}.` : `To roll back, install ${version} the way you installed it.`
+  if (offer.command) return offer.manual ? 'Run in a terminal with administrator rights.' : 'Run in a terminal.'
+  if (owner === 'nix') return `Set ${version} in your Nix configuration.`
+  if (owner === 'mise') return `Set ${version} in your mise config.`
+  const label = owner && owner !== 'unknown' && owner !== 'managed' && owner !== 'standalone' ? INSTALL_OWNER_LABELS[owner] : undefined
+  return label ? `Reinstall ${version} with ${label}.` : `Reinstall ${version} manually.`
 }
 
 /**
@@ -297,6 +296,9 @@ export function RollbackRow({ snapshot, operation, actions }: { snapshot: Instan
   const target = offer ? (formatVersion(offer.version) ?? offer.version) : undefined
   const now = formatVersion(snapshot.binary?.version)
   const canRun = Boolean(offer && rollbackRunnable(offer) && actions.rollback)
+  const howTo = offer && !offer.kept && !rolling && (!canRun || error)
+    ? rollbackHowTo(offer, snapshot.binary?.owner)
+    : undefined
   const start = () => {
     if (offer && actions.rollback) void run('rollback', () => actions.rollback!(offer.version))
   }
@@ -304,6 +306,7 @@ export function RollbackRow({ snapshot, operation, actions }: { snapshot: Instan
   let description: ReactNode
   if (rolling) description = live?.phase === 'progress' && live.message ? live.message : `Rolling back${target ? ` to ${target}` : ''}…`
   else if (error) description = <span className="prov-error">Couldn't roll back: {error}</span>
+  else if (howTo) description = howTo
   else description = [now && `${now} now`, target && `${target} ${offer?.kept ? 'kept' : 'before'}`].filter(Boolean).join(' \u00b7 ')
 
   const control = rolling ? (
@@ -316,17 +319,10 @@ export function RollbackRow({ snapshot, operation, actions }: { snapshot: Instan
     </button>
   ) : null
 
-  // A copy the user installed: the steps, in plain words, when Mousse cannot run them or running them failed.
-  const howTo = offer && !offer.kept && !rolling && (!canRun || error) && (
-    <>
-      <span className="prov-command-hint">{rollbackHowTo(offer, snapshot.binary?.owner)}</span>
-      {offer.command && <CommandBox command={offer.command} label="Copy roll back command" plain />}
-    </>
-  )
-
   return (
     <SettingsRow title="Roll back" anchor="providers-rollback" description={<span data-testid="prov-rollback-state">{description}</span>} control={control}>
-      {howTo}
+      {howTo && error && <span className="prov-command-hint">{howTo}</span>}
+      {howTo && offer?.command && <CommandBox command={offer.command} label="Copy roll back command" plain />}
     </SettingsRow>
   )
 }

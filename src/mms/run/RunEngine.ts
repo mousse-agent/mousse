@@ -402,6 +402,20 @@ export interface ForkThreadRequest {
   sideChat?: boolean
   /** The thread whose agent or bot made the fork (`ForkStarter`); absent for a person's fork. */
   startedBy?: ForkStarter
+  /** An agent on another computer made the fork (`ForkRemoteAgent`): written with the fork thread itself. */
+  remoteAgent?: ForkRemoteAgent
+}
+
+/**
+ * The agent on another of the user's computers that made a fork (a marked `thread.fork`): the fork records it as its
+ * starter (`Thread.startedFrom.agent`) and runs no wider than `mode`, both written as the fork thread is created, before
+ * anything can see the fork.
+ */
+export interface ForkRemoteAgent {
+  node: string
+  agent: { thread: string; title: string }
+  /** The sender's mode narrowed to the limit this computer set for its device. */
+  mode: PermissionMode
 }
 
 /**
@@ -462,7 +476,7 @@ export function narrowestAccess(tasks: ReadonlyArray<Pick<DelegationRecord, 'acc
 /** A thread the engine asks its host to create: a delegated child or a fork. */
 export type ThreadCreation =
   | { kind: 'delegation'; request: DelegationRequest }
-  | { kind: 'fork'; threadId: string; sourceThreadId: string; sourceRunId: string; title?: string; sideChat?: boolean; startedBy?: ForkStarter }
+  | { kind: 'fork'; threadId: string; sourceThreadId: string; sourceRunId: string; title?: string; sideChat?: boolean; startedBy?: ForkStarter; remoteAgent?: ForkRemoteAgent }
 
 /** Source runs a fork may start after (SPEC §16.2): never `running` or `uncertain`. */
 export const FORKABLE_RUN_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>([
@@ -1630,7 +1644,7 @@ un_time_limits). */
   /** A bot's subagent starts its own subagents through its bot's port only (`requestBotDelegation`), never as a thread does. */
   private refuseBotThreadDelegation(parentThreadId: string): void {
     if (this.delegations.botChildOf(parentThreadId))
-      reject('bot_subagent_nesting', "A bot's subagent starts its own subagents with subagent_start, not this tool.")
+      reject('bot_subagent_nesting', "A bot's subagent starts its own subagents with thread_create and kind \"subagent\".")
   }
 
   /**
@@ -1994,7 +2008,8 @@ un_time_limits). */
           sourceRunId: source.runId,
           title: input.title,
           ...(input.sideChat ? { sideChat: true } : {}),
-          ...(input.startedBy ? { startedBy: input.startedBy } : {})
+          ...(input.startedBy ? { startedBy: input.startedBy } : {}),
+          ...(input.remoteAgent ? { remoteAgent: input.remoteAgent } : {})
         }).threadId
         created = true
         const pinned = seedFrom === 'checkpoint' && !input.sideChat && await host.pinForkCheckpoint?.(threadId, input.sourceThreadId, source.runId)

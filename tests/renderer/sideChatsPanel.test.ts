@@ -374,24 +374,30 @@ describe('the Side chats panel', () => {
     expect(text(host.querySelector('[role="alert"]'))).toBe('Nothing to fork yet: send this thread a message first.')
   })
 
-  it('hides the permission chip while a side chat turn is running or awaiting input, and restores it when stopped', async () => {
+  it('keeps the permission chip while a side chat turn is running or awaiting input, saying changes apply from the next turn', async () => {
     useSideChatsStore.setState({ openByParent: { parent: 'mine' }, transcripts: { mine: [ASKED] } })
     await act(async () => root.render(createElement(SideChatsPanel)))
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
+    const chip = host.querySelector<HTMLButtonElement>('.composer-permission-chip')!
+    expect(chip).not.toBeNull()
+    expect(chip.getAttribute('aria-description')).toBeNull()
     // Main knows the side chat is shown while its transcript is open.
     expect(getMessages).toHaveBeenCalledWith('mine')
     expect(focus).toHaveBeenCalledWith('mine', true)
 
     act(() => useAppStore.setState({ turnStates: { mine: { threadId: 'mine', turnId: 't1', phase: 'streaming', updatedAt: '' } } }))
-    expect(host.querySelector('.composer-permission-chip')).toBeNull()
+    expect(host.querySelector('.composer-permission-chip')).toBe(chip)
+    expect(chip.disabled).toBe(false)
+    expect(chip.getAttribute('aria-description')).toBe('Changes apply from the next turn.')
     expect(host.querySelector('button[aria-label="Stop run"]')).not.toBeNull()
 
     act(() => useAppStore.setState({ turnStates: { mine: { threadId: 'mine', turnId: 't1', phase: 'awaiting_input', updatedAt: '' } } }))
-    expect(host.querySelector('.composer-permission-chip')).toBeNull()
+    expect(host.querySelector('.composer-permission-chip')).toBe(chip)
+    expect(chip.getAttribute('aria-description')).toBe('Changes apply from the next turn.')
     expect(host.querySelector('button[aria-label="Stop run"]')).not.toBeNull()
 
     act(() => useAppStore.setState({ turnStates: { mine: { threadId: 'mine', turnId: 't1', phase: 'stopped', updatedAt: '' } } }))
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
+    expect(host.querySelector('.composer-permission-chip')).toBe(chip)
+    expect(chip.getAttribute('aria-description')).toBeNull()
   })
 })
 
@@ -407,6 +413,7 @@ describe('the Side chats panel of a thread on another computer', () => {
       ? Promise.resolve({ providers: [{ id: 'studio-pi', label: 'Pi on Studio', models: [{ id: 'big', label: 'Big Model' }] }], defaultModel: null })
       : never())
     useAppStore.setState({ activeThreadId: PARENT, threads: [there(PARENT, 'Fix the build')] })
+    useAppStore.getState().openSurfaceKind('sideChats')
     render()
     expect(text(host.querySelector('.side-chats-empty > p'))).toBe('Ask on the side. Nothing here joins this thread.')
 

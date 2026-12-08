@@ -30,7 +30,7 @@ import type { CliProviderConfigPatch } from '../../shared/providerAuth'
 import type { ModelOverride } from '../../shared/providerInstances'
 import type { McpRelayRuntime, SkillsRegistrySnapshot } from '../../shared/integrations'
 import type { AgentAccessLevel, LlmProviderOption, TitleListing, TitleListingEntry, TitleListingSaved, TitleModelListing } from '../../shared/settings'
-import type { ChatMode } from '../../shared/types'
+import type { ChatImageAttachment, ChatMode } from '../../shared/types'
 import { findListedModel, modelChoiceOf } from '../../shared/modelChoice'
 import { parseThinkingSuffixFromModelId } from '../../shared/modelVariants'
 import { agentModelId, upgradeSelection, type ModelPick } from '../../shared/modelSelection'
@@ -71,7 +71,7 @@ import { RuntimeFactsStore } from './facts'
 import { questionsPrompter, refusingPrompter } from './acp/permissions'
 import { admit, isPlan, opOfTask, routeFactsText, type AdmissionEntry, type AdmissionView, type NotAdmitted, type OneShotBinding, type OneShotIdentity, type OneShotPlan } from './oneShot/admission'
 import { executableKey, ONE_SHOT_INACTIVITY_MS, runPlan } from './oneShot/runner'
-import type { OneShotOp, OneShotTransport } from './oneShot/route'
+import { boundOneShotImages, type OneShotOp, type OneShotTransport } from './oneShot/route'
 import { checkPermissionMode, checkPolicy, type CheckPolicyOptions, freezePolicy, hasSpendLimit, mapNeutralTools, permissionModeRefusal, policyDigest, purposeAllowed, toolControlLevel } from './policy'
 import { budgetLimitsOf, RunCounterBook, type CounterScope, type SpendScope } from './budget'
 import { definitionAuthorityDigest, type DefinitionAuthority } from '../agentDefinitions/definitionGate'
@@ -87,6 +87,7 @@ import type { BotAuthority } from '../../shared/bots/personal/authority'
 import type { BotSandboxSupport } from '../bots/sandbox/BotSandboxResolver'
 import { HarnessScopeStore, instanceEnabled } from './scope'
 import { captureShellPath, sharedShellPath, type ShellPathResult } from './shellPath'
+import { applyGraphicalSession, type GraphicalSession } from './graphicalSession'
 import { packageFolder, releaseInstallFolder } from './installHolders'
 import { runOwnerUpdate } from './ownerUpdate'
 import { fingerprintOf, PROBE_TIMEOUTS, probeInstance, rollbackOffer, sameBinary, updateAffordance, type ProbeResult } from './status'
@@ -157,6 +158,12 @@ export interface HarnessGateway {
    * (`oneShot/runner.ts`) within its bounds. Never retried: the caller falls back or moves on.
    */
   oneShot(request: OneShotRequest): Promise<{ text: string }>
+  /**
+   * Whether single requests (`oneShot`) on `(instanceId, modelId)` accept inline image attachments:
+   * false for text-only routes (OpenCode `/generate`), text-only Pi/Codex/custom models, ACP agents without
+   * `promptCapabilities.image`, or when `images` contains only formats the transport drops (e.g. GIF on ACP/Antigravity).
+   */
+  supportsOneShotImages?(instanceId: string, modelId: string, images?: readonly ChatImageAttachment[]): boolean
   /**
    * Thread titles' listing per model, from cached state only (no check is started or awaited): every entry, turned
    * off and signed out ones included, each model admitted (held or best-effort) or unavailable with its reason, and
@@ -284,7 +291,13 @@ export interface HarnessGateway {
    * whichever instance holds it: the thread may have switched instances since. 'stopped' when one did.
    * With `instanceId`, only that instance's process ends (a turn on another instance is left alone).
    */
-  stopThread(threadId: string, instanceId?: string): Promise<'stopped' | 'not_active'>
+  stopThread(threadId: string, instanceId?: string, waitForExit?: boolean): Promise<'stopped' | 'not_active'>
+  stopNativeHelpers(instanceId: string, threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> | undefined
+  /**
+   * Stops one background task of a thread's process (`ProviderAdapter.stopBackgroundTask`) on whichever instance runs
+   * it, leaving the process and its other work running. 'stopped' when one did.
+   */
+  stopBackgroundTask?(threadId: string, taskId: string): Promise<'stopped' | 'not_active'>
   /**
    * Stops one native helper of `hostThreadId`'s run on the instance that runs it (`ProviderAdapter.stopNativeHelper`).
    * `unsupported`: that instance's runtime cannot stop a single helper.
@@ -413,6 +426,8 @@ export interface OneShotRequest {
   purpose: 'title'
   system: string
   prompt: string
+  /** Inline images from the message being named; stripped when the admitted model/route does not support vision. */
+  images?: readonly ChatImageAttachment[]
   /** The text is cut to this length. */
   maxChars: number
   /** Prompt-cache affinity (a thread id), hashed before it reaches the provider. */
@@ -570,6 +585,11 @@ export interface HarnessCatalog {
    */
   toolImages(instanceId: string, modelId: string): boolean
   /**
+   * Whether a model on `instanceId` accepts inline prompt images (optionally checked for one `mimeType`, e.g. GIF is
+   * dropped on ACP/Antigravity transports). Unknown is no.
+   */
+  promptImages(instanceId: string, modelId: string, mimeType?: string): boolean
+  /**
    * What Add provider offers (`providers.catalog.addOptions`): every driver's options, each with
    * the exact `instances.add` input and whether this profile has it already.
    */
@@ -642,8 +662,11 @@ export interface TurnAppContext {
    */
   requiredTools?: readonly string[]
   skillsSnapshot?: SkillsRegistrySnapshot
-  /** The session text and turn preamble, given whether the server and the MCP relay were attached. */
-  instructions(mcpAttached: boolean, relayAttached?: boolean): { sessionInstructions: string; turnPreamble: string }
+  /**
+   * The session text and turn preamble, given whether the server and the MCP relay were attached; with `catalogue`
+   * false, a catalogue turn's texts as they are with the catalogue off (`TurnBridge.catalogueOff`).
+   */
+  instructions(mcpAttached: boolean, relayAttached?: boolean, catalogue?: boolean): { sessionInstructions: string; turnPreamble: string }
   /**
    * The definition authority of the turn's registered app tools (`AppToolTurn.definition`): its one
    * source. The gateway hands the same object to the runtime (`AdapterHost.definition`), so Pi's
@@ -660,6 +683,8 @@ export interface TurnAppContext {
    * runtime, whether the relay is on. Absent: no relay (a bot or definition turn, or no catalogue).
    */
   relay?: { revision: string; runtimes: Partial<Record<McpRelayRuntime, boolean>> }
+  /** The thread's tool catalogue is on for the turn (`AppToolTurn.threadCatalogue`); the runtime's bridge carries it. */
+  threadCatalogue?: true
 }
 
 export interface TurnHandle {
@@ -755,6 +780,12 @@ export interface HarnessGatewayOptions {
    * login shell is read once).
    */
   recaptureShellPath?: () => Promise<ShellPathResult>
+  /**
+   * The desktop session's display variables as they are now (Linux, `graphicalSession.ts`), read before
+   * each turn: the instance's environment takes them, so its agent and the tools it starts (a GUI MCP
+   * server) reach the current desktop even when Mousse started before it or outlived a logout. Absent: none.
+   */
+  graphicalSession?: () => Promise<GraphicalSession | undefined>
   probeTimeouts?: Partial<typeof PROBE_TIMEOUTS>
   now?: () => number
   /** Newest published CLI versions; looked up in the npm registry at most daily by default. */
@@ -1136,8 +1167,8 @@ export class Harness implements HarnessGateway {
     this.catalog = {
       models: (instanceId) => {
         const record = this.record(instanceId, { allowDisabled: true })
-        // A retired entry offers no model to choose, custom ones included (its prefs are kept).
-        return retiredPrompt(record.driver, instanceId, record.config) ? [] : modelsWithPrefs(record.runtime.models(), this.prefs.get(instanceId))
+        // A retired or replaced entry offers no model to choose, custom ones included (its prefs are kept).
+        return retiredPrompt(record.driver, instanceId, record.config) || record.driver.replacedBy ? [] : modelsWithPrefs(record.runtime.models(), this.prefs.get(instanceId))
       },
       customModel: (instanceId, modelId) => {
         const prefs = this.prefs.get(instanceId)
@@ -1154,6 +1185,7 @@ export class Harness implements HarnessGateway {
         const prompt = this.currentFacts(instanceId)?.agentCapabilities?.promptCapabilities
         return typeof prompt === 'object' && prompt !== null && (prompt as { image?: unknown }).image === true
       },
+      promptImages: (instanceId, modelId, mimeType) => this.supportsPromptImages(instanceId, modelId, mimeType),
       addOptions: () => this.addOptions()
     }
     // Before the first probe: launch settings and sign-outs an older Mousse left in vendor files.
@@ -1181,7 +1213,10 @@ export class Harness implements HarnessGateway {
     const target = this.movedTarget(named)
     // A retired entry is refused for every purpose, before it reads as turned off: turning it on
     // would not help. Reading or stopping work (`allowDisabled`) is not refused.
-    if (!options.allowDisabled) this.refuseRetiredId(target ?? named)
+    if (!options.allowDisabled) {
+      this.refuseRetiredId(target ?? named)
+      this.refuseReplacedId(target ?? named)
+    }
     const resolved = this.instanceMap.resolve(target ?? named, { allowDisabled: options.allowDisabled })
     const driver = this.drivers.get(resolved.entry.driver)
     if (!driver) fail('bad_request', `No provider adapter for driver ${resolved.entry.driver} (instance ${resolved.instanceId}).`)
@@ -1608,6 +1643,8 @@ export class Harness implements HarnessGateway {
           })
         // A bot turn's runtime reads its policy facts again first: admission decides on a fresh reading.
         if (botPolicy) await this.refreshPolicyFacts(record.instanceId)
+        // The display the agent's process starts with is the desktop's now, not the one Mousse started with.
+        if (this.options.graphicalSession) applyGraphicalSession(record.env.env, await this.options.graphicalSession())
         await this.admitTurn(record, spec, entry)
         // Admission awaits; the fence is checked again right before the runtime is reached.
         this.refuseStopped(record, entry)
@@ -1869,6 +1906,33 @@ export class Harness implements HarnessGateway {
     return runtime.oneShotTransport(spec)
   }
 
+  private supportsPromptImages(instanceId: string, modelId: string, mimeType?: string): boolean {
+    const record = this.recordOrUndefined(instanceId)
+    if (!record) return false
+    // ACP transports (`acp`, `antigravity`) forward BMP/JPEG/PNG/WebP and drop GIF (`acpImageBlock`).
+    if ((record.driver.kind === 'acp' || record.driver.kind === 'antigravity') && mimeType?.toLowerCase() === 'image/gif') return false
+    const baseId = parseThinkingSuffixFromModelId(modelId).baseId
+    const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId || model.id === baseId)
+    if (custom) return custom.capabilities.images
+    if (record.driver.kind === 'pi' || record.driver.kind === 'codex' || record.driver.kind === 'opencode') {
+      return findListedModel(record.runtime.models(), modelId)?.images === true
+    }
+    if (record.driver.kind === 'claude' || record.driver.kind === 'cursor' || record.driver.kind === 'antigravity') return true
+    const prompt = this.currentFacts(instanceId)?.agentCapabilities?.promptCapabilities
+    return typeof prompt === 'object' && prompt !== null && (prompt as { image?: unknown }).image === true
+  }
+
+  supportsOneShotImages(instanceId: string, modelId: string, images?: readonly ChatImageAttachment[]): boolean {
+    const record = this.recordOrUndefined(instanceId)
+    if (!record) return false
+    // OpenCode's sealed one-shot uses `/generate`, which accepts only text prompts.
+    if (record.driver.kind === 'opencode') return false
+    if (images?.length) {
+      return images.some((image) => typeof image?.mimeType === 'string' && this.supportsPromptImages(instanceId, modelId, image.mimeType))
+    }
+    return this.supportsPromptImages(instanceId, modelId)
+  }
+
   async oneShot(request: OneShotRequest): Promise<{ text: string }> {
     let resolved: ResolvedTurnSelection
     try {
@@ -1901,6 +1965,12 @@ export class Harness implements HarnessGateway {
     const record = this.record(resolved.instanceId)
     if (record.stopped) throw this.stopError(record, record.stopped.reason)
     this.admissionGate(record)
+    const candidateImages = record.driver.kind === 'acp' || record.driver.kind === 'antigravity'
+      ? request.images?.filter((image) => typeof image?.mimeType === 'string' && image.mimeType.toLowerCase() !== 'image/gif')
+      : request.images
+    const images = candidateImages?.length && this.supportsOneShotImages(plan.instanceId, plan.model, candidateImages)
+      ? boundOneShotImages(candidateImages)
+      : []
     const text = await runPlan({
       plan,
       transport: this.oneShotTransportOf(record, plan, request),
@@ -1909,6 +1979,7 @@ export class Harness implements HarnessGateway {
       label: this.displayName(record),
       system: request.system,
       prompt: request.prompt,
+      ...(images.length ? { images } : {}),
       maxChars: request.maxChars,
       ...(request.deadlineMs !== undefined ? { deadlineMs: request.deadlineMs } : {}),
       ...(request.signal ? { signal: request.signal } : {})
@@ -2005,7 +2076,9 @@ export class Harness implements HarnessGateway {
     // when the account read now is the binding's: an account that cannot be read now may be another
     // one. Sessions from before bindings existed resume only in the user's own home.
     const verified = binding.accountId === undefined || accountId === binding.accountId
-    const resumable = previous !== undefined && previous.instanceId === binding.instanceId &&
+    // Only a session of the same kind of agent resumes: an id that once named another kind (a Grok CLI entry's) never
+    // hands that session to this one.
+    const resumable = previous !== undefined && previous.instanceId === binding.instanceId && previous.driver === binding.driver &&
       previous.homeId === binding.homeId && previous.configRevision === binding.configRevision &&
       previous.accountGeneration === binding.accountGeneration &&
       binding.accountId !== undefined && previous.accountId === binding.accountId && accountId === binding.accountId
@@ -2268,13 +2341,27 @@ export class Harness implements HarnessGateway {
     return released
   }
 
-  async stopThread(threadId: string, instanceId?: string): Promise<'stopped' | 'not_active'> {
+  async stopThread(threadId: string, instanceId?: string, waitForExit = false): Promise<'stopped' | 'not_active'> {
     const records = [...this.records.entries()].filter(([id]) => instanceId === undefined || id === instanceId).map(([, record]) => record)
-    const results = await Promise.allSettled(records.map((record) => record.runtime.adapter.stopThread?.(threadId)))
+    const results = await Promise.allSettled(records.map(({ runtime: { adapter } }) =>
+      waitForExit && adapter.stopThreadAndWait ? adapter.stopThreadAndWait(threadId) : adapter.stopThread?.(threadId)))
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (results.some((result) => result.status === 'fulfilled' && result.value === 'stopped')) return 'stopped'
     if (failed) throw failed.reason
     return 'not_active'
+  }
+
+  async stopBackgroundTask(threadId: string, taskId: string): Promise<'stopped' | 'not_active'> {
+    // A runtime replaced by a settings change keeps running what it started: its tasks are stopped there.
+    const results = await Promise.allSettled([...this.records.values(), ...this.retired].map((record) => record.runtime.adapter.stopBackgroundTask?.(threadId, taskId)))
+    if (results.some((result) => result.status === 'fulfilled' && result.value === 'stopped')) return 'stopped'
+    const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+    if (failed) throw failed.reason
+    return 'not_active'
+  }
+
+  stopNativeHelpers(instanceId: string, threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> | undefined {
+    return this.recordOrUndefined(instanceId)?.runtime.adapter.stopNativeHelpers?.(threadId, tasks)
   }
 
   async stopNativeHelper(instanceId: string, hostThreadId: string, agentId: string): Promise<'stopped' | 'not_active' | 'unsupported'> {
@@ -2379,6 +2466,7 @@ export class Harness implements HarnessGateway {
         ...(app.skillsSnapshot ? { skillsSnapshot: app.skillsSnapshot } : {}),
         ...(binding.policy.tools ? { toolPolicy: binding.policy.tools } : {}),
         userMcp: record.driver.userMcp ?? 'native',
+        ...(app.threadCatalogue ? { threadCatalogue: true as const, catalogueOff: app.instructions(attachment !== null, relay !== undefined, false) } : {}),
         // `never`: nobody answers, so every permission request is denied without asking.
         permission: binding.policy.approvals === 'never' ? refusingPrompter() : questionsPrompter(this.options.questions)
       },
@@ -2822,6 +2910,9 @@ export class Harness implements HarnessGateway {
     if (state.probing) return state.probing
     // Its executable is being replaced: the check after the update reads the new one.
     if (this.beingReplaced(instanceId)) return Promise.resolve()
+    // A kind Mousse no longer runs has nothing to check.
+    const stored = this.instanceMap.get(instanceId)
+    if (stored && this.drivers.get(stored.driver)?.replacedBy) return Promise.resolve()
     let upgraded = false
     let detectedSignIn = false
     let listedModels = false
@@ -2892,7 +2983,7 @@ export class Harness implements HarnessGateway {
       })
       .finally(() => {
         state.probing = undefined
-        // A version the runtime has not seen may start background work of its own (Grok's held check); a check for
+        // A version the runtime has not seen may start background work of its own (`DriverRuntime.probed`); a check for
         // Mousse's own model listings (the startup and scheduled passes) does not.
         if (!this.stopped && !options.quiet && state.lastGood && state.result === state.lastGood) {
           try {
@@ -2948,9 +3039,11 @@ export class Harness implements HarnessGateway {
       : undefined
     // A retired entry runs nothing and keeps asking to move (it offers no sign-in) until it moved.
     const retired = retiredPrompt(driver, instanceId, record.config)
-    const nextStep: NextStep | undefined = retired ? { action: 'move', label: 'Move', title: retired.title, detail: retired.detail } : signInStep
-    // A retired entry offers no model to choose, custom ones included (its prefs are kept).
-    const entries = retired ? [] : modelsWithPrefs(listed, prefs)
+    // A kind Mousse no longer runs offers nothing to do: it stays off, and a chat on it picks another provider.
+    const replaced = driver.replacedBy
+    const nextStep: NextStep | undefined = retired ? { action: 'move', label: 'Move', title: retired.title, detail: retired.detail } : replaced ? undefined : signInStep
+    // A retired or replaced entry offers no model to choose, custom ones included (its prefs are kept).
+    const entries = retired || replaced ? [] : modelsWithPrefs(listed, prefs)
     this.names.remember(instanceId, entries)
     const names = this.unlistedNames(instanceId, entries)
     return {
@@ -2971,7 +3064,9 @@ export class Harness implements HarnessGateway {
       },
       runs: retired
         ? { state: 'no', message: `${retired.title}. ${retired.detail}` }
-        : shown?.runs ?? { state: 'unknown' },
+        : replaced
+          ? { state: 'no', failure: 'replaced', message: `${driver.replacedBy} replaced it. Choose ${driver.replacedBy} or another model to keep chatting. Your chats stay.` }
+          : shown?.runs ?? { state: 'unknown' },
       auth: {
         state: auth.state,
         // Keyed by its salted hash: the vendor's account id never leaves the gateway.
@@ -2998,7 +3093,7 @@ export class Harness implements HarnessGateway {
         entries,
         ...(names ? { names } : {}),
         source: listed.length ? (models?.live || (runtime.modelsRefreshedAt && refreshedAt) ? 'live' : 'cached') : prefs.custom.length ? 'manifest' : 'none',
-        canAddCustom: driver.customModels && !retired,
+        canAddCustom: driver.customModels && !retired && !replaced,
         ...(refreshedAt ? { refreshedAt } : {}),
         ...(models?.error ? { error: models.error } : {})
       },
@@ -3009,7 +3104,7 @@ export class Harness implements HarnessGateway {
       ...(settingsNotice ? { settingsNotice } : {}),
       ...(settingsFile ? { settingsFile } : {}),
       ...(runtime.modelRoute ? { canRouteModels: true as const } : {}),
-      telemetry: telemetryView(driver, config, record.env.home)
+      telemetry: runtime.supportsTelemetry?.() === false ? { setting: 'none' } : telemetryView(driver, config, record.env.home)
     }
   }
 
@@ -3434,6 +3529,7 @@ export class Harness implements HarnessGateway {
   private async add(input: AddInstanceInput, internal: Pick<InstanceConfig, 'profile'> = {}): Promise<{ snapshot: InstanceSnapshot; existed: boolean }> {
     const driver = this.drivers.get(input.driver)
     if (!driver) return harnessFail('unsupported', `Mousse cannot add a ${input.driver} instance.`)
+    if (driver.replacedBy) return harnessFail('unsupported', `${driver.label} no longer runs in Mousse. Add ${driver.replacedBy} instead.`)
     const patch = input.config ?? {}
     if (input.signIn === 'ambient') {
       // Cloud credentials are checked before anything is written: a failed check adds no entry.
@@ -3651,8 +3747,6 @@ export class Harness implements HarnessGateway {
     if (patch.useOlderSettings) return this.useOlderSettings(record)
     if (patch.provider !== undefined)
       harnessFail('unsupported', `${this.displayName(record)} keeps the provider it was added with. Add another entry for another one.`, instanceId)
-    if (patch.telemetry !== undefined && !telemetrySwitch(record.driver, record.config))
-      harnessFail('unsupported', `${record.driver.label} has no telemetry switch Mousse could set.`, instanceId)
     if (patch.promptCacheHour !== undefined && !record.runtime.promptCacheHour)
       harnessFail('unsupported', `${record.driver.label} has no prompt cache setting Mousse could set.`, instanceId)
     const launch: CliProviderConfigPatch = {
@@ -3668,6 +3762,8 @@ export class Harness implements HarnessGateway {
         harnessFail('override_not_found', errorText(error), instanceId)
       }
     }
+    if (patch.telemetry !== undefined && (!telemetrySwitch(record.driver, record.config) || record.runtime.supportsTelemetry?.(patch.binaryPath) === false))
+      harnessFail('unsupported', `${record.driver.label} has no telemetry switch Mousse could set.`, instanceId)
     // The three-step write: the instance first, then its vendor mirror, then the marker. A write
     // that stops between them is finished at the next start (`reconcileRow`).
     const config = this.applyConfigPatch(record.entry.config ?? {}, patch, record.driver)
@@ -3821,6 +3917,22 @@ export class Harness implements HarnessGateway {
   private refuseRetired(record: InstanceRecord): void {
     const prompt = retiredPrompt(record.driver, record.instanceId, record.config)
     if (prompt) throw retiredError(this.displayName(record), prompt, record.instanceId)
+  }
+
+  /**
+   * An entry of a kind Mousse no longer runs (`HarnessDriver.replacedBy`) is refused with where to go, before it reads
+   * as turned off: turning it on would not help. An unknown id is left to the caller.
+   */
+  private refuseReplacedId(instanceId: string): void {
+    const entry = this.instanceMap.get(instanceId)
+    const driver = entry && this.drivers.get(entry.driver)
+    if (!entry || !driver?.replacedBy) return
+    const name = this.storedName(instanceId, entry)
+    throw harnessAppError({
+      code: 'provider_retired',
+      message: `${name} no longer runs in Mousse: ${driver.replacedBy} replaced it. Choose ${driver.replacedBy} or another model to keep chatting. Your chats stay.`,
+      instanceId
+    })
   }
 
   /** `refuseRetired` for an instance id, turned off or not (an unknown id is left to the caller). */
@@ -4150,8 +4262,11 @@ export class Harness implements HarnessGateway {
 
   private async setEnabled(instanceId: string, enabled: boolean): Promise<InstanceSnapshot> {
     const record = this.record(instanceId, { allowDisabled: true })
+    if (enabled && record.driver.replacedBy)
+      harnessFail('unsupported', `${this.displayName(record)} no longer runs in Mousse, so it stays off. Use ${record.driver.replacedBy} instead.`, instanceId)
     const wasEnabled = record.entry.enabled
-    this.instanceMap.setEntry(instanceId, { ...record.entry, enabled })
+    // The switch is what was asked: a replaced entry turned off on purpose stays off for an older build too.
+    this.instanceMap.setEntry(instanceId, { ...record.entry, enabled }, { switchSet: true })
     if (enabled) {
       // Attempts a turn off cancelled stay cancelled; new ones wait for its stops to drain (`admitTurn`).
       delete record.stopped
@@ -4248,9 +4363,10 @@ export class Harness implements HarnessGateway {
     return undefined
   }
 
-  /** Why a retired entry's models are left alone, or undefined for any other. */
+  /** Why a retired or replaced entry's models are left alone, or undefined for any other. */
   private retiredSkip(instanceId: string): string | undefined {
     const record = this.recordOrUndefined(instanceId)
+    if (record?.driver.replacedBy) return `Replaced by ${record.driver.replacedBy}`
     return record && retiredPrompt(record.driver, instanceId, record.config) ? 'Retired by this update' : undefined
   }
 

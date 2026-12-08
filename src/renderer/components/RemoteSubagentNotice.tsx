@@ -1,5 +1,6 @@
 import type { ThreadRunsOn } from '../../shared/types'
 import { openThread } from '../lib/openThread'
+import './subagentComposerBanner.css'
 
 /**
  * Top of the composer of a remote subagent's thread (issue #469). Its turns run on another computer, so

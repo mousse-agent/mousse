@@ -424,7 +424,12 @@ export interface ToolHost {
    * A Mousse tool call as the registry will run it (`ToolRegistry.resolveCall`): its canonical name, the variant it is
    * and the arguments it runs with, or the refusal it gets. A runtime's gate judges that call, never the raw one.
    */
-  resolveAppCall?: (name: string, args: Record<string, unknown>) => { name: string; variant: string; args: Record<string, unknown> } | { refused: { text: string } }
+  resolveAppCall?: (name: string, args: Record<string, unknown>) => { name: string; variant: string; args: Record<string, unknown>; via?: 'use_tool' } | { refused: { text: string } }
+  /**
+   * A catalogue turn (`TurnBridge.threadCatalogue`): what the model is told instead of the runtime's own text when the
+   * runtime refused a call before its gate (`ToolRegistry.catalogueAnswer`), or undefined to keep the runtime's text.
+   */
+  catalogueAnswer?: (name: string, kind: 'unknown' | 'arguments') => string | undefined
   /**
    * What hides the secrets the thread may use (and ones removed while it runs), read at each tool result: a runtime that
    * runs its own tools masks their results with it before its model sees them or its session file keeps them.
@@ -474,6 +479,17 @@ export interface TurnBridge {
   userMcp: 'native' | 'proxy'
   /** Answers the runtime's permission requests for this turn (the thread's questions). */
   permission?: PermissionPrompter
+  /**
+   * The thread's tool catalogue is on (`AppToolTurn.threadCatalogue`, docs/plans/local-tool-catalogue.md): a runtime that
+   * takes its tools per turn (Pi) declares the core set only, and charges and answers the calls it refuses itself.
+   */
+  threadCatalogue?: true
+  /**
+   * A catalogue turn's texts as they are with the catalogue off: what a runtime sends instead when it learns only at
+   * dispatch that the turn runs with no tool at all (a local model found `Chat only` when its list is read again), so
+   * the text never names `tool_catalogue` or `use_tool` to a model that cannot call them.
+   */
+  catalogueOff?: { sessionInstructions: string; turnPreamble: string }
 }
 
 export interface AdapterHost {
@@ -578,6 +594,13 @@ export interface ProviderAdapter {
    * outlives a turn have it. Resolves `stopped` when there was a process to end.
    */
   stopThread?(threadId: string): Promise<'stopped' | 'not_active'>
+  stopThreadAndWait?(threadId: string): Promise<'stopped' | 'not_active'>
+  stopNativeHelpers?(threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void>
+  /**
+   * Stops one background task the runtime runs for `threadId` (one it names in `LiveProcessHost.backgroundTasks` as
+   * stoppable), leaving its process and other work running. Only adapters whose runtime can stop one task have it (Claude).
+   */
+  stopBackgroundTask?(threadId: string, taskId: string): Promise<'stopped' | 'not_active'>
   /**
    * Stops one helper the runtime started on its own inside a run of `hostThreadId` (its mirror thread's Stop), by the
    * runtime's agent id, and nothing else. Only adapters whose runtime can stop a single helper have it (Codex).

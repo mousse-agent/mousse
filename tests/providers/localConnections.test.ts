@@ -312,6 +312,62 @@ describe('local model servers', () => {
     expect(service.local.facts('local-ollama', 'phi3:medium')?.tools).toBe('passed')
   })
 
+  describe('thinking on a llama.cpp model', () => {
+    /** A single-model llama.cpp at a 64K window whose `/props` says what its chat template does. */
+    const llamaCpp = (props: Record<string, unknown>) => ({
+      '/v1/models': (_r: Seen, res: ServerResponse) => json(res, 200, { object: 'list', data: [{ id: 'qwen4-35b-a3b', object: 'model', owned_by: 'llamacpp' }] }),
+      '/props': (_r: Seen, res: ServerResponse) => json(res, 200, { default_generation_settings: { n_ctx: 65536 }, ...props }),
+      '/v1/chat/completions': (_r: Seen, res: ServerResponse) => chatStream(res, 'ok')
+    })
+    // As llama.cpp b13043 reports Qwen4-35B-A3B; the template text is trimmed to the part that matters.
+    const thinkingProps = { chat_template_caps: { supports_tool_calls: true, supports_preserve_reasoning: true, supports_reasoning_effort: true }, chat_template: '{%- if enable_thinking %}<think>{%- endif %}' }
+
+    const sent = async (fake: Fake, service: ProviderAuthService, model: string) => {
+      await runPiOneShot(service.models, 'local-llamacpp', oneShot(model), signal())
+      const body = JSON.parse(chats(fake).at(-1)!.body) as Record<string, unknown>
+      return { kwargs: body.chat_template_kwargs, budget: body.thinking_budget_tokens, maxTokens: body.max_tokens }
+    }
+
+    it('offers Off, Low, Medium and High, at Medium until a thread chooses, and sends each as the template switch and a token budget', async () => {
+      const llama = await server(llamaCpp(thinkingProps))
+      const { service } = await auth()
+      expect(await service.local.connect({ address: llama.root })).toMatchObject({ ok: true, kind: 'llamacpp' })
+      const listed = service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-llamacpp')!.models[0]!
+      expect([listed.efforts, listed.defaultEffort]).toEqual([['low', 'medium', 'high'], 'medium'])
+      // Off ends thinking at once even on a template that ignores `enable_thinking`.
+      expect(await sent(llama, service, 'qwen4-35b-a3b:off')).toMatchObject({ kwargs: { enable_thinking: false }, budget: 0 })
+      expect(await sent(llama, service, 'qwen4-35b-a3b:low')).toMatchObject({ kwargs: { enable_thinking: true }, budget: 2048 })
+      expect(await sent(llama, service, 'qwen4-35b-a3b:medium')).toMatchObject({ kwargs: { enable_thinking: true }, budget: 8192 })
+      // High's whole budget fits under the output cap, with room left to answer.
+      const high = await sent(llama, service, 'qwen4-35b-a3b:high')
+      expect(high).toMatchObject({ kwargs: { enable_thinking: true }, budget: 16384 })
+      expect(high.maxTokens as number).toBeGreaterThan(16384)
+    })
+
+    it('sends nothing about thinking for a template that does not think, and offers no level', async () => {
+      const llama = await server(llamaCpp({ chat_template_caps: { supports_tool_calls: true }, chat_template: '{{ messages }}' }))
+      const { service } = await auth()
+      await service.local.connect({ address: llama.root })
+      expect(service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-llamacpp')!.models[0]!.efforts).toBeUndefined()
+      expect(await sent(llama, service, 'qwen4-35b-a3b')).toMatchObject({ kwargs: undefined, budget: undefined })
+    })
+
+    it('keeps the levels when a later read or a connect to the same address cannot see /props', async () => {
+      const llama = await server(llamaCpp(thinkingProps))
+      const { service } = await auth()
+      await service.local.connect({ address: llama.root })
+      llama.route('/props', (_r, res) => json(res, 500, {}))
+      expect(await service.local.refresh('local-llamacpp')).toBe(true)
+      expect(service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-llamacpp')!.models[0]!.efforts).toEqual(['low', 'medium', 'high'])
+      expect(await service.local.connect({ address: llama.root })).toMatchObject({ ok: true, providerId: 'local-llamacpp' })
+      expect(service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-llamacpp')!.models[0]!.efforts).toEqual(['low', 'medium', 'high'])
+      // A read that sees a template that does not think takes the levels away.
+      llama.route('/props', llamaCpp({ chat_template_caps: {}, chat_template: '{{ messages }}' })['/props'])
+      expect(await service.local.refresh('local-llamacpp')).toBe(true)
+      expect(service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-llamacpp')!.models[0]!.efforts).toBeUndefined()
+    })
+  })
+
   it('reads a model list saved by an older build without failing (no models key)', async () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-local-'))
     writeFileSync(join(home, 'local-connections.json'), JSON.stringify({ version: 1, connections: [{ id: 'local-ollama', kind: 'ollama', label: 'Ollama', root: 'http://127.0.0.1:1', keyed: false }] }))

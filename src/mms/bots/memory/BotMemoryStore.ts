@@ -34,6 +34,7 @@ import {
   type BotMemoryStatus,
   type BotMemoryWrittenIn
 } from '../../../shared/bots/personal/memory'
+import { BOT_ITEM_KEY } from '../../../shared/bots/personal/items'
 import type { BotJournalInput, BotStoreTx } from '../seams'
 import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, foldChatSummary, staleDigests } from './chatSummary'
 import { shortChipText } from '../../../shared/bots/personal/chips'
@@ -57,7 +58,7 @@ import { agoLabel, coreGauge, cut, dayLabel, runNotesGauge, usedTokens, zonedDay
 const REPLY_COPY_KEY = 'reply_copy:'
 
 /** The `bots.db` connection the store works on (`BotStore.db`). */
-export type BotMemoryDb = Pick<ProfileDatabase, 'statement' | 'inTransaction' | 'transaction' | 'database'>
+export type BotMemoryDb = Pick<ProfileDatabase, 'statement' | 'inTransaction' | 'transaction' | 'database'> & Partial<Pick<ProfileDatabase, 'afterCommit'>>
 
 /** Capture or a journal write failed: the dispatch fails, and the bot is stuck until it can save again. */
 export class BotJournalError extends Error {
@@ -158,6 +159,26 @@ const SEARCH_KIND_SQL: Record<Exclude<BotMemorySearchKind, 'memory'>, string> = 
   chat: "(j.kind IN ('owner_msg','bot_msg','ask','answer','notice') AND COALESCE(j.lane, 'chat') = 'chat')",
   run: "(j.kind IN ('run_start','run_report','run_end') OR (j.lane = 'run' AND j.kind IN ('bot_msg','ask','answer','notice')))",
   tool: "(j.kind IN ('tool_call','tool_result'))"
+}
+
+/**
+ * The refusal of a save that does not fit: how many estimated tokens to free, each entry's size, and the ways to make
+ * room, so the bot can act on it instead of dropping what the owner asked it to keep.
+ */
+function overCap(kind: BotMemoryKind, entries: readonly BotMemoryEntry[], room: number, needed: number, size: number, replaced: BotMemoryVersion | undefined, absorbed: readonly BotMemoryVersion[]): Extract<BotMemorySaveResult, { error: 'over_cap' }> {
+  const [label, name, entry] = kind === 'owner' ? ['owner', 'Owner memory', 'owner'] : kind === 'note' ? ['notes', 'Notes', 'note'] : ['run notes', 'Run notes', 'run note']
+  const freed = [replaced, ...absorbed].filter((version): version is BotMemoryVersion => !!version)
+  const growth = freed.length
+    ? ` Only the growth counts: ${freed.map((version) => `${memoryRef(version.id, version.version)} (${estimateTokens(version.text ?? '')})`).join(' + ')} ${freed.length > 1 ? 'become' : 'becomes'} ${size}.`
+    : ''
+  return {
+    error: 'over_cap',
+    reason: `${name} would go ${needed} over its room of ${room} (sizes are estimated tokens, about 4 characters each; this entry is ${size}).${growth} `
+      + `Free at least ${needed}: say it shorter, replace a longer ${entry} entry with shorter text (replaces: its ref), or combine ${entry} entries into this one (merges: their refs). core lists each ${entry} entry with its tokens.`,
+    gauge: memoryGauge(label, usedTokens(entries), room),
+    needed,
+    core: entries.map((item) => ({ id: item.id, ref: item.ref, text: item.text ?? '', tokens: estimateTokens(item.text ?? '') }))
+  }
 }
 
 function parseJson(value: unknown): Record<string, unknown> | null {
@@ -262,6 +283,7 @@ export class BotMemoryStore {
   private readonly timeZone: () => string | undefined
   private readonly redactMessage: NonNullable<BotMemoryStoreOptions['redactMessage']>
   private readonly log: NonNullable<BotMemoryStoreOptions['log']>
+  private readonly itemListeners = new Set<(botId: string) => void>()
 
   constructor(options: BotMemoryStoreOptions) {
     this.db = options.db
@@ -295,6 +317,23 @@ export class BotMemoryStore {
       this.setState('', key, true)
     })
     if (options.checkIndexes !== false) this.checkIndexes()
+  }
+
+  /** Runs `listener` after an item row (`item:*`) is saved, forgotten, wiped, or purged for a bot. */
+  onItemsChanged(listener: (botId: string) => void): () => void {
+    this.itemListeners.add(listener)
+    return () => { this.itemListeners.delete(listener) }
+  }
+
+  private notifyItemsChanged(botId: string): void {
+    if (!this.itemListeners.size || !botId) return
+    const fire = () => {
+      for (const listener of this.itemListeners) {
+        try { listener(botId) } catch { /* a listener never breaks a committed write */ }
+      }
+    }
+    if (typeof this.db.afterCommit === 'function') this.db.afterCommit(fire)
+    else fire()
   }
 
   now(): string {
@@ -883,12 +922,10 @@ export class BotMemoryStore {
       }
       const active = this.active(botId)
       const others = active.filter((entry) => entry.kind === kind && entry.id !== replaced?.id && !absorbed.has(entry.id))
-      if (usedTokens(others) + estimateTokens(text) > BOT_MEMORY_CAPS[kind])
-        return {
-          error: 'over_cap',
-          gauge: memoryGauge(kind === 'run_note' ? 'run notes' : kind === 'owner' ? 'owner' : 'notes', usedTokens(active.filter((entry) => entry.kind === kind)), BOT_MEMORY_CAPS[kind]),
-          core: active.filter((entry) => entry.kind === kind).map((entry) => ({ id: entry.id, ref: entry.ref, text: entry.text ?? '' }))
-        }
+      const room = BOT_MEMORY_CAPS[kind]
+      const size = estimateTokens(text)
+      if (usedTokens(others) + size > room)
+        return overCap(kind, active.filter((entry) => entry.kind === kind), room, usedTokens(others) + size - room, size, replaced, [...absorbed.values()])
       const at = this.now()
       const id = replaced?.id ?? `m${num(this.get('SELECT COALESCE(MAX(CAST(substr(id, 2) AS INTEGER)), 0) + 1 AS next FROM bot_memories WHERE bot_id = ?', botId)!.next)!}`
       const version = (replaced?.version ?? 0) + 1
@@ -1051,15 +1088,18 @@ export class BotMemoryStore {
       }
       // An open item that came from a redacted row, or says what was forgotten, goes with it, and so do the rows that
       // repeat its words (the call that listed it).
+      let itemsRemoved = false
       for (const row of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key >= 'item:' AND key < 'item;'", botId)) {
         const item = parseJson(row.value) as { text?: string; note?: string; links?: string[]; source?: number; ownerAsk?: string } | undefined
         if (!item) continue
         const words = [item.text, item.note, ...(Array.isArray(item.links) ? item.links : [])].filter((part): part is string => typeof part === 'string' && Boolean(part))
         if (!(typeof item.source === 'number' && redactedSeqs.has(item.source)) && !matches(words.join('\n'))) continue
         this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, row.key as string)
+        itemsRemoved = true
         if (item.ownerAsk) this.forgetAskPayloads(botId, item.ownerAsk)
         if (item.text) copiesOf(item.text).forEach(redact)
       }
+      if (itemsRemoved) this.notifyItemsChanged(botId)
       this.dropForgotten(botId, redactedSeqs, { holds: matches, redact })
       const memIds = [...ids].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
       const removed = [...memIds, ...redacted]
@@ -1229,6 +1269,7 @@ export class BotMemoryStore {
   setState(botId: string, key: string, value: unknown): void {
     this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value',
       botId, key, JSON.stringify(value))
+    if (key.startsWith(BOT_ITEM_KEY)) this.notifyItemsChanged(botId)
   }
 
   deleteState(botId: string, key: string): void {
@@ -1315,9 +1356,11 @@ export class BotMemoryStore {
   /** Removes every memory-table row of one bot, and nothing of another (the 30-day purge). */
   purge(botId: string): void {
     this.write(() => {
+      const hadItems = Boolean(this.get("SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key >= 'item:' AND key < 'item;' LIMIT 1", botId))
       this.run('DELETE FROM bot_journal WHERE bot_id = ?', botId)
       this.run('DELETE FROM bot_memories WHERE bot_id = ?', botId)
       this.run('DELETE FROM bot_memory_state WHERE bot_id = ?', botId)
+      if (hadItems) this.notifyItemsChanged(botId)
     })
   }
 
@@ -1346,9 +1389,11 @@ export class BotMemoryStore {
       }
       this.run('DELETE FROM bot_journal WHERE bot_id = ?', botId)
       this.forgetAskPayloads(botId)
+      const hadItems = Boolean(this.get("SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key >= 'item:' AND key < 'item;' LIMIT 1", botId))
       // Saved asks retain their item IDs as tombstones. A new item cannot take one after a wipe. Where each relayed owner
       // answer stands stays (`owner-reply:`, no words): what was delivered is removed from its thread, and none is reused.
       this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key NOT IN ('asks-first:introduced', 'items_next') AND substr(key, 1, 7) <> 'cursor:' AND substr(key, 1, 12) <> 'owner-reply:' AND (? = 0 OR (key NOT LIKE 'schedule-said:%' AND key NOT LIKE 'schedule-ended:%' AND key NOT LIKE 'pagecheck:%'))", botId, keepSaved ? 1 : 0)
+      if (hadItems) this.notifyItemsChanged(botId)
       return removed
     })
   }

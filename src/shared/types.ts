@@ -303,7 +303,7 @@ export interface ScheduledJob {
   lastError?: string
   pausedAt?: string
   pausedReason?: string
-  /** A pause with an end: the scheduler resumes the job at this time. Absent: paused until a person resumes it. */
+  /** A pause with an end: the scheduler resumes the job at this time. Absent: paused until resumed. */
   resumeAt?: string
   threadId?: string
   projectId?: string
@@ -335,9 +335,10 @@ export interface ScheduledJob {
   heldTo?: ScheduledJobHeldTo
   /**
    * The thread and run of the agent that created the job; absent for jobs people create. `requestId` is the
-   * creating call's key, so a retried call finds the job it already made.
+   * creating call's key, so a retried call finds the job it already made. `node`: an agent on another of the user's
+   * computers made it (that computer's node); `threadId` is then its thread there, qualified with that node.
    */
-  createdBy?: { threadId: string; runId?: string; requestId?: string }
+  createdBy?: { threadId: string; runId?: string; requestId?: string; node?: string }
   /** An agent access cap older versions stored on agent-made jobs (SPEC §15.1). Ignored and no longer written. */
   accessCap?: import('./settings').AgentAccessLevel
   /** When the job ends: set on jobs agents create (7 days); only a person extends it. Absent: no end. */
@@ -403,12 +404,8 @@ export interface AutomationDraftState {
 
 /** Profile settings of the scheduler that people choose on the Scheduled page. */
 export interface ScheduledSettings {
-  /** Active jobs agents may have in the profile at once (1 to 100; 10 unless a person changes it). */
-  agentJobMaxActive: number
-  /** The fewest minutes between runs of a job an agent creates or changes (1 to 1440; 15 unless changed). */
+  /** The fewest minutes between runs of a job an agent creates or changes (1 to 1440; 1 unless changed). */
   agentJobMinIntervalMinutes: number
-  /** Days a job an agent creates lasts unless a person extends it (1 to 365; 7 unless changed). */
-  agentJobLifetimeDays: number
 }
 
 /** A change to the scheduler's settings: only the named ones change. */
@@ -559,6 +556,12 @@ export interface OrchestratorSendRequest {
   acknowledgeUncertain?: boolean
   mode?: ChatMode
   images?: ChatImageAttachment[]
+  /**
+   * Files sent with a message to a thread on another computer, their bytes as base64 (`bridge/threadFiles.ts`): that
+   * computer keeps them with the thread and names them in the message by its own paths. A thread here gets its files as
+   * paths in `content` instead, so this is dropped for one.
+   */
+  files?: Array<{ name: string; data: string }>
   /** Caller-owned logical send identity, retained after an uncertain response. */
   requestId?: string
   /** MMS-only receipt reference. Public ingress never accepts this field. */
@@ -740,6 +743,7 @@ export interface DocumentTab {
   id: string
   title: string
   markdown: string
+  ownerThreadId?: string | null
   /** Set when the tab shows an applet from a thread rather than Markdown. */
   applet?: { threadId: string; profileId: string | null; reference: AppletReference }
   /**
@@ -949,6 +953,8 @@ export const RESTART_INTERRUPTED_TEXT = 'Turn interrupted by a Mousse restart.'
 export interface ChatMessage {
   /** Durable completed-response applets; generated code never executes in the shell. */
   presentationParts?: import('./applets').AppletPresentationPart[]
+  /** Files the turn's model handed the person (`files_attach`), on the turn's last reply (docs/plans/handed-files.md). */
+  handedFiles?: import('./handedFiles').HandedFile[]
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
@@ -1207,6 +1213,13 @@ export interface OrchestratorResponse {
   heldByPause?: boolean
   /** With `queued`: the send's Steer (`OrchestratorSendRequest.steer`) was applied to the queued message by the service. */
   steerApplied?: boolean
+  /**
+   * With `queued`, from a computer whose Mousse takes no Steer with a send: the message went without it, and Send now on
+   * it was refused, for this reason. It waits in the queue.
+   */
+  steerRefused?: string
+  /** As `steerRefused`, but Send now got no answer: the message may have been sent now, or may still wait in the queue. */
+  steerUncertain?: true
   workflowRun?: import('./workflowChat').WorkflowChatRun
   /** Run Engine run created for this send (docs/run-engine/SPEC.md §6). */
   runId?: string
@@ -1427,6 +1440,11 @@ export interface AgentOrigin {
    * was kept.
    */
   bot?: AgentOriginBot
+  /**
+   * A personal bot's message to a thread it started, or that works for a saved ask of its owner: it steers the running
+   * turn as the owner's Steer does (it may cut in at the turn's next step), not as another agent's message, which waits.
+   */
+  asOwner?: true
 }
 
 /** The bot behind a message (`AgentOrigin.bot`). */
@@ -1563,6 +1581,11 @@ export interface Project {
   offline?: true
   /** Set while the computer that holds the project has stopped sharing its threads with this one (it blocked this computer or turned sharing off). */
   notShared?: true
+  /**
+   * Set while the project's folder is not there on the computer that holds it (deleted, moved, or on a drive that is
+   * not connected). That computer looks again every half minute; never saved.
+   */
+  folderMissing?: true
   /** The icon file the user chose: relative to `path` when inside the folder, else absolute. Overrides the found one. */
   iconPath?: string
   /** The user turned icons off for this project: it always shows the folder glyph. */
@@ -1577,6 +1600,7 @@ export interface Project {
   newThread?: NewThreadChoice
   /** Defaults set explicitly in Project Settings. A one-off thread choice never changes them. */
   threadDefaults?: import('./projectThreadDefaults').ProjectThreadDefaults
+  quickActionsVersion?: number
   /** GitHub repositories associated with this project. Absent until configured. */
   repositories?: string[]
   /** The original project this folder was added as a checkout of. */
@@ -2364,6 +2388,8 @@ export interface FileMediaSource {
   size: number
   /** When the file was last written, as read; absent from an older daemon. */
   mtimeMs?: number
+  /** A file a reply of another computer's thread hands over: it is no longer as it was handed. */
+  changed?: boolean
   canonicalPath?: string
 }
 
@@ -2408,6 +2434,11 @@ export interface GitStatusSnapshot {
   missing?: boolean
   /** How long a Discard here keeps a copy of what it removes: its owner's Undo window. Set by the daemon. */
   discardKeptForMs?: number
+  /**
+   * Where the folder sits in its repository, with forward slashes ('' at its top): change paths are relative to the
+   * repository's top, so a change in this folder starts with it. Absent from an older computer's answer.
+   */
+  folder?: string
 }
 
 /**
@@ -2798,6 +2829,11 @@ export interface BrowserTabState {
   zoomFactor: number
   deviceToolbarOpen: boolean
   devicePreset: string
+  /**
+   * Opened as this computer's tab in a thread of another computer ("Local browser"): it browses here, with this
+   * window's sign-ins, and is private to this window. No agent is offered it, here or on the thread's computer.
+   */
+  local?: true
 }
 
 export interface BrowserState {
@@ -2824,5 +2860,15 @@ export interface ProjectTerminalTab {
   exited: boolean
   /** The quick action that opened this terminal: its shell is started with it as its label (`PtyCreateRequest.label`). */
   quickAction?: string
+  /**
+   * A shell on this computer shown in a thread of another computer ("Local terminal"): it starts in this computer's
+   * checkout of the thread's repository, or the home folder, and belongs to no thread.
+   */
+  local?: true
+  /**
+   * A terminal that was already running on the thread's computer when this window found it (`pty.list`). This window
+   * shows it but did not start it: closing the tab here leaves it running there.
+   */
+  attached?: true
 }
 export type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMethod, PlatformResponse } from './platform'

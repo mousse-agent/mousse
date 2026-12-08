@@ -54,16 +54,17 @@ function SectionHeading({ title, open, onToggle, children }: { title: string; op
  * bot shows a pin, a muted one a bell struck through, and a hidden one (shown by Show hidden) fades with an eye struck
  * through. A right-click, or the menu key, opens its menu.
  */
-function BotRow({ bot, marks, active, happyUntil, onOpen, onMenu }: { bot: BotSummary; marks: BotMarks; active: boolean; happyUntil: number | undefined; onOpen(): void; onMenu(event: ReactMouseEvent<HTMLButtonElement>): void }) {
+function BotRow({ bot, marks, active, happyUntil, stale = false, onOpen, onMenu }: { bot: BotSummary; marks: BotMarks; active: boolean; happyUntil: number | undefined; stale?: boolean; onOpen(): void; onMenu(event: ReactMouseEvent<HTMLButtonElement>): void }) {
   // A bot of another computer that can't be reached now: its row fades and says so, and its face dozes under a moon.
   const away = Boolean(bot.lives?.offline)
-  const line = away ? { tone: 'idle' as const, text: 'Offline', resting: true } : botRowLine(bot)
+  // One whose computer's list could not be read just now: faded, its state as last known.
+  const line = away ? { tone: 'idle' as const, text: 'Offline', resting: true } : stale ? { tone: 'idle' as const, text: 'Last known', resting: true } : botRowLine(bot)
   const replyPreviews = useReplyPreviews()
-  const preview = line.resting && replyPreviews && !away ? bot.lastReply : undefined
+  const preview = line.resting && replyPreviews && !away && !stale ? bot.lastReply : undefined
   const time = bot.last ? formatMessageTime(bot.last.at) : undefined
   const unread = active ? 0 : bot.unread
   const markedUnread = !active && !unread && Boolean(marks.unread)
-  return <button type="button" className="bot-row" data-away={away || undefined} data-hidden={marks.hidden || undefined} aria-current={active || undefined} aria-label={`Message ${bot.name}`} onClick={onOpen} onContextMenu={onMenu}>
+  return <button type="button" className="bot-row" data-away={away || undefined} data-stale={(stale && !away) || undefined} data-hidden={marks.hidden || undefined} aria-current={active || undefined} aria-label={`Message ${bot.name}`} onClick={onOpen} onContextMenu={onMenu}>
     <BotFace look={bot.look} state={botFaceState(bot, happyUntil)} sleep={line.resting} away={away} size={36} view="head" />
     <span className="bot-row-text">
       <span className="bot-row-head">
@@ -142,6 +143,7 @@ function BotRowMenuAt({ at, onClose }: { at: BotMenuAt; onClose(): void }) {
     muted: Boolean(marks?.muted),
     hidden: Boolean(marks?.hidden),
     checklistHidden,
+    hasChecklist: Boolean(bot.tasks?.length),
     ...(bot.lives?.offline ? { offlineComputer: bot.lives.name } : {}),
     setup: botSetupTarget(bot)
   }
@@ -172,6 +174,8 @@ export function ChatsSidebar() {
   const marks = useBotsStore((s) => s.marks)
   const filter = useBotsStore((s) => s.filter)
   const botsProfile = useBotsStore((s) => s.profileId)
+  // The other computers' bots could not be listed just now: said once above the list, their rows kept as last known.
+  const remoteListProblem = useBotsStore((s) => s.remoteListProblem)
   // The bot whose chat is being read aloud: its row has Pause and Stop, as a thread's row has.
   const speakingBotId = useSpeakingBotId()
   // The marks and the saved filter are read when the list shows, never at app open.
@@ -186,6 +190,7 @@ export function ChatsSidebar() {
   }, [])
   const openBotMenu = (bot: BotSummary) => (event: ReactMouseEvent<HTMLButtonElement>) => {
     event.preventDefault()
+    event.stopPropagation()
     const row = event.currentTarget
     // From the keyboard there is no pointer: the menu opens under the row.
     const rect = row.getBoundingClientRect()
@@ -220,13 +225,14 @@ export function ChatsSidebar() {
       <button aria-label="New bot" title="New bot" onClick={newBot}><Plus size={15} /></button>
     </span></SectionHeading>
       <Collapse open={botsOpen} itemCount={listed.length}>
+        {remoteListProblem && <p className="chat-empty-hint" role="status">{remoteListProblem}</p>}
         {!bots.length
           ? <p className="chat-empty-hint">No bots yet. Press + to make one.</p>
           : listed.length
             ? <div className="bot-list">{listed.map((bot) => {
               const own = marks[bot.id] ?? NO_MARKS
               return <BotHoverCard key={bot.id} bot={bot}>
-                <BotRow bot={bot} marks={own} active={chatsWorkspace && bot.id === activeBotId} happyUntil={happy[bot.id]} onOpen={() => void openBot(bot.id)} onMenu={openBotMenu(bot)} />
+                <BotRow bot={bot} marks={own} active={chatsWorkspace && bot.id === activeBotId} happyUntil={happy[bot.id]} stale={Boolean(remoteListProblem && bot.lives)} onOpen={() => void openBot(bot.id)} onMenu={openBotMenu(bot)} />
                 {speakingBotId === bot.id && <ThreadSpeechIndicator wave />}
                 <BotPinButton bot={bot} pinned={Boolean(own.pinnedAt)} />
               </BotHoverCard>

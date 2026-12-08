@@ -100,6 +100,7 @@ function splitSettings(full: MousseSettings): {
       context: full.context,
       agentAccess: full.agentAccess,
       runs: full.runs,
+      guardrails: full.guardrails,
       experimental: full.experimental,
       storage: full.storage,
       branches: full.branches,
@@ -586,15 +587,12 @@ export class MousseConfigStore {
   }
 
   /**
-   * The limits on jobs agents create as they are now (`scheduled.agentJobMaxActive` and its siblings), each at its
-   * default when unset or not a whole number in range. Cheap: read at every use, so a change needs no restart.
+   * The minimum cadence for agent-made jobs. Reading it at each call applies settings changes without a restart.
    */
   agentJobLimits(): AgentJobLimits {
     const section = this.conf.scheduled
     return {
-      maxActive: agentJobLimitOrDefault('maxActive', section.agentJobMaxActive),
       minIntervalMinutes: agentJobLimitOrDefault('minIntervalMinutes', section.agentJobMinIntervalMinutes),
-      lifetimeDays: agentJobLimitOrDefault('lifetimeDays', section.agentJobLifetimeDays)
     }
   }
 
@@ -629,6 +627,7 @@ export class MousseConfigStore {
       partial.context ||
       partial.agentAccess ||
       partial.runs ||
+      partial.guardrails ||
       partial.experimental ||
       partial.storage ||
       partial.branches ||
@@ -642,6 +641,7 @@ export class MousseConfigStore {
         ...(partial.context ? { context: partial.context as MousseSettingsSection['context'] } : {}),
         ...(partial.agentAccess ? { agentAccess: partial.agentAccess as MousseSettingsSection['agentAccess'] } : {}),
         ...(partial.runs ? { runs: partial.runs as MousseSettingsSection['runs'] } : {}),
+        ...(partial.guardrails ? { guardrails: partial.guardrails as MousseSettingsSection['guardrails'] } : {}),
         ...(partial.experimental ? { experimental: partial.experimental as MousseSettingsSection['experimental'] } : {}),
         ...(partial.storage ? { storage: partial.storage as MousseSettingsSection['storage'] } : {}),
         ...(partial.branches ? { branches: partial.branches as MousseSettingsSection['branches'] } : {}),

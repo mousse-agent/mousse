@@ -66,6 +66,7 @@ export function machineStatusLabel(error: unknown): string {
   const code = typeof (error as { code?: unknown } | null)?.code === 'string' ? (error as { code: string }).code : ''
   switch (code) {
     case 'peer_offline':
+    case 'computer_offline':
     case 'route_unreachable':
     case 'deadline_exceeded':
       return 'Offline'
@@ -73,6 +74,9 @@ export function machineStatusLabel(error: unknown): string {
     case 'method_not_found':
     case 'unknown_method':
     case 'forbidden':
+    case 'computer_forbidden':
+    case 'computer_outdated':
+    case 'computer_needs_update':
     case 'bad_request':
     case 'not_member':
     case 'unsupported_version':

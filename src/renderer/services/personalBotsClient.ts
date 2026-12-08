@@ -23,7 +23,7 @@ export interface PersonalBotsClient {
    * The bots of the owner's other computers, as this computer lists them (`bots.remote.list`): qualified ids, each with
    * the computer it lives on (`lives`). Read from what this computer keeps; never waits on another one.
    */
-  remoteList(): Promise<{ bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[] }>
+  remoteList(): Promise<BotsElsewhereApi['bots.remote.list']['result']>
   /** Moves a personal bot from its current computer to `targetNode` (`'this_computer'` or another computer's node id). */
   transfer(botId: string, targetNode: string): Promise<BotTransferResult>
   /** This window shows (or no longer shows) the chat of a bot of another computer: its chat streams here while it does. */
@@ -32,9 +32,11 @@ export interface PersonalBotsClient {
    * A file a bot of another computer's chat shows, by its place in that bot's files folder: its copy on this computer
    * (`bots.remote.file`), read from there when there is none or it changed. `hash`: the content hash its message gives;
    * a copy here with those bytes is answered without asking that computer. `width`: a picture to show in a box that
-   * many device pixels wide: its copy drawn that wide, when that computer draws one.
+   * many device pixels wide: its copy drawn that wide, when that computer draws one. `messageId`: the message the file
+   * is opened from; a copy read for another message is read again unless that computer says its bytes are the same.
+   * An older service, which refuses it, is asked without it.
    */
-  remoteFile(botId: string, path: string, hash?: string, width?: number): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
+  remoteFile(botId: string, path: string, hash?: string, width?: number, messageId?: string): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
   /**
    * A picture from the web a message of a bot of another computer shows, by the content hash that message gives: its
    * copy on this computer (`bots.remote.webPicture`), read from the bot's computer when there is none. An older service
@@ -180,7 +182,17 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     remoteList: () => elsewhere('bots.remote.list', {}),
     transfer: (botId, targetNode) => elsewhere('bots.transfer', { botId, targetNode }),
     focus: async (botId, focused) => { await elsewhere('bots.focus', { botId, focused }) },
-    remoteFile: (botId, path, hash, width) => elsewhere('bots.remote.file', { botId, path, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }),
+    remoteFile: async (botId, path, hash, width, messageId) => {
+      const params = { botId, path, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }
+      if (!messageId) return elsewhere('bots.remote.file', params)
+      try {
+        return await elsewhere('bots.remote.file', { ...params, messageId })
+      } catch (error) {
+        // An older service refuses the key: it compares the copy by its size and first page, as before.
+        if ((error as { code?: unknown } | null)?.code !== 'invalid_params' || !/messageId is not allowed/.test(String((error as { message?: unknown }).message))) throw error
+        return elsewhere('bots.remote.file', params)
+      }
+    },
     remoteWebPicture: (botId, messageId, src, hash, width) => elsewhere('bots.remote.webPicture', { botId, messageId, src, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }),
     webPicture: (botId, messageId, src, offset, width) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}), ...(width ? { width } : {}) }),
     marks: async () => (await transport.request<BotMarksApi['bots.marks.list']['result']>('bots.marks.list', {})).marks,

@@ -12,8 +12,10 @@
   max-width: 480px;
   min-height: 0;
   --threads-sidebar-row-height: 32px;
-  /* The extra height of a Projects tree thread row for its branch line under the title. */
+  /* The lower line and its gap also set the title-aligned gutter and actions. */
   --threads-sidebar-sub-line: 14px;
+  --threads-sidebar-line-gap: 0px;
+  --threads-sidebar-title-offset: calc((var(--threads-sidebar-sub-line) + var(--threads-sidebar-line-gap)) / 2);
   /* Extra space between the last pinned thread and the first regular thread. */
   --threads-sidebar-pinned-gap: 8px;
   container-type: inline-size;
@@ -345,13 +347,18 @@
   white-space: nowrap;
 }
 
-/* A title taken from the first message while the title model works: dimmed until the model's title
-   replaces it, which then fades in to full strength. */
 .threads-sidebar-thread-name {
+  font-size: 13px;
+}
+
+/* A title taken from the first message while the title model works: softly swept by the shared Soft Tide
+   shimmer (.an-text-shimmer) until the model's title replaces it, or dimmed when shimmer motion is off. */
+.threads-sidebar-thread-name,
+.threads-sidebar-card-title-text {
   transition: opacity 0.25s ease;
 }
 
-.threads-sidebar-thread-name.provisional {
+:is(.threads-sidebar-thread-name, .threads-sidebar-card-title-text).provisional:not(.an-text-shimmer--active) {
   opacity: 0.5;
 }
 
@@ -391,7 +398,8 @@
 /* A tree row has two lines: the title across the row's full width, and the thread's branch under it, compact. One
    with nothing of its own for the second line has one (below). */
 .threads-sidebar-thread:not(.threads-sidebar-card) {
-  height: calc(var(--threads-sidebar-row-height) + var(--threads-sidebar-sub-line));
+  /* Leave 4px more breathing room above and below the two lines. */
+  height: calc(var(--threads-sidebar-row-height) + var(--threads-sidebar-sub-line) + var(--threads-sidebar-line-gap) + 7px);
 }
 
 .threads-sidebar-thread-container {
@@ -416,9 +424,9 @@
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: 18px 14px;
+  grid-template-rows: 18px var(--threads-sidebar-sub-line);
   align-content: center;
-  gap: 1px 6px;
+  gap: var(--threads-sidebar-line-gap) 6px;
   padding-left: calc(var(--ui-row-x, 9px) + var(--threads-sidebar-tree-indent, 0px));
   padding-right: var(--ui-row-x, 9px);
 }
@@ -453,7 +461,7 @@
 /* The gap's mark, centred on the title's line and under the project's 16px folder icon (which starts at the row inset). */
 .threads-sidebar-thread-gutter {
   position: absolute;
-  top: calc(50% - 7.5px - 9px);
+  top: calc(50% - var(--threads-sidebar-title-offset) - 9px);
   left: calc(var(--ui-row-x, 9px) + 8px - var(--threads-sidebar-tree-indent, 24px) / 2);
   display: flex;
   align-items: center;
@@ -494,13 +502,13 @@
 
 .threads-sidebar-thread-sub :is(.threads-sidebar-card-status, .threads-sidebar-card-age) {
   margin-left: 0;
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 14px;
 }
 
 /* The actions sit on the title line: the middle of a two-line row's upper half, the middle of a one-line row. */
 .threads-sidebar-thread-container:not(:has(> .threads-sidebar-card)) > .threads-sidebar-thread-actions {
-  top: calc(50% - 7.5px);
+  top: calc(50% - var(--threads-sidebar-title-offset));
 }
 
 .threads-sidebar-thread-container:has(> .threads-sidebar-thread > .threads-sidebar-thread-text > .threads-sidebar-thread-sub[data-single]) > .threads-sidebar-thread-actions {
@@ -592,7 +600,7 @@
   align-items: start;
   height: auto;
   min-height: 0;
-  padding: 8px 8px 9px;
+  padding: 6px 8px 7px;
   gap: 8px;
   border-radius: 10px;
 }
@@ -655,6 +663,10 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   color: var(--text-secondary);
 }
 
+/* Its project's folder is gone: the warning mark, and the project's name dimmed, as on the project's row. */
+.threads-sidebar-card-mark.threads-sidebar-card-mark-missing { color: var(--warning); }
+.threads-sidebar-card-project[data-folder-missing] { opacity: 0.55; }
+
 .threads-sidebar-card-body {
   display: flex;
   flex-direction: column;
@@ -669,8 +681,12 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   gap: 6px;
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 1.3;
+}
+
+.threads-sidebar-card-sub {
+  font-size: 11.5px;
 }
 
 /* The first line is a little taller than the text, so the project's icon fits. */
@@ -733,6 +749,12 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-sidebar-project-status--working { color: var(--status-running); }
 .threads-sidebar-project-status--paused { color: var(--warning); }
 
+/* A project whose folder is gone: a warning mark in place of its icon, its name, computer and threads dimmed. */
+.app .threads-sidebar-project[data-folder-missing] .threads-sidebar-project-icon.threads-sidebar-project-missing { color: var(--warning); }
+.threads-sidebar-project[data-folder-missing] .threads-sidebar-project-name,
+.threads-sidebar-project[data-folder-missing] .threads-sidebar-project-computer,
+.threads-sidebar-project[data-folder-missing] > .threads-sidebar-children { opacity: 0.55; }
+
 .threads-sidebar-status-dot {
   width: 7px;
   height: 7px;
@@ -743,6 +765,53 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 /* Threads that wait for the person, from every project, above the list. */
 .threads-sidebar-needs-me {
   margin-bottom: 8px;
+}
+
+/* "Group by status": the threads at work, folded under the list. Its heading reads like "Needs me", and its chevron
+   turns down while it is open, like Archived's. It sits outside the list's scroll, pinned above Archived: its auto
+   top margin keeps it at the bottom of the pane when the list is short, and the list above gives up the room when
+   it is long. Open, it takes up to 35vh and only its rows scroll, so its heading stays in view. */
+.threads-sidebar-working {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 35vh;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.threads-sidebar-working + .threads-sidebar-footer {
+  margin-top: 0;
+}
+
+.threads-sidebar-working-scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.threads-sidebar-working-scroll:has(> .ui-collapse[data-motion]) {
+  overflow-y: hidden;
+}
+
+.threads-sidebar-working .threads-sidebar-heading-toggle {
+  flex: 1;
+  min-width: 0;
+}
+
+.threads-sidebar-working-chevron {
+  flex-shrink: 0;
+  margin-left: auto;
+  transition: transform 0.15s;
+}
+
+.threads-sidebar-working.expanded .threads-sidebar-working-chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .threads-sidebar-working-chevron { transition: none; }
 }
 
 .threads-sidebar-card-status,
@@ -790,15 +859,8 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   text-overflow: ellipsis;
 }
 
-.threads-sidebar-title-spinner {
-  display: inline-flex;
-  flex-shrink: 0;
-  color: var(--text-secondary);
-  vertical-align: middle;
-}
-
-.threads-sidebar-card-title > .threads-sidebar-title-spinner {
-  margin-inline-end: 6px;
+.threads-sidebar-card .threads-sidebar-card-title {
+  font-size: 13px;
 }
 
 /* Pinned: a glyph after the project name, so a pinned card is as tall as any other. */
@@ -1126,6 +1188,12 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   padding: 5px var(--ui-menu-row-x) 6px;
   font-size: 11.5px;
   color: var(--text-secondary);
+}
+
+.threads-context-menu-separator {
+  height: 1px;
+  margin: 4px var(--ui-menu-row-x);
+  background: var(--ui-line);
 }
 
 .threads-context-menu-item {
@@ -1524,14 +1592,6 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   overflow-wrap: anywhere;
 }
 
-.archived-delete-error {
-  margin: 8px 0 0;
-  color: var(--danger);
-  font-size: 12px;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
 /* Where a dragged project or thread will land. */
 .threads-sidebar-project.drop-before,
 .threads-sidebar-project.drop-after {
@@ -1692,12 +1752,11 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   gap: 6px;
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 11.5px;
   line-height: 14px;
 }
 
-/* The branch (or what stands in for it) takes the lower line's spare width; the pull requests and the model's logo
-   end it. */
+/* The computer and bots take the lower line's spare width; the pull requests and the model's logo end it. */
 .threads-sidebar-branch {
   display: flex;
   flex: 1;
@@ -1706,19 +1765,6 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   min-width: 0;
   overflow: hidden;
   opacity: 0.85;
-}
-
-.threads-sidebar-branch-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The branch icon marks a thread on a worktree of its own. */
-.threads-sidebar-branch-icon {
-  flex-shrink: 0;
-  color: var(--accent);
 }
 
 .threads-sidebar-model-icon {
@@ -1795,7 +1841,7 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   gap: 3px;
   flex-shrink: 0;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -1805,4 +1851,205 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
 .threads-sidebar-archived-spacer {
   flex: none;
   overflow-anchor: none;
+}
+
+/* The bots engaging with a thread (ThreadBotFaces), right after its computer: 14px faces overlapping by 4px. Each face
+   cuts a 2px gap out of the one before it (a mask, so the gap shows the row's own background, hovered or selected).
+   A bot working there now is ringed in green; one that took part earlier is faded. They never shrink: the branch name
+   is what gives way. */
+.thread-bot-faces-sep {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.thread-bot-faces {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+.thread-bot-face {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: rgba(var(--surface-soft-rgb), 0.9);
+  color: var(--text-secondary);
+  opacity: 0.55;
+}
+
+.thread-bot-face + .thread-bot-face {
+  margin-left: -4px;
+}
+
+.thread-bot-face:has(+ .thread-bot-face) {
+  /* The next face's centre is 17px in (14 - 4 + 7); it keeps a 2px gap around its 7px radius. */
+  mask: radial-gradient(circle at 17px 50%, transparent 8.5px, #000 9px);
+}
+
+.thread-bot-face[data-working] {
+  opacity: 1;
+}
+
+.thread-bot-face[data-working]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--success);
+  pointer-events: none;
+}
+
+.thread-bot-face > :first-child {
+  flex-shrink: 0;
+}
+
+.thread-bot-more {
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The pop-up of a thread's pull request count (ThreadPullRequestPopover): a compact list, newest first. */
+.threads-sidebar-pr-count[data-open] {
+  color: var(--text-primary);
+}
+
+.threads-sidebar-pr-popover {
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  padding: 4px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-menu-radius, 10px);
+  background: var(--ui-raised, var(--floating-surface));
+  box-shadow: var(--ui-specular), var(--ui-menu-drop);
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: default;
+}
+
+.threads-sidebar-pr-popover-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 4px;
+}
+
+.threads-sidebar-pr-popover-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.threads-sidebar-pr-popover-counts {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.threads-sidebar-pr-popover-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.threads-sidebar-pr-popover-repo {
+  padding: 8px 8px 2px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.threads-sidebar-pr-popover-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.threads-sidebar-pr-popover-line:hover,
+.threads-sidebar-pr-popover-line:focus-visible {
+  background: var(--ui-hover, var(--surface-soft));
+}
+
+.threads-sidebar-pr-popover-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--ui-faint, var(--text-secondary));
+}
+
+.threads-sidebar-pr-popover-icon[data-state='open'] {
+  color: var(--success);
+}
+
+.threads-sidebar-pr-popover-icon[data-state='merged'] {
+  color: var(--accent);
+}
+
+.threads-sidebar-pr-popover-icon[data-state='closed'] {
+  color: var(--danger);
+}
+
+.threads-sidebar-pr-popover-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.threads-sidebar-pr-popover-name {
+  overflow: hidden;
+  font-size: 12.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.threads-sidebar-pr-popover-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.threads-sidebar-pr-popover-meta [data-tone='passing'] {
+  color: var(--success);
+}
+
+.threads-sidebar-pr-popover-meta [data-tone='failing'] {
+  color: var(--danger);
+}
+
+.threads-sidebar-pr-popover-meta [data-tone='pending'] {
+  color: var(--warning);
+}
+
+.threads-sidebar-pr-popover-open {
+  flex: none;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  opacity: 0;
+}
+
+.threads-sidebar-pr-popover-line:hover .threads-sidebar-pr-popover-open,
+.threads-sidebar-pr-popover-line:focus-visible .threads-sidebar-pr-popover-open {
+  opacity: 1;
 }

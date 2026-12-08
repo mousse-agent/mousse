@@ -160,8 +160,11 @@ export interface OwnerHold {
    */
   connectionId: string
   retired: Set<string>
-  /** Files this computer's file dialog answered for the page's picker, by one-time token (`chooseFiles`). */
-  files: Map<string, string[]>
+  /**
+   * Files the person chose for the page's picker, by one-time token (`chooseFiles`), and what to do with files kept only
+   * for it when the token goes unused (another computer's, sent here: `release` removes them).
+   */
+  files: Map<string, { paths: string[]; release?: () => unknown }>
   /** The tab the person took: their input goes to it alone, wherever the agent's runs are. */
   tabId?: string
   /** Whether the view runs on a Mac: its Command is the page's Control when the page is not on one. */
@@ -275,6 +278,18 @@ export function heldElsewhere(): BrowserAutomationError {
 }
 
 /** A view tries to use a hold it no longer has (given back, ended, or taken in another window). */
+/** A hold's chosen files that were never used: those kept only for it are removed, and none counts any more. */
+function dropFiles(hold: { files: Map<string, { release?: () => unknown }> }): void {
+  for (const { release } of hold.files.values()) {
+    try {
+      void Promise.resolve(release?.()).catch(() => undefined)
+    } catch {
+      // Removing them is best effort: the folder's sweep removes what is left.
+    }
+  }
+  hold.files.clear()
+}
+
 function holdEnded(): BrowserAutomationError {
   return new BrowserAutomationError({ code: 'hold_ended', message: 'You don\'t hold this browser now.' })
 }
@@ -392,6 +407,11 @@ export class WatchedBrowser {
   private capture?: Capture
   /** The view that holds the browser now (Take over), when one does. */
   private hold?: OwnerHold
+  /**
+   * Tabs a page opened while the person held it, which the hold moved to (`followOpened`), each with the tab that
+   * opened it: when one closes (a sign-in pop-up closes itself once done), the hold goes back there (`tabClosed`).
+   */
+  private readonly openers = new Map<string, string>()
   /** Agents' actions waiting for no view to hold it (`whenFree`). */
   private readonly freeWaiters = new Set<() => void>()
   /** Holds still ending (their channel closing, a window shutting, control going back): the agent has it after. */
@@ -670,13 +690,8 @@ export class WatchedBrowser {
    * file). Answers a one-time token the view sends as its `files` input; only the latest one counts,
    * and none outlives the hold. The paths are never logged.
    */
-  async chooseFiles(viewId: string, holdId: string, paths: string[], connectionId = 'local'): Promise<{ token: string; count: number }> {
-    const hold = this.hold
-    if (!hold || !this.claim(hold, viewId, holdId, connectionId)) throw holdEnded()
-    const chooser = this.chooser
-    if (!chooser || this.follow !== hold.tabId) throw new BrowserAutomationError({ code: 'not_actionable', message: 'The page is not asking for a file now.' })
-    if (paths.length > 1 && !chooser.multiple) throw new BrowserAutomationError({ code: 'too_large', message: 'The page takes one file here.' })
-    if (!paths.length || paths.length > MAX_WATCHED_BROWSER_FILES) throw new BrowserAutomationError({ code: 'too_large', message: WATCHED_BROWSER_FILES_LIMIT_TEXT })
+  async chooseFiles(viewId: string, holdId: string, paths: string[], connectionId = 'local', release?: () => unknown): Promise<{ token: string; count: number }> {
+    const hold = this.filesHold(viewId, holdId, paths.length, connectionId)
     let total = 0
     for (const path of paths) {
       if (!isAbsolute(path) || path.includes('\0')) throw new BrowserAutomationError({ code: 'invalid_action', message: 'A chosen file has no place on this computer.' })
@@ -685,11 +700,32 @@ export class WatchedBrowser {
       total += info.size
     }
     if (total > MAX_WATCHED_BROWSER_FILES_BYTES) throw new BrowserAutomationError({ code: 'too_large', message: WATCHED_BROWSER_FILES_LIMIT_TEXT })
+    // The hold may have ended while the files were looked at.
+    if (this.hold !== hold) throw holdEnded()
     const token = `files_${randomUUID()}`
     // One picker, one answer: a token chosen before no longer counts.
-    hold.files.clear()
-    hold.files.set(token, [...paths])
+    dropFiles(hold)
+    hold.files.set(token, { paths: [...paths], ...(release ? { release } : {}) })
     return { token, count: paths.length }
+  }
+
+  /**
+   * Throws unless `count` files may be chosen now for the page's picker under this hold: the hold is the caller's, the
+   * page asks for files on its tab, and takes that many. Files sent from another computer are checked with it before
+   * they are kept here; `chooseFiles` checks again.
+   */
+  checkFiles(viewId: string, holdId: string, count: number, connectionId = 'local'): void {
+    this.filesHold(viewId, holdId, count, connectionId)
+  }
+
+  private filesHold(viewId: string, holdId: string, count: number, connectionId: string): OwnerHold {
+    const hold = this.hold
+    if (!hold || !this.claim(hold, viewId, holdId, connectionId)) throw holdEnded()
+    const chooser = this.chooser
+    if (!chooser || this.follow !== hold.tabId) throw new BrowserAutomationError({ code: 'not_actionable', message: 'The page is not asking for a file now.' })
+    if (count > 1 && !chooser.multiple) throw new BrowserAutomationError({ code: 'too_large', message: 'The page takes one file here.' })
+    if (!count || count > MAX_WATCHED_BROWSER_FILES) throw new BrowserAutomationError({ code: 'too_large', message: WATCHED_BROWSER_FILES_LIMIT_TEXT })
+    return hold
   }
 
   /** An older app's Take over (`owner`) or Give back (`bot`): a hold of that window's connection. */
@@ -917,7 +953,7 @@ export class WatchedBrowser {
   private async finishHold(hold: OwnerHold, end: HoldEndReason, options: { keepControl?: boolean }): Promise<void> {
     hold.lease?.clear()
     hold.lease = undefined
-    hold.files.clear()
+    dropFiles(hold)
     await hold.channel.close('not-held', end === 'taken' ? 'Held in another window' : end === 'replaced' ? 'You took the browser over again' : 'You gave the browser back')
     // The window lasts as long as its hold: it closes first, while the person still holds the browser.
     if (this.windowed) await this.shutWindow()
@@ -962,7 +998,7 @@ export class WatchedBrowser {
     this.hold = undefined
     hold.lease?.clear()
     hold.lease = undefined
-    hold.files.clear()
+    dropFiles(hold)
     void hold.channel.close('not-held', 'The browser closed')
     this.wakeFree()
   }
@@ -1011,7 +1047,8 @@ export class WatchedBrowser {
     let input: BrowserHumanInput
     if (sent.input.kind === 'files') {
       const token = sent.input.token
-      const paths = token ? hold.files.get(token) : []
+      // Used: the files stay, since the page reads them when it uploads (a week's sweep removes ones sent from elsewhere).
+      const paths = token ? hold.files.get(token)?.paths : []
       if (token) hold.files.delete(token)
       if (!paths) return refused('failed', 'Choose the file again')
       input = { kind: 'files', paths }
@@ -1119,9 +1156,45 @@ export class WatchedBrowser {
    * last picture.
    */
   tabClosed(tabId: string): void {
+    const opener = this.openers.get(tabId)
+    this.openers.delete(tabId)
     if (this.hold?.tabId === tabId) this.hold.tabId = undefined
     if (this.follow === tabId) this.followTab(undefined)
     if (this.tabList?.some((tab) => tab.id === tabId)) this.setTabs(this.tabList.filter((tab) => tab.id !== tabId))
+    // A tab the page opened for the person closed (a sign-in pop-up, once done): they are back on the tab that opened it.
+    const hold = this.hold
+    if (!opener || !hold || hold.tabId !== undefined) return
+    // A browser that lists its tabs knows whether the opener is still open; one that does not finds out from the worker.
+    if (this.options.tabs && !this.tabList?.some((tab) => tab.id === opener)) return
+    hold.tabId = opener
+    this.followTab(opener)
+    const sessionId = this.liveSession()
+    if (!sessionId) return
+    void this.inTurn(async () => {
+      if (this.hold !== hold || hold.tabId !== opener) return
+      await this.options.input((context) => this.sessions().control(context, sessionId, 'human', { tabId: opener, chooser: true }), opener)
+    }).catch(() => undefined)
+  }
+
+  /**
+   * The tab the person holds opened another (a sign-in pop-up, a link to a new tab): the worker put it in front, and
+   * the hold and the views move there, as Show would move them, so the person sees and finishes it. Told once per tab.
+   */
+  private followOpened(from: string, opened: string): void {
+    const hold = this.hold
+    if (!hold || hold.tabId !== from || this.openers.has(opened)) return
+    const sessionId = this.liveSession()
+    if (!sessionId) return
+    this.openers.set(opened, from)
+    void this.inTurn(async () => {
+      if (this.hold !== hold || hold.tabId !== from || this.liveSession() !== sessionId) return
+      await this.options.input((context) => this.sessions().control(context, sessionId, 'human', { tabId: opened, chooser: true }), opened)
+      hold.tabId = opened
+      this.followTab(opened)
+      await this.refreshTabs()
+    }).catch(() => {
+      this.openers.delete(opened)
+    })
   }
 
   /** The browser's user opened, closed or moved a tab: the views' list is read again; a state read waits for it. */
@@ -1501,6 +1574,13 @@ export class WatchedBrowser {
               this.stall(BROWSER_STOPPED)
               return
             }
+            // A pop-up the hold moved to closed by itself (a sign-in, once done): the list is read again and the tab
+            // is closed here too, so the hold goes back to the tab that opened it (`tabClosed`).
+            if (tabId && this.follow === tabId && this.openers.has(tabId) && error instanceof BrowserAutomationError && error.code === 'stale_ref') {
+              await this.refreshTabs()
+              if (this.follow === tabId) this.tabClosed(tabId)
+              continue
+            }
             failures += 1
             if (failures >= 2) this.stall(error instanceof Error ? error.message : String(error))
             await new Promise((resolve) => setTimeout(resolve, Math.min(5_000, 250 * 2 ** failures)))
@@ -1576,6 +1656,9 @@ export class WatchedBrowser {
     }
     // A picture keeps the size it shows: an update without one says nothing of it.
     this.pictureTab = update.tabId
+    if (update.opened) this.followOpened(update.tabId, update.opened)
+    // A pop-up the person reached another way (Show, before the move above): once it closes they go back to its opener.
+    if (update.openedBy && this.hold && !this.openers.has(update.tabId)) this.openers.set(update.tabId, update.openedBy)
     this.dialog = update.dialog
     this.chooser = update.chooser
     const dialog = JSON.stringify(update.dialog ?? null)

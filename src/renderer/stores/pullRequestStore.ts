@@ -13,11 +13,13 @@ import {
   type PullRequestMergeMethod,
   type PullRequestRef,
   type PullRequestScope,
-  type ThreadPullRequestLink
+  type ThreadPullRequestLink,
+  type ViewedPullRequest
 } from '../../shared/pullRequests'
 import type { GitPullRequestLookup } from '../../shared/types'
 import { errorText, ipcErrorLine } from '../lib/errorText'
 import { failureReason } from '../lib/githubSignIn'
+import { errorCodeOf } from '../lib/threadSetup'
 import { anyTurnEnded } from '../lib/turnEnded'
 import { useAppStore } from './appStore'
 
@@ -53,8 +55,6 @@ interface PullRequestState {
   details: Record<string, PullRequestDetailEntry>
   /** Details read by explicit repository identity (`pullRequestIdentityKey`), e.g. from clicking a PR link in chat. */
   viewedDetails: Record<string, PullRequestDetailEntry>
-  /** Pull request opened explicitly from a link in `threadId`; null shows the active thread's own pull request. */
-  viewedPullRequest: { identity: PullRequestIdentity; threadId: string | null } | null
   /** The scope the create form is open for; the form shows in the section of that folder and branch. */
   createForm: PullRequestScope | null
   /** The surface whose button opened the form; only that surface shows it, so it never opens twice. */
@@ -68,7 +68,6 @@ export const useGitPullRequestStore = create<PullRequestState>(() => ({
   entries: {},
   details: {},
   viewedDetails: {},
-  viewedPullRequest: null,
   createForm: null,
   createFormHost: 'changes'
 }))
@@ -279,23 +278,59 @@ function setViewedDetailEntry(key: string, next: PullRequestDetailEntry) {
   })
 }
 
-async function fetchViewedInto(identity: PullRequestIdentity, force: boolean): Promise<void> {
-  const key = pullRequestIdentityKey(identity)
+/**
+ * The key of a viewed pull request's entry: its identity, and for one linked in a thread of another computer that thread
+ * too, since that one is read with the other computer's GitHub login and may answer differently.
+ */
+export function viewedPullRequestKey(viewed: ViewedPullRequest): string {
+  const key = pullRequestIdentityKey(viewed)
+  return viewed.threadId ? `${key}\u0000${viewed.threadId}` : key
+}
+
+/**
+ * Reads a viewed pull request. One linked in a thread of another computer is read there first, with that computer's
+ * GitHub login (a private pull request only it can read); when that fails (it cannot read it, is offline or too old),
+ * here, so a public one opens either way. When both fail, the other computer's failure is the one shown.
+ */
+async function readViewed(viewed: ViewedPullRequest, force: boolean): Promise<PullRequestDetail> {
+  const identity: PullRequestIdentity = { host: viewed.host, nameWithOwner: viewed.nameWithOwner, number: viewed.number }
+  const here = () => force ? window.mousse.pullRequests.view(identity, true) : window.mousse.pullRequests.view(identity)
+  if (!viewed.threadId) return here()
   try {
-    const detail = await (force
-      ? window.mousse.pullRequests.view(identity, true)
-      : window.mousse.pullRequests.view(identity))
+    return await window.mousse.pullRequests.view(identity, force, viewed.threadId)
+  } catch (ownerError) {
+    try {
+      return await here()
+    } catch {
+      throw ownerError
+    }
+  }
+}
+
+/** What the thread's computer answers when it will not read the pull request for that thread at all. */
+const OWNER_REFUSALS = new Set(['pull_request_not_linked', 'thread_not_found'])
+
+async function fetchViewedInto(viewed: ViewedPullRequest, force: boolean): Promise<void> {
+  const key = viewedPullRequestKey(viewed)
+  try {
+    const detail = await readViewed(viewed, force)
     setViewedDetailEntry(key, { detail, error: null, fetchedAt: Date.now() })
   } catch (error) {
-    const previous = useGitPullRequestStore.getState().viewedDetails[key]?.detail ?? null
+    // The thread's computer refusing it outright (no message of the thread links it any more, or the thread is gone)
+    // takes back what an earlier read there showed; any other failure keeps it on screen with the error.
+    const refused = Boolean(viewed.threadId) && OWNER_REFUSALS.has(errorCodeOf(error) ?? '')
+    const previous = refused ? null : useGitPullRequestStore.getState().viewedDetails[key]?.detail ?? null
     const message = ipcErrorLine(error).replace(/^[A-Za-z]*Error:\s*/, '')
     setViewedDetailEntry(key, { detail: previous, error: message || 'Could not read the pull request.', errorReason: failureReason(error), fetchedAt: Date.now() })
   }
 }
 
-/** Read a pull request by explicit repository identity (`host`, `owner/repo`, `number`). Never rejects. */
-export function refreshViewedPullRequest(identity: PullRequestIdentity, options: { force?: boolean } = {}): Promise<void> {
-  const key = pullRequestIdentityKey(identity)
+/**
+ * Read a pull request by explicit repository identity (`host`, `owner/repo`, `number`), on the computer of the thread
+ * that links it when that is another one (`threadId`). Never rejects.
+ */
+export function refreshViewedPullRequest(identity: ViewedPullRequest, options: { force?: boolean } = {}): Promise<void> {
+  const key = viewedPullRequestKey(identity)
   const flight = viewedFlights.get(key)
   if (flight) {
     if (options.force) flight.rerun = true
@@ -322,20 +357,24 @@ export function refreshViewedPullRequest(identity: PullRequestIdentity, options:
   return next.promise
 }
 
-/** Opens a linked GitHub pull request in the pull request side panel for `threadId` and begins reading it. */
-export function openViewedPullRequest(identity: PullRequestIdentity, threadId: string | null): void {
-  useGitPullRequestStore.setState({ viewedPullRequest: { identity, threadId } })
+/**
+ * Shows a linked GitHub pull request in the visible thread's panel and begins reading it; `threadId` names the thread of
+ * another computer whose message links it.
+ */
+export function openViewedPullRequest(identity: ViewedPullRequest): void {
+  useAppStore.setState({ viewedPullRequest: identity })
+  useAppStore.getState().openSurfaceKind('pullRequest')
   void refreshViewedPullRequest(identity)
 }
 
 /** Returns the pull request side panel to the active thread's own pull request. */
 export function clearViewedPullRequest(): void {
-  useGitPullRequestStore.setState({ viewedPullRequest: null })
+  useAppStore.setState({ viewedPullRequest: null })
 }
 
 /** The detail of a pull request opened from a chat link; null when none is selected. */
-export function useViewedPullRequestDetail(identity: PullRequestIdentity | null): PullRequestDetailEntry | null {
-  const key = identity ? pullRequestIdentityKey(identity) : null
+export function useViewedPullRequestDetail(identity: ViewedPullRequest | null): PullRequestDetailEntry | null {
+  const key = identity ? viewedPullRequestKey(identity) : null
   const entry = useGitPullRequestStore((state) => (key ? state.viewedDetails[key] ?? null : null))
   useEffect(() => {
     if (!identity) return

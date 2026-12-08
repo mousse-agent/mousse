@@ -7,6 +7,7 @@ import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { settleThreadMutationOwnership } from '../src/mms/queue/ThreadExecutionLease'
 import { lifecycleRecordReads, readThreadLifecycleRecordsSync, readThreadRecordSync, threadRecordPath } from '../src/mms/data/threadRecords'
+import { existingThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
 import { ThreadGenerationStore } from '../src/mms/data/ThreadGenerationStore'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
@@ -16,7 +17,11 @@ const homes: string[] = []
 const stores: ThreadDataStore[] = []
 afterEach(async () => {
   // A save queues a search index update a second later; send and finish it before the folders go.
-  for (const threads of stores.splice(0)) await threads.flushSearchIndex()
+  for (const threads of stores.splice(0)) {
+    await threads.flushSearchIndex()
+    threads.quiesceAllThreadStorage()
+  }
+  await existingThreadDbClient()?.closeIndex()
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
 

@@ -1,11 +1,11 @@
 ---
 name: test-the-claim
-description: Decide what to test for a change, at which level, and what not to write. Use before writing or changing tests for a feature or fix, and when reviewing a PR's tests. Complements docs/testing.md, which covers commands, fixtures and what must stay.
+description: Use before writing, changing, or reviewing tests for any feature or fix. Decides what the PR's claim requires testing, at which level, and what tests not to write.
 ---
 
 # Test the claim
 
-A PR's title says what a person now sees or gets. The tests must fail when that sentence stops being true, and must not fail for anything else. A review of 450 merged PRs (November 2026) found the suite strong at the deciding module and weak in four places: the last hop to the screen, how things look, what external programs really do, and inputs nobody listed. This skill is about those four.
+A PR's title says what a person now sees or gets. The tests must fail when that sentence stops being true, and must not fail for anything else. A review of 450 merged PRs (November 2026) found the suite strong at the deciding module and weak in four places: the last hop to the screen, how things look, what external programs really do, and inputs nobody listed. This skill is about those four. When writing or changing tests as part of an implementation, follow [work](../work/SKILL.md) alongside this skill.
 
 Read [docs/testing.md](../../../docs/testing.md) only when choosing test commands or fixtures, or when the change touches a boundary or a resource-owning test (processes, services, daemon, browser). The examples named below are pointers: read one only when you are about to copy its pattern, and do not reread an example file you have already read in this task.
 

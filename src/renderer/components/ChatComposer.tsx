@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { SECFORM_COMMAND } from '../../shared/secform'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
 import { File as FileIcon, IconPhoto, MessageSquare, Mic, RefreshCw, Reply, X } from '../lib/icons'
+import { ComposerReplyBar, type ComposerReplyBarProps } from './ComposerReplyBar'
 import type {
   BrowserElementAttachment,
   FileSearchResponse,
@@ -34,6 +35,7 @@ import { markSteerKey, steersOnEnter, type SendMode } from '../lib/steerKey'
 import { useThreadSendMode } from '../lib/sendMode'
 import { BrowserElementPill } from './BrowserElementPill'
 import { FileAttachment } from '../chat/components/agent-elements/input/file-attachment'
+import { viewKindForPath } from '../utils/fileEditor'
 import { ImageGalleryProvider } from '../chat/components/agent-elements/image-gallery'
 import { formatBrowserElementBlock } from '../utils/messageAttachments'
 import { collectFilesFromDataTransfer } from '../utils/imageAttachments'
@@ -188,6 +190,13 @@ export interface ChatComposerProps {
   /** Why a pasted thread link may not go in this chat, else null; a refused paste is not inserted. */
   pastedThreadRefusal?: (threadId: string) => string | null
   enabledSkills: ComposerSkill[]
+  /** Why the skills cannot be listed now (another computer's, not read): the skills list says it instead of "No skills". */
+  skillsUnavailable?: string
+  /**
+   * Where the skills list's Settings link goes: this computer's Integrations by default. Null shows no link (a chat on
+   * another computer, whose skills no page here sets up).
+   */
+  onOpenSkillsSettings?: (() => void) | null
   /**
    * The model picker and context ring (see `ComposerFooter`). A thread's composer has them; a bot's
    * has none, as a bot picks its own model.
@@ -262,7 +271,8 @@ export interface ChatComposerProps {
   sendBlocked?: string | null
   /**
    * Files attached here are checked as they come (`admitAttachments`): one the message can't take is not attached, and
-   * `onRefused` gets a line naming it. `remote`: the thread runs on another computer, which takes images only.
+   * `onRefused` gets a line naming it. `remote`: the thread runs on another computer, which takes the files it takes
+   * with a message and within one message's limits there.
    */
   attachRules?: { remote: boolean; onRefused: (line: string) => void }
   /**
@@ -285,6 +295,13 @@ export interface ChatComposerProps {
   voiceSession?: VoiceChat
   /** What voice chat is doing, or null when it is not running (a bot chat's face follows it). */
   onVoiceChatStateChange?: (state: VoiceSessionState | null) => void
+  /**
+   * The message the next one replies to (`lib/composerReply.ts`): its opening shows above the text box, and × or
+   * Escape in the box cancels it.
+   */
+  reply?: ComposerReplyBarProps
+  /** Changes each time Reply is pressed on a message: the text box takes focus then. */
+  replyFocusKey?: number
 }
 
 /** A chip under the pointer: a thread chip (and whether on its remove mark) or an attachment chip, by its place in its list. */
@@ -327,6 +344,8 @@ function isShown(input: HTMLElement | null): boolean {
   return !sideChat || sideChat.contains(document.activeElement)
 }
 
+const openIntegrations = () => openSettingsSection('integrations')
+
 function readCaret(node: HTMLTextAreaElement): number {
   return node.selectionStart === node.selectionEnd ? node.selectionStart : -1
 }
@@ -348,6 +367,8 @@ export function ChatComposer({
   pastedThreadRefusal,
   threadTagRefusal,
   enabledSkills,
+  skillsUnavailable,
+  onOpenSkillsSettings = openIntegrations,
   run,
   slashCommands = true,
   commandSuggestions,
@@ -376,7 +397,9 @@ export function ChatComposer({
   sendsWhenConnected = false,
   voiceChat: voiceChatSource,
   voiceSession,
-  onVoiceChatStateChange
+  onVoiceChatStateChange,
+  reply,
+  replyFocusKey
 }: ChatComposerProps) {
   countRender('ChatComposer')
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -407,6 +430,14 @@ export function ChatComposer({
   const recalledRef = useRef<string | null>(null)
   // Two composers can be mounted at once (the local thread behind a remote one): the shown one answers.
   useCommand('composer.focus', () => composerInputRef.current?.focus(), () => !disabled && isShown(composerInputRef.current))
+  // Reply pressed on a message: the box takes focus, caret where it was, to write the reply.
+  // Only a press after this composer mounted counts: one mounted again later does not take focus for an earlier one.
+  const seenReplyFocusRef = useRef(replyFocusKey)
+  useEffect(() => {
+    if (replyFocusKey === undefined || replyFocusKey === seenReplyFocusRef.current) return
+    seenReplyFocusRef.current = replyFocusKey
+    composerInputRef.current?.focus()
+  }, [replyFocusKey])
   const backdropRef = useRef<HTMLDivElement>(null)
   const resizeDraft = useCallback(() => {
     const inputElement = composerInputRef.current
@@ -901,9 +932,9 @@ export function ChatComposer({
       void previewPastedText(attached.id)
       return
     }
-    // An image opens the preview its tile in the row opens.
+    // An image or video opens the preview its tile in the row opens.
     const tile = attachmentsRowRef.current?.querySelector<HTMLElement>(`[data-attachment-id="${CSS.escape(attached.id)}"]`)
-    const open = tile?.querySelector<HTMLButtonElement>('button[aria-label^="Open"]')
+    const open = tile?.querySelector<HTMLButtonElement>('button[aria-label^="Open "], button[aria-label^="Preview "]')
     if (open) open.click()
     else if (attached.path) openFileInPanel({ path: attached.path })
   }
@@ -1538,6 +1569,13 @@ export function ChatComposer({
       }
       return
     }
+    // Escape cancels a reply first; the words typed (or brought back by Up) stay.
+    if (e.key === 'Escape' && plainKey && reply) {
+      e.preventDefault()
+      e.stopPropagation()
+      reply.onCancel()
+      return
+    }
     if (e.key === 'Escape' && recalledRef.current !== null && input === recalledRef.current) {
       e.preventDefault()
       e.stopPropagation()
@@ -1697,6 +1735,7 @@ export function ChatComposer({
           onInsert={() => void insertPastedText(previewing.id)}
         />
       )}
+      {reply && <ComposerReplyBar text={reply.text} onCancel={reply.onCancel} onShow={reply.onShow} />}
       {hasAttachments && (
         <div className="composer-attachments">
           <div ref={attachmentsRowRef} className="composer-attachments-scroll">
@@ -1704,8 +1743,13 @@ export function ChatComposer({
             <ImageGalleryProvider images={() => attachedFiles.flatMap(({ id, file, previewUrl }) => (previewUrl && !attachmentStatus?.get(id)?.noPreview ? [{ id, url: previewUrl, filename: file.name }] : []))}>
               {attachedFiles.map((attached) => {
                 const { id, file, path, pastedText } = attached
+                const status = attachmentStatus?.get(id)
                 // An image that can't be read here shows as a file chip, not a broken thumbnail.
-                const previewUrl = attachmentStatus?.get(id)?.noPreview ? undefined : attached.previewUrl
+                const previewUrl = status?.noPreview ? undefined : attached.previewUrl
+                const videoFile = !pastedText && !status?.noPreview && file.size > 0 &&
+                  (file.type.startsWith('video/') || (!file.type.startsWith('image/') && viewKindForPath(file.name) === 'video'))
+                  ? file
+                  : undefined
                 return (
                   <FileAttachment
                     key={id}
@@ -1717,10 +1761,11 @@ export function ChatComposer({
                     title={pastedText ? 'Sent to the agent as a text file. Click to view.' : path}
                     isImage={previewUrl !== undefined}
                     url={previewUrl}
+                    videoFile={videoFile}
                     onOpen={pastedText ? () => void previewPastedText(id) : undefined}
                     onInsertText={pastedText ? () => void insertPastedText(id) : undefined}
                     className={pastedText ? 'max-w-[280px]' : undefined}
-                    status={attachmentStatus?.get(id)}
+                    status={status}
                     onRemove={() => removeFile(id)}
                     onDragStart={(event) => startDragOut(event, {
                       name: file.name,
@@ -1889,9 +1934,13 @@ export function ChatComposer({
             if (skill) applySkill(skill.id)
           }}
           emptyText={
-            enabledSkills.length === 0
-              ? <>No skills · <button type="button" className="composer-command-suggestion-empty-link" onClick={() => openSettingsSection('integrations')}>Settings</button></>
-              : 'No skills match that filter.'
+            skillsUnavailable
+              ? skillsUnavailable
+              : enabledSkills.length > 0
+                ? 'No skills match that filter.'
+                : onOpenSkillsSettings
+                  ? <>No skills · <button type="button" className="composer-command-suggestion-empty-link" onClick={onOpenSkillsSettings}>Settings</button></>
+                  : 'No skills'
           }
           registerRow={registerSuggestionRow}
         />

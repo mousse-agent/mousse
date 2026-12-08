@@ -26,6 +26,7 @@ export type LocalSttModelId =
   | 'parakeet-unified-en-0.6b'
   | 'parakeet-tdt-0.6b-v2'
   | 'whisper-small'
+  | 'cohere-transcribe-2-nano'
 
 interface LocalSttModelBase extends LocalModelManifest {
   id: LocalSttModelId
@@ -74,7 +75,35 @@ export interface NemoTransducerSttModel extends LocalSttModelBase {
   tokens: string
 }
 
-export type LocalSttModel = TransformersSttModel | NemoTransducerSttModel
+/**
+ * A Cohere Transcribe model exported as three ONNX graphs, each with its weights beside it in
+ * `<graph>.data`: the Conformer encoder, a graph that turns the encoder output into the decoder's
+ * cross-attention cache, and one decoder step with its self-attention cache. `cohereRecognizer.ts`
+ * computes the log-mel features from `frontend`, feeds `prompt` one token at a time and decodes
+ * greedily until `eosTokenId`.
+ */
+export interface CohereAsrSttModel extends LocalSttModelBase {
+  runtime: 'cohere-asr'
+  /** Mel bins the encoder takes. */
+  featureSize: number
+  encoder: string
+  cacheInit: string
+  decoder: string
+  /** float32: a 400-sample Hann window, then the mel filters (`featureSize` rows of 257 FFT bins). */
+  frontend: string
+  /** Hugging Face `tokenizer.json`; ids are decoded with its vocabulary and byte fallback. */
+  tokenizer: string
+  /** Decoder prompt: the start, language and transcript-mode tokens. */
+  prompt: readonly number[]
+  eosTokenId: number
+  /** Most prompt and generated tokens in one segment. */
+  maxTokens: number
+  /** Shape of each decoder layer's self-attention cache. */
+  decoderHeads: number
+  headSize: number
+}
+
+export type LocalSttModel = TransformersSttModel | NemoTransducerSttModel | CohereAsrSttModel
 
 /**
  * `compare.englishWer` is the average word error rate of the original model on the Hugging Face
@@ -352,6 +381,70 @@ export const WHISPER_SMALL: WhisperSttModel = {
   ]
 }
 
+/**
+ * Cohere Transcribe 2 Nano (Cohere Labs), from an ONNX export of the official checkpoint
+ * (`CohereLabs/cohere-transcribe-2.0-nano` at 1ea4724e) whose matrix weights are 4-bit. No official
+ * ONNX copy exists yet. The export stores each `.data` file packed; the download restores it and
+ * checks the restored bytes against the export's manifest. Its transcripts of the checkpoint's own
+ * test clips match the reference ones in its `tests/samples.json`.
+ * 14 languages (European, Chinese, Japanese, Korean, Vietnamese and Arabic) with punctuation.
+ * Dictation detects the language and asks for a clean transcript, without fillers and repetitions.
+ */
+export const COHERE_TRANSCRIBE_2_NANO: CohereAsrSttModel = {
+  id: 'cohere-transcribe-2-nano',
+  label: 'Cohere Transcribe 2 Nano',
+  description: '14 languages',
+  // Cohere reports English WER only on the leaderboard's newer sets (5.22 on its seven public sets),
+  // not on the eight sets the other figures use, so none is shown. Wait: three runs of a 26 s clip
+  // (FLEURS, from the checkpoint's tests) took 556, 641 and 105 ms; a 104 s recording took 616 ms.
+  compare: { languages: { count: 14 }, stopWaitMs: 556 },
+  parameters: '450M',
+  license: 'Apache-2.0',
+  homepage: 'https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano',
+  repo: 'whisperian/cohere-transcribe-2.0-nano-onnx',
+  revision: 'd3beeb71aba1920e59e2e3b83ecae8a5501c42bf',
+  runtime: 'cohere-asr',
+  sampleRate: 16000,
+  maxSegmentSeconds: 30,
+  featureSize: 128,
+  encoder: 'encoder/model.onnx',
+  cacheInit: 'cache_init/model.onnx',
+  decoder: 'decoder/model.onnx',
+  frontend: 'frontend.f32',
+  tokenizer: 'tokenizer.json',
+  // <|startofcontext|><|startoftranscript|><|pnc|><|clean|><|auto|> from the export's manifest
+  // (`prompts.auto.clean`), after the decoder start token.
+  prompt: [13764, 7, 4, 5, 222, 21],
+  eosTokenId: 3,
+  maxTokens: 512,
+  decoderHeads: 4,
+  headSize: 128,
+  files: [
+    { path: 'tokenizer.json', size: 1816684, sha256: 'e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5' },
+    { path: 'frontend.f32', size: 133184, sha256: '9146ac7cbdcc9daa9d28e4ef7ee9959b44a6990a30e8af2698ead4ab49176f9f' },
+    { path: 'cache_init/model.onnx', size: 13286, sha256: '32736cb129c7929aa5b2e37ae864981eff86832c7e66c1f39ed1c873d48e0f15' },
+    {
+      path: 'cache_init/model.onnx.data',
+      size: 5734400,
+      sha256: 'd9b3bc0ec71c2166733d0c6bf0bd11cdbf305ea2d50c0f1c997e2ae6b8d1a438',
+      packed: { path: 'cache_init/model.onnx.data.bsgz', size: 4731178, sha256: '1f554d5d404e74458abd575f8db3d5deca5cca6c411dd25942c397d9500ff3a8', encoding: 'byte-shuffle-gzip' }
+    },
+    { path: 'decoder/model.onnx', size: 81613, sha256: '217598cecc5bd27cfea934d73c6985d8e603d95500629db2e4116bbcd30f8ca4' },
+    {
+      path: 'decoder/model.onnx.data',
+      size: 103862272,
+      sha256: 'd920308c540eda9bbd5b704ceb0abfc4bc89c8621c86903418baf24c3a786369',
+      packed: { path: 'decoder/model.onnx.data.bsgz', size: 54005793, sha256: 'adee318d37e2aed546786edc48dbf2de42e0cbcb4de53a40af1629cc3d703a9b', encoding: 'byte-shuffle-gzip' }
+    },
+    { path: 'encoder/model.onnx', size: 525638, sha256: '843be8dcae072d316b6f6bbe3fe2f11ecf5c61db4d467d23479d3a155478d364' },
+    {
+      path: 'encoder/model.onnx.data',
+      size: 369399808,
+      sha256: '8447360f0ff3d0996b83f4864ff0e4a01649c5e06225a7fa4a8b222d72f22870',
+      packed: { path: 'encoder/model.onnx.data.bsgz', size: 223459963, sha256: '0116380d777d37eb485b025a3e1d73b1fed01cc0fa5278c3b5ee344c958f8ac9', encoding: 'byte-shuffle-gzip' }
+    }
+  ]
+}
 
 /** Listed in this order in the model picker. */
 export const LOCAL_STT_MODELS: readonly LocalSttModel[] = [
@@ -362,7 +455,8 @@ export const LOCAL_STT_MODELS: readonly LocalSttModel[] = [
   PARAKEET_TDT_06B_V3,
   PARAKEET_UNIFIED_EN,
   PARAKEET_TDT_06B_V2,
-  WHISPER_SMALL
+  WHISPER_SMALL,
+  COHERE_TRANSCRIBE_2_NANO
 ]
 
 /** Suggested first in the model dialog: the fewest wrong words in English, with punctuation. */

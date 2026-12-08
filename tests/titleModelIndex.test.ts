@@ -63,10 +63,9 @@ function rank(snapshots: InstanceSnapshot[], options: { models?: Record<string, 
 const ids = (candidates: Array<{ instanceId: string; model: string }>) => candidates.map((candidate) => `${candidate.instanceId}/${candidate.model}`)
 
 describe('ranking', () => {
-  it('held routes first (Claude, Codex, Pi by provider, Bedrock, Cursor, OpenCode), then Grok, Antigravity and any ACP agent; small models first within each', () => {
+  it('held routes first (Claude, Codex, Pi by provider, Bedrock, Grok Build, OpenCode), then Antigravity and any ACP agent; small models first within each', () => {
     const ranked = rank([
       snapshot({ instanceId: 'acp:other', driver: 'acp' as InstanceSnapshot['driver'] }),
-      snapshot({ instanceId: 'grok', driver: 'grok' as InstanceSnapshot['driver'] }),
       snapshot({ instanceId: 'opencode:opencode', driver: 'opencode' as InstanceSnapshot['driver'] }),
       snapshot({ instanceId: 'cursor', driver: 'cursor' as InstanceSnapshot['driver'] }),
       piSnapshot('pi:amazon-bedrock'),
@@ -87,7 +86,6 @@ describe('ranking', () => {
       'pi:amazon-bedrock/bedrock-model',
       'cursor/cursor-model',
       'opencode:opencode/opencode/big-pickle',
-      'grok/grok-model',
       'antigravity/gemini-3.8-flash', 'antigravity/gemini-4-hydrogen', 'antigravity/gemini-4-neon',
       'acp:other/other-model'
     ])
@@ -167,13 +165,16 @@ describe('ranking', () => {
 })
 
 describe('the level a naming request asks for', () => {
-  it('Pi turns thinking off when it can, else the lowest level; Claude and Codex low; others their default', () => {
+  it('Pi turns thinking off when it can, and every model that lists levels runs at its lowest level', () => {
     expect(titleEffortFor('pi', model('m', { capabilities: { efforts: ['low', 'high'], images: false } }))).toBeUndefined()
     expect(titleEffortFor('pi', model('m', { capabilities: { efforts: ['medium', 'low', 'high'], images: false, thinkingOff: false } }))).toBe('low')
     expect(titleEffortFor('pi', model('m', { capabilities: { efforts: ['medium', 'high'], images: false, thinkingOff: false } }))).toBe('medium')
     expect(titleEffortFor('claude', model('m', { capabilities: LOW }))).toBe('low')
-    expect(titleEffortFor('codex', model('m', { capabilities: { efforts: ['medium'], images: false } }))).toBeUndefined()
-    expect(titleEffortFor('antigravity', model('m', { capabilities: LOW }))).toBeUndefined()
+    expect(titleEffortFor('codex', model('m', { capabilities: { efforts: ['none', 'low', 'high'], images: false } }))).toBe('none')
+    expect(titleEffortFor('codex', model('m', { capabilities: { efforts: ['minimal', 'low', 'high'], images: false } }))).toBe('minimal')
+    expect(titleEffortFor('codex', model('m', { capabilities: { efforts: ['medium', 'high'], images: false } }))).toBe('medium')
+    expect(titleEffortFor('antigravity', model('m', { capabilities: LOW }))).toBe('low')
+    expect(titleEffortFor('antigravity', model('m', { capabilities: { efforts: [], images: false } }))).toBeUndefined()
   })
 })
 

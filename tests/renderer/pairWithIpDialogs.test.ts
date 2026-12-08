@@ -53,6 +53,7 @@ function daemon(
         return {
           ways: [
             { way: 'lan', state: 'ready', routes: [`tcp://${ADDRESS}`] },
+            { way: 'tailnet', state: 'ready', routes: ['tcp://100.84.12.7:47100'] },
             { way: 'tunnel', state: 'ready', routes: ['wss://pair.example.net'] }
           ]
         }
@@ -115,11 +116,19 @@ const button = (name: string) =>
   )
 const tab = (name: string) =>
   [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((item) => item.textContent?.trim() === name)
-const tabNames = () => [...document.querySelectorAll('[role="radiogroup"] [role="radio"]')].map((item) => item.textContent?.trim())
+const tabNames = () => [...document.querySelectorAll('.engine-dialog > .settings-seg [role="radio"]')].map((item) => item.textContent?.trim())
 const click = async (target: HTMLElement | undefined | null) => {
   expect(target).toBeTruthy()
   await act(async () => target!.click())
   await flush()
+}
+const pickWay = async (way: string, action: 'Make code' | 'Make link') => {
+  await click([...document.querySelectorAll<HTMLElement>('[role="radio"]')].find((row) => row.textContent?.startsWith(way)))
+  await click(button(action))
+}
+const startPairWithIp = async () => {
+  await click(tab('Pair with IP'))
+  await pickWay('Same Wi-Fi', 'Make code')
 }
 const type = async (input: HTMLInputElement, value: string) => {
   await act(async () => {
@@ -275,6 +284,7 @@ describe('the tabs', () => {
     await dialog(d, 'in')
     // The link alone: no tabs to pick from.
     expect(tabNames()).toEqual([])
+    await pickWay('Same Wi-Fi', 'Make link')
     expect(document.querySelector('input[aria-label="Link"]')).toBeTruthy()
     act(() => root.unmount())
     root = createRoot(host)
@@ -299,7 +309,7 @@ describe('Let a device in → Pair with IP', () => {
   it('shows the address, the code, the expiry and tries; Allow shows the device id; away reads as waiting; ended goes back', async () => {
     const d = daemon()
     const update = await dialog(d, 'in')
-    await click(tab('Pair with IP'))
+    await startPairWithIp()
     expect(d.called('netEngine.invite')).toContainEqual({ kind: 'direct', way: 'lan' })
     expect(fact('IP')).toBe('192.168.1.20')
     expect(fact('Port')).toBe('47100')
@@ -389,9 +399,7 @@ describe('Let a device in → Pair with IP', () => {
   it('Cancel ends the invitation and offers a new code', async () => {
     const d = daemon()
     await dialog(d, 'in')
-    await click(tab('Pair with IP'))
-    // Switching tabs ends nothing: the link stays open.
-    expect(d.called('netEngine.invite.cancel')).toEqual([])
+    await startPairWithIp()
     await click(button('Cancel'))
     expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv-ip' }])
     expect(text()).toContain('Code cancelled.')
@@ -406,7 +414,7 @@ describe('Let a device in → Pair with IP, with computer names', () => {
   it('shows the computer name beside the IP and port, with when to use the IP in its tooltip', async () => {
     const d = daemon({ features: NAMES }, { hostName: 'office-pc' })
     await dialog(d, 'in')
-    await click(tab('Pair with IP'))
+    await startPairWithIp()
     expect(fact('Computer name')).toBe('office-pc')
     expect(document.querySelector('dd[aria-label="Computer name"]')?.getAttribute('title')).toMatch(/^office-pc\n.*use the IP/)
     expect(fact('IP')).toBe('192.168.1.20')
@@ -417,14 +425,14 @@ describe('Let a device in → Pair with IP, with computer names', () => {
   it('leaves the name out when the reply has none, or networking here doesn’t list names', async () => {
     const none = daemon({ features: NAMES })
     await dialog(none, 'in')
-    await click(tab('Pair with IP'))
+    await startPairWithIp()
     expect(fact('Computer name')).toBeUndefined()
     expect(fact('IP')).toBe('192.168.1.20')
     act(() => root.unmount())
     root = createRoot(host)
     const unlisted = daemon({}, { hostName: 'office-pc' })
     await dialog(unlisted, 'in')
-    await click(tab('Pair with IP'))
+    await startPairWithIp()
     expect(fact('Computer name')).toBeUndefined()
     expect(text()).not.toContain('office-pc')
   })
@@ -432,7 +440,7 @@ describe('Let a device in → Pair with IP, with computer names', () => {
   it('shows an IPv6 address without its brackets, and its port apart', async () => {
     const d = daemon({ features: NAMES }, { address: '[fd00::5]:47100' })
     await dialog(d, 'in')
-    await click(tab('Pair with IP'))
+    await startPairWithIp()
     expect(fact('IP')).toBe('fd00::5')
     expect(fact('Port')).toBe('47100')
   })
@@ -568,6 +576,7 @@ describe('review fixes', () => {
   it('shows no device id in the QR code Allow prompt when the helper does not list pair-with-ip', async () => {
     const d = daemon({ features: ['invite-way', 'route-readiness'] })
     const update = await dialog(d, 'in')
+    await pickWay('Same Wi-Fi', 'Make link')
     await update({ approvals: [{ request: 'r1', invitation: 'inv-qr', name: 'Laptop', device: DEVICE }] })
     expect(text()).toContain('Let Laptop use this computer?')
     expect(text()).not.toContain('0a1b')
@@ -578,7 +587,7 @@ describe('review fixes', () => {
     const late = () => new Promise((resolve) => (answer = resolve))
     const d = daemon({}, { invite: late })
     await dialog(d, 'in')
-    await click(tab('Pair with IP'))
+    await startPairWithIp()
     await click(tab('Link'))
     await act(async () => answer({ invitation: 'inv-late', way: 'lan', address: ADDRESS, addresses: [], code: CODE, attemptsLeft: 5 }))
     await flush()
@@ -591,7 +600,7 @@ describe('review fixes', () => {
   it('lets the owner pick among devices that passed the code, each keeping its own level when picked again', async () => {
     const d = daemon()
     const update = await dialog(d, 'in')
-    await click(tab('Pair with IP'))
+    await startPairWithIp()
     await update({
       approvals: [
         approval({ state: 'away' }),
@@ -633,14 +642,18 @@ describe('review fixes', () => {
     }
   })
 
-  it('offers only the same network and Tailscale under Pick another way on the Pair with IP tab', async () => {
+  it('offers only direct ways on the Pair with IP tab before making an invitation', async () => {
     const d = daemon()
     await dialog(d, 'in')
     await click(tab('Pair with IP'))
-    await click(button('Pick another way'))
     expect(text()).toContain('How will it connect?')
     expect(text()).toContain('Same Wi-Fi')
     expect(text()).not.toContain('Cloudflare Tunnel')
+    expect(button('Make code')?.disabled).toBe(true)
+    expect(d.called('netEngine.invite')).toEqual([])
+    await pickWay('Tailscale', 'Make code')
+    expect(fact('Code')).toBe(CODE)
+    expect(d.called('netEngine.invite')).toEqual([{ kind: 'direct', way: 'tailnet' }])
   })
 
   it('follows a join a reopened dialog adopted to its outcome', async () => {

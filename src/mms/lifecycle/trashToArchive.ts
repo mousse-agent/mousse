@@ -67,7 +67,7 @@ export async function returnTrashedThreadsToArchive(deps: {
   if (marker?.status === 'done') return { done: true, skipped: true, restored: [], failed: [], waiting: [], gaveUp: [] }
   const write = (next: Marker): void => { mkdirSync(deps.store.root, { recursive: true }); atomicWriteJsonSync(path, next) }
   if (!marker) {
-    marker = { schemaVersion: 1, status: 'pending', taskIds: ownersFirst(deps.store.list().filter((record) => record.state === 'trashed')).map((record) => record.taskId) }
+    marker = { schemaVersion: 1, status: 'pending', taskIds: ownersFirst(deps.store.list().filter((record) => record.state === 'trashed' && !record.chatDelete)).map((record) => record.taskId) }
     write(marker)
   }
   const wanted = new Set(marker.taskIds)

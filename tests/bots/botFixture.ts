@@ -31,6 +31,7 @@ import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
 import { ScheduledJobService } from '../../src/mms/scheduled/ScheduledJobService'
 import { BotScheduleBook } from '../../src/mms/scheduled/botJobs'
 import { AutomationRuns } from '../../src/mms/automations/AutomationRuns'
+import { MAX_BOT_EXCHANGE_MESSAGES } from '../../src/shared/bots/personal/botMessages'
 
 export const T0 = Date.parse('2026-11-07T09:00:00.000Z')
 export const PI: ProviderSelection = { instanceId: 'pi:openrouter', model: 'some/model' }
@@ -95,7 +96,7 @@ export interface BotFixture {
   close(): void
 }
 
-export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'offerAccess' | 'deviceName' | 'ownerAddress'> & { realWipe?: boolean; realPurge?: boolean } = {}): BotFixture {
+export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings'> & { realWipe?: boolean; realPurge?: boolean } = {}): BotFixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-')))
   const profile = join(base, 'profile')
   mkdirSync(profile, { recursive: true })
@@ -381,4 +382,18 @@ export function removeCommands(f: BotFixture, botId: string): void {
 /** The bot's chat as rows. */
 export function chatOf(f: BotFixture, botId: string) {
   return f.bots.service.chatList(botId, { limit: 100 }).messages
+}
+
+/**
+ * Puts the chat turn `activationId`, which another bot's message started, at the end of a long exchange between bots: its
+ * trigger counts it as the `MAX_BOT_EXCHANGE_MESSAGES`th turn in a row that bots' messages started (`fromBot.chain`), so
+ * what it sends a bot next is past the limit, without running that many turns first. The ping-pong test in
+ * tests/bots/botMessages.test.ts runs a real exchange to the limit.
+ */
+export function atExchangeLimit(f: BotFixture, activationId: string): void {
+  const row = f.store.get('SELECT trigger_json FROM bot_activations WHERE id = ?', activationId)
+  const trigger = JSON.parse(String(row?.trigger_json)) as { kind: string; fromBot?: { chain: number } }
+  if (trigger.kind !== 'manual' || !trigger.fromBot) throw new Error('atExchangeLimit needs a turn another bot\'s message started')
+  trigger.fromBot.chain = MAX_BOT_EXCHANGE_MESSAGES
+  f.store.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify(trigger), activationId)
 }

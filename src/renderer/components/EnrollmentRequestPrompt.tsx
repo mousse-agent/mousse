@@ -25,6 +25,7 @@ export function EnrollmentRequestPrompt({
       open
       className="enrollment-prompt"
       title={`${request.kind === 'computer' ? 'Computer' : 'Phone'} wants to join`}
+      keepOnBackdrop
       onClose={onClose}
       footer={
         <>

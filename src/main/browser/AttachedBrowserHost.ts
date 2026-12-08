@@ -3,6 +3,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto'
 import { appendFile, mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import type { WebContents } from 'electron'
+import { MmsProtocolError } from '../../mms/protocol/client'
 import type { AttachedBrowserCommand } from '../../mms/protocol/connectionCommands'
 import type { TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import type { BrowserWorkerResponse } from '../../shared/browser/types'
@@ -536,6 +537,9 @@ export class AttachedBrowserHost {
         } satisfies BrowserAttachmentUnregisterParams)
         return
       } catch (error) {
+        // Registration may have failed or an earlier cleanup may already have removed it.
+        if (error instanceof MmsProtocolError && error.code === 'session_closed' &&
+            error.message === 'Attached browser registration is not current') return
         if (sameBinding(this.connection.binding(record.sender.id), record.binding)) throw error
       }
     }

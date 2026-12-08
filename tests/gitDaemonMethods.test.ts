@@ -26,7 +26,7 @@ type Status = { status: GitStatusSnapshot }
 
 describe('requestTimeoutFor', () => {
   it('gives every Git mutation the long operation timeout and leaves reads on the default', () => {
-    for (const method of ['git.push', 'git.commit', 'git.checkout', 'git.stage', 'git.unstage', 'git.discard', 'git.fetch', 'git.pull', 'git.abortInProgress', 'git.createBranch', 'git.renameBranch', 'git.deleteBranch', 'git.init']) {
+    for (const method of ['git.push', 'git.commit', 'git.checkout', 'git.stage', 'git.unstage', 'git.discard', 'git.fetch', 'git.pull', 'git.abortInProgress', 'git.createBranch', 'git.renameBranch', 'git.deleteBranch', 'git.init', 'sourceControl.clone', 'github.cloneRepository']) {
       expect(requestTimeoutFor(method), method).toBe(MMS_PROTOCOL_GIT_OPERATION_TIMEOUT_MS)
     }
     expect(MMS_PROTOCOL_GIT_OPERATION_TIMEOUT_MS).toBe(30 * 60_000)

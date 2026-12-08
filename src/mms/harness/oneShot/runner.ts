@@ -2,6 +2,7 @@ import { AppError } from '../../../shared/errors'
 import { harnessAppError } from '../../../shared/harness/types'
 import { extractLimitFromError } from '../../models/usageLimits'
 import { sameIdentity, type OneShotIdentity, type OneShotPlan } from './admission'
+import type { ChatImageAttachment } from '../../../shared/types'
 import type { OneShotTransport, OneShotWireRequest } from './route'
 
 /**
@@ -99,6 +100,8 @@ export interface RunPlanInput {
   label: string
   system: string
   prompt: string
+  /** Bounded inline images forwarded on the wire when the admitted model supports vision. */
+  images?: readonly ChatImageAttachment[]
   /** The answer is cut to this many characters. */
   maxChars: number
   /** This request's longest wait (`candidateDeadlineMs` for an Automatic candidate). */
@@ -158,7 +161,8 @@ export async function runPlan(input: RunPlanInput): Promise<string> {
     model: plan.model,
     ...(offersTools ? { instruction: ONE_SHOT_INSTRUCTION } : {}),
     system: input.system,
-    prompt: input.prompt
+    prompt: input.prompt,
+    ...(input.images?.length ? { images: input.images } : {})
   }
   activity()
   try {

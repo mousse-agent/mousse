@@ -6,6 +6,7 @@ import { classifyCuaCall, guardedInput, guardedOutput, guardedTitle, isGuardedCa
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { LlmModelOption } from '../../../shared/settings'
 import type { ChatImageAttachment } from '../../../shared/types'
+import { providerTaskCommand, type ProviderBackgroundTask } from '../../../shared/backgroundWork'
 import { IMAGE_MAX_DATA_CHARS } from '../../../shared/imageLimits'
 import type { UserQuestionService } from '../../orchestrator/UserQuestionService'
 import { harnessAppError } from '../../../shared/harness/types'
@@ -39,13 +40,18 @@ import type { AcpQuirks } from './quirks'
 import { answerBotPermission, checkBotFileRequest } from './botApprovals'
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
 import { acpAgentError, acpQuotaReply, agentCancelledError, promptStopOutcome } from './stopReason'
-import { xaiHandlers, xaiStopFailure } from './xai'
 import { ONE_SHOT_INSTRUCTION } from '../oneShot/runner'
+
+/** A subagent's role from its launch arguments; empty when they name none. */
+function subagentRole(rawInput: unknown): string {
+  const args = rawInput && typeof rawInput === 'object' ? rawInput as Record<string, unknown> : {}
+  return typeof args.Role === 'string' ? args.Role.trim() : ''
+}
 
 /** The title is generic on agy: its launch arguments name the role and describe the work. */
 function subagentActivity(rawInput: unknown, title: string | undefined, background = false) {
   const args = rawInput && typeof rawInput === 'object' ? rawInput as Record<string, unknown> : {}
-  const role = typeof args.Role === 'string' ? args.Role.trim() : ''
+  const role = subagentRole(rawInput)
   const agentType = typeof args.TypeName === 'string' ? args.TypeName.trim().slice(0, ACTIVITY_DESCRIPTION_CHARS) : ''
   const prompt = typeof args.Prompt === 'string' ? args.Prompt.trim() : ''
   return {
@@ -57,15 +63,24 @@ function subagentActivity(rawInput: unknown, title: string | undefined, backgrou
   }
 }
 
-/** Command activity for ACP shell tools (`run_command`), so backgrounded commands can settle in place. */
-function commandActivity(rawInput: unknown, title: string | undefined) {
+/** A shell tool's command line from its arguments; empty when they carry none. */
+function commandLine(rawInput: unknown): string {
   const args = rawInput && typeof rawInput === 'object' ? rawInput as Record<string, unknown> : {}
-  const raw = typeof args.CommandLine === 'string' ? args.CommandLine.trim()
+  return typeof args.CommandLine === 'string' ? args.CommandLine.trim()
     : typeof args.command === 'string' ? args.command.trim()
       : ''
+}
+
+/** What names a background command (its command line) or subagent (its role) in its arguments; empty when they carry none. */
+function backgroundTaskName(rawInput: unknown, subagent: boolean): string {
+  return subagent ? subagentRole(rawInput).slice(0, ACTIVITY_DESCRIPTION_CHARS) : commandLine(rawInput).slice(0, 1000)
+}
+
+/** Command activity for ACP shell tools (`run_command`), so backgrounded commands can settle in place. */
+function commandActivity(rawInput: unknown, title: string | undefined) {
   return {
     kind: 'command' as const,
-    command: (raw || title || 'command').slice(0, 1000)
+    command: (commandLine(rawInput) || title || 'command').slice(0, 1000)
   }
 }
 
@@ -163,6 +178,8 @@ interface AcpBackgroundTask {
   callId: string
   kind: 'command' | 'subagent'
   description: string
+  /** A command's whole command line (`providerTaskCommand`). */
+  command?: string
   startedAt: number
 }
 
@@ -256,19 +273,12 @@ export interface AcpProcess extends AcpConnection {
   generation: number
   /** Sign-in generation at launch; a process from before the latest sign-in cannot sign the profile out. */
   signInGeneration: number
-  /**
-   * Who waits for each tagged prompt's `prompt_complete` (`xaiExtensions`): one entry per prompt,
-   * removed when that prompt settles, so a late completion of an earlier prompt touches nothing.
-   */
-  promptWaiters?: Map<string, (params: Record<string, unknown>) => void>
   /** Requests of the agent that Mousse is answering now (permission, questions, files): its silence is not counted meanwhile. */
   openRequests?: number
   /** Called when the agent shows a sign of life or such a request starts or ends (the running turn's silence timer). */
   activity?: () => void
   /** `interrupt` sent the running prompt a native cancel (cleared when the next prompt starts). */
   cancelRequested?: boolean
-  /** Mousse ends this process after a stop (`interrupt`); its saved session stays resumable (`stoppedForResume`). */
-  closedForResume?: boolean
   /** The slash commands the agent advertised (`available_commands_update`), without the slash. */
   commands?: Set<string>
   /** The agent answered a steer's second prompt with an error: its later steers are cut and restarted (`AcpQuirks.nativeSteerFrom`). */
@@ -298,6 +308,8 @@ export interface AcpProcess extends AcpConnection {
   delegated?: boolean
   /** Last value reported to `liveHost.backgroundWork(threadId, active)`. */
   reportedBackground?: boolean
+  /** Last list reported to `liveHost.backgroundTasks(threadId, tasks)`, as JSON; absent while none was. */
+  reportedTasks?: string
   /** In-flight reactive continuation started by the agent between turns. */
   continuation?: AcpContinuation
   /** The running turn is a bot's: its authority answers every permission and file request, and nobody is asked. */
@@ -365,6 +377,8 @@ export interface OneShotInput {
   model: string
   system: string
   prompt: string
+  /** Bounded inline images; sent unless the agent explicitly reports `promptCapabilities.image === false` (generic ACP is gated on `=== true` in `Harness.supportsOneShotImages`). */
+  images?: readonly ChatImageAttachment[]
   signal: AbortSignal
   onActivity(): void
   /** Each part of the answer as it streams (the runner's cap). */
@@ -432,8 +446,6 @@ function steerImageBlocks(steers: readonly DrainedSteer[]): Array<{ type: 'image
   return blocks
 }
 
-/** How long a steer waits for a cancelled prompt's own completion before sending the next one. */
-export const PROMPT_COMPLETE_WAIT_MS = 5_000
 
 /**
  * How long a prompt may get no reply and no update from the agent (and no request of the agent
@@ -688,7 +700,7 @@ export interface AcpSessionsOptions {
   classifyOption?: ClassifyOption
   /**
    * Requests Mousse answers with the agent's allow-once option without asking anyone, in any mode and origin: an agent
-   * that asks before every tool (Grok's held launch) still reads its folder as Claude Code and Codex do, unasked.
+   * that asks before every tool still reads its folder as Claude Code and Codex do, unasked.
    */
   allowsUnasked?: AllowsUnasked
   /** Who answers permission requests (default: the thread's questions). */
@@ -749,11 +761,6 @@ export class AcpSessions {
   private readonly turning = new Set<AcpProcess>()
   /** Per thread, the session a turn that did not finish left resumable, until `commitInterrupted` fingerprints it. */
   private readonly interrupted = new Map<string, string>()
-  /**
-   * Per thread, the session whose process a stop ended on purpose (`interrupt`): the stopped turn's history still
-   * commits to it (`commitConversation`), so the next turn resumes it on a new process.
-   */
-  private readonly stoppedForResume = new Map<string, { sessionId: string; process: AcpProcess }>()
   /** Sessions whose live process closed due to idle cap eviction right before `commitConversation`. */
   private readonly evictedForResume = new Map<string, string>()
   private idleSeq = 0
@@ -869,6 +876,7 @@ export class AcpSessions {
   private syncBackgroundWork(process: AcpProcess): void {
     const threadId = process.threadId
     if (!threadId) return
+    this.reportBackgroundTasks(process)
     const active = this.hasBackgroundWork(process)
     if (active && !process.backgroundCapTimer) {
       const capMs = this.options.maxBackgroundMs ?? MAX_BACKGROUND_MS
@@ -893,6 +901,28 @@ export class AcpSessions {
     } catch { /* host notification is best effort */ }
     // The idle countdown starts again from the end of the background work.
     if (!active && !this.turning.has(process)) this.armIdleClose(process)
+  }
+
+  /**
+   * Names each background command and subagent still running in the process (`liveHost.backgroundTasks`), when the list
+   * changed since it was last named: `[]` once none is. Only for display; `syncBackgroundWork` says whether any runs.
+   */
+  private reportBackgroundTasks(process: AcpProcess): void {
+    const threadId = process.threadId
+    if (!threadId) return
+    const tasks: ProviderBackgroundTask[] = [...(process.backgroundTasks?.values() ?? [])].map((task) => ({
+      id: task.callId,
+      kind: task.kind === 'command' ? 'shell' : 'agent',
+      description: task.description,
+      ...(task.command ? { command: task.command } : {}),
+      startedAt: new Date(task.startedAt).toISOString()
+    }))
+    const key = JSON.stringify(tasks)
+    if (key === (process.reportedTasks ?? '[]')) return
+    process.reportedTasks = key
+    try {
+      this.liveHost?.backgroundTasks?.(threadId, tasks)
+    } catch { /* host notification is best effort */ }
   }
 
   /** No turn, background work or live reactive continuation on the process. */
@@ -958,6 +988,7 @@ export class AcpSessions {
     if (process.backgroundCapTimer) { clearTimeout(process.backgroundCapTimer); process.backgroundCapTimer = undefined }
     process.backgroundTasks?.clear()
     process.recentlyEnded = undefined
+    this.reportBackgroundTasks(process)
     if (process.reportedBackground && process.threadId) {
       process.reportedBackground = false
       try {
@@ -1041,10 +1072,28 @@ export class AcpSessions {
     else if (cont.sawText && !cont.quietTimer) this.scheduleContinuationSettle(process, cont, 'quiet')
   }
 
+  /**
+   * A task that went to the background before its arguments came is named by them once an update brings its command
+   * line or role; an update that brings neither leaves its name.
+   */
+  private renameBackgroundTask(process: AcpProcess, update: unknown): void {
+    const event = update as { sessionUpdate?: string; toolCallId?: string; status?: string; rawInput?: unknown }
+    if (event.sessionUpdate !== 'tool_call_update' || !event.toolCallId || event.rawInput === undefined) return
+    if (event.status === 'completed' || event.status === 'failed') return
+    const task = process.backgroundTasks?.get(event.toolCallId)
+    const name = task ? backgroundTaskName(event.rawInput, task.kind === 'subagent') : ''
+    const command = task?.kind === 'command' ? providerTaskCommand(commandLine(event.rawInput)) : undefined
+    if (!task || ((!name || name === task.description) && (!command || command === task.command))) return
+    if (name) task.description = name
+    if (command) task.command = command
+    this.reportBackgroundTasks(process)
+  }
+
   /** Handles `session/update` notifications while no turn is active on `process`. */
   private handleRestingUpdate(process: AcpProcess, update: unknown, sessionId?: string): void {
     noteCommands(process, update)
     if (!this.options.quirks.backgroundWork || !update || typeof update !== 'object') return
+    this.renameBackgroundTask(process, update)
     const existing = process.continuation
     if (existing && !existing.settled && !existing.discarded) {
       existing.buffer.push({ update, sessionId })
@@ -1287,14 +1336,7 @@ export class AcpSessions {
           }
         }
         return { action: 'decline' }
-      } } : {}),
-      ...(quirks.xaiExtensions ? xaiHandlers({
-        questions,
-        scope,
-        awaiting: () => active?.turnToolAwaiting,
-        promptComplete: (promptId, params) => active?.promptWaiters?.get(promptId)?.(params),
-        onOutsideTurn: stopIdle
-      }) : {})
+      } } : {})
     }
     let markExited = () => {}
     const exited = new Promise<void>((resolve) => { markExited = resolve })
@@ -1352,9 +1394,6 @@ export class AcpSessions {
         this.processes.delete(active)
         this.clearBackgroundState(active)
         this.failContinuation(active, new Error(`${label} exited`))
-        // A process that ended by itself leaves nothing resumable for the stopped turn.
-        if (!active.closedForResume && active.threadId && this.stoppedForResume.get(active.threadId)?.process === active)
-          this.stoppedForResume.delete(active.threadId)
         if (active.threadId && this.sessions.get(active.threadId) === active) this.sessions.delete(active.threadId)
       }
     })
@@ -1489,11 +1528,9 @@ export class AcpSessions {
   /** Record only the canonical history that the owning turn durably committed. */
   commitConversation(threadId: string, history: string): void {
     const saved = this.options.store.saved(threadId)
-    const stopped = this.stoppedForResume.get(threadId)
     const evicted = this.evictedForResume.get(threadId)
-    this.stoppedForResume.delete(threadId)
     this.evictedForResume.delete(threadId)
-    if (!saved || !(this.sessions.has(threadId) || stopped?.sessionId === saved.sessionId || evicted === saved.sessionId)) return
+    if (!saved || !(this.sessions.has(threadId) || evicted === saved.sessionId)) return
     this.options.store.setSaved(threadId, { ...saved, historyKey: this.historyKey(history) })
   }
 
@@ -1507,7 +1544,6 @@ export class AcpSessions {
   commitInterrupted(threadId: string, history: string): void {
     const sessionId = this.interrupted.get(threadId)
     this.interrupted.delete(threadId)
-    this.stoppedForResume.delete(threadId)
     this.evictedForResume.delete(threadId)
     const saved = this.options.store.saved(threadId)
     if (!sessionId || !saved || saved.sessionId !== sessionId) return
@@ -1516,7 +1552,6 @@ export class AcpSessions {
 
   /** Drops the saved session of `threadId`; its next turn starts a new one with the history in the prompt. */
   forgetConversation(threadId: string): void {
-    this.stoppedForResume.delete(threadId)
     this.evictedForResume.delete(threadId)
     if (!this.options.store.saved(threadId)) return
     this.options.store.setSaved(threadId, undefined)
@@ -1539,33 +1574,9 @@ export class AcpSessions {
     if (active.threadId) this.options.questions.autoRejectPendingForThread(active.threadId)
     // The prompt that ends `cancelled` now ends because Mousse asked, not because the agent chose to.
     active.cancelRequested = true
-    // The agent may still count its task as running after the cancel's reply: its process ends,
-    // and the thread's next turn reopens the saved session on a new one. Marked before the prompt ends, so the
-    // stopped turn's commit finds it whether it runs before or after the close.
-    const xai = this.options.quirks.xaiExtensions
-    if (xai && active.threadId) this.stoppedForResume.set(active.threadId, { sessionId: active.sessionId!, process: active })
     await active.connection.agent.notify(methods.agent.session.cancel, { sessionId: active.sessionId! })
     await active.prompting
-    if (xai && !active.connection.signal.aborted) {
-      active.closedForResume = true
-      closeAcpConnection(active)
-    }
     return 'interrupted'
-  }
-
-  /**
-   * Waits for the agent to report `promptId` complete (`xaiExtensions`): `done` settles with the
-   * completion's params and never rejects; `dispose` removes the waiter once the prompt settled.
-   */
-  private completionOf(active: AcpProcess, promptId: string): { done: Promise<Record<string, unknown>>; dispose(): void } {
-    const waiters = (active.promptWaiters ??= new Map<string, (params: Record<string, unknown>) => void>())
-    const done = new Promise<Record<string, unknown>>((resolve) => {
-      waiters.set(promptId, (params) => {
-        waiters.delete(promptId)
-        resolve(params)
-      })
-    })
-    return { done, dispose: () => waiters.delete(promptId) }
   }
 
   /** Kills the process of `sessionId`; the thread's next turn starts a new one with the history handed over. */
@@ -1721,7 +1732,6 @@ export class AcpSessions {
     const { label, store, questions, quirks } = this.options
     input.signal?.throwIfAborted()
     this.interrupted.delete(input.threadId)
-    this.stoppedForResume.delete(input.threadId)
     this.evictedForResume.delete(input.threadId)
     const historyKey = this.historyKey(input.history ?? '')
     const instanceId = input.instanceId ?? this.options.defaultInstanceId
@@ -1804,6 +1814,8 @@ export class AcpSessions {
       isDaemon: boolean
       isInvokeSubagent: boolean
       description: string
+      /** A command's whole command line, from whichever update brought it (`providerTaskCommand`). */
+      command?: string
       /** Any call but a subagent, a command or a computer use call: its row shows its bounded arguments and result. */
       plain: boolean
       /** The row has its arguments. */
@@ -1854,17 +1866,6 @@ export class AcpSessions {
       riding = undefined
       for (const entry of [...carried.splice(0), ...unconfirmed, ...pendingSteers.splice(0)]) if (entry.token) input.returnSteer?.(entry.text, entry.token)
     }
-    // The prompt in flight (xAI tags each one), and whether an earlier prompt of the turn may still send updates: one a
-    // steer cancelled whose own end never came within `PROMPT_COMPLETE_WAIT_MS`. Its late updates are not work on
-    // the prompt that carries the steers, so they never mark those read.
-    let promptInFlight: string | undefined
-    let earlierMayTrail = false
-    const ofPromptInFlight = (update: object): boolean => {
-      const meta = (update as { _meta?: unknown })._meta
-      const tagged = meta && typeof meta === 'object' ? (meta as { promptId?: unknown }).promptId : undefined
-      if (typeof tagged === 'string' && promptInFlight) return tagged === promptInFlight
-      return !earlierMayTrail
-    }
     const silenceMs = this.options.promptSilenceMs ?? PROMPT_SILENCE_MS
     let silenceTimer: ReturnType<typeof setTimeout> | undefined
     let silenceFailure: Error | undefined
@@ -1903,7 +1904,7 @@ export class AcpSessions {
       const textContent = event.content && typeof event.content === 'object' && !Array.isArray(event.content) ? event.content as { type?: string; text?: string } : undefined
       // The agent works on the prompt that carries drained steers: they are read now, before what it writes.
       // An update that may be a cancelled prompt's late one does not count: the carrying prompt's reply reads them then.
-      if (prompting && event.sessionUpdate && PROMPT_WORK_UPDATES.has(event.sessionUpdate) && ofPromptInFlight(update)) {
+      if (prompting && event.sessionUpdate && PROMPT_WORK_UPDATES.has(event.sessionUpdate)) {
         worked = true
         readCarried()
       }
@@ -1989,6 +1990,25 @@ export class AcpSessions {
           ...(record ? { record } : {})
         })
       }
+      // A background command or subagent is named by its command line or role from whichever update brings them, its
+      // completion included: a call of this turn, a subagent it launched, or a task an earlier turn left running.
+      if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && event.rawInput !== undefined) {
+        const tracked = openTools.get(event.toolCallId)
+        const launched = launchedSubagents.get(event.toolCallId)
+        if (tracked) {
+          const named = tracked.isInvokeSubagent || (quirks.backgroundWork === true && tracked.name === 'run_command')
+            ? backgroundTaskName(event.rawInput, tracked.isInvokeSubagent)
+            : ''
+          if (named) tracked.description = named
+          const command = tracked.isInvokeSubagent ? undefined : providerTaskCommand(commandLine(event.rawInput))
+          if (command) tracked.command = command
+        } else if (launched) {
+          const named = backgroundTaskName(event.rawInput, true)
+          if (named) launched.description = named
+        } else {
+          this.renameBackgroundTask(current, event)
+        }
+      }
       // A running call's own progress (its output, a new status) is a tool event: it restarts the release window.
       if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && openTools.has(event.toolCallId) && event.status !== 'completed' && event.status !== 'failed') {
         const tracked = openTools.get(event.toolCallId)!
@@ -2016,6 +2036,7 @@ export class AcpSessions {
         const bg = current.backgroundTasks?.get(event.toolCallId)
         if (!tracked && bg) {
           current.backgroundTasks?.delete(event.toolCallId)
+          this.reportBackgroundTasks(current)
           const summary = extractToolSummary(event)
           try {
             this.liveHost?.taskEnded?.(input.threadId, {
@@ -2344,7 +2365,6 @@ export class AcpSessions {
         input.signal?.throwIfAborted()
         if (steerFailure) throw steerFailure
         let reply: Promise<unknown>
-        let promptId: string | undefined
         if (adopted) {
           reply = adopted
           adopted = undefined
@@ -2372,23 +2392,15 @@ export class AcpSessions {
             const { historyKey: _stale, ...rest } = accepted
             store.setSaved(input.threadId, rest)
           }
-          // xAI: the prompt is tagged, and ends at its reply or its `prompt_complete`, whichever is first.
-          promptId = quirks.xaiExtensions ? randomUUID() : undefined
-          promptInFlight = promptId
           promptSent = true
           reply = active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId,
-            prompt: [...blocks.map((block) => ({ type: 'text' as const, text: block })), ...attachments], ...(promptId ? { _meta: { promptId } } : {}) })
+            prompt: [...blocks.map((block) => ({ type: 'text' as const, text: block })), ...attachments] })
         }
-        const completion = promptId ? this.completionOf(active, promptId) : undefined
-        const request: Promise<unknown> = completion ? Promise.race([reply, completion.done]) : reply
-        if (completion) reply.catch(() => undefined)
+        const request: Promise<unknown> = reply
         active.prompting ??= request.then(() => undefined, () => undefined)
         let outcome: unknown
         try {
           outcome = await request
-        } catch (error) {
-          completion?.dispose()
-          throw error
         } finally {
           // A steer's prompt that rides on is still the work a stop waits for.
           active.prompting = riding?.reply.then(() => undefined, () => undefined)
@@ -2408,7 +2420,6 @@ export class AcpSessions {
           carried.push(...taken.steers.splice(0))
           adopted = taken.reply
           active.prompting ??= adopted.then(() => undefined, () => undefined)
-          completion?.dispose()
           input.onProviderTurn?.()
           appendTextSeparator()
           watchSilence()
@@ -2418,22 +2429,8 @@ export class AcpSessions {
         // The agent answered the prompt: it has the steers it carried, whatever it says of how it ended.
         readCarried()
         watchSilence()
-        if (completion) {
-          // A steer's cancel: the next prompt waits (briefly) for the cancelled task to report its end.
-          if (cancelSent) {
-            let timer: ReturnType<typeof setTimeout> | undefined
-            const ended = await Promise.race([completion.done.then(() => true), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), PROMPT_COMPLETE_WAIT_MS) })])
-            clearTimeout(timer)
-            // Its end did not come: it may still send updates while the next prompt runs.
-            if (!ended) earlierMayTrail = true
-          }
-          completion.dispose()
-          // However the prompt ended, a refusal or an error is never a finished turn.
-          const failure = cancelSent || input.signal?.aborted ? undefined : xaiStopFailure(label, outcome)
-          if (failure) throw failure
-        }
         if (!cancelSent && !active.cancelRequested && !input.signal?.aborted) {
-          // The agent's own word on how the prompt ended (its reply, or xAI's `prompt_complete`): a
+          // The agent's own word on how the prompt ended (its reply): a
           // refusal or a limit is never a clean success, and a cancel Mousse did not ask for is an
           // interruption.
           const ended = promptStopOutcome(label, outcome)
@@ -2479,7 +2476,8 @@ export class AcpSessions {
           input.onTool?.({ phase: 'complete', callId, title: tracked.title, toolName: tracked.name, status: 'background' })
           active.mayWake = true
           if (!tracked.isDaemon) {
-            ;(active.backgroundTasks ??= new Map()).set(callId, { callId, kind: 'command', description: tracked.description, startedAt: tracked.startedAt })
+            const command = tracked.command ?? providerTaskCommand(commandLine(tracked.rawInput))
+            ;(active.backgroundTasks ??= new Map()).set(callId, { callId, kind: 'command', description: tracked.description, ...(command ? { command } : {}), startedAt: tracked.startedAt })
           }
         } else {
           input.onTool?.({
@@ -2642,26 +2640,15 @@ export class AcpSessions {
       }
       if (failed) throw failed
       const prompt = [ONE_SHOT_INSTRUCTION, input.system, input.prompt].filter((part) => part.trim()).join('\n\n')
+      const promptCaps = active.info?.agentCapabilities.promptCapabilities as { image?: unknown } | undefined
+      const imageBlocks = promptCaps?.image === false ? [] : (input.images ?? []).flatMap((image) => acpImageBlock(image) ?? [])
       input.beforePrompt?.()
       prompting = true
-      // xAI: the prompt is tagged, and ends at its reply or its `prompt_complete`, whichever is first (as in `chat`).
-      const promptId = quirks.xaiExtensions ? randomUUID() : undefined
-      const reply = active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId, prompt: [{ type: 'text', text: prompt }], ...(promptId ? { _meta: { promptId } } : {}) })
-      const completion = promptId ? this.completionOf(active, promptId) : undefined
-      if (completion) reply.catch(() => undefined)
-      let outcome: unknown
-      try {
-        outcome = await (completion ? Promise.race([reply, completion.done]) : reply)
-      } finally {
-        completion?.dispose()
-      }
+      const outcome: unknown = await active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId, prompt: [{ type: 'text', text: prompt }, ...imageBlocks] })
       // What the agent wrote just before it answered is still on its way (see `chat`).
       await new Promise<void>((resolve) => setImmediate(resolve))
       if (failed) throw failed
       input.signal.throwIfAborted()
-      // However an xAI prompt ended, a refusal or an error it reports is never an answer.
-      const reported = completion ? xaiStopFailure(label, outcome) : undefined
-      if (reported) throw reported
       const ended = promptStopOutcome(label, outcome)
       if (ended === 'cancelled') throw agentCancelledError(label)
       if (ended) throw ended
@@ -2726,7 +2713,6 @@ export class AcpSessions {
       closeAcpConnection(active)
     }
     this.sessions.clear()
-    this.stoppedForResume.clear()
     this.evictedForResume.clear()
   }
 

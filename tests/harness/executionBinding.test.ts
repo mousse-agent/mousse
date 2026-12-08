@@ -69,6 +69,8 @@ describe('execution bindings', () => {
   let subject: string | undefined
   let authChecks: number
   let clock: number
+  /** The stored instance map, as the profile's config holds it. */
+  let stored: unknown
   /** Moves the clock on between two turns. */
   const later = () => { clock += 1_000 }
 
@@ -89,7 +91,7 @@ describe('execution bindings', () => {
     subject = 'account-a'
     authChecks = 0
     clock = Date.now()
-    let stored: unknown = { claude: { driver: 'claude', enabled: true }, codex: { driver: 'codex', enabled: true } }
+    stored = { claude: { driver: 'claude', enabled: true }, codex: { driver: 'codex', enabled: true } }
     const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
     const auth = async () => {
       authChecks += 1
@@ -349,6 +351,22 @@ describe('execution bindings', () => {
     await orch.send('three', false, { threadId: thread.id, clientRequestId: 'send-c' })
     expect(adapter.turns.map((turn) => turn.model)).toEqual(['sonnet', 'sonnet'])
     expect(forgotten).toEqual([thread.id])
+  })
+
+  it('a session made by another kind of agent is never resumed, even under the same instance id', async () => {
+    const thread = store.createThread('same id, other agent')
+    orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
+    await orch.send('one', false, { threadId: thread.id, clientRequestId: 'send-a' })
+    // The same id now names another kind of agent (home, account and settings revision unchanged).
+    stored = { claude: { driver: 'codex', enabled: true }, codex: { driver: 'codex', enabled: true } }
+    later()
+    await orch.send('two', false, { threadId: thread.id, clientRequestId: 'send-b' })
+    const [latest, previous] = engine.listRuns(thread.id)
+    expect([bindingOf(previous.runId)?.driver, bindingOf(latest.runId)?.driver]).toEqual(['claude', 'codex'])
+    expect(bindingOf(latest.runId)?.instanceId).toBe('claude')
+    expect(codex.turns).toHaveLength(1)
+    // The new kind starts its own session with the history handed over: the other kind's session is dropped.
+    expect(codexForgotten).toEqual([thread.id])
   })
 
   it('a replacement attempt runs its run binding (runtime and input) and records it, not the current selection', async () => {

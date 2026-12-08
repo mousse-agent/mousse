@@ -16,6 +16,7 @@ import {
   turnFoldParts,
   turnWaitSpans,
   type FoldRow,
+  wakeNoticeRuns,
   workGroupHeading,
   workGroupIconType,
   workGroupTitle,
@@ -353,6 +354,22 @@ describe('foldTurnWork', () => {
     ['a stopped turn whose only text was beside calls', 'm', '1'],
   ])('%s', (_name, rows, expected) => {
     expect(foldTurnWork(foldRows(rows)).map((folded) => (folded ? '1' : '0')).join('')).toBe(expected)
+  })
+})
+
+describe('wakeNoticeRuns', () => {
+  // Rows: "w" a wake-up notice, "h" a row out of sight (folded work, or nothing drawn), "v" a row in view.
+  const runsOf = (rows: string) =>
+    wakeNoticeRuns([...rows].map((row) => row === 'w'), [...rows].map((row) => row === 'h'))
+  it.each([
+    ['wake-ups right next to each other', 'www', [[0, 1, 2]]],
+    ['wake-ups whose work between them is folded away', 'whwhhw', [[0, 2, 5]]],
+    ['a row in view between them splits them', 'whvhw', [[0], [4]]],
+    ['the work opened between them splits them too', 'wvwvw', [[0], [2], [4]]],
+    ['a lone wake-up is a run of one', 'hwh', [[1]]],
+    ['no wake-ups', 'hvh', []],
+  ])('%s', (_name, rows, expected) => {
+    expect(runsOf(rows)).toEqual(expected)
   })
 })
 

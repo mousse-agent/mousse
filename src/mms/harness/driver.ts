@@ -5,6 +5,7 @@ import type { AddOptionMethod, CustomModel, HarnessCaps, HarnessDriverKind, Inst
 import type { NeutralTool } from '../../shared/harness/tools'
 import type { CodexModelRoute, ModelRouteView } from '../../shared/harness/modelRoute'
 import type { PermissionLimits } from '../../shared/permissionMode'
+import type { ProviderBackgroundTask } from '../../shared/backgroundWork'
 import type { CliProviderConfigPatch, ConfiguredProvider, ProviderLoginResult, ProviderUsage, UseLimitResetResponse, UsageProxyKeyResult } from '../../shared/providerAuth'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 import type { UserQuestionService } from '../orchestrator/UserQuestionService'
@@ -187,6 +188,11 @@ export interface DriverContext {
  */
 export interface LiveProcessHost {
   backgroundWork?(threadId: string, active: boolean): void
+  /**
+   * The background tasks the runtime names one by one changed (empty when none are left), so the app can list each
+   * by its description. Only for display: `backgroundWork` alone says whether the thread waits on them.
+   */
+  backgroundTasks?(threadId: string, tasks: ProviderBackgroundTask[]): void
   /** The host runs it as a run of the thread, whose turn names `info.id` as its continuation. */
   continuationStarted?(threadId: string, info: ContinuationInfo): void
   notice?(threadId: string, text: string): void
@@ -228,6 +234,8 @@ export interface OneShotSpec {
   customModel?: CustomModel
   system: string
   prompt: string
+  /** Bounded inline images, present only when the route and model support vision. */
+  images?: readonly import('../../shared/types').ChatImageAttachment[]
   /** Prompt-cache affinity, hashed before it reaches the provider (a thread id). */
   sessionKey?: string
   /** What the request is for, so a refusal can say so; absent reads as `title`. */
@@ -327,6 +335,8 @@ export interface DriverRuntime {
   readonly adapter: ProviderAdapter
   /** Whether this runtime holds a bot to its authority, when that depends on the entry's selected executable. */
   botAuthority?(): boolean
+  /** Whether the selected executable supports the driver's telemetry switch. Pass a pending executable change when saving. */
+  supportsTelemetry?(binaryPath?: string | null): boolean
   /**
    * The transport of its single-request route (`HarnessDriver.oneShotRoute`): it carries the runner's request once and reports
    * what comes back (`oneShot/runner.ts`). `spec` names the model and what the request is for; its text comes from the
@@ -525,8 +535,8 @@ export interface DriverRuntime {
   handshake?(signal: AbortSignal): Promise<void>
   /**
    * A check of the entry finished and found this executable version (absent when it read none), at this fingerprint.
-   * Work it starts runs in the background, never on the check's own path (Grok's held check on a version it has no
-   * record for); `soon` is a check a person asked for (Add, Check again, an install), else the work waits a while.
+   * Work it starts runs in the background, never on the check's own path (a check of a version it has no record
+   * for); `soon` is a check a person asked for (Add, Check again, an install), else the work waits a while.
    * Checks Mousse makes for its own model listings do not report here.
    */
   probed?(installedVersion: string | undefined, info: { fingerprint?: BinaryFingerprint; soon: boolean }): void
@@ -598,12 +608,12 @@ export interface HarnessDriver {
    */
   oneShotRoute?(input: OneShotRouteInput): OneShotRouteDecision
   /**
-   * Why the entry's tool control is less than its driver can reach, in words for the user (Grok: its held launch is not
-   * proven for this version). The card and every refusal of a mode or purpose the entry cannot hold say it.
+   * Why the entry's tool control is less than its driver can reach, in words for the user (a launch not yet proven for
+   * this version). The card and every refusal of a mode or purpose the entry cannot hold say it.
    */
   toolControlReason?(config: InstanceConfig, installedVersion: string | undefined, instanceId: string): string | undefined
   /**
-   * Its caps are proven for one executable (Grok's held check): every admission stats the executable again, and one that
+   * Its caps are proven for one executable (a check per version): every admission stats the executable again, and one that
    * changed since its last check is refused until it is checked again.
    */
   readonly binaryBoundCaps?: boolean
@@ -705,6 +715,12 @@ export interface HarnessDriver {
    * undefined. A retired instance keeps its record and sign-in, runs nothing, and moves on.
    */
   retired?(instanceId: string): RetiredPrompt | undefined
+  /**
+   * A kind Mousse no longer runs, and the name of what replaced it (`grok`: Grok Build; `REPLACED_DRIVER_KINDS`). Its
+   * entries read as turned off and cannot be turned on; each keeps its record and stored sign-in, runs and checks
+   * nothing, and lists no models. Unlike a retired entry it has no Move: a chat on it picks another provider.
+   */
+  readonly replacedBy?: string
   /**
    * Capabilities for an instance at an installed version. `facts` (when the runtime reported them)
    * refine what a preset cannot know statically: fork, models.
@@ -852,7 +868,7 @@ export function compareVersions(a: string, b: string): number {
  * and Google's Windows folder for `agy`. Lowercase, with forward slashes.
  */
 const STANDALONE_FOLDERS = [
-  '/.local/bin/', '/.local/share/', '/.grok/bin/', '/.opencode/bin/',
+  '/.local/bin/', '/.local/share/', '/.opencode/bin/',
   '/.codex/packages/standalone/', '/appdata/local/programs/openai/codex/',
   '/appdata/local/agy/'
 ]

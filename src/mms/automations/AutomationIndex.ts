@@ -215,7 +215,8 @@ function jobItem(job: ScheduledJob, sources: AutomationIndexSources, computer: A
   const ask = job.liveStatus === 'needs_answer'
     ? { text: approval ? 'Wants your approval' : 'Waiting for your answer', ...(job.liveThreadId ? { threadId: job.liveThreadId } : {}), ...(approval ? { answer: approval } : {}) }
     : last?.state === 'incomplete' ? workflowAsk(job, sources) : undefined
-  const creator = job.createdBy ? sources.thread(job.createdBy.threadId) : undefined
+  // One an agent on another computer made names its thread there, which this computer does not keep.
+  const creator = job.createdBy && !job.createdBy.node ? sources.thread(job.createdBy.threadId) : undefined
   const projectName = job.projectId ? sources.projectName(job.projectId) : undefined
   // A saved agent keeps to what it may use (its grants), not a permission mode.
   const may = job.agent && !workflow ? undefined : jobEffectiveMay(job, sources.threadMode(job.threadId))

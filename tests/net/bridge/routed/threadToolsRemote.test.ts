@@ -38,7 +38,7 @@ import type { RemoteSubagents } from '../../../../src/mms/orchestrator/RemoteSub
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf, type ReadRefusal } from '../../../run/appToolsFixture'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
-import { AGENT_MESSAGE_MAX_HOPS } from '../../../../src/mms/orchestrator/OrchestratorService'
+import { pauseChainsAt, TEST_CHAIN_PAUSE } from '../../../run/chainFixture'
 import { bumpStopGenerations, currentStopGeneration } from '../../../../src/mms/run/stopGeneration'
 import { remoteChainId } from '../../../../src/mms/bridge/routed/remoteAgent'
 import type { RemoteHeldSends } from '../../../../src/mms/orchestrator/remoteHeldSends'
@@ -66,6 +66,8 @@ const nameOf = (): string => portOf().computers()!.find((entry) => entry.node ==
 
 beforeAll(async () => {
   t = await linked()
+  // These are about holding at the pause limit, which is off by default (Settings → Agents → Guardrails).
+  pauseChainsAt(t.owner.runEngine)
   policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
   const path = folder()
   git(path, 'init', '-q')
@@ -273,20 +275,22 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     expect(calls.mock.calls.map(([, method]) => method)).not.toContain('runs.wait')
   }, 120_000)
 
-  it('sends a message there as the agent\'s, and a replay with the same request id makes no second run', async () => {
+  it('delivers 64,000 characters as the agent\'s, and a replay makes no second run', async () => {
     standInForTurns()
     const { thread, runId: launcherRun, tool, launch } = await launcher()
     const { far, id } = await launch()
-    const sent = await tool('thread_send', { threadId: id, content: 'Now run the integration tests.', clientRequestId: 'send-1' })
+    const content = '界'.repeat(64_000)
+    const sent = await tool('thread_send', { threadId: id, content, clientRequestId: 'send-1' })
     expect(sent.isError, JSON.stringify(sent.body)).toBeUndefined()
     expect(sent.body).toMatchObject({ threadId: id, computer: nameOf(), runId: expect.any(String), delivery: 'started', replayed: false })
     // There: the agent's run, its sender this launcher and its run here, never a person's.
     expect(t.owner.runEngine.getRun(sent.body.runId)).toMatchObject({ threadId: far, source: 'mcp', outcome: { sentByAgent: true } })
     await vi.waitFor(() => expect(turns).toHaveLength(1))
     expect(turns[0]!.agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: thread.id, run: launcherRun } })
-    expect(String(turns[0]!.input.content)).toContain('Now run the integration tests.')
+    expect(String(turns[0]!.input.content)).toContain(content)
     // The same request id again: the first result, nothing new there.
-    const again = await tool('thread_send', { threadId: id, content: 'Now run the integration tests.', clientRequestId: 'send-1' })
+    const again = await tool('thread_send', { threadId: id, content, clientRequestId: 'send-1' })
+    expect(again.isError, JSON.stringify(again.body)).toBeUndefined()
     expect(again.body).toMatchObject({ runId: sent.body.runId })
     expect(t.owner.runEngine.listRuns(far, { limit: 10 })).toHaveLength(1)
   }, 120_000)
@@ -319,7 +323,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     const real = store.getRun.bind(store)
     vi.spyOn(store, 'getRun').mockImplementation((runId) => {
       const run = real(runId)
-      return run && runId === launched.runId ? { ...run, outcome: { ...run.outcome, agentHops: AGENT_MESSAGE_MAX_HOPS } } : run
+      return run && runId === launched.runId ? { ...run, outcome: { ...run.outcome, agentHops: TEST_CHAIN_PAUSE } } : run
     })
     const { far, id } = await launched.launch()
     return { ...launched, far, id }

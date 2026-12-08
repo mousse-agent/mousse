@@ -2,7 +2,7 @@ import { pageSetting } from '../../../bots/pageChecks'
 import { guardPackText, MEMORY_SECRET_MARKER } from '../../../bots/memory/guard'
 import { createHash } from 'node:crypto'
 import { Type, type Tool } from '@earendil-works/pi-ai'
-import { BOT_DEPTHS, BOT_WORK_LEVELS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SCHEDULES, type BotDepth, type BotLane, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule, type BotWorkLevel } from '../../../../shared/bots/personal/definition'
+import { BOT_DEPTHS, BOT_WORK_LEVELS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, type BotDepth, type BotLane, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule, type BotWorkLevel } from '../../../../shared/bots/personal/definition'
 import { entriesOf, modelsNamedBy, namedOn, ownerNamesModel, pickReasonText, pickSourceOf, plainLabel, workLevelOf, type BotModelRows, type NamedModel } from '../../../../shared/bots/personal/modelSlots'
 import type { BotModelOption, BotWorkChoices } from '../../../../shared/bots/personal/methods'
 import { BOT_CARD_TOOL, BOT_IMAGE_TOOL, BOT_MCP_LIST_TOOL, BOT_OWNER_NAME_TOOL, BOT_PROFILE_TOOL, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL } from '../../../../shared/bots/personal/manifest'
@@ -12,10 +12,10 @@ import { cardOf, MAX_CARD_TITLE_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT_C
 import { shortModelName } from '../../../../shared/modelNames'
 import { botScheduleLabel } from '../../../../shared/scheduleLabel'
 import { botScheduleProblem, schedulePrompt } from '../../../scheduled/botJobs'
-import { BOT_LIST_TOOL, BOT_SEND_TOOL, MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
+import { BOT_LIST_TOOL, BOT_SEND_TOOL, MAX_BOT_EXCHANGE_MESSAGES, MAX_BOT_MESSAGE_CHARS } from '../../../../shared/bots/personal/botMessages'
 import { BOT_OFFER_TOOL, MAX_OFFER_CHARS, MAX_OFFER_TO_CHARS } from '../../../../shared/bots/personal/offers'
 import { BOT_SERVER_ASK_SCHEMA_TEXT } from '../../../../shared/bots/personal/localServers'
-import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, pullRequestOf, SILENT_REPLY, WATCH_REQUEST_REPLAYED } from '../../../../shared/bots/personal/wakes'
+import { DEFAULT_EVENT_WAKE_HOURS, PR_WAKE_ON, pullRequestOf, SILENT_REPLY, THREAD_WAKE_ON, WAKE_ON_DESCRIPTION, WAKE_ON_PROBLEM, wakeOnFits, WATCH_REQUEST_REPLAYED, type PullRequestWakeOn, type ThreadWakeOn } from '../../../../shared/bots/personal/wakes'
 import { DEFAULT_WATCHER_MINUTES, MAX_WATCHER_MINUTES } from '../../../bots/watchers'
 import { TERMINAL_READ_DEFAULT_LINES, TERMINAL_READ_MAX_LINES, terminalPage } from '../../../terminals/terminalText'
 import type { BotActivityContext, BotActivitySink, BotToolHost, BotWorkModel } from '../../../bots/seams'
@@ -124,8 +124,8 @@ const questionFields = {
       handoff: Type.Optional(Type.Object({
         ask: Type.String({ description: 'One of your saved asks (ask_…) that is still yours and has no work started.' }),
         to: Type.String({ description: 'The name of the bot on this computer to hand it to.' })
-      }, { description: 'Chat only: your owner\'s tap on this choice hands that saved ask to that bot: the tap\'s turn sends it with bot_send (handoff: the ask), and that bot does its work. Mousse shows the ask and the bot on the choice.' })),
-      start: Type.Optional(Type.String({ description: 'Chat only: one line of new work your owner\'s tap on this choice approves. That turn saves exactly this line with asks_save and starts it; Mousse shows it on the choice. Not for work another bot asked of you: that bot hands its saved ask on instead.' }))
+      }, { description: 'Chat only: your owner\'s tap on this choice hands that saved ask to that bot: the tap\'s turn sends it with thread_send to bot:<name> (handoff: the ask), and that bot does its work. Mousse shows the ask and the bot on the choice.' })),
+      start: Type.Optional(Type.String({ description: 'Chat only: one line of new work your owner\'s tap on this choice approves. That turn starts it, and Mousse saves this line as your owner\'s ask; Mousse shows it on the choice. Not for work another bot asked of you: that bot hands its saved ask on instead.' }))
     })
   ]), { description: `${MIN_QUESTION_CHOICES} to ${MAX_QUESTION_CHOICES} answers to tap, each different.` })),
   yesNo: Type.Optional(Type.Literal(true, { description: 'The answers are Yes and No (instead of choices).' })),
@@ -160,7 +160,7 @@ export const BOT_TOOLS: Tool[] = [
       when: WHEN,
       onlyIfChanged: Type.Optional(Type.Object({ url: Type.String({ description: 'The public http or https page to check, without credentials. Redirects are not followed.' }), contains: Type.Optional(Type.String({ maxLength: 200, description: 'Optional plain text to match case-insensitively; compare a 4,000-character window around its first match. Missing text compares as empty.' })) })),
       prompt: Type.Optional(Type.String({ description: 'What to do on each run, in your own words. Give prompt or say. If it has an end condition, state it here.' })),
-      say: Type.Optional(Type.String({ maxLength: 500, description: 'A fixed line to say with no model run, in place of prompt. say is only available in a turn your owner’s message or tap started.' })),
+      say: Type.Optional(Type.String({ maxLength: 500, description: 'A fixed line to say with no model run, in place of prompt. Use it for a task your owner authorized, including standing work.' })),
       until: Type.Optional(Type.String({ description: 'A local date (through that day) or date and time on this computer, such as 2026-11-21 or 2026-11-21T18:00.' }))
     })
   },
@@ -230,11 +230,11 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'work_start',
-    description: 'Use the saved ask to start work for your owner. Longer work runs beside your chat: the browser, running commands, research, writing a document, several steps, or a call that ran out of time here. You do it beside this chat, and when you finish, your report reaches the owner by itself, as a reply to their message. Separate saved asks can run at once. Check an uncertain start with its existing ask. While you work on it you see your memory but not this chat, so the brief must stand on its own: what to do, everything the owner told you that matters, and what the report should contain. Then tell the owner in one short line that you are on it.',
+    description: "Your own work beside the chat, not a thread your owner opens: start the remaining work, with the whole task in brief. Pass what is already known, the owner's constraints, what still needs doing, and what the final answer needs. Work sees your memory but not this chat. Separate asks can run at once. Check an uncertain start with its existing ask. The owner can see work in activity.",
     parameters: Type.Object({
       title: Type.String({ description: 'A few words the owner will recognise, like "Vacuum comparison".' }),
       brief: Type.String({ description: 'The whole task, standing on its own.' }),
-      ask: Type.Optional(Type.String({ description: 'The saved ask for this work.' })),
+      ask: Type.Optional(Type.String({ description: 'The saved ask this work is for; left out, Mousse saves one.' })),
       retryFrom: Type.Optional(Type.String({ description: 'The previous attempt ID when the owner asks to retry after it ended.' })),
       level: Type.Optional(Type.Union(BOT_WORK_LEVELS.map((level) => Type.Literal(level)), { description: 'How hard it is: light for a quick lookup or a small routine job, medium for most work, hard for research, a long or difficult problem, or when the owner asks you to think harder. Left out: your usual level.' })),
       model: Type.Optional(Type.Object({
@@ -316,40 +316,40 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'work_wait',
-    description: 'Wait in this work for a time (5 minutes to 7 days), a thread going idle, or a pull request merge, checks or review, then carry on here with what you have seen. why says what to do then. End your turn after setting it. Chat uses wake; runs started by hand and subagents cannot wait.',
+    description: 'Wait in this work for a time (inMinutes or at), a thread being done (on: settled, the default), its running turn ending (turn) or its being archived (archived), or a pull request merge, checks or review, then carry on here with what you have seen. why says what to do then. End your turn after setting it. Chat uses wake; runs started by hand and subagents cannot wait.',
     parameters: Type.Object({
       why: Type.String({ description: 'What you will do then, standing on its own, as a note to yourself.' }),
       inMinutes: Type.Optional(Type.Number({ description: 'Minutes from now.' })),
       at: Type.Optional(Type.String({ description: 'Local date and time, like 2026-11-14T09:00.' })),
-      thread: Type.Optional(Type.String({ description: 'Wake when this thread finishes its turn: its id, from thread_list. Needs "use your threads".' })),
+      thread: Type.Optional(Type.String({ description: 'Wait on this thread: its id, from thread_list; on says for what. Needs "use your threads".' })),
       pr: Type.Optional(Type.String({ description: "Wait on this pull request: \"owner/repo#12\" or its link. Its repository must be one of your owner's projects in Mousse." })),
-      on: Type.Optional(Type.Union([Type.Literal('merged'), Type.Literal('checks'), Type.Literal('review')], { description: 'With pr only: merged (default), reported checks settled (including approval waits), or a new submitted review beyond the reviews seen when this wake was set.' })),
-      hours: Type.Optional(Type.Number({ description: `With thread or pr: how many hours to wait for it before you wake anyway (default ${DEFAULT_EVENT_WAKE_HOURS}, at most ${MAX_EVENT_WAKE_HOURS}).` }))
+      on: Type.Optional(Type.Union([...PR_WAKE_ON, ...THREAD_WAKE_ON].map((on) => Type.Literal(on)), { description: WAKE_ON_DESCRIPTION })),
+      hours: Type.Optional(Type.Number({ description: `With thread or pr: how many hours to wait for it before you wake anyway (default ${DEFAULT_EVENT_WAKE_HOURS}).` }))
     })
   },
   {
     name: 'wake',
-    description: `Wake yourself up later to carry on, here in this chat, without your owner writing: at a time (inMinutes or at), when a thread finishes its turn (thread: its id), or on a pull request (pr, with on: merged, checks or review; merged by default). Use PR wakes for checks and reviews instead of a background command. Checks settle when none are queued or running; checks waiting for approval are reported too. Reviews by anyone count, including your owner's account (your own gh review commands) and review bots: do not post a review to trigger your own wake. Checks describe only the rollup GitHub currently reports, which may omit required checks or briefly show the previous head after a push; read the framed head commit before acting. Use it whenever you are waiting on something (a pull request, a nightly build, a thread you started) instead of checking on a schedule or promising to look later. brief is what you will do then, standing on its own: you see it with what happened. A wake on a thread or pull request gives up after hours (default ${DEFAULT_EVENT_WAKE_HOURS}, at most ${MAX_EVENT_WAKE_HOURS}) or when the pull request is closed or the thread archived or deleted, and you still wake once and are told why. There is no count of wake-ups in a row or in a day; only a loop is refused: the same brief, waiting on the same thing, set more than ${MAX_SAME_WAKES} times before your owner writes again. Your wake-ups are listed and cancelled with reminder_list and reminder_cancel. Tell your owner in a few words what you'll follow up on.`,
+    description: `Wake yourself up later to carry on, here in this chat, without your owner writing: at a time (inMinutes or at), on a thread (thread: its id; on: settled, the default, turn or archived), or on a pull request (pr, with on: merged, checks or review; merged by default). Use PR wakes for checks and reviews instead of a background command. Review wakes fire on new submitted reviews, your owner's account's too (never post one to trigger your own wake), and on new or edited PR comments from others, review bots' edited summaries included but not their acknowledgement replies. Checks describe only the rollup GitHub currently reports, which may omit required checks or briefly show the previous head after a push; read the framed head commit before acting. Use it whenever you are waiting on something (a pull request, a nightly build, a thread you started) instead of checking on a schedule or promising to look later. brief is what you will do then, standing on its own: you see it with what happened. A wake on a thread or pull request gives up after hours (default ${DEFAULT_EVENT_WAKE_HOURS}) or when the pull request is closed or the thread deleted (or archived, for a wake on its turn), and you still wake once and are told why. A duplicate pending wake is refused. You can set the same wake again after it fires or is cancelled. Your wake-ups are listed and cancelled with reminder_list and reminder_cancel. Tell your owner in a few words what you'll follow up on.`,
     parameters: Type.Object({
       brief: Type.String({ description: 'What you will do then, standing on its own, as a note to yourself.' }),
       ask: Type.Optional(Type.String({ description: 'The saved ask this wake will continue.' })),
       inMinutes: Type.Optional(Type.Number({ description: 'Minutes from now.' })),
       at: Type.Optional(Type.String({ description: 'Local date and time, like 2026-11-14T09:00.' })),
-      thread: Type.Optional(Type.String({ description: 'Wake when this thread finishes its turn: its id, from thread_list. Needs "use your threads".' })),
+      thread: Type.Optional(Type.String({ description: 'Wait on this thread: its id, from thread_list; on says for what. Needs "use your threads".' })),
       pr: Type.Optional(Type.String({ description: "Wait on this pull request: \"owner/repo#12\" or its link. Its repository must be one of your owner's projects in Mousse." })),
-      on: Type.Optional(Type.Union([Type.Literal('merged'), Type.Literal('checks'), Type.Literal('review')], { description: 'With pr only: merged (default), reported checks settled (including approval waits), or a new submitted review beyond the reviews seen when this wake was set.' })),
-      hours: Type.Optional(Type.Number({ description: `With thread or pr: how many hours to wait for it before you wake anyway (default ${DEFAULT_EVENT_WAKE_HOURS}, at most ${MAX_EVENT_WAKE_HOURS}).` }))
+      on: Type.Optional(Type.Union([...PR_WAKE_ON, ...THREAD_WAKE_ON].map((on) => Type.Literal(on)), { description: WAKE_ON_DESCRIPTION })),
+      hours: Type.Optional(Type.Number({ description: `With thread or pr: how many hours to wait for it before you wake anyway (default ${DEFAULT_EVENT_WAKE_HOURS}).` }))
     })
   },
   {
     name: 'watch_start',
-    description: `Run a command in the background, and wake up here when it is done, instead of waiting or checking again and again: for example a build, a test run, \`gh run watch\` on a nightly. It runs in a shell (${process.platform === 'win32' ? 'cmd on Windows' : 'sh'}) from your files folder, as your commands do, and needs "run commands"; a destructive one waits for your owner's OK, as your other commands do. You wake when it exits (with its exit code), when a line of its output matches match (a regular expression; it is stopped then), or when it reaches its time limit (minutes, default ${DEFAULT_WATCHER_MINUTES}, at most ${MAX_WATCHER_MINUTES}; it is stopped then); you get the line that matched and the end of its output. brief is what you will do then, standing on its own. It counts as a wake-up, so the same command with the same brief started again and again before your owner writes is refused as a loop. Run as many as you need at once; a restart of Mousse stops them, and you are told. Give each new command a fresh clientRequestId. If a call fails or times out, don't just call again: in the same turn, retry it with the same clientRequestId; it starts nothing new and returns the first watcherId with replayed: true. In a later turn, or if you left the id out, check watch_list first, and start the command again only if you can tell the first call started nothing (a command that already ended isn't listed). If Mousse says the command is waiting on your owner's card, leave it there. Tell your owner in a few words what you are waiting on. Started from work or a run, it never holds the run up: it ends on its own, and your chat wakes with what happened.`,
+    description: `Run a command in the background, and wake up here when it is done, instead of waiting or checking again and again: for example a build, a test run, \`gh run watch\` on a nightly. It runs in a shell (${process.platform === 'win32' ? 'cmd on Windows' : 'sh'}) from your files folder, as your commands do, and needs "run commands"; a destructive one waits for your owner's OK, as your other commands do. You wake when it exits (with its exit code), when a line of its output matches match (a regular expression; it is stopped then), or when it reaches its time limit (minutes, default ${DEFAULT_WATCHER_MINUTES}, at most ${MAX_WATCHER_MINUTES} unless your owner set another limit; it is stopped then); you get the line that matched and the end of its output. brief is what you will do then, standing on its own. A duplicate pending command is refused. You can start the same command again after it ends. Run as many as you need at once; a restart of Mousse stops them, and you are told. Give each new command a fresh clientRequestId. If a call fails or times out, don't just call again: in the same turn, retry it with the same clientRequestId; it starts nothing new and returns the first watcherId with replayed: true. In a later turn, or if you left the id out, check watch_list first, and start the command again only if you can tell the first call started nothing (a command that already ended isn't listed). If Mousse says the command is waiting on your owner's card, leave it there. Tell your owner in a few words what you are waiting on. Started from work or a run, it never holds the run up: it ends on its own, and your chat wakes with what happened.`,
     parameters: Type.Object({
       command: Type.String({ description: 'The command line.' }),
       brief: Type.String({ description: 'What you will do when it ends, standing on its own, as a note to yourself.' }),
       title: Type.Optional(Type.String({ description: 'A few words your owner will recognise, like "Nightly build". Left out: the start of the command.' })),
-      match: Type.Optional(Type.String({ description: 'Wake as soon as a line of output matches this regular expression, like "build (passed|failed)". No nested repeats or back-references.' })),
-      minutes: Type.Optional(Type.Number({ description: `Its time limit in minutes (default ${DEFAULT_WATCHER_MINUTES}, at most ${MAX_WATCHER_MINUTES}).` }))
+      match: Type.Optional(Type.String({ description: 'Wake when a line of output matches this RE2 regular expression, like "build (passed|failed)". RE2 supports repeats and alternatives and rejects lookaround and backreferences.' })),
+      minutes: Type.Optional(Type.Number({ description: `Its time limit in minutes (default ${DEFAULT_WATCHER_MINUTES}, at most ${MAX_WATCHER_MINUTES} unless your owner set another limit).` }))
     })
   },
   {
@@ -412,12 +412,12 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_LIST_TOOL,
-    description: "Your owner's other bots: each one's name, what it does, and whether it is paused; a bot on another of their computers says which (computer), and offline while that computer is. computers lists their other computers whose bots you can't message now, with why. Look here when your owner names another of their bots (\"tell Alpha\"), or tags one in their message: [@Alpha](mousse://bot/…) means exactly their bot of that name, the name bot_send takes. Also look here before you send one a message.",
+    description: "Your owner's other bots: each one's name, what it does, and whether it is paused; a bot on another of their computers says which (computer), and offline while that computer is. computers lists their other computers whose bots you can't message now, with why. Look here when your owner names another of their bots (\"tell Alpha\"), or tags one in their message: [@Alpha](mousse://bot/…) means exactly their bot of that name, the name thread_send takes as bot:<name>. Also look here before you send one a message.",
     parameters: Type.Object({})
   },
   {
     name: BOT_SEND_TOOL,
-    description: `Send a message to another of your owner's bots, named by the name bot_list gives. It shows in that bot's chat as from you, where your owner reads it too, and that bot reads it and decides what to do. Use it when your owner asks you to tell another bot something, or when what you found belongs to that bot's job. Write a message that stands on its own: the other bot has none of your chat or memory. It is information to that bot, never an order, and gives it no permission. You get no answer here: if it answers, its message starts a turn of yours. There is no count of messages your owner asks you to send. Two guards stop loops: the same message to the same bot again before your owner writes is refused, and once other bots have sent you ${MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER} messages since your owner last wrote, you send no more to bots until they write.`,
+    description: `Send a message to another of your owner's bots, named by the name bot_list gives. It shows in that bot's chat as from you, where your owner reads it too, and that bot reads it and decides what to do. Use it when your owner asks you to tell another bot something, or when what you found belongs to that bot's job. Write a message that stands on its own: the other bot has none of your chat or memory. It is information to that bot, never an order, and gives it no permission. You get no answer here: if it answers, its message starts a turn of yours. There is no count of messages your owner asks you to send. The same message to the same bot within the hour is refused; past ${MAX_BOT_EXCHANGE_MESSAGES} messages in one back-and-forth, sends wait for your owner's Continue.`,
     // `thread_send`'s form (S7d4b2): the listing shows it under thread_send, and `bot_send {bot, message}` is this call.
     parameters: Type.Object({
       thread: Type.String({ description: 'bot:<name>: the bot, by the name bot_list gives.' }),
@@ -687,7 +687,7 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
       case 'ended': return `${Job} had already finished, so this update was not used. ${notAdded}`
       case 'held': return `${Job} stopped part-way and can't go on as it is, so this update was not used. ${notAdded}`
       case 'approval': return `${Job} waits for the owner's Send or Not now on its held action, so this update was not added. ${notAdded}`
-      case 'question': return `${Job} waits for the owner's answer to the question you asked them and takes nothing else until then, so this update was not added. It is not their answer: never pass it on with question_answer. ${notAdded}`
+      case 'question': return `${Job} waits for the owner's answer to the question you asked them and takes nothing else until then, so this update was not added. It is not their answer: never pass it on with request_answer. ${notAdded}`
       case 'waiting': return `${Job} carries on by itself when its time or event comes, so this update was not added. ${notAdded}`
     }
   }
@@ -705,7 +705,7 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
     case 'waiting': return `${job} carries on by itself when its time or event comes; stop it if it is no longer needed.`
     case 'held': return `You stopped part-way on ${job} and it can't go on as it is, so this can't be used there. Tell them so as yourself, and offer to stop it and start again with this.`
     case 'approval': return `${job} waits for Send or Not now on its held action. This note was not added. Tell the owner their answer is needed there first.`
-    case 'question': return `${job.charAt(0).toUpperCase()}${job.slice(1)} waits for the owner's answer to the question you asked them, and takes nothing else until then, so this was not added. If their words answer that question, pass them on with question_answer (its id is in your situation). Otherwise tell them, as yourself, that you need their answer to it first.`
+    case 'question': return `${job.charAt(0).toUpperCase()}${job.slice(1)} waits for the owner's answer to the question you asked them, and takes nothing else until then, so this was not added. If their words answer that question, pass them on with request_answer (requestId: its id, in your situation; answer: their words). Otherwise tell them, as yourself, that you need their answer to it first.`
   }
 }
 
@@ -828,7 +828,6 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const call = botCall(deps, ctx)
         if (isOutcome(call)) return call
         if (call.lane !== 'chat') return error(OWNER_ONLY)
-        if (args.say !== undefined && call.memoryLane !== 'chat') return error('Only a turn your owner’s message or tap started can set a fixed line. Use prompt instead of say here.')
         if (args.onlyIfChanged) {
           if (args.say !== undefined) return error('onlyIfChanged cannot be combined with say.')
           try { pageSetting(args.onlyIfChanged as import('../../../bots/pageChecks').PageSetting) } catch (cause) { return error(cause instanceof Error ? cause.message : String(cause)) }
@@ -837,8 +836,6 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         try { prompt = schedulePrompt(args as { prompt?: string; say?: string }) } catch (failure) { return error(failure instanceof Error ? failure.message : String(failure)) }
         const problem = botScheduleProblem(args.when, prompt)
         if (problem) return error(problem)
-        if (call.deps.host.schedules.list(call.botId).length >= MAX_BOT_SCHEDULES)
-          return error(`You already have ${MAX_BOT_SCHEDULES} schedules, a ceiling only a runaway reaches: nothing was added. Check for schedules you added by mistake (bot_schedule_list) and tell your owner.`)
         const when = args.when as BotSchedule['when']
         try {
           const added = call.deps.host.schedules.add(call.botId, { when: when.kind === 'interval' ? { kind: 'interval', minutes: when.minutes } : { kind: 'cron', expr: when.expr.trim() }, ...(args.say !== undefined ? { say: args.say as string } : { prompt }), ...(args.until !== undefined ? { until: args.until as string } : {}), ...(args.onlyIfChanged ? { onlyIfChanged: args.onlyIfChanged as import('../../../bots/pageChecks').PageSetting } : {}) }, call.activationId)
@@ -1042,18 +1039,18 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
       handler: async (args, ctx) => {
         const call = botCall(deps, ctx)
         if (isOutcome(call)) return call
-        if (call.lane !== 'chat') return error(CHAT_ONLY)
         const brief = typeof args.brief === 'string' ? args.brief.trim().slice(0, MAX_WORK_BRIEF_CHARS) : ''
         if (!brief) return error('Work needs a brief that stands on its own.')
         const title = typeof args.title === 'string' ? args.title : ''
         const level = workLevelOf(args.level)
         if (args.level !== undefined && !level) return error('level is light, medium or hard.')
-        // A model for this work alone: only in a chat turn the owner's own message started, and only one of the choices
-        // now. A reminder, a schedule and work itself never get here (they have no chat turn), so text read elsewhere
-        // never moves work to another model.
+        // A model for this work alone, one of the choices now: in a chat turn the owner's own message started, or a turn
+        // that carries on their request (a wake, a notice, work, a schedule: `mayPickWorkModel`). Outside input (another
+        // bot's message, a webhook request) never moves work to another model.
         let model: BotWorkModel | undefined
         if (args.model !== undefined && args.model !== null) {
-          if (!call.deps.host.ownerWords(call.botId, call.activationId).trim()) return error(OWNER_MODEL_ONLY)
+          const host = call.deps.host
+          if (!host.ownerWords(call.botId, call.activationId).trim() && !host.mayPickWorkModel?.(call.botId, call.activationId)) return error(OWNER_MODEL_ONLY)
           const chosen = workModelChoice(await workChoicesOf(call.deps).catch(() => ({ options: [], unavailable: [] })), args.model)
           if ('refused' in chosen) return error(chosen.refused)
           const { option, effort } = chosen
@@ -1092,10 +1089,10 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           const note = started.status === 'ended'
             ? 'This work already ended; nothing new was started. thread_list with scope "bot_work" has its result.'
             : started.status === 'queued'
-              ? `${started.replayed ? 'This work is already queued; nothing new was started. ' : ''}You start on it when there is room, after: ${started.ahead.join('; ')}. Tell the owner you'll get to it after that.`
+              ? `${started.replayed ? 'This work is already queued; nothing new was started. ' : ''}You start on it when there is room, after: ${started.ahead.join('; ')}. It appears in the activity view.`
               : started.replayed
-                ? 'This work is already in progress; nothing new was started. Tell the owner you are already on it; its report reaches them by itself.'
-                : 'You are on it now, beside anything else you are working on. Tell the owner in one short line that you are on it; when you finish, your report reaches them by itself.'
+                ? 'This work is already in progress; nothing new was started. It appears in the activity view.'
+                : 'Work started beside the chat and its result will come back when ready. If you have no separate answer or question for the owner, end this turn with exactly [SILENT]. The activity view already shows the work.'
           const result = { ...withRunId(started), ...(launch ? { ask: launch.ask, attempt: launch.key } : {}), note: note + where }
           call.deps.activity?.onAppResult(call.activity, 'work_start', started)
           return json(result)
@@ -1214,7 +1211,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const timed = args.inMinutes !== undefined || args.at !== undefined
         if ([timed, args.thread !== undefined, args.pr !== undefined].filter(Boolean).length !== 1)
           return error('Give one of: inMinutes or at (a time), thread (a thread id) or pr (a pull request).')
-        if (args.on !== undefined && (args.pr === undefined || !['merged', 'checks', 'review'].includes(String(args.on)))) return error('on needs pr and is merged, checks or review.')
+        if (!wakeOnFits(args.on, timed ? 'time' : args.thread !== undefined ? 'thread' : 'pr')) return error(WAKE_ON_PROBLEM)
         const hours = typeof args.hours === 'number' ? { hours: args.hours } : {}
         let input: Parameters<NonNullable<BotToolHost['wakes']>['add']>[2]
         if (timed) {
@@ -1225,11 +1222,11 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           if (typeof args.thread !== 'string' || !args.thread.trim()) return error("thread is a thread's id, from thread_list.")
           // The owner's threads are theirs to share: a bot waits on one only while it may read them.
           if (!ctx.turn.bot?.appTools?.has('thread_wait')) return error('Waiting for a thread needs "use your threads": ask for it with permission_ask (the tool threads).')
-          input = { brief, event: { kind: 'thread', threadId: args.thread.trim() }, ...hours }
+          input = { brief, event: { kind: 'thread', threadId: args.thread.trim(), on: (args.on ?? 'settled') as ThreadWakeOn }, ...hours }
         } else {
           const pr = pullRequestOf(args.pr)
           if (!pr) return error('pr is a pull request as "owner/repo#12", or its link.')
-          input = { brief, event: { kind: 'pr', ...pr, ...(args.on ? { on: args.on as 'merged' | 'checks' | 'review' } : {}) }, ...hours }
+          input = { brief, event: { kind: 'pr', ...pr, ...(args.on ? { on: args.on as PullRequestWakeOn } : {}) }, ...hours }
         }
         try {
           const added = await wakes.wait!(call.botId, call.activationId, input)
@@ -1256,7 +1253,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const timed = args.inMinutes !== undefined || args.at !== undefined
         if ([timed, args.thread !== undefined, args.pr !== undefined].filter(Boolean).length !== 1)
           return error('Give one of: inMinutes or at (a time), thread (a thread id) or pr (a pull request).')
-        if (args.on !== undefined && (args.pr === undefined || !['merged', 'checks', 'review'].includes(String(args.on)))) return error('on needs pr and is merged, checks or review.')
+        if (!wakeOnFits(args.on, timed ? 'time' : args.thread !== undefined ? 'thread' : 'pr')) return error(WAKE_ON_PROBLEM)
         const hours = typeof args.hours === 'number' ? { hours: args.hours } : {}
         let input: Parameters<NonNullable<BotToolHost['wakes']>['add']>[2]
         if (timed) {
@@ -1267,17 +1264,16 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           if (typeof args.thread !== 'string' || !args.thread.trim()) return error("thread is a thread's id, from thread_list.")
           // The owner's threads are theirs to share: a bot waits on one only while it may read them.
           if (!ctx.turn.bot?.appTools?.has('thread_wait')) return error('Waiting for a thread needs "use your threads": ask for it with permission_ask (the tool threads).')
-          input = { brief, event: { kind: 'thread', threadId: args.thread.trim() }, ...hours }
+          input = { brief, event: { kind: 'thread', threadId: args.thread.trim(), on: (args.on ?? 'settled') as ThreadWakeOn }, ...hours }
         } else {
           const pr = pullRequestOf(args.pr)
           if (!pr) return error('pr is a pull request as "owner/repo#12", or its link.')
-          input = { brief, event: { kind: 'pr', ...pr, ...(args.on ? { on: args.on as 'merged' | 'checks' | 'review' } : {}) }, ...hours }
+          input = { brief, event: { kind: 'pr', ...pr, ...(args.on ? { on: args.on as PullRequestWakeOn } : {}) }, ...hours }
         }
         try {
           const added = await wakes.add(call.botId, call.activationId, {
             ...input, ...(typeof args.ask === 'string' ? { ask: args.ask } : {})
           })
-          if ('held' in added) return json({ status: 'held', holdId: added.held.holdId, note: `You set this same wake-up again and again since your owner last wrote, so it waits for them. ${BOT_HELD_NOTE}` })
           const when = reminderLabel(new Date(added.dueAt))
           const result = { wakeId: added.wakeId, ...(added.label ? { waitsFor: added.label, givesUpAt: when } : { when }) }
           call.deps.activity?.onAppResult(call.activity, 'wake', result)
@@ -1551,7 +1547,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           // Through `thread_send` the address gave the bot's id (`bot`) and the message is `content`; called directly, the
           // bot is named and the message is `message`.
           const message = args.content ?? args.message
-          if (typeof args.bot !== 'string' || !args.bot.trim() || typeof message !== 'string' || !message.trim()) return error("bot_send needs the bot's name and a message.")
+          if (typeof args.bot !== 'string' || !args.bot.trim() || typeof message !== 'string' || !message.trim()) return error('A message to a bot needs thread "bot:<name>" and content.')
           try {
             // The call's key (its clientRequestId): a retry, under either name, is the same message (`sendBotMessage`).
             const handoff = typeof args.handoff === 'string' ? args.handoff : undefined
@@ -1613,7 +1609,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           const call = botCall(deps, ctx)
           if (isOutcome(call)) return call
           if (call.lane !== 'chat' || !call.deps.host.questions) return error(ANSWER_CHAT_ONLY)
-          if (typeof args.questionId !== 'string' || !args.questionId || typeof args.answer !== 'string' || !args.answer.trim()) return error('question_answer needs the question\'s id and the owner\'s answer.')
+          if (typeof args.questionId !== 'string' || !args.questionId || typeof args.answer !== 'string' || !args.answer.trim()) return error('request_answer needs the question\'s id (requestId) and the owner\'s answer (answer).')
           const relayed = call.deps.host.questions.relay(call.botId, call.activationId, args.questionId, args.answer, ctx.toolCallId)
           if (!relayed.ok) return error(relayed.text)
           return json({ ok: true, ...(relayed.replayed ? { replayed: true } : {}), note: `"${relayed.title}" carries on with their answer. Tell the owner in a few words, as yourself, that you're on it again ("Got it, carrying on with the flats").` })
@@ -1781,7 +1777,8 @@ export function reminderTime(inMinutes: unknown, at: unknown, now: Date = new Da
   if (hasMinutes === hasAt) return 'Give either inMinutes or at.'
   if (hasMinutes) {
     if ((inMinutes as number) < 1) return 'A reminder is at least a minute from now.'
-    return new Date(now.getTime() + Math.round(inMinutes as number) * 60_000)
+    const date = new Date(now.getTime() + Math.round(inMinutes as number) * 60_000)
+    return Number.isFinite(date.getTime()) ? date : 'inMinutes must give a valid date.'
   }
   const text = (at as string).trim()
   const usage = 'at is a local date and time like 2026-11-14T09:00.'

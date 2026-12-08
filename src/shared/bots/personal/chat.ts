@@ -173,6 +173,12 @@ export interface BotChatMessage {
   applets?: BotChatApplet[]
   /** The message this one answers, as a short quote: a bot's reply to the owner's message, or the owner's reply to the bot's. */
   replyTo?: BotChatQuote
+  /**
+   * The work a bot message answers when a turn other than that work posted it: work started from a saved ask hands its
+   * result to a chat turn of its own, which writes the reply. The chat's live bubble for that work becomes this message.
+   * Absent otherwise, and from older services.
+   */
+  forWork?: string
   /** The owner's message: the request id it was sent with, which matches it to the bubble shown while it was on its way. */
   clientRequestId?: string
   /** A bot's message: the owner's reaction on it, an emoji (`bots.chat.react`). */
@@ -262,8 +268,10 @@ export interface BotSummary {
   homeThreadId?: string
   /** Messages to other bots or wakes past the limit between bots, waiting for the owner's Continue or Stop (issue #1443). */
   chainHold?: BotChainHoldView
-  /** The chat turn that runs now (its status line and Stop); absent while the chat is free. `offline`: it waits for the internet. */
-  chat?: { activationId: string; offline?: true }
+  /** The turn shown in the chat. `fromBot` runs on the notices thread, named once it starts. */
+  chat?: { activationId: string; offline?: true; fromBot?: true; threadId?: string }
+  /** A bot-message turn running beside the owner's reply. Its text stays ready until the chat can show it. */
+  botMessageChat?: { activationId: string; threadId: string }
   /** Work that runs or waits beside the chat (docs/plans/bot-always-free.md), oldest first. */
   work?: BotWorkItem[]
   /**
@@ -276,8 +284,8 @@ export interface BotSummary {
   /** Background commands it runs now (`watch_start`), oldest first: the chat's Background work, each with Stop. Absent from older services and while none runs. */
   watchers?: BotWatcherItem[]
   /**
-   * Its checklist (`task_create`, `task_update`): the tasks of its chat's thread, then of the threads its work runs in now,
-   * oldest first and at most `BOT_TASKS_SHOWN`. Absent from older services and while it keeps none.
+   * Its checklist from its open items (`asks_save`, `item_save`), oldest first and at most `BOT_TASKS_SHOWN`. Absent
+   * from older services and while it keeps no open item.
    */
   tasks?: BotTaskItem[]
   /**
@@ -305,11 +313,13 @@ export interface BotSummary {
 /** How many of a bot's tasks its summary carries. */
 export const BOT_TASKS_SHOWN = 50
 
-/** One line of a bot's checklist: its words, how far it is, and the bot's last short note on it. */
+/** One line of a bot's checklist: its words, how far it is, optional item stage, and the bot's last short note on it. */
 export interface BotTaskItem {
   id: string
   text: string
   status: import('../../types').TaskStatus
+  /** The open-item stage (`todo`, `investigating`, `building`, `in_dev`, `approved`, `waiting`, `done`, `dropped`). Absent from older services. */
+  stage?: import('./items').BotItemState
   /** The bot's latest short progress or failure note. */
   note?: string
 }
@@ -352,6 +362,23 @@ export interface BotLaunchedThread {
   updatedAt: string
   /** Kept out of the owner's sidebar (`Thread.hidden`): this list is where the owner finds it, and shows it again. */
   hidden?: true
+  /**
+   * The name of the computer it runs on when that is not the bot's own (`threadId` is qualified), as the bot's computer
+   * calls it: a device that can't reach that computer says where it is. Absent from older services.
+   */
+  computer?: string
+  /**
+   * What every computer knows that computer by (its helper identity on the new networking), while `threadId` names it by
+   * the bot's computer's own id for it, which only that computer uses: another device names the thread by this
+   * (`qualifyBotResult`). Absent for a computer paired on the first networking, whose node id is the same everywhere.
+   */
+  computerKey?: string
+  /**
+   * Set by the router of a computer that reads the bot from another one: the thread is on a computer it can't name (its
+   * `computerKey` matches none of its own), so `threadId` keeps the bot's computer's id for it. It is shown, never
+   * opened, read or answered from here.
+   */
+  unreached?: true
 }
 
 /**
@@ -401,6 +428,12 @@ export interface BotWorkItem {
   startedAt: string
   /** A scheduled run rather than work the chat started. */
   scheduled?: true
+  /**
+   * Work a chat turn of the owner's started (their message, or an answer they tapped): its report is the bot's answer to
+   * them, so the chat shows a live bubble for it until the report posts. Absent for work a wake-up, a thread's notice or
+   * another bot's message started, and from older services.
+   */
+  forOwner?: true
   /**
    * The model the owner asked for this work alone, when it is not the bot's usual one: `name` on the line ("Opus 5.5"),
    * `detail` on hover ("Opus 5.5 on Claude Code, high reasoning, for this work only").

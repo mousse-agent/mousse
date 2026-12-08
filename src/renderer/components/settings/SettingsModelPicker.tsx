@@ -1,4 +1,5 @@
 import { pickedSelection, pickerModelId, type ModelPick } from '../../../shared/modelSelection'
+import { parseThinkingSuffixFromModelId } from '../../../shared/modelVariants'
 import { useEffect, useRef, useState } from 'react'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { ChevronDown } from '../../lib/icons'
@@ -30,7 +31,8 @@ export function SettingsModelPicker({
   entry,
   disabled,
   clear,
-  offeredBy
+  offeredBy,
+  selectEffort = true
 }: {
   providers: LlmProviderOption[]
   unavailableProviders?: readonly UnavailableModelProvider[]
@@ -61,6 +63,8 @@ export function SettingsModelPicker({
   clear?: { label: string; title?: string; active?: boolean; onClear(): void }
   /** The other computer whose offer `providers` is (`ModelFamilyMenu`'s `offeredBy`): nothing of this computer's filters it. */
   offeredBy?: string
+  /** When false, picking a model closes the menu immediately with no reasoning column (e.g. Thread titles). */
+  selectEffort?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
@@ -68,7 +72,7 @@ export function SettingsModelPicker({
   const selected = Boolean(providerId && modelId)
   const clearActive = clear?.active ?? !selected
   // The menus offer each level of a model as an id of its own.
-  const pickerId = pickerModelId({ model: modelId, effort })
+  const pickerId = selectEffort ? pickerModelId({ model: modelId, effort }) : modelId
   const listing = providers.find((provider) => listingServes(provider, { instanceId, llmProvider: providerId }))
   const badge = listing ? providerInstanceBadges(providers).get(listingKey(listing)) : undefined
   const selection = { providerId, modelId: pickerId, models: listing?.models ?? [] }
@@ -76,7 +80,7 @@ export function SettingsModelPicker({
   const faster = selected ? runFasterSpeed(selection) : ''
   const named = selected ? getGroupedModelButtonParts(providerId, pickerId, providers, false, instanceId) : [placeholder]
   const parts = faster ? [named[0]!.replace(/\s*\((?:ultra)?fast\)$/i, ''), ...named.slice(1)] : named
-  const label = [...parts, selected ? runLevelText(selection) : '', faster].filter(Boolean).join(' · ')
+  const label = [...parts, selected && selectEffort ? runLevelText(selection) : '', faster].filter(Boolean).join(' · ')
   const where = selected && entry ? entry : ''
 
   useEffect(() => {
@@ -103,8 +107,33 @@ export function SettingsModelPicker({
     setOpen(false)
     buttonRef.current?.focus()
   }
-  const choose = (nextProviderId: string, nextModelId: string, nextInstanceId?: string) =>
+  const choose = (nextProviderId: string, nextModelId: string, nextInstanceId?: string) => {
     onSelect(nextProviderId, pickedSelection(nextModelId), nextInstanceId)
+    if (!selectEffort) close()
+  }
+
+  const footerEnd = clear ? (
+    <button type="button" className={`model-picker-clear${clearActive ? ' selected' : ''}`} title={clear.title} aria-pressed={clearActive}
+      onClick={() => { close(); clear.onClear() }}>{clear.label}</button>
+  ) : undefined
+  const runSettings = selectEffort
+    ? modelPickerRunSettings({
+        providers,
+        onSelect: choose,
+        onClose: close,
+        ...(footerEnd ? { footerEnd } : {})
+      })
+    : {
+        pick: (target: { modelId: string }) => parseThinkingSuffixFromModelId(target.modelId).baseId,
+        picked: () => close(),
+        render: () => null,
+        ...(footerEnd ? {
+          footer: () => <>
+            <div className="model-picker-footer-start" />
+            {footerEnd}
+          </>
+        } : {})
+      }
 
   return (
     <div className="settings-model-picker">
@@ -137,16 +166,7 @@ export function SettingsModelPicker({
           anchorRef={buttonRef}
           contentRef={menuRef}
           {...(offeredBy ? { offeredBy } : {})}
-          runSettings={modelPickerRunSettings({
-            providers,
-            onSelect: choose,
-            onClose: close,
-            ...(clear ? {
-              footerEnd: <button type="button" className={`model-picker-clear${clearActive ? ' selected' : ''}`} title={clear.title} aria-pressed={clearActive}
-                onClick={() => { close(); clear.onClear() }}>{clear.label}</button>
-            } : {})
-          })}
-          // A model click keeps the picker open for its level; a level or speed closes it.
+          runSettings={runSettings}
           onSelect={choose}
         />
       )}

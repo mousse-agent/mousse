@@ -22,6 +22,8 @@ export interface DeviceRouteHealth {
 export interface Device {
   node: NodeId
   name: string
+  /** Its name on the roster or pairing, when a nickname given on this computer shows in `name` instead. */
+  realName?: string
   caps: NodeCapability[]
   keyEpoch: number
   expiresAt: number
@@ -160,6 +162,16 @@ export function worksOnThreads(device: Pick<Device, 'caps'>): boolean {
 /** The phone API is all a phone gets; computer limits do not apply to it. */
 export function isComputer(device: Pick<Device, 'kind'>): boolean {
   return device.kind !== 'phone'
+}
+
+/**
+ * The other computers whose providers Settings → Providers can manage: computers of the user's list, not revoked, that work on
+ * threads with this one (the `settings` grant the routed calls need).
+ */
+export function providerComputers(devices: readonly Device[]): Array<{ node: string; name: string; online: boolean }> {
+  return devices
+    .filter((device) => !device.self && !device.revoked && isComputer(device) && worksOnThreads(device))
+    .map((device) => ({ node: device.node, name: device.name, online: device.state === 'open' }))
 }
 
 /** Only a device recorded as a computer can be given "Works on threads". */

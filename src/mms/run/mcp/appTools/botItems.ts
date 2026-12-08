@@ -25,7 +25,7 @@ const LIST_STATES: readonly string[] = ['open', 'closed', 'all', ...BOT_ITEM_STA
 export const BOT_ITEM_TOOL_DEFINITIONS: Record<BotItemTool, Tool> = {
   asks_save: {
     name: 'asks_save',
-    description: 'In the turn your owner’s message started, save all its separate new asks that need tracking together before starting work. Mousse gives each ask its own ID and item. Calling again for the same message gives the same asks. Use the existing ask when your owner changes a job.',
+    description: 'Optional: work you start with no ask is saved as your owner’s ask by itself. In the turn their message started, save its separate asks yourself, then start each with its returned ask. Saving again for it gives the same asks. Use the existing ask when your owner changes a job.',
     parameters: Type.Object({
       asks: Type.Array(Type.String({ description: 'One short line for each separate new ask, in message order.' }), { minItems: 1 })
     })
@@ -122,7 +122,7 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
       let id = str(args.id)
       if (host.ownerAsks) {
         try {
-          id = host.ownerAsks.item(activation.botId, activation.activationId, { id, ask: str(args.ask), source: str(args.source) })
+          id = host.ownerAsks.item(activation.botId, activation.activationId, { id, ask: str(args.ask), source: str(args.source), state: str(args.state) })
         } catch (failure) {
           return refused('invalid_arguments', failure instanceof Error ? failure.message : String(failure))
         }
@@ -175,7 +175,8 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
         stages: listing.stages
       })
     }),
-    tool('asks_save', false, () => 'Save asks', (args, activation, store, host) => {
+    // And so is saving the asks, which thread_create and its ask may take next.
+    tool('asks_save', true, () => 'Save asks', (args, activation, store, host) => {
       if (!host.ownerAsks) return refused('unavailable', 'Saved asks are unavailable.')
       if (!Array.isArray(args.asks) || args.asks.some((ask) => typeof ask !== 'string')) return error('Give a list of asks.')
       try {

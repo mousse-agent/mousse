@@ -32,6 +32,7 @@ const { ToastHost, TOAST_MS, dismissToast } = await import('../../src/renderer/c
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useSidebarOpenStore } = await import('../../src/renderer/lib/sidebarOpen')
 const { archiveTime } = await import('../../src/renderer/lib/archiveBlockers')
+const { takePendingSettingsProject, takePendingSettingsSection } = await import('../../src/renderer/lib/settingsNavigation')
 
 const at = '2026-11-05T10:00:00.000Z'
 const project = (id: string, name: string): Project => ({ id, name, path: `/p/${name}`, createdAt: at, order: 0 })
@@ -65,7 +66,7 @@ function preload(groups: Record<string, Record<string, unknown>> = {}): unknown 
   })
 }
 
-const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'sidebarMode'] as const
+const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'sidebarMode', 'settingsOpen'] as const
 const appInitial = useAppStore.getInitialState()
 const appOriginal = Object.fromEntries(appKeys.map((key) => [key, appInitial[key]]))
 
@@ -188,15 +189,21 @@ describe('rename', () => {
 })
 
 describe('a title being generated', () => {
-  it('shows the title taken from the message dimmed until the generated title replaces it', () => {
+  it('shows the title taken from the message shimmering until the generated title replaces it, and still when shimmer is off', () => {
     show([thread('a', 'Fix the OAuth callback loop', { titleSource: 'provisional' })])
     openProject()
     const title = () => host.querySelector('.threads-sidebar-thread-name')!
     expect(title().textContent).toBe('Fix the OAuth callback loop')
     expect(title().classList.contains('provisional')).toBe(true)
+    expect(title().classList.contains('an-text-shimmer--active')).toBe(true)
+    act(() => useAppStore.setState({ shimmerAnimations: false }))
+    expect(title().classList.contains('provisional')).toBe(true)
+    expect(title().classList.contains('an-text-shimmer--active')).toBe(false)
+    act(() => useAppStore.setState({ shimmerAnimations: true }))
     show([thread('a', 'OAuth callback loop', { titleSource: 'auto' })])
     expect(title().textContent).toBe('OAuth callback loop')
     expect(title().classList.contains('provisional')).toBe(false)
+    expect(title().classList.contains('an-text-shimmer--active')).toBe(false)
   })
 })
 
@@ -241,7 +248,7 @@ describe('regenerating a title', () => {
     expect(progress()).toBeNull()
   })
 
-  it('clears progress on failure and restores it when Retry starts', async () => {
+  it('shows the unchanged-title message when a retry follows a generic failure', async () => {
     const first = Promise.withResolvers<void>()
     const retry = Promise.withResolvers<void>()
     threadsApi.regenerateTitle.mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise)
@@ -255,9 +262,32 @@ describe('regenerating a title', () => {
 
     click(toastButton('retry'))
     expect(progress()).not.toBeNull()
-    await act(async () => retry.resolve())
+    await act(async () => retry.reject({ code: 'title_unchanged', message: 'No different title was generated. Kept the current title.' }))
     expect(progress()).toBeNull()
     expect(row('a').textContent).toContain('Existing title')
+    expect(toast()?.getAttribute('role')).toBe('status')
+    expect(toast()?.textContent).toContain('No different title was generated.')
+  })
+
+  it('preserves the current title and shows a clear message when no different title is generated', async () => {
+    const first = Promise.withResolvers<void>()
+    const retry = Promise.withResolvers<void>()
+    threadsApi.regenerateTitle.mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise)
+    show([thread('a', 'Existing title')], 'threads')
+
+    openMenu()
+    click(menuItem('Regenerate title'))
+    await act(async () => first.reject({ code: 'title_unchanged', message: 'No different title was generated. Kept the current title.' }))
+    expect(progress()).toBeNull()
+    expect(row('a').textContent).toContain('Existing title')
+    expect(toast()?.getAttribute('role')).toBe('status')
+    expect(toast()?.textContent).toContain('No different title was generated. Kept the current title.')
+    expect(toast()?.textContent).not.toContain('Could not regenerate the title')
+
+    click(toastButton('retry'))
+    expect(progress()).not.toBeNull()
+    await act(async () => retry.resolve())
+    expect(progress()).toBeNull()
   })
 })
 
@@ -380,7 +410,8 @@ describe('the row menu', () => {
   it('opens on a project row from its "…" button, with Remove project', () => {
     show([thread('a', 'Fix tests')])
     click(host.querySelector('[aria-label="More actions for Mousse"]')!)
-    expect(menuLabels()).toEqual(['New thread', 'New thread from a pull request', 'Copy path', 'Pin', 'Rename', 'Project settings', 'Change icon…', 'Git', 'Remove project'])
+    expect(menuLabels()).toEqual(['New thread', 'Pin', 'Copy path', 'Git', 'Rename', 'Project settings', 'Remove project'])
+    expect(menu()?.querySelectorAll('[role="separator"]')).toHaveLength(3)
   })
 
   it('Copy reference puts the thread\'s link on the clipboard and closes the menu', async () => {
@@ -497,89 +528,68 @@ describe('archive and delete', () => {
 })
 
 describe('Project settings → Checkouts', () => {
-  it('starts the new thread in the checkout picked from a grouped project', async () => {
+  it('opens the composer directly in the last used checkout of a grouped project', async () => {
     const first = project('652b2863-7759-4529-ab46-8dba0579d866', 'Mousse')
     const second = { ...project('a654fff4-0c08-4e30-afaf-98db0ac2964f', 'Mousse'), path: '/p/mousse-next', order: 1, checkoutOf: first.id }
+    show([thread('latest', 'Work from the second folder', { projectId: second.id })])
+    act(() => useAppStore.setState({ projects: [first, second] }))
+    click(host.querySelector('[aria-label="New thread in Mousse"]')!)
+    await flush()
+    expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith(second.id)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('finds an available checkout on Retry after all checkouts were offline', async () => {
+    const checkout = project('p1', 'Mousse')
+    show([])
+    act(() => useAppStore.setState({ projects: [{ ...checkout, offline: true }] }))
+    click(host.querySelector('[aria-label="New thread in Mousse"]')!)
+    await flush()
+    expect(actions.createAndSelectProjectThread).not.toHaveBeenCalled()
+
+    act(() => useAppStore.setState({ projects: [checkout] }))
+    click(toastButton('retry'))
+    await flush()
+    expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith(checkout.id)
+  })
+
+  it('retries the same checkout after a newer chat starts in another checkout', async () => {
+    const first = project('652b2863-7759-4529-ab46-8dba0579d866', 'Mousse')
+    const second = { ...project('a654fff4-0c08-4e30-afaf-98db0ac2964f', 'Mousse'), path: '/p/mousse-next', order: 1, checkoutOf: first.id }
+    actions.createAndSelectProjectThread.mockRejectedValueOnce(new Error('Could not open draft'))
     show([])
     act(() => useAppStore.setState({ projects: [first, second] }))
     click(host.querySelector('[aria-label="New thread in Mousse"]')!)
-    expect(actions.createAndSelectProjectThread).not.toHaveBeenCalled()
-    click(document.querySelector('[aria-label="Start thread in /p/mousse-next"]')!)
     await flush()
-    expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith(second.id)
+    expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith(first.id)
+
+    act(() => useAppStore.setState({ threads: [thread('newer', 'Work in another checkout', { projectId: second.id })] }))
+    click(toastButton('retry'))
+    await flush()
+    expect(actions.createAndSelectProjectThread).toHaveBeenLastCalledWith(first.id)
+    expect(actions.createAndSelectProjectThread).toHaveBeenCalledTimes(2)
   })
 
-  it('adds a checkout to the same Project Settings without changing the first folder', async () => {
-    const first = project('652b2863-7759-4529-ab46-8dba0579d866', 'Mousse')
-    const second = { ...project('a654fff4-0c08-4e30-afaf-98db0ac2964f', 'Mousse'), path: '/p/mousse-next', order: 1, checkoutOf: first.id }
-    const request = vi.fn(async (method: string, params: { path?: string }) => {
-      if (method === 'projects.open') return { project: second }
-      if (method === 'folders.browse') return params?.path === second.path
-        ? { path: second.path, parent: '/p', folders: [] }
-        : { path: '/p', parent: '/', folders: [{ name: 'mousse-next', path: second.path }] }
-      return {}
-    })
-    ;(window as unknown as { mousse: unknown }).mousse = preload({ platformRequest: { request } })
-    show([])
-    act(() => useAppStore.setState({ projects: [first] }))
-    click(host.querySelector('[aria-label="More actions for Mousse"]')!)
-    click(menuItem('Project settings'))
-    const settings = document.querySelector<HTMLElement>('[role="dialog"]')!
-    click([...settings.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Add checkout')!)
-    await flush()
-    const browser = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1)!
-    click([...browser.querySelectorAll('button')].find((button) => button.textContent === 'mousse-next')!)
-    await flush()
-    click(browser.querySelector('button[type="submit"]')!)
-    await flush()
-    expect(request).toHaveBeenCalledWith('projects.open', { path: second.path, checkoutLink: { id: first.id, name: first.name } })
-    expect(settings.querySelector('[aria-label="Change folder for /p/Mousse"]')).toBeTruthy()
-    expect(settings.querySelector('[aria-label="Change folder for /p/mousse-next"]')).toBeTruthy()
-    expect([...host.querySelectorAll('.threads-sidebar-project-name')].filter((name) => name.textContent === 'Mousse')).toHaveLength(1)
-  })
-
-  it("asks for the project's new folder from its current one, and shows a refusal as a toast", async () => {
-    projectsApi.changeFolder.mockRejectedValueOnce(new Error("Error invoking remote method 'projects:changeFolder': Error: That folder is already the project Docs."))
+  // Its checkouts, folders and settings are edited there (projectsSettings.test.ts).
+  it('Project settings opens Settings → Projects on that project', () => {
     show([thread('a', 'Fix tests')])
     click(host.querySelector('[aria-label="More actions for Mousse"]')!)
     click(menuItem('Project settings'))
-    click(document.querySelector('[aria-label="Change folder for /p/Mousse"]')!)
-    await flush()
-    expect(projectsApi.changeFolder).toHaveBeenCalledWith('p1', '/p/Mousse')
     expect(menu()).toBeNull()
-    expect(toast()?.textContent).toContain('Could not change the folder · That folder is already the project Docs.')
+    expect(useAppStore.getState().settingsOpen).toBe(true)
+    expect(takePendingSettingsSection()).toBe('projects')
+    expect(takePendingSettingsProject()).toBe('p1')
   })
 
-  it("of another computer's project browses that computer's folders and moves the project there, saying a refusal in the dialog", async () => {
+  it("Project settings of another computer's project opens Settings → Projects on it, by its id with the computer", () => {
     const node = 'nod_0123456789abcdefghjkmnpqrs'
     const there = { ...project(`${node}:p2`, 'Mousse'), node }
-    // That computer's folders: /srv holds app.
-    const browse = vi.fn(async (method: string, params: { path?: string }) => {
-      if (method !== 'folders.browse') return {}
-      return params.path === '/srv/app'
-        ? { path: '/srv/app', parent: '/srv', folders: [] }
-        : { path: '/srv', parent: '/', folders: [{ name: 'app', path: '/srv/app' }] }
-    })
-    const setFolder = vi.fn(async (): Promise<unknown> => { throw new Error("Error invoking remote method 'projects:setFolder': Error: That folder is already the project Docs.") })
-    ;(window as unknown as { mousse: unknown }).mousse = preload({
-      platformRequest: { request: browse },
-      projects: { ...projectsApi, setFolder }
-    })
     useAppStore.setState({ projects: [there], threads: [thread(`${node}:t9`, 'Remote work', { node, projectId: there.id })], threadActivity: {}, activeThreadId: null, threadsSidebarView: 'projects', sidebarMode: 'projects' })
     act(() => root.render(createElement('div', null, createElement(ThreadsSidebar), createElement(ToastHost))))
     click(host.querySelector('[aria-label="More actions for Mousse"]')!)
     click(menuItem('Project settings'))
-    click(document.querySelector('[aria-label="Change folder for /p/Mousse"]')!)
-    await flush()
-    expect(projectsApi.changeFolder).not.toHaveBeenCalled()
-    expect(browse).toHaveBeenCalledWith('folders.browse', { node })
-    const dialog = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1)!
-    click([...dialog.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'app')!)
-    await flush()
-    click(document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!)
-    await flush()
-    expect(setFolder).toHaveBeenCalledWith(there.id, '/srv/app')
-    expect(dialog.querySelector('[role="alert"]')?.textContent).toBe('That folder is already the project Docs.')
+    expect(takePendingSettingsSection()).toBe('projects')
+    expect(takePendingSettingsProject()).toBe(there.id)
   })
 })
 
@@ -618,15 +628,21 @@ describe('failures', () => {
     expect(toast()).toBeNull()
   })
 
-  it('shows a failed delete in its dialog, without Undo or Retry', async () => {
+  it('shows a failed delete in a toast without Undo, whose Retry asks again before deleting', async () => {
     threadsApi.delete.mockRejectedValueOnce(new Error('offline'))
     show([thread('a', 'Old work', { archivedAt: at }), thread('b', 'Other')], 'threads')
     click(host.querySelector('.threads-sidebar-section-archived .threads-sidebar-heading-toggle')!)
     click(host.querySelector('[aria-label="Delete Old work…"]')!)
     click(document.querySelector('[data-testid="archived-delete-confirm"]')!)
     await flush()
-    expect(document.querySelector('[data-testid="archived-delete-error"]')?.textContent).toBe('offline')
-    expect(document.querySelector('.ui-toast [data-action="undo"], .ui-toast [data-action="retry"]')).toBeNull()
+    expect(toast()?.textContent).toContain(`Couldn't delete "Old work": offline`)
+    expect(document.querySelector('.ui-toast [data-action="undo"]')).toBeNull()
+    expect(host.querySelector('[aria-label="Delete Old work…"]')).toBeTruthy()
+    click(toastButton('retry'))
+    await flush()
+    // A delete is for good: Retry opens the confirmation again, it deletes nothing by itself.
+    expect(threadsApi.delete).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-testid="archived-delete-confirm"]')).toBeTruthy()
   })
 })
 

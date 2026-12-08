@@ -19,6 +19,7 @@ import {
   type SpeechRemoteProgressEvent
 } from '../../shared/speechRelay'
 import type { SpeakOptions } from '../readAloud/playback'
+import type { SpeechPiece } from '../readAloud/speechText'
 import { base64ToBytes, bytesToBase64 } from '../speechRelay/audioEncoding'
 import { createLevelMeter } from './audioLevels'
 
@@ -501,10 +502,63 @@ export async function speakOnRemoteComputer(
         })
       }
 
+      // A stop ends playback now: the cancel goes to the other computer, whose answer may come late or never.
+      if (options.signal.aborted) return
       await rpcPromise
-      if (streamError && !options.signal.aborted) throw streamError
+      if (streamError) throw streamError
     }
   } finally {
     void context.close().catch(() => undefined)
   }
+}
+
+/**
+ * Reads a reply that is still streaming in on `node`. What arrives while one part plays is sent as the next part, so
+ * the first words go out at once and later ones do not wait a round trip each.
+ */
+export async function speakPiecesOnRemoteComputer(
+  node: string,
+  pieces: AsyncIterable<SpeechPiece>,
+  options: SpeakOptions
+): Promise<void> {
+  const buffered: string[] = []
+  let ended = false
+  let failure: unknown = null
+  const waiting: { wake: (() => void) | null } = { wake: null }
+  const pump = (async () => {
+    try {
+      for await (const piece of pieces) {
+        buffered.push(piece.text)
+        waiting.wake?.()
+      }
+    } catch (error) {
+      failure = error
+    } finally {
+      ended = true
+      waiting.wake?.()
+    }
+  })()
+
+  const stop = (): void => waiting.wake?.()
+  options.signal.addEventListener('abort', stop, { once: true })
+  let playing = false
+  const onPlaying = (): void => {
+    if (playing) return
+    playing = true
+    options.onPlaying()
+  }
+  while (!options.signal.aborted) {
+    if (buffered.length === 0) {
+      if (ended) break
+      await new Promise<void>((resolve) => { waiting.wake = resolve })
+      waiting.wake = null
+      continue
+    }
+    const text = buffered.splice(0).join(' ').trim()
+    if (text) await speakOnRemoteComputer(node, text, { ...options, onPlaying })
+  }
+  options.signal.removeEventListener('abort', stop)
+  if (options.signal.aborted) return
+  await pump
+  if (failure) throw failure
 }

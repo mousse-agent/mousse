@@ -1,6 +1,7 @@
 import { useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowLeft, ArrowLeftRight, ArrowRight } from '../../lib/icons'
 import { RowMenu, type RowMenuItem } from '../integrations/RowMenu'
+import { DeviceNickname } from './DeviceNickname'
 import { DIRECTION_WORDS, type EngineDirection } from './engineRows'
 import '../../styles/providers.css'
 
@@ -19,6 +20,8 @@ export interface PaneStatus {
 export interface PaneEntry {
   node: string
   name: string
+  /** Its own name, when `name` is one given on this computer. */
+  realName?: string
   /** Its id, as the name's tooltip in the detail. */
   idTip?: string
   icon: ReactNode
@@ -78,7 +81,8 @@ export function DevicesPane({
   onSelect,
   busy,
   dots = true,
-  place
+  place,
+  onRename
 }: {
   entries: PaneEntry[]
   selected: string | undefined
@@ -88,6 +92,8 @@ export function DevicesPane({
   dots?: boolean
   /** Another computer's page: its name, for which way each pairing works there. */
   place?: string
+  /** Gives the chosen device a name on this computer only; without it the name has no Rename. */
+  onRename?: (node: string, name: string | undefined) => Promise<void>
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   // Until one is picked, the page opens on the first device that needs something, else the first.
@@ -175,8 +181,21 @@ export function DevicesPane({
             <div className="engine-device-head">
               <span className="engine-device-icon">{chosen.icon}</span>
               <span className="engine-device-title">
-                <span className="engine-device-name" title={chosen.idTip}>
-                  {chosen.name}
+                <span className="engine-device-name">
+                  {onRename ? (
+                    <DeviceNickname
+                      name={chosen.name}
+                      realName={chosen.realName}
+                      disabled={busy}
+                      onSave={(name) => onRename(chosen.node, name)}
+                    >
+                      <span title={[chosen.realName && `Its own name: ${chosen.realName}`, chosen.idTip].filter(Boolean).join('\n') || undefined}>
+                        {chosen.name}
+                      </span>
+                    </DeviceNickname>
+                  ) : (
+                    <span title={chosen.idTip}>{chosen.name}</span>
+                  )}
                 </span>
                 <span className="engine-device-line">
                   {dots && <StatusDot status={chosen.status} />}

@@ -234,15 +234,13 @@ describe('the line under Working', () => {
     expect(opened.slice(first + 'Check the file.'.length)).toContain('e.')
   })
 
-  it('3. a thought being written does not shimmer: only its icon turns (no paint every frame)', () => {
+  it('3. the live thought headline shimmers while thinking and while a call runs', () => {
     render([ask(), reply('t1', thought('input-available', '**Reading**\n\nThe output says'))], 'streaming', { phase: 'thinking' })
-    expect(host.querySelector('.turn-answer .an-text-shimmer--active')).toBeNull()
+    expect(host.querySelector('.turn-live-headline.an-text-shimmer--active')?.textContent).toBe('Reading')
     expect(host.querySelector('.turn-answer svg.thinking-icon.is-thinking')).not.toBeNull()
-    // Nor while a call runs: the live row keeps the headline still and names the call under it.
     const first = reply('t1', { ...thought('output-available', '**Reading the test**\n\nIt starts both.'), toolCallId: 'th1' })
     render([ask(), first, reply('c1', tool('Bash', 'input-available', { command: 'npm test' }))], 'streaming', { phase: 'tool_running' })
-    expect(host.querySelector('.turn-answer .an-text-shimmer--active')).toBeNull()
-    expect(headline()).toBe('Reading the test')
+    expect(host.querySelector('.turn-live-headline.an-text-shimmer--active')?.textContent).toBe('Reading the test')
     expectLive('Running Bash…')
   })
 

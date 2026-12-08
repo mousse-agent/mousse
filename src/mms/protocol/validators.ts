@@ -11,10 +11,10 @@ import { isKeyName, MAX_KEYS_PER_AUTOMATION } from '../../shared/automationKeys'
 import { parseTellMe, isThreadEventKind, THREAD_EVENT_KINDS, type ChatImageAttachment, type ChatMode, type ScheduledJobAgent, type ScheduledJobWorkspace, type TellMe, type ThreadEventKind } from '../../shared/types'
 import { PROVIDER_DRIVER_KINDS, type ModelOverride } from '../../shared/providerInstances'
 import { upgradeSelection } from '../../shared/modelSelection'
-import { MAX_USAGE_LIMIT_PAUSE_CAP } from '../../shared/settings'
+import { GUARDRAIL_RANGES, MAX_USAGE_LIMIT_PAUSE_CAP } from '../../shared/settings'
 import { parsePillSettings } from '../../shared/pill'
 import { MAX_GOAL_TURN_LIMIT } from '../../shared/threadGoal'
-import { isInlineImageMimeType } from '../../shared/imageLimits'
+import { imageTypeOfBase64, isCanonicalBase64, withoutImageDataUrl } from '../../shared/inlineImageData'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import {
   RESERVED_AGENT_IDS,
@@ -463,7 +463,19 @@ export function asOptionalChatMode(v: unknown, name = 'mode'): ChatMode | undefi
   return asChatMode(v, name)
 }
 
-/** Validate images array shape and data size within frame constraints. */
+/** An image whose data is not base64 of its bytes. */
+function unreadableImage(image: string) {
+  return knownAppError(
+    { code: 'image_unreadable', message: `${image} could not be read as an image. Attach it again.`, details: { image } },
+    { category: 'invalid', retryable: false }
+  )
+}
+
+/**
+ * Validate images: shape, size within frame constraints, and data that is canonical base64 of a PNG, JPEG, GIF or
+ * WebP (`shared/inlineImageData.ts`). A `data:` URL in place of the base64 is taken as the base64 after its comma, and
+ * each image's type is the one its bytes have.
+ */
 export function asChatImages(v: unknown, name = 'images'): ChatImageAttachment[] {
   if (!Array.isArray(v)) throw invalidParams(`${name} must be an array`)
   if (v.length > MMS_PROTOCOL_MAX_IMAGES) {
@@ -482,24 +494,29 @@ export function asChatImages(v: unknown, name = 'images'): ChatImageAttachment[]
       throw invalidParams(`${name}[${i}].mimeType must be a non-empty string`)
     }
     if (item.mimeType.length > 128) throw invalidParams(`${name}[${i}].mimeType too long`)
-    // Refused here, before the message is saved, rather than by the provider once its turn has started.
-    if (!isInlineImageMimeType(item.mimeType)) {
+    if (typeof item.data !== 'string' || !item.data) {
+      throw invalidParams(`${name}[${i}].data must be a non-empty string`)
+    }
+    // An older phone build sends the whole `data:` URL; only the base64 after its comma is the image.
+    const data = withoutImageDataUrl(item.data)
+    if (data.length > MMS_PROTOCOL_MAX_IMAGE_DATA_CHARS) {
+      throw imageTooLarge(`${item.name} is larger than one image may be.`, item.name)
+    }
+    total += data.length
+    if (total > MMS_PROTOCOL_MAX_MESSAGE_IMAGE_DATA_CHARS) {
+      throw imageTooLarge('These images are larger together than one message may carry.')
+    }
+    // Refused here, before the message is saved, rather than kept as text that never shows, or refused by the
+    // provider once its turn has started. The image's type is what its bytes say, never what the sender claimed.
+    if (!data || !isCanonicalBase64(data)) throw unreadableImage(item.name)
+    const mimeType = imageTypeOfBase64(data)
+    if (!mimeType) {
       throw knownAppError(
         { code: 'image_unsupported', message: `${item.name} is not a JPEG, PNG, GIF or WebP image.`, details: { image: item.name } },
         { category: 'invalid', retryable: false }
       )
     }
-    if (typeof item.data !== 'string' || !item.data) {
-      throw invalidParams(`${name}[${i}].data must be a non-empty string`)
-    }
-    if (item.data.length > MMS_PROTOCOL_MAX_IMAGE_DATA_CHARS) {
-      throw imageTooLarge(`${item.name} is larger than one image may be.`, item.name)
-    }
-    total += item.data.length
-    if (total > MMS_PROTOCOL_MAX_MESSAGE_IMAGE_DATA_CHARS) {
-      throw imageTooLarge('These images are larger together than one message may carry.')
-    }
-    out.push({ name: item.name, mimeType: item.mimeType, data: item.data })
+    out.push({ name: item.name, mimeType, data })
   }
   return out
 }
@@ -1049,6 +1066,7 @@ export function asSettingsPartial(v: unknown): Record<string, unknown> {
     'context',
     'agentAccess',
     'runs',
+    'guardrails',
     'provider',
     'title',
     'botModel',
@@ -1095,6 +1113,7 @@ export function asSettingsPartial(v: unknown): Record<string, unknown> {
   if (walked.agentAccess !== undefined) assertAgentAccessPatch(walked.agentAccess)
   if (walked.permissions !== undefined) assertPermissionsPatch(walked.permissions)
   if (walked.runs !== undefined) assertRunsPatch(walked.runs)
+  if (walked.guardrails !== undefined) assertGuardrailsPatch(walked.guardrails)
   if (walked.errorReports !== undefined) assertErrorReportsPatch(walked.errorReports)
   if (walked.branches !== undefined) assertBranchesPatch(walked.branches)
   return walked
@@ -1129,6 +1148,17 @@ function assertPermissionsPatch(value: unknown): void {
   }
   if (patch.defaultMode !== undefined && !isPermissionMode(patch.defaultMode))
     throw new Error('partial.permissions.defaultMode must be ask, accept_edits, auto or full')
+}
+
+/** Each guardrail is a whole number in its range (`GUARDRAIL_RANGES`); anything else is refused, not guessed at. */
+function assertGuardrailsPatch(value: unknown): void {
+  const patch = asPlainObject(value, 'partial.guardrails')
+  for (const [key, item] of Object.entries(patch)) {
+    const range = (GUARDRAIL_RANGES as Record<string, { min: number; max: number } | undefined>)[key]
+    if (!range) throw new Error(`partial.guardrails.${key} is not allowed`)
+    if (!Number.isInteger(item) || (item as number) < range.min || (item as number) > range.max)
+      throw new Error(`partial.guardrails.${key} must be a whole number from ${range.min} to ${range.max}`)
+  }
 }
 
 function assertRunsPatch(value: unknown): void {

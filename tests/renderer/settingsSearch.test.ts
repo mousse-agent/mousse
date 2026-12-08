@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { currentSettingsAnchor, landOnSettingsAnchor, revealSettingsAnchor, searchIndex, searchSettings, settingsSearchEntry, SETTINGS_ANCHOR_ALIASES, SETTINGS_SEARCH_INDEX, SETTINGS_SECTION_IDS, type SettingsSearchPage } from '../../src/renderer/lib/settingsSearch'
 import { AgentsSettings } from '../../src/renderer/components/settings/AgentsSettings'
+import { GuardrailsSettings } from '../../src/renderer/components/settings/GuardrailsSettings'
 import { SettingsRow } from '../../src/renderer/components/settings/SettingsRow'
 import { RunSettingsGroup } from '../../src/renderer/components/settings/RunSettingsGroup'
 import { NotificationSettingsGroup } from '../../src/renderer/components/settings/NotificationSettingsGroup'
@@ -20,6 +21,7 @@ const PAGES: SettingsSearchPage[] = [
   { id: 'activity', label: 'Activity', keywords: ['heatmap'] },
   { id: 'providers', label: 'Providers', keywords: ['api key', 'subscription'] },
   { id: 'agents', label: 'Agents', keywords: ['context'] },
+  { id: 'guardrails', label: 'Guardrails', keywords: ['limits', 'loop'] },
   { id: 'integrations', label: 'Skills & MCP', keywords: ['skills', 'mcp'] },
   { id: 'speech', label: 'Speech', keywords: ['voice'] },
   { id: 'shortcuts', label: 'Shortcuts', keywords: ['keyboard', 'hotkeys'] },
@@ -57,14 +59,23 @@ describe('the settings search', () => {
     expect(searchSettings('', PAGES)).toEqual([])
   })
 
+  it('finds what reaches this computer on This computer, and pairing on Devices', () => {
+    const section = (title: string) => SETTINGS_SEARCH_INDEX.find((entry) => entry.title === title)?.section
+    expect(section('Let my other devices work here')).toBe('this-computer')
+    expect(section('Reach this computer')).toBe('this-computer')
+    expect(section('Let a device in')).toBe('connections')
+    expect(section('Your devices')).toBe('connections')
+  })
+
   it('finds the Agents groups, the automation limits and the read-only rows', () => {
-    for (const title of ['Models', 'Context', 'Subagents', 'Automations']) {
+    for (const title of ['Models', 'Context', 'Subagents']) {
       expect(searchSettings(title, PAGES).find((result) => result.section === 'agents')?.title, title).toBe(title)
     }
-    expect(searchSettings('at most', PAGES)[0]).toEqual({ title: 'At most', section: 'agents', anchor: 'agents-automations-active' })
-    expect(searchSettings('minutes apart', PAGES)[0]).toMatchObject({ title: 'At least', anchor: 'agents-automations-interval' })
-    expect(searchSettings('end after', PAGES)[0]).toMatchObject({ title: 'End after', anchor: 'agents-automations-lifetime' })
-    expect(searchSettings('cache time', PAGES)[0]).toMatchObject({ title: 'Cache time', anchor: 'agents-cache-time' })
+    expect(searchSettings('minutes apart', PAGES)[0]).toMatchObject({ title: 'At least', section: 'guardrails', anchor: 'guardrails-automations-interval' })
+    // The prompt cache time is a provider setting, so it is found under Providers only.
+    expect(searchSettings('cache time', PAGES)[0]).toMatchObject({ section: 'providers', anchor: 'providers-prompt-cache-hour' })
+    // A confirmed subscription has no such row: the search lands on the provider's status and says why.
+    expect(SETTINGS_SEARCH_INDEX.find((entry) => entry.anchor === 'providers-prompt-cache-hour')?.needs?.anchor).toBe('providers-status')
     // Old titles still find the renamed rows.
     expect(searchSettings('own worktree', PAGES)[0]).toMatchObject({ title: 'Worktree per subagent' })
   })
@@ -82,14 +93,44 @@ describe('the settings search', () => {
     expect(searchSettings('prompt cache', PAGES).map((result) => result.title)).toContain('Keep prompt cache 1 hour')
   })
 
-  it('lands on each automation limit', () => {
+  it('finds every guardrail on the Guardrails page, by its title and by the words people use', () => {
+    for (const title of ['Goal turn limit', 'Agent chain nudge', 'Agent chain pause', 'Bot-to-bot exchange limit', 'Bot message length', 'Automations & schedules', 'Max background command time']) {
+      expect(searchSettings(title, PAGES)[0], title).toMatchObject({ title, section: 'guardrails' })
+    }
+    expect(searchSettings('ping-pong', PAGES)[0]).toMatchObject({ anchor: 'guardrails-bot-exchange' })
+    expect(searchSettings('looping', PAGES)[0]).toMatchObject({ anchor: 'guardrails-chain-nudge' })
+    expect(searchSettings('/goal', PAGES)[0]).toMatchObject({ anchor: 'guardrails-goal-turns' })
+  })
+
+  it('lands on each guardrail and automation limit, and on the Agents rows that stayed', () => {
     const host = document.createElement('div')
     const root = createRoot(host)
     document.body.append(host)
-    act(() => root.render(createElement(AgentsSettings, { settings: getDefaultSettings(), options: { themes: [], accentColors: [], llmProviders: [], agentTypes: [] }, projects: [], updateSettings: async () => {} })))
-    for (const anchor of ['agents-automations-active', 'agents-automations-interval', 'agents-automations-lifetime', 'agents-automations', 'agents-subagents']) {
+    act(() => root.render(createElement(GuardrailsSettings, { settings: getDefaultSettings(), updateSettings: async () => {} })))
+    for (const anchor of ['guardrails-goal-turns', 'guardrails-chain-nudge', 'guardrails-chain-pause', 'guardrails-bot-exchange', 'guardrails-bot-message-length', 'guardrails-automations-interval', 'guardrails-automations', 'guardrails-command-time']) {
       expect(revealSettingsAnchor(host, anchor), anchor).toBe(true)
     }
+    act(() => root.render(createElement(AgentsSettings, { settings: getDefaultSettings(), options: { themes: [], accentColors: [], llmProviders: [], agentTypes: [] }, projects: [], updateSettings: async () => {} })))
+    expect(revealSettingsAnchor(host, 'agents-subagents')).toBe(true)
+    expect(revealSettingsAnchor(host, 'agents-automations')).toBe(false)
+    act(() => root.unmount())
+    host.remove()
+  })
+
+  it('takes an old link to the goal turn limit or the automation limits to their row on Guardrails', () => {
+    for (const [from, to] of [
+      ['general-goal-turns', 'guardrails-goal-turns'],
+      ['agents-automations', 'guardrails-automations'],
+      ['agents-automations-interval', 'guardrails-automations-interval']
+    ]) expect(settingsSearchEntry(from), from).toMatchObject({ anchor: to, section: 'guardrails' })
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    document.body.append(host)
+    act(() => root.render(createElement(GuardrailsSettings, { settings: getDefaultSettings(), updateSettings: async () => {} })))
+    const done = vi.fn()
+    landOnSettingsAnchor(host, 'general-goal-turns', { onMissing: vi.fn(), onFound: vi.fn(), onDone: done })
+    expect(done).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(host.querySelector('[aria-label="Goal turn limit"]'))
     act(() => root.unmount())
     host.remove()
   })
@@ -121,7 +162,7 @@ describe('the settings search', () => {
     expect(titles('ring')[0]).toBe('Context ring')
     expect(titles('ring')).not.toContain('Let my other devices work here')
     expect(titles('ground')).toEqual([])
-    expect(titles('backg')).toEqual(['Reduce background noise'])
+    expect(titles('backg')).toContain('Reduce background noise')
     expect(titles('noise')).toEqual(['Reduce background noise'])
     // A whole word with a plural ending still counts as whole.
     expect(titles('notification')).toEqual(expect.arrayContaining(['Finished', 'Needs you', 'Stopped', 'General']))

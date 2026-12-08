@@ -1,7 +1,7 @@
 import type { ScheduledMissedRuns, TellMe } from '../../types'
 import type { NeutralTool } from '../../harness/tools'
 import type { ProviderSelection } from '../../harness/types'
-import type { BotMessageSender } from './botMessages'
+import type { BotMessageSender, BotOwnerBotMark } from './botMessages'
 import type { BotThreadSender } from './chat'
 import type { BotEscalationSummary } from './escalation'
 import type { BotLook } from './look'
@@ -335,9 +335,6 @@ export interface BotSchedule {
   prompt: string
 }
 
-/** Most schedules one bot may have: a ceiling no owner reaches, there only to stop a bot that adds them in a loop. */
-export const MAX_BOT_SCHEDULES = 1000
-
 /**
  * What started an activation: the Bots tab or a schedule occurrence. Activations saved by older
  * builds may carry other kinds (the removed Channels feature); they are read like these, by `input`.
@@ -428,8 +425,14 @@ export type BotActivationTrigger =
    * sent it and which turn in a row without the owner it is. `fast`: a notice that starts before others that wait (a
    * thread the bot started waits on it, `fastNotice`). `threadsReadOnly`: a held call's result
    * (`action_result`) whose call a turn held that could only read the owner's threads: its own turn reads them only too.
+   * `threadMessageNodes`: every device whose access a tagged thread message depended on. Losing any of them while
+   * queued withdraws the message. `webhookRooted`: another bot's message sent from a chain a webhook request started
+   * (`BotEngine.webhookRooted`): this turn is held as that chain is. `ownerBot`: Mousse identified the sender as one of
+   * the owner's own bots (`BotOwnerBotMark`), never the model: while that still holds (`BotEngine.ownerBotTrusted`,
+   * read again each time the turn is read), the turn runs as its owner's own message. `relayNews`: news from a bot this
+   * bot messaged (`botnews:`): its own turn that sent the message, when known, and how far that exchange had come.
    */
-  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; fromThread?: BotThreadSender; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor }
+  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; threadMessageNodes?: readonly string[]; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor; workReply?: { workId: string; dispatch: number } }
   /** `owner`: the other device the schedule was added for (`ScheduledJobBot.device`): the run is held to its limit. */
   | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**
@@ -441,7 +444,7 @@ export type BotActivationTrigger =
    * (`BotCustomSlot.name`) the bot routed this work to; it runs on that slot's pick while the slot exists, else on its
    * level's row.
    */
-  | { kind: 'work'; input: string; title: string; replyTo?: string; from: string; level?: BotWorkLevel; model?: BotWorkModelName; slot?: string }
+  | { kind: 'work'; input: string; title: string; replyTo?: string; from: string; managedAsk?: string; level?: BotWorkLevel; model?: BotWorkModelName; slot?: string }
 
 /** The model one piece of work was asked to run on, for the work line: its name, its entry's, and a reasoning level. */
 export interface BotWorkModelName {

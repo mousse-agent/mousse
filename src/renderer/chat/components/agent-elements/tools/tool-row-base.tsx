@@ -8,9 +8,9 @@ import { useToolOpen } from "./tool-open-state";
 
 /**
  * Seconds per sweep of a running row's label shimmer: one pulse of its icon (`an-tool-icon-pulse`, tool-icon.css), so
- * the band crosses the label as the icon dims after each peak. Both start as the row starts running.
+ * the tide crosses the headline as the icon dims after each peak. Both start as the row starts running.
  */
-export const SHIMMER_DURATION_S = 1.6;
+export const SHIMMER_DURATION_S = 2.1;
 
 export type ToolRowBaseProps = {
   icon?: ReactNode;
@@ -113,31 +113,48 @@ export function ToolRowBase({
             {icon}
           </span>
         ))}
-        <span
-          title={labelTitle}
-          className={cn(
-            "font-normal whitespace-nowrap",
-            loudFailure && "text-[var(--danger)]",
-            // A label with nothing after it (a thought) keeps to one line.
-            detail || trailingContent ? "shrink-0" : "min-w-0 truncate",
-          )}
-        >
-          {isAnimating && shimmerLabel && shimmer ? (
-            <TextShimmer
-              as="span"
-              duration={SHIMMER_DURATION_S}
-              className="flex items-center m-0"
-            >
+        {isAnimating && shimmerLabel && shimmer && detail ? (
+          <TextShimmer
+            as="span"
+            duration={SHIMMER_DURATION_S}
+            className="block min-w-0 flex-1 truncate font-normal"
+          >
+            <span title={labelTitle} className={cn("mr-2", loudFailure && "text-[var(--danger)]")}>
               {shimmerLabel}
-            </TextShimmer>
-          ) : (
-            isAnimating && shimmerLabel ? shimmerLabel : completeLabel
-          )}
-        </span>
-        {detail && (
-          <span className={cn("font-normal truncate min-w-0 flex-1 text-an-foreground-muted/60", detailClassName)} title={detailTitle}>
-            {detail}
-          </span>
+            </span>
+            <span className={detailClassName} title={detailTitle}>
+              {detail}
+            </span>
+          </TextShimmer>
+        ) : (
+          <>
+            <span
+              title={labelTitle}
+              className={cn(
+                "font-normal whitespace-nowrap",
+                loudFailure && "text-[var(--danger)]",
+                // A label with nothing after it (a thought) keeps to one line.
+                detail || trailingContent ? "shrink-0" : "min-w-0 truncate",
+              )}
+            >
+              {isAnimating && shimmerLabel && shimmer ? (
+                <TextShimmer
+                  as="span"
+                  duration={SHIMMER_DURATION_S}
+                  className="flex items-center m-0"
+                >
+                  {shimmerLabel}
+                </TextShimmer>
+              ) : (
+                isAnimating && shimmerLabel ? shimmerLabel : completeLabel
+              )}
+            </span>
+            {detail && (
+              <span className={cn("font-normal truncate min-w-0 flex-1 text-an-foreground-muted/60", detailClassName)} title={detailTitle}>
+                {detail}
+              </span>
+            )}
+          </>
         )}
         {quietFailure && <RecoveredFailureMark />}
         {badge && <span className="shrink-0 whitespace-nowrap font-normal">{badge}</span>}

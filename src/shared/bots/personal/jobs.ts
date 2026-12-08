@@ -282,7 +282,7 @@ export function jobNoticeLabel(job: Pick<BotJob, 'title' | 'state'>): string {
 /** The key of the chat turn a thread's message to the bot starts (`message_parent`): `threadmsg:<thread id>:<request>`. */
 export const THREAD_MESSAGE_KEY_PREFIX = 'threadmsg:'
 /** Most characters of one message a thread sends its parent (`message_parent`): what it must know now, not a report. */
-export const PARENT_MESSAGE_MAX_CHARS = 2_000
+export const PARENT_MESSAGE_MAX_CHARS = 16_000
 
 /**
  * The text the chat turn a thread's message starts begins with (`message_parent`, sent while the thread works): who sent
@@ -293,7 +293,7 @@ export const PARENT_MESSAGE_MAX_CHARS = 2_000
 export function threadMessageInput(input: { threadId: string; title: string; message: string; tagged?: true }): string {
   return notice({ kind: 'thread_message', reply: 'if-needed', ref: input.threadId }, [
     input.tagged
-      ? "Your owner tagged you in a message to one of their threads, and that thread's agent sent you this message."
+      ? "The agent of one of your owner's threads sent you this message (your owner may have tagged you there, or it found you by name)."
       : 'A thread you started sent you a message while it works.',
     quoted('thread title', jobLine(input.title, 120)),
     `Link: ${threadLink(input.threadId)}`,

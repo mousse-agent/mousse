@@ -13,7 +13,7 @@ import { permissionActionForWrite } from '../../files/gitMetadataWrite'
 import { harnessAppError } from '../../../shared/harness/types'
 import type { CredentialKind } from '../../../shared/harness/status'
 import { parseListedModelId } from '../../../shared/modelVariants'
-import { LOCAL_AGENT_MIN_WINDOW, localChatOnly, localEffectiveWindow, localToolsUnattended, type LocalModelFacts } from '../../../shared/localServers'
+import { LOCAL_AGENT_MIN_WINDOW, LOCAL_THINKING_DEFAULT_EFFORT, localChatOnly, localEffectiveWindow, localToolsUnattended, type LocalModelFacts } from '../../../shared/localServers'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../../data/AtomicFs'
 import { normalizeProviderError } from '../../orchestrator/providerErrors'
@@ -45,7 +45,7 @@ import { canonicalizeBuiltinToolName } from '../../agentDefinitions/runtimePolic
 import type { ToolCall } from '@earendil-works/pi-ai'
 import type { AgentExecutionLimit } from '../../../shared/agents/execution'
 import { ANTHROPIC_OAUTH_REFUSED, BUDGET_EXHAUSTED, CREDENTIAL_UNAVAILABLE, GATE_REFUSALS, GATE_UNAVAILABLE, REQUEST_REFUSED, SPEND_CAP_MISMATCH } from './extension/messages'
-import { PI_BRIDGE_ENV, type PiCatalogProvider, type PiGateRequest, type PiGateResponse, type PiReadyRequest, type PiRequestRequest, type PiRequestResponse, type PiSettleRequest, type PiTurnResponse, type PiTurnTool, type PiCommandSandbox } from './extension/protocol'
+import { PI_BRIDGE_ENV, type PiCatalogProvider, type PiChargeRequest, type PiChargeResponse, type PiGateRequest, type PiGateResponse, type PiReadyRequest, type PiRequestRequest, type PiRequestResponse, type PiSettleRequest, type PiTurnResponse, type PiTurnTool, type PiCommandSandbox } from './extension/protocol'
 import { addsThinkingBudget, capHonouring, fallbackModels, grantFloor, multipleCandidates, reservationRates, thinkingBudgetFor, type PiReasoning } from './reservation'
 import type { SpendModelFacts } from '../policy'
 import type { TurnBudget } from '../budget'
@@ -60,6 +60,7 @@ import { botSandboxRefusal, type BotSandboxReason, type BotSandboxUnavailable } 
 import { botRunnerFolders } from '../../bots/sandbox/mousseRunner'
 import { botAppToolRefusal, checkBuiltinCall, checkMessage } from '../../../shared/bots/personal/walls'
 import { refusalText, type RefusalCode } from '../../run/mcp/appTools/refusal'
+import { mcpServersLine } from '../../run/mcp/appTools/threadCatalogue'
 import { neutralToolIdempotent, neutralToolsOf } from '../../../shared/harness/tools'
 
 /**
@@ -145,6 +146,52 @@ function startFailureOf(value: unknown): BotSandboxUnavailable | undefined {
   }
 }
 
+/** Whether a turn runs with the thread's tool catalogue: a thread's, never a bot's or a definition's. */
+function catalogueTurn(turn: PiTurn): boolean {
+  return Boolean(turn.host.bridge?.threadCatalogue && !turn.host.bot && !turn.host.definition)
+}
+
+/**
+ * Whether a turn is a personal bot's catalogue turn (docs/plans/bot-context.md §15): its catalogued tools are registered
+ * hidden, its `use_tool` is judged as the tool it names and shown by that name, as on a thread's catalogue turn. Its
+ * grant checks, its budget and its texts stay a bot's own.
+ */
+function piBotCatalogueTurn(turn: PiTurn): boolean {
+  const bot = turn.host.bot
+  return Boolean(bot && !turn.host.definition && bot.catalogue === 'use_tool')
+}
+
+/** Whether a turn hides catalogued tools behind `use_tool`: a thread's catalogue turn or a bot's (`piBotCatalogueTurn`). */
+function hidesCatalogue(turn: PiTurn): boolean {
+  return catalogueTurn(turn) || piBotCatalogueTurn(turn)
+}
+
+/**
+ * A catalogue turn's preamble with the person's MCP servers added to its line of tools (`mcpServersLine`), from the
+ * user MCP tools the turn registered with Pi. Unchanged without them, or without the line.
+ */
+function withMcpServers(preamble: string, tools: readonly PiMousseTool[]): string {
+  const line = mcpServersLine(tools.filter((tool) => tool.server !== undefined))
+  if (!line) return preamble
+  const at = preamble.indexOf(TOOLS_THIS_TURN)
+  if (at < 0) return preamble
+  const end = preamble.indexOf('\n', at + TOOLS_THIS_TURN.length + 1)
+  return end < 0 ? `${preamble}\n${line}` : `${preamble.slice(0, end)}\n${line}${preamble.slice(end)}`
+}
+
+const TOOLS_THIS_TURN = '## Mousse tools this turn'
+
+/**
+ * The session text and preamble a turn sends: the bridge's, or on a catalogue turn whose model runs with no tool (found
+ * `Chat only` when the dispatch read the server's list again) the texts as they are with the catalogue off
+ * (`TurnBridge.catalogueOff`), so the text never names a catalogue tool the model cannot call.
+ */
+function bridgeTexts(turn: PiTurn): { sessionInstructions: string; turnPreamble: string } {
+  const bridge = turn.host.bridge
+  const off = catalogueTurn(turn) && turn.chatOnly ? bridge?.catalogueOff : undefined
+  return off ?? { sessionInstructions: bridge?.sessionInstructions ?? '', turnPreamble: bridge?.turnPreamble ?? '' }
+}
+
 export interface PiEngineCatalog {
   provider: PiCatalogProvider
   revision: number
@@ -156,6 +203,10 @@ export interface PiMousseTool {
   description: string
   inputSchema: Record<string, unknown>
   class: PiToolClass
+  /** A catalogue turn's catalogued tool: registered and callable, its declaration left out of every request. */
+  hidden?: true
+  /** A user MCP tool's server, for a catalogue turn's line about the person's MCP servers. */
+  server?: string
 }
 
 export interface PiRpcEngineOptions {
@@ -466,6 +517,11 @@ function toolRowsOf(turn: object): CuaRowGuard {
 /** One turn on a process: the attempt, its tools, the episode and the event state. */
 class PiTurn {
   readonly episode: WriterEpisode
+  /**
+   * A `Chat only` local model runs the turn with no tool at all, read once from the facts the dispatch just refreshed, so
+   * the tools and the texts of every request of the turn follow the same answer.
+   */
+  chatOnly = false
   /** A bot's turn whose `bash` is held: the bot's own sandbox network its commands join (`BotCommandSandbox.localNetwork`). */
   localNetwork?: { enter: readonly string[] }
   readonly classes = new Map<string, PiToolClass>()
@@ -973,7 +1029,7 @@ export class PiRpcEngine implements ProviderAdapter {
     const { baseId, effort } = this.parseModel(model)
     const entry = this.options.catalog().provider.models.find((candidate) => candidate.id === baseId)
     if (!entry) return undefined
-    const level = piThinkingLevel(effort)
+    const level = piThinkingLevel(effort ?? this.defaultEffort(baseId))
     const reasoning = level === 'off' || !entry.reasoning ? undefined : (level as PiReasoning)
     const rates = reservationRates(entry.api, entry.cost, fallbackModels(entry).map((fallback) => fallback.cost))
     return {
@@ -994,8 +1050,18 @@ export class PiRpcEngine implements ProviderAdapter {
 
   private thinkingFor(model: string): { modelId: string; thinking: PiThinkingLevel } {
     const { baseId, effort } = this.parseModel(model)
-    const thinking = piThinkingLevel(effort)
+    const thinking = piThinkingLevel(effort ?? this.defaultEffort(baseId))
     return { modelId: baseId, thinking }
+  }
+
+  /**
+   * The level a model runs at when the thread chose none: a local server's thinking model runs at
+   * {@link LOCAL_THINKING_DEFAULT_EFFORT}, as its picker says (`off` is chosen explicitly); any other model at none.
+   */
+  private defaultEffort(baseId: string): string | undefined {
+    if (!this.options.localModel?.(baseId)) return undefined
+    const entry = this.options.catalog().provider.models.find((candidate) => candidate.id === baseId)
+    return entry?.reasoning ? LOCAL_THINKING_DEFAULT_EFFORT : undefined
   }
 
   /**
@@ -1139,6 +1205,7 @@ export class PiRpcEngine implements ProviderAdapter {
         return this.turnFor(thread)
       },
       gate: (request) => this.gate(thread, request),
+      charge: (request) => this.chargeRefused(thread, request),
       request: async (request) => this.admitRequest(thread, request),
       settle: (request) => this.settleRequest(thread, request),
       quiesce: async (request, signal) => {
@@ -1295,7 +1362,7 @@ export class PiRpcEngine implements ProviderAdapter {
   /**
    * A local server's model, checked before anything starts (the list read again first, within {@link LOCAL_DISPATCH_REFRESH_MS}):
    * a `Chat only` model runs a person's thread tool-free and is refused for bots, agent definitions and delegated work;
-   * those need a passed tool check; an agent turn needs a window that is known and large enough for Mousse's tools.
+   * an agent turn needs a window that is known and large enough for Mousse's tools.
    */
   private async checkLocalTurn(input: TurnInput, host: AdapterHost): Promise<void> {
     if (!this.options.localModel) return
@@ -1327,22 +1394,51 @@ export class PiRpcEngine implements ProviderAdapter {
     const catalogRevision = this.options.catalog().revision
     if (!turn) return { attemptToken: '', sessionInstructions: '', tools: [], activeBuiltins: [], mcp: null, catalogRevision }
     // A `Chat only` local model runs with no tool at all, Pi's own included.
-    const chatOnly = this.chatOnly(turn.input.model)
-    const tools: PiTurnTool[] = chatOnly ? [] : turn.tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema, class: tool.class }))
+    const { chatOnly } = turn
+    // A catalogue turn's catalogued tools are registered hidden: active and callable, never declared.
+    const catalogue = !chatOnly && hidesCatalogue(turn)
+    const tools: PiTurnTool[] = chatOnly ? [] : turn.tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema, class: tool.class, ...(catalogue && tool.hidden ? { hidden: true as const } : {}) }))
     // An agent definition's system prompt (with its granted skills, as the loop sends them) replaces
     // Pi's as written: none of Mousse's chat instructions (orchestration, applets) is added.
-    const instructions = turn.input.instructions?.placement === 'replace' ? turn.input.instructions.text : undefined
+    const definitionPrompt = turn.input.instructions?.placement === 'replace' ? turn.input.instructions.text : undefined
+    // A bot's turn (not an agent definition's) runs on its own instructions alone: Pi's coding-agent prompt (its docs,
+    // "operating inside pi") contradicts them and costs every turn. Empty instructions keep Pi's prompt.
+    const botText = turn.host.bot && !turn.host.definition && definitionPrompt === undefined ? bridgeTexts(turn).sessionInstructions : ''
+    const instructions = definitionPrompt ?? (botText ? botText : undefined)
     return {
       attemptToken: turn.attemptToken,
-      sessionInstructions: instructions === undefined ? turn.host.bridge?.sessionInstructions ?? '' : '',
+      sessionInstructions: instructions === undefined ? bridgeTexts(turn).sessionInstructions : '',
       ...(instructions !== undefined ? { systemPrompt: instructions } : {}),
       tools,
       activeBuiltins: chatOnly ? [] : [...turn.active].filter((name) => Object.hasOwn(BUILTIN_CLASSES, name)),
       mcp: turn.host.bridge?.mcp ?? null,
       catalogRevision,
       // A bot's turn: how its `bash` runs. Without its sandbox (never so on a real turn) the extension runs no command.
-      ...(turn.host.bot?.sandbox && !turn.host.definition ? { commandSandbox: piCommandSandbox(turn.host.bot, turn.localNetwork) } : {})
+      ...(turn.host.bot?.sandbox && !turn.host.definition ? { commandSandbox: piCommandSandbox(turn.host.bot, turn.localNetwork) } : {}),
+      ...(catalogue ? { catalogue: true as const } : {}),
+      ...(!chatOnly && turn.host.bot?.promptProfile === 'compact' && !turn.host.definition ? { slimBuiltins: true as const } : {})
     }
+  }
+
+  /**
+   * A catalogue turn's call Pi refused before the gate saw it (an unknown name, arguments that failed Pi's check or did
+   * not parse, a call of a message cut by the output limit): charged once to the run's tool-call limit, in call order
+   * (Pi awaits the extension's `tool_execution_end` listener before it prepares the next call). An unknown name, and a
+   * hidden tool's failed check, get the catalogue's answer instead of Pi's text (`catalogueAnswer`); anything else keeps
+   * Pi's. Off a catalogue turn nothing is charged or answered here.
+   */
+  private chargeRefused(thread: PiThreadProcess, request: PiChargeRequest): PiChargeResponse {
+    const turn = thread.turn
+    if (!turn || turn.attemptToken !== request.attemptToken || !hidesCatalogue(turn)) return {}
+    // A bot's turn keeps its own budget rules: only a call its gate saw is charged.
+    if (catalogueTurn(turn)) {
+      const counted = turn.host.budget?.toolCall() ?? { ok: true }
+      if (!counted.ok) turn.refusal ??= BUDGET_EXHAUSTED
+    }
+    const error = typeof request.error === 'string' ? request.error : ''
+    const kind = /^Tool \S+ not found$/.test(error) ? 'unknown' : /^(?:Validation failed for tool|Invalid arguments for tool)/.test(error) ? 'arguments' : undefined
+    const rewrite = kind ? turn.host.tools.catalogueAnswer?.(String(request.toolName), kind) : undefined
+    return rewrite ? { rewrite } : {}
   }
 
   /**
@@ -1416,7 +1512,7 @@ export class PiRpcEngine implements ProviderAdapter {
 
   /**
    * Default deny: the turn's active tools, for its attempt, under the writer barrier. A read-only
-   * child's file tools, and a definition's, are checked on the path Pi would open (Pi's own
+   * child's built-ins, and a definition's, are checked on the path Pi would open (Pi's own
    * resolution: `@`, `~`, `file://`, Git Bash drive paths), and Pi is handed that checked absolute
    * path to run on. A definition run holds Pi's built-ins to its grants, policy and approvals (its
    * app tools are held by the Mousse MCP registry). An allowed call is then charged to the run's
@@ -1427,13 +1523,24 @@ export class PiRpcEngine implements ProviderAdapter {
     if (!turn || turn.attemptToken !== request.attemptToken || turn.phase === 'stopping') return { allow: false, reason: GATE_REFUSALS.denied }
     // A cut is aborting this prompt: Pi runs none of its calls.
     if (turn.gateRelease.signal.aborted) return { allow: false, reason: GATE_REFUSALS.denied }
+    // A catalogue turn charges every call before judging it, so a refused call counts too, in call order (rule 7 of
+    // docs/plans/local-tool-catalogue.md); a call Pi refused before the gate is charged through `/pi/charge`.
+    const catalogue = catalogueTurn(turn)
+    if (catalogue) {
+      const counted = turn.host.budget?.toolCall() ?? { ok: true }
+      if (!counted.ok) {
+        turn.refusal ??= BUDGET_EXHAUSTED
+        return { allow: false, reason: GATE_REFUSALS.budget }
+      }
+    }
     const builtin = Object.hasOwn(BUILTIN_CLASSES, request.toolName)
     // A refusal of a Mousse or proxied MCP tool is in the refusal shape every Mousse tool refuses in; Pi gives the reason
     // to the model as the tool's error text. A built-in's stays in words.
     const refuse = (code: RefusalCode, reason: string): PiGateResponse => ({ allow: false, reason: builtin ? reason : refusalText(code, reason) })
     if (!turn.active.has(request.toolName)) return refuse('unavailable', `${GATE_REFUSALS.denied}: ${request.toolName} is not available in this turn`)
-    const kind = turn.classes.get(request.toolName) ?? 'mutation'
-    const access = turn.input.child?.readOnly ? turn.host.tools.toolAccess : undefined
+    // A read-only child's built-ins are held to its workspace (`toolAccess`). Its Mousse and MCP tools are held by the
+    // registry's read-only rules, which list and run only what a read-only subagent may call, as on every other runtime.
+    const access = builtin && turn.input.child?.readOnly ? turn.host.tools.toolAccess : undefined
     const definition = turn.host.definition
     let input = request.input
     let rewritten: Record<string, unknown> | undefined
@@ -1441,6 +1548,18 @@ export class PiRpcEngine implements ProviderAdapter {
     // takes (Pi's extension sends Pi's call id as the clientRequestId, which the registry keys a retry by).
     const app = builtin ? undefined : turn.host.tools.resolveAppCall?.(request.toolName, { ...request.input, clientRequestId: request.toolCallId })
     if (app && 'refused' in app) return { allow: false, reason: app.refused.text }
+    // A catalogue turn's `use_tool` is judged as the tool it names (`resolveCall` unwrapped it): that tool must be one the
+    // turn offers (hidden tools are active), and its class decides the writer barrier and whether the call quiesces first.
+    const inner = (catalogue || piBotCatalogueTurn(turn)) && app?.via ? app.name : undefined
+    // A bot's owner MCP tool reached through `use_tool` need not be registered (a chat lists none): its grant decides below.
+    const innerMcp = inner !== undefined && turn.host.bot?.mcpTools?.some((tool) => tool.providerName === inner)
+    if (inner !== undefined && !innerMcp && !turn.active.has(inner)) {
+      // A bot's tool it does not hold is not registered: it gets its grant's reason (how to ask for it), never its schema.
+      const why = turn.host.bot && app && !('refused' in app) ? botAppToolRefusal(turn.host.bot, app.variant, withoutTransportFields(app.args)) : undefined
+      if (why) return refuse('not_granted', why)
+      return refuse('unavailable', `${GATE_REFUSALS.denied}: ${inner} is not available in this turn`)
+    }
+    const kind = turn.classes.get(inner ?? request.toolName) ?? 'mutation'
     // An app or MCP tool is approved as the registry will run it: without transport fields.
     if (definition && !builtin) input = withoutTransportFields(app?.args ?? request.input)
     if (access || ((definition || turn.host.bot) && builtin)) {
@@ -1474,8 +1593,8 @@ export class PiRpcEngine implements ProviderAdapter {
     // (the registry checks it again when it runs), so a refused call never costs a tool call. An MCP tool is checked as
     // the grant holds it (server and tool), as Claude Code's gate checks a relayed one.
     if (bot && !builtin) {
-      const args = withoutTransportFields(request.input)
-      const mcp = bot.mcpTools?.find((tool) => tool.providerName === request.toolName)
+      const args = withoutTransportFields(inner !== undefined && app ? app.args : request.input)
+      const mcp = bot.mcpTools?.find((tool) => tool.providerName === (inner ?? request.toolName))
       if (mcp) {
         const decided = bot.check({ kind: 'mcp', server: mcp.server, tool: mcp.tool, serverName: mcp.serverName, args })
         if (!decided.ok) return refuse('not_granted', checkMessage(decided))
@@ -1521,7 +1640,7 @@ export class PiRpcEngine implements ProviderAdapter {
       turn.episode.ended(request.toolCallId)
       return { allow: false, reason: fileCall.refused }
     }
-    const counted = turn.host.budget?.toolCall() ?? { ok: true }
+    const counted = catalogue ? { ok: true } : turn.host.budget?.toolCall() ?? { ok: true }
     if (!counted.ok) {
       turn.episode.ended(request.toolCallId)
       turn.refusal ??= BUDGET_EXHAUSTED
@@ -1545,7 +1664,9 @@ export class PiRpcEngine implements ProviderAdapter {
       turn.ledgerRows.set(request.toolCallId, row)
     }
     if (fileCall) turn.fileCalls.set(request.toolCallId, fileCall)
-    return rewritten ? { allow: true, input: rewritten } : { allow: true }
+    // A `use_tool` of a delegation waits for the parent's writers first, as a delegation tool does (the extension asks).
+    const quiesce = inner !== undefined && kind === 'delegation' ? { quiesce: true as const } : {}
+    return rewritten ? { allow: true, input: rewritten, ...quiesce } : { allow: true, ...quiesce }
   }
 
   /**
@@ -1613,6 +1734,13 @@ export class PiRpcEngine implements ProviderAdapter {
     }
   }
 
+  /** The folder a thread with no project runs in (`ProviderAdapter.standaloneWorkspace`), made when first asked for. */
+  standaloneWorkspace(threadId: string): string {
+    const directory = join(this.options.stateDir, 'chats', fingerprint(threadId).slice(0, 16))
+    mkdirSync(directory, { recursive: true })
+    return directory
+  }
+
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
     // An agent definition's turn (PR 4 4d-rpc) comes whole: its authority, its own system prompt in
     // place of Pi's, and a session of its own. Anything less is refused before anything runs.
@@ -1665,7 +1793,7 @@ export class PiRpcEngine implements ProviderAdapter {
       }
     }
     try {
-      const cwd = input.cwd ?? join(this.options.stateDir, 'chats', fingerprint(input.threadId).slice(0, 16))
+      const cwd = input.cwd ?? this.standaloneWorkspace(input.threadId)
       mkdirSync(cwd, { recursive: true })
       const history = input.nativeHistory ?? ''
       let saved: SavedThread | undefined = this.saved()[input.threadId]
@@ -1731,7 +1859,7 @@ export class PiRpcEngine implements ProviderAdapter {
     // A bot's turn works in its files folder, as on Claude Code and Codex: its commands start there,
     // and the gate resolves every relative path against it (`gate`).
     const files = host.bot && !host.definition ? host.bot.workspace?.files : undefined
-    const cwd = files ?? input.cwd ?? join(this.options.stateDir, 'chats', fingerprint(input.threadId).slice(0, 16))
+    const cwd = files ?? input.cwd ?? this.standaloneWorkspace(input.threadId)
     mkdirSync(cwd, { recursive: true })
     let bot: PiBotProcess | undefined
     if (host.bot && !host.definition) {
@@ -1793,6 +1921,7 @@ export class PiRpcEngine implements ProviderAdapter {
       builtins = builtins.filter((name) => granted.has(name))
     }
     const turn = new PiTurn(key, host.bridge?.turnToken ?? key, input, sink, ctl, host, tools, builtins)
+    turn.chatOnly = this.chatOnly(input.model)
     // A bot whose `bash` is held: its commands join its own sandbox network, started now (none: each its own).
     if (host.bot?.sandbox?.policy.kind === 'held' && builtins.includes('bash')) {
       try {
@@ -1809,8 +1938,12 @@ export class PiRpcEngine implements ProviderAdapter {
     try {
       if (input.signal.aborted) throw new Error('aborted')
       const handoff = !resumed && history ? `Previous conversation (context only; do not repeat earlier actions):\n${history}\n\nCurrent request:\n` : ''
-      // A definition's message is its own: no chat preamble (applets, the Mousse tools usable now).
-      const preamble = host.bridge?.turnPreamble && !host.definition ? `${host.bridge.turnPreamble}\n\n` : ''
+      // A definition's message is its own: no chat preamble (applets, the Mousse tools usable now). A catalogue turn's
+      // line of tools names the person's MCP servers from the listing Pi registered, which the orchestrator never sees.
+      // A `Chat only` model is sent no tool, so its line names no server either.
+      const texts = bridgeTexts(turn)
+      const turnPreamble = texts.turnPreamble && !host.definition ? withMcpServers(texts.turnPreamble, catalogueTurn(turn) && !turn.chatOnly ? tools : []) : ''
+      const preamble = turnPreamble ? `${turnPreamble}\n\n` : ''
       let message = `${handoff}${preamble}${input.prompt || '(image attachment)'}`
       // A leading `/` would run a Pi extension command instead of reaching the model.
       if (message.startsWith('/')) message = ` ${message}`
@@ -1884,7 +2017,7 @@ export class PiRpcEngine implements ProviderAdapter {
       const committed = host.context.nativeHistoryAfterTurn(text)
       if (thread.sessionId) {
         const leaves = await this.turnLeaf(thread, input.threadId, key)
-        this.save(input.threadId, { sessionId: thread.sessionId, historyFingerprint: fingerprint(committed), instructionsHash: fingerprint(host.bridge?.sessionInstructions ?? ''), ...leaves })
+        this.save(input.threadId, { sessionId: thread.sessionId, historyFingerprint: fingerprint(committed), instructionsHash: fingerprint(bridgeTexts(turn).sessionInstructions), ...leaves })
       }
     } else if (thread.sessionId && thread.alive && host.context.nativeHistoryNow) {
       this.save(input.threadId, { sessionId: thread.sessionId, historyFingerprint: fingerprint(host.context.nativeHistoryNow()), ...this.leavesOf(input.threadId, thread.sessionId) })
@@ -2456,9 +2589,9 @@ export class PiRpcEngine implements ProviderAdapter {
           kind: open?.mousse ? 'mcp_tool_call' : 'build_tool_result',
           phase: 'complete',
           callId,
-          title: `Tool ${name}`,
+          title: `Tool ${(hidesCatalogue(turn) ? open?.useToolTarget : undefined) ?? name}`,
           summary: failed ? 'The tool returned an error.' : 'The tool returned successfully.',
-          details: [`Tool: ${name}`],
+          details: [`Tool: ${(hidesCatalogue(turn) ? open?.useToolTarget : undefined) ?? name}`],
           response: textOf(event.result).slice(0, 4000)
         }, { toolName: name, ...(open?.useToolTarget ? { useToolTarget: open.useToolTarget } : {}), ...(failed ? { status: 'failed' } : {}) }))
         if (!failed && (name === 'edit' || name === 'write')) {
@@ -2615,13 +2748,15 @@ export class PiRpcEngine implements ProviderAdapter {
     turn.openTools.set(callId, { name, mousse, ...(useToolTarget ? { useToolTarget } : {}) })
     // A note that came before this call keeps its own row, above it; the next one starts below.
     turn.reply.break()
+    // A catalogue turn's `use_tool` call shows as the tool it runs (rule 1); the guard still reads it as `use_tool`.
+    const shown = (hidesCatalogue(turn) ? useToolTarget : undefined) ?? name
     turn.sink.tool(toolRowsOf(turn).apply({
       kind: mousse ? 'mcp_tool_call' : 'build_tool_call',
       phase: 'start',
       callId,
-      title: `Tool ${name}`,
-      summary: mousse ? name : 'Called a local project tool (Pi coding agent).',
-      details: [`Tool: ${name}`],
+      title: `Tool ${shown}`,
+      summary: mousse ? shown : 'Called a local project tool (Pi coding agent).',
+      details: [`Tool: ${shown}`],
       response: JSON.stringify(args ?? {}, null, 2)
     }, { toolName: name, args: args ?? {}, ...(useToolTarget ? { useToolTarget } : {}) }))
   }

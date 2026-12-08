@@ -44,7 +44,15 @@ export interface LocalModelFacts {
   cloud?: true
   /** In memory on the server now, when the server says. Absent: unknown. */
   loaded?: boolean
+  /**
+   * The model's chat template thinks (llama.cpp `/props`), so a turn chooses how long it thinks: Off, or a token
+   * budget per level. Absent: unknown, and nothing about thinking is sent (the server's default applies).
+   */
+  thinking?: boolean
 }
+
+/** A local thinking model's level when a thread chose none: Medium, near llama.cpp's own default budget. */
+export const LOCAL_THINKING_DEFAULT_EFFORT = 'medium'
 
 /** One model as the picker and the Providers page see it. */
 export interface LocalModelView extends LocalModelFacts {
@@ -57,9 +65,9 @@ export function localToolsAttended(tools: LocalToolSupport): boolean {
   return tools === 'passed' || tools === 'reported'
 }
 
-/** `tools` that let a bot or a delegated child run with tools: only a passed check. */
+/** `tools` that let a bot or a delegated child run with tools: anything not explicitly `none` or `failed`. */
 export function localToolsUnattended(tools: LocalToolSupport): boolean {
-  return tools === 'passed'
+  return tools !== 'none' && tools !== 'failed'
 }
 
 /** A model that runs tool-free turns only (`Chat only`). */

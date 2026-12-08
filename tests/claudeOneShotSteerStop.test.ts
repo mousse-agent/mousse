@@ -279,22 +279,31 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
     expect(turn.steer.onSteerUnanswered).toHaveBeenCalledTimes(unanswered ? 1 : 0)
   })
 
-  it('a taken steer the model answered before the Stop is accepted once and not handed back', async () => {
+  it.each([
+    ['identified answer', 'identified', true],
+    ['an ID-less older CLI answer', 'legacy', true],
+    ['a foreign task result', 'foreign', false],
+    ['a foreign command started without a result', 'foreign-start', false]
+  ])('a Stop after %s settles the steer once', async (_label, stream, accepted) => {
     let turn!: ReturnType<typeof cappedTurn>
     turn = cappedTurn([
       interruptedByTheSteers(() => turn.pending),
       async function* (prompt) {
         const { uuid } = await firstMessage(prompt)
         yield init
-        yield started(uuid)
+        if (stream === 'identified') yield started(uuid)
+        if (stream === 'foreign-start') yield started('other-command')
         yield answer
         turn.stop.abort()
+        if (stream === 'foreign') yield { ...done, origin: { kind: 'task-notification' } }
         yield init
       }
     ], ONE)
     await expect(turn.run()).rejects.toThrow()
-    expect(turn.steer.onSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-    expect(turn.steer.returnSteer).not.toHaveBeenCalled()
+    const handled = accepted ? turn.steer.onSteer : turn.steer.returnSteer
+    const other = accepted ? turn.steer.returnSteer : turn.steer.onSteer
+    expect(handled).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
+    expect(other).not.toHaveBeenCalled()
   })
 
   it('two steers, then a Stop before the restarted query reads them: its process is killed and each is handed back once, in order', async () => {

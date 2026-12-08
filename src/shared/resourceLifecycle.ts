@@ -77,6 +77,8 @@ export interface LifecycleOperation {
    * not verify the thread's worktrees, which stay where they are, so one that can't be checked never stops it.
    */
   keepWork?: true
+  /** The thread is fenced in its managed folder while its conversation is deleted. */
+  chatOnly?: true
 }
 export interface TaskLifecycleRecord {
   schemaVersion: 1
@@ -95,12 +97,28 @@ export interface TaskLifecycleRecord {
   /** Historical paths remain fenced after moves; IDs are never recycled. */
   locations: string[]
   operations: LifecycleOperation[]
+  /** An in-place delete fence. Folder-move writers only read operations. */
+  chatDelete?: LifecycleOperation
+  /** Terminal in-place operations, kept for exact request replays. */
+  chatDeleteHistory?: LifecycleOperation[]
+  /** Purge removed the conversation and left the work records for Storage Cleanup. */
+  conversationDeleted?: true
   createdAt: string
   updatedAt: string
   trashedAt?: string
   blockedReason?: string
   purge?: LifecyclePurgeProgress
   cleanupOwner?: { pid: number; processInstanceId: string; token: string }
+}
+
+/** The newest operation across folder moves and in-place chat deletion. */
+export function currentLifecycleOperation(record: TaskLifecycleRecord): LifecycleOperation | undefined {
+  const move = record.operations.at(-1)
+  const chat = record.chatDelete
+  if (!move) return chat
+  if (!chat || chat.expectedGeneration < move.expectedGeneration) return move
+  // A folder move clears chatDelete before appending its operation. At the same generation, the chat fence came last.
+  return chat
 }
 
 /** Where Mousse keeps files a restore or an abort set aside before writing over them. */
@@ -170,6 +188,8 @@ export interface LifecyclePurgePreview {
   exclusiveBytes: number
   /** A preview of a delete that keeps the thread's work; signed with the rest, so it authorizes only such a purge. */
   keepWork?: true
+  /** An exact plan that removes only the conversation, including one fenced in an older trash folder. */
+  chatOnly?: true
 }
 
 /**

@@ -1,5 +1,5 @@
 import type { BotMessageElsewhereRefusal, OtherComputerBotsStatus } from '../../shared/bots/personal/botMessages'
-import type { BotMessageSender } from '../../shared/bots/personal/botMessages'
+import type { BotMessageSender, BotRelayNews } from '../../shared/bots/personal/botMessages'
 
 /** A bot of another of the owner's computers, as this computer's bots name it (`bot_list`, `bot_send`). */
 export interface OtherComputerBot {
@@ -32,6 +32,22 @@ export interface OtherComputerBotMessage {
   messageId: string
   /** When the sender's owner last wrote to it (ISO), the start of the repeat guard there. */
   since?: string
+  /**
+   * A webhook request's chain sent it: the turn there is held as that chain is. Sent only to a computer that takes it
+   * (`bots.botMessage.send` version 2); an older one gets the message without it, as before.
+   */
+  webhookRooted?: true
+}
+
+/** News for the bot of another computer that sent a bot here a message (`bots.botMessage.news` there). */
+export interface OtherComputerBotNews {
+  /** The bot here the request was relayed to. */
+  from: { botId: string; name: string }
+  /** The message's id. */
+  messageId: string
+  /** The news's own id: a retry under it is the same news there. */
+  newsId: string
+  news: BotRelayNews
 }
 
 /** Why a message to a bot of another computer did not go, with the words the sending bot is told. */
@@ -57,6 +73,10 @@ export interface OtherComputersBotsPort {
    * `OtherComputerBotRefusal` when it did not go.
    */
   send(node: string, botId: string, message: OtherComputerBotMessage): Promise<{ replayed?: true }>
+  /**
+   * Tells bot `botId` on `node`, which messaged a bot here, that this bot asked the owner or answered. Throws `OtherComputerBotRefusal` when it did not go. Absent: no news goes to other computers.
+   */
+  news?(node: string, botId: string, news: OtherComputerBotNews): Promise<{ replayed?: true }>
   /**
    * Sends bot `botId` on `node` a message from thread `threadId` here, whose person tagged that bot (`thread_send` to
    * `bot:<id>`; `bots.threadMessage.send` there): never as a bot or the owner. `messageId`: a retry under it is the same

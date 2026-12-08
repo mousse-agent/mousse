@@ -63,9 +63,9 @@ describe('the Move banner of an entry whose old route is going away', () => {
   })
 
   it('an offer that only runs as an agent now keeps its quiet row', () => {
-    const xai = snapshot({ instanceId: 'pi:xai', driver: 'pi', displayName: 'xAI' })
+    const xai = snapshot({ instanceId: 'pi:anthropic', driver: 'pi', displayName: 'Anthropic' })
     const html = renderToStaticMarkup(createElement(MoveNotice, { snapshot: xai, snapshots: [xai] }))
-    expect(html).toContain('Runs as Grok now')
+    expect(html).toContain('Runs as Claude Code now')
     expect(html).not.toContain('move-banner')
     // No banner variant for it either.
     expect(renderToStaticMarkup(createElement(MoveNotice, { variant: 'banner', snapshot: xai, snapshots: [xai] }))).toBe('')

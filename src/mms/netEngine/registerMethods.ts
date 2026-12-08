@@ -1,6 +1,6 @@
 import { AppError } from '../../shared/errors'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
-import { NET_ERRORS, NetError } from '../../shared/net'
+import { isId, NET_ERRORS, NetError, type NodeId } from '../../shared/net'
 import type { AccessPresetFields } from '../../shared/net/accessPresets'
 import { isAgentReach, isBotLevel } from '../../shared/net/local'
 import { isPermissionMode } from '../../shared/permissionMode'
@@ -449,6 +449,47 @@ export function registerNetEngineSshServe(
       const service = remote()
       if (!service) return { error: 'remote_not_running' }
       return service.serve((params as { request: unknown }).request)
+    }
+  })
+}
+
+/** The daemon method the app's main process calls for the browser session of another computer's tabs. */
+export const BROWSER_PROXY_METHOD = 'netEngine.browserProxy'
+
+/**
+ * `netEngine.browserProxy {node}`: the port and credentials of the proxy that carries the loopback connections of
+ * browser tabs showing a thread of `node` (`NetEngineService.browserProxy`). Local only, and never a routed call; it is
+ * not one of the renderer's methods (`NET_ENGINE_LOCAL_METHODS`), so only the main process, which answers Chromium's
+ * proxy sign-in, holds the credentials. Only a `gui` connection may call it.
+ */
+export function registerNetEngineBrowserProxy(
+  registry: DomainHandlerRegistry,
+  forProfile: (id: string) => NetEngineService | Promise<NetEngineService>
+): void {
+  registry.register({
+    method: BROWSER_PROXY_METHOD,
+    scope: 'profile',
+    capability: NET_LOCAL_CAPABILITY,
+    requiredCapabilities: [NET_LOCAL_CAPABILITY],
+    validate: (params) => {
+      const value = (params ?? {}) as { node?: unknown; profileId?: unknown }
+      if (typeof value !== 'object' || !isId('node', value.node))
+        throw new DomainRpcError('bad_request', 'netEngine.browserProxy needs node')
+      return { node: value.node }
+    },
+    async handle(context, params, binding) {
+      const connection = context.connection
+      // A Mousse window's main process only: never another computer, and never the command line, which holds the
+      // local capability too.
+      if (!connection || connection.bridgeCaller || connection.clientType !== 'gui')
+        throw new DomainRpcError('forbidden', 'Only a Mousse window may ask for a browser proxy.')
+      const engine = await forProfile(binding!.profileId)
+      try {
+        return await engine.browserProxy((params as { node: NodeId }).node)
+      } catch (error) {
+        if (error instanceof NetError) throw new DomainRpcError(error.code, error.message)
+        throw error
+      }
     }
   })
 }

@@ -18,7 +18,12 @@ vi.mock('../../src/renderer/components/TitleBar', () => ({ TitleBar: () => null 
 vi.mock('../../src/renderer/components/LinuxWindowResizeHandles', () => ({ LinuxWindowResizeHandles: () => null }))
 vi.mock('../../src/renderer/components/CommandPalette', () => ({ CommandPalette: () => null }))
 vi.mock('../../src/renderer/components/ThreadRenameDialog', () => ({ ThreadRenameDialog: () => null }))
-vi.mock('../../src/renderer/components/ui/Toast', async (importOriginal) => ({ ...(await importOriginal<object>()), ToastHost: () => null }))
+const toasts = vi.hoisted(() => [] as Array<{ message: string }>)
+vi.mock('../../src/renderer/components/ui/Toast', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ToastHost: () => null,
+  showToast: (input: { message: string }) => toasts.push(input)
+}))
 vi.mock('../../src/renderer/components/AutomationsPage', () => ({ AutomationsPage: () => null }))
 vi.mock('../../src/renderer/components/ThreadsSidebar', () => ({ ThreadsSidebar: () => null }))
 vi.mock('../../src/renderer/components/chats/ChatWorkspace', () => ({ ChatWorkspace: () => null }))
@@ -47,6 +52,7 @@ const listeners: {
   view?: (view: unknown) => void
   message?: (payload: { threadId: string; message: unknown }) => void
   messages?: (payload: { threadId: string; messages: unknown[]; replace?: boolean }) => void
+  refusal?: (refusal: { node: string; name: string; method: string; message: string }) => void
 } = {}
 function bridge(): unknown {
   const pending: Record<string, unknown> & (() => void) = Object.assign(() => {}, {})
@@ -61,6 +67,7 @@ function bridge(): unknown {
       if (path === 'orchestrator' && key === 'onThreadMessage') return (listener: typeof listeners.message) => { listeners.message = listener; return () => undefined }
       if (path === 'orchestrator' && key === 'onThreadMessages') return (listener: typeof listeners.messages) => { listeners.messages = listener; return () => undefined }
       if (path === 'threads' && key === 'select') return async () => undefined
+      if (path === 'app' && key === 'onLocalOnlyRefusal') return (listener: typeof listeners.refusal) => { listeners.refusal = listener; return () => undefined }
       return node(String(key))
     },
     apply: () => pending
@@ -145,6 +152,16 @@ describe('opening a thread the window has no transcript for', () => {
     act(() => listeners.view!({ threadId: 't-live', messages: [message('live-1')], agents: [], tasks: [] }))
     await settle()
     expect(shown()).toEqual({ thread: 't-live', messages: 'live-1 live-2' })
+  })
+})
+
+describe('what main tells the window', () => {
+  it('shows that an action happens on another computer, when a call of this window was refused for it', async () => {
+    act(() => root.render(createElement(App)))
+    await settle()
+    toasts.length = 0
+    act(() => listeners.refusal!({ node: 'nod_0123456789abcdefghjkmnpqrs', name: 'Studio PC', method: 'files.root', message: 'This happens on Studio PC, not from here.' }))
+    expect(toasts.map((toast) => toast.message)).toEqual(['This happens on Studio PC, not from here.'])
   })
 })
 

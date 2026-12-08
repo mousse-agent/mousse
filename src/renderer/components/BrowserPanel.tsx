@@ -36,7 +36,9 @@ import {
   type BrowserNoticeState
 } from './browser/BrowserToolbarParts'
 import { BrowserLoadErrorPage } from './browser/BrowserLoadErrorPage'
+import { isPrivateBrowserTab } from '../lib/localTabs'
 import { isPageLoadRejection, isShownLoadFailure, type BrowserLoadFailure } from './browser/browserLoadError'
+import { browserTabPartition, tabLoopbackNode } from '../../shared/browser/remoteTabs'
 
 const BLANK_URL = 'about:blank'
 
@@ -402,7 +404,7 @@ function BrowserWebview({ tab, profileId, active, agentBound, agentBusy, agentCu
         data-browser-tab-id={tab.id}
         className={`browser-webview${blank || failed ? ' browser-webview-hidden' : ''}`}
         src={initialUrl.current}
-        partition={`persist:mousse-profile-${profileId.toLowerCase()}`}
+        partition={browserTabPartition(profileId, tab)}
         allowpopups={ALLOW_POPUPS_ATTRIBUTE}
         data-agent-controlled={agentBound ? '' : undefined}
         webpreferences="contextIsolation=yes,nodeIntegration=no,sandbox=yes"
@@ -482,7 +484,9 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
   const [cursorByTab, setCursorByTab] = useState<Record<string, BrowserAgentCursor>>({})
   const [browserBusy, setBrowserBusy] = useState(false)
   const [notice, setNotice] = useState<BrowserNoticeState | null>(null)
-  const [confirmClearCookies, setConfirmClearCookies] = useState(false)
+  // The tab's computer (`node`, undefined for this computer's session) as the confirmation opened: an agent may open
+  // another tab while it is asked, and confirming still clears the session the person saw.
+  const [confirmClearCookies, setConfirmClearCookies] = useState<{ node?: string } | null>(null)
   const setBrowserError = useCallback((error: unknown) => setNotice({ kind: 'error', text: browserErrorMessage(error) }), [])
   const activeControl = activeTab ? controlByTab[activeTab.id] : undefined
   const activity = browserTabActivity(activeControl)
@@ -645,9 +649,13 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
   const registerWebview = useCallback((id: string, webview: HTMLWebViewElement | null) => {
     if (webview) {
       webviews.current.set(id, webview)
-      if (!registrations.current.has(id)) {
+      const tab = useAppStore.getState().browserTabs.find((entry) => entry.id === id)
+      // A tab of a thread of another computer is no agent's here: one whose localhost is that computer's browses in its
+      // session, and this computer's own tab there ("Local browser") browses as any tab does. Neither is registered,
+      // since a tab registered with no thread would be free for any agent here to take.
+      if (!registrations.current.has(id) && !(tab && isPrivateBrowserTab(tab))) {
         // A thread's own tab is offered only to that thread's agent, so it never drives a tab hidden from its thread.
-        const threadId = useAppStore.getState().browserTabs.find((tab) => tab.id === id)?.ownerThreadId
+        const threadId = tab?.ownerThreadId
         const openRequestId = openRequests.current.get(id)
         openRequests.current.delete(id)
         const registration = window.mousse.inAppBrowser.registerTab({
@@ -798,11 +806,13 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
     reportBrowserActivity({ localTabId: activeTab.id, kind: 'pin', pin: 'address' })
   }
 
-  const clearBrowserData = async (what: 'cookies' | 'cache') => {
+  // A tab of a thread on another computer has its own session: clear that one (`node`), not this computer's.
+  const activeTabNode = () => (activeTab ? tabLoopbackNode(activeTab) : undefined)
+  const clearBrowserData = async (what: 'cookies' | 'cache', node: string | undefined) => {
     setNotice(null)
     try {
-      if (what === 'cookies') await window.mousse.browser.clearCookies()
-      else await window.mousse.browser.clearCache()
+      if (what === 'cookies') await window.mousse.browser.clearCookies(node)
+      else await window.mousse.browser.clearCache(node)
       setNotice({ kind: 'done', text: what === 'cookies' ? 'Cookies cleared' : 'Cache cleared' })
     } catch (error) {
       setNotice({ kind: 'error', text: `Couldn’t clear ${what}`, detail: browserErrorMessage(error) })
@@ -873,14 +883,15 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
                       <span className="browser-menu-label"><Smartphone size={14} />Device toolbar</span>{activeTab.deviceToolbarOpen && <Check size={14} />}
                     </button>
                     <div className="browser-menu-zoom"><span>Zoom</span><button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => changeZoom(-0.1)}><Minus size={14} aria-hidden="true" /></button><span>{Math.round(activeTab.zoomFactor * 100)}%</span><button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => changeZoom(0.1)}><Plus size={14} aria-hidden="true" /></button></div>
-                    <button type="button" role="menuitemcheckbox" aria-checked={activeTab.ownerThreadId === null} onClick={() => { updateTab(activeTab.id, { ownerThreadId: activeTab.ownerThreadId === null ? activeThreadId : null }); setMenuOpen(false) }}>
+                    {/* This computer's tab in a thread of another computer stays in that thread, private to it. */}
+                    {!isPrivateBrowserTab(activeTab) && <button type="button" role="menuitemcheckbox" aria-checked={activeTab.ownerThreadId === null} onClick={() => { updateTab(activeTab.id, { ownerThreadId: activeTab.ownerThreadId === null ? activeThreadId : null }); setMenuOpen(false) }}>
                       <span className="browser-menu-label"><BrowserTab size={14} />Keep tab in every thread</span>{activeTab.ownerThreadId === null && <Check size={14} />}
-                    </button>
+                    </button>}
                     <div className="browser-menu-separator" />
-                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setConfirmClearCookies(true) }}>
+                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setConfirmClearCookies({ node: activeTabNode() }) }}>
                       <span className="browser-menu-label"><Cookie size={14} />Clear cookies…</span>
                     </button>
-                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); void clearBrowserData('cache') }}>
+                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); void clearBrowserData('cache', activeTabNode()) }}>
                       <span className="browser-menu-label"><Clean size={14} />Clear cache</span>
                     </button>
                   </div>
@@ -909,7 +920,8 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
       <KeepMounted active={hasVisibleTabs} preserveLayout className="browser-content">
         {tabs.filter((tab) => loaded.has(tab.id)).map((tab) => (
           <BrowserWebview
-            key={`${profileId}:${tab.id}`}
+            // A page's session is fixed once it loads: a tab that moves to another computer's session loads anew there.
+            key={`${browserTabPartition(profileId, tab)}:${tab.id}`}
             tab={tab}
             profileId={profileId}
             active={tab.id === activeTab?.id}
@@ -930,8 +942,8 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
         <FloatingPortal>
           <ClearCookiesDialog
             open
-            onCancel={() => setConfirmClearCookies(false)}
-            onConfirm={() => { setConfirmClearCookies(false); void clearBrowserData('cookies') }}
+            onCancel={() => setConfirmClearCookies(null)}
+            onConfirm={() => { setConfirmClearCookies(null); void clearBrowserData('cookies', confirmClearCookies.node) }}
           />
         </FloatingPortal>
       )}

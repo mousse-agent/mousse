@@ -154,6 +154,7 @@ const HISTORY: Phrase = phrase('Changed the thread’s history', 'changed a thre
 const WORKSPACE: Phrase = phrase('Restored a workspace', 'restored a workspace', 'restored a workspace {n} times')
 const OPERATION: Phrase = phrase('Handled a Git operation in progress', 'handled a Git operation in progress', 'handled Git operations in progress {n} times')
 const SAVE: Phrase = phrase('Saved a file', 'saved a file', 'saved {n} files')
+const PAGE_FILES: Phrase = phrase('Gave files to a page in a thread’s browser', 'gave files to a page in a thread’s browser', 'gave files to pages in a thread’s browser {n} times')
 const PUBLISH: Phrase = phrase('Published a thread’s changes', 'published a thread’s changes', 'published a thread’s changes {n} times')
 const STAGE: Phrase = phrase('Changed staged files', 'changed staged files', 'changed staged files {n} times')
 const DISCARD: Phrase = phrase('Discarded changes', 'discarded changes', 'discarded changes {n} times')
@@ -181,6 +182,7 @@ const CLONE: Phrase = phrase('Cloned a repository as a project', 'cloned a repos
 const SOURCE_CONTROL: Phrase = phrase('Connected GitHub', 'connected GitHub', 'connected GitHub {n} times')
 const AUTOMATION: Phrase = phrase('Changed an automation', 'changed an automation', 'changed automations {n} times')
 const AUTOMATION_RUN: Phrase = phrase('Ran an automation', 'ran an automation', 'ran automations {n} times')
+const AUTOMATION_INBOX: Phrase = phrase('Resolved or tuned an automation’s runs', 'resolved or tuned an automation’s runs', 'resolved or tuned automation runs {n} times')
 const PROVIDER: Phrase = phrase('Changed a provider', 'changed a provider', 'changed providers {n} times')
 const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider's key", 'saved provider keys {n} times')
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
@@ -204,7 +206,8 @@ export const DEVICE_NOTICE_METHODS = [
   'editor.check',
   'editor.ask',
   'editor.ask.allowed',
-  'editor.ask.declined'
+  'editor.ask.declined',
+  'browser.open'
 ] as const
 
 const NOTICE_ROWS: Record<string, string> = {
@@ -217,7 +220,8 @@ const NOTICE_ROWS: Record<string, string> = {
   'editor.check': 'Checked an editor connection',
   'editor.ask': 'Asked to open its editor here',
   'editor.ask.allowed': 'Asked to open its editor here, and you allowed it',
-  'editor.ask.declined': 'Asked to open its editor here, and you said Not now'
+  'editor.ask.declined': 'Asked to open its editor here, and you said Not now',
+  'browser.open': 'Opened a server of this computer in its browser'
 }
 
 const PHRASES: Record<string, Phrase> = {
@@ -284,6 +288,7 @@ const PHRASES: Record<string, Phrase> = {
   'operations.recover': OPERATION,
   'files.write': SAVE,
   'files.save': SAVE,
+  'browser.view.files': PAGE_FILES,
   'publish.start': PUBLISH,
   'git.checkout': BRANCH,
   'git.commit': COMMIT,
@@ -335,6 +340,12 @@ const PHRASES: Record<string, Phrase> = {
   'scheduled.resume': AUTOMATION,
   'scheduled.delete': AUTOMATION,
   'scheduled.run': AUTOMATION_RUN,
+  'automations.keep': AUTOMATION,
+  'automations.request.resend': AUTOMATION_RUN,
+  'automations.inbox.resolve': AUTOMATION_INBOX,
+  'automations.inbox.undo': AUTOMATION_INBOX,
+  'automations.inbox.calibrate': AUTOMATION_INBOX,
+  'automations.tuning.remove': AUTOMATION_INBOX,
   'providers.instances.add': PROVIDER,
   'providers.instances.remove': PROVIDER,
   'providers.instances.configure': PROVIDER,
@@ -411,7 +422,8 @@ const EDITOR_REFUSALS: Record<string, string> = {
   host_untrusted: 'its SSH server could not be shown to be the system’s own',
   limit: 'too many editor connections',
   rate_limited: 'too many at once',
-  declined_recently: 'you said Not now a short while ago'
+  declined_recently: 'you said Not now a short while ago',
+  terminal_off: 'terminals are off for the device'
 }
 
 const CODE_WORDS: Record<string, string> = {
@@ -445,6 +457,10 @@ export function formatBytes(bytes: number): string {
 
 /** One row of the list, in plain words. A refusal says why it was refused, and a lost outcome says it may have happened. */
 export function describeActivityEntry(entry: Pick<DeviceActivityEntry, 'method' | 'kind' | 'outcome'>): string {
+  if (entry.kind === 'refused' && entry.method === 'browser.open') {
+    const why = EDITOR_REFUSALS[entry.outcome] ?? entry.outcome.replaceAll('_', ' ')
+    return `Tried to open a server of this computer in its browser (refused: ${why})`
+  }
   // A refused editor connection or ask says so; the same words as an open or an ask that went through would mislead.
   if (entry.kind === 'refused' && (entry.method === 'editor.open' || entry.method === 'editor.ask' || entry.method === 'editor.check')) {
     const why = EDITOR_REFUSALS[entry.outcome] ?? entry.outcome.replaceAll('_', ' ')

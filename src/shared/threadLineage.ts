@@ -166,14 +166,16 @@ function rolledUp(own: ThreadActivityState, below: readonly (ThreadActivityState
   if (own === 'processing' || below.includes('processing')) return 'processing'
   // A run waiting out a usage limit is not working, but the row should not read Waiting or Done either.
   if (own === 'paused' || below.includes('paused')) return 'paused'
+  // A subagent still waiting on work of its own (a monitor, a wake-up due soon) keeps a finished parent from reading Done.
+  if ((own === 'completed' || own === 'idle') && below.includes('waiting')) return 'waiting'
   return own
 }
 
 /**
  * The activity a thread row shows once its subagents are counted: needing input anywhere below
  * outranks running anywhere below, and either outranks the thread's own state unless that is already
- * needing input. A pause anywhere below comes after running. Finished or idle subagents add nothing,
- * so a quiet parent stays quiet.
+ * needing input. A pause anywhere below comes after running, and a subagent still waiting turns a
+ * finished or quiet parent Waiting. Finished or idle subagents add nothing, so a quiet parent stays quiet.
  */
 export function rollUpActivity(
   threadId: string,

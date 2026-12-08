@@ -22,11 +22,23 @@
    its width includes its own gutters. The layout moves with the card's fade
    (SIDE_CARD_FADE_MS), so the transcript does not jump when the card is gone. */
 .sidebar.sidebar-full .an-message-list > div,
-.sidebar.sidebar-full .chat-input-area {
-  width: min(100% - var(--side-card-reserved, 0px), var(--an-max-width, 680px));
-  margin-left: max(0px, calc((100% - var(--side-card-reserved, 0px) - var(--an-max-width, 680px)) / 2));
+.sidebar.sidebar-full .chat-input-area,
+.sidebar.sidebar-panel-closing .an-message-list > div,
+.sidebar.sidebar-panel-closing .chat-input-area {
+  --side-card-chat-space: calc(100% - var(--side-card-reserved, 0px));
+  width: min(var(--side-card-chat-space), var(--an-max-width, 680px));
+  margin-left: max(0px, calc((var(--side-card-chat-space) - var(--an-max-width, 680px)) / 2));
   margin-right: 0;
   transition: width calc(180ms * var(--ui-motion-scale)) ease, margin-left calc(180ms * var(--ui-motion-scale)) ease;
+}
+
+/* The pane grows as the panel slides away (App sets .sidebar-panel-closing then). Stop the column growing when it reaches
+   the width it will have beside the card. A class on the pane, not .sidebar:has(~ .main-area.is-closing): that :has()
+   made Chromium restyle the whole transcript whenever an element was added (style-recalc-scope-electron.test.ts). */
+.sidebar.sidebar-panel-closing .an-message-list > div,
+.sidebar.sidebar-panel-closing .chat-input-area {
+  --side-card-chat-space: min(100%, var(--side-card-column-width, 100%));
+  transition: none;
 }
 
 /* The room the card keeps at launch is in the first frame, not slid into (ThreadSideCard's launch frame). */

@@ -27,15 +27,17 @@ import { AfterTurnsLayoutProvider, type AfterTurnsLayout } from "./after-turns";
 import { ImageGalleryProvider } from "./image-gallery";
 import { collectThreadImages } from "./image-sources";
 import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard";
+import { HandedFileChips, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { LiveMarkdown } from "./live-markdown";
-import { ReplyImageMessage, ReplyImageThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
+import { ReplyImageMessage, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
 import { ErrorMessage } from "./error-message";
 import { errorAction, offersRollback } from "../../adapters/mousseToUI";
 import { useTurnActions } from "./turn-actions";
+import { sentMessageWords } from "../../../lib/composerReply";
 import type { CustomToolRendererProps } from "./types";
 import { ToolRowBase } from "./tools/tool-row-base";
-import { ArrowShrink, CircleCheck, GitFork, History, ThinkingIcon, IconChevronDown, IconChevronRight, IconInfoCircle, IconX, MessageSquare, RefreshCw, RowSubagent, RowTools, Square } from "../../../lib/icons";
+import { ArrowShrink, CircleCheck, GitFork, History, ThinkingIcon, IconChevronDown, IconChevronRight, IconInfoCircle, IconX, MessageSquare, RefreshCw, Reply, RowSubagent, RowTools, Square } from "../../../lib/icons";
 import {
   formatResponseTime,
   formatTokens,
@@ -58,13 +60,13 @@ import { isCardRunning } from "./tools/subagent-card-logic";
 import type { SubagentCardModel } from "../../adapters/subagentCards";
 import { SecretRequestInline, isSecretRequestPart, isWaitingSecretRequest } from "../../../components/secrets/secretRequestPart";
 import { SecretShareChip } from "../../../components/secrets/SecretShareChip";
-import { BackgroundNotice, SettleNotice, SubagentNotice } from "./tools/SubagentNotice";
+import { BackgroundNotice, SettleNotice, SubagentNotice, WakeNoticeGroup } from "./tools/SubagentNotice";
 import { SteerGroup } from "./steer-group";
 import { isRunningSubagent } from "../../../../shared/subagents";
 import { useSubagentCards } from "./tools/subagent-cards-context";
 import { collapseMonitorRepeats, isMonitorOnlyNotice, readSubagentNotice } from "../../adapters/subagentNotice";
 import { readSettleNoticeMeta } from "../../adapters/settleNotice";
-import { readBackgroundNotice } from "../../adapters/nativeSubagents";
+import { collapseBackgroundRepeats, readBackgroundNotice } from "../../adapters/nativeSubagents";
 import { openThread } from "../../../lib/openThread";
 import { normalizeAssistantToolParts } from "./utils/tool-part-normalizer";
 import { getToolStatus } from "./utils/format-tool";
@@ -86,9 +88,10 @@ import {
   isCompactionRow,
   isProviderRetryRow,
   settleFinishedTurn,
-  turnAnswerText,
+  turnAnswer,
   type AssistantToolItem,
   turnFoldParts,
+  wakeNoticeRuns,
   partWorkTimes,
   turnWaitSpans,
   activeMs,
@@ -234,7 +237,7 @@ function getLastAssistantHasContent(messages: UIMessage[]) {
       if (isTextPart(part)) return part.text.trim().length > 0;
       if (isRecord(part) && part.type === "data-applet-pending") return true;
       if (isPermissionRequestPart(part) || isSecretRequestPart(part)) return true;
-      return isV5ToolPart(part) || isAppletPart(part);
+      return isV5ToolPart(part) || isAppletPart(part) || isHandedFilesPart(part);
     });
   }
   return false;
@@ -341,7 +344,6 @@ function TurnWorkStatus({
     return (
       <div className="turn-work" data-find-ignore>
         <LiveWorkLabel startedAt={startedAt ?? null} waits={waits ?? NO_WAITS} waitingLabel={waitingLabel} />
-        <div className="turn-work-rule" aria-hidden="true" />
       </div>
     );
   }
@@ -353,7 +355,7 @@ function TurnWorkStatus({
   // A turn with work to open always has its line, even when it has no time to show.
   if (durationMs == null && !end && !fold) return null;
   return (
-    <div className="turn-work" data-find-ignore>
+    <div className="turn-work turn-work-finished" data-find-ignore>
       {fold ? (
         <button
           ref={foldToggleRef}
@@ -370,7 +372,6 @@ function TurnWorkStatus({
       ) : (
         <div className="turn-work-label">{finished}</div>
       )}
-      <div className="turn-work-rule" aria-hidden="true" />
     </div>
   );
 }
@@ -598,6 +599,32 @@ function ForkFromTurnButton({ turnId }: { turnId: string }) {
   );
 }
 
+/** What Reply on a message quotes: the message to show again and its words. */
+type ReplyTarget = { messageId: string; text: string };
+
+/** Reply: this message becomes the composer's reply (`lib/composerReply.ts`), and the composer takes focus. */
+function ReplyToMessageButton({ target }: { target: ReplyTarget }) {
+  const turnActions = useTurnActions();
+  const reply = turnActions?.reply;
+  if (!reply) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => reply(target)}
+      onPointerDown={(event) => event.stopPropagation()}
+      onMouseDown={(event) => event.stopPropagation()}
+      title="Reply"
+      aria-label="Reply"
+      className={cn(
+        "size-6 flex items-center justify-center rounded-md active:scale-[0.97] transition-[background-color,opacity,transform] duration-150 ease-out",
+        "opacity-50 bg-transparent hover:opacity-100 hover:bg-an-foreground/10",
+      )}
+    >
+      <Reply className="w-3.5 h-3.5 text-an-foreground-muted" />
+    </button>
+  );
+}
+
 /** LLM details carried on UIMessage.metadata via mousseToUIMessages(). */
 export type ResponseMetadata = {
   modelName?: string;
@@ -766,6 +793,7 @@ function MessageToolbar({
   speechKey,
   speechText,
   repeatText,
+  replyTarget,
 }: {
   text?: string;
   timestamp?: string;
@@ -787,6 +815,8 @@ function MessageToolbar({
   speechText?: string;
   /** A prompt the person wrote: its menu offers Repeat this… (an automation that sends it again). */
   repeatText?: string;
+  /** The message Reply answers; without it, or where nothing can be sent, there is no Reply. */
+  replyTarget?: ReplyTarget;
 }) {
   const [metadataOpen, setMetadataOpen] = useState(false);
   const reading = useIsReadingAloud(speechKey);
@@ -816,6 +846,7 @@ function MessageToolbar({
         <ReadAloudButton speechKey={speechKey} markdown={speechText ?? text} />
       )}
       {text && <CopyButton text={text} onCopied={onCopied} />}
+      {replyTarget && <ReplyToMessageButton target={replyTarget} />}
       {forkTurnId && <ForkFromTurnButton turnId={forkTurnId} />}
       {repeatText && <RepeatThisMenu text={repeatText} />}
       {metadata && (
@@ -1749,8 +1780,12 @@ export const MessageList = memo(function MessageList({
   followerRef.current ??= createEndFollower({
     container: () => chatContainerRef.current,
     after: () => afterTurnsRef.current,
-    // The rows wrapper ends with the last turn's row (`windowRowItems`).
-    lastRow: () => rowsRef.current?.lastElementChild ?? null,
+    tailAnchor: () => {
+      const row = rowsRef.current?.lastElementChild;
+      if (!row) return null;
+      const prompt = row.firstElementChild;
+      return { row, prompt: prompt?.hasAttribute("data-prompt-id") ? prompt : null };
+    },
     mode: () => followModeRef.current,
     onProgrammaticScroll: () => {
       programmaticScrollAtRef.current = performance.now();
@@ -2379,7 +2414,7 @@ export const MessageList = memo(function MessageList({
 
   return (
     <ToolOpenContext.Provider value={toolOpenStore}>
-    <ReplyImageThread.Provider value={threadId ?? null}>
+    <TranscriptThread.Provider value={threadId ?? null}>
     <ImageGalleryProvider images={threadImages}>
     <div
       className="an-message-list-wrap relative flex-1 min-h-0 flex flex-col"
@@ -2512,7 +2547,7 @@ export const MessageList = memo(function MessageList({
     )}
     </div>
     </ImageGalleryProvider>
-    </ReplyImageThread.Provider>
+    </TranscriptThread.Provider>
     </ToolOpenContext.Provider>
   );
 });
@@ -2632,12 +2667,12 @@ function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boo
   if (readSteerGroup(msg)) return { kind: "message", steer: true };
   if (toolsOnly) return { kind: "message", toolsOnly: true, keep: (msg.parts ?? []).some(isUnrecoveredFailure) };
   const metadata = (msg.metadata ?? {}) as Record<string, unknown>;
-  // What this thread's monitors and background commands reported is the work's own bookkeeping: it folds with the
-  // work (the composer shows what still runs).
+  // What this thread's monitors and background commands reported, and the provider's own background tasks that
+  // finished, is the work's own bookkeeping: it folds with the work (the composer shows what still runs).
   const notice = readSubagentNotice(msg);
-  if (notice && isMonitorOnlyNotice(notice)) return { kind: "message" };
+  if ((notice && isMonitorOnlyNotice(notice)) || (!notice && readBackgroundNotice(msg))) return { kind: "message" };
   if (
-    notice || readBackgroundNotice(msg) || readSettleNoticeMeta(msg) || isThreadNotice(msg) || isCompactionRow(msg) || isProviderRetryRow(msg) ||
+    notice || readSettleNoticeMeta(msg) || isThreadNotice(msg) || isCompactionRow(msg) || isProviderRetryRow(msg) ||
     metadata.contextHandoff != null || metadata.contextCleared || metadata.scheduledRun != null
   ) {
     return { kind: "message", keep: true };
@@ -2650,7 +2685,7 @@ function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boo
       if (part.text.trim()) text = true;
       continue;
     }
-    if (isErrorPart(part) || isPermissionRequestPart(part) || isSecretRequestPart(part) || isAppletPart(part)) return { kind: "message", keep: true };
+    if (isErrorPart(part) || isPermissionRequestPart(part) || isSecretRequestPart(part) || isAppletPart(part) || isHandedFilesPart(part)) return { kind: "message", keep: true };
     if (isRecord(part) && part.type === "data-applet-pending") return { kind: "message", keep: true };
     if (isV5ToolPart(part)) {
       if (suppressQuestionTool && part.type === "tool-Question") continue;
@@ -2726,6 +2761,7 @@ const TurnRow = memo(function TurnRow({
         speechKey={key}
         // Like a prompt: an agent's or a bot's steer is not the person's to repeat.
         repeatText={agentOriginOfMessage(steered) !== undefined ? undefined : text}
+        replyTarget={text.trim() ? { messageId: steered.id, text: sentMessageWords(text) } : undefined}
       />
     );
   }, [showCopyToolbar, isMounted, copyActive, markCopied]);
@@ -2822,6 +2858,7 @@ const TurnRow = memo(function TurnRow({
                   onEdit={promptTurnId && editPrompt ? () => setEditingPromptId(turn.userMsg!.id) : undefined}
                   speechKey={userCopyKey}
                   repeatText={fromAgent ? undefined : text}
+                  replyTarget={text.trim() ? { messageId: turn.userMsg.id, text: sentMessageWords(text) } : undefined}
                 />
               )}
             </div>
@@ -2835,8 +2872,11 @@ const TurnRow = memo(function TurnRow({
           // the same elements in the same places, so when the first output arrives the live row stays the same
           // element and only rows above it are added.
           const liveBeforeOutput = isLastTurn && (showAwaitingReply || showPlanning);
-          const hasOutput = turn.assistantMsgs.length > 0 && !(isLastTurn && showPlanning);
-          if (!hasOutput) {
+          // Steer bubbles belong to the reply even before the model writes anything.
+          const replyMessages = isLastTurn && showPlanning
+            ? turn.assistantMsgs.filter(readSteerGroup)
+            : turn.assistantMsgs;
+          if (replyMessages.length === 0) {
             if (!liveBeforeOutput) return null;
             return (
               <div className="group/assistant-turn">
@@ -2878,8 +2918,10 @@ const TurnRow = memo(function TurnRow({
             finishedTurnHasToolbar(turn.assistantMsgs, showCopyToolbar);
           const copyKey = `assistant-${turnKey}-all`;
           const toolbarText = showCopyToolbar ? assistantText : "";
-          // Read aloud reads the answer, not the notes the agent wrote while it worked.
-          const speechText = turnAnswerText(turn.assistantMsgs);
+          // Read aloud reads the answer, not the notes the agent wrote while it worked; Reply quotes it, once written.
+          const answer = turnAnswer(turn.assistantMsgs);
+          const speechText = answer?.text ?? "";
+          const replyTarget = answer && !isTurnStreaming ? { messageId: answer.id, text: answer.text } : undefined;
           // A finished turn of this thread can be forked from; a fork's copies of its source name no turn.
           const forkTurnId = isTurnStreaming ? undefined : (turn.userMsg as { turnId?: string } | undefined)?.turnId;
 
@@ -2890,13 +2932,15 @@ const TurnRow = memo(function TurnRow({
           // Subagent results whose subagents have a card in the thread show there, as the card's state: the
           // results add no line of their own. A thought with anything after it in the turn is done (the
           // provider closes it only later). Identical monitor and command rows collapse into one with a count.
-          const collapsedNotices = collapseMonitorRepeats(turn.assistantMsgs.map((msg) => readSubagentNotice(msg)));
-          const turnMsgs = settleEarlierThoughts(turn.assistantMsgs.flatMap((msg, msgIndex) => {
-            const background = readBackgroundNotice(msg);
+          const collapsedNotices = collapseMonitorRepeats(replyMessages.map((msg) => readSubagentNotice(msg)));
+          const collapsedBackground = collapseBackgroundRepeats(replyMessages.map((msg) =>
+            readBackgroundNotice(msg)?.filter((item) => !cardedSubagents.has(item.taskId)) ?? null,
+          ));
+          const turnMsgs = settleEarlierThoughts(replyMessages.flatMap((msg, msgIndex) => {
+            const background = collapsedBackground[msgIndex];
             if (background) {
-              const rest = background.filter((item) => !cardedSubagents.has(item.taskId));
-              if (rest.length === 0) return [];
-              return [{ ...msg, metadata: { ...(msg.metadata as object | undefined), backgroundNotice: rest } }];
+              if (background.length === 0) return [];
+              return [{ ...msg, metadata: { ...(msg.metadata as object | undefined), backgroundNotice: background } }];
             }
             const notice = collapsedNotices[msgIndex];
             if (!notice) return [msg];
@@ -2985,6 +3029,12 @@ const TurnRow = memo(function TurnRow({
               rows: liveRunItems.map((item, k) => renderTool(item.part, item.nestedTools, keyOf(item, k))),
             };
           })();
+          const wakeNotices = segments.map((segment) => {
+            if (segment.kind !== "message") return null;
+            const message = answerMsgs[segment.msgIndex]!;
+            const items = readSubagentNotice(message);
+            return items?.every((item) => item.event === "wake") ? { id: message.id, items } : null;
+          });
           const rows = segments.map((segment, segmentIndex): { node: React.ReactNode; fold: FoldRow; subagentIds?: string[] } => {
             if (segment.kind === "cards") {
               // A card still starting is not drawn: the progress line says "Starting subagent…".
@@ -3135,6 +3185,16 @@ const TurnRow = memo(function TurnRow({
           const parts = turnFoldParts(foldRows);
           const folded = isTurnStreaming ? rows.map(() => false) : foldTurnWork(foldRows);
           const open = new Set(openFolds ? openFolds.split(",").map(Number) : []);
+          // Wake-ups with nothing in view between them draw as one collapsed row: in a finished turn the work each
+          // one started folds away, so they stay one row until that fold is opened.
+          const shownOpen = parts.flatMap(({ from, to }, k) => Array.from({ length: to - from }, () => open.has(k) || foldingIn));
+          const hiddenRows = rows.map((row, index) => row.node == null || (folded[index]! && !shownOpen[index]));
+          for (const run of wakeNoticeRuns(wakeNotices.map(Boolean), hiddenRows)) {
+            const group = run.map((index) => wakeNotices[index]!);
+            if (group.length === 1 && group[0]!.items.length === 1) continue;
+            rows[run[0]!]!.node = <WakeNoticeGroup key={group[0]!.id} notices={group} />;
+            for (const index of run.slice(1)) rows[index]!.node = null;
+          }
           const partFolds = parts.map(({ from, to }) => {
             let has = false;
             let replies = 0;
@@ -3273,7 +3333,7 @@ const TurnRow = memo(function TurnRow({
                   <TurnProgressRow
                     messages={turn.assistantMsgs}
                     awaitingSubagents={isTurnStreaming && !isStreaming}
-                    standalone={!isTurnStreaming}
+                    standalone={liveBeforeOutput || !isTurnStreaming}
                     thought={runThought}
                     run={liveRun}
                   />
@@ -3294,6 +3354,7 @@ const TurnRow = memo(function TurnRow({
                   speechKey={copyKey}
                   speechText={speechText}
                   forkTurnId={forkTurnId}
+                  replyTarget={replyTarget}
                 />
               ) : copyActive === copyKey ? (
                 <MessageToolbar
@@ -3307,6 +3368,7 @@ const TurnRow = memo(function TurnRow({
                   speechKey={copyKey}
                   speechText={speechText}
                   forkTurnId={forkTurnId}
+                  replyTarget={replyTarget}
                 />
               ) : null}
             </div>
@@ -3509,6 +3571,11 @@ const AssistantParts = memo(function AssistantParts({
       }
       if (isAppletPart(part)) {
         elems.push(<AppletCard key={`${msg.id}-applet-${part.data.revisionId}`} reference={part.data} />);
+        i++;
+        continue;
+      }
+      if (isHandedFilesPart(part)) {
+        elems.push(<HandedFileChips key={`${msg.id}-handed-files`} files={part.data} messageId={part.id ?? msg.id} />);
         i++;
         continue;
       }

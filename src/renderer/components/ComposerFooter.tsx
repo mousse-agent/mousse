@@ -97,6 +97,10 @@ export interface ComposerRunProps {
 /** The thread's permission mode and how to change it; it shows beside the model button. */
 export interface ComposerPermissionProps {
   mode: PermissionMode
+  /** The first message is being admitted with the mode selected at Send. */
+  disabled?: boolean
+  /** `mode` was picked and is being applied where the thread runs (another computer): what the chip says meanwhile. */
+  pending?: string
   /** The most the picker offers: a subagent's lineage ceiling, or the limit a thread's computer gives this device. */
   ceiling?: PermissionMode
   /** Why nothing above `ceiling` is offered, when it is not a lineage. */
@@ -142,7 +146,7 @@ export interface ComposerFooterProps {
   voiceBar?: ComposerVoiceBarProps
   /** When true, file attach stays enabled during an active turn (queued sends). */
   allowAttachWhileLoading?: boolean
-  /** The thread's permission mode and how to change it; hidden while a run is active or stoppable, and absent without it or `run`. */
+  /** The thread's permission mode and how to change it; absent without it or `run`. */
   permission?: ComposerPermissionProps
   /**
    * The thread's send mode, while a reply runs and Enter can either queue or steer. Without it there is no mode
@@ -258,7 +262,7 @@ function ComposerVoiceBar({ bar, disabled }: { bar: ComposerVoiceBarProps; disab
 }
 
 /** The permission chip and the model button with its picker. */
-function ComposerRunControls({ run, permission }: { run: ComposerRunProps; permission?: ComposerPermissionProps }) {
+function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunProps; permission?: ComposerPermissionProps; nextTurn: boolean }) {
   const {
     providers,
     selectedProviderId,
@@ -364,7 +368,7 @@ function ComposerRunControls({ run, permission }: { run: ComposerRunProps; permi
 
   return (
     <div className="composer-run-controls">
-      {permissionControl ? <PermissionChip control={permissionControl} /> : null}
+      {permissionControl ? <PermissionChip control={permissionControl} disabled={permission?.disabled} pending={permission?.pending} nextTurn={nextTurn} /> : null}
       <div className="composer-model-picker" ref={modelPickerRef}>
         {!modelReadOnly && (modelMenuOpen || modelMenuLeaving) && (
           <>
@@ -536,7 +540,6 @@ export function ComposerFooter({
 }: ComposerFooterProps) {
   const bindings = useCommandBindings()
   const platform = useAppStore((state) => state.appInfo?.platform) ?? ''
-  const hidePermissionsWhileRunning = useAppStore((state) => state.hidePermissionsWhileRunning)
   const stopBinding = bindings['run.stop']
   const stopTitle = stopBinding ? `Stop · ${formatBinding(stopBinding, platform)}` : 'Stop'
   const enterKey = formatBinding('Enter', platform)
@@ -616,13 +619,11 @@ export function ComposerFooter({
 
   // While connecting the controls stay laid out, so the row keeps its height, but are hidden and out of reach.
   const away = connecting ? { inert: true, 'aria-hidden': true } as const : {}
-  // Changing the permission mode does not affect an active run or pending approval: hide the chip until it stops or finishes (Settings → Labs).
-  const permissionShown = hidePermissionsWhileRunning && (loading || stoppable) ? undefined : permission
   return (
     <div className="composer-footer" data-connecting={connecting ? '' : undefined}>
       {connecting && connectingNote ? <span className="composer-connecting-note" role="status">{connectingNote}</span> : null}
       <div className="composer-footer-left" {...away}>
-        {run ? <ComposerRunControls run={run} permission={permissionShown} /> : null}
+        {run ? <ComposerRunControls run={run} permission={permission} nextTurn={Boolean(loading || stoppable)} /> : null}
       </div>
 
       <div className="composer-footer-right" {...away}>

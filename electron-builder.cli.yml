@@ -55,6 +55,8 @@ asarUnpack:
   - out/cli/threadDbWorker.js
   - out/main/usageHistoryWorker.js
   - out/cli/usageHistoryWorker.js
+  - out/main/lanFrontWorker.cjs
+  - out/cli/lanFrontWorker.cjs
 npmRebuild: false
 win:
   # The architecture of the computer that packages it, or --x64 / --arm64 (package.json "build" explains).

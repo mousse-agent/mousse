@@ -215,7 +215,10 @@ export interface ProtocolConnectionEvent {
   data: unknown
 }
 export const MMS_PROTOCOL_MAX_CONNECTION_EVENT_BYTES = 64 * 1024
-/** A watched browser's picture (a bot's, or a thread's) is a JPEG of up to 960 px (a sharp one included), in base64. */
+/**
+ * A watched browser's picture event (a bot's, or a thread's): a JPEG of up to 2,560 px in base64, with its metadata. The
+ * browser worker keeps each picture under 900,000 base64 characters (`MAX_PICTURE_CHARS`), so the event stays under this.
+ */
 export const MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES = 1024 * 1024
 /** The largest connection event of a type. */
 export function maxConnectionEventBytes(type: ProtocolConnectionEventType): number {
@@ -311,6 +314,7 @@ export const PROTOCOL_METHODS = [
   'projects.icon',
   'projects.setIcon',
   'projects.setSettings',
+  'projects.quickActions',
   'projects.setPath',
   'appearance.wallpaperImport',
   'appearance.wallpaperImportBytes',
@@ -360,9 +364,12 @@ export const PROTOCOL_METHODS = [
   'thread.messageImage',
   'thread.replyImage',
   'thread.attachedFile',
+  'thread.handedFile',
+  'thread.handedFileStates',
   'thread.changesSince',
   'orchestrator.send',
   'orchestrator.sendAccepted',
+  'computers.threadFiles',
   'orchestrator.abort',
   'orchestrator.steer',
   'orchestrator.steerNow',
@@ -429,9 +436,11 @@ export const PROTOCOL_METHODS = [
   'pty.write',
   'pty.resize',
   'pty.kill',
+  'pty.detach',
   'pty.isAlive',
   'pty.lookup',
   'pty.scrollback',
+  'pty.agentRead',
   'pty.outputSince',
   'pty.bot.create',
   'pty.bot.write',
@@ -674,6 +683,7 @@ export type ProtocolEventType =
   | 'run.interrupted-on-boot'
   | 'projects.updated'
   | 'threads.updated'
+  | 'threads.deleteReturned'
   | 'threads.row'
   | 'threads.touched'
   | 'pullRequests.updated'

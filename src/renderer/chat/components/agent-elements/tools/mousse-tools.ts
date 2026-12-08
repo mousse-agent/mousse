@@ -12,7 +12,7 @@ import {
   sanitizeCuaInput,
   sanitizeCuaOutput,
 } from "../../../../../shared/cuaActivity";
-import { canonicalToolName, isBotVariant } from "../../../../../shared/toolAliases";
+import { canonicalToolCall, canonicalToolName, isBotVariant } from "../../../../../shared/toolAliases";
 
 const MOUSSE_TOOL_PREFIX = "tool-mcp__mousse__";
 const CUSTOM_TOOL_PREFIX = "tool-mcp__custom__";
@@ -30,6 +30,7 @@ const VERBS = {
   answer: ["answering", "answered"],
   archive: ["archiving", "archived"],
   ask: ["asking", "asked"],
+  attach: ["attaching", "attached"],
   cancel: ["cancelling", "cancelled"],
   change: ["changing", "changed"],
   check: ["checking", "checked"],
@@ -106,6 +107,8 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   // Reminders and wake-ups
   remind: ["set", "a reminder"],
   wake: ["set", "a wake-up"],
+  watch_pull_request: ["start", "watching a pull request in Mousse"],
+  unwatch_pull_request: ["stop", "watching a pull request in Mousse"],
   reminder_list: ["check", "reminders"],
   reminder_cancel: ["cancel", "a reminder"],
   // Schedules
@@ -151,6 +154,7 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   task_create: ["create", "a task in Mousse"],
   task_list: ["list", "tasks in Mousse"],
   task_update: ["update", "a task in Mousse"],
+  task_delete: ["update", "the task list in Mousse"],
   computer_list: ["list", "computers in Mousse"],
   computer_tools: ["list", "computer tools"],
   computer_use: ["use", "the computer"],
@@ -180,6 +184,7 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   publish_applet: ["publish", "an applet"],
   read_applet: ["read", "an applet"],
   preview_applet: ["preview", "an applet"],
+  files_attach: ["attach", "files to the reply"],
   // The web, the browser, the look, Git and the profiler
   web_search: ["search", "the web"],
   web_fetch: ["read", "a web page"],
@@ -199,14 +204,34 @@ const FAMILIES: ReadonlyArray<readonly [prefix: string, Verb, string]> = [
 
 const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** A Mousse tool's row in words, running, done and failed. */
+/** A Mousse tool's row in words: running, done and failed. */
 export type MousseToolLabels = { running: string; done: string; failed: string };
 
-export function mousseToolLabels(tool: string): MousseToolLabels {
+/** A thread tool's words when the call works on one of the caller's subagents, not on a thread. */
+const SUBAGENT_TOOLS: Record<string, readonly [Verb, string]> = {
+  thread_create: ["start", "a subagent in Mousse"],
+  thread_send: ["message", "a subagent in Mousse"],
+  thread_wait: ["wait", "for a subagent in Mousse"],
+  thread_stop: ["stop", "a subagent in Mousse"],
+};
+
+const named = (value: unknown) => (typeof value === "string" && value.trim() !== "") || typeof value === "number";
+
+/** Whether a thread tool's call works on a subagent: `thread_create` of kind "subagent", or a call that names one. */
+function callsSubagent(tool: string, args: Record<string, unknown>): boolean {
+  if (tool === "thread_create") return args.kind === "subagent";
+  return !named(args.threadId) && (named(args.subagent) || named(args.delegationId));
+}
+
+/** A Mousse tool's row in words. With the call's arguments, a thread tool that works on a subagent says so. */
+export function mousseToolLabels(tool: string, input?: unknown): MousseToolLabels {
   const family = FAMILIES.find(([prefix]) => tool.startsWith(prefix));
-  // A call an older transcript names by a tool's old name reads as the tool it was renamed to; a bot's own tool that
-  // became a variant of a thread tool (`work_start`) keeps its words.
-  const own = TOOLS[isBotVariant(tool) ? tool : canonicalToolName(tool)] ?? (family ? ([family[1], family[2]] as const) : undefined);
+  // A call an older transcript names by a tool's old name reads as the tool it was renamed to (with the arguments
+  // that old name stands for); a bot's own tool that became a variant of a thread tool (`work_start`) keeps its words.
+  const args = record(input);
+  const call = args && !isCutInput(args) ? canonicalToolCall(tool, args) : { name: canonicalToolName(tool), args: undefined };
+  const subagent = !isBotVariant(tool) && call.args && SUBAGENT_TOOLS[call.name] && callsSubagent(call.name, call.args) ? SUBAGENT_TOOLS[call.name] : undefined;
+  const own = subagent ?? TOOLS[isBotVariant(tool) ? tool : call.name] ?? (family ? ([family[1], family[2]] as const) : undefined);
   if (!own) {
     const name = tool.replace(/_/g, " ").trim();
     return { running: `Running ${name} in Mousse`, done: `Ran ${name} in Mousse`, failed: `Couldn't run ${name} in Mousse` };
@@ -227,6 +252,7 @@ const SUBJECTS: Record<string, readonly string[]> = {
   schedule_create: ["name", "prompt"],
   monitor_start: ["description", "command", "url"],
   background_run: ["description", "command"],
+  watch_pull_request: ["pr"],
 };
 
 const SUBJECT_KEYS = ["query", "url", "title", "name", "question", "description", "content", "message", "text", "brief", "prompt", "command", "skill", "path"];

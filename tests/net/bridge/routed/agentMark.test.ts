@@ -14,7 +14,7 @@ import { validateRemoteParams } from '../../../../src/mms/bridge/remote/dto'
 import { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX } from '../../../../src/mms/run/mcp/appTools/agentMessage'
 import { agentMessageWords } from '../../../../src/shared/agentMessageWords'
 import { remoteSubagentPreamble } from '../../../../src/mms/run/delegation/guidance'
-import { AGENT_MESSAGE_MAX_HOPS } from '../../../../src/mms/orchestrator/OrchestratorService'
+import { pauseChainsAt, TEST_CHAIN_PAUSE } from '../../../run/chainFixture'
 import { registerNetMethods } from '../../../../src/mms/net/registerMethods'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../../src/mms/protocol/handlers'
@@ -31,6 +31,8 @@ let seq = 0
 
 beforeAll(async () => {
   t = await linked()
+  // These are about holding at the pause limit, which is off by default (Settings → Agents → Guardrails).
+  pauseChainsAt(t.owner.runEngine)
   const options = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy; audit: SqliteBridgeAudit } }).options
   policy = options.policy
   audit = options.audit
@@ -220,14 +222,27 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     policy.set(t.callerNode, { agentReach: 'all' })
     // A thread whose latest run is the last agent message in a row the limit allows.
     const thread = t.thread('Busy with agents')
-    const earlier = await t.owner.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'chain', source: 'mcp', actor: { kind: 'agent', threadId: 'x', runId: 'y', toolCallId: 'z', hops: AGENT_MESSAGE_MAX_HOPS } })
+    const earlier = await t.owner.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'chain', source: 'mcp', actor: { kind: 'agent', threadId: 'x', runId: 'y', toolCallId: 'z', hops: TEST_CHAIN_PAUSE } })
     if (earlier.status !== 'accepted') throw new Error('not accepted')
     t.owner.runEngine.markStarting(earlier.runId)
     t.owner.runEngine.markTerminal(earlier.runId, 'completed')
     expect(await refusal(call('orchestrator.send', { threadId: thread.id, content: 'one more', clientRequestId: 'hop-1', agent: mark({ hops: 1 }) }))).toBe('agent_hops_exceeded')
     // A carried count past the limit is refused too.
     const fresh = await launched()
-    expect(await refusal(call('orchestrator.send', { threadId: fresh, content: 'deep', clientRequestId: 'hop-2', agent: mark({ hops: AGENT_MESSAGE_MAX_HOPS + 1 }) }))).toBe('agent_hops_exceeded')
+    expect(await refusal(call('orchestrator.send', { threadId: fresh, content: 'deep', clientRequestId: 'hop-2', agent: mark({ hops: TEST_CHAIN_PAUSE + 1 }) }))).toBe('agent_hops_exceeded')
+  }, 120_000)
+
+  it('with no pause limit here (the default), a message however deep in a row goes, and nothing is held', async () => {
+    standInForTurns()
+    pauseChainsAt(t.owner.runEngine, 0)
+    try {
+      const id = await launched('No pause')
+      const sent = await call('orchestrator.send', { threadId: id, content: 'deep', clientRequestId: 'no-pause-1', agent: mark({ hops: 500 }), agentChain: 'chain:no-pause' })
+      expect(sent).toMatchObject({ runId: expect.any(String) })
+      expect(t.owner.runEngine.chains.holdsTo(id, 'remote:')).toEqual([])
+    } finally {
+      pauseChainsAt(t.owner.runEngine)
+    }
   }, 120_000)
 
   it('past the limit, holds the message of a sender that names its chain for a person here: Continue sends it once, Stop drops it (#2045)', async () => {
@@ -236,11 +251,11 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     const runs = () => t.owner.runEngine.listRuns(id, { limit: 10 })
     const send = (content: string, key: string, hops: number, chain = 'chain:sender-run') =>
       call('orchestrator.send', { threadId: id, content, clientRequestId: key, agent: mark({ hops }), agentChain: chain })
-    const first = await send('past the limit', 'held-1', AGENT_MESSAGE_MAX_HOPS + 1)
+    const first = await send('past the limit', 'held-1', TEST_CHAIN_PAUSE + 1)
     expect(first).toEqual({ status: 'held', holdId: expect.any(String), replayed: false, note: expect.stringContaining('Continue or Stop') })
     expect(runs()).toEqual([])
     // A retry finds the same hold; a later message of that chain, under the limit, waits behind it.
-    expect(await send('past the limit', 'held-1', AGENT_MESSAGE_MAX_HOPS + 1)).toMatchObject({ status: 'held', holdId: first.holdId, replayed: true })
+    expect(await send('past the limit', 'held-1', TEST_CHAIN_PAUSE + 1)).toMatchObject({ status: 'held', holdId: first.holdId, replayed: true })
     expect(await send('behind it', 'held-2', 2)).toMatchObject({ status: 'held', replayed: false })
     expect(runs()).toEqual([])
     // The card is on the thread the messages are for, the chain named under the calling computer, the sender by its title there.
@@ -252,18 +267,18 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect(await t.owner.orchestrator.answerChainHold(id, card.chainId, 'continue', { holdId: card.holdId })).toEqual({ chainId: card.chainId, sent: 2, stopped: 0, failed: 0 })
     const sent = runs().reverse()
     expect(sent.map((run) => run.outcome?.agentHops)).toEqual([1, 1])
-    expect(await send('past the limit', 'held-1', AGENT_MESSAGE_MAX_HOPS + 1)).toMatchObject({ runId: sent[0]!.runId, replayed: true })
+    expect(await send('past the limit', 'held-1', TEST_CHAIN_PAUSE + 1)).toMatchObject({ runId: sent[0]!.runId, replayed: true })
     expect(t.owner.orchestrator.getTurnState(id).chainHold).toBeUndefined()
     // After Continue the chain counts in this computer's budget: its next message goes, at its place there.
-    const next = await send('after Continue', 'held-3', AGENT_MESSAGE_MAX_HOPS + 1)
+    const next = await send('after Continue', 'held-3', TEST_CHAIN_PAUSE + 1)
     expect(next).toMatchObject({ runId: expect.any(String), replayed: false })
     expect(t.owner.runEngine.getRun(next.runId)!.outcome?.agentHops).toBe(3)
     // Another chain past the limit, stopped: nothing is sent, and such a retry is told so.
-    const other = await send('stop this', 'held-4', AGENT_MESSAGE_MAX_HOPS + 1, 'chain:other-run')
+    const other = await send('stop this', 'held-4', TEST_CHAIN_PAUSE + 1, 'chain:other-run')
     const stopped = t.owner.orchestrator.getTurnState(id).chainHold!
     expect(stopped.holdId).toBe(other.holdId)
     expect(await t.owner.orchestrator.answerChainHold(id, stopped.chainId, 'stop', { holdId: stopped.holdId })).toMatchObject({ sent: 0, stopped: 1 })
-    expect(await refusal(send('stop this', 'held-4', AGENT_MESSAGE_MAX_HOPS + 1, 'chain:other-run'))).toBe('message_not_sent')
+    expect(await refusal(send('stop this', 'held-4', TEST_CHAIN_PAUSE + 1, 'chain:other-run'))).toBe('message_not_sent')
     expect(runs()).toHaveLength(3)
     // What became of each, read by the sender's computer: only with the mark, and only its own requests (its key here).
     const state = (clientRequestId: string) => call('orchestrator.heldSend', { threadId: id, clientRequestId, agent: mark() })
@@ -293,7 +308,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     const runs = () => t.owner.runEngine.listRuns(id, { limit: 10 })
     const send = (content: string, key: string, hops: number, chain?: string) =>
       call('orchestrator.send', { threadId: id, content, clientRequestId: key, agent: mark({ hops }), ...(chain ? { agentChain: chain } : {}) })
-    const held = await send('wait for the person', 'retry-1', AGENT_MESSAGE_MAX_HOPS + 1, 'chain:retried')
+    const held = await send('wait for the person', 'retry-1', TEST_CHAIN_PAUSE + 1, 'chain:retried')
     expect(held).toMatchObject({ status: 'held' })
     // An older retry of the same request names no chain and counts one hop here: it finds the hold, and nothing runs.
     expect(await send('wait for the person', 'retry-1', 1)).toMatchObject({ status: 'held', holdId: held.holdId, replayed: true })
@@ -314,7 +329,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     const x = await launched('Thread X')
     const y = await launched('Thread Y')
     const send = (threadId: string, content: string, key: string) =>
-      call('orchestrator.send', { threadId, content, clientRequestId: key, agent: mark({ hops: AGENT_MESSAGE_MAX_HOPS + 1 }), agentChain: 'chain:shared' })
+      call('orchestrator.send', { threadId, content, clientRequestId: key, agent: mark({ hops: TEST_CHAIN_PAUSE + 1 }), agentChain: 'chain:shared' })
     await send(x, 'for X', 'budget-1')
     const card = t.owner.orchestrator.getTurnState(x).chainHold!
     expect(await t.owner.orchestrator.answerChainHold(x, card.chainId, 'continue', { holdId: card.holdId })).toMatchObject({ sent: 1 })
@@ -328,7 +343,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     standInForTurns()
     const id = await launched('Lowered')
     const send = (content: string, key: string) =>
-      call('orchestrator.send', { threadId: id, content, clientRequestId: key, agent: mark({ hops: AGENT_MESSAGE_MAX_HOPS + 1, mode: 'full' }), agentChain: 'chain:lowered' })
+      call('orchestrator.send', { threadId: id, content, clientRequestId: key, agent: mark({ hops: TEST_CHAIN_PAUSE + 1, mode: 'full' }), agentChain: 'chain:lowered' })
     await send('held in Auto-accept edits', 'lower-1')
     // The owner lowers the device to Ask after it was held: Continue runs it in Ask.
     policy.set(t.callerNode, { maxPermissionMode: 'ask' })
@@ -337,7 +352,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect((startTurn.mock.calls.at(-1)![0] as Loose).permissionMode).toBe('ask')
     policy.set(t.callerNode, { maxPermissionMode: 'accept_edits' })
     // Blocked since: Continue is refused with the reason, and nothing runs; the block's clean-up drops it as Stop would.
-    const other = await call('orchestrator.send', { threadId: id, content: 'from a blocked device', clientRequestId: 'lower-2', agent: mark({ hops: AGENT_MESSAGE_MAX_HOPS + 1 }), agentChain: 'chain:blocked' })
+    const other = await call('orchestrator.send', { threadId: id, content: 'from a blocked device', clientRequestId: 'lower-2', agent: mark({ hops: TEST_CHAIN_PAUSE + 1 }), agentChain: 'chain:blocked' })
     card = t.owner.orchestrator.getTurnState(id).chainHold!
     expect(card.holdId).toBe(other.holdId)
     const orchestrator = t.owner.orchestrator
@@ -359,7 +374,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
   it('gives every held message a chain a window can answer, even for the longest chain id a sender may name (#2045)', async () => {
     standInForTurns()
     const id = await launched('Long chain')
-    const held = await call('orchestrator.send', { threadId: id, content: 'a long chain', clientRequestId: 'long-1', agent: mark({ hops: AGENT_MESSAGE_MAX_HOPS + 1 }), agentChain: `chain:${'x'.repeat(250)}` })
+    const held = await call('orchestrator.send', { threadId: id, content: 'a long chain', clientRequestId: 'long-1', agent: mark({ hops: TEST_CHAIN_PAUSE + 1 }), agentChain: `chain:${'x'.repeat(250)}` })
     const card = t.owner.orchestrator.getTurnState(id).chainHold!
     expect(card.holdId).toBe(held.holdId)
     // A window on the calling computer answers through its router and the owner's own `threads.chainHold` checks.
@@ -421,20 +436,14 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect(policy.get(t.callerNode).agentReach).toBe('none')
   }, 120_000)
 
-  it('refuses what a person could do: a looser mode, a long body, the same words again', async () => {
+  it('refuses a looser mode and a body above 64,000 characters', async () => {
     standInForTurns()
     const id = await launched()
     // A mode above the one the thread was held to when the agent started it.
     expect(await refusal(call('threads.setPermissionMode', { threadId: id, mode: 'full', agent: mark({ mode: 'full' }) }))).toBe('agent_mode_above_thread')
     await call('threads.setPermissionMode', { threadId: id, mode: 'ask', agent: mark() })
     expect(t.owner.threads.getThread(id)!.permissionMode).toBe('ask')
-    // Across computers a message is 16,000 characters at most.
-    expect(await refusal(call('orchestrator.send', { threadId: id, content: 'x'.repeat(16_001), clientRequestId: 'long', agent: mark() }))).toBe('agent_message_too_long')
-    // The same words from the same sender moments later are refused with the reason, not dropped: the repeat check every
-    // agent's message has, with this sender counted by its computer and thread. Another thread there may say the same.
-    await call('orchestrator.send', { threadId: id, content: 'same words', clientRequestId: 'same-1', agent: mark() })
-    expect(await refusal(call('orchestrator.send', { threadId: id, content: 'same words', clientRequestId: 'same-2', agent: mark() }))).toBe('duplicate_message')
-    await call('orchestrator.send', { threadId: id, content: 'same words', clientRequestId: 'same-3', agent: mark({ thread: 'other-sender' }) })
+    expect(await refusal(call('orchestrator.send', { threadId: id, content: 'x'.repeat(64_001), clientRequestId: 'long', agent: mark() }))).toBe('agent_message_too_long')
     // A person's own call from the device keeps what it may do: the mark only narrows.
     await call('threads.setPermissionMode', { threadId: id, mode: 'accept_edits' })
   }, 120_000)

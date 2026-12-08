@@ -1,5 +1,5 @@
 import { context } from 'esbuild'
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'fs'
 import { dirname, resolve } from 'path'
 import { fileURLToPath } from 'url'
 import { buildPackagedNativeReader } from './build-net-native-reader.mjs'
@@ -146,6 +146,18 @@ export function getUsageHistoryWorkerBuildOptions(projectRoot = root, outDir = '
   }
 }
 
+/** A self-contained worker beside both daemon bundles, including the multicast DNS library. */
+export function getLanFrontWorkerBuildOptions(projectRoot = root, outDir = 'out/cli') {
+  return {
+    entryPoints: [resolve(projectRoot, 'src/mms/netEngine/helper/frontWorkerMain.ts')],
+    outfile: resolve(projectRoot, outDir, 'lanFrontWorker.cjs'),
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20'
+  }
+}
+
 /** The ChatGPT token helper on its own (`out/cli/chatgpt-token.js`): Node built-ins only. */
 export function getChatgptTokenBuildOptions(projectRoot = root) {
   return {
@@ -215,9 +227,32 @@ export async function buildCli(opts = {}) {
     await cachedBuild(getThreadDbWorkerBuildOptions(root, 'out/main'), { projectRoot: root, name: 'thread-db-worker-main', reuse })
     await cachedBuild(getUsageHistoryWorkerBuildOptions(root, 'out/cli'), { projectRoot: root, name: 'usage-history-worker-cli', reuse })
     await cachedBuild(getUsageHistoryWorkerBuildOptions(root, 'out/main'), { projectRoot: root, name: 'usage-history-worker-main', reuse })
+    await cachedBuild(getLanFrontWorkerBuildOptions(root, 'out/cli'), { projectRoot: root, name: 'lan-front-worker-cli', reuse })
+    await cachedBuild(getLanFrontWorkerBuildOptions(root, 'out/main'), { projectRoot: root, name: 'lan-front-worker-main', reuse })
     if (log) console.log(`${cli.reused ? 'Reused' : 'Built'} ${outfile}`)
     return { cliReused: cli.reused, workerReused: worker.reused }
   }
+
+  const frontOptions = getLanFrontWorkerBuildOptions(root)
+  const desktopFront = getLanFrontWorkerBuildOptions(root, 'out/main').outfile
+  let frontBuilt = false
+  let buildingFrontForCli = false
+  const frontContext = await context({
+    ...frontOptions,
+    plugins: [{
+      name: 'lan-front-worker-rebuild',
+      setup(api) {
+        api.onEnd((result) => {
+          if (result.errors.length) return
+          mkdirSync(dirname(desktopFront), { recursive: true })
+          copyFileSync(frontOptions.outfile, desktopFront)
+          // If the CLI also rebuilt, its callback fires once both bundles are ready.
+          if (frontBuilt && !buildingFrontForCli) onRebuild?.(null)
+          frontBuilt = true
+        })
+      }
+    }]
+  })
 
   const ctx = await context({
     ...options,
@@ -226,11 +261,21 @@ export async function buildCli(opts = {}) {
       {
         name: 'cli-rebuild-notify',
         setup(api) {
-          api.onEnd((result) => {
-            const err =
+          api.onEnd(async (result) => {
+            let err =
               result.errors.length > 0
                 ? new Error(result.errors.map((e) => e.text).join('\n'))
                 : null
+            if (!err) {
+              buildingFrontForCli = true
+              try {
+                await frontContext.rebuild()
+              } catch (error) {
+                err = error
+              } finally {
+                buildingFrontForCli = false
+              }
+            }
             if (!err && log) console.log(`[cli] rebuilt ${outfile}`)
             if (err && log) console.error('[cli] rebuild failed:', err.message)
             onRebuild?.(err)
@@ -239,7 +284,6 @@ export async function buildCli(opts = {}) {
       }
     ]
   })
-  await ctx.watch()
   // The host rarely changes; it is built once when watching starts.
   await cachedBuild(getCursorHostBuildOptions(root), { projectRoot: root, name: 'cursor-host' })
   await cachedBuild(getPiWorkerBuildOptions(root), { projectRoot: root, name: 'pi-worker' })
@@ -253,6 +297,8 @@ export async function buildCli(opts = {}) {
   const browserOptions = getBrowserWorkerBuildOptions(root)
   let browserContext
   try {
+    await frontContext.watch()
+    await ctx.watch()
     browserContext = await context({
       ...browserOptions,
       plugins: [...browserOptions.plugins, {
@@ -269,11 +315,15 @@ export async function buildCli(opts = {}) {
     await browserContext.watch()
   } catch (error) {
     await browserContext?.dispose()
-    await ctx.dispose()
+    await Promise.all([ctx.dispose(), frontContext.dispose()])
     throw error
   }
   if (log) console.log(`[cli] watching → ${outfile}`)
-  return { dispose: async () => { await Promise.all([ctx.dispose(), browserContext.dispose()]) } }
+  return { dispose: async () => {
+    // A CLI build in flight may still be waiting for the front build.
+    await ctx.dispose()
+    await Promise.all([frontContext.dispose(), browserContext.dispose()])
+  } }
 }
 
 const isMain =

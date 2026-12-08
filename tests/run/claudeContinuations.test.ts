@@ -16,8 +16,8 @@ import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import { MousseMcpServer } from '../../src/mms/run/mcp/MousseMcpServer'
 import { Reconciler } from '../../src/mms/run/Reconciler'
 import { ThreadRuntimeManager } from '../../src/mms/runtime/ThreadRuntimeManager'
-import { FakeClaudeCli, notification, resultFrame, roster, textDelta } from './fakeClaudeCli'
-import { phase6Daemon, waitFor } from './phase6Fixture'
+import { FakeClaudeCli, notification, resultFrame, roster, taskStarted, textDelta } from './fakeClaudeCli'
+import { PI, phase6Daemon, waitFor } from './phase6Fixture'
 import { ScriptedPi, type Json } from './subagentWorld'
 
 describe('Claude background helpers through the orchestrator (issue #142)', () => {
@@ -69,6 +69,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
       return () => { signInGate = Promise.resolve(); open() }
     }
     const cli = new FakeClaudeCli()
+    cli.pid = 4242
     cli.reply = (message, process) => {
       const text = process.text(process.inputs.length - 1)
       if (text.includes('Review Builder')) process.emit(roster({ id: 'build-1' }))
@@ -80,6 +81,7 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
       // setup strips every credential the launching shell has, so the account is a fake key set here.
       baseEnv: () => ({ ...process.env, ANTHROPIC_API_KEY: 'sk-ant-api03-fake-local' }),
       query: cli.query,
+      reap: async () => 'ended',
       // A test can hold the sign-in check every turn makes before it pushes its prompt.
       runAuth: vi.fn(async () => {
         await signInGate
@@ -223,9 +225,25 @@ describe('Claude background helpers through the orchestrator (issue #142)', () =
     expect(s.d.engine.listRuns(s.childThread).map((run) => run.source)).not.toContain('provider-continuation')
   })
 
-  it('a model change while background work exists runs on the same process, and the work keeps running', async () => {
+  it.each([
+    { pick: { llmProvider: 'claude-subscription', model: 'opus' }, closesProcess: false },
+    { pick: PI, closesProcess: true }
+  ])('stops a background agent on a model change to $pick.model', async ({ pick, closesProcess }) => {
     const s = await scene()
-    s.d.orch.setThreadModelOverride(s.childThread, { llmProvider: 'claude-subscription', model: 'opus' })
+    const launchedAt = new Date().toISOString()
+    const callId = 'native-helper-call'
+    s.d.orch.getOrCreateSession(s.childThread).messages.push({
+      id: 'native-helper-row', role: 'system', kind: 'mcp_tool_call', timestamp: launchedAt, content: '',
+      activity: { id: 'native-helper-row', kind: 'subagent', callId, toolName: 'Agent', nativeId: 'helper', background: true, status: 'done', summary: 'Running in the background', startedAt: launchedAt }
+    })
+    s.cli.last.emit(taskStarted(callId, 'helper', { is_backgrounded: true }), roster({ id: 'build-1' }, { id: 'helper', type: 'local_agent' }))
+    s.d.orch.setThreadModelOverride(s.childThread, pick)
+    expect(s.cli.last.stoppedTasks).toEqual(closesProcess ? [] : ['helper'])
+    expect(s.cli.last.interrupts).toBe(0)
+    await waitFor(() => s.d.orch.getMessages(s.childThread).find((message) => message.id === 'native-helper-row')?.activity?.status === 'interrupted', 'the helper stop notification')
+    expect(s.cli.last.closed).toBe(closesProcess)
+    expect(s.service.hasBackgroundWork(s.childThread)).toBe(!closesProcess)
+    if (closesProcess) return
     await s.d.orch.send('switch', false, { threadId: s.childThread, clientRequestId: 'switch' })
     expect(s.d.engine.listRuns(s.childThread).some((run) => run.status === 'failed')).toBe(false)
     expect(s.cli.processes).toHaveLength(1)

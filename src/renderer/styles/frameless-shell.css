@@ -54,13 +54,14 @@ html[data-theme] .app :is(.sidebar, .chat-workspace) {
   --an-user-message-bg: color-mix(in srgb, var(--text-primary) 8%, var(--pane-surface));
 }
 
-/* The composer stays a step above the pane (its fill is --ui-raised, which in dark themes is close to the pane). */
-html[data-theme]:not([data-theme='light']) .app :is(.sidebar, .chat-workspace) [data-mousse='composer'] {
+/* The composer stays a step above the pane (its fill is --ui-raised, which in dark themes is close to the pane), and the
+   background-work island above it takes the same fill. */
+html[data-theme]:not([data-theme='light']) .app :is(.sidebar, .chat-workspace) :is([data-mousse='composer'], .bgi) {
   --ui-raised: color-mix(in srgb, #fff 4.5%, var(--pane-surface));
 }
 
 @media (prefers-color-scheme: light) {
-  html[data-theme='system'] .app :is(.sidebar, .chat-workspace) [data-mousse='composer'] {
+  html[data-theme='system'] .app :is(.sidebar, .chat-workspace) :is([data-mousse='composer'], .bgi) {
     --ui-raised: #ffffff;
   }
 }

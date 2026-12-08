@@ -1,29 +1,21 @@
-/** The limits on jobs agents create, which a person sets on the Scheduled page (`scheduled.agentJobMaxActive` and its two siblings). */
+/** The minimum cadence a person sets for jobs agents create or change. */
 export interface AgentJobLimits {
-  /** Active jobs agents may have in a profile at once. */
-  maxActive: number
   /** A job an agent creates or changes never runs more often than this. */
   minIntervalMinutes: number
-  /** A job an agent creates ends after this many days unless a person extends it. */
-  lifetimeDays: number
 }
+
+export const AGENT_JOB_LIMIT_DEFAULTS: Readonly<AgentJobLimits> = { minIntervalMinutes: 1 }
 
 export type AgentJobLimitKey = keyof AgentJobLimits
 
-export const AGENT_JOB_LIMIT_DEFAULTS: Readonly<AgentJobLimits> = { maxActive: 10, minIntervalMinutes: 15, lifetimeDays: 7 }
-
 /** Whole numbers a person may choose, both ends included. */
 export const AGENT_JOB_LIMIT_RANGES: Readonly<Record<AgentJobLimitKey, { readonly min: number; readonly max: number }>> = {
-  maxActive: { min: 1, max: 100 },
   minIntervalMinutes: { min: 1, max: 1440 },
-  lifetimeDays: { min: 1, max: 365 }
 }
 
 /** The `scheduled` setting that holds each limit. */
-export const AGENT_JOB_LIMIT_SETTINGS: Readonly<Record<AgentJobLimitKey, 'agentJobMaxActive' | 'agentJobMinIntervalMinutes' | 'agentJobLifetimeDays'>> = {
-  maxActive: 'agentJobMaxActive',
+export const AGENT_JOB_LIMIT_SETTINGS: Readonly<Record<AgentJobLimitKey, 'agentJobMinIntervalMinutes'>> = {
   minIntervalMinutes: 'agentJobMinIntervalMinutes',
-  lifetimeDays: 'agentJobLifetimeDays'
 }
 
 export function isAgentJobLimit(key: AgentJobLimitKey, value: unknown): value is number {
@@ -37,9 +29,7 @@ export function agentJobLimitOrDefault(key: AgentJobLimitKey, value: unknown): n
 }
 
 const LIMIT_LABELS: Readonly<Record<AgentJobLimitKey, string>> = {
-  maxActive: 'Active jobs agents may have',
   minIntervalMinutes: 'Shortest interval between runs (minutes)',
-  lifetimeDays: 'Days a job an agent creates lasts'
 }
 
 /** What to tell a person whose value is refused: the setting and the range it takes. */

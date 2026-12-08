@@ -65,7 +65,7 @@ export interface WakeDetectorDeps<W extends WaitingWake> {
    * How thread `threadId` stands for the one who set `wake`, for a wake waiting on run `runId`'s end (`wakeThreadState`);
    * undefined when it can't be read here.
    */
-  threadState(wake: W, threadId: string, runId?: string): WakeThreadState | undefined
+  threadState(wake: W, threadId: string, runId?: string, settled?: boolean): WakeThreadState | undefined
   /** A pull request of the person's projects; undefined when none can be read here. */
   pullRequestState(wake: W, repo: string, number: number, fresh?: WakeReadFresh): Promise<WakePullRequestState | { none: true } | { problem: string }> | undefined
   /** An event of the store's own kind (a bot's background command); undefined while it is still to come. */
@@ -179,7 +179,9 @@ export class WakeDetector<W extends WaitingWake> {
    * started. The end of another run of the thread leaves the wake to how its own run stands.
    */
   private threadSeen(wake: W, event: Extract<BotWakeEvent, { kind: 'thread' }>, ended: WakeCheckOnly['ended']): WakeThreadState | undefined {
-    const seen = this.deps.threadState(wake, event.threadId, event.runId)
+    const seen = this.deps.threadState(wake, event.threadId, event.runId, event.on === 'settled')
+    // A wake on the thread being done or archived reads how it stands now: one run's end is not that.
+    if (event.on === 'settled' || event.on === 'archived') return seen
     if (ended && event.runId && ended.runId && ended.runId !== event.runId) return seen
     if (!ended || !seen || (seen.state !== 'running' && seen.state !== 'idle')) return seen
     return { state: 'idle', ...(seen.title ? { title: seen.title } : {}), lastRun: { status: ended.status, ...(ended.endedAt ? { endedAt: ended.endedAt } : {}) } }

@@ -34,6 +34,20 @@ export function takePendingSettingsSection(): string | undefined {
   return section
 }
 
+let pendingProject: string | undefined
+
+export function openProjectSettings(projectId: string): void {
+  pendingProject = projectId
+  openSettingsSection('projects')
+  window.dispatchEvent(new CustomEvent('mousse:settings-project', { detail: projectId }))
+}
+
+export function takePendingSettingsProject(): string | undefined {
+  const project = pendingProject
+  pendingProject = undefined
+  return project
+}
+
 let pendingDevice: string | undefined
 
 /** Opens Settings, Devices, and brings the row of one device (a node id) into view. */

@@ -5,7 +5,7 @@
  * dialogs: Let a device in (how it connects, the code, Allow with a level) and Use another computer (the check
  * before Connect, one way unless "Also let" is ticked, SSH). The daemon is stubbed at `platformRequest`.
  */
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NetEngineDevice, NetEngineRelay, NetEngineStatus } from '../../src/shared/netEngine/local'
@@ -18,6 +18,8 @@ const qr = vi.hoisted(() => ({ text: undefined as string | undefined }))
 vi.mock('jsqr', () => ({ default: () => (qr.text ? { data: qr.text } : null) }))
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
+const { ThisComputerSection } = await import('../../src/renderer/components/netEngine/ThisComputerSection')
+const { takePendingSettingsAnchor, takePendingSettingsSection } = await import('../../src/renderer/lib/settingsNavigation')
 const { AccessAskHost } = await import('../../src/renderer/components/netEngine/AccessAskHost')
 const { CheckStep, UseComputerDialog } = await import('../../src/renderer/components/netEngine/UseComputerDialog')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -236,7 +238,9 @@ const flush = async () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
 }
-const mount = async (element = createElement(EngineDevicesSection)) => {
+/** Settings → Connections: Devices and This computer, as two pages that show the same daemon. */
+const bothPages = () => createElement(Fragment, null, createElement(EngineDevicesSection), createElement(ThisComputerSection))
+const mount = async (element = bothPages()) => {
   await act(async () => root.render(element))
   await flush()
 }
@@ -354,6 +358,26 @@ describe('Settings → Devices, new networking', () => {
     await d.change({ workOnThreads: false })
     expect(toggle()?.getAttribute('aria-checked')).toBe('false')
     expect(host.textContent).toContain('no other device can open or change this device’s threads')
+  })
+
+  it('keeps pairing on Devices, and who can connect and how they reach this computer on This computer', async () => {
+    const workHere = "Let my other devices work on this device's threads"
+    daemon({ workOnThreads: true, reach: { lan: true, tailnet: false, public: [], tunnels: [], wsPort: 47101 } })
+    await mount(createElement(EngineDevicesSection))
+    expect(button(/Let a device in/)).toBeTruthy()
+    expect(host.querySelector('[role="switch"][aria-label="Networking"]')).toBeTruthy()
+    expect(host.querySelector(`[role="switch"][aria-label="${workHere}"]`)).toBeNull()
+    expect(host.querySelector('[data-settings-anchor="devices-engine-reach"]')).toBeNull()
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    await mount(createElement(ThisComputerSection))
+    const heading = host.querySelector('[data-settings-anchor="devices-inbound"]')?.closest('section, .settings-group')
+    expect(heading?.textContent).toContain('Who can connect')
+    expect(host.querySelector(`[role="switch"][aria-label="${workHere}"]`)).toBeTruthy()
+    expect(host.querySelector('[data-settings-anchor="devices-engine-reach"]')).toBeTruthy()
+    expect(button(/Let a device in/)).toBeUndefined()
+    expect(host.querySelector('[role="switch"][aria-label="Networking"]')).toBeNull()
   })
 
   it('says networking is not in a build without the helper, with no switch', async () => {
@@ -759,7 +783,6 @@ describe('Let a device in', () => {
       )
       await mount()
       await click(button(/Let a device in/))
-      await pickAnotherWay()
       expect(document.body.textContent).toContain('Needs networking restarted')
       if (tailnet) expect(button('Turn on')).toBeFalsy()
       else {
@@ -774,13 +797,15 @@ describe('Let a device in', () => {
     }
   })
 
-  it('opens on a link for the nearest ready way, with Pick another way and nothing else around it', async () => {
+  it('makes a Same Wi-Fi link after it is chosen, with Pick another way and nothing else around it', async () => {
     const d = daemon({ features: ['route-readiness', 'invite-way'], sendLink: true }, { 'netEngine.routes.available': () => ways })
     await mount()
     await click(button(/Let a device in/))
     expect(document.querySelector('[role="dialog"] h3')?.textContent).toBe('Let a device in')
     // One way to share without Pair with IP: no tabs.
     expect(tabs()).toEqual([])
+    await click(radio('Same Wi-Fi'))
+    await click(button('Make link'))
     expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
     // The link to copy, its QR code only on request.
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Link"]')?.value).toContain('mousse://pair')
@@ -795,24 +820,29 @@ describe('Let a device in', () => {
   })
 
   it('lists every way with readiness in plain words, turns one on, and goes back to the code', async () => {
+    let tailnet = ways.ways[1]
     const d = daemon(
       { features: ['route-readiness', 'invite-way'] },
-      { 'netEngine.routes.available': () => ways, 'netEngine.routes.config': () => ({}) }
+      {
+        'netEngine.routes.available': () => ({ ways: [ways.ways[0], tailnet, ways.ways[2]] }),
+        'netEngine.routes.config': () => {
+          tailnet = { way: 'tailnet', state: 'ready', reason: '', routes: ['tcp://100.84.12.7:47100'] }
+          return {}
+        }
+      }
     )
     await mount()
     await click(button(/Let a device in/))
-    await pickAnotherWay()
     expect(document.body.textContent).toContain('How will it connect?')
     const choice = (label: string) =>
       [...document.querySelectorAll<HTMLElement>('[role="radio"]')].find((row) => row.textContent?.startsWith(label))
-    // Nearest first; the ready one is picked, with a background, and the others say why.
+    // Nearest first, with readiness shown for each way.
     expect([...document.querySelectorAll<HTMLElement>('[role="radio"] .engine-choice-label')].map((item) => item.textContent)).toEqual([
       'Same Wi-Fi',
       'Tailscale',
       'Cloudflare Tunnel'
     ])
-    expect(choice('Same Wi-Fi')!.getAttribute('aria-checked')).toBe('true')
-    expect(choice('Same Wi-Fi')!.classList.contains('selected')).toBe(true)
+    expect(choice('Same Wi-Fi')!.getAttribute('aria-checked')).toBe('false')
     // Its name, and under it the success dot before its status.
     const ready = choice('Same Wi-Fi')!.querySelector('.engine-choice-hint')!
     expect(ready.textContent).toBe('Ready')
@@ -825,12 +855,10 @@ describe('Let a device in', () => {
     await click(button('Turn on'))
     expect(d.called('netEngine.routes.config')).toEqual([{ tailnet: true }])
 
-    // The link that showed stays open; Make link for the same way shows it again.
-    expect(d.called('netEngine.invite.cancel')).toEqual([])
-    expect(button('Make link')!.classList.contains('ui-btn-primary')).toBe(true)
+    expect(choice('Tailscale')?.getAttribute('aria-checked')).toBe('true')
     await click(button('Make link'))
-    expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
-    expect(document.querySelector('input[aria-label="Link"]')).toBeTruthy()
+    expect(d.called('netEngine.invite')).toEqual([{ way: 'tailnet' }])
+    expect(wayRow()?.textContent).toContain('Connects over Tailscale')
 
     // Back from the list returns to the link too.
     await pickAnotherWay()
@@ -850,16 +878,18 @@ describe('Let a device in', () => {
     expect(d.called('netEngine.invite')).toEqual([])
   })
 
-  it('makes a link for another way picked, and the one shown stays open', async () => {
+  it('makes a Tailscale link from the first selection, with no Same Wi-Fi invitation', async () => {
     const both = { ways: [ways.ways[2], { way: 'tailnet', state: 'ready', routes: ['tcp://100.84.12.7:47100'] }] }
     const d = daemon({ features: ['route-readiness', 'invite-way'] }, { 'netEngine.routes.available': () => both })
     await mount()
     await click(button(/Let a device in/))
-    await pickAnotherWay()
+    expect(d.called('netEngine.invite')).toEqual([])
+    expect(button('Make link')?.disabled).toBe(true)
     await click(radio('Tailscale'))
+    expect(radio('Tailscale')?.getAttribute('aria-checked')).toBe('true')
     await click(button('Make link'))
-    expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }, { way: 'tailnet' }])
-    expect(d.called('netEngine.invite.cancel')).toEqual([])
+    expect(d.called('netEngine.invite')).toEqual([{ way: 'tailnet' }])
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Link"]')?.value).toContain('mousse://pair')
     expect(wayRow()?.textContent).toContain('Connects over Tailscale')
   })
 
@@ -874,15 +904,16 @@ describe('Let a device in', () => {
     expect(button('Pick another way')).toBeUndefined()
   })
 
-  it('opened while networking starts, waits for the ways, then makes a code for the nearest ready one', async () => {
+  it('waits for networking to start, then asks how the device will connect', async () => {
     // A starting helper has not said what it offers yet.
     const d = daemon({ helper: { state: 'starting' } }, { 'netEngine.routes.available': () => ways })
     await mount()
     await click(button(/Let a device in/))
     expect(d.called('netEngine.invite')).toEqual([])
     await d.change({ helper: { state: 'running' }, features: ['route-readiness', 'invite-way'] })
-    expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
-    expect(wayRow()?.textContent).toContain('Same Wi-Fi')
+    expect(radio('Same Wi-Fi')).toBeTruthy()
+    expect(button('Make link')?.disabled).toBe(true)
+    expect(d.called('netEngine.invite')).toEqual([])
   })
 
   it('asks Allow with Work on threads picked, sends the level with Allow, and says it can use this computer', async () => {
@@ -1198,9 +1229,7 @@ describe('routes (1b §1.3, §1.5)', () => {
     )
     await mount()
     await click(button(/Let a device in/))
-    // It opens on a code for the same network; the tunnel is set up from the list of ways.
-    expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
-    await pickAnotherWay()
+    expect(d.called('netEngine.invite')).toEqual([])
     await click(radio('Cloudflare Tunnel')!.querySelector<HTMLButtonElement>('button')!)
     // The setup is a step of the dialog: the tunnel on the owner's own domain is picked.
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Cloudflare Tunnel')
@@ -1220,8 +1249,7 @@ describe('routes (1b §1.3, §1.5)', () => {
         expect(button('Cancel')).toBeTruthy()
       }
     }
-    // Only the first link, still open after the dialog closed.
-    expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
+    expect(d.called('netEngine.invite')).toEqual([])
     expect(d.called('netEngine.invite.cancel')).toEqual([])
 
     // The tunnel is published: the helper reports the tunnel way ready.
@@ -1275,6 +1303,9 @@ describe('routes (1b §1.3, §1.5)', () => {
     await click(button('Paste address'))
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(d.called('netEngine.cloudflare.connect')).toEqual([])
+    // Reach this computer is on This computer, so Settings opens there with it in view.
+    expect(takePendingSettingsSection()).toBe('this-computer')
+    expect(takePendingSettingsAnchor()).toBe('devices-engine-reach')
   })
 
   it('forgets a Cloudflare connection in one click', async () => {
@@ -1444,7 +1475,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     try {
       daemon({ relays: { available: true, list: [relay({ state: 'retrying', reason: 'relay_new_thing', retryAt: Date.now() + 5_000 })] } })
-      await act(async () => root.render(createElement(EngineDevicesSection)))
+      await act(async () => root.render(bothPages()))
       for (let i = 0; i < 6; i++) await act(async () => { await vi.advanceTimersByTimeAsync(0) })
       expect(relayRow('relay.example.net:443')?.textContent).toContain('Retrying at ')
       // A reason with no words in the app shows a fixed line, never the helper's word.
@@ -1463,7 +1494,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     try {
       daemon({ relays: { available: true, list: [relay({ chainFull: true, chainFullUntil: Date.now() + 60_000 })] } })
-      await act(async () => root.render(createElement(EngineDevicesSection)))
+      await act(async () => root.render(bothPages()))
       for (let i = 0; i < 6; i++) await act(async () => { await vi.advanceTimersByTimeAsync(0) })
       expect(relayRow('relay.example.net:443')?.textContent).toContain('Too many key changes. Try again after ')
       expect(button('New relay key')?.disabled).toBe(true)
@@ -1724,5 +1755,99 @@ describe('the other direction of a one-way pairing', () => {
     await d.change({ accessAsks: [{ node: 'n1', request: 'r2', name: 'Studio' }] })
     await click(button('Not now'))
     expect(d.called('netEngine.access.answer').at(-1)).toEqual({ node: 'n1', request: 'r2', yes: false })
+  })
+})
+
+describe('Settings → Devices, a name on this computer only', () => {
+  /** The daemon keeps the nicknames and lists each device under its nickname, its own name beside it. */
+  function withNicknames(devices: NetEngineDevice[]) {
+    const names: { self?: string; nodes: Record<string, string> } = { nodes: {} }
+    const listed = () =>
+      devices.map((item) => (names.nodes[item.node] ? { ...item, name: names.nodes[item.node]!, realName: item.name } : item))
+    const d = daemon(
+      { devices: listed() },
+      {
+        'bridge.nickname': ({ node, name }: { node: string; name: string | null }) => {
+          if (node === 'self') names.self = name ?? undefined
+          else if (name) names.nodes[node] = name
+          else delete names.nodes[node]
+          d.state.status = { ...d.state.status, devices: listed() }
+          return names
+        },
+        'bridge.nicknames': () => names
+      }
+    )
+    return d
+  }
+  const press = async (input: HTMLInputElement, key: string) => {
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+    })
+    await flush()
+  }
+  const field = () => host.querySelector<HTMLInputElement>('input.device-nickname-input')!
+
+  it('renames a device from its detail, shows the new name in the list, and goes back to its own name', async () => {
+    const d = withNicknames([device({ node: 'n1' })])
+    await mount()
+    await choose('Studio')
+    await click(button('Rename Studio on this computer'))
+    await type(field(), 'Render box')
+    await press(field(), 'Enter')
+    expect(d.called('bridge.nickname')).toEqual([{ node: 'n1', name: 'Render box' }])
+    expect(rowText('n1')).toContain('Render box')
+    expect(field()).toBeNull()
+
+    await click(button('Use its own name, Studio'))
+    expect(d.called('bridge.nickname').at(-1)).toEqual({ node: 'n1', name: null })
+    expect(rowText('n1')).toContain('Studio')
+    expect(button('Use its own name, Studio')).toBeUndefined()
+  })
+
+  it('says so when going back to its own name fails', async () => {
+    const d = withNicknames([device({ node: 'n1' })])
+    await mount()
+    await choose('Studio')
+    await click(button('Rename Studio on this computer'))
+    await type(field(), 'Render box')
+    await press(field(), 'Enter')
+    const request = (window as unknown as { mousse: { platformRequest: { request: (m: string, p: unknown) => Promise<unknown> } } }).mousse.platformRequest
+    const real = request.request
+    request.request = async (method, params) => {
+      if (method === 'bridge.nickname') throw new Error('Could not save the name')
+      return real(method, params)
+    }
+    await click(button('Use its own name, Studio'))
+    expect(host.querySelector('[role="alert"].device-nickname-error')?.textContent).toBe('Could not save the name')
+  })
+
+  it('cancels with Escape, saving nothing', async () => {
+    const d = withNicknames([device({ node: 'n1' })])
+    await mount()
+    await choose('Studio')
+    await click(button('Rename Studio on this computer'))
+    await type(field(), 'Render box')
+    await press(field(), 'Escape')
+    expect(d.called('bridge.nickname')).toEqual([])
+    expect(rowText('n1')).toContain('Studio')
+  })
+
+  it('renames this computer on This computer, which the whole window then calls by that name, and an empty name goes back', async () => {
+    useAppStore.setState({ appInfo: null, selfNickname: undefined })
+    useAppStore.getState().setAppInfo({ platform: 'win32', repoRoot: '', llmProvider: 'x', deviceName: 'DESK-PC' })
+    const d = withNicknames([])
+    await mount(createElement(ThisComputerSection))
+    await click(button('Rename DESK-PC on this computer'))
+    await type(field(), 'Home PC')
+    await click(button('Save name'))
+    expect(d.called('bridge.nickname')).toEqual([{ node: 'self', name: 'Home PC' }])
+    expect(useAppStore.getState().appInfo?.deviceName).toBe('Home PC')
+    expect(useAppStore.getState().appInfo?.realDeviceName).toBe('DESK-PC')
+
+    await click(button('Rename Home PC on this computer'))
+    await type(field(), '  ')
+    await click(button('Save name'))
+    expect(d.called('bridge.nickname').at(-1)).toEqual({ node: 'self', name: null })
+    expect(useAppStore.getState().appInfo?.deviceName).toBe('DESK-PC')
   })
 })

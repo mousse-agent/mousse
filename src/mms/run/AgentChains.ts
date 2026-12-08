@@ -4,10 +4,28 @@ import { stableStringify } from './json'
 import type { RunStore } from './RunStore'
 
 /**
- * The messages one chain may send before a person decides whether it goes on (issue #1442). Every participant counts
- * against it, at any depth and in any order. A person's message in the chain, or Continue on its hold, renews it.
+ * How far one chain of agent messages goes without a person (issue #1442, Settings → Agents → Guardrails). Every
+ * participant counts, at any depth and in any order; a person's message in the chain, or Continue on its hold, starts the
+ * count again. `nudgeAt`: at that many messages, and each time as many again, the sender is reminded to check that it is
+ * not looping; nothing waits. `pauseAt`: at that many, the chain's next message waits for the person's Continue or Stop.
+ * 0 turns either off. By default nothing pauses: a chain is only nudged.
  */
-export const CHAIN_BUDGET = 12
+export interface ChainLimits {
+  nudgeAt: number
+  pauseAt: number
+}
+
+export const DEFAULT_CHAIN_LIMITS: ChainLimits = { nudgeAt: 50, pauseAt: 0 }
+
+/** Whether the chain's `used`th message since a person is one its sender is nudged at (`ChainLimits.nudgeAt`). */
+export function chainNudgeDue(used: number, nudgeAt: number): boolean {
+  return nudgeAt > 0 && used > 0 && used % nudgeAt === 0
+}
+
+/** The nudge its sender reads in the send's result: nothing was held, only a reminder to check for a loop. */
+export function chainNudgeNote(used: number): string {
+  return `This chain of agent messages has now sent ${used} messages without a word from a person. Nothing was held and the message went. Check whether you are looping (the same ask or answer going back and forth, or work that is not moving); if you are stuck, wrap up and tell the person where things stand.`
+}
 
 /**
  * The receipt of a repeat that joined the first copy of its message (issue #2044): its key replays that copy's request
@@ -72,7 +90,7 @@ export interface ChainMessage {
 }
 
 export type ChainAdmission =
-  | { status: 'go'; chainId: string; seq: number }
+  | { status: 'go'; chainId: string; seq: number; nudge?: number }
   | { status: 'held'; chainId: string; hold: ChainHoldRecord; replayed: boolean; joined?: true }
 
 /** The chain a run's messages belong to: the one its run carries, or for a run nothing carried on, its own. */
@@ -85,7 +103,29 @@ export function chainIdOf(store: RunStore, runId: string): string {
  * budget. While a chain holds anything, its later messages wait behind it, so one decision covers them all.
  */
 export class AgentChains {
+  private limitsOf: () => ChainLimits = () => DEFAULT_CHAIN_LIMITS
+
   constructor(private readonly store: RunStore) {}
+
+  /** Where the limits come from: the profile's settings, read at each message, so a change applies at once. */
+  useLimits(limits: () => ChainLimits): void {
+    this.limitsOf = limits
+  }
+
+  /** The limits now: a broken source reads as the defaults. */
+  limits(): ChainLimits {
+    try {
+      return this.limitsOf()
+    } catch {
+      return DEFAULT_CHAIN_LIMITS
+    }
+  }
+
+  /** Whether a chain that has sent `used` messages since a person waits for one now: never while pausing is off. */
+  paused(used: number): boolean {
+    const { pauseAt } = this.limits()
+    return pauseAt > 0 && used >= pauseAt
+  }
 
   get(chainId: string): AgentChainRecord | null {
     const row = this.db.statement('SELECT * FROM agent_chains WHERE chain_id = ?').get(chainId)
@@ -153,9 +193,10 @@ export class AgentChains {
   }
 
   /**
-   * One more message of the chain. Under the budget, with nothing held, it goes and is counted. Otherwise a holdable
-   * message is kept (a retry of the same request finds its hold) and one that cannot wait throws `ChainBudgetReached`.
-   * The same message as one the chain holds joins that hold (`sameAs`).
+   * One more message of the chain. Under the pause limit (or with pausing off), with nothing held, it goes and is
+   * counted, and `nudge` says when its sender is due a reminder (`ChainLimits.nudgeAt`). Otherwise a holdable message
+   * is kept (a retry of the same request finds its hold) and one that cannot wait throws `ChainBudgetReached`. The same
+   * message as one the chain holds joins that hold (`sameAs`).
    */
   admit(message: ChainMessage): ChainAdmission {
     return this.db.transaction((): ChainAdmission => {
@@ -164,7 +205,10 @@ export class AgentChains {
       if (message.remote && !message.remote.over && !this.get(message.chainId)) return { status: 'go', chainId: message.chainId, seq: 0 }
       const chain = this.ensure(message.chainId, message.senderThreadId, message.remote?.rootThreadId)
       const held = this.heldFor(chain.chainId)
-      if (chain.used < CHAIN_BUDGET && !held.length) return { status: 'go', chainId: chain.chainId, seq: this.count(chain.chainId) }
+      if (!this.paused(chain.used) && !held.length) {
+        const seq = this.count(chain.chainId)
+        return { status: 'go', chainId: chain.chainId, seq, ...(chainNudgeDue(seq, this.limits().nudgeAt) ? { nudge: seq } : {}) }
+      }
       if (message.holdable === false) throw new ChainBudgetReached()
       const same = message.sameAs && held.find((hold) => message.sameAs!.matches(hold))
       if (same) {
@@ -195,7 +239,7 @@ export class AgentChains {
   /** Throws `ChainBudgetReached`, counting nothing, when the chain could not send one more message now. */
   assertOpen(chainId: string): void {
     const chain = this.get(chainId)
-    if (chain && (chain.used >= CHAIN_BUDGET || this.heldFor(chainId).length)) throw new ChainBudgetReached()
+    if (chain && (this.paused(chain.used) || this.heldFor(chainId).length)) throw new ChainBudgetReached()
   }
 
   /** Counts one message past any hold: one Continue sends. Returns its place in the budget. */
@@ -232,13 +276,13 @@ export class AgentChains {
     return Number(changed.changes) === 1
   }
 
-  /** The chain's record, made when missing. A remote sender's (`remoteRoot`) starts at its budget, on that thread. */
+  /** The chain's record, made when missing. A remote sender's (`remoteRoot`) starts at the pause limit, on that thread. */
   private ensure(chainId: string, senderThreadId: string, remoteRoot?: string): AgentChainRecord {
     const existing = this.get(chainId)
     if (existing) return existing
     const rootRunId = chainId.startsWith('chain:') ? chainId.slice('chain:'.length) : chainId
     const rootThreadId = remoteRoot ?? this.store.getRun(rootRunId)?.threadId ?? senderThreadId
-    const used = remoteRoot ? CHAIN_BUDGET : 0
+    const used = remoteRoot ? this.limits().pauseAt : 0
     const at = this.now()
     this.db
       .statement('INSERT INTO agent_chains(chain_id, root_thread_id, root_run_id, used, total, budget_started_at, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)')
@@ -263,7 +307,7 @@ export function holdAsksNotify(hold: ChainHoldRecord): boolean {
 
 /** What its sender is told of a held message the person answered (`outcome`), with where it was going and how it began. */
 export function holdOutcomeNote(target: string, outcome: string, text: string): string {
-  return `Your message to ${target} was held when its chain of agent messages reached ${CHAIN_BUDGET}. ${outcome} It began: "${text.length > 300 ? `${text.slice(0, 300)}…` : text}"`
+  return `Your message to ${target} was held when its chain of agent messages reached its pause limit. ${outcome} It began: "${text.length > 300 ? `${text.slice(0, 300)}…` : text}"`
 }
 
 /** A message kept at its chain's budget, as its sender learns of it. */
@@ -281,7 +325,7 @@ export interface HeldMessage {
 /** The send stopped at the chain's budget: the message is held, not refused. */
 export class AgentMessageHeld extends Error {
   constructor(readonly held: HeldMessage) {
-    super(`Not sent yet: this chain of agent messages reached ${CHAIN_BUDGET} without a person in between, so the message is kept for the person to Continue or Stop. Nothing was dropped. End your turn; do not send it again.`)
+    super(`Not sent yet: this chain of agent messages reached its pause limit without a person in between, so the message is kept for the person to Continue or Stop. Nothing was dropped. End your turn; do not send it again.`)
   }
 }
 
@@ -296,7 +340,7 @@ export function isAgentMessageHeld(error: unknown): error is AgentMessageHeld {
 export class ChainBudgetReached extends Error {
   readonly code = 'agent_hops_exceeded'
   constructor() {
-    super(`This chain of agent messages reached ${CHAIN_BUDGET} without a person in between; a person decides whether it goes on. End your turn and let a person reply.`)
+    super('This chain of agent messages reached its pause limit without a person in between; a person decides whether it goes on. End your turn and let a person reply.')
   }
 }
 

@@ -4,6 +4,7 @@ import { botGroupTime } from './messageGroups'
 import { askNoticeText } from '../../../shared/bots/personal/askText'
 import type { BotChatCard, BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
+import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 
 /**
  * How a bot's chat reads as a messenger: what the renderer infers from the chat's rows alone (`bot_messages`), with
@@ -20,6 +21,11 @@ export function isNotePassed(chip: BotChip): boolean {
   return chip.icon === 'think' && (chip.text === 'passed on your note' || chip.text === 'noted')
 }
 
+/** A chip of a memory the reply saved ("remembered …"), which shows as a "Saved to memory" tag under its bubble. */
+export function savedMemory(chip: BotChip): boolean {
+  return chip.icon === 'memory' && chip.text.startsWith('remembered')
+}
+
 /** The title of handed-off work, without the model a chip may add ("Vacuum comparison · Opus 5.5"). */
 function workTitle(chip: BotChip): string {
   return chip.highlight!.split(' · ')[0]!
@@ -27,20 +33,20 @@ function workTitle(chip: BotChip): string {
 
 /**
  * What a bot's message did with work, which the chat also shows outside its steps: the work it started (a 👍 on the
- * owner's message and a quiet line, "alpha started System check"), whether it noted something for work ("Noted" under
- * the owner's message), and `only`: the message has nothing but those chips (no words, nothing else on it), so it shows
- * no bubble. A reply with any words always stays a message: a reaction never carries it. `details`: those chips' own
- * hover text (the model of work on a model of its own, the job a note is for), kept on what stands in for them. Null for
- * a message that did neither.
+ * owner's message; the work's live bubble, then its report, say the rest), whether it noted something for work ("Noted"
+ * under the owner's message), and `only`: the message has no words and nothing else on it but its steps (a memory it
+ * saved counts as something), so it shows no bubble: a bubble of steps alone reads as an empty reply. A reply with any
+ * words always stays a message: a reaction never carries it. `details`: those chips' own hover text (the model of work
+ * on a model of its own, the job a note is for), kept on the mark. Null for a message that did neither.
  */
 export function workSignalsOf(message: BotChatMessage): { titles: string[]; queued: boolean; noted: boolean; only: boolean; details: string[] } | null {
   if (message.author !== 'bot') return null
   const starts = message.chips.filter(isWorkStart)
   const noted = message.chips.some(isNotePassed)
   if (!starts.length && !noted) return null
+  // A memory it saved keeps the message: its "Saved to memory" tag hangs off it.
   const only = message.kind === 'text' && !message.text.trim() && !message.ask && !message.error && !message.question &&
-    !message.attachments?.length && !message.cards?.length && !message.applets?.length &&
-    message.chips.every((chip) => isWorkStart(chip) || isNotePassed(chip))
+    !message.attachments?.length && !message.cards?.length && !message.applets?.length && !message.chips.some(savedMemory)
   const details = message.chips.filter((chip) => isWorkStart(chip) || isNotePassed(chip)).flatMap((chip) => (chip.title ? [chip.title] : []))
   return { titles: starts.map(workTitle), queued: starts.length > 0 && starts.every((chip) => chip.text === 'will start'), noted, only, details }
 }
@@ -77,13 +83,39 @@ const noteRow = (note: BotWindowLine): BotChatRow => (note.cut
   ? { kind: 'system', id: note.id, at: note.at, text: note.text, cut: true }
   : { kind: 'system', id: note.id, at: note.at, text: note.text, note: note.error ? 'error' : 'info' })
 
+/** Who sent a message in a run: another of the owner's bots (`botId`, as `botMessageFrom` has it), or an agent thread (`threadId`). */
+export interface BotExchangeSender { name: string; botId?: string; threadId?: string }
+
 /**
- * A run of messages the owner's other bots sent this bot, one after another (`botMessageFrom`), which the chat folds
- * behind one quiet line ("Coxy sent 2 messages") so they don't crowd out the owner's own conversation. `id`: its first
- * message's id, which stays as the run grows; `start` and `end`: its rows (`end` exclusive); `senders`: each bot once,
- * in the order they first wrote.
+ * A run of messages the owner's other bots or agent threads sent this bot, one after another (`botMessageFrom`,
+ * `fromThread`), which the chat folds behind one quiet line ("Coxy sent 2 messages") so they don't crowd out the
+ * owner's own conversation. `id`: its first message's id, which stays as the run grows; `start` and `end`: its rows
+ * (`end` exclusive); `senders`: each sender once, in the order they first wrote.
  */
-export interface BotExchange { id: string; start: number; end: number; senders: BotMessageFrom[] }
+export interface BotExchange { id: string; start: number; end: number; senders: BotExchangeSender[] }
+
+/** The sender of a row another bot or an agent thread sent this bot, else undefined. */
+function exchangeSender(row: BotChatRow): BotExchangeSender | undefined {
+  if (row.kind !== 'message') return undefined
+  const { message } = row
+  const from: BotMessageFrom | undefined = message.author === 'bot' ? botMessageFrom(message) : undefined
+  if (from) return { name: from.name, ...(from.botId ? { botId: from.botId } : {}) }
+  // Only a message an agent thread sent the bot (`thread_send` to it): the report of the bot's own work is its reply to
+  // the owner, and a question from work waits on them, so neither folds.
+  const thread = threadMessageRow(message) ? message.fromThread : undefined
+  return thread ? { name: thread.title?.trim() || 'A thread', threadId: thread.threadId } : undefined
+}
+
+/**
+ * The agent thread a bubble names above its words: the thread that sent the bot a message, or that asks the owner a
+ * question. The report of the bot's own work names none: the bot did that work, so it reads as the bot's reply.
+ */
+export function threadSenderOf(message: BotChatMessage): BotChatMessage['fromThread'] | NonNullable<BotChatMessage['question']>['thread'] {
+  return message.kind === 'run_report' ? undefined : message.fromThread ?? message.question?.thread
+}
+
+/** A row an agent thread's message to the bot left (`BotEngine.threadMessage`): `bm_wake_threadmsg_<thread>_<turn>`. */
+const threadMessageRow = (message: BotChatMessage) => message.kind === 'text' && message.id.startsWith(`${WAKE_LINE_PREFIX}threadmsg_`)
 
 /**
  * The runs of other bots' messages among `rows`. Any other row ends a run (the bot's reply, the owner's message, a
@@ -94,7 +126,7 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
   const runs: BotExchange[] = []
   let run: BotExchange | undefined
   rows.forEach((row, index) => {
-    const from = row.kind === 'message' && row.message.author === 'bot' ? botMessageFrom(row.message) : undefined
+    const from = exchangeSender(row)
     if (!from) { run = undefined; return }
     if (run && !days[index]?.day) {
       run.end = index + 1
@@ -107,8 +139,10 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
   return runs
 }
 
-/** One bot, by its id when both rows keep it, else by the name each holds. */
-const sameSender = (a: BotMessageFrom, b: BotMessageFrom) => (a.botId && b.botId ? a.botId === b.botId : a.name === b.name)
+/** One thread by its id; one bot by its id when both rows keep it, else by the name each holds. */
+const sameSender = (a: BotExchangeSender, b: BotExchangeSender) => (a.threadId || b.threadId
+  ? a.threadId === b.threadId
+  : a.botId && b.botId ? a.botId === b.botId : a.name === b.name)
 
 /** The quiet line an answer the owner tapped leaves in place of their bubble: "You answered “Flat B”". */
 export function tappedAnswerLine(label: string): string {
@@ -141,16 +175,35 @@ export function resumedWorkLine(botName: string, item: Pick<BotWorkItem, 'title'
 }
 
 /**
+ * Whether work the owner asked for shows its live bubble in the chat (`forOwner`): while it runs, waits its turn, waits
+ * for the internet or for the owner's answer, or is held. Work that waits for a time or an event (`wait`) may wait for
+ * hours, so it shows none: the header's list has it.
+ */
+export function workBubbleShown(item: BotWorkItem): boolean {
+  return Boolean(item.forOwner) && !item.wait
+}
+
+/**
+ * The one line in a work's live bubble, replaced in place as the work goes on: the work's own words of what it does now
+ * (`status`), else its live step in plain words (`chip`, as `stepText` words it), else "Working on <title>". While it
+ * can't go on: "Waiting on your answer" (or the held action it waits on), "Starting soon", "Waiting for internet",
+ * "Held for now"; `waiting` then, and the dots stand still.
+ */
+export function workBubbleLine(item: Pick<BotWorkItem, 'title' | 'status' | 'waitsFor' | 'detail'>, chip: BotChip | undefined, status: string | undefined): { text: string; waiting?: true } {
+  if (item.status === 'queued') return { text: 'Starting soon', waiting: true }
+  if (item.status === 'waiting_for_internet') return { text: 'Waiting for internet', waiting: true }
+  if (item.status === 'paused') return { text: item.waitsFor === 'answer' ? item.detail ? `Waiting on you · ${item.detail}` : 'Waiting on your answer' : 'Held for now', waiting: true }
+  const own = status?.trim()
+  if (own) return { text: own }
+  if (chip) return { text: stepText(chip) }
+  return { text: `Working on ${item.title}` }
+}
+
+/**
  * What a bot's handling left on an owner's message: a 👍 for work it started, "Noted" for a note; `title`: the note's
  * hover text (the job a note is for). The 👍's hover text only says who reacted; the reply's words never move here.
  */
 export interface OwnerMarks { reaction?: string; passedOn?: boolean; title?: string }
-
-/** "alpha started System check", "alpha started A and B". */
-function startedLine(botName: string, titles: readonly string[], queued: boolean): string {
-  const named = titles.length > 2 ? `${titles.slice(0, -1).join(', ')} and ${titles.at(-1)}` : titles.join(' and ')
-  return `${botName} ${queued ? 'will start' : 'started'} ${named}`
-}
 
 /**
  * A bot's message that says nothing but its ask ("Plusy wants to run commands.", `askNoticeText`): a second ask of a
@@ -175,12 +228,12 @@ export function watcherInSteps(card: BotChatCard, hidden?: ReadonlySet<string>):
 }
 
 /**
- * The transcript's rows: each message, with the work a reply started as its own quiet line before it (the reply's
- * bubble left out only when it has no words), each answered ask followed by its line, and each answer the owner tapped
- * to a question as a quiet line where their bubble would be (its hover text the question). `marks` holds what replies
- * left on the owner's messages: the 👍 of started work and "Noted" of a note, on the message the reply answers, else the
- * owner's last message before it. A line's and a mark's hover text is the chips' own hover text (the model of the work,
- * the job a note is for), so nothing a chip said is lost; a reply's words always show in its own bubble.
+ * The transcript's rows: each message (a reply that only started work, with no words, left out: the work's live bubble
+ * and then its report stand for it), each answered ask followed by its line, and each answer the owner tapped to a
+ * question as a quiet line where their bubble would be (its hover text the question). `marks` holds what replies left on
+ * the owner's messages: the 👍 of started work and "Noted" of a note, on the message the reply answers, else the owner's
+ * last message before it. A mark's hover text is the chips' own hover text (the model of the work, the job a note is
+ * for), so nothing a chip said is lost; a reply's words always show in its own bubble.
  */
 export function chatRows(messages: readonly BotChatMessage[], botName: string, answerTip?: (message: BotChatMessage) => string | undefined, hiddenWatchers?: ReadonlySet<string>): { rows: BotChatRow[]; marks: Map<string, OwnerMarks> } {
   const rows: BotChatRow[] = []
@@ -258,7 +311,6 @@ export function chatRows(messages: readonly BotChatMessage[], botName: string, a
         if (tip) mark.title = tip
         marks.set(target, mark)
       }
-      if (signals.titles.length) rows.push({ kind: 'system', id: `${message.id}:started`, at: message.at, text: startedLine(botName, signals.titles, signals.queued), ...(tip ? { title: tip } : {}) })
       if (signals.only) continue
     }
     // A message that is only an ask shows the ask alone, as on a reply; once answered, only the line the answer leaves.
@@ -302,8 +354,18 @@ export function botDoingLine(now: { status?: string }): { text: string; own?: tr
   return now.status ? { text: now.status, own: true } : { text: '', idle: true }
 }
 
-/** What the header says under the bot's name, and how it reads. `lead`: the work the line names, whose activity the sticker shows. */
-export type BotPresence = { kind: 'typing' | 'busy' | 'free' | 'offline' | 'paused'; text: string; lead?: BotWorkItem }
+/**
+ * What the header says under the bot's name, and how it reads. `lead`: the work the line names, whose activity the
+ * sticker shows. `short`: the same line without what the work is doing ("System check +1"), for a narrow row.
+ */
+export type BotPresence = { kind: 'typing' | 'busy' | 'free' | 'offline' | 'paused'; text: string; short?: string; lead?: BotWorkItem }
+
+/** What a piece of work is doing, in a word or two before its title: "working", "waiting on you", "starting". */
+export function workState(item: Pick<BotWorkItem, 'status' | 'waitsFor' | 'wait'>): string {
+  if (item.status === 'queued') return 'starting'
+  if (item.status === 'paused') return item.waitsFor === 'answer' ? 'waiting on you' : item.wait ? 'waiting' : 'held'
+  return 'working'
+}
 
 /** The work the header names: the one running longest, else the first that waits. */
 export function leadWork(work: readonly BotWorkItem[]): BotWorkItem | undefined {
@@ -313,8 +375,9 @@ export function leadWork(work: readonly BotWorkItem[]): BotWorkItem | undefined 
 }
 
 /**
- * The bot's presence under its name: "typing…" while its chat turn writes, "System check +1" while work runs or waits
- * (the work running longest, and how many more, threads it manages included; never "+0"), "Managing Dictation mock-ups"
+ * The bot's presence under its name: "typing…" while its chat turn writes, "working · System check +1" while work runs
+ * or waits (what the work running longest is doing, its title, and how many more, threads it manages included; never
+ * "+0": "waiting on you · …" while it waits on the owner's answer, "starting · …" while it waits its turn), "Managing Dictation mock-ups"
  * or "Managing 2 threads" while only threads it started still work, "paused", "waiting for internet", and "free"
  * otherwise. Threads that ended, sit idle or are on hold for the owner are listed but never make it busy. Typing wins
  * over work; the line still opens the list.
@@ -329,7 +392,8 @@ export function presenceOf(bot: Pick<BotSummary, 'state' | 'work' | 'threads' | 
   const lead = leadWork(work)
   if (lead) {
     const more = work.length - 1 + threads.length + watchers.length
-    return { kind: 'busy', text: more > 0 ? `${lead.title} +${more}` : lead.title, lead }
+    const short = more > 0 ? `${lead.title} +${more}` : lead.title
+    return { kind: 'busy', text: `${workState(lead)} · ${short}`, short, lead }
   }
   const more = watchers.length ? ` +${watchers.length}` : ''
   if (threads.length === 1) return { kind: 'busy', text: `Managing ${threads[0]!.title}${more}` }
@@ -381,7 +445,7 @@ export function botRowLine(bot: Pick<BotSummary, 'state' | 'stateText' | 'needsO
   const presence = presenceOf(bot, { typing: Boolean(bot.chat) && !offline, offline })
   if (presence.kind === 'offline') return line('idle', 'Waiting for internet')
   if (presence.kind === 'typing') return line('working', 'Typing…')
-  if (presence.kind === 'busy') return line('working', presence.text)
+  if (presence.kind === 'busy') return line('working', presence.short ?? presence.text)
   if (bot.state === 'working') return line('working', bot.stateText || 'Working…')
   if (presence.text !== 'free') return line('idle', presence.text)
   return line('idle', 'Idle', true)

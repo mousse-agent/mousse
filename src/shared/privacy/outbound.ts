@@ -152,7 +152,6 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: [
       'src/mms/harness/claude/apiKey.ts',
       'src/mms/harness/chatgpt/discovery.ts',
-      'src/mms/harness/grok/directOneShot.ts',
       'src/mms/providers/ProviderAuthService.ts',
       'src/mms/providers/vercelGatewayCredits.ts',
       'src/mms/providers/xaiBilling.ts'

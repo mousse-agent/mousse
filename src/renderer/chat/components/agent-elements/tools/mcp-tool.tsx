@@ -198,8 +198,8 @@ export const McpTool = memo(function McpTool({
   const mousseTool = mousseToolOf(part.type);
   const mousse = useMemo(() => {
     if (cua) return cua.labels;
-    return mousseTool ? mousseToolLabels(mousseTool) : null;
-  }, [cua, mousseTool]);
+    return mousseTool ? mousseToolLabels(mousseTool, part.input) : null;
+  }, [cua, mousseTool, part.input]);
 
   const title = useMemo(() => {
     if (mousse) return isPending ? mousse.running : failed ? mousse.failed : mousse.done;

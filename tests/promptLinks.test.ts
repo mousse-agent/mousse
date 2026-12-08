@@ -8,6 +8,16 @@ import { searchableParts } from '../src/renderer/chat/components/agent-elements/
 const pr = 'https://github.com/acme/app/pull/35130'
 
 describe('promptSegments', () => {
+  it("splits out a bot's tag as a link, so the bubble draws it as the bot's chip", () => {
+    expect(promptSegments('send issue to [@alpha](mousse://bot/bot-8f8fe6503ab3) now')).toEqual([
+      { kind: 'text', text: 'send issue to ' },
+      { kind: 'link', text: '@alpha', href: 'mousse://bot/bot-8f8fe6503ab3' },
+      { kind: 'text', text: ' now' }
+    ])
+    expect(promptDisplayText('`[@alpha](mousse://bot/b1)`')).toBe('`[@alpha](mousse://bot/b1)`')
+    expect(promptSegments('``[@alpha](mousse://bot/b1)``')).toEqual([{ kind: 'text', text: '``[@alpha](mousse://bot/b1)``' }])
+  })
+
   it('splits out Markdown links with their label as written', () => {
     expect(promptSegments(`faster ([#35130](${pr}), [#2](https://github.com/acme/app/issues/2)):`)).toEqual([
       { kind: 'text', text: 'faster (' },

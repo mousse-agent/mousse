@@ -1,0 +1,94 @@
+.chat-video-tile {
+  display: grid;
+  gap: 4px;
+  width: 196px;
+  max-width: 100%;
+  padding: 6px;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-video-frame {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  background: var(--surface-soft);
+}
+
+.chat-video-frame canvas,
+.chat-video-frame video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.chat-video-frame video {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.chat-video-play {
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 70%);
+  color: white;
+}
+
+.chat-video-filename {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-attachment-status-overlay.composer-video-status-overlay {
+  top: 8px;
+  bottom: auto;
+  z-index: 2;
+}
+
+.composer-video-remove {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.composer-video-remove:hover {
+  background: var(--surface-strong);
+}
+
+.chat-video-modal > .modal {
+  width: 900px;
+  max-height: calc(100dvh - 32px);
+}
+
+.chat-video-modal video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: calc(100dvh - 116px);
+  margin-top: 8px;
+  border-radius: var(--ui-control-radius);
+  background: black;
+  object-fit: contain;
+}
+
+.chat-video-status {
+  padding-block: 16px;
+}
+
+.chat-video-status > p {
+  margin-bottom: 12px;
+}

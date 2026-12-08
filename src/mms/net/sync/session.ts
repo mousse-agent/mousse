@@ -194,6 +194,11 @@ const equalKey = (a: string, b: string): boolean => {
 /** Why a routed call was refused; the only detail of a refusal that crosses the wire. */
 const FORBIDDEN_REASON_PREFIX = 'forbidden.'
 const APPLICATION_REASON_PREFIX = 'application.'
+/**
+ * A bot create refused for its model before anything was made (`BotCreateModelRefused`). An older peer reads this
+ * reason as a plain `conflict`, a refusal all the same.
+ */
+const isBotCreateRefusalReason = (reason: unknown): boolean => reason === 'model_unavailable'
 function wireError(error: unknown): WireError {
   const code = error instanceof NetError ? error.code : 'internal'
   // Do not serialize arbitrary provider/OS messages, credentials or payloads. A refusal of a routed
@@ -203,7 +208,7 @@ function wireError(error: unknown): WireError {
   // Like forbidden reasons: only a known application code crosses, never names or error text.
   const applicationReason = code === 'conflict' && error instanceof NetError
     ? (error.details as { reason?: unknown } | undefined)?.reason : undefined
-  if (isBotActionRefusalCode(applicationReason) || isBotFileAccessRefusalReason(applicationReason)) return {
+  if (isBotActionRefusalCode(applicationReason) || isBotFileAccessRefusalReason(applicationReason) || isBotCreateRefusalReason(applicationReason)) return {
     code, message: NET_ERRORS[code].message, retryable: NET_ERRORS[code].retryable,
     cause: [{ code: APPLICATION_REASON_PREFIX + applicationReason, message: NET_ERRORS[code].message }]
   }
@@ -222,7 +227,7 @@ const remoteError = (error: WireError): NetError => {
   const applicationReason = error.code === 'conflict'
     ? error.cause?.find(entry => entry.code?.startsWith(APPLICATION_REASON_PREFIX))?.code?.slice(APPLICATION_REASON_PREFIX.length)
     : undefined
-  if (isBotActionRefusalCode(applicationReason) || isBotFileAccessRefusalReason(applicationReason))
+  if (isBotActionRefusalCode(applicationReason) || isBotFileAccessRefusalReason(applicationReason) || isBotCreateRefusalReason(applicationReason))
     return new NetError('conflict', undefined, { details: { reason: applicationReason } })
   const reason =
     error.code === 'forbidden'

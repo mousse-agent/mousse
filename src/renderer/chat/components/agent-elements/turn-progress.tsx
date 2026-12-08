@@ -16,6 +16,7 @@ import { commandLabel } from "../../../../shared/agentActivity";
 import { useLiveThought } from "../../../stores/liveTextStore";
 import { ThinkingIcon } from "../../../lib/icons";
 import { ToolIcon } from "./tools/tool-icon";
+import { TextShimmer } from "./text-shimmer";
 import { useOffscreenPause } from "../../../lib/offscreenMotion";
 import { countRender } from "./render-counts";
 import "./turn-progress.css";
@@ -167,7 +168,7 @@ export function callPhrase(part: Part & { type: string }, tense: "running" | "do
   const detail = callDetail(part);
   const mousseTool = mousseToolOf(part.type);
   if (mousseTool) {
-    const labels = mousseToolLabels(mousseTool);
+    const labels = mousseToolLabels(mousseTool, part.input);
     const subject = mousseToolSubject(mousseTool, part.input) ?? detail;
     return { label: tense === "running" ? labels.running : tense === "done" ? labels.done : labels.failed, detail: subject };
   }
@@ -216,7 +217,7 @@ function toolProgress(part: Part): TurnProgress {
   // Mousse's own tools say what they do, from the start: "Creating a thread in Mousse…".
   const mousseTool = mousseToolOf(part.type);
   if (mousseTool) {
-    const label = `${mousseToolLabels(mousseTool).running}…`;
+    const label = `${mousseToolLabels(mousseTool, part.input).running}…`;
     const subject = mousseToolSubject(mousseTool, part.input) ?? detail;
     return preparing ? { kind: "preparing-tool", label, title: subject, tool: part.type } : { kind: "running-tool", label, title: subject, detail: subject, tool: part.type };
   }
@@ -581,7 +582,7 @@ export function TurnProgressRow({
           <span className="turn-progress-icon" aria-hidden="true">
             <ThinkingIcon size={18} />
           </span>
-          <span className="turn-live-headline">{headline}</span>
+          <TextShimmer as="span" className="turn-live-headline">{headline}</TextShimmer>
         </div>
       )}
       {progress && (

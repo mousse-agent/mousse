@@ -32,7 +32,7 @@ Quotes are from the founders' notes (17 Oct and 29 Oct 2026) and from `bot-ui.md
 | G4 | **Ask cards.** A missing permission becomes one card with Allow and Not now. The answer is remembered per bot and listed in About, where it can be removed. There is one open ask per permission. Scheduled runs skip that step while the ask waits. | "it requests permissions over time and becomes more automatic"; bot-ui §4.5, C4 |
 | G5 | **Schedules by asking.** The bot adds and removes its own schedules and confirms each with a chip. About lists them, with Remove. | bot-ui §4.6, C5 |
 | G6 | **Hidden automatic model.** The model is picked from the providers the owner is signed in to. "Think harder" and "be quicker" change the depth. No model name ever reaches the UI. | **Decision:** "Bot model is auto-selected by default, changed by asking the bot rather than a slash command"; bot-ui rule 3, §4.7, C6 |
-| G7 | **States and notifications.** The states are idle, working, needs you, stuck (an error with one action), paused, and done (shown only as an animation). After three failed runs, the bot pauses its schedules. | bot-ui §4.9, C7 |
+| G7 | **States and notifications.** The states are idle, working, needs you, stuck (an error with one action), paused, and done (shown only as an animation). Each failed run appears on its schedule. | bot-ui §4.9, C7 |
 | G8 | **Menu and About.** Rename, Change look, Pause and Delete. About shows what the bot can use and its runs. | bot-ui §4.8, C8 |
 | G9 | **Animated mouse faces.** A WebGL clay mouse per look (8 colours × 12 accessories), whose motion shows the state, with a still version under reduced motion. | bot-ui §4.3 |
 
@@ -577,7 +577,6 @@ If no runtime can run the bot, the activation fails before dispatch. The bot the
 - **Failure streak.**
   - A run activation that ends `failed` adds one. Failures are provider errors, crashes, a budget wall with no time left, or no model available.
   - A run that ends `done` resets it, even with refused asks.
-  - At 3, set `paused_reason='failures'` and post one notice: "I've paused my schedules after three failed runs. Resume when it's fixed."
   - Chat activations never count.
 - **`bots.update {botId, name?, look?}`.** Saves and publishes a revision. The manifest is unchanged, so no approval is needed. The bot's `set_profile` tool goes through the same path, and also updates `description`.
 - **`bots.delete {botId}`** (bot-context.md §8). Delete is an archive with a 30-day purge:
@@ -636,7 +635,7 @@ bot_schedule_remove({ scheduleId }) → { removed: true }
 bot_schedule_list() → Array<{ scheduleId, label, nextAt }>
 ```
 
-- Each tool is checked with `scheduleProblem` (`triggers/scheduler.ts`). The minimum interval is 1 minute; `MAX_BOT_SCHEDULES` (1,000 per bot) is a ceiling only a runaway reaches.
+- Each tool is checked with `scheduleProblem` (`triggers/scheduler.ts`). The minimum interval is 1 minute.
 - The tools write `bot_schedules` and call `schedulesChanged` (`MmsProfileServices.ts:571`).
 - **Label.** `describeSchedule` and `humanCron` move from `src/renderer/components/scheduled/scheduledLabels.ts` to `src/shared/scheduleLabel.ts`, as pure code with the locale passed in. The renderer file re-exports them. Examples: "every weekday · 09:00", "every 30 minutes".
 - **`BotScheduler.tickBot`** reads `bot_schedules` instead of the revision. The idempotency key `sched:<bot>:<schedule>:<occurrenceAt>` is unchanged.
@@ -1213,7 +1212,7 @@ They are type-checked, with no behaviour.
   - [ ] Each `bot_messages` row and its journal row are written in one transaction. `afterDispatch` runs after every dispatch end (settled, wall, reload, stopped, failed), and `catchUp` runs before the scheduler starts. A `bot_journal_failed` from capture makes the bot stuck, and no further dispatch starts.
   - [ ] A run-lane permission refusal creates exactly one open ask per fingerprint across three runs, and every run finishes `done`. A chat-lane refusal shows the card and continues after an answer. Neither expires.
   - [ ] Allow publishes a widened revision without re-approving the rest. Revoke narrows it. Not now on a run ask blocks a new ask for 24 hours.
-  - [ ] Three failed runs set `paused_reason='failures'` and post one notice, and a success resets the streak. Chat failures don't count.
+  - [ ] Each failed run appears on its schedule. Other schedules keep running.
   - [ ] `provider_usage_limit` falls to the next candidate, then pauses until the reset with one error row, without counting as a failure.
   - [ ] Pause skips schedules while chat still works. Resume clears it.
   - [ ] v3 → v4 migration: a `VACUUM INTO` copy is made first, schedules moved, open escalations withdrawn, memory tables created, definitions upgraded on read with the same grant digest.
@@ -1601,10 +1600,10 @@ Re-run on 7 Nov against `a6e46bbe`: open PRs, PRs merged since 4 Nov, issues ope
 - A deleted bot is kept, archived, for 30 days with no restore UI in Phase 1.
 - The `setsid` sweep moves to Phase 2 (a known gap for Pi bots with "run commands" since revision 5).
 - An hour of active time per activation, chat or run. Time spent waiting for the internet is not charged (docs/bots.md, No internet).
-- Minimum schedule interval 1 minute; at most 1,000 schedules per bot, a ceiling only a runaway reaches.
+- Minimum schedule interval 1 minute.
 - Not now on a run ask: no new ask for 24 hours.
 - Pause stops schedules only. Chat works while paused.
-- Three failed runs pause schedules. Chat failures, refused asks, usage-limit pauses and waiting for the internet don't count.
+- Each failed run appears on its schedule. Other schedules keep running.
 - Old Automations → Bots drafts are migrated, not deleted.
 
 ---

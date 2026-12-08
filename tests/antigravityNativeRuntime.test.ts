@@ -16,6 +16,7 @@ import { CliVersionCache } from '../src/mms/harness/cliConfig'
 import { LoginSession } from '../src/mms/providers/LoginSession'
 import type { ProviderLoginEvent } from '../src/shared/providerAuth'
 import type { DriverContext } from '../src/mms/harness/driver'
+import { testHarness } from '../src/mms/run/testkit/harness'
 
 // An earlier 1.1.1 install is recognised by its real sizes; here a test names where one is.
 const legacy = vi.hoisted(() => ({ path: undefined as string | undefined }))
@@ -110,13 +111,14 @@ function setup(options: Setup = {}) {
   const own = join(home, 'own')
   mkdirSync(own, { recursive: true })
   const manualAgy = join(own, 'agy.exe')
-  writeFileSync(manualAgy, 'manual agy')
+  // Stand-in programs are executable, as a real install is: a manual path must pass the executable check on POSIX.
+  writeFileSync(manualAgy, 'manual agy', { mode: 0o755 })
   const manualLegacy = join(own, process.platform === 'win32' ? 'agy_acp_server.exe' : 'agy_acp_server.par')
-  writeFileSync(manualLegacy, 'legacy')
-  writeFileSync(join(own, process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external'), 'helper')
+  writeFileSync(manualLegacy, 'legacy', { mode: 0o755 })
+  writeFileSync(join(own, process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external'), 'helper', { mode: 0o755 })
   const userAgy = join(home, 'user-bin', 'agy.exe')
   mkdirSync(join(home, 'user-bin'), { recursive: true })
-  writeFileSync(userAgy, 'user agy')
+  writeFileSync(userAgy, 'user agy', { mode: 0o755 })
   let launch: { binaryPath?: string } = options.manual === 'agy' ? { binaryPath: manualAgy } : options.manual === 'legacy' ? { binaryPath: manualLegacy } : {}
   const saveLaunch = vi.fn(async (patch: { binaryPath?: string | null }) => { if (patch.binaryPath === null) launch = {} })
   const requests: string[] = []
@@ -149,6 +151,31 @@ const turn = { threadId: 'thread', model: 'account-model', prompt: 'hello', onTe
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('which Antigravity runs', () => {
+  it.each(['manual', 'fallback'] as const)('reports no telemetry switch for the %s legacy server', async (source) => {
+    const { driver, home, paths } = setup(source === 'manual' ? { manual: 'legacy' } : {})
+    if (source === 'fallback') legacy.path = paths.manualLegacy
+    const harness = testHarness({ drivers: [driver], profileHome: home })
+    try {
+      const entries = await harness.instances.snapshots({ kind: 'device' })
+      expect(entries.find((entry) => entry.instanceId === 'antigravity')?.telemetry).toEqual({ setting: 'none' })
+      await expect(harness.instances.configure('antigravity', { telemetry: 'off' })).rejects.toThrow(/no telemetry switch/)
+    } finally {
+      await harness.stop()
+    }
+  })
+
+  it('refuses to turn telemetry off and select the legacy server in the same save', async () => {
+    const { driver, home, paths } = setup({ manual: 'agy' })
+    const harness = testHarness({ drivers: [driver], profileHome: home })
+    try {
+      await expect(harness.instances.configure('antigravity', { binaryPath: paths.manualLegacy, telemetry: 'off' })).rejects.toThrow(/no telemetry switch/)
+      const entry = await harness.instances.configure('antigravity', { telemetry: 'off' })
+      expect(entry.telemetry).toMatchObject({ setting: 'off', args: ['--disable-telemetry'] })
+    } finally {
+      await harness.stop()
+    }
+  })
+
   // Every source that can be present, and the one that must run. The 1.1.1 server runs only from a
   // manual path, or from an earlier install until agy is installed.
   it.each([
@@ -278,6 +305,49 @@ describe('the shared agy sign-in', () => {
     expect(requests).toEqual([])
     expect(await runtime.auth({ force: true })).toMatchObject({ state: 'signed_in' })
     expect(requests).toEqual([methods.agent.initialize, methods.agent.session.new])
+  })
+
+  // agy 1.5.26 writes `id_token_email` beside the token of a home that keeps its sign-in in a file; the values here are made up.
+  const tokenFile = (appData: string, email: unknown) => {
+    mkdirSync(appData, { recursive: true })
+    writeFileSync(join(appData, 'antigravity-oauth-token'), JSON.stringify({ token: { access_token: 'ya29.fake', refresh_token: 'fake' }, auth_method: 'oauth', id_token_email: email }))
+  }
+
+  it.each([
+    ['its email', 'second@example.test', { state: 'signed_in', account: { label: 'second@example.test' } }],
+    ['something other than an email', 'not an email', { state: 'signed_in' }],
+    ['no email at all', undefined, { state: 'signed_in' }]
+  ])("shows an added entry's account from the sign-in file in its home: %s", async (_name, email, reading) => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-email-'))
+    homes.push(dir)
+    const agy = join(dir, 'agy.exe')
+    writeFileSync(agy, 'agy')
+    const stateDir = join(dir, 'harness', 'antigravity_antigravity-2')
+    const home = join(stateDir, 'home')
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ nativeSignedIn: true, homeSignIn: true, models: [{ id: 'account-model', label: 'Account Model' }] }))
+    tokenFile(join(home, 'gemini-home', 'antigravity-acp'), email)
+    const driver = antigravityDriver({ builtIn: () => { throw new Error('an added entry never runs on the first entry\'s service') } })
+    const config = { home: 'private' as const, binaryPath: agy }
+    const runtime = driver.create({
+      instanceId: 'antigravity:antigravity-2', builtIn: false, stateDir, profileHome: dir, installationHome: dir,
+      config, env: { home }, questions: new UserQuestionService(),
+      findBinary: () => agy, changed: () => {}, signedOut: () => false, saveLaunch: async () => {}
+    } as unknown as DriverContext)
+    const auth = await runtime.auth({ force: false })
+    expect(auth).toEqual(expect.objectContaining(reading))
+    if (!('account' in reading)) expect(auth.account).toBeUndefined()
+    // Nothing of the token is passed on.
+    expect(JSON.stringify(auth)).not.toContain('ya29')
+    await runtime.stop()
+  })
+
+  it('shows no email for the first entry, whose sign-in is in the keyring, even with an older sign-in file in its home', async () => {
+    const { driver, home, paths } = setup({ manual: 'agy', settings: { nativeSignedIn: true, models: [{ id: 'account-model', label: 'Account Model' }] } })
+    tokenFile(join(home, 'providers', 'antigravity', 'gemini-home', 'antigravity-acp'), 'older@example.test')
+    const auth = await runtimeOf(driver, () => paths.manualAgy).auth({ force: false })
+    expect(auth.state).toBe('signed_in')
+    expect(auth.account).toBeUndefined()
   })
 
   it('stays signed out when agy asks for a sign-in, and starts no Google flow', async () => {
@@ -487,10 +557,12 @@ describe('launching each runtime', () => {
     writeFileSync(agy, 'agy')
     const stateDir = join(dir, 'harness', 'antigravity_antigravity-2')
     // Through the driver, as the gateway builds an added entry: its own service, on its own home.
-    const runtime = antigravityDriver({ builtIn: () => { throw new Error('an added entry never runs on the first entry\'s service') } }).create({
+    const driver = antigravityDriver({ builtIn: () => { throw new Error('an added entry never runs on the first entry\'s service') } })
+    const config = { home: 'private' as const, binaryPath: agy, args: ['--disable-telemetry=false'], env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '' } }
+    const runtime = driver.create({
       instanceId: 'antigravity:antigravity-2', builtIn: false, stateDir, profileHome: dir, installationHome: dir,
-      config: { home: 'private', binaryPath: agy, env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '' } },
-      env: { home: join(stateDir, 'home') }, questions: new UserQuestionService(),
+      config,
+      env: { home: join(stateDir, 'home'), enforcedArgs: driver.telemetryOff?.(config).args }, questions: new UserQuestionService(),
       findBinary: () => agy, changed: () => {}, signedOut: () => false, saveLaunch: async () => {}
     } as unknown as DriverContext)
     const session = new LoginSession('one')
@@ -501,6 +573,7 @@ describe('launching each runtime', () => {
     await runtime.stop()
     const call = spawned.calls[0]!
     expect(call.args.slice(0, 3)).toEqual(['acp', '--gemini-dir', join(stateDir, 'home', 'gemini-home')])
+    expect(call.args.slice(-2)).toEqual(['--disable-telemetry=false', '--disable-telemetry'])
     expect(call.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
     // The first entry keeps this computer's agy sign-in.
     expect(start('native', agy, dir).env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined()
@@ -518,7 +591,8 @@ describe('launching each runtime', () => {
     writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ nativeSignedIn: true, homeSignIn: true, models: [{ id: 'account-model', label: 'Account Model' }] }))
     const service = new AntigravityProviderService(dir, dir, new UserQuestionService(), undefined, {
       entry: { instanceId: 'antigravity:antigravity-2', stateDir, home },
-      launch: () => ({ binaryPath: agy, args: ['--user-flag'], env: { USER_VAR: '1' } })
+      launch: () => ({ binaryPath: agy, args: ['--user-flag'], env: { USER_VAR: '1' } }),
+      telemetryArgs: () => ['--disable-telemetry']
     })
     services.push(service)
     const stop = new AbortController()
@@ -529,7 +603,7 @@ describe('launching each runtime', () => {
     const call = spawned.calls[0]!
     // `agy` keeps the entry's sign-in file in `<gemini-dir>/<app-data-dir>`; the bot's home has none.
     expect(call.args).toEqual(['acp', '--gemini-dir', join(home, 'bot-gemini-home'), '--app-data-dir', join('..', 'gemini-home', 'antigravity-acp'),
-      '--cli_dir_name', 'bot', '--include-default-customizations=false'])
+      '--cli_dir_name', 'bot', '--include-default-customizations=false', '--disable-telemetry'])
     expect(call.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
     expect(call.env.USER_VAR).toBeUndefined()
     // Its settings are its own: what a person's session saves in the entry's settings is not read.

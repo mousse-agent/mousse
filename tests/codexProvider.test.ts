@@ -35,7 +35,7 @@ import { codexMcpConfigOverrides } from '../src/mms/run/mcp/attachment'
 import { codexFixtureAccessToken } from '../src/mms/run/testkit/codexAppServerReplay'
 import { CODEX_ONE_SHOT_FEATURES_OFF, codexOneShotRunsOn } from '../src/mms/harness/vendors/codex/oneShot'
 import type { OneShotSpec } from '../src/mms/harness/driver'
-import { CHATGPT_CODEX_BASE_URL, type CodexDirectStream } from '../src/mms/harness/vendors/codex/directOneShot'
+import { CHATGPT_CODEX_BASE_URL, type CodexDirectStream, type CodexResponsesStream } from '../src/mms/harness/vendors/codex/directOneShot'
 import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEventStream } from '@earendil-works/pi-ai'
 
 type Message = { id?: number | string; method?: string; params?: unknown }
@@ -1503,16 +1503,16 @@ describe('CodexProviderService options (managed Codex)', () => {
       expect(stubborn.requests('thread/unsubscribe')).toHaveLength(1)
     })
 
-    it("is held as a direct request on an entry on the user's own Codex, and best-effort as an app-server turn on a managed entry", () => {
-      const routeOf = (setup?: 'managed') => {
-        const decision = codexDriver({} as never).oneShotRoute!({ config: setup ? { setup } : {}, installedVersion: undefined, instanceId: 'codex', model: 'gpt-x' } as never)
+    it("is held as a direct request on built-in, managed, and custom-route Codex entries", () => {
+      const routeOf = (config: Record<string, unknown> = {}) => {
+        const decision = codexDriver({} as never).oneShotRoute!({ config, installedVersion: undefined, instanceId: 'codex', model: 'gpt-x' } as never)
         if (!('route' in decision)) throw new Error(decision.refused)
         return decision.route
       }
-      expect(routeOf()).toMatchObject({ id: 'codex:direct', facts: { tools: 'none_offered', attempts: 'one', isolation: 'verified' } })
-      expect(routeLabel(routeOf())).toBe('held')
-      expect(routeOf('managed')).toMatchObject({ id: 'codex:app_server', facts: { tools: 'detected_on_report', attempts: 'unenforced', isolation: 'env_only' } })
-      expect(routeLabel(routeOf('managed'))).toBe('best_effort')
+      for (const config of [{}, { setup: 'managed' }, { modelRoute: { kind: 'custom', table: 'cliproxy', baseUrl: 'http://127.0.0.1:8317/v1' } }]) {
+        expect(routeOf(config)).toMatchObject({ id: 'codex:direct', facts: { tools: 'none_offered', attempts: 'one', isolation: 'verified', launch: 'in_process' } })
+        expect(routeLabel(routeOf(config))).toBe('held')
+      }
     })
 
     it('marks listed models whose subagents cannot be turned off as unable to run one-shots', () => {
@@ -1603,6 +1603,126 @@ describe('CodexProviderService options (managed Codex)', () => {
         // Anything else runs at the model's own default.
         expect(await effortOf({})).toBe('medium')
         expect(await effortOf({ task: 'title', effort: 'high' })).toBe('high')
+      })
+
+      it('runs custom-route one-shots directly via openai-responses on any model at the lowest effort without spawning app-server', async () => {
+        const routeHome = mkdtempSync(join(tmpdir(), 'codex-route-oneshot-'))
+        try {
+        const baseUrl = 'http://127.0.0.1:8317/v1'
+        const token = 'sk-cliproxy-test-key'
+        const route = { kind: 'custom' as const, table: 'cliproxy', baseUrl }
+        writeFileSync(join(routeHome, 'config.toml'), [
+          'model_provider = "cliproxy"',
+          '[model_providers.cliproxy]',
+          'name = "CLIProxy"',
+          `base_url = "${baseUrl}"`,
+          'wire_api = "responses"',
+          `experimental_bearer_token = "${token}"`
+        ].join('\n'))
+        const server = authServer({ authMethod: null })
+        const requests: Array<{ model: any; context: any; options: any }> = []
+        const responsesStream = vi.fn((model: unknown, context: unknown, options: any) => {
+          requests.push({ model, context, options })
+          const stream = createAssistantMessageEventStream()
+          queueMicrotask(() => {
+            const message = reply('Fix proxy titles')
+            stream.push({ type: 'text_delta', contentIndex: 0, delta: 'Fix proxy titles', partial: message })
+            stream.push({ type: 'done', reason: 'stop', message })
+            stream.end(message)
+          })
+          return stream
+        }) as unknown as CodexResponsesStream
+        const service = new CodexProviderService(home, questions, {
+          launch: server.launch,
+          responsesStream,
+          fetch: vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as unknown as typeof fetch
+        }, {
+          dir: join(home, 'providers', 'codex-route'),
+          env: () => ({ CODEX_HOME: routeHome }),
+          launch: () => ({ binaryPath: binary }),
+          signedOut: () => signedOut,
+          modelRoute: () => route
+        })
+        services.push(service)
+        mkdirSync(join(home, 'providers', 'codex-route'), { recursive: true })
+        writeFileSync(join(home, 'providers', 'codex-route', 'settings.json'), JSON.stringify({
+          binaryPath: binary,
+          models: [
+            { id: 'gpt-6.2-sol', label: 'GPT 6.2 Sol', efforts: ['low', 'medium', 'high', 'ultra'], defaultEffort: 'medium', oneShot: false },
+            { id: 'gpt-none', label: 'GPT None', efforts: ['none', 'low', 'medium'], defaultEffort: 'medium', oneShot: false }
+          ]
+        }))
+        // Reload cached models from settings.json on a fresh instance and confirm `oneShot: false` is stripped.
+        const reloaded = new CodexProviderService(home, questions, {
+          launch: server.launch,
+          responsesStream,
+          fetch: vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as unknown as typeof fetch
+        }, {
+          dir: join(home, 'providers', 'codex-route'),
+          env: () => ({ CODEX_HOME: routeHome }),
+          launch: () => ({ binaryPath: binary }),
+          signedOut: () => signedOut,
+          modelRoute: () => route
+        })
+        services.push(reloaded)
+        expect(reloaded.models().every((model) => model.oneShot === undefined)).toBe(true)
+
+        const answer = await send(reloaded, { model: 'gpt-6.2-sol', task: 'title', system: 'Name the chat.', prompt: 'Fix proxy' })
+        expect(answer).toEqual({ text: 'Fix proxy titles' })
+        expect(server.processes).toHaveLength(0)
+        expect(requests[0]!.model).toMatchObject({ id: 'gpt-6.2-sol', api: 'openai-responses', baseUrl, reasoning: true })
+        expect(requests[0]!.options).toMatchObject({ apiKey: token, maxRetries: 0, cacheRetention: 'none', reasoningEffort: 'low' })
+
+        // A model offering `none` runs at `none` (model.reasoning true, no reasoningEffort summary).
+        await send(reloaded, { model: 'gpt-none', task: 'title', system: 'Name the chat.', prompt: 'Fix proxy' })
+        expect(requests[1]!.model).toMatchObject({ id: 'gpt-none', api: 'openai-responses', baseUrl, reasoning: true })
+        expect(requests[1]!.options.reasoningEffort).toBeUndefined()
+
+        // If config.toml changes base_url, the direct request refuses without sending anything.
+        writeFileSync(join(routeHome, 'config.toml'), [
+          'model_provider = "cliproxy"',
+          '[model_providers.cliproxy]',
+          'name = "CLIProxy"',
+          'base_url = "http://127.0.0.1:9999/v1"',
+          'wire_api = "responses"',
+          `experimental_bearer_token = "${token}"`
+        ].join('\n'))
+        await expect(send(reloaded, { model: 'gpt-6.2-sol', task: 'title', system: 's', prompt: 'p' })).rejects.toMatchObject({ code: 'signed_out' })
+        expect(requests).toHaveLength(2)
+
+        // stopAll() cancels an in-flight custom-route direct one-shot.
+        writeFileSync(join(routeHome, 'config.toml'), [
+          'model_provider = "cliproxy"',
+          '[model_providers.cliproxy]',
+          'name = "CLIProxy"',
+          `base_url = "${baseUrl}"`,
+          'wire_api = "responses"',
+          `experimental_bearer_token = "${token}"`
+        ].join('\n'))
+        let seenSignal: AbortSignal | undefined
+        const stalled = new CodexProviderService(home, questions, {
+          launch: server.launch,
+          responsesStream: vi.fn((_model: unknown, _context: unknown, options: { signal: AbortSignal }) => {
+            seenSignal = options.signal
+            return createAssistantMessageEventStream()
+          }) as unknown as CodexResponsesStream,
+          fetch: vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as unknown as typeof fetch
+        }, {
+          dir: join(home, 'providers', 'codex-route'),
+          env: () => ({ CODEX_HOME: routeHome }),
+          launch: () => ({ binaryPath: binary }),
+          signedOut: () => signedOut,
+          modelRoute: () => route
+        })
+        services.push(stalled)
+        const pending = send(stalled, { model: 'gpt-6.2-sol', task: 'title', system: 's', prompt: 'p' }).then(() => undefined, (error) => error)
+        await vi.waitFor(() => expect(seenSignal).toBeDefined())
+        await stalled.stopAll('The model provider changed.')
+        expect(await pending).toBeInstanceOf(Error)
+        expect(seenSignal!.aborted).toBe(true)
+        } finally {
+          rmSync(routeHome, { recursive: true, force: true })
+        }
       })
 
       it("runs the model Codex lists for `default`, with that model's own effort, and refuses an unlisted one", async () => {

@@ -2,7 +2,8 @@ import type { PillSettings } from '../../shared/pill'
 import type { AudioLevels } from '../speech/audioLevels'
 import { useDictationStore } from '../dictation/dictationStore'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
-import { useSpeechPreferences } from '../speech/speechPreferences'
+import { currentSpeechPreferences, useSpeechPreferences } from '../speech/speechPreferences'
+import { speechRoute } from '../speech/speechRoute'
 import { useAppStore } from '../stores/appStore'
 import { VoiceSession, type VoiceSessionSnapshot } from '../voice/VoiceSession'
 import type { VoiceTarget } from '../voice/voiceTarget'
@@ -17,7 +18,8 @@ import { voiceToast } from './quickChatStore'
 export { readBoundProfile } from './pillSpeechProfile'
 
 /**
- * The speech model voice chat still needs, or null when both are chosen. The picker that chooses one is in the main
+ * The speech model voice chat still needs, or null when both are chosen. A computer chosen to run one under Settings,
+ * Speech counts as chosen. The picker that chooses one is in the main
  * window, so the pill says which is missing instead of opening it. The main window changes these choices, so each
  * start reads them again (the models, the voice, the speed and noise reduction) instead of keeping the first read.
  */
@@ -28,8 +30,9 @@ export function missingSpeechModel(): 'dictation' | 'read aloud' | null {
   useReadAloudStore.setState({ selectionProfileId: null })
   useReadAloudStore.getState().syncProfile(profileId)
   useSpeechPreferences.setState({ profileId: null })
-  if (!useDictationStore.getState().selection) return 'dictation'
-  if (!useReadAloudStore.getState().selection) return 'read aloud'
+  const preferences = currentSpeechPreferences()
+  if (!speechRoute(preferences.dictationNode, useDictationStore.getState().selection)) return 'dictation'
+  if (!speechRoute(preferences.readAloudNode, useReadAloudStore.getState().selection)) return 'read aloud'
   return null
 }
 

@@ -1,5 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { harnessAppError } from '../../../../shared/harness/types'
+import { lowestReasoningLevel, parseThinkingSuffixFromModelId, REASONING_LEVELS, supportedEffortOf } from '../../../../shared/modelVariants'
 import { CHATGPT_USAGE_URL } from '../../../../shared/providerAuth'
 import type { LlmModelOption } from '../../../../shared/settings'
 import { chatgptTokenCommand, type CliCommand } from '../../../run/mcp/attachment'
@@ -14,7 +16,7 @@ import { reportedUsageWindows, snapshotPlan, snapshotResets } from './rateLimits
 import { chatgptTokenBroker, type ChatGptTokenBroker } from './broker'
 import { CodexInstallation } from './installation'
 import { CODEX_MANAGED_VERSION } from './release'
-import { codexOneShotRunsOn } from './oneShot'
+import { runCodexResponsesOneShot, type CodexResponsesStream } from './directOneShot'
 import { telemetryOf } from '../../telemetry'
 import { ownedLaunchEnv } from '../../env'
 import { codexModelRouteView, routeAuthReading, routeLimitReset, routeProxyKey, routeUsage, type UsageProxyKeys } from './routeRuntime'
@@ -113,9 +115,8 @@ export function managedAuthReading(status: ChatGptStatus, subject: string | unde
 export function managedCodexUsage(signedIn: boolean, reported: { snapshot: RateLimitSnapshot; at: number } | undefined, nowMs: number, options: { live?: boolean } = {}): RuntimeUsage {
   const link = { manageUrl: CHATGPT_USAGE_URL }
   if (!signedIn) return { status: 'unavailable', windows: [], message: 'Sign in with ChatGPT to see limits.', ...link }
-  if (!reported) return { status: 'unavailable', windows: [], message: 'Limits show after the next turn.', ...link }
-  const windows = reportedUsageWindows(reported.snapshot, nowMs)
-  if (!windows.length) return { status: 'unavailable', windows: [], message: 'No limits reported for this plan.', ...link }
+  const windows = reportedUsageWindows(reported?.snapshot, nowMs)
+  if (!reported || !windows.length) return { status: 'unavailable', windows: [], message: 'For current limits, open ChatGPT Usage.', ...link }
   const plan = snapshotPlan(reported.snapshot)
   const resets = snapshotResets(reported.snapshot)
   return { status: 'available', windows, ...(plan ? { plan } : {}), ...(resets ? { resets } : {}), ...(options.live ? {} : { readAt: new Date(reported.at).toISOString() }), ...link }
@@ -159,14 +160,15 @@ export async function userCodexLimits(userCodex: UserCodexLimits | undefined, em
   }
 }
 
+const MANAGED_EFFORTS: ReadonlySet<string> = new Set(REASONING_LEVELS)
+
 function modelOption(model: ChatGptModel): LlmModelOption {
   const efforts = model.capabilities.efforts
   return {
     id: model.id,
     label: model.label,
     ...(efforts?.length ? { efforts: [...efforts] } : {}),
-    // Its subagent tools cannot be turned off for a single request: never offered for titles.
-    ...(codexOneShotRunsOn(model.multiAgentVersion) ? {} : { oneShot: false as const })
+    ...(model.capabilities.images ? { images: true as const } : {})
   }
 }
 
@@ -192,6 +194,23 @@ const MODEL_RETRY_MS = 60_000
  * credential change stops them all, a revision a reconfiguration replaced included.
  */
 const revisions = new Map<string, Set<CodexProviderService>>()
+/** In-flight direct one-shot controllers per managed entry (across revisions), aborted on sign-out, account switch, or stop. */
+const directOneShotControllers = new Map<string, Set<AbortController>>()
+
+function trackDirectOneShot(key: string, controller: AbortController): () => void {
+  let set = directOneShotControllers.get(key)
+  if (!set) directOneShotControllers.set(key, (set = new Set()))
+  set.add(controller)
+  return () => {
+    const current = directOneShotControllers.get(key)
+    current?.delete(controller)
+    if (current && !current.size) directOneShotControllers.delete(key)
+  }
+}
+
+function abortDirectOneShots(key: string, reason: string): void {
+  for (const controller of directOneShotControllers.get(key) ?? []) controller.abort(new Error(reason))
+}
 
 function trackRevision(key: string, service: CodexProviderService): void {
   let set = revisions.get(key)
@@ -205,8 +224,9 @@ function untrackRevision(key: string, service: CodexProviderService): void {
   if (set && !set.size) revisions.delete(key)
 }
 
-/** Stops every revision's app-servers and awaits their exit; rejects when any of them could not be stopped. */
+/** Stops every revision's app-servers and direct one-shots and awaits exit; rejects when any process could not be stopped. */
 async function stopEveryRevision(key: string): Promise<void> {
+  abortDirectOneShots(key, 'account_changed')
   const results = await Promise.allSettled([...(revisions.get(key) ?? [])].map((service) => service.stopAll('account_changed')))
   const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
   if (failed) throw failed.reason
@@ -224,6 +244,8 @@ export interface ManagedCodexDependencies {
   userCodex?: () => UserCodexLimits
   /** The proxy management keys saved in Mousse, for a route that is a CLIProxyAPI (`routeUsage`). */
   proxyKeys?: () => UsageProxyKeys | undefined
+  /** Test seam: the transport of a managed direct OpenAI Responses one-shot (`runCodexResponsesOneShot`). */
+  responsesStream?: CodexResponsesStream
 }
 
 export function createManagedCodexRuntime(context: DriverContext, deps: ManagedCodexDependencies = {}): DriverRuntime {
@@ -293,6 +315,7 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
     clientInfo: { name: 'Mousse', title: 'Mousse' },
     modelProvider: MANAGED_MODEL_PROVIDER,
     modelRoute: route,
+    directOneShots: true,
     account: { read: account },
     models: { list: async (signal) => (await auth.listModels(signal)).map(modelOption) },
     prepareLaunch: async (signal) => {
@@ -330,6 +353,7 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
   })
   const codex = service
   trackRevision(servicesKey, codex)
+  const ownDirectOneShots = new Set<AbortController>()
   clearModelsOnChange = () => {
     signedIn = undefined
     discovery = {}
@@ -471,8 +495,48 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
     forgetConversation: (threadId) => codex.forgetConversation(threadId),
     warm: () => codex.warm(),
     compactConversation: (request) => codex.compactConversation(request.threadId, request.history, request.instanceId, request.signal),
-    oneShotTransport: (spec) => codex.oneShotTransport(spec),
+    oneShotTransport: (spec) => route() ? codex.oneShotTransport(spec) : {
+      send: async (wire, events, signal) => {
+        signal.throwIfAborted()
+        const status = auth.status()
+        if (status.state !== 'signed_in')
+          throw harnessAppError({ code: 'signed_out', message: status.message ?? 'Sign in with ChatGPT.' })
+        const { baseId } = parseThinkingSuffixFromModelId(spec.model)
+        const listed = codex.models()
+        const effort = spec.effort ?? supportedEffortOf(spec.model, listed, MANAGED_EFFORTS)
+        const known = baseId === 'default' ? listed[0] : listed.find((model) => model.id === baseId)
+        const modelId = known?.id ?? (baseId === 'default' ? undefined : baseId)
+        if (!modelId)
+          throw harnessAppError({ code: 'model_unavailable', message: `Codex does not list ${baseId}. Refresh models or choose another title model in Settings → Agents.` })
+        const controller = new AbortController()
+        ownDirectOneShots.add(controller)
+        const untrack = trackDirectOneShot(servicesKey, controller)
+        const combined = AbortSignal.any([signal, controller.signal])
+        try {
+          const access = await auth.access(undefined, combined)
+          const directImages = known?.images ? wire.images : undefined
+          const defaultEffort = (spec.task === 'title' || spec.task === 'branch_name')
+            ? lowestReasoningLevel(known?.efforts)
+            : known?.defaultEffort
+          const result = await runCodexResponsesOneShot({
+            model: modelId,
+            effort: effort ?? defaultEffort,
+            token: access.accessToken,
+            baseUrl: deps.baseUrl ?? CHATGPT_API_BASE_URL,
+            system: wire.system,
+            prompt: wire.prompt,
+            ...(directImages?.length ? { images: directImages } : {}),
+            events
+          }, combined, deps.responsesStream)
+          return result.text
+        } finally {
+          ownDirectOneShots.delete(controller)
+          untrack()
+        }
+      }
+    },
     stop: () => {
+      for (const controller of ownDirectOneShots) controller.abort(new Error('Codex provider is stopped'))
       // The gateway stops a runtime once its turns end, the newest one included (removal, shutdown).
       // It stays tracked until its last process has exited: a credential change meanwhile still
       // stops and awaits it before anything is revoked.

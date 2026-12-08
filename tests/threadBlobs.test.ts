@@ -88,6 +88,59 @@ describe('thread blobs', () => {
     expect(new ThreadDbStore(client).load(dir).messages[0]!.images![0]!.data).toBe(data)
   })
 
+  it('reads an image an older phone sent as a data: URL back as its base64, and saves it as bytes from then on', () => {
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), randomBytes(3000)])
+    const base64 = jpeg.toString('base64')
+    // What an owner before the check saved: the whole URL, kept as text, under the type the sender claimed. A long
+    // `data:` URL under a `data` key that is not an image's (a tool call's details) stays as it was.
+    const url = `data:image/jpeg;base64,${base64}`
+    const details = `data:image/png;base64,${'A'.repeat(BLOB_TEXT_THRESHOLD)}`
+    store.save(dir, { messages: [message('a', 'x', { images: [{ name: 'a.jpg', mimeType: 'image/png', data: url }], toolCall: { details: { data: details } } })] })
+    const loaded = new ThreadDbStore(client).load(dir).messages
+    expect(loaded[0]!.images).toEqual([{ name: 'a.jpg', mimeType: 'image/jpeg', data: base64 }])
+    expect((loaded[0] as unknown as { toolCall: { details: { data: string } } }).toolCall.details.data).toBe(details)
+    expect(blobFiles(dir).some((hash) => readFileSync(blobPath(dir, hash)).equals(jpeg))).toBe(false)
+    store.save(dir, { messages: loaded })
+    expect(blobFiles(dir).some((hash) => readFileSync(blobPath(dir, hash)).equals(jpeg))).toBe(true)
+  })
+
+  it('reads a small image an older phone sent as a data: URL, kept in its row, back as its base64', () => {
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), randomBytes(200)]).toString('base64')
+    const notRaster = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64')
+    // Under the blob threshold, so the whole URL stays in the row. Data that is not an image's, and a URL whose
+    // bytes are no raster image, stay as they were.
+    store.save(dir, {
+      messages: [message('a', 'x', {
+        images: [{ name: 'a.png', mimeType: 'image/jpeg', data: `data:image/png;base64,${png}` }, { name: 'b.png', mimeType: 'image/png', data: `data:image/png;base64,${notRaster}` }],
+        toolCall: { details: { data: `data:image/png;base64,${png}` } }
+      })]
+    })
+    expect(blobFiles(dir)).toEqual([])
+    const loaded = new ThreadDbStore(client).load(dir).messages
+    expect(loaded[0]!.images).toEqual([{ name: 'a.png', mimeType: 'image/png', data: png }, { name: 'b.png', mimeType: 'image/png', data: `data:image/png;base64,${notRaster}` }])
+    expect((loaded[0] as unknown as { toolCall: { details: { data: string } } }).toolCall.details.data).toBe(`data:image/png;base64,${png}`)
+  })
+
+  it('repairs a small data: URL image in a row whose other image is in a blob, and a prefix in capitals', () => {
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), randomBytes(200)]).toString('base64')
+    const big = image(3000)
+    store.save(dir, {
+      messages: [message('a', 'x', { images: [{ name: 'big.png', mimeType: 'image/png', data: big }, { name: 'small.png', mimeType: 'image/png', data: `DATA:IMAGE/PNG;BASE64,${png}` }] })]
+    })
+    expect(blobFiles(dir)).toHaveLength(1)
+    const loaded = new ThreadDbStore(client).load(dir).messages
+    expect(loaded[0]!.images!.map((item) => item.data)).toEqual([big, png])
+  })
+
+  it('keeps a key named __proto__ when it repairs a small image in the same row', () => {
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), randomBytes(200)]).toString('base64')
+    const extra = JSON.parse('{"__proto__":{"important":1}}') as Record<string, unknown>
+    store.save(dir, { messages: [message('a', 'x', { images: [{ name: 'a.png', mimeType: 'image/png', data: `data:image/png;base64,${png}` }], meta: extra })] })
+    const loaded = new ThreadDbStore(client).load(dir).messages[0] as unknown as { images: Array<{ data: string }>; meta: object }
+    expect(loaded.images[0]!.data).toBe(png)
+    expect(Object.getOwnPropertyDescriptor(loaded.meta, '__proto__')?.value).toEqual({ important: 1 })
+  })
+
   it('never reads an ordinary value as a blob reference', () => {
     const looksLikeRef = { $mousseBlob: 'sha256:' + 'a'.repeat(64), bytes: 10 }
     const messages = [message('a', '', { toolCall: { details: [looksLikeRef], response: '' } })]

@@ -2,7 +2,8 @@
  * One piece of a bot's work on a model the owner named (#1067): `model_list` lists the owner's entries a bot's work
  * can run on, with their models and reasoning levels, and the entries it can't, with why; `work_start` with a model runs
  * that work on it and keeps it across a restart, while the chat and later work stay on the bot's rows; a pick that is not
- * offered is refused and nothing starts; only a chat turn the owner's own message started may name one.
+ * offered is refused and nothing starts; the bot's greeting names none, while work carrying on the owner's request does
+ * (#1448; a wake's pick is in botWakeLaunchesSavedAsk.test.ts).
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
@@ -63,7 +64,8 @@ describe('work on a model the owner named', () => {
   /** The owner's message, and its chat turn started. */
   async function chat(text: string, id: string) {
     const { message } = await f.bots.service.chatSend({ botId, text, clientRequestId: id })
-    const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    // The turn the owner's message started: a notice turn (such as earlier work's reply) may run beside it.
+    const activation = f.store.activation(message.activationId!)!
     const started = await start(f, activation.id)
     memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: activation.id, sourceKey: 'bm:' + message.id, text })
     const saved = await call(activation.id, 'asks_save', { asks: [text] })
@@ -174,7 +176,7 @@ describe('work on a model the owner named', () => {
     expect(f.bots.stuckRows(botId)).toEqual([])
   })
 
-  it('only a chat turn the owner\'s own message started may name a model: not a first greeting, not a run, not a reminder', async () => {
+  it('the bot\'s greeting names no model, work carrying on the owner\'s request does, and a reminder\'s work runs on the rows', async () => {
     const pick = { instanceId: 'claude', model: 'opus' }
     // The bot's first greeting has no owner message.
     const greeting = await f.bots.enqueueChat(botId, 'create:again', 'Say hello.')
@@ -182,12 +184,13 @@ describe('work on a model the owner named', () => {
     expect((await call(greeting.id, 'work_start', { title: 'Job', brief: 'Do it.', model: pick })).text).toMatch(/^Only the owner can ask for a model/)
     expect(runs()).toEqual([])
     await finish(f, hello.payload, 'completed', { text: 'Hello again.' })
-    // Work itself can't start work, with or without a model.
+    // Work hands on separate work (#1448), on the model it names for it.
     const turn = await chat('Research this', 'm1')
     const started = await call(turn.activation.id, 'work_start', { ask: turn.ask, title: 'Job', brief: 'Do it.' })
     await start(f, started.value.runId)
-    expect((await call(started.value.runId, 'work_start', { title: 'More', brief: 'More.', model: pick })).isError).toBe(true)
-    expect((await call(started.value.runId, 'model_list', {})).isError).toBe(true)
+    const more = await call(started.value.runId, 'work_start', { title: 'More', brief: 'More.', model: pick })
+    expect(more.isError, more.text).toBeFalsy()
+    expect(f.store.activation(more.value.runId)?.modelOverride).toMatchObject({ instanceId: 'claude', model: 'opus' })
     // A reminder's work has no model of its own: it runs on the rows, whatever its text says.
     f.bots.tools.reminders.add(botId, turn.activation.id, { dueAt: new Date(f.clock.now + 60_000).toISOString(), text: 'Checking.', work: { title: 'Later', brief: 'Do this one with Opus on Claude Code.' } })
     await finish(f, turn.payload, 'completed', { text: 'Set.' })

@@ -73,6 +73,16 @@ const branchOption = (name: string) =>
   document.querySelector<HTMLButtonElement>(`[role="dialog"][aria-label="Where to work"] [role="option"][data-branch="${name}"]`)
 const computerButton = () => host.querySelector<HTMLButtonElement>('[aria-label="Run on"]')
 
+const alternateCheckout: Project = { ...project, id: 'alt', path: '/other/acme-web', checkoutOf: project.id }
+
+it('shows one project entry for linked checkout folders', () => {
+  renderPicker({ projectId: alternateCheckout.id, worktreeEnabled: false }, [project, alternateCheckout])
+  act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Project"]')!.click())
+  const choices = [...document.querySelectorAll('[aria-label="Select project"] [role="menuitemradio"]')]
+  expect(choices.map((choice) => choice.textContent)).toEqual(['No project', 'acme-web'])
+  expect(choices[1].getAttribute('aria-checked')).toBe('true')
+})
+
 describe('new thread project picker', () => {
   it('reads the project, or "No project"', () => {
     renderPicker({ worktreeEnabled: false })
@@ -204,6 +214,42 @@ describe('new thread settings row', () => {
   })
   afterEach(() => {
     delete (window as unknown as { mousse?: unknown }).mousse
+  })
+
+  it.each([false, true])('switches checkout folders and keeps the workspace mode (%s)', async (worktreeEnabled) => {
+    const onChange = vi.fn()
+    const checkoutButton = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Checkout:"]')
+    const workspace = { projectId: project.id, worktreeEnabled, baseBranch: worktreeEnabled ? 'feature' : undefined }
+    const render = (checkouts: Project[]) => act(() => root.render(createElement(ComposerThreadSettings, {
+      workspace, checkouts, onChange, readsGit: false, disabled: false
+    })))
+    render([project])
+    expect(checkoutButton()).toBeNull()
+    render([project, alternateCheckout])
+    await act(async () => checkoutButton()!.click())
+    const rows = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Checkouts"] [role="menuitemradio"]')]
+    expect(rows[0].getAttribute('aria-checked')).toBe('true')
+    expect(rows[1].title).toBe(alternateCheckout.path)
+    expect(rows[1].textContent).not.toContain('master')
+    act(() => rows[1].click())
+    expect(onChange).toHaveBeenCalledWith({ projectId: alternateCheckout.id, worktreeEnabled })
+    expect(document.querySelector('[aria-label="Checkouts"]')).toBeNull()
+  })
+
+  it('reads checkout branches only when Git reads are enabled', async () => {
+    const git = mockGit()
+    const workspace = { projectId: project.id, worktreeEnabled: false }
+    const checkouts = [project, alternateCheckout]
+    const render = (readsGit: boolean) => act(async () => root.render(createElement(ComposerThreadSettings, {
+      workspace, checkouts, onChange: vi.fn(), readsGit, disabled: false
+    })))
+    await render(false)
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label^="Checkout:"]')!.click())
+    expect(git.status).not.toHaveBeenCalled()
+    expect(document.querySelector('[aria-label="Checkouts"]')!.textContent).not.toContain('master')
+
+    await render(true)
+    expect(document.querySelector('[aria-label="Checkouts"]')!.textContent).toContain('master')
   })
 
   it('offers the checkout or a worktree only once a project is picked', async () => {
@@ -353,6 +399,20 @@ describe('new thread settings row', () => {
     renderSettings({ projectId: 'p1', worktreeEnabled: false }, { ...deviceProps(devices), places: places({ 'n-mini': 'no' }), onAddToMachine: () => {} })
     act(() => computerButton()!.click())
     expect([...document.querySelectorAll('[role="menu"][aria-label="Run on"] button')].map((item) => item.textContent)).toEqual(['Studio Mac', 'Add to machine'])
+  })
+
+  it('leaves this computer out of Run on when only another computer has the project', async () => {
+    const node = 'n-mini' as NodeId
+    const devices = [computer('n-self', 'Studio Mac', true), computer(node, 'Mac mini')]
+    renderSettings({ projectId: `${node}:p1`, node, worktreeEnabled: false }, {
+      ...deviceProps(devices),
+      places: { ...places({ [node]: 'yes' }), here: false },
+      onAddToMachine: () => {}
+    })
+    await act(async () => computerButton()!.click())
+    const menu = document.querySelector('[role="menu"][aria-label="Run on"]')!
+    expect([...menu.querySelectorAll('[role="menuitemradio"]')].map((item) => item.textContent)).toEqual(['Mac mini'])
+    expect(menu.querySelector('[role="menuitem"]')?.textContent).toBe('Add to machine')
   })
 
   it('names a computer whose projects are still being read, and one whose read failed with Retry, instead of leaving them out', () => {

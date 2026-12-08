@@ -39,8 +39,8 @@ export function longPasteFile(text: string, now = Date.now()): File {
 }
 
 /**
- * A long paste written into the message itself, for a thread whose agent runs on another computer (no file there to
- * read): its name, then the text in a fence longer than any run of backticks in it.
+ * A long paste written into the message itself, for a thread on another computer whose Mousse takes no files with a
+ * message: its name, then the text in a fence longer than any run of backticks in it.
  */
 export function pastedTextBlock(name: string, text: string): string {
   let longest = 0

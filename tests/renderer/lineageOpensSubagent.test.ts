@@ -57,8 +57,10 @@ const messages: ChatMessage[] = [
 describe('Nest rows of a thread', () => {
   let host: HTMLDivElement
   let root: Root
+  const getThread = vi.fn(async () => null)
 
   beforeEach(() => {
+    getThread.mockClear()
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class {
       observe() {}
       unobserve() {}
@@ -66,7 +68,8 @@ describe('Nest rows of a thread', () => {
     }
     ;(window as unknown as { mousse: unknown }).mousse = {
       orchestrator: { getMessages: async () => [] },
-      subagents: { list: async () => [], onUpdated: () => () => undefined }
+      subagents: { list: async () => [], onUpdated: () => () => undefined },
+      threads: { get: getThread }
     }
     useAppStore.setState({ activeThreadId: 't1', messages })
     host = document.createElement('div')
@@ -115,8 +118,8 @@ describe('Nest rows of a thread', () => {
 
   it.each([
     { toolName: 'start_subagent', status: 'running', task: undefined, label: 'Working' },
-    { toolName: 'invoke_subagent', status: 'running', task: 'Read the documentation for the model picker.', label: 'Working' },
-    { toolName: 'invoke_subagent', status: 'done', task: 'Read the documentation for the model picker.', label: 'Launched' }
+    { toolName: 'invoke_subagent', status: 'running', task: 'Read `models.md`.\n\n- Check the picker.\n\nSee [source thread](mousse://thread/source).', label: 'Working' },
+    { toolName: 'invoke_subagent', status: 'done', task: 'Read `models.md`.\n\n- Check the picker.', label: 'Launched' }
   ] as const)('opens an Antigravity $toolName row from Nest when its call is $status', async ({ toolName, status, task, label }) => {
     const shown = [
       user('u1', 0, 'Look into the model picker'),
@@ -143,7 +146,16 @@ describe('Nest rows of a thread', () => {
     await act(async () => rowButton!.click())
     const card = host.querySelector<HTMLElement>('[data-native-subagent="agy1"]')
     expect(card?.querySelector('button')?.getAttribute('aria-expanded')).toBe('true')
-    expect(card?.textContent).toContain(task ?? 'No subagent activity reported')
+    if (task) {
+      expect(card?.querySelector('code')?.textContent).toBe('models.md')
+      expect(card?.querySelector('ul > li')?.textContent).toBe('Check the picker.')
+      if (status === 'running') {
+        expect(card?.querySelector('a[href="mousse://thread/source"]')?.textContent).toBe('source thread')
+        expect(getThread).not.toHaveBeenCalled()
+      }
+    } else {
+      expect(card?.textContent).toContain('No subagent activity reported')
+    }
   })
 
   it('open a running subagent of Claude Code from its row: the transcript lands on its card, opened', async () => {

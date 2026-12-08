@@ -17,8 +17,15 @@ vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', () => ({
 }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
-let root: Root
-let host: HTMLElement
+// Load the chat module graph once at file import time, not inside each test's 10 s beforeEach hook (#2345).
+const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+
+const storeKeys = ['profileId', 'profileReady', 'workspaceReady', 'activeThreadId', 'composerDrafts'] as const
+const storeOriginal = Object.fromEntries(storeKeys.map((key) => [key, useAppStore.getState()[key]]))
+
+let root: Root | null = null
+let host: HTMLElement | null = null
 let pendingListeners: Array<(payload: PendingUserQuestions) => void>
 let clearedListeners: Array<(payload: { requestId: string; threadId?: string }) => void>
 let answerCalls: unknown[][]
@@ -47,6 +54,14 @@ function stubBridge(): void {
       answerQuestionsDetailed: (...args: unknown[]) => { answerCalls.push(args); return Promise.resolve({ ok: true }) },
       answerQuestions: (...args: unknown[]) => { answerCalls.push(args); return Promise.resolve(true) }
     }),
+    settings: section({
+      get: () => Promise.resolve({
+        provider: { llmProvider: '', model: '' },
+        permissions: { defaultMode: 'accept_edits' },
+        integrations: { skills: { enabledSkills: [] } }
+      }),
+      getOptions: () => Promise.resolve({ themes: [], accentColors: [], llmProviders: [], agentTypes: [] })
+    }),
     skills: section({ list: () => Promise.resolve({ skills: [] }) })
   }
   ;(window as unknown as { mousse: unknown }).mousse = new Proxy(sections, {
@@ -58,8 +73,16 @@ function stubBridge(): void {
   })
 }
 
-async function settle(rounds = 10): Promise<void> {
-  for (let i = 0; i < rounds; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+async function flush(): Promise<void> {
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+}
+
+async function waitFor(ready: () => boolean, label: string): Promise<void> {
+  for (let i = 0; i < 50; i++) {
+    if (ready()) return
+    await flush()
+  }
+  if (!ready()) throw new Error(`Timed out waiting for ${label}`)
 }
 
 /** A question the agent asked without waiting, in thread-a. */
@@ -70,31 +93,19 @@ const open = (requestId: string, prompt: string): PendingUserQuestions => ({
   questions: [{ id: 'q', prompt, options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] }]
 })
 
-async function pause(ms: number): Promise<void> {
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)) })
-  await settle()
-}
-
 async function clear(requestId: string): Promise<void> {
   await act(async () => { for (const listener of clearedListeners) listener({ requestId, threadId: 'thread-a' }) })
-  await settle()
 }
 
-const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find((entry) => entry.textContent?.trim() === name)
+const button = (name: string) => [...host!.querySelectorAll<HTMLButtonElement>('button')].find((entry) => entry.textContent?.trim() === name)
 
 async function ask(payload: PendingUserQuestions): Promise<void> {
   await act(async () => { for (const listener of pendingListeners) listener(payload) })
   // The card's open animation runs over two frames.
-  await settle()
+  await waitFor(() => host!.querySelector('.composer-question-swap.is-open .composer-question-modal') !== null, 'question card to open')
 }
 
-async function openThread(threadId: string): Promise<void> {
-  const { useAppStore } = await import('../../src/renderer/stores/appStore')
-  await act(async () => { useAppStore.setState({ activeThreadId: threadId }) })
-  await settle()
-}
-
-const card = () => host.querySelector('.composer-question-modal')
+const card = () => host!.querySelector('.composer-question-modal')
 
 beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -102,20 +113,26 @@ beforeEach(async () => {
   clearedListeners = []
   answerCalls = []
   stubBridge()
-  const { useAppStore } = await import('../../src/renderer/stores/appStore')
   useAppStore.setState({ profileId: 'prf_test', profileReady: true, workspaceReady: true, activeThreadId: 'thread-a' })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
-  await act(async () => root.render(createElement(OrchestratorChat)))
-  await settle()
+  await act(async () => root!.render(createElement(OrchestratorChat)))
+  await waitFor(
+    () => pendingListeners.length > 0 && clearedListeners.length > 0 && host!.querySelector('.composer-input') !== null,
+    'composer and question listeners to mount'
+  )
 })
 
 afterEach(() => {
-  act(() => root.unmount())
-  host.remove()
+  if (root) {
+    act(() => root!.unmount())
+    root = null
+  }
+  host?.remove()
+  host = null
   document.body.innerHTML = ''
+  useAppStore.setState(storeOriginal)
   vi.unstubAllGlobals()
 })
 
@@ -127,9 +144,9 @@ describe('questions asked without waiting', () => {
     expect(card()?.textContent).toContain('The agent keeps working while you decide.')
 
     await act(async () => { button('Yes')!.click() })
-    await settle()
+    await waitFor(() => button('Submit') !== undefined, 'Submit button')
     await act(async () => { button('Submit')!.click() })
-    await settle()
+    await waitFor(() => card()?.textContent?.includes('Add a shadow?') === true, 'next open question')
     expect(answerCalls.map((call) => call[0])).toEqual(['req-1'])
     expect(answerCalls[0]![1]).toEqual({ q: 'yes' })
     // The next open question takes its place.
@@ -141,10 +158,14 @@ describe('questions asked without waiting', () => {
     await ask(open('req-2', 'Add a shadow?'))
     await clear('req-1')
     expect(card()?.textContent).toContain('Add a shadow?')
-    await clear('req-2')
-    // The card closes with its leave animation.
-    await pause(400)
-    expect(card()).toBeNull()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await clear('req-2')
+      await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+      expect(card()).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows a question the agent waits on before the ones it does not', async () => {
@@ -156,16 +177,16 @@ describe('questions asked without waiting', () => {
 
   it('offers to send a typed message as a message, which leaves the question open', async () => {
     await ask(open('req-1', 'Round corners?'))
-    const input = host.querySelector<HTMLTextAreaElement>('.composer-input')!
+    const input = host!.querySelector<HTMLTextAreaElement>('.composer-input')!
     await act(async () => {
       const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
       setValue.call(input, 'also make it bigger')
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    await settle()
+    await waitFor(() => button('Send as a message') !== undefined, 'Send as a message button')
     expect(button('Skip questions and send')).toBeUndefined()
     await act(async () => { button('Send as a message')!.click() })
-    await settle()
+    await flush()
     expect(answerCalls).toEqual([])
     expect(card()?.textContent).toContain('Round corners?')
   })

@@ -4,7 +4,8 @@ import { botImageSource, fileNameOf } from "../../../components/bots/imageSource
 import { safeMarkdownUrl } from "../../../utils/chatLinks";
 import { isQualifiedId, parseQualifiedId } from "../../../../shared/threadRef";
 import { UNKNOWN_COMPUTER_NAME, useComputer } from "../../../lib/computers";
-import { pictureFailureLine, webPictureFailureLine } from "../../../lib/pictureLoad";
+import { pictureFailureLine, webPictureFailureLine, type PictureFailure } from "../../../lib/pictureLoad";
+import { REPLY_IMAGE_MAX_BYTES } from "../../../../shared/replyImages";
 import { useWebPicture, webPictureLink, webPictureUrl } from "../../../lib/webPictures";
 import { PictureNotShown, WebPictureNotShown } from "./picture-not-shown";
 import { pictureBox } from "../../../../shared/pictureInfo";
@@ -13,8 +14,8 @@ import type { MarkdownImages } from "./markdown";
 import { MessageImage } from "./message-image";
 import { replyImageUrl, useReplyImage } from "./remote-reply-images";
 
-/** The thread a transcript shows, for the pictures its replies name by path. */
-export const ReplyImageThread = createContext<string | null>(null);
+/** The thread a transcript shows, for files its messages name by path. */
+export const TranscriptThread = createContext<string | null>(null);
 /** The reply a text belongs to: a thread of another computer hands over a picture by the reply that shows it. */
 export const ReplyImageMessage = createContext<string | null>(null);
 
@@ -27,7 +28,7 @@ export const ReplyImageMessage = createContext<string | null>(null);
  * window; an `http:` one shows as a link. Anything else shows its alt text, marked as not shown.
  */
 export function ThreadMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
-  const threadId = useContext(ReplyImageThread);
+  const threadId = useContext(TranscriptThread);
   const messageId = useContext(ReplyImageMessage);
   const source = botImageSource(src);
   if (source.kind === "file") {
@@ -132,6 +133,18 @@ function ThreadFileImage({ path, alt }: { path: string; alt?: string }) {
   return <PictureFrame state="loading" style={frame.style} label={label} boxRef={setBox} />;
 }
 
+/**
+ * Why a picture file of another computer's thread can't be shown, in a few words. One over the most that computer hands
+ * over says so and where it can be seen. An update says which Mousse is too old: that computer's (it can't hand over a
+ * picture the reply shows in HTML, or was cut off for its version), or this one's; "Update needed" when that is not known.
+ */
+function replyPictureFailureLine(reason: PictureFailure, computer: string): string {
+  if (reason === "too_large") return `Over ${Math.round(REPLY_IMAGE_MAX_BYTES / (1024 * 1024))} MB: open it on ${computer}`;
+  if (reason === "update_there") return `Update Mousse on ${computer} to show it`;
+  if (reason === "update_here") return "Update Mousse here to show it";
+  return pictureFailureLine(reason, computer);
+}
+
 /** An image file of another computer's thread a reply shows: read from there once near the view. */
 function RemoteReplyImage({ threadId, messageId, src, path, alt }: { threadId: string; messageId: string; src: string; path: string; alt?: string }) {
   const [box, setBox] = useState<HTMLElement | null>(null);
@@ -145,7 +158,7 @@ function RemoteReplyImage({ threadId, messageId, src, path, alt }: { threadId: s
     return <PictureFrame state="shown" style={frame.style} label={label}><MessageImage framed src={image.url} alt={label} title={path} onLoad={frame.onLoad} onError={() => setBrokenUrl(image.url)} /></PictureFrame>;
   }
   if (image.step === "ready" || image.step === "failed") {
-    const why = image.step === "failed" ? pictureFailureLine(image.reason, computer) : undefined;
+    const why = image.step === "failed" ? replyPictureFailureLine(image.reason, computer) : undefined;
     return <PictureFrame state="failed" style={frame.style} label={label}><PictureNotShown label={label} title={path} why={why} /></PictureFrame>;
   }
   return <PictureFrame state="loading" style={frame.style} label={label} boxRef={setBox} />;

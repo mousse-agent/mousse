@@ -1,5 +1,6 @@
 import { ADDRESSED_TOOLS, addressReceiptKey, botReachSends, type AddressResolution, type AddressTarget, type BotReach, type FamilyMember, type ResolvedAddress, type ResolveOptions } from '../../addressing'
 import { fitPage, makeCursor, pageEnd, readCursor } from './paging'
+import { namesBot } from '../../../../shared/toolAliases'
 import { refused } from './refusal'
 import type { JsonSchema, ToolOutcome } from './types'
 
@@ -18,12 +19,17 @@ export interface ThreadAddresses {
   family?(callerThreadId: string): { members: FamilyMember[]; complete: boolean }
   /** The thread of the caller's subagent named by title, childThreadId or delegationId, as `task_status` reads it. */
   subagentOf?(callerThreadId: string, ref: string): string | undefined
+  /** Whether a thread here is the stand-in of a subagent that runs on another computer. */
+  runsElsewhere?(threadId: string): boolean
+  /** Whether a thread has work under way here: a run that is active, paused or queued. */
+  working?(threadId: string): boolean
 }
 
 type ThreadTarget = Extract<AddressTarget, { kind: 'thread' }>
 
-const ONE = 'Instead of threadId: the thread by address. self; parent; child:<title> (your subagent); sibling:<title>; bot:<name>; the title of a thread of your family (your parent, siblings, subagents at any depth, and the helpers their runtimes started); or an id. A title that two of them share, or no one has, is refused with the candidates. An address only names a thread: what you may do there is decided as for its id. A retry with the same clientRequestId reaches the same thread, even after a rename.'
-const MANY = `${ONE} children (your subagents) or descendants (every subagent below you) send to, stop or wait on each of them, and return one result per thread.`
+// Said in each tool that takes an address, so it stays short: what a retry resolves to is the registry's to keep, not the model's.
+const ONE = 'Instead of threadId: self, parent, child:<title> (your subagent), sibling:<title>, bot:<name>, the title of a thread in your family (parent, siblings, subagents at any depth, and their helpers), or an id. A title two of them share, or none has, is refused with the candidates. What you may do there is decided as for its id.'
+const MANY = `${ONE} children (your subagents) or descendants (every subagent below you) send to, stop or wait on each of them, and return one result per thread. A send reaches only the ones working now; finished ones are skipped, so name one to give it new work.`
 
 const addressed = new WeakMap<object, JsonSchema>()
 
@@ -93,6 +99,49 @@ function keyConflict(earlier: ResolvedAddress): ToolOutcome {
   return refused('conflict', 'This clientRequestId was first used for other threads, so it can\'t name these. Use a new clientRequestId for a new call.', { data: { conflict: 'client_request_id_conflict' } })
 }
 
+/** A retry that names, alone, a thread its first call (a send to several) skipped. One the caller can no longer read is only out of reach. */
+function skippedConflict(call: AddressedCall, named: ResolvedAddress): ToolOutcome {
+  const target = named.targets[0]
+  if (target?.kind === 'thread' && call.visible && !call.visible(target.threadId)) return OUT_OF_REACH
+  return refused('conflict', 'This clientRequestId was first used for a send that skipped this thread, so nothing was sent to it. Use a new clientRequestId to send to it.', { data: { conflict: 'client_request_id_conflict' } })
+}
+
+/**
+ * A thread agent's note to one of its subagents named by `subagent` (title, childThreadId or delegationId), as
+ * `threadId`. Work in that form is `continue_subagent` (a variant of `thread_send`); a note has no variant, so without
+ * this the handler would find no thread. A retry under a key whose first call named the same words reaches the thread
+ * that call recorded, even after a rename. A subagent on another computer is refused: a note to its stand-in here would
+ * not reach its run there. A bot's subagents are its own work's, reached through its own tools.
+ */
+function subagentNote(call: AddressedCall, earlier: ResolvedAddress | undefined): { args: Record<string, unknown> } | { refused: ToolOutcome } | undefined {
+  const { tool, args, addresses, callerThreadId } = call
+  if (tool !== 'thread_send' || call.bots !== 'own' || args.intent !== 'note' || args.threadId !== undefined || args.subagent === undefined) return undefined
+  if (!addresses?.subagentOf) return undefined
+  const { subagent, ...rest } = args
+  const ref = typeof subagent === 'string' ? subagent.trim() : ''
+  const recorded = earlier?.form === 'subagent' && earlier.address === ref && earlier.targets.length === 1 && earlier.targets[0].kind === 'thread' ? earlier.targets[0].threadId : undefined
+  const threadId = recorded ?? (ref ? addresses.subagentOf(callerThreadId, ref) : undefined)
+  if (!threadId)
+    return { refused: refused('invalid_arguments', `subagent "${ref}" names none of your subagents. Name one by its title, childThreadId or delegationId (thread_list with scope "family" lists them), or give threadId.`) }
+  if (addresses.runsElsewhere?.(threadId))
+    return { refused: refused('unavailable', `Your subagent "${ref}" runs on another computer, where a note does not reach it. Send it the follow-up as work instead: subagent and content, without intent "note".`) }
+  return { args: { ...rest, threadId } }
+}
+
+/**
+ * The threads a send to several skips: the ones the caller can read that have no work under way here, since a message
+ * would start a new turn on a subagent that finished. One on another computer has no runs here to tell, so it is sent
+ * to; one the caller can't read is not looked at, so its row never says whether it is working.
+ */
+function idleTargets(call: AddressedCall, targets: AddressTarget[]): string[] {
+  const { addresses, visible } = call
+  if (!addresses?.working) return []
+  return targets
+    .filter((target): target is ThreadTarget => target.kind === 'thread')
+    .map((target) => target.threadId)
+    .filter((threadId) => (!visible || visible(threadId)) && !addresses.runsElsewhere?.(threadId) && !addresses.working!(threadId))
+}
+
 /**
  * The call's arguments with its `thread` resolved. A tool that changes something records what each call names under the
  * call's retry key, by address or by id: a retry with the same words never resolves a name again, and one in other
@@ -108,15 +157,28 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
   // is what that resolving gives the call, never an argument.
   if (tool === 'thread_send' && args.bot !== undefined)
     return { refused: refused('invalid_arguments', 'Name the bot as thread "bot:<name>", not with bot.') }
+  // On a bot's turn a `bot:` address is always a message to that bot. With a note's arguments it would read as a note to
+  // the bot's own work (`work_note`), and the bot named would get nothing: refused, never guessed. A thread's agent
+  // (`own`) has no work of that kind, so its note to a bot is that message.
+  if (tool === 'thread_send' && call.bots !== 'own' && namesBot(args.thread) && (args.intent === 'note' || args.runId !== undefined))
+    return { refused: refused('invalid_arguments', 'thread "bot:<name>" sends that bot a message: leave out intent "note" and runId. To add a note to a piece of your work, leave out thread and give its runId with intent "note".') }
   const key = addresses && toolCallId ? addressReceiptKey(callerThreadId, tool, toolCallId) : undefined
   const earlier = key ? addresses!.recorded(key) : undefined
   if (args.thread === undefined) {
-    if (!key) return { args }
+    const note = subagentNote(call, earlier)
+    if (note && 'refused' in note) return note
+    const out = note ? note.args : args
+    if (!key) return { args: out }
     const named = olderForm(args, (ref) => addresses!.subagentOf?.(callerThreadId, ref))
-    if (!named) return { args }
-    if (earlier) return sameTargets(earlier, named) ? { args } : { refused: keyConflict(earlier) }
+    if (!named) return { args: out }
+    if (earlier) {
+      if (!sameTargets(earlier, named)) return { refused: keyConflict(earlier) }
+      // A send to several that skipped this thread sent it nothing: a retry by id must not send it now.
+      if (earlier.idle?.length) return { refused: skippedConflict(call, named) }
+      return { args: out }
+    }
     if (record) addresses!.record(key, callerThreadId, named)
-    return { args }
+    return { args: out }
   }
   const { thread, ...rest } = args
   if (typeof thread !== 'string' || !thread.trim()) return { refused: refused('invalid_arguments', 'thread must be a thread id or an address (self, parent, child:<title>, sibling:<title>, bot:<name>, or a title in your family).') }
@@ -130,8 +192,11 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
     if (!resolution.ok)
       return { refused: refused('invalid_arguments', resolution.message, { data: { reason: resolution.reason, address, ...(resolution.candidates?.length ? { candidates: resolution.candidates } : {}) } }) }
     const { ok: _ok, ...found } = resolution
-    const now: ResolvedAddress = { form: 'thread', ...found }
+    const idle = tool === 'thread_send' && found.many ? idleTargets(call, found.targets) : []
+    const now: ResolvedAddress = { form: 'thread', ...found, ...(idle.length ? { idle } : {}) }
     if (earlier && !sameTargets(earlier, now)) return { refused: keyConflict(earlier) }
+    // Named in other words than the send to several that skipped it (its id, child:<title>): refused, as by threadId.
+    if (earlier?.idle?.length && !now.many) return { refused: skippedConflict(call, now) }
     // A key whose first call named the same threads in other words runs as that call did, under the same keys.
     resolved = earlier ?? (record && key ? addresses.record(key, callerThreadId, now) : now)
   }
@@ -142,11 +207,13 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
     // address recorded, so a retry reaches the same bot after a rename.
     if (tool === 'thread_send' && botReachSends(call.bots)) return { args: { ...rest, bot: target.botId }, resolved }
     if (botReachSends(call.bots)) return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots: send it a message with thread_send.`) }
-    // A thread's agent: a bot the person tagged in the message that opened this turn takes a message (thread_send's
-    // handler checks that tag again before anything is sent); the bot that started the thread is told to use message_parent.
+    // A thread's agent: any of the owner's bots takes a message (thread_send's handler checks
+    // the bot again before anything is sent); the bot that started the thread is told to use message_parent.
     if (tool === 'thread_send' && call.bots === 'own') return { args: { ...rest, bot: target.botId }, resolved }
-    if (call.bots === 'own') return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots: send a bot the person tagged a message with thread_send.`) }
-    return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots yet: use bot_send to message another bot.`) }
+    if (call.bots === 'own') return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots: send the bot a message with thread_send.`) }
+    // A bot's turn that may not message bots (`botReachOf`): told so, never pointed at a tool it doesn't hold.
+    if (tool === 'thread_send') return { refused: refused('unavailable', "You can't message your owner's other bots from here. Say in your report what you would have told them.") }
+    return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots.`) }
   }
   return { args: { ...rest, threadId: target.threadId }, resolved }
 }
@@ -182,6 +249,11 @@ export function fanOutRow(target: ThreadTarget, outcome: ToolOutcome, visible: b
 /** A target the call never reached: it was cancelled first. */
 export function notSentRow(target: ThreadTarget, visible: boolean): Record<string, unknown> {
   return { ...named(target, visible), status: 'not_sent', note: 'The call was cancelled before it reached this thread.' }
+}
+
+/** A send's target that has no work under way: a message would start a new turn there, so it is not sent. */
+export function idleRow(target: ThreadTarget, visible: boolean): Record<string, unknown> {
+  return { ...named(target, visible), status: 'skipped', note: 'Not working now, so nothing was sent: a message would start a new turn there. Name it to give it new work.' }
 }
 
 /**

@@ -45,16 +45,17 @@ describe('what started a turn, and the rules that read it', () => {
     ['job:j1', 'chat', manual, 'job', false, 'run', undefined, true],
     ['resume:resume:job:j1', 'chat', manual, 'job', false, 'run', undefined, true],
     ['threadmsg:t1', 'chat', manual, 'threadmsg', false, 'run', undefined, true],
-    ['botmsg:b1:m1', 'chat', manual, 'botmsg', false, 'run', 'not_owner', true],
-    ['resume:act1', 'chat', manual, 'botmsg', false, 'run', 'not_owner', true],
+    // Another of the owner's bots' message acts on the owner's threads, as a wake does (docs/plans/bot-turn-capabilities.md, rule 3).
+    ['botmsg:b1:m1', 'chat', manual, 'botmsg', false, 'run', undefined, true],
+    ['resume:act1', 'chat', manual, 'botmsg', false, 'run', undefined, true],
     // Δ #1361: a held call's result is a turn of its own, which acts as far as the turn that held the call did.
     ['action:a1', 'chat', manual, 'action_result', false, 'run', undefined, true],
     ['action:a2', 'chat', { ...manual, threadsReadOnly: 'not_owner' }, 'action_result', false, 'run', 'not_owner', true],
     // Δ #1360: a start no build names asks nobody.
     ['future:start', 'chat', manual, 'unknown', false, 'run', 'not_owner', false],
     // No build writes these (the owner's retries are `chat:resume:`, `answer:resume:`): behind a `resume:`, never the owner's.
-    ['resume:chat:msg', 'chat', manual, 'botmsg', false, 'run', 'not_owner', true],
-    ['resume:answer:q', 'chat', manual, 'botmsg', false, 'run', 'not_owner', true],
+    ['resume:chat:msg', 'chat', manual, 'botmsg', false, 'run', undefined, true],
+    ['resume:answer:q', 'chat', manual, 'botmsg', false, 'run', undefined, true],
     ['work:k1', 'run', work, 'work', false, 'run', undefined, true],
     // Δ #1360: a scheduled run asks its owner, and waits for the answer as work does.
     ['sched:b:s1:t', 'run', schedule, 'schedule', false, 'run', undefined, true],
@@ -73,7 +74,7 @@ describe('what started a turn, and the rules that read it', () => {
   // A stored provenance wins over the key and trigger: each row's key or trigger alone reads the other way.
   const STORED: Array<[string, BotLane, BotActivationTrigger, BotActivationProvenance, boolean, BotLane, 'not_owner' | undefined, boolean]> = [
     ['future:start', 'chat', manual, 'owner_message', true, 'chat', undefined, true],
-    ['chat:msg', 'chat', manual, 'botmsg', false, 'run', 'not_owner', true],
+    ['chat:msg', 'chat', manual, 'botmsg', false, 'run', undefined, true],
     ['answer:q', 'chat', manual, 'unknown', false, 'run', 'not_owner', false],
     ['manual:m1', 'run', manual, 'work', false, 'run', undefined, true],
     ['work:k1', 'run', work, 'manual', false, 'run', undefined, false],
@@ -154,14 +155,18 @@ function chatTurn(provenance: BotActivationProvenance, memoryLane: BotLane, thre
   return {
     provenance, memoryLane, threadsReadOnly, held: CHAT_HELD, subagents: false,
     calls: {
-      thread_change: threadsReadOnly ? 'refused:not_granted' : unattended || provenance === 'owner_tap' ? 'refused:mousse_scope_denied' : 'ok',
-      say: memoryLane === 'chat' ? 'ok' : 'refused:failed', remind: acts, watch_start: acts, question_ask: acts, question_withdraw: acts === 'ok' ? 'refused:failed' : acts,
-      question_answer: owner ? 'refused:failed' : 'refused:not_granted (owner only)', bot_list: 'ok', bot_send: acts, work_start: owner || unattended ? 'refused:failed' : 'ok', subagent_start: 'refused:unavailable', work_wait: 'refused:not_granted'
+      // A turn the owner set in motion acts on their threads as their own message does (rule 3 of docs/plans/bot-turn-capabilities.md).
+      thread_change: threadsReadOnly ? 'refused:not_granted' : 'ok',
+      // Δ #2634: any chat turn sets a schedule's fixed line (`say`), not only the owner's message or tap.
+      say: 'ok', remind: acts, watch_start: acts, question_ask: acts, question_withdraw: acts === 'ok' ? 'refused:failed' : acts,
+      question_answer: owner ? 'refused:failed' : 'refused:not_granted (owner only)', bot_list: 'ok', bot_send: acts,
+      // The owner's own turn starts work under an ask Mousse saves from it, kept in the bot's memory: none here.
+      work_start: provenance === 'owner_message' ? 'refused:failed' : 'ok', subagent_start: 'refused:unavailable', work_wait: 'refused:not_granted'
     }
   }
 }
 /**
- * A run: it hands out no work and changes no schedule. Δ #1360: every run sets reminders and starts background commands
+ * A run: it changes no schedule. Δ #1448: work and a scheduled run hand on separate work; a run started by hand does not. Δ #1360: every run sets reminders and starts background commands
  * (detached: the chat wakes when one ends); a scheduled run asks its owner, waits, lists and messages other bots
  * (`bot_list` too), as work does.
  */
@@ -169,11 +174,11 @@ function runTurn(provenance: 'work' | 'schedule' | 'manual'): Observed {
   const asks = provenance !== 'manual'
   return {
     provenance, memoryLane: 'run', threadsReadOnly: null,
-    held: asks ? ['bot_list', 'bot_schedule_add', 'bot_send', 'question_ask', 'question_withdraw', 'remind', 'subagent_start', 'watch_start', 'work_wait'] : ['bot_schedule_add', 'remind', 'subagent_start', 'watch_start'], subagents: true,
+    held: asks ? ['bot_list', 'bot_schedule_add', 'bot_send', 'question_ask', 'question_withdraw', 'remind', 'subagent_start', 'watch_start', 'work_start', 'work_wait'] : ['bot_schedule_add', 'remind', 'subagent_start', 'watch_start'], subagents: true,
     calls: {
       thread_change: 'ok',
       say: 'refused:failed', remind: 'ok', watch_start: 'ok', question_ask: asks ? 'ok' : 'refused:unavailable', question_withdraw: asks ? 'refused:failed' : 'refused:unavailable', question_answer: 'refused:unavailable',
-      bot_list: asks ? 'ok' : 'refused:unavailable', bot_send: asks ? 'ok' : 'refused:unavailable', work_start: 'refused:not_granted', subagent_start: 'ok', work_wait: asks ? 'ok' : 'refused:not_granted'
+      bot_list: asks ? 'ok' : 'refused:unavailable', bot_send: asks ? 'ok' : 'refused:unavailable', work_start: asks ? 'ok' : 'refused:not_granted', subagent_start: 'ok', work_wait: asks ? 'ok' : 'refused:not_granted'
     }
   }
 }
@@ -193,13 +198,13 @@ const EXPECTED: Record<Start, Observed | typeof UNREADABLE> = {
   'job:j1': chatTurn('job', 'run', null),
   'resume:resume:job:j1': chatTurn('job', 'run', null),
   'threadmsg:t1': chatTurn('threadmsg', 'run', null),
-  'botmsg:b1:m1': chatTurn('botmsg', 'run', 'not_owner'),
-  'resume:act1': chatTurn('botmsg', 'run', 'not_owner'),
+  'botmsg:b1:m1': chatTurn('botmsg', 'run', null),
+  'resume:act1': chatTurn('botmsg', 'run', null),
   // Δ #1361: a held call's result (master: held as another bot's message is, reading the owner's threads only).
   'action:a1': chatTurn('action_result', 'run', null),
   'future:start': UNREADABLE,
   'future:start as owner_message': chatTurn('owner_message', 'chat', null),
-  'chat:other as botmsg': chatTurn('botmsg', 'run', 'not_owner'),
+  'chat:other as botmsg': chatTurn('botmsg', 'run', null),
   work: runTurn('work'),
   schedule: runTurn('schedule'),
   manual: runTurn('manual'),

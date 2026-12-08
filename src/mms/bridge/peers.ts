@@ -9,6 +9,8 @@ import type { BridgeClient } from '../netEngine/session/client'
 import type { EngineStream } from '../netEngine/session/transport'
 import { accountDevices } from './remote/botReach'
 import type { ComputerRef } from './routed/computerErrors'
+import type { DeviceNicknames } from './deviceNicknames'
+import { SELF_NICKNAME } from './deviceNicknames'
 import { deviceNameOf } from './routed/deviceName'
 import { isListedComputer } from './routed/listRows'
 
@@ -28,6 +30,8 @@ export interface PeerRow {
   revoked: boolean
   state: string
   source?: 'engine'
+  /** Its name on the roster or pairing, when a nickname given on this computer shows in `name` instead. */
+  realName?: string
   /** What the computer last said of itself; absent until it did, and from one too old to say. */
   version?: string
   platform?: string
@@ -70,6 +74,8 @@ export interface EngineDirectoryPort {
   onComputerStatus?(listener: (node: NodeId) => void): () => void
   /** Opens one live view of a bot's browser there (`mousse.botview`); throws `peer_offline` when not connected. */
   openBotView?(node: NodeId): EngineStream
+  /** Opens one live view of a thread agent's browser there (a bulk `mousse.rpc` stream); `peer_offline` when not connected. */
+  openThreadView?(node: NodeId): EngineStream
   online(node: NodeId): boolean
   bind(stream: StreamId, node: NodeId): void
   verifyStream(stream: StreamId): void
@@ -101,8 +107,34 @@ export class PeerDirectory {
         | 'streamSubscribed'
       >
       engine(): EngineDirectoryPort | undefined
+      /** The names given devices on this computer only; shown in place of their real names everywhere here. */
+      nicknames?: Pick<DeviceNicknames, 'get'>
     }
   ) {}
+
+  /** The nickname this computer gave `node` (or itself, for `self`), if any. */
+  nicknameOf(node: NodeId | typeof SELF_NICKNAME): string | undefined {
+    try {
+      return this.options.nicknames?.get(this.nicknameKey(node))
+    } catch {
+      return undefined
+    }
+  }
+  /** Where `node`'s nickname is kept: this computer's own id is `self`. */
+  nicknameKey(node: NodeId | typeof SELF_NICKNAME): NodeId | typeof SELF_NICKNAME {
+    if (node === SELF_NICKNAME) return node
+    try {
+      return this.options.net.runtime().identity.self()?.node === node ? SELF_NICKNAME : node
+    } catch {
+      return node
+    }
+  }
+  /** A row with its nickname as its name; a `bridge.nodes` row keeps its real name beside it. */
+  private named<T extends { node: NodeId; name?: string; self?: boolean }>(row: T): T {
+    const nickname = this.nicknameOf(row.self ? SELF_NICKNAME : row.node)
+    if (!nickname || nickname === row.name) return row
+    return { ...row, name: nickname, ...('caps' in row ? { realName: row.name || 'Another computer' } : {}) }
+  }
 
   /** The engine is on for this profile. */
   engineOn(): boolean {
@@ -170,7 +202,7 @@ export class PeerDirectory {
     const v1 = this.v1On()
       ? ((await this.options.net.nodesView()) as { nodes: PeerRow[] }).nodes
       : []
-    return { nodes: [...v1, ...(engine?.rows() ?? [])] }
+    return { nodes: [...v1, ...(engine?.rows() ?? [])].map((row) => this.named(row)) }
   }
 
   /**
@@ -188,7 +220,7 @@ export class PeerDirectory {
     const paired = (engine?.rows() ?? [])
       .filter((row) => row.kind !== 'phone' && !rt!.policy.get(row.node).blocked && (options.notUsed || !this.notUsed(row.node)))
       .map((row) => ({ node: row.node, name: row.name || 'the other computer' }))
-    return [...(v1 ?? []), ...paired]
+    return [...(v1 ?? []), ...paired].map((row) => this.named(row))
   }
 
   /**
@@ -208,7 +240,7 @@ export class PeerDirectory {
     const paired = (engine?.rows() ?? [])
       .filter((row) => row.kind !== 'phone' && !rt!.policy.get(row.node).blocked && engine!.accepted?.(row.node) !== false && !this.notUsed(row.node))
       .map((row) => ({ node: row.node, name: row.name || 'the other computer' }))
-    return { computers: [...(v1 ?? []), ...paired], v1Unknown: !v1 }
+    return { computers: [...(v1 ?? []), ...paired].map((row) => this.named(row)), v1Unknown: !v1 }
   }
 
   /** Paired one way the other way round: it uses this computer, and this one never calls it (its status `not_used`). */
@@ -216,7 +248,12 @@ export class PeerDirectory {
     return this.options.engine()?.computerStatus?.(node)?.kind === 'not_used'
   }
 
+  /** The name a person here knows `node` by: its nickname on this computer, else its roster or pairing name. */
   name(node: NodeId, fallback = 'the other computer'): string {
+    return this.nicknameOf(node) ?? this.realName(node, fallback)
+  }
+  /** Its name on the roster or pairing, never the nickname given here. */
+  realName(node: NodeId, fallback = 'the other computer'): string {
     const engine = this.options.engine()
     if (engine?.isEngine(node)) return engine.name(node) || fallback
     try {
@@ -250,6 +287,17 @@ export class PeerDirectory {
     if (!engine?.isEngine(node) || !engine.openBotView) throw new NetError('incompatible_peer')
     if (!engine.on()) throw new NetError('peer_offline')
     return engine.openBotView(node)
+  }
+
+  /**
+   * One live view of a thread agent's browser on `node`, on the thread lane: an engine pairing's alone; `peer_offline`
+   * when it is not connected, `incompatible_peer` for a pairing of the older transport, which has no such stream.
+   */
+  openThreadView(node: NodeId): EngineStream {
+    const engine = this.options.engine()
+    if (!engine?.isEngine(node) || !engine.openThreadView) throw new NetError('incompatible_peer')
+    if (!engine.on()) throw new NetError('peer_offline')
+    return engine.openThreadView(node)
   }
 
   /** A client for calls to `node`; `peer_offline` when none is open. */

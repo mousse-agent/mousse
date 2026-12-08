@@ -238,6 +238,15 @@ const chat = (botId: string) => w.engine.service.chatList(botId, { limit: 100 })
 const lastBot = (botId: string): BotChatMessage => chat(botId).filter((message) => message.author === 'bot').at(-1)!
 const chatActivation = (botId: string) => w.store.listActivations(botId).filter((row) => row.lane === 'chat' && row.status === 'running').at(-1)!
 
+/** Completed local work is answered by a separate chat turn on the notices thread. */
+function deliverWorkReply(botId: string, workId: string, text: string): Promise<PreparedBotTurn> {
+  const reply = w.store.laneActivations(botId, 'chat', ['running']).find(
+    (row) => row.trigger.kind === 'manual' && row.trigger.workReply?.workId === workId
+  )
+  if (!reply) throw new Error('No chat reply for work ' + workId)
+  return dispatch(reply.id, () => {}, `${text}\n[ASK_COMPLETE]`)
+}
+
 describe('Bot Phase 1, composed', () => {
   it('create → first message → chat with memory → scheduled runs that see the owner and report', async () => {
     const { bot } = await w.engine.service.create({ look: { colour: 'teal', accessory: 'cap' }, description: 'Plan my dinners and keep my food rules.', clientRequestId: 'create-1' })
@@ -339,6 +348,33 @@ describe('Bot Phase 1, composed', () => {
   })
 })
 
+describe('a chat turn that only hands the owner\'s request to work', () => {
+  /** The owner asks; the chat turn saves the ask, starts its work and ends with `reply`. */
+  async function handOff(reply: string, key: string): Promise<{ botId: string; work: string }> {
+    const { bot } = await w.engine.service.create({ look: { colour: 'teal', accessory: 'cap' }, description: 'Plan my dinners.', clientRequestId: `create-${key}` })
+    await dispatch(chatActivation(bot.id).id, () => {}, 'Hello.')
+    w.clock.now += 60_000
+    await w.engine.service.chatSend({ botId: bot.id, text: 'Find a risotto recipe.', clientRequestId: `ask-${key}` })
+    let work = ''
+    await dispatch(chatActivation(bot.id).id, async ({ call }) => {
+      const [{ ask }] = JSON.parse((await call('asks_save', { asks: ['Find a risotto recipe.'] })).text).asks
+      work = JSON.parse((await call('work_start', { ask, title: 'Risotto', brief: 'Find a risotto recipe.' })).text).runId
+    }, reply)
+    return { botId: bot.id, work }
+  }
+
+  it('posts its one short line, and its work answers the owner', async () => {
+    const { botId, work } = await handOff('On it, checking two recipe sites.', 'line')
+    expect(lastBot(botId)).toMatchObject({ kind: 'text', text: 'On it, checking two recipe sites.' })
+    expect(w.engine.service.get(botId).summary.work).toEqual([expect.objectContaining({ id: work, title: 'Risotto', forOwner: true })])
+  })
+
+  it('posts no words when it wrote more than one line: the work\'s report says the rest', async () => {
+    const { botId } = await handOff('On it.\n\nI will check two recipe sites and compare them.', 'long')
+    expect(lastBot(botId)).toMatchObject({ kind: 'text', text: '' })
+  })
+})
+
 describe('the owner\'s fresh starts: /clear, /forget history, /reset', () => {
   /**
    * A bot with something of everything: an owner entry and a run note, a chat with history, a schedule, a reminder, a
@@ -362,6 +398,7 @@ describe('the owner\'s fresh starts: /clear, /forget history, /reset', () => {
       first = JSON.parse((await call('work_start', { ask, title: 'Risotto', brief: 'Find a risotto recipe.' })).text).runId
     }, 'On it.')
     await dispatch(first, async ({ call }) => { await call('memory_save', { text: 'The recipe site needs a login.' }) }, 'Mushroom risotto, 40 minutes.')
+    await deliverWorkReply(botId, first, 'Mushroom risotto, 40 minutes.')
     w.clock.now += 60_000
     await w.engine.service.chatSend({ botId, text: 'And a soup?', clientRequestId: 'fresh-3' })
     let work = ''
@@ -490,6 +527,7 @@ describe('a saved preference reaches every turn', () => {
     expect(workTurn.lane).toBe('run')
     followsCore(workTurn)
     expect(workTurn.instructions).toContain('In a run you do the work')
+    followsCore(await deliverWorkReply(botId, work.id, 'Sunny, 12 degrees.'))
 
     // A reminder that starts work when it fires.
     w.clock.now += 60_000

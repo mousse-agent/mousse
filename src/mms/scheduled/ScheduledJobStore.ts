@@ -41,7 +41,7 @@ import {
 } from '../queue/processLiveness'
 import { createLeaseToken } from '../queue/ThreadExecutionLease'
 import { isPermissionMode, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
-import { agentJobExpiredReason, isExpired } from './agentJobLimits'
+import { isExpired } from './agentJobLimits'
 import { computeNextRun, nextOccurrenceAfter, occurrencesSince } from './computeNextRun'
 import { botJobThreadGuard, schedulePrompt } from './botJobs'
 import { withFileLock } from './fileLock'
@@ -715,6 +715,12 @@ export class ScheduledJobStore {
         const tooWide = permissionAboveCeiling(updated.permissionMode, updated.permissionCeiling)
         if (tooWide) throw new JobPermissionRefused(tooWide)
       }
+      // A recurring schedule whose end is moved into the future (or cleared) can run again.
+      if ('expiresAt' in patch && jobs[index].state === 'completed' && jobs[index].schedule.kind !== 'once' && isExpired(jobs[index]) && !isExpired(updated)) {
+        if (updated.enabled) Object.assign(updated, resumeFields(updated))
+        else updated.state = 'paused'
+        updated.lastError = undefined
+      }
       // A workflow runs itself: a prompt that becomes a workflow drops the saved agent.
       if (updated.agent && isWorkflowPrompt(updated.prompt)) delete updated.agent
       // A schedule edit that adds or removes the clock moves the next run with it.
@@ -1094,39 +1100,31 @@ export class ScheduledJobStore {
   }
 
   /**
-   * Gives a job `days` more from now (a person's choice: an agent has no way to call this). A job that ended because its
+   * Gives a job `days` more from now. A job that ended because its
    * time ran out starts running again on its schedule; a finished one-time job stays finished.
    */
-  extendJob(id: string, days: number = this.config.agentJobLimits().lifetimeDays): ScheduledJob | null {
+  extendJob(id: string, days = 7): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
-      const ended = job.state === 'completed' && job.schedule.kind !== 'once' && isExpired(job)
-      const nextRunAt = ended ? computeNextRun(job.schedule, job.lastRunAt) : undefined
-      return this.updateJob(id, {
-        expiresAt,
-        ...(ended ? { state: 'scheduled' as const, nextRunAt: nextRunAt ?? null, lastError: undefined } : {})
-      })
+      return this.updateJob(id, { expiresAt })
     })
   }
 
   /**
-   * Keep (a person's choice): an automation an agent added loses only its end, the lifetime limit. Its access, its
-   * frequency and the agent's right to add more are untouched. One that ended because its time ran out starts again on
+   * Keep clears the end of an automation an agent added. One that ended because its time ran out starts again on
    * its schedule; a finished one-time job stays finished. A job a person made has no end and is refused.
    */
-  keepJob(id: string): ScheduledJob | null {
+  keepJob(id: string, options: { beforeRestart?: (job: ScheduledJob) => void } = {}): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       if (!job.createdBy) throw new Error('Only an automation an agent added has an end to remove.')
-      const ended = job.state === 'completed' && job.schedule.kind !== 'once' && isExpired(job)
-      const nextRunAt = ended ? computeNextRun(job.schedule, job.lastRunAt) : undefined
-      return this.updateJob(id, {
-        expiresAt: undefined,
-        ...(ended ? { state: 'scheduled' as const, nextRunAt: nextRunAt ?? null, lastError: undefined } : {})
-      })
+      // An enabled job whose end has passed runs again once it has none: `beforeRestart` may refuse that, decided on the
+      // job as stored now, under the same lock as the change. Moving an end that has not come is only a date.
+      if (job.enabled && isExpired(job) && !(job.state === 'completed' && job.schedule.kind === 'once')) options.beforeRestart?.(job)
+      return this.updateJob(id, { expiresAt: undefined })
     })
   }
 
@@ -1152,14 +1150,13 @@ export class ScheduledJobStore {
    * Atomically claim due jobs for execution. Each claimed job receives a durable
    * runClaim (pid + process instance + token). Live running claims are never stolen.
    */
-  claimDueJobs(now = new Date(), options: { limit?: number; skipJobIds?: ReadonlySet<string>; downtime?: SchedulerDowntime } = {}): ScheduledJob[] {
+  claimDueJobs(now = new Date(), options: { limit?: number; skipJobIds?: ReadonlySet<string>; downtime?: SchedulerDowntime; onSaved?: () => void } = {}): ScheduledJob[] {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       // Reconcile dead running owners before taking new claims (same lock section).
       this.reconcileStaleRunningJobsUnlocked(now)
 
       const jobs = this.listJobs()
       const due: ScheduledJob[] = []
-      const lifetimeDays = this.config.agentJobLimits().lifetimeDays
       // An occurrence whose run ended (or can never start) is released before its job is considered.
       const released: Array<{ jobId: string; threadId: string; runId: string }> = []
       let dirty = this.reconcilePendingOccurrences(jobs, now.toISOString(), released)
@@ -1182,12 +1179,12 @@ export class ScheduledJobStore {
           job.pendingEvent = undefined
           dirty = true
         }
-        // An idle job an agent created ends once its time is up; it does not start again by itself, so a person keeps it.
+        // An idle job with an end date completes once its time is up.
         if (job.state !== 'running' && !job.runClaim && !job.pendingOccurrence) {
           if (job.expiresAt && job.state !== 'completed' && isExpired(job, now)) {
             job.state = 'completed'
             job.nextRunAt = null
-            job.lastError = job.bot ? 'Ended, as planned.' : agentJobExpiredReason(lifetimeDays)
+            job.lastError = 'Ended, as planned.'
             dirty = true
             continue
           }
@@ -1232,6 +1229,8 @@ export class ScheduledJobStore {
 
       if (dirty) {
         this.saveJobs(jobs)
+        // Something changed with or without a claim (a job ended at its time, a timed pause ended): the caller says so.
+        options.onSaved?.()
       }
       // A released occurrence whose run produced nothing (never started, removed) leaves an empty per-run thread.
       for (const { jobId, threadId, runId } of released) this.notifyOrphanedThread(jobId, { threadId, runId })
@@ -1459,7 +1458,7 @@ export class ScheduledJobStore {
       if (claim.webhookOccurrenceId) job.pendingTrigger = { occurrenceId: claim.webhookOccurrenceId, receivedAt: now }
       // Pull request events go back to waiting, due at once: the rate limit already let them start.
       const events = threadEventsOfOccurrence(claim.occurrenceKey)
-      if (events?.length) job.pendingEvent = { kinds: events, firstAt: claim.claimedAt, dueAt: now }
+      if (events?.length && job.trigger?.threadEvent) job.pendingEvent = { kinds: events, firstAt: claim.claimedAt, dueAt: now }
       job.runClaim = undefined
       job.state = 'scheduled'
       job.waitingBehind = { threadId, since: job.waitingBehind?.threadId === threadId ? job.waitingBehind.since : now }

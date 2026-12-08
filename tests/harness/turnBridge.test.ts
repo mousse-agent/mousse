@@ -187,6 +187,24 @@ describe('TurnBridge (PR 2 §2)', () => {
     warn.mockRestore()
   })
 
+  it('a catalogue turn carries its texts with the catalogue off beside its own, for a runtime that finds it has no tool', async () => {
+    const s = setup()
+    const instructions = (attached: boolean, _relay?: boolean, catalogue = true) => ({
+      sessionInstructions: `${attached ? 'SESSION+MCP' : 'SESSION'}${catalogue ? '+CATALOGUE' : ''}`,
+      turnPreamble: catalogue ? 'PREAMBLE+GROUPS' : 'PREAMBLE'
+    })
+    await s.turn('claude', { app: s.app({ threadCatalogue: true, instructions }) })
+    expect(s.claude.hosts[0].bridge).toMatchObject({
+      sessionInstructions: 'SESSION+MCP+CATALOGUE',
+      turnPreamble: 'PREAMBLE+GROUPS',
+      threadCatalogue: true,
+      catalogueOff: { sessionInstructions: 'SESSION+MCP', turnPreamble: 'PREAMBLE' }
+    })
+    // Off a catalogue turn there is nothing beside them.
+    await s.turn('claude', { app: s.app({ instructions }), runId: 'run-2' })
+    expect(s.claude.hosts[1].bridge).not.toHaveProperty('catalogueOff')
+  })
+
   it('no server attached: no bearer', async () => {
     const s = setup()
     s.harness.setMcpAttachment(null)

@@ -6,18 +6,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const mocks = vi.hoisted(() => ({
-  microphone: { stream: { id: 'mic' }, levels: {}, stop: vi.fn() },
+  microphone: { stream: { id: 'mic' }, levels: {}, stop: vi.fn(), drain: vi.fn(async () => {}), setEnabled: vi.fn() },
+  openMicrophone: vi.fn(),
   startLiveTranscription: vi.fn(),
   transcribeRecording: vi.fn(),
   claimMicrophone: vi.fn(),
   releaseMicrophone: vi.fn(),
   warmLocalEngine: vi.fn()
 }))
-vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: async () => mocks.microphone }))
+vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone }))
 vi.mock('../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscription: mocks.startLiveTranscription }))
 vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ warmLocalEngine: mocks.warmLocalEngine, disposeLocalEngine: vi.fn() }))
-vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true }) }))
+vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true }) }))
 vi.mock('../src/renderer/stores/appStore', () => ({ useAppStore: { getState: () => ({ profileId: 'profile' }) } }))
 
 const { useDictation } = await import('../src/renderer/dictation/useDictation')
@@ -60,6 +61,10 @@ beforeEach(async () => {
   FakeRecorder.all = []
   transcripts.length = 0
   mocks.microphone.stop.mockReset()
+  mocks.openMicrophone.mockReset()
+  mocks.microphone.drain.mockReset()
+  mocks.microphone.drain.mockResolvedValue(undefined)
+  mocks.openMicrophone.mockResolvedValue(mocks.microphone)
   mocks.startLiveTranscription.mockReset()
   mocks.transcribeRecording.mockReset()
   vi.stubGlobal('MediaRecorder', FakeRecorder)
@@ -100,6 +105,7 @@ describe('the composer microphone', () => {
     mocks.startLiveTranscription.mockResolvedValue({ finish, cancel: vi.fn() })
 
     await act(async () => dictation.start())
+    expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: true, isolateVoice: true })
     expect(mocks.warmLocalEngine).toHaveBeenCalledWith('parakeet-tdt-110m')
     expect(mocks.startLiveTranscription).toHaveBeenCalledWith('parakeet-tdt-110m', mocks.microphone.stream)
     expect(dictation.isRecording).toBe(true)
@@ -125,6 +131,26 @@ describe('the composer microphone', () => {
     expect(FakeRecorder.all).toHaveLength(1)
     await act(async () => dictation.stop())
     await vi.waitFor(() => expect(transcripts).toEqual(['From the file.']))
+  })
+
+  it.each([
+    ['a local model', 'local'],
+    ['a provider model', 'provider']
+  ] as const)('with %s, ends the recording only once the microphone has let out the end of the last word', async (_name, source) => {
+    if (source === 'local') select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
+    else select({ source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' })
+    const finish = vi.fn(() => ({ captured: Promise.resolve(), text: Promise.resolve('All of it.') }))
+    mocks.startLiveTranscription.mockResolvedValue({ finish, cancel: vi.fn() })
+    mocks.transcribeRecording.mockResolvedValue('All of it.')
+    const drained = Promise.withResolvers<void>()
+    mocks.microphone.drain.mockReturnValueOnce(drained.promise)
+
+    await act(async () => dictation.start())
+    await act(async () => dictation.stop())
+    if (source === 'local') expect(finish).not.toHaveBeenCalled()
+    else expect(FakeRecorder.all[0]!.state).toBe('recording')
+    await act(async () => drained.resolve())
+    await vi.waitFor(() => expect(transcripts).toEqual(['All of it.']))
   })
 
   it('records provider models with the recorder', async () => {
