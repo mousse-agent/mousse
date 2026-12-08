@@ -46,11 +46,13 @@ const AGY_MCP_CALL_TOOL = 'call_mcp_tool'
  * The server Mousse serves and the tool there that Antigravity's MCP call names (`call_mcp_tool` with `ServerName`,
  * `ToolName` and `Arguments`), or undefined for any other call. agy gives that call the kind of a command, so it is read
  * before the kind: checked as a command, a chat turn (which never runs one) was refused every Mousse tool with the words
- * that send it to `thread_create`, itself one of them. A call another tool's name reports is never one, whatever its
- * arguments say. Tool names follow `mousseServerToolOf`: snake case on Mousse's server, the relay's own spelling there.
+ * that send it to `thread_create`, itself one of them. Only a call the runtime names `call_mcp_tool` (in the request or
+ * its tool call) is one: arguments alone never are, so an unnamed command that carries them is still a command. Tool
+ * names follow `mousseServerToolOf`: snake case on Mousse's server, the relay's own spelling there. The name is only
+ * well formed here; the server refuses a tool it does not have, or one the bot's grant does not hold.
  */
 function agyMcpCallOf(name: string | undefined, input: unknown): { server: 'mousse' | 'relay'; tool: string } | undefined {
-  if (name !== undefined && name !== AGY_MCP_CALL_TOOL) return undefined
+  if (name !== AGY_MCP_CALL_TOOL) return undefined
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined
   const { ServerName: server, ToolName: tool } = input as Record<string, unknown>
   if (typeof tool !== 'string') return undefined
