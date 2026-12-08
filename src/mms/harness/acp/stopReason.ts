@@ -1,5 +1,6 @@
 import { AppError, knownAppError } from '../../../shared/errors'
 import { providerReportedError, usageLimitError } from '../../orchestrator/providerErrors'
+import { googleAccountsUrl, VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
 
 /**
  * How a prompt that the agent answered counts for the turn (ACP `stopReason`). `end_turn`, an
@@ -96,4 +97,89 @@ function quotaLimit(text: string, provider: string | undefined, cause: unknown, 
     ...(resetIn !== undefined ? { resetsAt: new Date(nowMs + resetIn).toISOString() } : {}),
     estimated: resetIn === undefined
   }, cause, { status: 429 })
+}
+
+/** The notice agy writes as its reply, or as the reply's last line, when Google asks to verify the account (agy 1.5). */
+const VERIFICATION_NOTICE = /(?:^|\n)[^\S\n]*⚠️?[^\S\n]*Verification Required\s*$/i
+
+/** Whether `reply` ends with agy's notice that Google asks to verify the account ("⚠ Verification Required"). */
+export function verificationNotice(reply: string): boolean {
+  return VERIFICATION_NOTICE.test(reply)
+}
+
+/**
+ * The error a turn ends with when Google asks to verify the account (403 `VALIDATION_REQUIRED`): never an answer, and
+ * not a sign-out, since signing in again does not clear it. `verifyUrl` is Google's page that does, when known; it is
+ * in the message, for chats that show only text, and in `details.verifyUrl`, for a link.
+ */
+export function verificationRequiredError(label: string, provider: string | undefined, verifyUrl?: string): AppError {
+  const message = verifyUrl
+    ? `Google asks you to verify your ${label} account. Open the link to verify, then retry: ${verifyUrl}`
+    : `Google asks you to verify your ${label} account. Sign in to that Google account in your browser and complete the verification Google asks for, then retry.`
+  return knownAppError({
+    code: VERIFICATION_REQUIRED_CODE,
+    message,
+    details: { ...(provider ? { provider } : {}), status: 403, ...(verifyUrl ? { verifyUrl } : {}) }
+  }, { category: 'denied', retryable: false })
+}
+
+/**
+ * A prompt agy ended normally whose reply ends with its verification notice: never an answer, the verification error.
+ * `nativeError` reads why agy ended it from its own files (`AcpConnection.nativeError`), for Google's verify link; it is
+ * read only for such a reply. Undefined for any other reply.
+ */
+export function acpVerificationReply(reply: string, label: string, provider: string | undefined, nativeError?: () => string | undefined): AppError | undefined {
+  if (!verificationNotice(reply)) return undefined
+  let url: string | undefined
+  try {
+    url = googleVerifyUrl(nativeError?.() ?? '')
+  } catch {
+    url = undefined
+  }
+  return verificationRequiredError(label, provider, url)
+}
+
+/**
+ * Google's verify link in an error agy recorded (403 `PERMISSION_DENIED`, an `ErrorInfo` with reason
+ * `VALIDATION_REQUIRED` and `metadata.validation_url`): the HTTP body is JSON inside the text. Only an https link to
+ * Google's account pages is kept; undefined for anything else.
+ */
+export function googleVerifyUrl(text: string): string | undefined {
+  if (!text.includes('VALIDATION_REQUIRED')) return undefined
+  for (const match of text.matchAll(/\{\s*"error"\s*:/g)) {
+    const json = balancedObject(text, match.index)
+    if (!json) continue
+    let body: unknown
+    try {
+      body = JSON.parse(json)
+    } catch {
+      continue
+    }
+    const details = (body as { error?: { details?: unknown } } | null)?.error?.details
+    if (!Array.isArray(details)) continue
+    for (const detail of details) {
+      if (!detail || typeof detail !== 'object' || (detail as { reason?: unknown }).reason !== 'VALIDATION_REQUIRED') continue
+      const url = googleAccountsUrl((detail as { metadata?: { validation_url?: unknown } }).metadata?.validation_url)
+      if (url) return url
+    }
+  }
+  return undefined
+}
+
+/** The JSON object that starts at `start` in `text`, by its balanced braces outside strings; undefined when it does not close. */
+function balancedObject(text: string, start: number): string | undefined {
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') inString = false
+    } else if (char === '"') inString = true
+    else if (char === '{') depth += 1
+    else if (char === '}' && --depth === 0) return text.slice(start, index + 1)
+  }
+  return undefined
 }
