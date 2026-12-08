@@ -56,11 +56,13 @@ it('opens on the chosen project and saves the permission to exactly the selected
     await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Edit example/two"]')!.click() })
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     await act(async () => { dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click() })
-    await act(async () => { dialog.click() })
+    // Escape, not an outside click: an outside click never closes while the field holds the repository's name.
+    const escape = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await act(async () => { escape() })
     expect(dialog.isConnected).toBe(true)
     await act(async () => { rejectRepositorySave(new Error('Repository save failed')) })
     expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Repository save failed')
-    await act(async () => { dialog.click() })
+    await act(async () => { escape() })
     expect(dialog.isConnected).toBe(false)
 
     await choose('Default permission mode', 'Inherit')
