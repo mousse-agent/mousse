@@ -251,10 +251,11 @@ export function PromptUndoButton({ messageId }: { messageId: string }) {
 
 /**
  * Whether the prompt of turn `turnId` can be edited: its turn finished on the active conversation branch, recorded the
- * files and conversation before it began, and no turn runs now. A fork's copies of its source name no turn.
+ * files and conversation before it began, and no turn runs now. A fork's copies of its source name no turn. A thread with
+ * no Git worktree has none.
  */
 export function editablePrompt(history: ThreadActionHistory | null, turnId: string | undefined): ThreadActionHistory['actions'][number] | undefined {
-  return history ? editablePromptAction(history.actions, history.activeBranchId, turnId) : undefined
+  return history && !history.editsUnavailable ? editablePromptAction(history.actions, history.activeBranchId, turnId) : undefined
 }
 
 /** The editable turns of one history read, made once for all the prompts that ask. */

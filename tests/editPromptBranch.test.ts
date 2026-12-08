@@ -3,7 +3,7 @@
  * and conversation from before that turn, made active, and the edited prompt sent there. The branch the turn ran on and
  * every edit of the same turn are its versions, which `actions.list` names for the prompt the conversation shows.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
@@ -13,6 +13,7 @@ import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceMana
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { dispatchMethod, promptVersionsOf } from '../src/mms/protocol/handlers'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
+import { ensureSnapshotWorkspaceAsync } from '../src/mms/workspace/SnapshotWorkspace'
 import type { ConversationBranch, ThreadAction } from '../src/shared/threadActions'
 import { promptHistoryOf, type PromptHistory, type PromptHistorySource } from '../src/shared/promptHistory'
 import { actionOptions, gitFoundationFixture } from './fixtures/gitFoundation'
@@ -72,10 +73,12 @@ describe('editing a prompt through the daemon', { timeout: 60_000 }, () => {
   afterEach(async () => { vi.restoreAllMocks(); await mms.stop(); f.dispose() })
 
   /** A thread with two recorded turns: the first writes `first.txt`, the second `second.txt`. */
-  const twoTurns = async () => {
-    const thread = mms.threads.createThread('Edit', mms.projects.openProject(f.repo).id)
+  const twoTurns = async (project = f.repo) => {
+    const thread = mms.threads.createThread('Edit', mms.projects.openProject(project).id)
     const directory = mms.threads.getThreadDir(thread.id)
-    const cwd = (await new WorkspaceResolver(directory, thread.id, f.repo).resolve('agent')).workspacePath!
+    // A folder without Git records into a hidden snapshot store, made as a turn there makes it.
+    const cwd = project === f.repo ? (await new WorkspaceResolver(directory, thread.id, project).resolve('agent')).workspacePath!
+      : (await ensureSnapshotWorkspaceAsync({ threadDirectory: directory, threadId: thread.id, workTree: project, projectId: thread.projectId! })).record.workTree
     const actions = new ThreadActionService(directory)
     const record = async (turnId: string, start: number, file: string, conversationBranchId = 'main') => (await actions.runCheckpointedAction({
       ...actionOptions(cwd, turnId), threadId: thread.id, conversationBranchId, presentationMessageStart: start, presentationMessageEnd: start + 2,
@@ -115,6 +118,25 @@ describe('editing a prompt through the daemon', { timeout: 60_000 }, () => {
     expect(view.promptVersions).toEqual([{ turnId: 't2-edit', versions: ['main', branch.id], current: 1 }])
     expect(view).not.toHaveProperty('actions')
     expect(view).not.toHaveProperty('receipts')
+  })
+
+  it('offers no prompt for editing in a folder with no Git, whose files a hidden snapshot store records', async () => {
+    // An edit needs the thread's Git worktree; a folder without Git has none, so Edit stays hidden there (#2891).
+    const plain = join(f.root, 'plain')
+    mkdirSync(plain)
+    const { call } = await twoTurns(plain)
+    const whole = await call('actions.list') as PromptHistorySource
+    expect(whole.editsUnavailable).toBe(true)
+    expect(whole.actions.map((action) => action.turnId)).toEqual(['t1', 't2'])
+    expect((await call('actions.list', { view: 'prompts' }) as PromptHistory).editableTurnIds).toEqual([])
+    expect(promptHistoryOf(whole).editableTurnIds).toEqual([])
+  })
+
+  it('offers every finished prompt for editing in a Git project', async () => {
+    const { call } = await twoTurns()
+    const whole = await call('actions.list') as PromptHistorySource
+    expect(whole).not.toHaveProperty('editsUnavailable')
+    expect((await call('actions.list', { view: 'prompts' }) as PromptHistory).editableTurnIds).toEqual(['t1', 't2'])
   })
 
   it('tells windows the history changed when its Undo retention changes', async () => {

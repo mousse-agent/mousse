@@ -14,6 +14,8 @@ export interface ThreadActionHistory {
   retentionPolicy?: UndoRetentionPolicy
   /** The versions of each edited prompt the conversation shows (`turnId`), oldest first; `current` is the shown one. */
   promptVersions?: Array<{ turnId: string; versions: string[]; current: number }>
+  /** No prompt can be edited (a thread with no Git worktree); see `PromptHistorySource.editsUnavailable`. */
+  editsUnavailable?: true
 }
 const reads = new Map<string, { at: number; promise: Promise<ThreadActionHistory> }>()
 let profileEpoch = 0
