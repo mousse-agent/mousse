@@ -2,17 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "compaction-rehydrate",
-      "session": "animatrix-k-e3cfc9",
-      "machine": "animatrix-k",
-      "branch": "compaction-rehydrate",
-      "paths": [
-        "src/mms/harness/pi/extension"
-      ],
-      "claimedAt": "2026-12-08T21:14:24.733Z",
-      "expiresAt": "2026-12-08T23:14:24.733Z"
-    },
-    {
       "task": "fix/browser-action-keys-and-validation",
       "session": "animatrix-k-08434d",
       "machine": "animatrix-k",
