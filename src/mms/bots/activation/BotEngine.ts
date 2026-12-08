@@ -152,7 +152,7 @@ import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { BOT_MESSAGE_KEY_PREFIX, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
-import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_TAG_WAITING_TEXT, OUTBOX_WAIT_MS, REPLY_WINDOW_MS, hasUnknownTag, outboxOutcomeText, outboxRowText, taggedMessageInput, taggedRowText, tagsName, type BotOutboxItem, type BotOutboxOutcome } from '../../../shared/bots/personal/botOutbox'
+import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REPLY_WINDOW_MS, hasUnknownTag, outboxOutcomeText, outboxTextBytes, outboxRowText, taggedMessageInput, taggedRowText, tagsName, type BotOutboxItem, type BotOutboxOutcome } from '../../../shared/bots/personal/botOutbox'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
 import { MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeDeadline, wakeEventLabel, wakeFiredLabel, wakeInput, pendingWakeKey, SILENT_REPLY, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired, WATCHER_TAIL_CHARS, WATCH_REQUEST_HELD, WATCH_REQUEST_OTHER_COMMAND } from '../../../shared/bots/personal/wakes'
@@ -11672,6 +11672,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (entry.state === 'waiting' && Date.parse(entry.at) + OUTBOX_WAIT_MS <= now) {
         this.store.db.transaction(() => {
           this.writeOutbox(botId, { ...entry, state: 'expired' })
+          // The owner's own tag that no computer took names no bot of theirs: it ends quietly, as it waited.
+          if (entry.kind === 'tag' && !entry.toName) return
           const computer = entry.node ? this.computerNameOf(entry.node) : undefined
           this.chat.post({ id: `bm_botout_${entry.id}_expired`, botId, author: 'bot', kind: 'notice', text: outboxOutcomeText({ state: 'expired', kind: entry.kind, ...(entry.toName ? { toName: entry.toName } : {}), ...(computer ? { computer } : {}) }), lane: 'chat' })
         })
@@ -11687,7 +11689,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * words to the same bot within the hour, a message past its replies, or a full outbox.
    */
   private queueOutbox(botId: string, row: BotActivationRow, target: NonNullable<ReturnType<BotEngine['channelOf']>>, message: string, messageId: string): { to: string; queued: { computer?: string } } {
-    if (Buffer.byteLength(message, 'utf8') > MAX_OUTBOX_TEXT_BYTES) throw new BotEngineError('invalid_params', `A message to ${target.name} through your computer is at most ${MAX_OUTBOX_TEXT_BYTES / 1024} KiB. Shorten it; nothing was sent.`)
+    if (outboxTextBytes(message) > MAX_OUTBOX_TEXT_BYTES) throw new BotEngineError('invalid_params', `A message to ${target.name} through your computer is at most ${MAX_OUTBOX_TEXT_BYTES / 1024} KiB. Shorten it; nothing was sent.`)
     this.expireOutbox(botId)
     const entries = this.outboxEntries(botId)
     const live = entries.filter((entry) => this.outboxLive(entry))
@@ -11715,8 +11717,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The owner's message `messageId` in bot `botId`'s chat tags a bot this computer can't list (`@Name`, `hasUnknownTag`):
-   * it waits for a computer of theirs that has a bot of that name to pick it up, with a line in this chat. Never fails the
-   * owner's message.
+   * it waits quietly for a computer of theirs that has a bot of that name to pick it up; this chat says so only once one
+   * delivered it, so an `@word` that names no bot (a handle, a package) leaves nothing behind. Never fails the owner's
+   * message.
    */
   queueOwnerTags(botId: string, messageId: string, text: string): void {
     try {
@@ -11725,14 +11728,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!hasUnknownTag(text, known)) return
       const id = uuidFrom(`owner-tag:${botId}:${messageId}`)
       if (this.outboxEntry(botId, id)) return
-      if (Buffer.byteLength(text, 'utf8') > MAX_OUTBOX_TEXT_BYTES || this.outboxEntries(botId).filter((entry) => this.outboxLive(entry)).length >= MAX_OUTBOX_WAITING) {
-        this.chat.post({ id: `bm_botout_${id}_skipped`, botId, author: 'bot', kind: 'notice', text: 'Your tag was not passed to your other computers: the message is too long, or too many wait already.', lane: 'chat' })
-        return
-      }
-      this.store.db.transaction(() => {
-        this.writeOutbox(botId, { id, kind: 'tag', toName: '', text, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [] })
-        this.chat.post({ id: `bm_botout_${id}`, botId, author: 'bot', kind: 'notice', text: OUTBOX_TAG_WAITING_TEXT, lane: 'chat' })
-      })
+      if (outboxTextBytes(text) > MAX_OUTBOX_TEXT_BYTES || this.outboxEntries(botId).filter((entry) => this.outboxLive(entry)).length >= MAX_OUTBOX_WAITING) return
+      this.writeOutbox(botId, { id, kind: 'tag', toName: '', text, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [] })
       this.changed({ botId })
     } catch (error) {
       console.warn("an owner's tag could not be kept for other computers", { botId, error: error instanceof Error ? error.message : String(error) })
@@ -11838,7 +11835,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (sent.reply.replies.includes(item.id)) return { state: 'delivered' }
       if (Date.parse(sent.at) + REPLY_WINDOW_MS <= this.now() || sent.reply.replies.length >= MAX_REPLIES_PER_MESSAGE || !usable(to)) return { state: 'refused' }
       try {
-        await deliver(to, item.id, false, () => this.relaySent(to, item.replyTo!, { ...sent, reply: { replies: [...sent.reply!.replies, item.id] } }))
+        await deliver(to, item.id, false, () => {
+          // Counted again inside the delivery's transaction, from the record as it is now.
+          const current = this.relaySent(to, item.replyTo!)
+          const counted = current?.reply?.replies ?? []
+          if (!current?.reply || counted.length >= MAX_REPLIES_PER_MESSAGE) throw new BotEngineError('invalid_params', 'No more replies to that message.')
+          this.relaySent(to, item.replyTo!, { ...current, reply: { replies: [...counted, item.id] } })
+        })
       } catch {
         return { state: 'refused' }
       }
@@ -14671,6 +14674,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (row.status !== 'running') throw new BotEngineError('invalid_params', 'This turn has ended; nothing was sent.')
     const messageId = input.requestKey ? requestedMessageId(`bot:${botId}:thread:${row.threadId ?? from}`, input.requestKey) : randomUUID()
     const waiting = input.requestKey ? this.outboxEntry(botId, messageId) : undefined
+    if (waiting && waiting.text !== input.message.trim())
+      throw new BotEngineError('client_request_id_conflict', `This clientRequestId already sent ${waiting.toName || 'another bot'} a different message. Nothing more was sent: use a new clientRequestId for a new message.`)
     if (waiting) return { to: waiting.toName, replayed: true, queued: waiting.node ? { computer: this.computerNameOf(waiting.node) ?? 'its computer' } : {} }
     const replayed = input.requestKey ? this.replayedBotMessage(botId, messageId, input.to, input.message.trim()) : undefined
     if (replayed) {
@@ -14811,10 +14816,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.relaySent(botId, message.messageId, sent)
     try {
       const done = await port.send(target.node, target.botId, { ...message, ...(replies ? { replyChannel: true as const } : {}) })
-      this.relaySent(botId, message.messageId, { ...sent, state: 'accepted' })
+      // Read again: a reply may have been counted while the send was on its way.
+      this.relaySent(botId, message.messageId, { ...(this.relaySent(botId, message.messageId) ?? sent), state: 'accepted' })
       return done
     } catch (error) {
-      this.relaySent(botId, message.messageId, { ...sent, state: 'failed' })
+      // A send with replies counted already arrived, whatever its answer said.
+      const now = this.relaySent(botId, message.messageId) ?? sent
+      this.relaySent(botId, message.messageId, now.reply?.replies.length ? { ...now, state: 'accepted' } : { ...now, state: 'failed' })
       if (error instanceof OtherComputerBotRefusal) throw new BotEngineError(error.code, error.message)
       throw error
     }

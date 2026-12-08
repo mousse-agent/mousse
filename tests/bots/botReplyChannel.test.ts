@@ -278,6 +278,16 @@ describe('limits', () => {
     expect(again.text).toContain('already sent Loki this same message')
   })
 
+  it('a retried key replays the waiting message, and the same key with other words is refused', async () => {
+    const got = await lokiWrites()
+    const send = mac.f.bots.tools.bots!.send
+    const first = await send(orthivo, got.activation.id, { to: 'Loki', message: 'Green.', requestKey: 'k1' })
+    expect(first).toMatchObject({ to: 'Loki', queued: {} })
+    expect(await send(orthivo, got.activation.id, { to: 'Loki', message: 'Green.', requestKey: 'k1' })).toMatchObject({ replayed: true })
+    await expect(send(orthivo, got.activation.id, { to: 'Loki', message: 'Red.', requestKey: 'k1' })).rejects.toMatchObject({ code: 'client_request_id_conflict' })
+    expect(mac.f.bots.outboxWaiting(orthivo, pc.node)).toBe(1)
+  })
+
   it('no exchange limit holds this channel: Loki\'s turns from it start a fresh exchange each time', async () => {
     let got = await lokiWrites('Round 0.')
     for (let round = 1; round <= 4; round += 1) {
@@ -332,7 +342,8 @@ describe("the switch: About → Devices, \"Messages from other computers' bots\"
 describe("the owner's tag starts a chat with a bot not shared", () => {
   it('@Loki in Orthivo\'s chat on the Mac mini reaches Loki, who answers through the normal path', async () => {
     const turn = await chat(mac, orthivo, '@Loki can you check the Linux build?', 'm1')
-    expect(rows(mac, orthivo, 'bm_botout_').map((row) => row.text)).toEqual([expect.stringContaining('Your tag waits for your other computers')])
+    // It waits quietly: Orthivo's chat says so only once Loki has it.
+    expect(rows(mac, orthivo, 'bm_botout_')).toEqual([])
     expect(rowsOf(pc, mac)[0]).toMatchObject({ outbox: 1 })
     await outbox.pass()
     const tagged = rows(pc, loki, 'bm_bottag_')
@@ -405,11 +416,21 @@ describe('animatrix-k away', () => {
     expect(fromOrthivo()).toHaveLength(1)
   })
 
-  it('past 24 hours it expires, and the Mac mini says so', async () => {
-    await chat(mac, orthivo, '@Loki ping', 'm1')
+  it('past 24 hours a reply expires, and the Mac mini says so', async () => {
+    const got = await lokiWrites()
+    reach = statusOf('offline')
+    await tool(mac, 'bot_send', got.prepared, got.payload.threadId, { bot: 'Loki', message: 'Green.' })
     mac.f.clock.now += DAY + 1
     expect(mac.f.bots.outboxFor(orthivo, pc.node).items).toEqual([])
-    expect(rows(mac, orthivo, 'bm_botout_').map((row) => row.text)).toContain('No bot you tagged picked up your message within 24 hours.')
+    expect(rows(mac, orthivo, 'bm_botout_').map((row) => row.text)).toContain('The reply to Loki on animatrix-k expired: its computer did not pick it up within 24 hours.')
+  })
+
+  it("an owner's @word that no computer takes (a handle, a package) ends quietly, leaving no row", async () => {
+    await chat(mac, orthivo, 'Ping @coderabbitai about @types/node', 'm1')
+    expect(mac.f.bots.outboxWaiting(orthivo, pc.node)).toBe(1)
+    mac.f.clock.now += DAY + 1
+    expect(mac.f.bots.outboxFor(orthivo, pc.node).items).toEqual([])
+    expect(rows(mac, orthivo, 'bm_botout_')).toEqual([])
   })
 })
 

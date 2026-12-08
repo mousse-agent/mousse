@@ -33,7 +33,7 @@ export const MAX_REPLIES_PER_MESSAGE = 3
 export const REPLY_WINDOW_MS = 24 * 60 * 60_000
 /** How long a message waits for the other computer to take it before it expires. */
 export const OUTBOX_WAIT_MS = 24 * 60 * 60_000
-/** The most UTF-8 bytes of one waiting message: well inside one pull's answer. */
+/** The most bytes of one waiting message as a pull carries it (`outboxTextBytes`): well inside one pull's answer. */
 export const MAX_OUTBOX_TEXT_BYTES = 40 * 1024
 /** The most waiting messages one bot keeps at once. */
 export const MAX_OUTBOX_WAITING = 50
@@ -59,6 +59,9 @@ export interface BotOutboxItem {
 
 /** What the pulling computer says became of one. `not_here`: it has no bot of a tagged name. */
 export type BotOutboxOutcome = 'delivered' | 'refused' | 'not_here'
+
+/** A waiting message's size as one pull carries it: its text JSON-escaped, so quotes and control characters count. */
+export const outboxTextBytes = (text: string): number => new TextEncoder().encode(JSON.stringify(text)).length
 
 /** A name on one line, short, with no quotes or brackets to end a frame with. */
 function plainName(name: string): string {
@@ -111,8 +114,6 @@ export function outboxRowText(input: { kind: 'reply' | 'tag'; toName: string; co
   return `**${input.kind === 'reply' ? 'Reply' : 'Message'} to ${plainName(input.toName)}${where}** (waits until ${input.computer ? plainName(input.computer) : 'its computer'} picks it up)\n\n${body}`
 }
 
-/** The row the sending bot's chat shows when the owner's tag waits for another computer. */
-export const OUTBOX_TAG_WAITING_TEXT = 'Your tag waits for your other computers: the bot you tagged gets this message when its computer picks it up (within 24 hours).'
 
 /** The row that says what became of a waiting message, in the sending bot's chat. */
 export function outboxOutcomeText(input: { state: 'delivered' | 'refused' | 'expired'; kind: 'reply' | 'tag'; toName?: string; computer?: string }): string {
