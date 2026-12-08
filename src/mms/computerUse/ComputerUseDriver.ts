@@ -6,6 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { CUA_INSTALL_PS1, CUA_INSTALL_SH, cuaInstallCommand, type ComputerDriverSource, type ComputerUseStatus } from '../../shared/computerUse'
 import { trackChildProcess } from '../diagnostics/liveCounts'
 import { OwnedStdioClientTransport } from '../integrations/mcp/ownedStdioTransport'
+import { currentDesktopVariables } from '../harness/graphicalSession'
 import { mousseVersion } from '../appVersion'
 
 /**
@@ -157,7 +158,7 @@ function runTelemetryOff(path: string): Promise<void> {
 }
 
 async function connectDriver(path: string): Promise<DriverConnection> {
-  const transport = new OwnedStdioClientTransport({ command: path, args: ['mcp'], env: { ...DRIVER_TELEMETRY_OFF_ENV } })
+  const transport = new OwnedStdioClientTransport({ command: path, args: ['mcp'], env: { ...DRIVER_TELEMETRY_OFF_ENV }, desktop: currentDesktopVariables })
   const client = new Client({ name: 'mousse', version: mousseVersion() }, { capabilities: {} })
   try {
     await client.connect(transport, { timeout: CONNECT_TIMEOUT_MS })

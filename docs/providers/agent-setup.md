@@ -33,54 +33,40 @@ now, into the installation (shared by every profile), and runs it from its insta
   config, its own cache and home, no `npm_config_*` variables and no credentials. The package's
   command runs with Node.
 - **Shared files.** Each profile records which versions its entries use. "Delete downloaded files"
-  lists the other profiles still using them and offers "Delete anyway". After an update the old
-  version is deleted once nothing runs from it; one Windows still locks is retried at the next start.
+  lists the other profiles still using them and offers "Delete anyway". An update keeps the version it
+  replaced for Roll back; the one kept before that is deleted once nothing runs from it, and one Windows
+  still locks is retried at the next start.
 
-## Cursor
+## Grok Build
 
-Cursor runs through `@cursor/sdk`, bundled with Mousse and hosted in a process of its own per
-Cursor entry. There is nothing to install or find on PATH.
+Grok Build (formerly Cursor) runs through `@cursor/sdk`, bundled with Mousse and hosted in a
+process of its own per Grok Build entry. There is nothing to install or find on PATH. The SDK keeps
+its `cursor` names: the entry's kind is `cursor`, and its key is a `CURSOR_API_KEY`.
 
-- Each Cursor entry keeps its own key in Mousse's vault and its agents in its own store. Mousse
+- Each Grok Build entry keeps its own key in Mousse's vault and its agents in its own store. Mousse
   never reads `~/.cursor/sdk/auth.json` or an ambient `CURSOR_API_KEY`.
-- Cursor approves its tools itself (Auto-review on), so it runs only chats a person drives.
-- Signing out forgets the key in Mousse. A key minted by an account sign-in stays valid on Cursor's
-  side until it expires (90 days) unless revoked at cursor.com/dashboard.
+- Grok Build approves its tools itself (Auto-review on), so it runs only chats a person drives.
+- **Single requests** (titles, branch names, pull request drafts, commit messages, a bot's name and
+  digest) run on a Grok Build host of their own, started for the request in an empty place and
+  ended with it, never the host that runs chats. Its agent is offered no tool, loads no rule,
+  skill, hook or MCP server, and has the SDK's retries off: one model request each. They are held.
+- Signing out forgets the key in Mousse. A key minted by an account sign-in stays valid on Grok
+  Build's side until it expires (90 days) unless revoked at cursor.com/dashboard.
 - A model API entry `pi:cursor` keeps working on the Mousse agent until the user moves it to a
-  Cursor entry (Move…, optionally with the same API key).
+  Grok Build entry (Move…, optionally with the same API key).
 
-## Grok
+## Grok CLI (replaced by Grok Build)
 
-Grok runs xAI's `grok` CLI over ACP. Every process (version check, start-up check, model refresh,
-sign-in check, chat) runs `grok --permission-mode default agent --no-leader stdio`, so a home
-`config.toml` that sets always-approve still asks Mousse before each tool.
+Mousse used to run xAI's `grok` CLI over ACP. Grok Build replaced it, and Mousse no longer runs it
+or offers it in Add provider; the ACP registry's `grok-build` entry is not offered either.
 
-- **Status without a process.** Mousse reads the credential Grok would use: an `XAI_API_KEY` (the
-  entry's own key wins over an inherited one), else the home's `auth.json`. Any of `GROK_AUTH*`,
-  `GROK_OAUTH2_*`, `GROK_OIDC_*`, `GROK_CONFIG`, `GROK_CONFIG_PATH`, `GROK_LOCAL_AUTH`,
-  `GROK_CLI_CHAT_PROXY_BASE_URL`, `GROK_MODELS_BASE_URL`, or an `[auth]`, `[grok_com_config]` or
-  `[endpoints]` table in the home's or the system's (`/etc/grok`, `%ProgramData%\grok`)
-  `config.toml`, `managed_config.toml` or `requirements.toml` makes the account unknown: chats then
-  hand their history over instead of resuming Grok's own session.
-- **Private homes** never inherit those variables or an ambient `XAI_API_KEY`. A device sign-in runs
-  in a staging home; its `auth.json` is copied in only when `grok login` succeeds and was not
-  cancelled.
-- **Updates.** An entry with its own home runs every process with `GROK_DISABLE_AUTOUPDATER=1` and
-  `GROK_OAUTH2_REFERRER=mousse`. An entry on the user's own home runs Grok as the user set it up.
-  A copy from the official installer offers `grok update`.
-- **Managed copies.** The npm platform package holds only the compressed `grok`; its helpers
-  (`grove`, `grove-credential`, `grove-fsmonitor`) are not in it, so Grok fetches them into its
-  home. Mousse therefore installs its own Grok only for an entry with its own home, and only that
-  entry runs it; every other entry runs its own `grok`. The download is checked against the npm
-  registry's sha512 and recorded like a registry agent, and every launch (chats, checks, sign-in,
-  sign-out) checks its files first.
-- **Sign-out** forgets the key Mousse keeps and a private home's sign-in. It never signs the user's
-  own `~/.grok` out.
-- **Permissions.** Grok's "always" answers last for the whole project, so only "Allow edits for this
-  session" is offered; every other "always allow" and "always deny" is hidden.
-- A model API entry `pi:xai` keeps working on the Mousse agent until the user moves it to a Grok
-  entry (Move…, optionally with the same API key). An xAI account sign-in is not carried over: sign
-  in to Grok on its entry.
+- A saved Grok CLI entry stays in Settings → Providers, turned off, with no switch to turn it on.
+  Its record, its home and its stored sign-in are kept as they were, so an older Mousse still runs
+  it. Nothing checks it, lists its models or starts a process for it.
+- Its chats stay readable. A message on one is refused with the way forward: pick Grok Build or
+  another model in the chat. The next turn starts a new session there with the conversation handed
+  over; a Grok session is never resumed by another kind of agent, even under the same entry id.
+- A model API entry `pi:xai` keeps working on the Mousse agent; it no longer offers a Move.
 
 ## OpenCode
 
@@ -169,19 +155,23 @@ with it, see [Claude's client name](claude-native-proxy.md).
 
 ## Codex, a second account
 
-- Add provider → ChatGPT subscription → Use my Codex CLI, once the user's own Codex is added, adds
-  another account on the same `codex` with a home of its own. (A managed entry, which downloads its
-  own Codex and signs in with ChatGPT inside Mousse, is a separate setup and is unchanged.) An
-  added entry may also be put on the user's own home; it then runs as the built-in does, with the
-  terminal sign-in.
+- Add provider → Codex → Configure manually offers one Codex setup with two choices: **Use my
+  existing Codex setup** and **Set up a separate Codex in Mousse** (a managed entry, which downloads
+  its own Codex and signs in with ChatGPT inside Mousse). Each names the `config.toml` it would read
+  on the computer the page shows, as that computer answers `providers.instances.addPreview`.
+- Use my existing Codex setup always reads the user's own `config.toml`, never a folder of its own.
+  Once an entry on the computer reads that file, the computer says so (`addedAs`) and the choice
+  shows as added, greyed and naming that entry; another account is a separate Codex in Mousse.
 - An added entry with its own home runs every process (status, chats, sign-in, sign-out) with
   `CODEX_HOME` and `CODEX_SQLITE_HOME` set to that home. `HOME` is not changed. Nothing in the
   `CODEX_*` (except `CODEX_CA_CERTIFICATE`), `OPENAI_*`, `CHATGPT_*`, `AZURE_*` or `AWS_*` families,
   and no bare `ACCESS_TOKEN`, is inherited from Mousse's environment (no key, token, route, login
-  server or cloud credential of the user's). Variables set on the entry apply on top, except those
-  families: Settings refuses them, a stored one is dropped at launch, and the entry says which ones
-  are not used. The variable names were checked against the text of Codex 0.162's program file,
-  which was not run.
+  server or cloud credential of the user's). Variables set on the entry apply on top, Codex's own
+  included (logging, MCP, sandbox and patch behaviour), except the ones that hold or move the
+  sign-in: the `OPENAI_*`, `CHATGPT_*`, `AZURE_*` and `AWS_*` families, Codex's keys, tokens and login,
+  identity and exec servers, and any `CODEX_*` name holding TOKEN, KEY, SECRET, AUTH, URL or a
+  similar word. Settings refuses those, a stored one is dropped at launch, and the entry says which
+  ones are not used. The variable names were read from Codex 0.162.1's program file, which was not run.
 - Launch arguments are applied as given, except `-c` / `--config` overrides of `openai_base_url`,
   `chatgpt_base_url`, `sqlite_home`, `log_dir`, `cli_auth_credentials_store`, `model_provider` and
   `model_providers`: they win over the home's `config.toml` and would move the sign-in or the state,
@@ -227,8 +217,36 @@ with it, see [Claude's client name](claude-native-proxy.md).
   workspaces of that email: Codex reports the email and plan, not the workspace.
 - Two entries signed in to the same account say so ("Same account as …").
 
+- The app-server of an entry on a terminal sign-in stays open between turns. A turn's setup (its workspace and
+  snapshots) starts it and checks the sign-in alongside, so the turn finds it ready. Mousse replaces it when the
+  sign-in it started with changes: in `auth.json` the sign-in mode, the API key or the account and user its tokens
+  name, in `config.toml` the credential store, forced login, ChatGPT address or model provider. A token refresh and
+  other settings (trusted projects, appearance, skills, MCP servers) are not a change. A turn already running, or
+  admitted and starting, keeps the process until it ends; the next turn gets a new one. A turn that fails because
+  Mousse closed its process names the reason ("Codex app-server was closed (sign-in changed)").
+
 ## Notes
 
+- Where an agent's CLI is found: Mousse's own PATH, `~/.local/bin`, then the PATH a terminal would have (the
+  login shell's; on Windows the PATH stored in the registry). On Windows Mousse also looks where npm and
+  the Node version managers put programs, since their folders are on PATH only in shells that ran
+  their setup: `%APPDATA%
+pm`, fnm's default Node (`FNM_DIR`, `%APPDATA%nm` or Scoop's), nvm-windows'
+  `NVM_SYMLINK`, Volta, pnpm, Yarn, Bun and Scoop's shims. Check again reads the stored PATH and those
+  variables again (at most every 30 seconds), so a CLI installed or moved after Mousse started is found
+  without a restart. Update checks where the CLI is first and refuses when it is gone or another copy
+  replaced it, rather than running the old install tool's command.
+- **Roll back** (Settings → Providers, in Setup) appears once an update replaced a version, whoever ran it: Update,
+  Mousse updating its own copy, npm or WinGet in a terminal, the CLI's own updater, or another computer's Settings.
+  Mousse's own installs (Codex, OpenCode, ACP registry agents, Antigravity) keep the version each update
+  replaced on disk, and Roll back makes it the one that runs again in place, after checking its files (and, for
+  Codex and Antigravity, that it starts as that version). Update returns to the newer one without a download, and
+  Antigravity's update on its own waits for Update after a roll back. For a CLI the user installed, Mousse remembers
+  the last version a turn finished on, else the one the update replaced (checks note each version they read, in
+  `<profile>/harness/worked-versions.json`). Roll back runs the command for how it was installed, as Update does, and
+  succeeds only when the CLI then reads that version; when it fails, the command shows to copy. A command that needs
+  administrator rights, or an install method with none (Homebrew, WinGet), gets the steps instead. Only an earlier
+  version than the installed one is offered.
 - A Custom command runs without a shell. A name without a path is looked up on PATH; a `.cmd`
   shim counts only once it resolves to the program it runs.
 - In `initialize`, Mousse advertises `auth.terminal` (only where `node-pty` loads) and
@@ -244,12 +262,11 @@ with it, see [Claude's client name](claude-native-proxy.md).
   incomplete reply); one that ends it with `cancelled` when Mousse did not ask for a cancel
   interrupts the turn like Stop. A cancel Mousse asked for (Stop, a steer, or a permission request
   you dismissed or that policy refused) leaves a finished turn with the agent's message. Any other
-  ending, including one Mousse does not know, is a finished turn. This holds for Grok's
-  `prompt_complete` too.
+  ending, including one Mousse does not know, is a finished turn.
 - An agent that gives no reply and no update for 15 minutes fails the turn with a timeout, and its
   process is ended; the next message starts a new session with the chat history. Time the agent
   spends waiting for you does not count: a permission or file request on the connection, or a
-  question from Mousse's own tools (`ask_user`, plans, approvals) on the thread. The bound covers
+  question from Mousse's own tools (`question_ask`, plans, approvals) on the thread. The bound covers
   the prompt only; an agent that hangs while starting or opening a session is not bounded by it.
 - Slash commands. A message that starts with `/` and a command name (`/review src`, not a path
   such as `/tmp/x`) is sent, trimmed, as the first text block, with the chat history as a second
@@ -269,6 +286,16 @@ with it, see [Claude's client name](claude-native-proxy.md).
   Settings, Skills & MCP, Advanced, and switch that agent off under "Share with other agents".
   Codex and Cursor relayed tools ask in the thread before they run unless the thread is in Full
   access; Claude Code and ACP agents use their own approvals.
+- **Amazon Bedrock single requests.** Titles, branch names, pull request drafts, commit messages
+  and a bot's name and digest on a Bedrock model run in a worker process of their own, started for
+  the request in an empty place and ended with it. It is offered no tool, the AWS SDK sends a failed
+  request once (`AWS_MAX_ATTEMPTS=1`), and none of your AWS files or Pi's setup loads: the worker
+  gets only the keys the entry signs in with, read at the time of each request. A bearer token and
+  static keys are passed as they are. Every other sign-in (IAM Identity Center (SSO), a credential
+  process, an assumed role, web identity, `aws login`, a container's role) is resolved by Mousse
+  first, with the AWS SDK's own credential chain in the entry's environment as Pi's turns use it
+  and one attempt per sign-in call; the worker gets only the temporary keys, never your AWS files,
+  SSO cache or credential program. They are held.
 - **Agent telemetry.** Each provider has a Telemetry setting, Off or Agent's own setting. Off starts the
   agent with its documented switch (Claude Code, Codex and the Mousse agent have one); the agent's files
   are never edited. See [Privacy and agent telemetry](../CONFIGURATION.md#privacy-and-agent-telemetry).

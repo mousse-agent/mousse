@@ -105,23 +105,85 @@ describe('which runs a browser grant covers', () => {
     expect(binding?.policy.allowedEffects).toEqual(['read'])
   })
 
-  it('schedules, remote origins and what they cause get no browser, even on a thread whose tree holds a grant', async () => {
+  // Who roots a grant, as the stored run says. Rows: [what, thread, how the run is made, the backend it gets or undefined].
+  it('the owner\'s unattended runs root a grant on the managed browser; a webhook, an unverified remote send and other sources root none', async () => {
+    fx = delegationFixture()
+    const f = fx
+    const services = profileServices(f)
+    const bind = (threadId: string, runId: string, source: string) => mainBrowserBinding(services, { threadId, turnId: `turn:${runId}`, runId, source, mode: 'agent' })
+    const person = await f.runningRun('person')
+    const webhookRun = f.store.createRun({ threadId: 'hooked', source: 'schedule', clientRequestId: 'schedule:job-1:webhook:delivery-1' })
+    const rows: Array<[string, string, () => { runId: string; source: string }, string | undefined]> = [
+      ['a timed occurrence', 'timed', () => f.store.createRun({ threadId: 'timed', source: 'schedule', clientRequestId: 'schedule:job-1:2026-11-30T09:00:00.000Z' }), 'schedule'],
+      ['Run now', 'manual', () => f.store.createRun({ threadId: 'manual', source: 'schedule', clientRequestId: 'schedule:job-1:manual:abc' }), 'schedule'],
+      ['a webhook delivery', 'hooked', () => webhookRun, undefined],
+      // A schedule run whose occurrence cannot be read counts as a webhook's.
+      ['a schedule run with no receipt', 'bare', () => f.store.createRun({ threadId: 'bare', source: 'schedule' }), undefined],
+      ['the verified owner\'s phone', 'phone', () => f.store.createRun({ threadId: 'phone', source: 'remote', outcome: { sentByOwner: true } }), 'remote'],
+      ['a remote send not verified as the owner', 'unverified', () => f.store.createRun({ threadId: 'unverified', source: 'remote' }), undefined],
+      ['an agent\'s message in a person\'s chain', 'messaged', () => f.store.createRun({ threadId: 'messaged', source: 'mcp', outcome: { sentByAgent: true, agentChain: `chain:${person.runId}` } }), 'cli'],
+      ['an agent\'s message in a webhook\'s chain', 'hook-messaged', () => f.store.createRun({ threadId: 'hook-messaged', source: 'mcp', outcome: { sentByAgent: true, agentChain: `chain:${webhookRun.runId}` } }), undefined],
+      // From another computer's agent: its chain does not start here, so nothing says a webhook did not start it.
+      ['an agent\'s message from another computer', 'from-afar', () => f.store.createRun({ threadId: 'from-afar', source: 'mcp', outcome: { sentByAgent: true } }), undefined],
+      ['an agent\'s message naming another computer\'s chain', 'afar-chain', () => f.store.createRun({ threadId: 'afar-chain', source: 'mcp', outcome: { sentByAgent: true, agentChain: 'remote:nod_laptop:abc' } }), undefined],
+      ['an integration', 'integration', () => f.store.createRun({ threadId: 'integration', source: 'integration' }), undefined],
+      ['a steer follow-up', 'steer', () => f.store.createRun({ threadId: 'steer', source: 'steer-followup' }), undefined]
+    ]
+    for (const [what, threadId, make, backend] of rows) {
+      const run = make()
+      expect(bind(threadId, run.runId, run.source)?.execution.source, what).toBe(backend)
+    }
+  })
+
+  it('a webhook\'s restriction carries through its tree: its subagent, and a message that subagent sends, get no browser', async () => {
     fx = delegationFixture()
     const services = profileServices(fx)
     const bind = (threadId: string, runId: string, source: string) => mainBrowserBinding(services, { threadId, turnId: `turn:${runId}`, runId, source, mode: 'agent' })
+    const sent = await fx.engine.dispatch({ kind: 'send', threadId: 'hooked', clientRequestId: 'schedule:job-1:webhook:delivery-1', source: 'schedule' })
+    if (sent.status !== 'accepted') throw new Error('send rejected')
+    const hooked = started(fx, sent.runId)
+    expect(bind('hooked', hooked.runId, 'schedule')).toBeUndefined()
+    const child = await fx.delegate(hooked.runId, 'call-h')
+    started(fx, child.childRunId)
+    expect(bind(child.childThreadId, child.childRunId, 'delegation')).toBeUndefined()
+    // The subagent's message carries the webhook run's chain (`RunEngine` gives a subagent its parent's chain).
+    const chain = fx.engine.getRun(child.childRunId)!.outcome?.agentChain
+    expect(chain).toBe(`chain:${hooked.runId}`)
+    const message = fx.store.createRun({ threadId: 'elsewhere', source: 'mcp', outcome: { sentByAgent: true, agentChain: chain } })
+    expect(bind('elsewhere', message.runId, 'mcp')).toBeUndefined()
+
+    // The same tree from a timed occurrence has the browser throughout.
+    const timedSent = await fx.engine.dispatch({ kind: 'send', threadId: 'timed', clientRequestId: 'schedule:job-1:2026-11-30T09:00:00.000Z', source: 'schedule' })
+    if (timedSent.status !== 'accepted') throw new Error('send rejected')
+    const timed = started(fx, timedSent.runId)
+    const grantId = bind('timed', timed.runId, 'schedule')!.execution.browserGrant!.grantId
+    const timedChild = await fx.delegate(timed.runId, 'call-t')
+    started(fx, timedChild.childRunId)
+    expect(bind(timedChild.childThreadId, timedChild.childRunId, 'delegation')?.execution).toMatchObject({ source: 'schedule', browserGrant: { grantId } })
+  })
+
+  it('a grant survives a restart: a subagent that starts after it re-roots the grant from the stored run chain, on the root\'s backend', async () => {
+    fx = delegationFixture()
+    const before = profileServices(fx)
     const root = await fx.runningRun('root')
-    expect(bind('root', root.runId, 'gui')).toBeDefined()
+    expect(mainBrowserBinding(before, { threadId: 'root', turnId: 't-root', runId: root.runId, source: 'gui', mode: 'agent' })).toBeDefined()
+    const child = await fx.delegate(root.runId, 'call-1')
+    started(fx, child.childRunId)
 
-    const scheduled = await sendRun(fx, 'scheduled', 'schedule')
-    expect(bind('scheduled', scheduled.runId, 'schedule')).toBeUndefined()
-    const scheduledChild = await fx.delegate(scheduled.runId, 'call-s')
-    expect(bind(scheduledChild.childThreadId, scheduledChild.childRunId, 'delegation')).toBeUndefined()
+    // A restart: the profile's grants are new and hold nothing.
+    const after = profileServices(fx)
+    const childBinding = mainBrowserBinding(after, { threadId: child.childThreadId, turnId: 't-child', runId: child.childRunId, source: 'delegation', mode: 'agent' })
+    expect(childBinding?.execution).toMatchObject({ source: 'gui', browserGrant: { rootThreadId: 'root', lease: true } })
+    // Its own subagent joins the grant it re-rooted.
+    const grandchild = await fx.delegate(child.childRunId, 'call-2')
+    expect(mainBrowserBinding(after, { threadId: grandchild.childThreadId, turnId: 't-gc', runId: grandchild.childRunId, source: 'delegation', mode: 'agent' })?.execution.browserGrant?.grantId)
+      .toBe(childBinding!.execution.browserGrant!.grantId)
 
-    // A schedule's run queued on the root's own thread joins nothing either.
-    const onRoot = fx.store.createRun({ threadId: 'root', source: 'schedule' })
-    expect(bind('root', onRoot.runId, 'schedule')).toBeUndefined()
-    for (const source of ['remote', 'webhook', 'integration', 'steer-followup'])
-      expect(bind('root', fx.store.createRun({ threadId: 'root', source }).runId, source)).toBeUndefined()
+    // A webhook's tree is not re-rooted after a restart either.
+    const sent = await fx.engine.dispatch({ kind: 'send', threadId: 'hooked', clientRequestId: 'schedule:job-1:webhook:delivery-1', source: 'schedule' })
+    if (sent.status !== 'accepted') throw new Error('send rejected')
+    const hookedChild = await fx.delegate(started(fx, sent.runId).runId, 'call-h')
+    expect(mainBrowserBinding(profileServices(fx), { threadId: hookedChild.childThreadId, turnId: 't-h', runId: hookedChild.childRunId, source: 'delegation', mode: 'agent' })).toBeUndefined()
   })
 
   it('the grant ends with its tree: a later resume joins nothing, and the person\'s next run roots a new grant', async () => {
@@ -163,6 +225,52 @@ describe('which runs a browser grant covers', () => {
   })
 })
 
+describe('a person on another computer gets the browser they can watch', () => {
+  /** A person's send at the window (`gui`), from another computer when `from` names it (the routed send's `sentFrom`). */
+  async function personRun(f: DelegationFixture, threadId: string, from?: string) {
+    const sent = await f.engine.dispatch({ kind: 'send', threadId, clientRequestId: `send:${threadId}:${randomUUID()}`, source: 'gui', ...(from ? { sentFrom: from } : {}) } as never)
+    if (sent.status !== 'accepted') throw new Error(`send rejected: ${JSON.stringify(sent)}`)
+    return started(f, sent.runId)
+  }
+
+  it('a send from another computer drives the managed browser, and so do its subagents, after a restart too', async () => {
+    fx = delegationFixture()
+    const services = profileServices(fx)
+    const root = await personRun(fx, 'root', 'nod_studio')
+    const binding = mainBrowserBinding(services, { threadId: 'root', turnId: 't-root', runId: root.runId, source: 'gui', fromAnotherComputer: true, mode: 'agent' })
+    // Not the owner's in-app tab, which nobody on the other computer can see.
+    expect(binding?.execution).toMatchObject({ source: 'cli', browserGrant: { rootThreadId: 'root', lease: true } })
+    const child = await fx.delegate(root.runId, 'call-1')
+    started(fx, child.childRunId)
+    expect(mainBrowserBinding(services, { threadId: child.childThreadId, turnId: 't-child', runId: child.childRunId, source: 'delegation', mode: 'agent' })?.execution.source).toBe('cli')
+    // After a restart the stored run says where it was sent from.
+    const after = profileServices(fx)
+    expect(mainBrowserBinding(after, { threadId: child.childThreadId, turnId: 't-child-2', runId: child.childRunId, source: 'delegation', mode: 'agent' })?.execution)
+      .toMatchObject({ source: 'cli', browserGrant: { rootThreadId: 'root' } })
+  })
+
+  it('the browser follows the person who wrote last: the window after another computer gets the in-app tab, and back', async () => {
+    fx = delegationFixture()
+    const services = profileServices(fx)
+    const bind = (runId: string, fromAnotherComputer: boolean) => mainBrowserBinding(services, { threadId: 'root', turnId: `turn:${runId}`, runId, source: 'gui', fromAnotherComputer, mode: 'agent' })?.execution.source
+    const remote = await personRun(fx, 'root', 'nod_studio')
+    expect(bind(remote.runId, true)).toBe('cli')
+    fx.finish(remote.runId)
+    const local = await personRun(fx, 'root')
+    const grant = mainBrowserBinding(services, { threadId: 'root', turnId: `turn:${local.runId}`, runId: local.runId, source: 'gui', mode: 'agent' })!.execution
+    expect(grant.source).toBe('gui')
+    // Its subagent still works, so the window's tree lives on when a send from another computer joins it: that takes the
+    // tree back to the managed browser, for the subagent's next turn too.
+    const child = await fx.delegate(local.runId, 'call-1')
+    started(fx, child.childRunId)
+    fx.finish(local.runId)
+    const again = await personRun(fx, 'root', 'nod_studio')
+    const joined = mainBrowserBinding(services, { threadId: 'root', turnId: `turn:${again.runId}`, runId: again.runId, source: 'gui', fromAnotherComputer: true, mode: 'agent' })!.execution
+    expect(joined).toMatchObject({ source: 'cli', browserGrant: { grantId: grant.browserGrant!.grantId } })
+    expect(mainBrowserBinding(services, { threadId: child.childThreadId, turnId: 't-child', runId: child.childRunId, source: 'delegation', mode: 'agent' })?.execution.source).toBe('cli')
+  })
+})
+
 describe('in-app tabs under a grant', () => {
   async function browserService() {
     const root = makeBrowserCommandTempRoot()
@@ -177,7 +285,6 @@ describe('in-app tabs under a grant', () => {
       await artifacts.dispose()
       removeBrowserCommandTempRoot(root)
     })
-    await service.setAccess(true)
     const register = (uiTabId: string, threadId?: string) => registrations.push(service.registerAttachment({ registrationId: randomUUID(), registrationEpoch: 1,
       closureToken: randomBytes(32).toString('base64url'), uiTabId, ...(threadId ? { threadId } : {}) }, owner))
     return { service, register }
@@ -196,7 +303,7 @@ describe('in-app tabs under a grant', () => {
     expect(service.targetFor(execution('root'))).toEqual({ backend: 'electron-attached', uiTabId: 'free_tab' })
 
     const opening = service.requestAccess(execution('child'))
-    await vi.waitFor(() => expect(service.accessStatus().tabRequests.map((request) => request.threadId)).toEqual(['child']))
+    await vi.waitFor(() => expect(service.tabRequestState().tabRequests.map((request) => request.threadId)).toEqual(['child']))
     register('child_tab', 'child')
     await expect(opening).resolves.toBeDefined()
     expect(service.targetFor(execution('child'))).toEqual({ backend: 'electron-attached', uiTabId: 'child_tab' })
@@ -208,7 +315,7 @@ describe('in-app tabs under a grant', () => {
     const tryRun: ExecutionContext = { ...execution('try_run'), browserGrant: undefined }
     expect(service.targetFor(tryRun)).toBeUndefined()
     const opening = service.requestAccess(tryRun)
-    await vi.waitFor(() => expect(service.accessStatus().tabRequests.map((request) => request.threadId)).toEqual(['try_run']))
+    await vi.waitFor(() => expect(service.tabRequestState().tabRequests.map((request) => request.threadId)).toEqual(['try_run']))
     register('try_run_tab', 'try_run')
     await expect(opening).resolves.toBeDefined()
     expect(service.targetFor(tryRun)).toEqual({ backend: 'electron-attached', uiTabId: 'try_run_tab' })
@@ -231,7 +338,7 @@ describe('in-app tabs under a grant', () => {
     const { service, register } = await browserService()
     register('free_tab')
     await expect(service.requestAccess(execution('reader', false))).rejects.toMatchObject({ code: 'setup_required', message: expect.stringContaining('only reads pages') })
-    expect(service.accessStatus().tabRequests).toEqual([])
+    expect(service.tabRequestState().tabRequests).toEqual([])
   })
 })
 
@@ -283,7 +390,7 @@ describe('a tab has one driver', () => {
 })
 
 describe('what a turn that only reads pages may call', () => {
-  it('a Plan turn lists tabs and observes; opening a tab is refused for lacking browser.act', async () => {
+  it('a read-only turn lists tabs and observes; opening a tab is refused for lacking browser.act', async () => {
     fx = delegationFixture()
     const run = await fx.runningRun('thread-a')
     const dispatched: string[] = []
@@ -302,11 +409,11 @@ describe('what a turn that only reads pages may call', () => {
       maxToolCalls: 100, maxElapsedMs: 60_000
     })
     turns.register(appTurn({
-      threadId: 'thread-a', runId: run.runId, mode: 'plan', modeFacts: { readOnly: true, agent: false, build: false }, modeCeiling: 'plan',
+      threadId: 'thread-a', runId: run.runId, mode: 'reviewer', modeFacts: { readOnly: true, agent: false, build: false },
       browser: { mode: 'structured', vision: false, policy,
         execution: { profileId: PROFILE, threadId: 'thread-a', turnId: run.runId, runId: run.runId, actor: { kind: 'main' }, policySnapshotId: policy.id, source: 'gui', cancellationId: run.runId } }
     }))
-    const ctx = () => request({ threadId: 'thread-a', runId: run.runId, modeCeiling: 'plan' })
+    const ctx = () => request({ threadId: 'thread-a', runId: run.runId })
 
     expect((await registry.call('browser_tabs', { sessionId: 'session-1' }, ctx())).isError).toBeFalsy()
     expect((await registry.call('browser_observe', { sessionId: 'session-1' }, ctx())).isError).toBeFalsy()

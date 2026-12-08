@@ -11,7 +11,7 @@ import { BOT_SCHEDULE_ACT_TOOLS, botMayBeOffered } from '../../src/shared/bots/p
 import { createAppToolRegistry } from '../../src/mms/run/mcp/appTools'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import { createBotMemoryAdmin } from '../../src/mms/bots/memory/admin'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { afterEach, expect, it, vi } from 'vitest'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import { setDiagSink } from '../../src/mms/log/diag'
@@ -212,7 +212,7 @@ it.each(['digest', 'schema', 'configuration', 'device'] as const)('refuses a sta
   if (change === 'digest') answer.digest = 'old-digest'
   if (change === 'schema') t.descriptor.inputSchema = { type: 'object', required: ['extra'] } as never
   if (change === 'configuration') t.server.configDigest = 'changed'
-  if (change === 'device') f.store.narrowOwnerLimit(t.chatId, 'plan')
+  if (change === 'device') f.store.narrowOwnerLimit(t.chatId, 'ask')
   await expect(f.bots.actions.answer(answer)).rejects.toThrow('changed since')
   expect(t.calls).toEqual([])
   expect(f.bots.actions.forWork(t.workId)?.status).toBe('open')
@@ -328,7 +328,12 @@ it('the app answer method reaches the held call and returns redraw for a repeate
   const domains = new DomainHandlerRegistry()
   registerPersonalBotMethods(domains, () => f.bots.service)
   const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>() } } as never
-  const params = { actionId: a.id, digest: a.args_digest, answer: 'send' }
+  const params = { botId: a.bot_id, actionId: a.id, digest: a.args_digest, answer: 'send' }
+  // The app names the bot whose chat shows the card: another bot's chat can't send it.
+  const { botId: other } = await createBot(f, { reply: 'Hello' })
+  await expect(domains.dispatch(context, 'bots.actions.answer', { ...params, botId: other })).rejects.toMatchObject({ code: 'bot_action_gone' })
+  await expect(domains.dispatch(context, 'bots.actions.answer', { actionId: a.id, digest: a.args_digest, answer: 'send' })).rejects.toMatchObject({ code: 'invalid_params' })
+  expect(t.calls).toEqual([])
   expect(await domains.dispatch(context, 'bots.actions.answer', params)).toMatchObject({ status: 'done' })
   await expect(domains.dispatch(context, 'bots.actions.answer', params)).rejects.toMatchObject({ code: 'bot_action_settled' })
   expect(t.calls).toEqual([t.args])
@@ -339,12 +344,12 @@ it.each(['relay', 'pi'] as const)('%s holds through the common path, and journal
   const bot = t.work.prepared.authority
   const turn = appTurn({ threadId: 'bot-thread', runId: 'r1', turnToken: 'tt', bot })
   const ledger = { start: vi.fn(() => 'ledger'), commit: vi.fn(), failed: vi.fn() }
-  const request = { credential: { threadId: 'bot-thread', runId: 'r1', provider: runtime === 'pi' ? 'pi' : 'claude', modeCeiling: 'default', accessLevel: 'lineage', binding: runtime === 'pi' ? 'per_call' : 'rotate', relay: { approvals: 'runtime' }, current: () => true }, toolCallId: 'runtime-call', signal: new AbortController().signal } as never
+  const request = { credential: { threadId: 'bot-thread', runId: 'r1', provider: runtime === 'pi' ? 'pi' : 'claude', accessLevel: 'lineage', binding: runtime === 'pi' ? 'per_call' : 'rotate', relay: { approvals: 'runtime' }, current: () => true }, toolCallId: 'runtime-call', signal: new AbortController().signal } as never
   if (runtime === 'relay') {
     const handler = new RelayHandler({
       catalog: {} as never, manager: {} as never, botMcp: t.mcp, botOf: () => bot,
       projectPathFor: () => undefined, toolLedger: () => ledger as never,
-      registry: { admit: async rawArgs => ({ threadId: 'bot-thread', active: 'r1', turn, args: rawArgs, caller: { threadId: 'bot-thread', runId: 'r1', provider: 'claude', modeCeiling: 'default', accessLevel: 'lineage' as const }, boundToken: 'tt' }) }
+      registry: { admit: async rawArgs => ({ threadId: 'bot-thread', active: 'r1', turn, args: rawArgs, caller: { threadId: 'bot-thread', runId: 'r1', provider: 'claude', accessLevel: 'lineage' as const }, boundToken: 'tt' }) }
     })
     await handler.call('Mail__send', t.args, request)
   } else {
@@ -382,13 +387,13 @@ it.each([true, false].flatMap(on => ['pi', 'codex', 'claude'].map(runtime => ({ 
   for (const tool of botCatalogueTools(() => registry)) registry.register(tool)
   const app = vi.fn(async () => ({ text: 'registered read' }))
   registry.register({ name: 'git_status', description: 'Read Git status', inputSchema: { type: 'object' }, access: 'reads', class: 'read', handler: app })
-  const request = { credential: { threadId: 'bot-thread', runId: 'r1', provider: runtime, modeCeiling: 'default', accessLevel: 'lineage', binding: 'per_call', relay: { approvals: 'runtime' }, current: () => true }, toolCallId: 'catalogue-call', signal: new AbortController().signal } as Parameters<ToolRegistry['call']>[2]
+  const request = { credential: { threadId: 'bot-thread', runId: 'r1', provider: runtime, accessLevel: 'lineage', binding: 'per_call', relay: { approvals: 'runtime' }, current: () => true }, toolCallId: 'catalogue-call', signal: new AbortController().signal } as Parameters<ToolRegistry['call']>[2]
   const callApp = () => registry.call(runtime === 'claude' ? 'git_status' : 'use_tool', { ...(runtime === 'claude' ? {} : { tool: 'git_status', arguments: {} }), [TURN_TOKEN_KEY]: 'tt' }, request)
   expect((await registry.userMcpForTurn('bot-thread', 'r1')).map(tool => tool.providerName)).toContain('mail_send')
   expect((await registry.userMcpListingForTurn('bot-thread', 'r1')).map(tool => tool.name)).toContain('mail_send')
   const relay = new RelayHandler({ catalog: {} as never, manager: {} as never, botMcp: t.mcp, botOf: () => bot, projectPathFor: () => undefined })
   expect(relay.list(request.credential).map(tool => tool.name)).toContain('Mail__send')
-  expect(registry.listForThread('bot-thread', 'default', 'r1').some(tool => tool.name === 'git_status')).toBe(runtime === 'claude')
+  expect(registry.listForThread('bot-thread', 'r1').some(tool => tool.name === 'git_status')).toBe(runtime === 'claude')
   const catalogue = await registry.call('tool_catalogue', { group: 'threads', [TURN_TOKEN_KEY]: 'tt' }, request)
   expect(catalogue.text).toContain(runtime === 'claude' ? 'ToolSearch' : 'use_tool')
   const wronglyWrapped = await registry.call('use_tool', { tool: 'mail_not_offered', arguments: t.args, [TURN_TOKEN_KEY]: 'tt' }, request)
@@ -429,7 +434,7 @@ function catalogueTurn(t: Awaited<ReturnType<typeof setup>>, app?: (() => Promis
     for (const tool of declarations) if (!registry.list().some(existing => existing.name === tool.name)) registry.register(tool)
     for (const tool of registry.list()) (tool as { handler: unknown }).handler = vi.fn(async () => ({ text: 'handler ran' }))
   }
-  const credential = { threadId: 'bot-thread', runId: 'r1', provider: 'pi', modeCeiling: 'default', accessLevel: 'lineage', binding: 'per_call', current: () => true }
+  const credential = { threadId: 'bot-thread', runId: 'r1', provider: 'pi', accessLevel: 'lineage', binding: 'per_call', current: () => true }
   return Object.assign((name: string, args: Record<string, unknown>, toolCallId: string) =>
     registry.call(name, { ...args, [TURN_TOKEN_KEY]: 'tt' }, { credential, toolCallId, signal: new AbortController().signal } as Parameters<ToolRegistry['call']>[2]), { registry })
 }
@@ -1659,7 +1664,6 @@ it.each([false, true])('C4 bridge delivers a complete card or disables Send when
   expect(message.action).toMatchObject({ actionId: a.id, digest: a.args_digest, status: 'open' })
   if (large) {
     expect(message.action).toMatchObject({ tooLarge: true, hasHiddenValues: true, hiddenPaths: [], args: null })
-    writeFileSync('/tmp/c4-round1-too-large.json', JSON.stringify(message, null, 2))
     expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(56 * 1024)
   } else {
     expect(message.action.args).toEqual(t.args)
@@ -1823,7 +1827,7 @@ it.each(['stop', 'failed', 'limits', 'week', 'clear', 'reset', 'delete', 'forget
   await t.call(); await finish(f, t.work.payload)
   const a = f.bots.actions.forWork(t.workId)!
   // A second work's running call is independent and must retain its run-once record.
-  f.store.run(`INSERT INTO bot_actions SELECT id || '_running', call_key || '_running', bot_id, activation_id, lane, kind, target_json, exec_args, args_json, args_digest, binding_json, place_json, card_json, bot_note, 'running', result_json, message_id, next_at, nudges, expires_at, answered_at, answered_device, created_at, ran_at FROM bot_actions WHERE id = ?`, a.id)
+  f.store.run(`INSERT INTO bot_actions SELECT id || '_running', call_key || '_running', bot_id, activation_id, lane, kind, target_json, exec_args, args_json, args_digest, binding_json, place_json, card_json, bot_note, 'running', result_json, message_id, next_at, nudges, expires_at, answered_at, answered_device, created_at, ran_at, answered_from_json FROM bot_actions WHERE id = ?`, a.id)
   if (path === 'stop') await f.bots.stopWork(t.botId, t.workId)
   if (['failed', 'limits', 'week'].includes(path)) f.store.moveActivation(t.workId, ['blocked'], 'failed', { endReason: path })
   if (path === 'allowed') Object.assign(t.descriptor, { readOnlyHint: true })
@@ -2325,7 +2329,9 @@ it.each(['stop', 'complete', 'purge'] as const)('R2-7 action cursors stay out of
   const a = f.bots.actions.forWork(t.workId)!
   await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'not_now' }); await flush()
   const keys = [`cursor:action-note:${t.workId}`, `cursor:action-owner:${t.workId}`]
-  expect(f.store.all('SELECT key FROM bot_memory_state WHERE key IN (?, ?)', ...keys)).toHaveLength(2)
+  expect(f.store.all('SELECT key FROM bot_memory_state WHERE key IN (?, ?)', ...keys)).toEqual([{ key: keys[0] }])
+  // Profiles upgraded from before repeat wake limits were removed can still have this cursor.
+  f.store.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES (?, ?, ?)', t.botId, keys[1], '1')
   const memory = new BotMemoryStore({ db: f.store.db })
   const exported = await createBotMemoryAdmin({ store: memory }).export(t.botId, f.base)
   const text = exported.files.map(file => readFileSync(file, 'utf8')).join(' ')
@@ -2693,7 +2699,8 @@ it.each(c4Refusals)('C4 integration protocol preserves the exact %s refusal and 
   await t.call(); await finish(f, t.work.payload)
   const a = f.bots.actions.forWork(t.workId)!
   const params = { actionId: a.id, digest: a.args_digest, answer: 'send' }
-  if (reason === 'changed') params.digest = 'stale'
+  const named = { botId: t.botId, ...params }
+  if (reason === 'changed') params.digest = named.digest = 'stale'
   if (reason === 'paused') f.bots.pauseBot(t.botId)
   if (reason === 'expired') await legacyExpired(a)
   if (reason === 'withdrawn') await f.bots.stopWork(t.botId, t.workId)
@@ -2708,7 +2715,7 @@ it.each(c4Refusals)('C4 integration protocol preserves the exact %s refusal and 
   registerPersonalBotMethods(domains, () => f.bots.service)
   const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>() } } as never
   const text = reason === 'paused' ? `Resume ${f.bots.definitionOf(t.botId).name} to send this.` : storedSentence
-  await expect(domains.dispatch(context, 'bots.actions.answer', params)).rejects.toMatchObject({ code: reason === 'withdrawn' ? 'bot_action_work_ended' : reason === 'unreachable' ? 'bot_action_gone' : `bot_action_${reason}`, message: text })
+  await expect(domains.dispatch(context, 'bots.actions.answer', named)).rejects.toMatchObject({ code: reason === 'withdrawn' ? 'bot_action_work_ended' : reason === 'unreachable' ? 'bot_action_gone' : `bot_action_${reason}`, message: text })
   const projected = f.bots.service.chatList(t.botId).messages.find(message => message.id === a.message_id)?.action
   if (reason === 'gone') expect(projected).toBeUndefined()
   else expect(projected?.status === 'open').toBe(['changed', 'paused'].includes(reason))
@@ -2815,7 +2822,7 @@ it.each(['open', 'nudge', 'settled'] as const)('C4 merged epoch receives a maske
   const epoch = memory.getState<import('../../src/mms/bots/memory/contextBudget').BotChatEpoch>(t.botId, 'chat_epoch')!
   const prompts: string[] = []
   const digest = createBotContextProvider({ store: memory, journal: f.host.journal!, digest: async input => { prompts.push(input.prompt); return 'No valid digest' } })
-  await digest.chatContext({ botId: t.botId, activationId: 'digest-inspection', start: true, selection: { instanceId: epoch.instanceId, model: epoch.model }, keep: () => 'due' })
+  await digest.chatContext({ botId: t.botId, activationId: 'digest-inspection', start: true, selection: { instanceId: epoch.instanceId, model: epoch.model }, keep: () => 'prepare' })
   await digest.digestRunning(t.botId)
   expect(prompts).toHaveLength(1)
   expect(prompts[0]).toContain(expected)
@@ -2905,15 +2912,18 @@ it('C4 authority compiler fences every registered Mousse tool for held work and 
     const threadId = `fence-${index}`
     const turns = new AppToolTurns()
     turns.register(appTurn({ threadId, runId: 'r1', turnToken: 'tt', bot }))
+    // The run store keeps only what addressed calls record (`recordAddress`): no thread here has a run.
+    const receipts = new Map<string, { commandKind: string; result: unknown }>()
+    const store = { getReceipt: (key: string) => receipts.get(key) ?? null, putReceipt: (row: { clientRequestId: string; commandKind: string; result: unknown }) => receipts.set(row.clientRequestId, row) }
     const { registry } = createAppToolRegistry({
-      host: fakeAppToolHost().host, engine: {} as never, turns, botMemory: {} as never,
+      host: fakeAppToolHost().host, engine: { store } as never, turns, botMemory: {} as never,
       options: { activeRunId: () => 'r1', botMcp: t.mcp,
         userMcp: { list: async () => [], allowed: async () => ({ allowed: true }), call: async () => { throw new Error('ordinary proxy must not run') } } as never,
         access: { botReach: () => ({ scope: 'manage' }), threadExists: () => true, relation: () => 'descendant' } }
     })
     const handlers = registry.list().map(tool => vi.spyOn(tool, 'handler').mockResolvedValue({ text: 'ran' }))
     const names = registry.list().filter(tool => toolNeeds(tool).callable && botMayBeOffered(tool.name) && tool.name !== 'use_tool').map(tool => tool.name)
-    const request = { credential: { threadId, runId: 'r1', provider: 'pi', modeCeiling: 'default', accessLevel: 'lineage', binding: 'per_call', current: () => true }, toolCallId: 'compiler-held', signal: new AbortController().signal } as Parameters<ToolRegistry['call']>[2]
+    const request = { credential: { threadId, runId: 'r1', provider: 'pi', accessLevel: 'lineage', binding: 'per_call', current: () => true }, toolCallId: 'compiler-held', signal: new AbortController().signal } as Parameters<ToolRegistry['call']>[2]
     const call = (name: string, args: Record<string, unknown>) => registry.call(name, { ...args, [TURN_TOKEN_KEY]: 'tt' }, request)
     return { call, names, handlers }
   })
@@ -3333,7 +3343,7 @@ it('C9 an answered card is carrying on in the chat situation, while ordinary que
   await t.call()
   const a = f.bots.actions.forWork(t.workId)!
   await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'not_now' })
-  const facts = (MmsProfileServices.prototype as any).botSituation.call({ personalBots: f.bots, botStore: f.store, settings: f.host.settings }, t.botId)
+  const facts = (MmsProfileServices.prototype as any).botSituation.call({ personalBots: f.bots, botStore: f.store, settings: f.host.settings, ownerAddress: { name: () => null } }, t.botId)
   expect(facts.work.find((w: any) => w.workId === t.workId)?.status).toBe('carrying on')
   const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now })
   const journal = createBotJournal({ store: memory, readThread: () => ({ messages: [] }), listThreads: () => [] })
@@ -3522,15 +3532,6 @@ it.each(['waiting', 'at_dispatch'] as const)('R2 accepted timeout is terminal at
 it.each(['work', 'schedule'] as const)('C11 parked %s survives startup and upkeep for days, admits chat and other work, and offers Stop', async kind => {
   const t = kind === 'work' ? await setup(true) : await scheduledCall(true, 60)
   const workId = 'run' in t ? t.id : t.workId
-  if (!('run' in t)) {
-    // Stored prior turns have already used the same wake three times.
-    for (let n = 0; n < 3; n++) {
-      const id = `c11-prior-wait-${n}`
-      f.store.insertReminder({ id, botId: t.botId, workId, dueAt: f.store.now(), createdAt: f.store.now(), text: 'Same check', work: null, replyTo: null, wake: true, chain: 100 + n })
-      f.store.settleReminder(id, 'cancelled')
-    }
-    await expect(f.bots.tools.wakes!.wait!(t.botId, workId, { brief: 'Same check', dueAt: new Date(f.clock.now + 3600_000).toISOString() })).rejects.toThrow('that is a loop')
-  }
   await t.call(); await finish(f, ('run' in t ? t.run : t.work).payload)
   const a = f.bots.actions.forWork(workId)!
   f.store.run('UPDATE bot_actions SET expires_at = ? WHERE id = ?', '9999-12-31T23:59:59.999Z', a.id)
@@ -3767,18 +3768,45 @@ it('Send runs a chat card once, after newer messages and a restart, and its resu
 
 it("a held call's result turn keeps the threads rule and device limit of the turn that held it", async () => {
   const t = await setup(true, false, false, true)
-  // Another bot's message, from a device held to Ask: that turn only read the owner's threads.
+  // Another bot's message, from a device held to Ask: that turn acts on the owner's threads as a wake does
+  // (docs/plans/bot-turn-capabilities.md, rule 3), no wider than Ask.
   const { talk, action } = await chatHold(t, { key: 'botmsg:b1:m1', owner: { limit: 'ask' } })
-  expect(talk.prepared.authority.threadsReadOnly).toBe('not_owner')
+  expect(talk.prepared.authority.threadsReadOnly).toBeUndefined()
   await finish(f, talk.payload)
   await f.bots.actions.answer({ actionId: action.id, digest: action.args_digest, answer: 'send' })
   const [result] = resultTurns(t.botId)
-  expect(result!.trigger).toMatchObject({ owner: { limit: 'ask' }, threadsReadOnly: 'not_owner' })
-  expect(threadsReadOnlyOf(result!)).toBe('not_owner')
-  expect(f.bots.ownerTurn(result!.id)).toBeUndefined()
+  expect(result!.trigger).toMatchObject({ owner: { limit: 'ask' } })
+  expect(result!.trigger).not.toHaveProperty('threadsReadOnly')
+  expect(threadsReadOnlyOf(result!)).toBeUndefined()
+  expect(f.bots.ownerTurn(result!.id)).toEqual({ limit: 'ask' })
   await flush()
   const turn = await start(f, result!.id)
-  expect(turn.prepared.authority.threadsReadOnly).toBe('not_owner')
+  expect(turn.prepared.authority.threadsReadOnly).toBeUndefined()
+})
+
+it("Send from a phone on a call this computer's own turn held starts the result turn held to the phone's limit", async () => {
+  const answer = 'send', input = 'delivered'
+  const t = await setup(true)
+  const { talk, action } = await chatHold(t)
+  await finish(f, talk.payload)
+  const method = remoteBotMethods({ bots: () => f.bots.service, deviceLimit: () => 'ask' }).find(m => m.method === 'bots.actions.answer')!
+  const context = { caller: { node: 'n_phone', user: 'owner' } } as never
+  const params = method.validate!({ botId: t.botId, actionId: action.id, digest: action.args_digest, answer })
+  method.authorize?.(params, context)
+  method.authorizeNew?.(params, context)
+  await method.handle(params, context)
+  const [result] = resultTurns(t.botId)
+  expect(result!.trigger).toMatchObject({ input: expect.stringContaining(input), owner: { limit: 'ask', node: 'n_phone' } })
+  expect(f.bots.ownerTurn(result!.id)).toEqual({ limit: 'ask' })
+})
+
+it("a call held by a turn held to one device and answered from another starts the result turn at the lower limit of the two", async () => {
+  const t = await setup(true)
+  const { talk, action } = await chatHold(t, { key: 'botmsg:b1:m1', owner: { limit: 'ask' } })
+  await finish(f, talk.payload)
+  await f.bots.service.answerAction({ botId: t.botId, actionId: action.id, digest: action.args_digest, answer: 'send', from: { limit: 'full', node: 'n_laptop' } })
+  const [result] = resultTurns(t.botId)
+  expect(result!.trigger).toMatchObject({ owner: { limit: 'ask', node: 'n_laptop' } })
 })
 
 it('a chat card that runs past its 60-second timer settles uncertain, and its result still reaches the chat once', async () => {
@@ -4056,9 +4084,9 @@ it.each(['only the held call', 'another call too', 'only another call with its a
   const turn = appTurn({ threadId, runId, turnToken: 'tt', bot })
   const handler = new RelayHandler({
     catalog: {} as never, manager: {} as never, botMcp: t.mcp, botOf: () => bot, projectPathFor: () => undefined, toolLedger: () => ledger as never,
-    registry: { admit: async rawArgs => ({ threadId, active: runId, turn, args: rawArgs, caller: { threadId, runId, provider: 'claude', modeCeiling: 'default', accessLevel: 'lineage' as const }, boundToken: 'tt' }) }
+    registry: { admit: async rawArgs => ({ threadId, active: runId, turn, args: rawArgs, caller: { threadId, runId, provider: 'claude', accessLevel: 'lineage' as const }, boundToken: 'tt' }) }
   })
-  await handler.call('Mail__send', t.args, { credential: { threadId, runId, provider: 'claude', modeCeiling: 'default', accessLevel: 'lineage', binding: 'rotate', relay: { approvals: 'runtime' }, current: () => true }, toolCallId: 'chat-call', signal: new AbortController().signal } as never)
+  await handler.call('Mail__send', t.args, { credential: { threadId, runId, provider: 'claude', accessLevel: 'lineage', binding: 'rotate', relay: { approvals: 'runtime' }, current: () => true }, toolCallId: 'chat-call', signal: new AbortController().signal } as never)
   const action = f.bots.actions.forWork(row.id)!
   expect(action).toMatchObject({ lane: 'chat', status: 'open' })
   if (unsettled === 'another call too') started('edit-call', 'Edit', { file_path: 'notes.md' })
@@ -4507,7 +4535,7 @@ async function aloneAsk(answer: 'allow' | 'not_now' | 'pending' = 'allow', toolN
   const card = f.bots.chat.card(ask)
   expect(card.title).toContain('Mail')
   expect(card).toMatchObject({ kind: 'permission', details: { items: expect.arrayContaining([expect.stringContaining('one@example.test')]) } })
-  expect(f.bots.service.askKind(t.botId, ask.id)).toBe('export_memory')
+  expect(f.bots.service.askKind(t.botId, ask.id)).toBe('let_alone')
   if (answer !== 'pending') await f.bots.service.answer(t.botId, ask.id, answer)
   return { ...t, request, consent: ask, consentActivation: row.id, asked }
 }
@@ -4555,7 +4583,7 @@ it.each(['place', 'schema', 'config', 'off', 'hour', 'day', 'removed'] as const)
   if (change === 'hour' || change === 'day') {
     const first = f.bots.actions.forWork(t.id)!
     const total = change === 'hour' ? 20 : 100
-    for (let i = 1; i < total; i++) f.store.run(`INSERT INTO bot_actions SELECT ? , ?, bot_id, activation_id, lane, kind, target_json, NULL, args_json, args_digest, binding_json, place_json, card_json, bot_note, status, result_json, message_id, next_at, nudges, expires_at, answered_at, answered_device, created_at, ? FROM bot_actions WHERE id = ?`, `cap-${i}`, `cap-key-${i}`, new Date(f.clock.now - (change === 'day' ? 2 * 3600_000 : 0)).toISOString(), first.id)
+    for (let i = 1; i < total; i++) f.store.run(`INSERT INTO bot_actions SELECT ? , ?, bot_id, activation_id, lane, kind, target_json, NULL, args_json, args_digest, binding_json, place_json, card_json, bot_note, status, result_json, message_id, next_at, nudges, expires_at, answered_at, answered_device, created_at, ?, answered_from_json FROM bot_actions WHERE id = ?`, `cap-${i}`, `cap-key-${i}`, new Date(f.clock.now - (change === 'day' ? 2 * 3600_000 : 0)).toISOString(), first.id)
   }
   const next = await aloneNext(t, args)
   if (change === 'off') { expect(next.action).toBeUndefined(); return }
@@ -4683,8 +4711,10 @@ it('E1 restart tells the run an uncertain automatic outcome, finishes, and admit
   f.clock.now += 60_000
   const id = (await f.tickSchedules(new Date(f.clock.now))).inserted[0]!
   const turn = await start(f, id)
-  vi.mocked(t.manager.callTool).mockImplementationOnce(() => new Promise(() => {}))
-  void callForBot({ bot: turn.prepared.authority, mcp: t.mcp, name: 'Mail__send', args: t.args, toolCallId: 'interrupted', signal: new AbortController().signal })
+  // The send that was in flight when Mousse stopped: settled once the restart has judged it, before the fixture closes.
+  let late!: (value: unknown) => void
+  vi.mocked(t.manager.callTool).mockImplementationOnce(() => new Promise(resolve => { late = resolve }))
+  const inFlight = callForBot({ bot: turn.prepared.authority, mcp: t.mcp, name: 'Mail__send', args: t.args, toolCallId: 'interrupted', signal: new AbortController().signal })
   await flush()
   const action = f.bots.actions.forWork(id)!
   expect(action.status).toBe('running')
@@ -4698,6 +4728,10 @@ it('E1 restart tells the run an uncertain automatic outcome, finishes, and admit
   expect(f.store.activation(id)?.status).toBe('done')
   expect(f.store.message(action.message_id)).toBeUndefined()
   expect((await aloneNext(t)).action.status).toBe('done')
+  // Its result arriving after the restart changes nothing: the run was already told it is uncertain.
+  late({ content: [{ type: 'text', text: 'delivered late' }] })
+  await inFlight
+  expect(f.bots.actions.get(action.id)?.status).toBe('uncertain')
 })
 it('E1 an uncertain automatic call gets a card under a new call id in the same run', async () => {
   const t = await aloneAsk()
@@ -4924,12 +4958,16 @@ it.each(['restart', 'same-run', 'sent-card'] as const)('E1 r2 uncertain target r
     f.clock.now += 60_000
     id = (await f.tickSchedules(new Date(f.clock.now))).inserted[0]!
     turn = await start(f, id)
-    vi.mocked(t.manager.callTool).mockImplementationOnce(afterSend(() => new Promise(() => {})))
-    void callForBot({ bot: turn.prepared.authority, mcp: t.mcp, name: 'Mail__send', args: t.args, toolCallId: 'r2-interrupted', signal: new AbortController().signal })
+    // The send in flight when Mousse stopped: settled once the restart has judged it, before the fixture closes.
+    let late!: (value: unknown) => void
+    vi.mocked(t.manager.callTool).mockImplementationOnce(afterSend(() => new Promise(resolve => { late = resolve })))
+    const inFlight = callForBot({ bot: turn.prepared.authority, mcp: t.mcp, name: 'Mail__send', args: t.args, toolCallId: 'r2-interrupted', signal: new AbortController().signal })
     await flush()
     f.runs.markTerminal(turn.payload.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
     f.bots.close(); f.bots = new BotEngine(f.host)
     await f.bots.reconcileOnStartup(); await flush()
+    late({ content: [{ type: 'text', text: 'delivered late' }] })
+    await inFlight
     turn = await start(f, id, 2)
   } else {
     vi.mocked(t.manager.callTool).mockImplementationOnce(afterSend(() => { throw new Error('Connection closed after dispatch') }))

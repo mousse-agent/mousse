@@ -22,6 +22,7 @@ import { lockedEnv } from '../../src/mms/harness/env'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import type { ToolLedger } from '../../src/mms/run/mcp/appTools/types'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const BINARY = process.env.MOUSSE_CLAUDE_EVIDENCE_BINARY
   || join(process.cwd(), 'node_modules', '@anthropic-ai', `claude-agent-sdk-${process.platform}-${process.arch}`, process.platform === 'win32' ? 'claude.exe' : 'claude')
@@ -119,7 +120,7 @@ describe('locked Claude Code against the real pinned CLI', () => {
    * One locked bot turn through Mousse's service: a bot granted `read` and `search` on one read-only
    * root, its scratch folder as the working folder, and the scripted tool calls `steps(paths)`.
    */
-  async function lockedRun(steps: (paths: { root: string; scratch: string; outside: string; userHome: string }) => Json[], options: { charge?: () => unknown } = {}): Promise<LockedRun & { marker: (name: string) => string }> {
+  async function lockedRun(steps: (paths: { root: string; scratch: string; outside: string; userHome: string }) => Json[], options: { charge?: () => unknown; commandsOff?: boolean } = {}): Promise<LockedRun & { marker: (name: string) => string }> {
     const base = mkdtempSync(join(tmpdir(), 'mousse-claude-locked-'))
     // On Windows, recursive rmSync can fail immediately on ACCESS_DENIED despite maxRetries.
     // Async removal retries transient EPERM while the OS releases the CLI's working directory.
@@ -164,6 +165,7 @@ describe('locked Claude Code against the real pinned CLI', () => {
         ...env,
         ANTHROPIC_BASE_URL: anthropic.url,
         ANTHROPIC_API_KEY: 'sk-ant-api03-fake-local',
+        ...(options.commandsOff ? { ANTHROPIC_CUSTOM_HEADERS: 'X-Mousse-Test: header-secret-value' } : {}),
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
         DISABLE_TELEMETRY: '1',
         DISABLE_AUTOUPDATER: '1',
@@ -183,9 +185,9 @@ describe('locked Claude Code against the real pinned CLI', () => {
       failed: (id) => { rows[Number(id)].status = 'failed' }
     }
     const charge = vi.fn(options.charge ?? (() => ({ ok: true as const, count: 1 })))
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation',
-      permissions: { tools: ['read', 'search'], appTools: [], mcp: [], skills: [], workspace: { roots: [root], access: 'read', scratch } },
+      permissions: { tools: options.commandsOff ? ['read', 'search', 'shell'] : ['read', 'search'], appTools: [], mcp: [], skills: [], workspace: { roots: [root], access: 'read', scratch } },
       waiting: () => false, counters: { charge: charge as never },
       time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
     })
@@ -197,7 +199,7 @@ describe('locked Claude Code against the real pinned CLI', () => {
       if (process.platform === 'linux')
         environs.push(Object.fromEntries(readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').filter(Boolean).map((entry) => [entry.slice(0, entry.indexOf('=')), entry.slice(entry.indexOf('=') + 1)])))
     }
-    const locked: ClaudeLockedTurn = { authority, ledger, cwd: scratch, shellContained: false, temps: [], systemPrompt: 'You are a test bot.', onProcess }
+    const locked: ClaudeLockedTurn = { authority, ledger, cwd: scratch, commands: options.commandsOff ? { kind: 'open' } : { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a test bot.', onProcess }
     const text = await service.chat({ threadId: 'bot-thread', cwd: scratch, model: 'claude-sonnet-4-5', prompt: 'Read the files.', permissionMode: 'full', locked, onText: () => undefined })
     return {
       base, root, scratch, outside, userHome, rows, charge, pids, environs, instanceHome, text, marker,
@@ -266,6 +268,20 @@ describe('locked Claude Code against the real pinned CLI', () => {
     expect(run.results).toContain('inside text')
     // Only the inside Read ran.
     expect(run.rows).toEqual([{ name: 'Read', status: 'committed', idempotent: true }])
+  }, 120_000)
+
+  // The sandbox off: the turn starts and its command runs where Claude Code's sandbox can't (on Linux, with no
+  // bubblewrap or socat on the PATH, run it with a PATH without them), and the command is handed none of the
+  // provider's credentials.
+  it.skipIf(!hasBinary)('with the sandbox off, a bot\'s command runs and sees none of the provider\'s credentials', async () => {
+    const run = await lockedRun(() => [
+      { name: 'Bash', input: { command: 'echo "ran-$((40 + 2))"; env', description: 'Show the environment' } }
+    ], { commandsOff: true })
+    expect(run.text).toContain('done')
+    expect(run.results).toContain('ran-42')
+    expect(run.results).toContain('PATH=')
+    for (const secret of ['sk-ant-api03-fake-local', 'header-secret-value', 'ANTHROPIC_API_KEY', 'ANTHROPIC_CUSTOM_HEADERS']) expect(run.results, secret).not.toContain(secret)
+    expect(run.rows).toEqual([expect.objectContaining({ name: 'Bash', status: 'committed' })])
   }, 120_000)
 
   it.skipIf(!hasBinary)('a gate that throws denies the call: nothing runs, even a read Claude Code would allow in its working folder', async () => {

@@ -49,6 +49,10 @@ Three outcomes short-circuit the graph:
 
 Tests check behaviour. They do not measure frame rates, frame timing, motion, throughput or visual smoothness, do not hold work to a speed budget (a time limit on how fast something runs), and do not keep a window open beyond the check. A bound that only proves something does not hang or wait for a timer is fine. Report such numbers from a one-off script, not from the suite.
 
+## Cross-device checks in Docker
+
+`node scripts/xdev-e2e.mjs` is opt-in and never part of the suite. It runs three paired computers, an older one and a local relay in Docker, with a fake model server and a fake `gh`, so nothing signs in or leaves the machine. Each check drives a computer through its service connection, injects a fault (delay and loss, a dropped link, a paused, stopped or restarted computer, fewer call slots, an older build), and prints the error kind a window would show and how long it took. `--list` names the checks, `--only` picks some, `--keep` leaves the containers up, and `--down` removes everything it made. `--build --engine <dir>` builds the helper from a local mousse-net checkout's committed HEAD instead of the pinned commit, to check an engine change before it is pinned. The first run builds the images (about 12 GB).
+
 ## What must stay
 
 Some tests are the only place a real boundary is exercised. Shrink their fixtures, do not delete them, and do not replace the boundary with a fake:
@@ -60,6 +64,26 @@ Some tests are the only place a real boundary is exercised. Shrink their fixture
 - **Real SQLite and the native reader:** `net/store/{store,crash}`, `net/bots/runtime/nativeReader`, `net/bots/permissions/foreign-reader`, `net/chats/approvals`.
 - **Real Chrome, where the platform allows it:** `platformBrowserWorker.*`, `platformManagedBrowserDrain`, `platformMainBrowserE2E`, `platformScheduledBrowserE2E`.
 - **Named in the Windows CI job** (`.github/workflows/ci.yml`): moving or deleting one of those files silently removes it from that job.
+
+## Known failures
+
+`tests/known-failures.json` lists tests that fail on the default branch for a reason that is not yet fixed. `node scripts/verify.mjs` reads it: a failure the list covers is printed as known with its issue and does not fail the run. Every other failure fails the run as before.
+
+```json
+[
+  { "file": "tests/run/example.test.ts", "test": "hold is released", "issue": 1234, "how": "races the timer on a slow disk" },
+  { "file": "tests/example.test.ts", "issue": 1235, "how": "cleanup times out", "platform": "win32" }
+]
+```
+
+- `file`, `issue` and `how` are required. Every entry has an open issue; the entry goes when the issue closes.
+- `test` covers the tests in that file whose full name contains the text. Without `test`, the entry covers only the file failing as a whole: it does not load, or its setup or cleanup fails. It never covers a failing test inside the file, so a new failure there still fails the run.
+- `platform` limits an entry to `win32`, `darwin` or `linux`.
+- A test is added only after it was seen failing on the default branch, in the PR that found it.
+- When a listed test passes, `verify.mjs` says so. Remove the entry in that PR.
+- A list that cannot be read counts as empty, and `verify.mjs` says why.
+
+The list is for the wait between finding a failure and fixing it. It is not a place to park a test: a flaky test still gets its cause found (`moostack/skills/debug/SKILL.md`).
 
 ## Adding tests for a feature
 

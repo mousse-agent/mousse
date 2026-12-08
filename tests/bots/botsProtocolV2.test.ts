@@ -7,13 +7,15 @@
 import { mkdirSync, readdirSync, readFileSync, truncateSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { faceKeyOf } from '../../src/mms/bots/facePicture'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import type { BotChatMessage, BotDetail, BotSummary } from '../../src/shared/bots/personal/chat'
-import { BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS, MAX_BOT_CHAT_ATTACHMENT_BYTES, type BotModelOption } from '../../src/shared/bots/personal/methods'
+import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS, MAX_BOT_CHAT_ATTACHMENT_BYTES, type BotModelOption } from '../../src/shared/bots/personal/methods'
 import { slotsAllOn } from '../../src/shared/bots/personal/modelSlots'
-import { botFixture, flush, runDispatch, start, finish, type BotFixture } from './botFixture'
+import { botFixture, flush, removeCommands, runDispatch, start, finish, type BotFixture } from './botFixture'
+import { PresentationState } from '../../src/main/mms/PresentationState'
 
 /** Opus on a Claude subscription, and the same model through a paid API key. */
 const OPUS_SUB: BotModelOption = { instanceId: 'claude', entry: 'Claude Code', model: 'opus', label: 'Opus', efforts: ['low', 'medium', 'high'] }
@@ -220,6 +222,8 @@ describe('validation', () => {
     mkdirSync(dirname(original))
     writeFileSync(original, 'milk, eggs')
     const sent = await call<{ message: BotChatMessage }>('bots.chat.send', { botId, text: '', clientRequestId: 'm1', attachments: [{ name: 'list.txt', path: original }] })
+    // The send answers once the message is saved; its turn starts behind it.
+    await flush()
     const copy = sent.message.attachments?.[0]?.path ?? ''
     expect(sent.message).toMatchObject({ author: 'owner', kind: 'text', text: '', attachments: [{ name: 'list.txt' }] })
     expect(dirname(dirname(copy))).toBe(join(f.bots.filesFolder(botId), 'attachments'))
@@ -263,6 +267,7 @@ describe('validation', () => {
 describe('a bot through the v2 methods', () => {
   it('create, chat, an ask, About, the menu and delete; no payload names a model', async () => {
     const botId = await created()
+    removeCommands(f, botId)
     expect((await call<{ bots: BotSummary[] }>('bots.personal.list')).bots).toMatchObject([{ id: botId, name: 'Inbox Helper', state: 'idle', unread: 1 }])
     expect(await call<{ bot: BotSummary }>('bots.update', { botId, name: 'Invoice Sum', look: { colour: 'pink', accessory: 'crown' } })).toMatchObject({ bot: { name: 'Invoice Sum', look: { colour: 'pink', accessory: 'crown' } } })
     // A Mousse with heart eyes, and a picked eye colour, are kept; back to the mouse with pill eyes stores no extra fields.
@@ -351,13 +356,26 @@ describe('Bot UI wiring', () => {
       expect(PLATFORM_REQUEST_METHODS.has(method)).toBe(true)
       expect(GUI_REQUIRED_METHODS).toContain(method)
     }
+    // Other computers' bots: allowed, and not required, as a window lists none from a service without them.
+    for (const method of BOTS_ELSEWHERE_METHODS) {
+      expect(PLATFORM_REQUEST_METHODS.has(method)).toBe(true)
+      expect(GUI_REQUIRED_METHODS).not.toContain(method)
+    }
+  })
+
+  it('bridges a bot of another computer writing its reply to the renderer', async () => {
+    const { bridgeProtocolEvent } = await import('../../src/main/mms/protocolEventBridge')
+    const calls: unknown[][] = []
+    const reply = { botId: 'n_laptop:b_inbox', messageId: 'm_1', role: 'assistant', text: 'Checking', added: false }
+    expect(bridgeProtocolEvent({ type: 'bots.reply', data: reply } as never, ((...args: unknown[]) => { calls.push(args) }) as never, new PresentationState())).toBe(true)
+    expect(calls).toEqual([['bots:reply', reply]])
   })
 
   it('bridges bots.changed, bots.message and bots.activity to the renderer; bots.escalation is retired', async () => {
     const { bridgeProtocolEvent } = await import('../../src/main/mms/protocolEventBridge')
     const broadcast = (..._args: unknown[]) => { calls.push(_args) }
     const calls: unknown[][] = []
-    const presentation = { getActiveThreadId: () => null } as never
+    const presentation = new PresentationState()
     const message = { botId: 'bot-1', message: { seq: 1, id: 'bm_1', at: '2026-11-07T09:00:00.000Z', author: 'bot', kind: 'text', text: 'hi', chips: [] } }
     const activity = { botId: 'bot-1', activationId: 'act_1', chip: { icon: 'search', text: 'searching the web', live: true } }
     expect(bridgeProtocolEvent({ type: 'bots.changed', data: { botId: 'bot-1' } } as never, broadcast as never, presentation)).toBe(true)
@@ -395,4 +413,28 @@ it('refuses a stale snooze after Clear chat without making a reminder', async ()
     code: 'reminder_not_found', message: 'This message has no reminder to snooze.'
   })
   expect(f.store.waitingReminders(botId)).toEqual([])
+})
+
+it('only the local app window saves a bot\'s face picture; the Bots list then carries the key it was drawn from', async () => {
+  const botId = await created()
+  const listed = async () => (await call<{ bots: BotSummary[] }>('bots.personal.list')).bots.find((bot) => bot.id === botId)!
+  expect((await listed()).facePicture).toEqual({})
+  // A 1 px PNG.
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+  const params = { botId, key: 'v1|blue|headphones', png }
+  for (const clientType of ['cli', 'agent', 'mcp', undefined]) {
+    const caller = { connection: { ...context.connection, clientType } } as unknown as HandlerContext
+    await expect(domains.dispatch(caller, 'bots.facePicture.save', params)).rejects.toMatchObject({ code: 'forbidden' })
+  }
+  const gui = { connection: { ...context.connection, clientType: 'gui' } } as unknown as HandlerContext
+  const routed = { connection: { ...gui.connection, bridgeCaller: { node: 'phone' } } } as unknown as HandlerContext
+  await expect(domains.dispatch(routed, 'bots.facePicture.save', params)).rejects.toMatchObject({ code: 'forbidden' })
+  for (const bad of [{ key: '' }, { key: 'x\n' }, { png: Buffer.from('not a png').toString('base64') }, { png: 'not base64!' }, { extra: 1 }]) {
+    await expect(domains.dispatch(gui, 'bots.facePicture.save', { ...params, ...bad })).rejects.toMatchObject({ code: expect.stringMatching(/invalid_params|unknown_field/) })
+  }
+  expect((await listed()).facePicture).toEqual({})
+  const { path } = await domains.dispatch(gui, 'bots.facePicture.save', params) as { path: string }
+  expect(path.endsWith('face.png')).toBe(true)
+  expect(faceKeyOf(readFileSync(path))).toBe('v1|blue|headphones')
+  expect((await listed()).facePicture).toEqual({ key: 'v1|blue|headphones' })
 })

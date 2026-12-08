@@ -13,7 +13,7 @@ const windows = vi.hoisted(() => [7, 8, 9].map((id) => ({
 })))
 
 vi.mock('electron', () => ({
-  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, on: () => undefined },
+  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
   BrowserWindow: { getAllWindows: () => windows },
   Notification: class {},
   app: { getPath: () => '', getVersion: () => '0.0.0', on: () => undefined },
@@ -27,6 +27,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 
 const listeners = new Map<string, Array<(payload: unknown) => void>>()
@@ -43,7 +44,7 @@ const guiMms = {
 const inert = (base: object = {}): object => new Proxy(base, { get: (target, key) => key in target ? (target as Record<PropertyKey, unknown>)[key] : () => undefined })
 
 beforeAll(() => {
-  registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, () => null)
+  registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 
 describe('the service connection, for the windows', () => {

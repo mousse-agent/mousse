@@ -1,3 +1,4 @@
+import { ownBotOf } from '../../../../shared/threadLineage'
 import { COMPUTER_TOOLS_TOOL, COMPUTER_USE_REQUEST_TOOL, COMPUTER_USE_TOOL, type ComputerUseStatus } from '../../../../shared/computerUse'
 import type { DriverCallResult, DriverTool } from '../../../computerUse/ComputerUseDriver'
 import type { AppToolHost } from './host'
@@ -13,8 +14,8 @@ import type { AppToolTurn, JsonSchema, MousseTool, ToolImage, ToolListing, ToolO
  * changes the thread's capability revision, and the runtime lists again.
  *
  * `computer_use_request` is how an agent that needs the computer asks for that setup: a card above the composer, never a
- * wait (`ComputerUseSetupRequests`). It is listed for a thread's own agent (never a subagent) wherever it may use the
- * computer, whatever the driver's state, so the list stays the same; a call needs a turn a person started. A bot's run
+ * wait (`ComputerUseSetupRequests`). It is listed for any thread's agent, subagents included, wherever it may use the
+ * computer, whatever the driver's state, so the list stays the same. A bot's run
  * its owner asked for in the chat holds it while the bot holds "use the computer".
  */
 
@@ -34,7 +35,7 @@ export interface ComputerUseToolHost {
 
 /** What `computerUseAllowed` reads of a thread. */
 export interface ComputerUseLineage {
-  startedByBot?: { botId: string }
+  startedByBot?: { botId: string; node?: string }
   lineage?: { parentThreadId?: string }
   createdByThreadId?: string
 }
@@ -54,7 +55,9 @@ export function computerUseAllowed(threadId: string, readThread: (id: string) =>
     // The thread asked about may be one the store doesn't hold (started by no bot); a missing thread above it may have
     // been a bot's, so it allows nothing.
     if (!thread) return current === threadId
-    if (thread.startedByBot?.botId) return botHolds(thread.startedByBot.botId)
+    // A bot of another computer (`node`) holds nothing here: its thread is any agent's.
+    const bot = ownBotOf(thread)
+    if (bot?.botId) return botHolds(bot.botId)
     current = thread.lineage?.parentThreadId ?? thread.createdByThreadId
   }
   return true
@@ -138,18 +141,16 @@ export function computerTools(host: AppToolHost): MousseTool[] {
     if (state === 'missing' || state === 'installing') return false
     return threadId === undefined || cu.allowedFor(threadId)
   }
-  // The setup request: a thread's own agent where it may use the computer, or a bot's run that holds it.
+  // The setup request: any thread's agent where it may use the computer, or a bot's run that holds it.
   const requestListed = (listing: ToolListing): boolean => {
     if (listing.botRole) return listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(COMPUTER_USE_REQUEST_TOOL))
-    if (!computer() || listing.subagent) return false
+    if (!computer()) return false
     return listing.threadId === undefined || computer()!.allowedFor(listing.threadId)
   }
   const requestAvailable = (turn: AppToolTurn): true | string => {
-    if (turn.subagent) return "Only the thread's own agent asks for computer use, not a subagent."
     if (turn.bot) {
-      // A bot asks only in work its owner asked for in its chat: never from a schedule, a reminder or another bot.
-      if (!turn.bot.appTools.has(COMPUTER_USE_REQUEST_TOOL)) return 'Ask your owner for "use the computer" with escalate first.'
-      if (turn.bot.ownerRequested !== true) return 'Only work your owner asked for in your chat can ask for computer use. Say in your report that it needs setting up.'
+      // A bot that holds "use the computer" asks in any of its work.
+      if (!turn.bot.appTools.has(COMPUTER_USE_REQUEST_TOOL)) return 'Ask your owner for "use the computer" with permission_ask first.'
       return true
     }
     if (!computer()) return 'Computer use is not available in this Mousse.'
@@ -169,7 +170,6 @@ export function computerTools(host: AppToolHost): MousseTool[] {
       inputSchema: REQUEST_SCHEMA,
       access: 'actsAsCaller',
       class: 'read',
-      needsPerson: true,
       listed: requestListed,
       available: requestAvailable,
       describe: () => 'Ask to set up computer use',

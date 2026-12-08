@@ -11,6 +11,7 @@ import {
   type RemoteBackendPort
 } from '../../../../src/mms/bridge/remote'
 import { MmsThreadSource } from '../../../../src/mms/bridge/remote/MmsThreadSource'
+import { COMPOSER_SKILLS_WAIT_MS } from '../../../../src/mms/bridge/remote/MmsBackend'
 import {
   REMOTE_MESSAGE_IMAGES_MAX_CHARS,
   STAGED_UPLOAD_TTL_MS
@@ -124,7 +125,7 @@ describe('remote composer methods', () => {
     ok('orchestrator.send', {
       threadId: 't',
       content: 'hi',
-      mode: 'plan',
+      mode: 'build',
       attachments: ['upload-0001']
     })
     ok('queue.enqueue', {
@@ -163,6 +164,27 @@ describe('remote composer methods', () => {
     bad('attachments.stage', { ...chunk, data: 'A'.repeat(48 * 1024 + 4) })
   })
 
+  it('passes a send on as the verified owner only for a v1 caller, never for an engine pairing', async () => {
+    const verified: Array<boolean | undefined> = []
+    const backend: RemoteBackendPort = {
+      execute: async (method, params) => ({ method, params }),
+      snapshot: () => ({}),
+      run: async (_threadId, _content, control) => {
+        control.onAccepted()
+        verified.push(control.verifiedOwner)
+        return { text: 'done', silent: false }
+      }
+    }
+    const api = new RemoteApi(backend, clock)
+    resources.push(() => api.close())
+    // A v1 caller reaches the handler only after the dispatcher verified it as the owner in the signed roster.
+    await call(api, 'orchestrator.send', { threadId: 't', content: 'from my phone' })
+    // An engine pairing is not on this method's allowlist; if it ever reached it, it would not be the person.
+    const engine = { source: 'engine', node: newId('node') as NodeId, user: phone.user, role: 'owner', grant: 'g', endpoint: 'e' }
+    await call(api, 'orchestrator.send', { threadId: 't2', content: 'from a pairing' }, engine as unknown as typeof phone)
+    expect(verified).toEqual([true, false])
+  })
+
   it('assembles staged images for the caller that staged them and consumes them on send', async () => {
     const runs: Array<{ content: string; extras: unknown }> = []
     const backend: RemoteBackendPort = {
@@ -193,13 +215,13 @@ describe('remote composer methods', () => {
     await call(api, 'orchestrator.send', {
       threadId: 't',
       content: 'look',
-      mode: 'plan',
+      mode: 'build',
       attachments: ['upload-0001']
     })
     expect(runs).toEqual([
       {
         content: 'look',
-        extras: { mode: 'plan', images: [{ name: 'shot.png', mimeType: 'image/png', data }] }
+        extras: { mode: 'build', images: [{ name: 'shot.png', mimeType: 'image/png', data }] }
       }
     ])
     expect(
@@ -581,18 +603,73 @@ describe('remote composer methods on a real profile', () => {
   it('lists composer options without paths', async () => {
     const { mms, api } = await profile()
     const thread = mms.threads.createThread('Options')
+    mms.settings.set({ context: { compactionEnabled: true, compactionTokens: 300_000, idleCompaction: 'suggest' } } as Parameters<typeof mms.settings.set>[0])
     const options = (await call(api, 'composer.options', { threadId: thread.id })) as Record<
       string,
       unknown
     >
     expect(Array.isArray(options.providers)).toBe(true)
-    expect(options.modes).toEqual(['plan', 'agent', 'build'])
+    expect(options.modes).toEqual(['agent', 'build'])
     expect(Array.isArray(options.skills)).toBe(true)
+    // Where its threads compact, for the context popover of a window on another computer.
+    expect(options.context).toEqual({ compactionEnabled: true, compactionTokens: 300_000, idleCompaction: 'suggest' })
     const commands = options.commands as Array<{ name: string }>
     expect(commands.map((command) => command.name)).toEqual(
       expect.arrayContaining(['new', 'stop', 'steer', 'skills'])
     )
     expect(JSON.stringify(options)).not.toMatch(/skillPath|rootPath/)
+  })
+
+  it("offers a new chat drafted in a project that project's skills, refuses a project it does not have, and leaves out skills it cannot list", async () => {
+    const { mms, api } = await profile()
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-remote-composer-project-')))
+    resources.push(() => rmSync(folder, { recursive: true, force: true }))
+    const project = mms.projects.openProject(folder)
+    const skill = (id: string, scope: 'global' | 'project'): SkillDescriptor => ({
+      id, installationId: id, name: id.split(':')[1], description: 'About ' + id, rootPath: '/tmp/' + id,
+      skillPath: '/tmp/' + id + '/SKILL.md', scope, source: scope === 'project' ? 'mousse-project' : 'mousse-profile', enabled: true, isActive: true
+    })
+    // The project's own skill is found only when its folder is looked in.
+    const discover = vi.spyOn(mms.skillsRegistry, 'discover').mockImplementation(async (options) => ({
+      sources: [], diagnostics: [],
+      skills: [skill('mousse-profile:personal', 'global'), ...(options?.projectPath === folder ? [skill('mousse-project:deploy', 'project')] : [])]
+    }))
+    mms.settings.set({
+      integrations: { skills: { enabled: true, enableForMainAgent: true, enabledSkills: ['mousse-profile:personal', 'mousse-project:deploy'] } }
+    } as Parameters<typeof mms.settings.set>[0])
+    const names = async (params: Record<string, unknown>) =>
+      ((await call(api, 'composer.options', params)) as { skills?: Array<{ name: string }> }).skills?.map((entry) => entry.name)
+    expect(await names({ projectId: project.id })).toEqual(['personal', 'deploy'])
+    expect(await names({})).toEqual(['personal'])
+    await expect(call(api, 'composer.options', { projectId: 'prj-not-here' })).rejects.toMatchObject({ code: 'bad_request' })
+    // Skills that cannot be listed are not "none": the answer leaves them out, and its models still come.
+    discover.mockRejectedValue(new Error('unreadable'))
+    const options = (await call(api, 'composer.options', { projectId: project.id })) as Record<string, unknown>
+    expect(options).not.toHaveProperty('skills')
+    expect(Array.isArray(options.providers)).toBe(true)
+  })
+
+  it('answers with its permission rules and models when finding the skills stalls, leaving the skills out', async () => {
+    const { mms, api } = await profile()
+    mms.settings.set({ permissions: { defaultMode: 'full' } } as Parameters<typeof mms.settings.set>[0])
+    vi.spyOn(mms.harness!, 'llmProviders').mockResolvedValue([])
+    // Read once so the profile's sign-ins are loaded before the clock is held.
+    await call(api, 'composer.options', {})
+    vi.spyOn(mms.skillsRegistry, 'discover').mockReturnValue(new Promise(() => undefined))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let answer: Record<string, unknown> | undefined
+      void call(api, 'composer.options', {}).then((value) => { answer = value as Record<string, unknown> })
+      await vi.advanceTimersByTimeAsync(COMPOSER_SKILLS_WAIT_MS - 1)
+      expect(answer).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(answer).toBeDefined()
+      expect(answer).not.toHaveProperty('skills')
+      expect(answer?.permission).toEqual({ defaultMode: 'full' })
+      expect(answer?.providers).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('offers only the skills a turn would load, and refuses other skill modes', async () => {
@@ -627,8 +704,9 @@ describe('remote composer methods on a real profile', () => {
     enable([])
     expect(await skillsOf()).toEqual([])
     enable(['mousse-profile:one'])
+    // With where it comes from, for the picker's icon.
     expect(await skillsOf()).toEqual([
-      { id: 'mousse-profile:one', name: 'one', description: 'About mousse-profile:one' }
+      { id: 'mousse-profile:one', name: 'one', description: 'About mousse-profile:one', scope: 'global', source: 'mousse-profile' }
     ])
 
     const enqueue = (skillId: string) =>
@@ -861,7 +939,7 @@ describe('remote composer methods on a real profile', () => {
     const thread = mms.threads.createThread('Queue')
     const item = mms.orchestrator.enqueueForThread(thread.id, {
       content: 'next',
-      mode: 'plan',
+      mode: 'build',
       images: [{ name: 'a.png', mimeType: 'image/png', data: 'AAAA' }]
     })
     const listed = (await call(api, 'queue.list', { threadId: thread.id })) as { items: unknown[] }
@@ -869,7 +947,7 @@ describe('remote composer methods on a real profile', () => {
       expect.objectContaining({
         id: item.id,
         content: 'next',
-        mode: 'plan',
+        mode: 'build',
         images: [{ name: 'a.png', mimeType: 'image/png' }]
       })
     ])

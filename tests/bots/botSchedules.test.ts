@@ -5,8 +5,9 @@
  * its own rules: skipped while it is paused or its last run of the schedule still waits, at most once a minute, missed occurrences collapse into one, and nothing runs before the bot startup pass.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NO_ANSWER_REPLY } from '../../src/mms/bots/activation/BotEngine'
 import { BOT_RUN_REPORT_LINE } from '../../src/mms/bots/memory/contextPack'
-import { botJobId, botScheduleProblem, scheduleProblem } from '../../src/mms/scheduled/botJobs'
+import { botJobId, botScheduleProblem, scheduleProblem, type BotJobWhen } from '../../src/mms/scheduled/botJobs'
 import { nextOccurrenceAfter } from '../../src/mms/scheduled/computeNextRun'
 import { slotsAllOn } from '../../src/shared/bots/personal/modelSlots'
 import type { NotifyLevel, RunLevel } from '../../src/shared/automationInbox'
@@ -166,7 +167,7 @@ describe('bot schedules in the shared scheduler', () => {
     expect(() => f.book.update(job, { projectId: 'p1' })).toThrow(/stay the bot's/)
     expect(() => f.book.update(job, { permissionMode: 'full' })).toThrow(/stay the bot's/)
     expect(() => f.book.update(job, { prompt: '/release-notes' })).toThrow(/workflow/)
-    expect(() => f.book.update(job, { schedule: { kind: 'once', runAt: iso(T0 + MIN) } })).toThrow(/A bot repeats/)
+    expect(() => f.book.update(job, { schedule: { kind: 'once', runAt: iso(T0 - MIN) } })).toThrow(/in the past/)
     expect(() => f.book.update(job, { schedule: { kind: 'interval', minutes: 0 } })).toThrow(/at least 1/)
     f.book.update(job, { name: 'Tidy up', prompt: 'Tidy the blog.', tellMe: 'problems' })
     expect(entry()).toMatchObject({ name: 'Tidy up', prompt: 'Tidy the blog.', tellMe: 'needs_you' })
@@ -188,7 +189,7 @@ describe('bot schedules in the shared scheduler', () => {
     expect(() => f.bots.addSchedule(botId, { when: { kind: 'cron', expr: '0 9 * * 1' }, prompt: '' }, 'bot')).toThrow(/something to do/)
   })
 
-  it('a bot\'s own schedules: as many as it needs up to a runaway ceiling, at least a minute apart, each with a label and no approval', () => {
+  it('a bot\'s own schedules: as many as it needs, at least a minute apart, each with a label and no approval', () => {
     const revision = f.store.registry(botId)!.revision
     // Every minute is the shortest: an interval of whole minutes, at least 1, or any cron expression.
     for (const when of [{ kind: 'interval', minutes: 1 }, { kind: 'interval', minutes: 2 }, { kind: 'cron', expr: '* * * * *' }, { kind: 'cron', expr: '*/2 * * * *' }])
@@ -197,7 +198,7 @@ describe('bot schedules in the shared scheduler', () => {
     expect(() => f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 0 }, prompt: 'p' }, 'bot')).toThrow(/at least 1/)
     const added = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 30 }, prompt: 'Check links.' }, 'bot')
     expect(added).toMatchObject({ scheduleId: expect.stringMatching(/^s-[0-9a-f]{8}$/), label: 'every 30 minutes', createdBy: 'bot', prompt: 'Check links.' })
-    // More than the eight an older build allowed: the ceiling (`MAX_BOT_SCHEDULES`) is one only a runaway reaches.
+    // Each schedule is stored independently.
     for (let i = 1; i < 9; i += 1) f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: `p${i}` }, 'bot')
     // Schedules change no revision, so no approval is needed.
     expect(f.store.registry(botId)!.revision).toBe(revision)
@@ -205,6 +206,21 @@ describe('bot schedules in the shared scheduler', () => {
     expect(f.bots.removeSchedule(botId, added.scheduleId)).toBe(true)
     expect(f.bots.removeSchedule(botId, added.scheduleId)).toBe(false)
     expect(f.bots.listSchedules(botId)).toHaveLength(8)
+  })
+
+  it('stores a bot schedule when it already has a thousand schedules', () => {
+    const when = { kind: 'interval', minutes: 15 } as const
+    const first = f.bots.addSchedule(botId, { when, prompt: 'Check links' }, 'bot')
+    // Let the schedule book see the former ceiling while adding through the real store.
+    const existing = f.scheduler.getJob(first.jobId)!
+    const list = f.scheduler.listJobs.bind(f.scheduler)
+    const others = Array.from({ length: 999 }, (_, index) => ({
+      ...existing, id: botJobId(botId, `seed-${index}`), bot: { ...existing.bot!, scheduleId: `seed-${index}` }
+    }))
+    vi.spyOn(f.scheduler, 'listJobs').mockImplementation(() => [...list(), ...others])
+    const added = f.bots.addSchedule(botId, { when, prompt: 'Check another site' }, 'bot')
+    expect(f.scheduler.getJob(added.jobId)?.prompt).toBe('Check another site')
+    expect(f.book.list(botId)).toHaveLength(1001)
   })
 
   it('a paused bot skips its occurrences (chat is not affected); resuming runs the next one', async () => {
@@ -344,6 +360,7 @@ describe('bot schedules in the shared scheduler', () => {
       ['[SILENT]', undefined, false],
       ['Nothing new on the site.\n[SILENT]', undefined, false],
       ['None of my threads are running, so I had nothing to merge.', 'quiet', false],
+      ['Nothing new. [SILENT]', undefined, false],
       ['Fixed two broken links.', undefined, true],
       ['Fixed two broken links.', 'fyi', true],
       ['The checkout page is down.', 'look', true],
@@ -369,7 +386,8 @@ describe('bot schedules in the shared scheduler', () => {
     await finish(f, asked.payload, 'completed', { text: 'On it.' })
     if (work.status !== 'started') throw new Error(`work did not start: ${work.status}`)
     await runDispatch(f, work.workId, 1, { text: '[SILENT]' })
-    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: '[SILENT]' })
+    // It reports, without the marker: having written nothing else, it says so.
+    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: NO_ANSWER_REPLY })
   })
 
   it('a model picked by hand for an owner\'s automation is its runs\' pick, on its entry; one saved by name only is matched by name (#673)', async () => {
@@ -391,11 +409,23 @@ describe('bot schedules in the shared scheduler', () => {
 
   it('the owner picks the bot\'s model by hand in About (the single picker before rows), on this computer (#673)', async () => {
     expect(await f.bots.service.modelGet(botId)).toMatchObject({ model: null, slots: { talk: null, light: null, medium: null, hard: null }, computer: 'this_computer', computers: [{ id: 'this_computer' }] })
-    // The person's other computers are listed too, never pickable: a bot runs on the computer that holds it.
-    ;(f.bots.service as unknown as { options: { otherComputers?: () => unknown[] } }).options.otherComputers = () => [{ node: 'nod_laptop', name: 'Laptop', online: true }, { node: 'nod_studio', name: 'Studio', online: false }]
+    // The person's other computers are listed too: one the bot can move to (Full bot access there) can be picked.
+    ;(f.bots.service as unknown as { options: { otherComputers?: () => unknown[] } }).options.otherComputers = () => [
+      { node: 'nod_laptop', name: 'Laptop', online: true },
+      { node: 'nod_desk', name: 'Desk', online: true, fullBotAccess: true },
+      { node: 'nod_studio', name: 'Studio', online: false }
+    ]
     expect((await f.bots.service.modelGet(botId)).computers).toEqual([
       expect.objectContaining({ id: 'this_computer' }),
+      { id: 'nod_laptop', name: 'Laptop', unavailable: 'Needs Full bot access on Laptop.' },
+      { id: 'nod_desk', name: 'Desk' },
+      { id: 'nod_studio', name: 'Studio', offline: true, unavailable: 'Studio is offline.' }
+    ])
+    // New bot's list: a bot is made on this computer, so none of the others can be picked.
+    expect((await f.bots.service.modelChoices()).computers).toEqual([
+      expect.objectContaining({ id: 'this_computer' }),
       { id: 'nod_laptop', name: 'Laptop', unavailable: 'A bot runs on the computer that holds it.' },
+      { id: 'nod_desk', name: 'Desk', unavailable: 'A bot runs on the computer that holds it.' },
       { id: 'nod_studio', name: 'Studio', offline: true, unavailable: 'Studio is offline.' }
     ])
     delete (f.bots.service as unknown as { options: { otherComputers?: unknown } }).options.otherComputers
@@ -417,5 +447,128 @@ describe('bot schedules in the shared scheduler', () => {
     const every5 = { kind: 'interval' as const, minutes: 5 }
     expect(nextOccurrenceAfter(every5, iso(T0), new Date(T0 + 1000))).toBe(iso(T0 + 5 * MIN))
     expect(nextOccurrenceAfter(every5, iso(T0), new Date(T0 + 30 * MIN))).toBe(iso(T0 + 35 * MIN))
+  })
+})
+
+/**
+ * A bot's automation the owner turned on from the Automations page may run once, only when it is run (Run now, the
+ * CLI) or on a request URL; a schedule the bot adds itself still repeats. Each start is one run in the bot's lane, and
+ * the schedule stays the bot's while it runs (a schedule that is gone cancels its runs).
+ */
+describe('a bot automation that does not repeat', () => {
+  const ownerAdds = (when: BotJobWhen, extra: { prompt?: string; cliName?: string } = {}) => f.book.add(botId, { when, prompt: 'Tidy the site.', ...extra }, 'owner')
+
+  it('on demand: nothing runs by itself; Run now starts one run, and the job waits for its next start', async () => {
+    await f.bots.reconcileOnStartup()
+    const added = ownerAdds({ kind: 'manual' }, { cliName: 'tidy' })
+    expect(added).toMatchObject({ when: { kind: 'manual' }, label: 'when you run it' })
+    expect(added.nextAt).toBeUndefined()
+    expect(f.scheduler.getJob(added.jobId)).toMatchObject({ schedule: { kind: 'manual' }, state: 'scheduled', nextRunAt: null, cliName: 'tidy' })
+    expect((await f.tickSchedules(new Date(T0 + 60 * MIN))).inserted).toEqual([])
+    // Run now (and `mousse automation run tidy`) makes it due now, on the real clock.
+    f.scheduler.triggerJob(added.jobId)
+    const { inserted } = await f.tickSchedules(new Date(Date.now() + MIN))
+    expect(inserted).toHaveLength(1)
+    expect(f.store.activation(inserted[0]!)).toMatchObject({ lane: 'run', trigger: { kind: 'schedule', input: 'Tidy the site.', scheduleId: added.scheduleId } })
+    expect(f.scheduler.getJob(added.jobId)).toMatchObject({ state: 'scheduled', nextRunAt: null, lastStatus: 'ok' })
+    expect(f.scheduler.getJob(added.jobId)!.lastError).toBeUndefined()
+    f.bots.schedulesEdited(botId)
+    expect(f.book.get(botId, added.scheduleId)).toBeDefined()
+    expect(f.store.activation(inserted[0]!)!.status).not.toBe('cancelled')
+  })
+
+  it('once: runs at its time and completes, and stays the bot\'s while its run goes on', async () => {
+    await f.bots.reconcileOnStartup()
+    const added = ownerAdds({ kind: 'once', runAt: iso(T0 + 30 * MIN) })
+    expect(added.nextAt).toBe(iso(T0 + 30 * MIN))
+    expect((await f.tickSchedules(new Date(T0 + 29 * MIN))).inserted).toEqual([])
+    const { inserted } = await f.tickSchedules(new Date(T0 + 30 * MIN))
+    expect(inserted).toHaveLength(1)
+    expect(f.scheduler.getJob(added.jobId)).toMatchObject({ state: 'completed', nextRunAt: null, lastStatus: 'ok' })
+    f.bots.schedulesEdited(botId)
+    expect(f.book.get(botId, added.scheduleId)).toBeDefined()
+    expect(f.store.activation(inserted[0]!)!.status).not.toBe('cancelled')
+    expect((await f.tickSchedules(new Date(T0 + 90 * MIN))).inserted).toEqual([])
+    expect(() => ownerAdds({ kind: 'once', runAt: iso(T0) })).toThrow(/in the past/)
+  })
+
+  it('a request URL starts the bot\'s run with the request\'s fields, and never moves its timer', async () => {
+    await f.bots.reconcileOnStartup()
+    const added = ownerAdds({ kind: 'manual' }, { prompt: 'Look at {{body.title}}.' })
+    f.jobStore.setWebhookTrigger(added.jobId, { scheme: 'mousse', secretRef: `scheduled-webhook-${added.jobId}`, createdAt: iso(T0) })
+    const now = Date.now()
+    expect(f.jobStore.triggerFromWebhook(added.jobId, { ts: Math.floor(now / 1000), sig: 'a'.repeat(64), body: Buffer.from('{"title":"Fix the cache"}'), now })).toMatchObject({ kind: 'accepted' })
+    const { inserted } = await f.tickSchedules(new Date(now))
+    expect(inserted).toHaveLength(1)
+    const row = f.store.activation(inserted[0]!)!
+    expect(row.trigger).toMatchObject({ kind: 'schedule', scheduleId: added.scheduleId, occurrenceAt: iso(now) })
+    expect(row.trigger.kind === 'schedule' && row.trigger.input).toContain('Fix the cache')
+    expect(f.scheduler.getJob(added.jobId)).toMatchObject({ state: 'scheduled', nextRunAt: null })
+    expect(f.jobStore.listWebhookDeliveries(added.jobId)[0]).toMatchObject({ outcome: 'completed' })
+  })
+
+  it('a schedule the bot adds itself still repeats', () => {
+    expect(() => f.book.add(botId, { when: { kind: 'manual' }, prompt: 'p' }, 'bot')).toThrow(/A bot repeats/)
+    expect(() => f.book.add(botId, { when: { kind: 'once', runAt: iso(T0 + MIN) }, prompt: 'p' }, 'bot')).toThrow(/A bot repeats/)
+    const own = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, prompt: 'p' }, 'bot')
+    expect(() => f.book.update(f.scheduler.getJob(own.jobId)!, { schedule: { kind: 'manual' } })).toThrow(/A bot repeats/)
+  })
+})
+
+describe('a bot automation\'s request URL and one-time run, held until the bot can take them', () => {
+  const ownerAdds = (when: BotJobWhen, prompt = 'Look at {{body.title}}.') => f.book.add(botId, { when, prompt }, 'owner')
+  const hooked = () => {
+    const added = ownerAdds({ kind: 'manual' })
+    f.jobStore.setWebhookTrigger(added.jobId, { scheme: 'mousse', secretRef: `scheduled-webhook-${added.jobId}`, createdAt: iso(T0) })
+    return added
+  }
+  let signed = 0
+  const send = (jobId: string, title: string) => {
+    signed += 1
+    return f.jobStore.triggerFromWebhook(jobId, { ts: Math.floor(f.clock.now / 1000), sig: String(signed % 10).repeat(64), body: Buffer.from(JSON.stringify({ title })), now: f.clock.now })
+  }
+  beforeEach(() => { f.clock.now = Date.now() })
+
+  it('a request that comes before the bots are ready runs once they are', async () => {
+    const added = hooked()
+    expect(send(added.jobId, 'First')).toMatchObject({ kind: 'accepted' })
+    expect((await f.tickSchedules(new Date(f.clock.now))).inserted).toEqual([])
+    expect(f.scheduler.getJob(added.jobId)!.pendingTrigger).toBeDefined()
+    await f.bots.reconcileOnStartup()
+    const { inserted } = await f.tickSchedules(new Date(f.clock.now + 1000))
+    expect(inserted).toHaveLength(1)
+    expect(f.store.activation(inserted[0]!)!.trigger).toMatchObject({ input: expect.stringContaining('First') })
+  })
+
+  it('a request while the bot\'s previous run still goes waits for it, and the next one is answered busy', async () => {
+    await f.bots.reconcileOnStartup()
+    const added = hooked()
+    expect(send(added.jobId, 'First')).toMatchObject({ kind: 'accepted' })
+    const [first] = (await f.tickSchedules(new Date(f.clock.now))).inserted
+    expect(first).toBeDefined()
+    const second = send(added.jobId, 'Second')
+    expect(second).toMatchObject({ kind: 'accepted' })
+    expect((await f.tickSchedules(new Date(f.clock.now + 1000))).inserted).toEqual([])
+    expect(f.scheduler.getJob(added.jobId)!.pendingTrigger).toMatchObject({ occurrenceId: second.kind === 'accepted' ? second.occurrenceId : '' })
+    expect(send(added.jobId, 'Third').kind).toBe('pending')
+    await runDispatch(f, first!, 1, { text: 'Looked.' })
+    const { inserted } = await f.tickSchedules(new Date(f.clock.now + 2000))
+    expect(inserted).toHaveLength(1)
+    expect(f.store.activation(inserted[0]!)!.trigger).toMatchObject({ input: expect.stringContaining('Second') })
+  })
+
+  it('a one-time automation run early with Run now stays spent through Pause and Resume', async () => {
+    await f.bots.reconcileOnStartup()
+    const runAt = f.clock.now + 60 * MIN
+    const added = ownerAdds({ kind: 'once', runAt: iso(runAt) }, 'Tidy the site.')
+    f.scheduler.triggerJob(added.jobId)
+    const [early] = (await f.tickSchedules(new Date(Date.now() + 1000))).inserted
+    expect(early).toBeDefined()
+    await runDispatch(f, early!, 1, { text: 'Tidied.' })
+    expect(f.scheduler.getJob(added.jobId)).toMatchObject({ state: 'completed', nextRunAt: null })
+    f.scheduler.pauseJob(added.jobId)
+    f.scheduler.resumeJob(added.jobId)
+    expect(f.scheduler.getJob(added.jobId)).toMatchObject({ state: 'completed', nextRunAt: null, enabled: true })
+    expect((await f.tickSchedules(new Date(runAt + MIN))).inserted).toEqual([])
   })
 })

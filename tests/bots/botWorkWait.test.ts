@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BOT_JOURNAL_ERROR, BotEngine } from '../../src/mms/bots/activation/BotEngine'
+import { BOT_JOURNAL_ERROR, BotEngine, NO_ANSWER_REPLY } from '../../src/mms/bots/activation/BotEngine'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
 import type { BotWakeEvent } from '../../src/shared/bots/personal/wakes'
 let f: BotFixture
@@ -42,6 +42,32 @@ it('parks without a slot, survives restart and resumes once in its own thread, w
   await f.bots.deliverDueReminders()
   expect(f.store.dispatches(workId)).toHaveLength(2)
 })
+/**
+ * Work the owner asked for reports before it waits: its turn's last words go out as an update that answers their
+ * message, so a turn after the wait that says only [SILENT] never loses them (it adds "Done."). Its words were lost
+ * before, and the owner got a bare [SILENT] after a 29-minute job. A turn that says only the marker before it waits
+ * posts nothing then, and the work says it wrote no answer.
+ */
+it.each([
+  ['a report', 'Review posted: https://github.com/acme/app/pull/12#pullrequestreview-1', ['Review posted: https://github.com/acme/app/pull/12#pullrequestreview-1', 'Done.']],
+  ['only the marker', '[SILENT]', [NO_ANSWER_REPLY]]
+] as const)('owner-asked work that waits after %s keeps it in the chat', async (_case, before, posted) => {
+  const { workId, turn } = await work()
+  const asked = f.store.activation(workId)!.trigger
+  await wait(workId)
+  await finish(f, turn.payload, 'completed', { text: before })
+  expect(f.store.activation(workId)).toMatchObject({ status: 'blocked', endReason: 'waiting' })
+  f.clock.now += 2 * 60 * 60_000
+  await f.bots.deliverDueReminders()
+  await flush()
+  await finish(f, (await start(f, workId, 2)).payload, 'completed', { text: '[SILENT]' })
+  expect(f.store.activation(workId)?.status).toBe('done')
+  const mine = chatOf(f, botId).filter((message) => message.activationId === workId && message.author === 'bot')
+  expect(mine.map((message) => message.text)).toEqual(posted)
+  // Each answers the owner's message that asked for the work.
+  expect(asked.kind === 'work' && asked.replyTo).toBeTruthy()
+  for (const message of mine) expect(f.store.message(message.id)?.replyTo).toBe(asked.kind === 'work' ? asked.replyTo : undefined)
+})
 it.each(['thread', 'merged', 'checks', 'review'] as const)('resumes after %s with the shared event reader', async (kind) => {
   let done = false
   f.host.wakeThread = () => ({ state: done ? 'idle' : 'running', lastRun: { status: 'completed' } })
@@ -65,14 +91,16 @@ it('cancels on Stop and ends stranded work when its wait disappears', async () =
   expect(f.store.activation(workId)).toMatchObject({ status: 'failed', endReason: 'wait_gone' })
   expect(chatOf(f, botId).find(m => m.id === `bm_${workId}_ended`)?.text).toContain('Release')
 })
-it('refuses a second wait, chat waits and times outside five minutes to a week', async () => {
+it('accepts short and far-off waits, and refuses a second pending wait or one from chat', async () => {
   const { workId, chat } = await work()
   await expect(wait(chat.id)).rejects.toThrow('Use wake')
-  for (const minutes of [4, 7 * 24 * 60 + 1]) {
-    await expect(f.bots.tools.wakes!.wait!(botId, workId, { brief: 'Later', dueAt: new Date(f.clock.now + minutes * 60_000).toISOString() })).rejects.toThrow()
+  for (const minutes of [1, 800 * 24 * 60]) {
+    const dueAt = new Date(f.clock.now + minutes * 60_000).toISOString()
+    const set = await f.bots.tools.wakes!.wait!(botId, workId, { brief: 'Later', dueAt })
+    expect(set.dueAt).toBe(dueAt)
+    await expect(wait(workId)).rejects.toThrow('already has a wait')
+    expect(f.bots.tools.reminders.cancel(botId, set.wakeId)).toBe(true)
   }
-  await wait(workId)
-  await expect(wait(workId)).rejects.toThrow('already has a wait')
   await f.bots.service.workStop(botId, workId)
   expect(f.store.workWait(workId)?.status).toBe('cancelled')
 })
@@ -145,12 +173,30 @@ it('a scheduled run waits as work does (#1360): no slot held, its next occurrenc
   expect(JSON.stringify(f.store.dispatch(scheduled.activationId, 2)!.prompt)).toContain('Check again with the evidence already read.')
 })
 
+it('arms the timer for a future wait when work parks', async () => {
+  const { workId, turn } = await work()
+  const dueAt = new Date(f.clock.now + 60_000).toISOString()
+  const set = await f.bots.tools.wakes!.wait!(botId, workId, { brief: 'Check again', dueAt })
+  expect(f.bots.nextDueAt(botId)).toBeUndefined()
+  const beforePark = f.timers.length
+  await finish(f, turn.payload, 'completed', { text: '' })
+  expect(f.bots.nextDueAt(botId)).toBe(dueAt)
+  const timer = f.timers.slice(beforePark).find((entry) => entry.ms === 60_000)
+  expect(timer).toBeDefined()
+  f.clock.now += 60_000
+  timer!.fn()
+  await flush()
+  expect(f.store.reminder(set.wakeId)?.status).toBe('delivered')
+  expect(f.store.dispatches(workId)).toHaveLength(2)
+})
+
 // A wait can become due before the provider gives up its turn, or while a gate holds it.
-it.each(['event already happened', 'turn still running', 'permission wall', 'unknown calls'] as const)('does not arm a zero timer before parking: %s', async state => {
+it.each(['immediate wait', 'event already happened', 'turn still running', 'permission wall', 'unknown calls'] as const)('does not arm a zero timer before parking: %s', async state => {
   let idle = false
   f.host.wakeThread = () => ({ state: idle ? 'idle' : 'running' })
   const { workId, turn } = await work()
-  const set = await f.bots.tools.wakes!.wait!(botId, workId, { brief: 'Continue the release', ...(state === 'event already happened' ? { event: { kind: 'thread' as const, threadId: 'other' } } : { dueAt: new Date(f.clock.now + 5 * 60_000).toISOString() }) })
+  const dueAt = new Date(f.clock.now + (state === 'immediate wait' ? 0 : 5 * 60_000)).toISOString()
+  const set = await f.bots.tools.wakes!.wait!(botId, workId, { brief: 'Continue the release', ...(state === 'event already happened' ? { event: { kind: 'thread' as const, threadId: 'other' } } : { dueAt }) })
   let askId: string | undefined
   if (state === 'permission wall') {
     const wall = f.store.db.transaction(() => (f.bots as any).wallInTransaction(workId, ['running'], { dispatchN: 1, kind: 'escalate', permission: { tool: 'shell' }, reason: 'Run the check' }))
@@ -164,9 +210,10 @@ it.each(['event already happened', 'turn still running', 'permission wall', 'unk
     expect(f.store.activation(workId)?.status).toBe('paused')
   }
   idle = true
-  f.clock.now += 6 * 60_000
+  if (state !== 'immediate wait') f.clock.now += 6 * 60_000
   if (state === 'event already happened') await f.bots.checkWakeEvents()
   const before = f.timers.length
+  expect(f.store.dueReminders(f.store.now()).map((reminder) => reminder.id)).not.toContain(set.wakeId)
   await f.bots.deliverDueReminders()
   await f.bots.deliverDueReminders()
   expect(f.timers.slice(before).filter(t => t.ms === 0)).toEqual([])
@@ -266,28 +313,24 @@ it('has no daily or waiting-row count shared with chat wakes: past the old 30 a 
   for (let i = 0; i < 30; i++) f.store.insertReminder({ id: `limit-${i}`, botId, dueAt: new Date(f.clock.now + 3600_000).toISOString(), text: 'chat wake', work: null, replyTo: null, createdAt: f.store.now(), wake: true })
   for (let i = 0; i < 50; i++) f.store.insertReminder({ id: `reminder-${i}`, botId, dueAt: new Date(f.clock.now + 3600_000).toISOString(), text: 'reminder', work: null, replyTo: null, createdAt: f.store.now() })
   await expect(wait(workId)).resolves.toMatchObject({ wakeId: expect.any(String) })
-  await expect(f.bots.tools.wakes!.add(botId, chat.id, { brief: 'Later', dueAt: new Date(f.clock.now + 3600_000).toISOString() })).resolves.toMatchObject({ wakeId: expect.any(String) })
+  // A wake is set by a turn while it runs; the chat turn that started the work has ended, so a new one sets it.
+  await f.bots.service.chatSend({ botId, text: 'Remind me later', clientRequestId: 'later' })
+  const later = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+  expect(later.id).not.toBe(chat.id)
+  await expect(f.bots.tools.wakes!.add(botId, later.id, { brief: 'Later', dueAt: new Date(f.clock.now + 3600_000).toISOString() })).resolves.toMatchObject({ wakeId: expect.any(String) })
 })
-it('counts successive work waits in the existing wake chain, uncapped; the same wait a fourth time is refused as a loop', async () => {
+it('resumes work through repeated waits with the same brief', async () => {
   const { workId, turn } = await work()
   let current = turn
-  // Past the old cap of five in a row, each wait with something new in it.
+  // Re-arm the same wait every time the work resumes.
   for (let n = 1; n <= 7; n++) {
-    const set = await wait(workId, undefined, `Check step ${n} of the release.`)
+    const set = await wait(workId, undefined, 'Check the release again.')
     expect(f.store.reminder(set.wakeId)?.chain).toBe(n)
     await finish(f, current.payload, 'completed', { text: '' })
     f.clock.now += 60 * 60_000
     await f.bots.deliverDueReminders()
     await flush()
     current = await start(f, workId, n + 1)
-    if (n === 7) {
-      // The same wait again and again with nothing new: refused on the fourth, counting only this work's waits.
-      for (let k = 0; k < 3; k++) {
-        const again = await wait(workId, undefined, 'Check the release again.')
-        f.bots.tools.reminders.cancel(botId, again.wakeId)
-      }
-      await expect(wait(workId, undefined, 'Check the release again.')).rejects.toThrow('that is a loop')
-    }
   }
 })
 it('admits ready owner work and usage resets before timed waits, then the queue', async () => {
@@ -491,7 +534,7 @@ it.each([
   ['reload', { reload: true }, 'Your settings changed.'],
   ['internet back', { network: true }, 'The internet connection dropped while you were working; it is back now.'],
   ['usage reset', { usageReset: true }, 'A usage limit stopped you while you were working; it has reset now.'],
-  ['question re-asked', { askAgain: ['Which release?'] }, 'Ask it again with ask_owner if you still need to know.'],
+  ['question re-asked', { askAgain: ['Which release?'] }, 'Ask it again with question_ask if you still need to know.'],
   ['never ran replay', { restart: true }, 'The original task never reached the provider.'],
   ['updated report', { afterReport: true }, 'Your last message is your updated report: lead with what changed, in plain words.'],
   ['permission switched off', { switchCut: true }, 'Your turn stopped; carry on without it and do not ask for it.']
@@ -703,21 +746,29 @@ describe('a pull request wait past its deadline is read once more before the wor
     expect(f.store.dispatches(workId)).toHaveLength(2)
   })
 
-  it('parking while the deadline read is under way: the work resumes once, with what that read showed', async () => {
+  it.each(['before parking', 'at parking'] as const)('resumes once with the deadline read started %s', async (startRead) => {
     const setAt = f.clock.now
     let answer: ((read: { state: 'merged'; title: string; mergedAt: string }) => void) | undefined
     f.host.pullRequestState = async () => ({ state: 'open', title: 'Release' })
     const { workId, turn } = await work()
     const set = await waitOnPr(workId)
-    // The deadline comes while the turn that set the wait still runs: its last read starts and waits on GitHub.
+    // The deadline arrives while the turn still runs. The reminder timer leaves it for parking, and the event reader
+    // can already have a read under way from upkeep.
     f.host.pullRequestState = () => new Promise((resolve) => { answer = resolve })
     f.clock.now = setAt + 60 * 60_000 + 1_000
     await f.bots.deliverDueReminders()
+    expect(answer).toBeUndefined()
+    const checking = startRead === 'before parking' ? f.bots.checkWakeEvents() : undefined
+    if (checking) {
+      await flush()
+      expect(answer).toBeTypeOf('function')
+    }
+    await finish(f, turn.payload, 'completed', { text: '' })
     await flush()
     expect(answer).toBeTypeOf('function')
-    await finish(f, turn.payload, 'completed', { text: '' })
     expect(f.store.reminder(set.wakeId)?.status).toBe('waiting')
     answer!({ state: 'merged', title: 'Release', mergedAt: new Date(setAt + 50 * 60_000).toISOString() })
+    await checking
     await flush()
     f.clock.now += 2 * 60_000
     await f.bots.deliverDueReminders()

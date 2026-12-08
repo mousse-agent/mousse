@@ -17,6 +17,7 @@ import type { EditorInfo, Project, Thread } from '../../src/shared/types'
 const actions = vi.hoisted(() => ({
   selectThread: vi.fn(async () => undefined),
   createAndSelectThread: vi.fn(async () => undefined),
+  createAndSelectNoProjectThread: vi.fn(async () => undefined),
   createAndSelectProjectThread: vi.fn(async () => undefined)
 }))
 vi.mock('../../src/renderer/lib/threadActions', () => actions)
@@ -27,6 +28,7 @@ vi.mock('../../src/renderer/components/chats/ChatsSidebar', () => ({ ChatsSideba
 const { ThreadsSidebar } = await import('../../src/renderer/components/ThreadsSidebar')
 const { ToastHost, dismissToast } = await import('../../src/renderer/components/ui/Toast')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { useSidebarOpenStore } = await import('../../src/renderer/lib/sidebarOpen')
 const { useEditorsStore } = await import('../../src/renderer/stores/editorsStore')
 
 const at = '2026-11-05T10:00:00.000Z'
@@ -67,6 +69,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  useSidebarOpenStore.setState({ groups: new Set(), archived: false })
   act(() => root.unmount())
   host.remove()
   act(() => dismissToast())
@@ -185,8 +188,14 @@ describe('No project', () => {
     expect(host.querySelector('button[data-thread-id="c"]')).not.toBeNull()
     const group = host.querySelector('.threads-sidebar-other-threads')!
     expect(group.querySelector('.threads-sidebar-project-more')).toBeNull()
-    // Its one action is the global new thread, with no project.
-    expect(group.querySelector('.threads-sidebar-project-new-chat')?.getAttribute('aria-label')).toBe('New thread')
+    // Its one action is a new thread with no project, even when the last new thread was in a project.
+    const newThread = group.querySelector('.threads-sidebar-project-new-chat')!
+    expect(newThread.getAttribute('aria-label')).toBe('New thread')
+    // Its tooltip sits beside the sidebar, like a project row's, not over the rows above.
+    expect(newThread.closest('[data-tooltip-placement="outside-left"]')).toBe(newThread.closest('.threads-sidebar-project-row'))
+    click(newThread)
+    expect(actions.createAndSelectNoProjectThread).toHaveBeenCalled()
+    expect(actions.createAndSelectThread).not.toHaveBeenCalled()
     act(() => { projectRow('No project').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
     expect(menu()).toBeNull()
   })
@@ -249,10 +258,8 @@ describe('the project menu', () => {
     show([])
     openMenu()
     expect(menuEntries()).toEqual([
-      'New thread', 'New thread from a pull request', '—',
-      'Open in Cursor', 'Show in Finder', 'Copy path', '—',
-      'Pin', 'Rename', 'Change folder…', 'Change icon…', 'Git', '—',
-      'Remove project…'
+      'New thread', 'Pin', '—', 'Show in Finder', 'Copy path', '—',
+      'Git', '—', 'Rename', 'Project settings', 'Remove project'
     ])
   })
 
@@ -270,20 +277,31 @@ describe('the project menu', () => {
 
     git.focus()
     key(git, { key: 'ArrowRight' })
+    const pullRequest = menuItem('New thread from a pull request')
     const trust = menuItem('Trust this repository\'s Git settings')
     expect(trust.closest('[role="menu"]')?.getAttribute('aria-label')).toBe('Git')
+    expect(document.activeElement).toBe(pullRequest)
+    key(pullRequest, { key: 'ArrowDown' })
     expect(document.activeElement).toBe(trust)
     // The submenu's arrows stay in it; Left goes back to Git and the menu stays open.
     key(trust, { key: 'ArrowDown' })
-    expect(document.activeElement).toBe(trust)
-    key(trust, { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(pullRequest)
+    key(pullRequest, { key: 'ArrowLeft' })
     expect(document.activeElement).toBe(menuItem('Git'))
     expect(menuItem('Git').getAttribute('aria-expanded')).toBe('false')
     expect(menu()).not.toBeNull()
     // The parent's arrows skip the closed submenu.
     key(menuItem('Git'), { key: 'ArrowDown' })
-    expect(document.activeElement?.textContent).toBe('Remove project…')
+    expect(document.activeElement).toBe(menuItem('Rename'))
+  })
 
+  it('runs "Trust this repository\'s Git settings" for the project, from the Git submenu opened by pointer', async () => {
+    const trustGitSettings = vi.fn(async () => ({ filters: [] }))
+    ;(window as unknown as { mousse: Record<string, unknown> }).mousse = new Proxy({ projects: { trustGitSettings } } as Record<string, unknown>, {
+      get: (target, name: string) => target[name] ?? (preload() as Record<string, unknown>)[name]
+    })
+    show([])
+    openMenu()
     act(() => { menuItem('Git').parentElement!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
     click(menuItem('Trust this repository\'s Git settings'))
     await flush()
@@ -291,12 +309,22 @@ describe('the project menu', () => {
     expect(menu()).toBeNull()
   })
 
-  it('opens the folder in the editor and the file manager, and copies its path', async () => {
-    show([])
+  it('offers Trust this repository\'s Git settings on a project of another computer, and asks that computer', async () => {
+    const trustGitSettings = vi.fn(async () => ({ filters: [] }))
+    ;(window as unknown as { mousse: Record<string, unknown> }).mousse = new Proxy({ projects: { trustGitSettings } } as Record<string, unknown>, {
+      get: (target, name: string) => target[name] ?? (preload() as Record<string, unknown>)[name]
+    })
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    show([], { projects: [project(`${node}:p2`, 'Mousse', { node })] })
     openMenu()
-    click(menuItem('Open in Cursor'))
+    act(() => { menuItem('Git').parentElement!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
+    click(menuItem('Trust this repository\'s Git settings'))
     await flush()
-    expect(editorsApi.open).toHaveBeenLastCalledWith('cursor', '/p/Mousse')
+    expect(trustGitSettings).toHaveBeenCalledWith(`${node}:p2`)
+  })
+
+  it('opens the folder in the file manager and copies its path', async () => {
+    show([])
     openMenu()
     click(menuItem('Show in Finder'))
     await flush()
@@ -313,7 +341,7 @@ describe('the project menu', () => {
     editorsApi.list.mockImplementationOnce(() => new Promise(() => {}))
     show([])
     openMenu()
-    expect(menuEntries()).not.toContain('Open in Cursor')
+    expect(menuEntries()).not.toContain('Show in Finder')
     expect(menuEntries()).toContain('Copy path')
   })
 })

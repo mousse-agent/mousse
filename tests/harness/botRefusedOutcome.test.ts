@@ -8,7 +8,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { RunCounters } from '../../src/mms/harness/budget'
 import { ClaudeLockedGate, CLAUDE_NATIVE_TOOLS } from '../../src/mms/harness/claude/locked'
@@ -19,6 +19,7 @@ import type { NeutralTool } from '../../src/shared/harness/tools'
 import { refused } from '../../src/mms/run/mcp/appTools/refusal'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const ASKED = 'Asked the owner; carry on without it.'
 
@@ -47,7 +48,7 @@ function folders() {
  */
 function runAuthority(input: { tools: NeutralTool[]; appTools?: string[]; root?: string; scratch?: string; asks: (call: NormalisedCall) => boolean }) {
   const signal = new AbortController().signal
-  const base = createBotAuthority({
+  const base = createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1',
     role: 'activation',
     permissions: { tools: input.tools, appTools: input.appTools ?? [], mcp: [], skills: [], workspace: input.root ? { roots: [input.root], access: 'read', scratch: input.scratch! } : null },
@@ -92,9 +93,9 @@ describe('the shared checks pass a refusal back as the tool error', () => {
   })
 
   it('the skill tools pass an ask on rather than reading it as "not granted"', () => {
-    const base = runAuthority({ tools: [], asks: (call) => call.kind === 'app' && call.tool === 'load_skill' })
+    const base = runAuthority({ tools: [], asks: (call) => call.kind === 'app' && call.tool === 'skill_load' })
     const withSkill: BotAuthority = { ...base.authority, skills: new Set(['s1']) }
-    expect(botAppToolRefusal(withSkill, 'load_skill', { skill: 's1' })).toBe(ASKED)
+    expect(botAppToolRefusal(withSkill, 'skill_load', { skill: 's1' })).toBe(ASKED)
   })
 })
 
@@ -106,7 +107,7 @@ describe('locked Claude Code’s gate', () => {
     const gate = new ClaudeLockedGate({
       authority,
       ledger: { start: (call) => (rows.push(call.name), `row-${rows.length}`), commit: () => {}, failed: () => {} },
-      cwd: scratch, shellContained: false, temps: [], systemPrompt: ''
+      cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: ''
     }, true)
     // `Write` is not offered (not granted), but a call that reaches the gate is decided by the authority.
     expect(gate.preToolUse('Write', { file_path: join(scratch, 'x.md'), content: 'x' })).toEqual({ ok: false, reason: ASKED })
@@ -120,7 +121,7 @@ describe('locked Claude Code’s gate', () => {
 
   it('a refused Mousse tool is denied the same way', () => {
     const { authority } = runAuthority({ tools: [], appTools: ['web_search'], asks: (call) => call.kind === 'app' && call.tool === 'web_fetch' })
-    const gate = new ClaudeLockedGate({ authority, cwd: '/tmp', shellContained: false, temps: [], systemPrompt: '' }, true)
+    const gate = new ClaudeLockedGate({ authority, cwd: '/tmp', commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }, true)
     expect(gate.preToolUse(`${CLAUDE_MOUSSE_TOOL_PREFIX}web_fetch`, { url: 'https://example.com' })).toEqual({ ok: false, reason: ASKED })
     expect(gate.preToolUse(`${CLAUDE_MOUSSE_TOOL_PREFIX}web_search`, { query: 'x' })).toEqual({ ok: true })
   })
@@ -132,12 +133,14 @@ describe('the Mousse app-tool registry', () => {
     const run = await fx.runningRun('thread-a')
     const fake = fakeAppToolHost()
     const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
-    const { authority } = runAuthority({ tools: [], appTools: ['create_task'], asks: (call) => call.kind === 'app' && call.tool === 'ask_user' })
+    const { authority } = runAuthority({ tools: [], appTools: ['task_create'], asks: (call) => call.kind === 'app' && call.tool === 'thread_wait' })
     turns.register(appTurn({ threadId: 'thread-a', runId: run.runId, bot: authority }))
     const ctx = () => request({ threadId: 'thread-a', runId: run.runId })
-    expect(await registry.call('ask_user', { questions: [] }, ctx())).toEqual(refused('not_granted', ASKED))
-    expect(fake.host.askUser).not.toHaveBeenCalled()
-    expect((await registry.call('create_task', { description: 'fine' }, ctx())).isError).toBe(false)
+    // A call that names a thread is the thread tool's own, never one of the bot's (its subagents' `subagent_wait`).
+    const handler = vi.spyOn(registry.list().find((tool) => tool.name === 'thread_wait')!, 'handler')
+    expect(await registry.call('thread_wait', { threadId: 'thread-b' }, ctx())).toEqual(refused('not_granted', ASKED))
+    expect(handler).not.toHaveBeenCalled()
+    expect((await registry.call('task_create', { description: 'fine' }, ctx())).isError).toBe(false)
     expect(fx.engine.getRun(run.runId)?.status).toBe('running')
   })
 })

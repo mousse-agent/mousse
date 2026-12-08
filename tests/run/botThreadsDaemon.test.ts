@@ -1,6 +1,6 @@
 /**
  * "Use your threads" in the service: a real `OrchestratorService`, Run Engine and effect worker over a temporary
- * profile, with a scripted provider. What a thread a bot starts is (Full access, launched by the bot's chat thread, never
+ * profile, with a scripted provider. What a thread a bot starts is (in the bot's granted mode, launched by its chat thread, never
  * on the bot's own model), how its messages read and which mode they run in, and every way the service itself refuses a
  * bot's thread that may not start, message or stop threads, whatever let the call get this far. The tools' side (lanes,
  * the listing, who the bot may reach, what it reads) is in botThreadTools.test.ts.
@@ -12,21 +12,33 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BOT_MESSAGE_PREFIX, McpToolError, type AgentCreatedThread } from '../../src/mms/run/mcp/appTools'
 import { agentMessageWords } from '../../src/shared/agentMessageWords'
-import { AGENT_MESSAGE_MAX_HOPS } from '../../src/mms/orchestrator/OrchestratorService'
+import { OWNER_ASK_REQUEST_PREFIX } from '../../src/mms/bots/ownerAsks'
+import { readAgentThreadReceipt } from '../../src/mms/orchestrator/agentThreadIntent'
+import { TEST_CHAIN_PAUSE } from './chainFixture'
 import type { PermissionMode } from '../../src/shared/permissionMode'
+import { permissionModeAllows } from '../../src/shared/permissionMode'
+import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import type { RunSettings } from '../../src/shared/settings'
 import { usageLimitError } from '../../src/mms/orchestrator/providerErrors'
 import { ThreadJournal } from '../../src/mms/data/ThreadJournal'
-import { BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS } from '../../src/shared/bots/personal/manifest'
+import { BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest } from '../../src/shared/bots/personal/manifest'
+import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
+import { botManifestDigest, compileBotThread } from '../../src/mms/bots/grants/compile'
+import { ThreadWorkspaceManager } from '../../src/mms/workspace/ThreadWorkspaceManager'
+import { resolveRepositoryIdentity } from '../../src/mms/git/RepositoryIdentity'
+import { defaultThreadWorktreePath } from '../../src/mms/worktree/worktreeLayout'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import type { AgentActor } from '../../src/mms/run/types'
 import type { EventEmitter } from 'node:events'
-import { launchedThreadsIn, watchLaunchedThreads } from '../../src/mms/bots/launchedThreads'
+import { jobThreadIn, launchedThreadsIn, watchLaunchedThreads } from '../../src/mms/bots/launchedThreads'
 import { BOT_LAUNCHED_RECENT_MS, launchedActive } from '../../src/shared/bots/personal/chat'
-import { appTurn } from './appToolsFixture'
-import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
+import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
+import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type Script } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
+
+/** The bot's look, which its messages carry. */
+const ALPHA_LOOK = { colour: 'teal', accessory: 'crown', eyes: 'heart' }
 
 describe('a bot\'s threads in the service ("use your threads")', () => {
   let previousHome: string | undefined
@@ -40,11 +52,11 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
   })
 
   /**
-   * A daemon whose profile default is Ask, a project, and a bot "alpha" whose chat thread holds a turn with `held` thread
+   * A daemon with a configurable profile default, a project, and a bot "alpha" whose chat thread holds a turn with `held` thread
    * tools (a chat turn its owner's message started holds them all). `owner`: what the bot's records say of the turn (its
    * owner's message started it, from a device held to `limit`); null, a turn no message of the owner's started.
    */
-  const world = (options: { held?: readonly string[]; role?: 'activation' | 'context'; owner?: { limit?: PermissionMode } | null; script?: (input: { threadId: string; prompt: string; signal: AbortSignal }) => string | Promise<string>; runs?: Partial<RunSettings> } = {}) => {
+  const world = (options: { held?: readonly string[]; role?: 'activation' | 'context'; owner?: { limit?: PermissionMode } | null; device?: { node?: string; limit: PermissionMode; readOnly?: true }; defaultMode?: PermissionMode; script?: Script; runs?: Partial<RunSettings> } = {}) => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-bot-threads-'))
     previousHome ??= process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
@@ -52,7 +64,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const pi = piAdapter((input) => options.script ? options.script(input) : `done: ${input.prompt.length}`)
     const d = phase6Daemon(home, [pi], options.runs ? { runs: options.runs } : {})
     daemons.push(d)
-    d.settings.permissions = { ...d.settings.permissions, defaultMode: 'ask' }
+    d.settings.permissions = { ...d.settings.permissions, defaultMode: options.defaultMode ?? 'ask' }
     mkdirSync(join(home, 'project'))
     const project = d.projects.openProject(join(home, 'project'))
     const chat = d.store.createThread('alpha', project.id)
@@ -71,12 +83,13 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     turnRun('act-1')
     d.orch.setBotThreads({
       roleOf: (threadId) => (threadId === chat.id ? options.role ?? 'activation' : undefined),
-      botOf: (threadId) => (threadId === chat.id ? { botId: 'b1', name: 'alpha' } : undefined),
-      ownerTurn: () => (options.owner === null ? undefined : options.owner ?? {})
+      botOf: (threadId) => (threadId === chat.id ? { botId: 'b1', name: 'alpha', look: ALPHA_LOOK } : undefined),
+      ownerTurn: () => (options.owner === null ? undefined : options.owner ?? {}),
+      ownerDevice: () => (options.device ? { botId: 'b1', ...options.device } : undefined)
     })
     const orch = d.orch as unknown as {
       createThreadAsAgent(input: Record<string, unknown>, options: Record<string, unknown>): Promise<AgentCreatedThread>
-      sendToThreadAsAgent(threadId: string, input: { content: string; mode: 'agent' | 'plan' }, options: Record<string, unknown>): Promise<{ runId: string }>
+      sendToThreadAsAgent(threadId: string, input: { content: string; mode?: 'agent' }, options: Record<string, unknown>): Promise<{ runId: string }>
       stopRunAsAgent(threadId: string, runId: string, options: Record<string, unknown>): Promise<unknown>
       setThreadArchivedAsAgent(threadId: string, archived: boolean, options: Record<string, unknown>): Promise<unknown>
       setThreadHiddenAsAgent(threadId: string, hidden: boolean, options: Record<string, unknown>): { hidden: boolean; changed: boolean }
@@ -95,23 +108,28 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     return { home, d, pi, project, chat, get actor() { return actor }, orch, create, send, stop, archive, hide, runMode, settled, turnRun }
   }
 
-  it('a thread it starts is an ordinary thread in Full access, launched by its chat thread, on the default model unless it names one, and its first message is the bot\'s', async () => {
-    const w = world()
+  it.each([
+    { defaultMode: 'accept_edits', limit: undefined, mode: 'full' },
+    { defaultMode: 'ask', limit: 'accept_edits', mode: 'accept_edits' },
+    { defaultMode: 'full', limit: 'ask', mode: 'ask' }
+  ] as const)('a thread inherits $mode with profile default $defaultMode and owner limit $limit', async ({ defaultMode, limit, mode }) => {
+    const w = world({ defaultMode, owner: { limit } })
     const made = await w.create('c1')
-    expect(made).toMatchObject({ title: 'Fix login', permissionMode: 'full', model: null, replayed: false, firstMessage: { sent: true } })
-    // The profile's default is Ask: an ordinary agent's thread would run in Ask; the bot's runs in Full access.
+    expect(made).toMatchObject({ title: 'Fix login', permissionMode: mode, model: null, replayed: false, firstMessage: { sent: true } })
     const stored = w.d.store.getThread(made.threadId)!
-    expect(stored).toMatchObject({ projectId: w.project.id, permissionMode: 'full', createdByThreadId: w.chat.id })
+    expect(stored).toMatchObject({ projectId: w.project.id, permissionMode: mode, createdByThreadId: w.chat.id })
     // It keeps the bot's name, so it still says who started it after the bot is renamed or deleted.
     expect(stored.startedByBot).toEqual({ botId: 'b1', name: 'alpha' })
     expect(stored.modelOverride).toBeUndefined()
     expect(w.d.store.listAllThreads().map((thread) => thread.id)).toContain(made.threadId)
     const first = made.firstMessage as { runId: string }
     await w.settled(first.runId)
-    expect(w.runMode(first.runId)).toBe('full')
+    expect(w.runMode(first.runId)).toBe(mode)
     const message = w.d.orch.getMessages(made.threadId).find((entry) => entry.role === 'user')!
     expect(message.content.startsWith(`${BOT_MESSAGE_PREFIX} "alpha".`)).toBe(true)
     expect(message.content).toContain('Look at the login page.')
+    // Its first message, sent from the launch's stored intent, carries the bot's face as any of its messages does.
+    expect(message.origin).toMatchObject({ kind: 'agent', bot: { id: 'b1', name: 'alpha', look: ALPHA_LOOK } })
     // The transcript row names the bot, never "an agent in" its chat thread.
     w.orch.showAgentAction(made.threadId, w.actor, 'started this thread')
     expect(w.d.orch.getMessages(made.threadId).filter((entry) => entry.role === 'system').map((entry) => entry.content)).toContain('By alpha, your bot: started this thread')
@@ -120,7 +138,197 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     expect(named.model).toMatchObject({ model: PI.model })
   })
 
-  it('its message runs in the thread\'s own mode, as the owner\'s would, and is refused while a question waits there', async () => {
+  it.each([
+    { limit: undefined, answer: undefined, result: 'Command ran' },
+    { limit: 'accept_edits', answer: 'allow', result: 'Command ran' },
+    { limit: 'accept_edits', answer: 'reject', result: 'Command skipped' }
+  ] as const)('completes a worker command under $limit with owner decision $answer', async ({ limit, answer, result }) => {
+    const w = world({ defaultMode: 'accept_edits', owner: { limit }, script: async (input) => {
+      if (permissionModeAllows(input.permissionMode ?? 'ask', 'command')) return 'Command ran'
+      const decision = await w.d.questions.requestAnswers([{
+        id: 'permission', prompt: 'Allow Pi to run this command?\nnpm test',
+        options: [{ id: 'allow', label: 'Allow once' }, { id: 'reject', label: 'Reject' }]
+      }], input.threadId, { signal: input.signal, approval: {
+        action: 'command', permissionKey: 'pi:bash',
+        options: [{ id: 'allow', decision: 'allow', scope: 'once' }, { id: 'reject', decision: 'reject' }]
+      } })
+      return decision.permission === 'allow' ? 'Command ran' : 'Command skipped'
+    } })
+    const asked = vi.fn()
+    w.d.questions.on('pending', asked)
+    const made = await w.create('worker-command')
+    if (answer) {
+      await waitFor(() => asked.mock.calls.length > 0, 'owner approval')
+      const [request] = w.d.questions.listPendingForThread(made.threadId)
+      const ctx: HandlerContext = {
+        mms: { questions: w.d.questions, orchestrator: w.d.orch, threads: w.d.store } as HandlerContext['mms'],
+        connection: { id: 'owner-window', clientType: 'gui', capabilities: new Set() },
+        globalSequence: () => 0
+      }
+      await expect(dispatchMethod(ctx, 'orchestrator.answerQuestions', {
+        threadId: made.threadId, requestId: request!.requestId, answers: { permission: answer }
+      })).resolves.toMatchObject({ ok: true })
+      expect(w.d.engine.approvals.get(request!.requestId)).toMatchObject({ answeredBy: { kind: 'user', via: 'gui' } })
+    }
+    await w.settled((made.firstMessage as { runId: string }).runId)
+    expect(w.d.orch.getMessages(made.threadId).findLast((message) => message.role === 'assistant')?.content).toBe(result)
+    expect(asked).toHaveBeenCalledTimes(answer ? 1 : 0)
+  })
+
+  it('reuses a saved ask launch and its first message across runs without widening its device limit', async () => {
+    const w = world({ defaultMode: 'full' })
+    const key = `${OWNER_ASK_REQUEST_PREFIX}ask-example:1`
+    let assigned = true
+    w.d.orch.setBotThreads({
+      roleOf: (id) => id === w.chat.id ? 'activation' : undefined,
+      botOf: () => ({ botId: 'b1', name: 'alpha' }),
+      ownerTurn: () => ({}),
+      ownerAskLaunchAllowed: (bot, _activation, request) => assigned && bot === 'b1' && request === key,
+      ownerAskLaunchLimit: () => 'ask'
+    })
+    const create = () => w.orch.createThreadAsAgent({
+      projectId: w.project.id, title: 'Saved job', workspace: 'project', firstMessage: 'One first message.'
+    }, { clientRequestId: key, actor: w.actor })
+    const made = await create()
+    w.turnRun('act-recovered')
+    const again = await create()
+    const first = made.firstMessage as { runId: string }
+    expect(again).toMatchObject({ threadId: made.threadId, permissionMode: 'ask', replayed: true, firstMessage: { sent: true, runId: first.runId } })
+    await w.settled(first.runId)
+    expect(w.d.orch.getMessages(made.threadId).filter((row) => row.role === 'user')).toHaveLength(1)
+    assigned = false
+    await expect(create()).rejects.toThrow('not assigned')
+  })
+
+  describe('a thread it starts in No project (projectId null), from a saved ask', () => {
+    /** A world whose bot launches saved ask `ask`, with the service's own planning and receipt. */
+    const saved = (ask: string) => {
+      const w = world({ defaultMode: 'full' })
+      const key = `${OWNER_ASK_REQUEST_PREFIX}${ask}:1`
+      w.d.orch.setBotThreads({
+        roleOf: (id) => id === w.chat.id ? 'activation' : undefined,
+        botOf: () => ({ botId: 'b1', name: 'alpha' }),
+        ownerTurn: () => ({}),
+        ownerAskLaunchAllowed: (bot, _activation, request) => bot === 'b1' && request === key
+      })
+      const create = (projectId: string | null = null) => w.orch.createThreadAsAgent({ projectId, title: 'Tidy notes', workspace: 'project', firstMessage: 'Tidy my notes.' }, { clientRequestId: key, actor: w.actor })
+      const firstMessages = (threadId: string) => w.d.orch.getMessages(threadId).filter((row) => row.role === 'user')
+      return { w, key, create, firstMessages }
+    }
+
+    it('is a standalone thread, made once: its stored launch keeps null for both, and a retry in a later run sends nothing twice', async () => {
+      const { w, key, create, firstMessages } = saved('ask-np')
+      const made = await create()
+      expect(made).toMatchObject({ projectId: null, runsIn: 'own_folder', title: 'Tidy notes', permissionMode: 'full', replayed: false, firstMessage: { sent: true } })
+      const stored = w.d.store.getThread(made.threadId)!
+      expect(stored.projectId).toBeUndefined()
+      expect(stored).toMatchObject({ createdByThreadId: w.chat.id, startedByBot: { botId: 'b1', name: 'alpha' }, hidden: true })
+      const receipt = readAgentThreadReceipt(w.d.engine.store.getReceipt(key))
+      expect(receipt?.intent).toMatchObject({ threadId: made.threadId, projectPath: null, worktreeEnabled: false, request: { projectId: null } })
+      const first = made.firstMessage as { runId: string }
+      await w.settled(first.runId)
+      // The turn ran in the standalone thread with no project folder.
+      expect(w.d.engine.getRun(first.runId)?.status).toBe('completed')
+      w.turnRun('act-recovered')
+      const again = await create()
+      expect(again).toMatchObject({ threadId: made.threadId, projectId: null, runsIn: 'own_folder', replayed: true, firstMessage: { sent: true, runId: first.runId } })
+      expect(firstMessages(made.threadId)).toHaveLength(1)
+      // The same saved launch never becomes a project thread on a later call.
+      await expect(create(w.project.id)).rejects.toThrow(/clientRequestId/)
+    })
+
+    it('cut off before its marker, is discarded at boot and made again once under the same id by the retry', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const { w, key, create, firstMessages } = saved('ask-np-crash')
+      const real = w.d.engine.store.appendEvent.bind(w.d.engine.store)
+      let armed = true
+      const marker = vi.spyOn(w.d.engine.store, 'appendEvent').mockImplementation((input) => {
+        if (armed && input.type === 'agent.action' && (input.payload as { action?: string }).action === 'created_thread') {
+          armed = false
+          throw new Error('crash before the marker')
+        }
+        return real(input)
+      })
+      await expect(create()).rejects.toThrow('crash before the marker')
+      marker.mockRestore()
+      const id = readAgentThreadReceipt(w.d.engine.store.getReceipt(key))!.intent.threadId
+      expect(w.d.store.getThread(id)).toBeDefined()
+      // Boot: the half-made standalone thread is read from its stored launch and discarded, never listed.
+      ;(w.d.orch as unknown as { recoverAgentThreadCreations(): void }).recoverAgentThreadCreations()
+      expect(w.d.store.getThread(id)).toBeUndefined()
+      w.turnRun('act-after-boot')
+      const made = await create()
+      expect(made).toMatchObject({ threadId: id, projectId: null, replayed: false, firstMessage: { sent: true } })
+      expect(w.d.store.getThread(id)?.projectId).toBeUndefined()
+      await w.settled((made.firstMessage as { runId: string }).runId)
+      expect(firstMessages(id)).toHaveLength(1)
+    })
+
+    it('an unknown project ID is refused with no effect, before anything is recorded or made', async () => {
+      const { w, key, create } = saved('ask-unknown')
+      const before = w.d.store.listAllThreads().length
+      const refused = await create('no-such-project').catch((error: unknown) => error)
+      expect(refused).toBeInstanceOf(McpToolError)
+      expect(refused).toMatchObject({ code: 'mousse_conflict', details: { noEffect: true }, message: expect.stringMatching(/Project no-such-project was not found\. Use a project ID from thread_list, or projectId null for No project/) })
+      expect(w.d.engine.store.getReceipt(key)).toBeNull()
+      expect(w.d.store.listAllThreads()).toHaveLength(before)
+    })
+  })
+
+  it('uses the new device ceiling if it changes while a saved launch checks its project', async () => {
+    const w = world({ defaultMode: 'full' })
+    const key = `${OWNER_ASK_REQUEST_PREFIX}ask-ceiling:1`
+    const sendKey = `${OWNER_ASK_REQUEST_PREFIX}ask-send:1`
+    let limit: PermissionMode = 'full'
+    w.d.orch.setBotThreads({
+      roleOf: (id) => id === w.chat.id ? 'activation' : undefined,
+      botOf: () => ({ botId: 'b1', name: 'alpha' }),
+      ownerTurn: () => ({ limit }),
+      ownerAskLaunchAllowed: (_bot, _activation, request) => request === key || request === sendKey
+    })
+    const probe = vi.spyOn(w.d.orch as unknown as { projectGitBacked(project: string): Promise<boolean> }, 'projectGitBacked')
+      .mockImplementation(async () => {
+        limit = 'ask'
+        return false
+      })
+    try {
+      const made = await w.orch.createThreadAsAgent({ projectId: w.project.id, title: 'Saved job', workspace: 'project' }, { clientRequestId: key, actor: w.actor })
+      expect(made.permissionMode).toBe('ask')
+      const full = w.d.store.createThread('Full thread', w.project.id)
+      w.d.orch.setThreadPermissionMode(full.id, 'full')
+      const send = () => w.orch.sendToThreadAsAgent(full.id, { content: 'Start work.' }, { clientRequestId: sendKey, actor: w.actor })
+      await expect(send()).rejects.toMatchObject({ details: { conflict: 'device_limit', noEffect: true } })
+
+      limit = 'full'
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const realSend = w.d.orch.send.bind(w.d.orch)
+      const paused = vi.spyOn(w.d.orch, 'send').mockImplementationOnce(async (...args) => {
+        entered.resolve()
+        await release.promise
+        return realSend(...args)
+      })
+      try {
+        const first = send()
+        await entered.promise
+        limit = 'ask'
+        const repeated = send().catch((error: unknown) => error)
+        release.resolve()
+        await w.settled((await first).runId)
+        const refused = await repeated
+        expect(refused).toMatchObject({ code: 'device_limit' })
+        expect(refused).not.toHaveProperty('details.noEffect')
+        expect(w.d.orch.getMessages(full.id).filter((row) => row.role === 'user')).toHaveLength(1)
+      } finally {
+        release.resolve()
+        paused.mockRestore()
+      }
+    } finally {
+      probe.mockRestore()
+    }
+  })
+
+  it('its message runs in the thread\'s own mode, as the owner\'s would, and waits behind a question there', async () => {
     const w = world()
     const full = w.d.store.createThread('Full thread', w.project.id)
     w.d.orch.setThreadPermissionMode(full.id, 'full')
@@ -133,10 +341,10 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     expect(w.runMode(toFull.runId)).toBe('full')
     expect(w.runMode(toAsk.runId)).toBe('ask')
     expect(w.d.orch.getMessages(full.id).find((entry) => entry.role === 'user')!.content.startsWith(`${BOT_MESSAGE_PREFIX} "alpha".`)).toBe(true)
-    // A question waiting in a thread is the owner's: the bot's message never answers or skips it.
+    // A question waiting in a thread is the owner's: the bot's message never answers or skips it; it queues behind it.
     const waiting = w.d.store.createThread('Waiting', w.project.id)
     void w.orch.questions.requestAnswers([{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], waiting.id, {})
-    await expect(w.send(waiting.id, 's3')).rejects.toMatchObject({ code: 'questions_pending' })
+    expect(await w.send(waiting.id, 's3')).toMatchObject({ queued: true })
     expect(w.orch.questions.listPendingForThread(waiting.id)).toHaveLength(1)
   })
 
@@ -168,7 +376,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     queueSnapshot(threadId: string): { revision: string; items: Array<{ content: string; permissionMode?: PermissionMode; origin?: { kind: string; threadId?: string } }> }
     steerRunAsAgent(threadId: string, runId: string, text: string, options: Record<string, unknown>): Promise<{ status: string; reason?: string }>
     answerApprovalAsAgent(threadId: string, requestId: string, answers: Record<string, string>, options: Record<string, unknown>): { ok: boolean; reason?: string }
-    scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode }
+    scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode; heldTo?: Record<string, unknown> }
   }
 
   it('it queues a message in a thread as the bot, in the thread\'s own mode, and steers as itself; a turn that may only read does neither', async () => {
@@ -208,6 +416,9 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
   it('the jobs it makes from a turn its owner\'s other device started run no wider than that device, and from a turn that may not act, in Ask', async () => {
     const limited = world({ owner: { limit: 'accept_edits' } })
     expect(service(limited).scheduledCreatorLimits({ threadId: limited.chat.id, runId: limited.actor.runId })).toEqual({ permissionCeiling: 'accept_edits' })
+    // The device is kept on the job, so each run is held to it then too (`ScheduledJobService`, ScheduledJobHeldTo).
+    const phone = world({ owner: { limit: 'accept_edits' }, device: { node: 'n_phone', limit: 'accept_edits' } })
+    expect(service(phone).scheduledCreatorLimits({ threadId: phone.chat.id, runId: phone.actor.runId })).toEqual({ permissionCeiling: 'accept_edits', heldTo: { botId: 'b1', node: 'n_phone', limit: 'accept_edits' } })
     const notOwner = world({ owner: null })
     expect(service(notOwner).scheduledCreatorLimits({ threadId: notOwner.chat.id, runId: notOwner.actor.runId })).toEqual({ permissionCeiling: 'ask' })
   })
@@ -220,7 +431,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
   })
 
   it('a turn another device\'s message started is held to that device: what it starts runs in that mode, and it messages no thread that runs wider', async () => {
-    const w = world({ owner: { limit: 'ask' } })
+    const w = world({ defaultMode: 'full', owner: { limit: 'ask' } })
     const made = await w.create('c1')
     expect(made.permissionMode).toBe('ask')
     expect(w.d.store.getThread(made.threadId)).toMatchObject({ permissionMode: 'ask' })
@@ -266,7 +477,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const queued = await w.send(target.id, 'w2')
     // Waiting in the queue, as read back from it.
     const item = w.d.orch.listQueue(target.id).find((entry) => entry.origin?.kind === 'agent')!
-    expect(item.origin).toMatchObject({ kind: 'agent', threadId: w.chat.id, bot: { id: 'b1', name: 'alpha' } })
+    expect(item.origin).toMatchObject({ kind: 'agent', threadId: w.chat.id, bot: { id: 'b1', name: 'alpha', look: ALPHA_LOOK } })
     expect(agentMessageWords(item.content, item.origin)).toBe('Please also check the signup page.')
     release()
     await w.settled(atOnce.runId)
@@ -276,7 +487,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
       const message = w.d.orch.getMessages(threadId).find((entry) => entry.role === 'user' && entry.origin)!
       // The model still reads whose words they are; the chat shows the words alone, under the bot.
       expect(message.content.startsWith(`${BOT_MESSAGE_PREFIX} "alpha".`)).toBe(true)
-      expect(message.origin).toMatchObject({ kind: 'agent', threadId: w.chat.id, bot: { id: 'b1', name: 'alpha' } })
+      // With its face, so a computer that does not list the bot shows it too.
+      expect(message.origin).toMatchObject({ kind: 'agent', threadId: w.chat.id, bot: { id: 'b1', name: 'alpha', look: ALPHA_LOOK } })
       expect(agentMessageWords(message.content, message.origin)).toBe('Please also check the signup page.')
     }
   })
@@ -286,7 +498,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const gate = new Promise<void>((resolve) => { release = resolve })
     const w = world({ script: async () => { await gate; return 'done' } })
     // Its turn runs as the last agent message in a row an agent may send: an agent's next message would be refused.
-    const deep = w.d.engine.store.createRun({ threadId: w.chat.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: AGENT_MESSAGE_MAX_HOPS } })
+    const deep = w.d.engine.store.createRun({ threadId: w.chat.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: TEST_CHAIN_PAUSE } })
     w.turnRun('act-deep', deep.runId)
     const made: AgentCreatedThread[] = []
     for (let index = 0; index < 11; index += 1) made.push(await w.create(`busy${index}`, { title: `Busy ${index}` }))
@@ -301,7 +513,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     await waitFor(() => [...runs, sent.runId].every((runId) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(w.d.engine.getRun(runId)?.status ?? '')), 'the runs', 120_000)
   }, 180_000)
 
-  it('a message that joins a running turn is held to the repeat check, and a retry replays it', async () => {
+  it('accepts the same message into a running turn with a fresh key, and replays a retry', async () => {
     let busy = ''
     let release!: () => void
     const held = new Promise<string>((resolve) => { release = () => resolve('done late') })
@@ -311,12 +523,88 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     busy = target.id
     const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
     await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
-    const join = (key: string) => s.steerRunAsAgent(target.id, owner.runId!, 'Use staging.', { clientRequestId: `thread_send:${w.chat.id}:${key}`, actor: w.actor, tool: 'thread_send' })
+    const join = (key: string) => s.steerRunAsAgent(target.id, owner.runId!, 'Use staging.', { clientRequestId: `thread_send:${w.chat.id}:${key}`, actor: w.actor })
     expect(await join('j1')).toMatchObject({ status: 'accepted', replayed: false })
-    await expect(join('j2')).rejects.toMatchObject({ code: 'duplicate_message' })
+    expect(await join('j2')).toMatchObject({ status: 'accepted', replayed: false })
     expect(await join('j1')).toMatchObject({ status: 'accepted', replayed: true })
     release()
     await w.settled(owner.runId!)
+  })
+
+  it('a saved ask\'s work that joins a running turn is held to the limit the ask was saved with', async () => {
+    let release!: () => void
+    const held = new Promise<string>((resolve) => { release = () => resolve('done late') })
+    const w = world({ defaultMode: 'full', script: (input) => (input.prompt.includes('Work on this.') ? held : 'done') })
+    const key = `${OWNER_ASK_REQUEST_PREFIX}ask-join:2`
+    w.d.orch.setBotThreads({
+      roleOf: (id) => id === w.chat.id ? 'activation' : undefined,
+      botOf: () => ({ botId: 'b1', name: 'alpha' }),
+      ownerTurn: () => ({}),
+      ownerAskLaunchAllowed: (bot, _activation, request) => bot === 'b1' && request === key,
+      ownerAskLaunchLimit: () => 'ask'
+    })
+    const s = service(w) as ReturnType<typeof service> & { steerRunAsAgent(threadId: string, runId: string, text: string, options: Record<string, unknown>): Promise<{ status: string }> }
+    const target = w.d.store.createThread('Busy', w.project.id)
+    const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
+    await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
+    expect(await s.steerRunAsAgent(target.id, owner.runId!, 'Also this.', { clientRequestId: key, actor: w.actor, asOwner: true, joinOnly: true })).toMatchObject({ status: 'ceiling_exceeded', callerMode: 'ask' })
+    release()
+    await w.settled(owner.runId!)
+  })
+
+  it('its message into a thread it steers as the owner joins the turn marked so; any other joins as the bot\'s', async () => {
+    let release!: () => void
+    const held = new Promise<string>((resolve) => { release = () => resolve('done late') })
+    const w = world({ script: (input) => (input.prompt.includes('Work on this.') ? held : 'done') })
+    const s = service(w) as ReturnType<typeof service> & { steerRunAsAgent(threadId: string, runId: string, text: string, options: Record<string, unknown>): Promise<{ status: string }> }
+    const target = w.d.store.createThread('Busy', w.project.id)
+    const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
+    await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
+    expect(await s.steerRunAsAgent(target.id, owner.runId!, 'As the owner.', { clientRequestId: `thread_send:${w.chat.id}:o1`, actor: w.actor, asOwner: true })).toMatchObject({ status: 'accepted' })
+    expect(await s.steerRunAsAgent(target.id, owner.runId!, 'As the bot.', { clientRequestId: `thread_send:${w.chat.id}:o2`, actor: w.actor })).toMatchObject({ status: 'accepted' })
+    const originOf = (words: string) => w.d.orch.getMessages(target.id).find((message) => message.role === 'user' && message.content.includes(words))?.origin
+    await waitFor(() => originOf('As the bot.') !== undefined, 'both steers in the turn')
+    expect(originOf('As the owner.')).toMatchObject({ kind: 'agent', bot: { id: 'b1' }, asOwner: true })
+    expect(originOf('As the bot.')).toMatchObject({ kind: 'agent', bot: { id: 'b1' } })
+    expect(originOf('As the bot.')).not.toHaveProperty('asOwner')
+    release()
+    await w.settled(owner.runId!)
+  })
+
+  it.each([
+    ['its own Stop', 'bot', true],
+    ['the owner\'s Stop', 'person', false]
+  ] as const)('a message it queued behind a running turn runs after %s only if it made the Stop; others it holds', async (_name, who, runs) => {
+    const w = world({ script: (input) => (input.prompt.includes('Work on this.')
+      ? new Promise<string>((resolve) => input.signal.addEventListener('abort', () => resolve(''), { once: true }))
+      : 'done') })
+    const target = w.d.store.createThread('Busy', w.project.id)
+    const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
+    await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
+    // The owner queues a message, then the bot does: both wait behind the running turn.
+    const person = await w.d.orch.send('Owner queued this.', false, { threadId: target.id, clientRequestId: 'owner-queued' })
+    expect(person.queued).toBe(true)
+    const bot = await w.send(target.id, 'b-queued')
+    const queue = () => w.d.store.loadMessageQueue(target.id)
+    expect(queue().map((item) => item.runId)).toEqual([person.runId, bot.runId])
+    if (who === 'bot') expect(await w.stop(target.id, owner.runId!, 's1')).toMatchObject({ status: 'accepted' })
+    else await w.d.orch.stopThread(target.id, 'user')
+    // At the Stop: the owner's message is held for them either way.
+    expect(queue().find((item) => item.runId === person.runId)?.heldAfterStop).toBe(true)
+    await w.settled(owner.runId!)
+    if (runs) {
+      // The bot's own message was not held: it went first and runs after the stopped turn.
+      await w.settled(bot.runId)
+      expect(w.d.engine.getRun(bot.runId)?.status).toBe('completed')
+      const prompts = w.pi.turns.map((turn) => turn.prompt)
+      expect(prompts.findIndex((prompt) => prompt.includes('Please also check the signup page.'))).toBeGreaterThan(prompts.findIndex((prompt) => prompt.includes('Work on this.')))
+    } else {
+      // The owner's Stop runs nothing after it: the bot's message never runs.
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(w.d.engine.getRun(bot.runId)?.status).not.toBe('completed')
+      expect(w.pi.turns.some((turn) => turn.prompt.includes('Please also check the signup page.'))).toBe(false)
+      expect(w.d.engine.getRun(person.runId!)?.status).toBe('queued')
+    }
   })
 
   it('a note from a turn held to a device\'s limit may not direct a thread that runs wider', () => {
@@ -389,7 +677,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     busy = target.id
     const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
     await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
-    expect(await w.archive(target.id)).toEqual({ status: 'rejected', reason: 'thread_running' })
+    // The refusal names what an Archive would stop, so the bot can tell its owner or stop it first.
+    expect(await w.archive(target.id)).toEqual({ status: 'rejected', reason: 'thread_running', blockers: [{ kind: 'turn', label: 'A turn is running' }] })
     expect(w.d.store.getThread(target.id)!.archivedAt).toBeUndefined()
     expect(w.d.engine.getRun(owner.runId!)!.status).toBe('running')
     // So is a thread whose subagent is still working.
@@ -399,7 +688,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     busy = child.id
     const childRun = await w.d.orch.send('Sub work.', false, { threadId: child.id, clientRequestId: 'child-busy', awaitMode: 'ack' })
     await waitFor(() => w.d.engine.getRun(childRun.runId!)?.status === 'running', 'the subagent\'s turn running')
-    expect(await w.archive(parent.id)).toEqual({ status: 'rejected', reason: 'thread_running' })
+    expect(await w.archive(parent.id)).toEqual({ status: 'rejected', reason: 'thread_running', blockers: [{ kind: 'subagent', label: 'Child' }] })
+    expect(w.d.store.getThread(parent.id)!.archivedAt).toBeUndefined()
     release()
     await w.settled(owner.runId!)
     await w.settled(childRun.runId!)
@@ -497,7 +787,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const queued = await w.send(target.id, 'q1')
     expect(queued).toMatchObject({ queued: true })
     const queues = vi.spyOn(w.d.orch as unknown as { mutateQueue: (threadId: string, change: unknown) => unknown }, 'mutateQueue')
-    expect(w.d.orch.withdrawBotThreadMessages({ homeThreadId: w.chat.id, name: 'alpha' })).toBe(1)
+    expect(w.d.orch.withdrawBotThreadMessages({ threadIds: [w.chat.id], name: 'alpha' })).toBe(1)
     expect(queues.mock.calls.map(([threadId]) => threadId)).toEqual([target.id])
     queues.mockRestore()
     // Shown in the thread as Mousse's own line (a `warning` row is drawn; Mousse's other system rows are not).
@@ -510,7 +800,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     // Only the owner's turn ran there; nothing more is withdrawn.
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect(w.pi.turns.filter((turn) => turn.threadId === target.id)).toHaveLength(1)
-    expect(w.d.orch.withdrawBotThreadMessages({ homeThreadId: w.chat.id, name: 'alpha' })).toBe(0)
+    expect(w.d.orch.withdrawBotThreadMessages({ threadIds: [w.chat.id], name: 'alpha' })).toBe(0)
   })
 
   it('a thread it starts is what it manages while its run works, waits on the owner while it asks, and is listed as done once it ends; each change tells its chat thread', async () => {
@@ -563,11 +853,15 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     expect(managed([w.chat.id]).map((thread) => [thread.threadId, launchedActive(thread)])).toEqual([[made.threadId, false]])
 
     // A question left open would keep it busy, until the thread is archived: an archived thread is never managed,
-    // whatever it left behind, and archiving it tells the chat thread.
+    // whatever it left behind, and archiving it tells the chat thread. The bot's own archive never ends that work: it is
+    // refused with what an Archive would stop, and the thread stays managed. The owner's Archive (a Stop) archives it.
     void w.orch.questions.requestAnswers([{ id: 'q2', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], made.threadId, {}).catch(() => undefined)
     expect(managed([w.chat.id]).map((thread) => [thread.status, launchedActive(thread)])).toEqual([['needs_input', true]])
+    expect(await w.archive(made.threadId)).toEqual({ status: 'rejected', reason: 'thread_busy', blockers: [{ kind: 'queued', label: '1 queued message', count: 1 }, { kind: 'question', label: 'A question waits for you' }] })
+    expect(w.d.store.getThread(made.threadId)?.archivedAt).toBeUndefined()
+    expect(managed([w.chat.id]).map((thread) => [thread.status, launchedActive(thread)])).toEqual([['needs_input', true]])
     seen = changed.length
-    await w.archive(made.threadId)
+    await w.d.orch.archiveThread(made.threadId, true)
     expect(w.d.store.getThread(made.threadId)?.archivedAt).toBeTruthy()
     expect(managed([w.chat.id]).map((thread) => [thread.threadId, launchedActive(thread)])).toEqual([[made.threadId, false]])
     expect(changed.length).toBeGreaterThan(seen)
@@ -702,5 +996,111 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     // The refused turn changes no run's status: the summary is read again when the queue stops.
     await waitFor(() => JSON.stringify(refreshes.at(-1)) === JSON.stringify([['on_hold', false]]), 'a refresh once the queue stopped')
     unwatch()
+  })
+
+  /**
+   * A Git project whose new worktrees wait on `gate` and then fail (something already at the worktree's place), and the
+   * real `thread_create` tool under a bot chat turn that holds "use your threads", with the bot's ledger (`jobs`).
+   */
+  const gitWorld = async (jobs: Record<string, unknown>) => {
+    const w = world()
+    const repo = join(w.home, 'repo')
+    mkdirSync(repo)
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' })
+    git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test')
+    writeFileSync(join(repo, 'README'), 'base\n'); git('add', '.'); git('commit', '-qm', 'base')
+    const project = w.d.projects.openProject(repo)
+    const started = await w.d.engine.dispatch({ kind: 'send', threadId: w.chat.id, clientRequestId: 'bot-chat', source: 'gui' })
+    if (started.status !== 'accepted') throw new Error('the bot chat run was refused')
+    w.d.engine.markStarting(started.runId)
+    w.d.engine.markRunning(started.runId)
+    const starter = botStarterManifest()
+    const grant = { ...starter, appTools: [...starter.appTools, BOT_THREADS_PERMISSION] }
+    const scratch = join(w.home, 'bots', 'scratch', 'act-1')
+    mkdirSync(scratch, { recursive: true })
+    const compiled = compileBotThread({
+      grant, digest: botManifestDigest(grant), thread: {}, scratch, profileHome: w.home,
+      nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 60_000 },
+      botTools: { escalate: true, consult: false, memory: true, threads: 'all' }
+    })
+    if (!compiled.ok) throw new Error(compiled.error.message)
+    const authority = createBotAuthority({
+      activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
+      counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
+    })
+    w.d.orch.appToolTurns.register(appTurn({ threadId: w.chat.id, runId: started.runId, bot: authority }))
+    const activation = { botId: 'b1', activationId: 'act-1', lane: 'chat', memoryLane: 'chat', role: 'home' }
+    w.d.orch.setBotAppTools({ bots: { host: { activationOf: (id: string) => (id === w.chat.id ? activation : undefined), jobs } } as never, memory: { activationOf: () => undefined } as never })
+    const gate = Promise.withResolvers<void>()
+    const key = resolveRepositoryIdentity(repo).key
+    const provision = ThreadWorkspaceManager.prototype.provision
+    vi.spyOn(ThreadWorkspaceManager.prototype, 'provision').mockImplementation(async function (this: ThreadWorkspaceManager, ...args) {
+      await gate.promise
+      const place = defaultThreadWorktreePath(w.home, key, args[0], args[1])
+      mkdirSync(join(place, '..'), { recursive: true })
+      writeFileSync(place, 'in the way\n')
+      return provision.apply(this, args)
+    })
+    const { request } = appToolRegistry(w.d.engine, fakeAppToolHost().host)
+    const create = async (key: string) => {
+      const response = await w.d.orch.mcpToolRegistry().call('thread_create', {
+        kind: 'thread', projectId: project.id, title: 'Fix login', workspace: 'new_worktree', message: 'Look at the login page.', clientRequestId: key
+      }, request({ threadId: w.chat.id, runId: started.runId }))
+      expect(response.isError, response.text).toBeFalsy()
+      return JSON.parse(response.text) as Record<string, any>
+    }
+    const done = () => {
+      vi.restoreAllMocks()
+      w.d.engine.markTerminal(started.runId, 'completed')
+    }
+    return { w, gate, create, done }
+  }
+
+  it('a thread it starts answers with its job before its worktree is set up; a worktree that can\'t be made ends that job once, with why', async () => {
+    const setupFailed = vi.fn()
+    const launched = vi.fn(() => ({ jobId: 'job-1' }))
+    const { w, gate, create, done } = await gitWorld({ open: () => ({ jobId: 'job-1' }), setupFailed, launched })
+    try {
+      // Answered while the worktree is still being set up: the job, and no setup line to wait for.
+      const made = await create('c1')
+      expect(made).toMatchObject({ job: { jobId: 'job-1' }, firstMessage: { sent: true } })
+      expect(made.setup).toBeUndefined()
+      expect(setupFailed).not.toHaveBeenCalled()
+      gate.resolve()
+      await waitFor(() => setupFailed.mock.calls.length > 0, 'the job told of the failed setup')
+      expect(setupFailed).toHaveBeenCalledWith('b1', 'job-1', expect.objectContaining({ reason: expect.stringMatching(/^Couldn't/), detail: expect.stringMatching(/already exists/), retryable: true }))
+      // The thread keeps the same failure for that run, with its Retry.
+      expect(w.d.store.getThread(made.threadId)?.setupFailure).toMatchObject({ runId: made.firstMessage.runId, retryable: true })
+      // The ledger's own read of the thread (after a lost reply or a restart) finds the same failure for that run.
+      await w.settled(made.firstMessage.runId)
+      expect(jobThreadIn({ threads: w.d.store, engine: w.d.engine, asks: () => false }, made.threadId)).toMatchObject({ status: 'failed', setupFailure: { reason: expect.stringMatching(/^Couldn't/), retryable: true } })
+      // A retry of the call (its first reply lost) replays the thread with the job the first call opened, waits on
+      // nothing and tells the job nothing more.
+      expect(await create('c1')).toMatchObject({ threadId: made.threadId, replayed: true, job: { jobId: 'job-1' } })
+      expect(launched).toHaveBeenCalledWith('b1', made.threadId)
+      expect(setupFailed).toHaveBeenCalledOnce()
+      // Retry before the ledger read the run (a restart lost the word above): the ledger reads that run's failure as
+      // Retry starts, before it is cleared.
+      const atRetry: unknown[] = []
+      w.d.orch.on('setup-retry', ({ threadId }: { threadId: string }) => atRetry.push(jobThreadIn({ threads: w.d.store, engine: w.d.engine, asks: () => false }, threadId)))
+      await w.d.orch.retrySetup(made.threadId)
+      expect(atRetry).toEqual([expect.objectContaining({ status: 'failed', setupFailure: expect.objectContaining({ reason: expect.stringMatching(/^Couldn't/), retryable: true }) })])
+      const retried = w.d.engine.store.listRuns(made.threadId, { limit: 1 })[0]!.runId
+      expect(retried).not.toBe(made.firstMessage.runId)
+      await w.settled(retried)
+    } finally {
+      done()
+    }
+  })
+
+  it('a bot whose ledger can\'t take a setup failure still waits for setup and is told why', async () => {
+    const { gate, create, done } = await gitWorld({ open: () => ({ jobId: 'job-1' }) })
+    try {
+      gate.resolve()
+      const made = await create('c1')
+      expect(made).toMatchObject({ job: { jobId: 'job-1' }, setup: 'failed', setupError: expect.stringMatching(/already exists/) })
+    } finally {
+      done()
+    }
   })
 })

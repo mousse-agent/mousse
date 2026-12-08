@@ -7,12 +7,14 @@ import type { InstanceSnapshot } from '../../shared/harness/status'
 import type { HarnessDriverKind, ProviderOperationEvent } from '../../shared/harness/types'
 import { useProviderSnapshotsStore, watchDeviceSnapshots } from '../lib/providerSnapshots'
 import { followComputerChanges, useComputersStore } from '../lib/computers'
-import { computersBehind } from '../lib/netDevices'
+import { computersBehind, computersToUpdate, type Device } from '../lib/netDevices'
 import { useAppStore } from './appStore'
-import { ipcErrorLine } from '../lib/errorText'
+import { profileBound } from '../lib/readAfterBinding'
+import { ipcErrorLine, errorText } from '../lib/errorText'
 import { subscribeToUpdates, updateActions, useUpdateStore } from './updateStore'
-import type { Rollout } from '../../shared/updateRollout'
-import { followRollout, rolloutActions, rolloutSummary, useRolloutStore } from '../lib/updateRollout'
+import type { Rollout, RolloutRow } from '../../shared/updateRollout'
+import { compareVersions } from '../../shared/net/version'
+import { followRollout, readRollout, rolloutActions, rolloutSummary, useRolloutStore } from '../lib/updateRollout'
 
 /**
  * Every download Mousse runs, in one list for the downloads indicator (navigation rail and the
@@ -23,7 +25,7 @@ import { followRollout, rolloutActions, rolloutSummary, useRolloutStore } from '
  */
 
 /**
- * `computers`: the user's other computers that are online and behind this one, as one row. `rollout`: Update
+ * `computers`: the user's other computers that are online, behind this one and updatable from here, as one row. `rollout`: Update
  * everywhere under way or finished, with a row per computer, until dismissed.
  */
 export type DownloadKind = 'update' | 'dictation-model' | 'voice-model' | 'agent' | 'computers' | 'rollout'
@@ -79,8 +81,6 @@ export interface ProviderUpdateOffer {
   label: string
   fromVersion?: string
   toVersion?: string
-  /** Newer than the versions Mousse was tested with; still offered. */
-  untested: boolean
   /** Mousse cannot run the update: needs administrator rights, or the install method is unknown. */
   manual: boolean
   /** The command to copy for a manual update, when there is one. */
@@ -143,9 +143,12 @@ export function applyLocalModelStatus(
   }
 }
 
-/** Folds one agent install or update into the list; sign-ins are not downloads. */
+/**
+ * Folds one agent install or update into the list; sign-ins are not downloads, and neither is going back to an
+ * earlier version (its button follows it, and Retry here would install or update instead).
+ */
 export function applyProviderOperation(entries: readonly DownloadEntry[], event: ProviderOperationEvent, label: string, now: number): DownloadEntry[] {
-  if (event.kind === 'sign_in' || event.phase === 'prompt') return entries.slice()
+  if (event.kind === 'sign_in' || event.kind === 'rollback' || event.phase === 'prompt') return entries.slice()
   const id = `agent:${event.instanceId}`
   const current = entries.find((entry) => entry.id === id)
   const kept = current?.offer ? { offer: current.offer, fromVersion: current.fromVersion, toVersion: current.toVersion } : {}
@@ -190,7 +193,6 @@ export function providerUpdateOffers(snapshots: readonly InstanceSnapshot[] | un
       label: snapshot.displayName,
       ...(snapshot.binary?.version ? { fromVersion: snapshot.binary.version } : {}),
       ...(update.latestVersion ? { toVersion: update.latestVersion } : {}),
-      untested: Boolean(update.untested),
       manual,
       ...(manual && update.kind === 'advisory' ? { command: update.command } : {})
     })
@@ -292,11 +294,19 @@ export function computersEntry(
 }
 
 /** The rollout row, or null with none to show. */
-export function rolloutEntry(rollout: Rollout | null): DownloadEntry | null {
+export function rolloutEntry(rollout: Rollout | null, settledAt?: number): DownloadEntry | null {
   if (!rollout) return null
   const { status, label } = rolloutSummary(rollout)
-  const phase: DownloadPhase = status === 'done' ? 'done' : status === 'failed' ? 'failed' : status === 'installing' ? 'installing' : 'downloading'
-  return { id: 'rollout', kind: 'rollout', sourceId: rollout.id, label, phase, toVersion: rollout.version, rollout }
+  const phase: DownloadPhase =
+    status === 'done' ? 'done'
+      : status === 'failed' ? 'failed'
+        : status === 'installing' ? 'installing'
+          : status === 'available' ? 'available'
+            : 'downloading'
+  return {
+    id: 'rollout', kind: 'rollout', sourceId: rollout.id, label, phase, toVersion: rollout.version, rollout,
+    ...(phase === 'done' && settledAt !== undefined ? { settledAt } : {})
+  }
 }
 
 /** One line for the indicator: the most urgent state across all entries, with the computers behind added to it. */
@@ -304,11 +314,15 @@ export function summarizeDownloads(entries: readonly DownloadEntry[]): Downloads
   const computers = entries.find((entry) => entry.kind === 'computers')
   const rollout = entries.find((entry) => entry.kind === 'rollout')
   const own = summarizeOwn(entries.filter((entry) => entry !== computers && entry !== rollout))
-  // Update everywhere stands for the computers while it shows.
-  const others = rollout ?? computers
+  // Update everywhere stands for the computers while it shows (unless a newer release superseded a done rollout).
+  const others = rollout && (!computers || rollout.rollout?.step !== 'done') ? rollout : computers
   if (!others) return own
   const status: DownloadsStatus = rollout
-    ? rollout.phase === 'downloading' ? 'downloading' : rollout.phase === 'installing' ? 'installing' : rollout.phase === 'failed' ? 'failed' : 'done'
+    ? rollout.phase === 'downloading' ? 'downloading'
+      : rollout.phase === 'installing' ? 'installing'
+        : rollout.phase === 'failed' ? 'failed'
+          : rollout.phase === 'available' ? 'available'
+            : 'done'
     : 'available'
   if (own.status === 'idle') return { status, active: 0, label: others.label }
   // The more urgent of the two leads; both are named.
@@ -365,7 +379,13 @@ function schedulePrune(): void {
   const due = Math.min(...settled.map((entry) => (entry.settledAt as number) + DOWNLOAD_LINGER_MS))
   pruneTimer = setTimeout(() => {
     pruneTimer = undefined
-    useDownloadsStore.setState((state) => ({ entries: applyProviderOffers(pruneSettled(state.entries, Date.now()), lastOffers) }))
+    let dismissRollout = false
+    useDownloadsStore.setState((state) => {
+      const kept = pruneSettled(state.entries, Date.now())
+      if (state.entries.some((entry) => entry.id === 'rollout') && !kept.some((entry) => entry.id === 'rollout')) dismissRollout = true
+      return { entries: applyProviderOffers(kept, lastOffers) }
+    })
+    if (dismissRollout) void rolloutActions.dismiss()
     schedulePrune()
   }, Math.max(0, due - Date.now()))
 }
@@ -500,14 +520,65 @@ function saveDismissal(dismissal: BehindDismissal): void {
   }
 }
 
+let lastRolloutRecheck: string | undefined
+let lastPlanRead: string | undefined
+
+/**
+ * Reads the service's plan for `release` once for the computers behind that it does not have yet and whose app does not
+ * take update requests: only the plan knows the ones this computer updates over SSH. Never before the profile is bound.
+ */
+function readPlanFor(release: string, devices: readonly Device[], known: readonly RolloutRow[] | undefined): void {
+  const planned = new Set((known ?? []).map((row) => row.node))
+  const unknown = computersBehind(devices, release)
+    .filter((device) => !device.update?.requests && !planned.has(device.node))
+    .map((device) => device.node)
+    .sort()
+  if (!unknown.length || !profileBound()) return
+  const key = `${useAppStore.getState().profileId}:${release}:${unknown.join(',')}`
+  if (key === lastPlanRead) return
+  lastPlanRead = key
+  void readRollout(release)
+}
+
 /** Recomputes the computers row from the computers list, this computer's release and the last dismissal. */
 export function receiveComputers(): void {
   const { currentVersion, availableVersion } = useUpdateStore.getState()
   const release = availableVersion ?? currentVersion
-  // An Update everywhere row stands for the computers while it shows.
-  const next = useRolloutStore.getState().rollout
+  const rollout = useRolloutStore.getState().rollout
+  const devices = useComputersStore.getState().devices
+  // A peer updated by hand, or a newer release arrived: ask the service once to re-check or drop a done rollout.
+  if (rollout?.step === 'done') {
+    const superseded = Boolean(release && compareVersions(rollout.version, release) === -1)
+    const caughtUp = rollout.rows
+      .filter((row) => {
+        if (row.phase === 'updated') return false
+        const peer = devices.find((device) => device.node === row.node)
+        const order = peer?.version ? compareVersions(peer.version, rollout.version) : undefined
+        return order === 0 || order === 1
+      })
+      .map((row) => row.node)
+      .sort()
+    const recheckKey = superseded
+      ? `${rollout.id}:superseded:${release}`
+      : caughtUp.length > 0
+        ? `${rollout.id}:caughtup:${caughtUp.join(',')}`
+        : undefined
+    if (recheckKey && recheckKey !== lastRolloutRecheck) {
+      lastRolloutRecheck = recheckKey
+      void readRollout(superseded ? release : undefined)
+    }
+  } else {
+    lastRolloutRecheck = undefined
+  }
+  // An active rollout, or a done one for this release, stands for the computers while it shows.
+  const blocksComputers = rollout !== null && (rollout.step !== 'done' || !release || rollout.version === release)
+  const { plan, planFor } = useRolloutStore.getState()
+  const known = planFor === release ? plan : undefined
+  if (!blocksComputers && release) readPlanFor(release, devices, known)
+  // Only computers Update everywhere can update light the button; the rest show their reason in the list.
+  const next = blocksComputers
     ? null
-    : computersEntry(computersBehind(useComputersStore.getState().devices, release), release, readDismissal())
+    : computersEntry(computersToUpdate(devices, release, known), release, readDismissal())
   const current = useDownloadsStore.getState().entries.find((entry) => entry.id === 'computers')
   if (JSON.stringify(next ?? null) === JSON.stringify(current ?? null)) return
   setEntries((entries) => (next ? [...without(entries, 'computers'), next] : without(entries, 'computers')))
@@ -515,8 +586,10 @@ export function receiveComputers(): void {
 
 /** Mirrors the rollout into its row. */
 export function receiveRollout(): void {
-  const next = rolloutEntry(useRolloutStore.getState().rollout)
+  const rollout = useRolloutStore.getState().rollout
   const current = useDownloadsStore.getState().entries.find((entry) => entry.id === 'rollout')
+  const settledAt = current?.sourceId === rollout?.id && current?.phase === 'done' ? current.settledAt : Date.now()
+  const next = rolloutEntry(rollout, settledAt)
   if (JSON.stringify(next ?? null) !== JSON.stringify(current ?? null))
     setEntries((entries) => (next ? [...without(entries, 'rollout'), next] : without(entries, 'rollout')))
   receiveComputers()
@@ -589,14 +662,14 @@ export const downloadsActions = {
     }
     if (entry.kind === 'agent') {
       void window.mousse.providers.instances.install(agentInstanceId(entry)).catch((cause: unknown) => {
-        setEntries((entries) => replace(entries, { ...entry, phase: 'failed', error: cause instanceof Error ? cause.message : String(cause) }))
+        setEntries((entries) => replace(entries, { ...entry, phase: 'failed', error: errorText(cause) }))
       })
       return
     }
     const kind = entry.kind
     if (kind === 'computers' || kind === 'rollout') return
     void modelIpc(entry)?.downloadLocalModel(entry.sourceId).catch((cause: unknown) => {
-      receiveLocalModelStatus(kind, { modelId: entry.sourceId, state: { status: 'error', message: cause instanceof Error ? cause.message : String(cause) } })
+      receiveLocalModelStatus(kind, { modelId: entry.sourceId, state: { status: 'error', message: errorText(cause) } })
     })
   },
   /** Updates one agent CLI the way it was installed; it applies to runs that start afterwards. */
@@ -623,10 +696,14 @@ export const downloadsActions = {
   },
   /** The popover opened or closed. Closing clears every finished entry. */
   setPinned(pinned: boolean): void {
-    useDownloadsStore.setState((state) => ({
-      pinned,
-      entries: pinned ? state.entries : applyProviderOffers(state.entries.filter((entry) => !isSettled(entry)), lastOffers)
-    }))
+    let dismissRollout = false
+    useDownloadsStore.setState((state) => {
+      if (pinned) return { pinned, entries: state.entries }
+      const kept = state.entries.filter((entry) => !isSettled(entry))
+      if (state.entries.some((entry) => entry.id === 'rollout') && !kept.some((entry) => entry.id === 'rollout')) dismissRollout = true
+      return { pinned, entries: applyProviderOffers(kept, lastOffers) }
+    })
+    if (dismissRollout) void rolloutActions.dismiss()
     schedulePrune()
   }
 }
@@ -635,6 +712,8 @@ export const downloadsActions = {
 export function resetDownloadsStore(): void {
   agentQueue = Promise.resolve()
   lastOffers = []
+  lastRolloutRecheck = undefined
+  lastPlanRead = undefined
   operationWaiters.clear()
   settledOperations.clear()
   if (pruneTimer !== undefined) clearTimeout(pruneTimer)

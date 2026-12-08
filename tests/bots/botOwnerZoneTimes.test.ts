@@ -4,12 +4,13 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
-import { localizeIsoTimes, zonedDayBound } from '../../src/mms/bots/memory/render'
+import { localizeIsoTimes, memoryLine, zonedDayBound } from '../../src/mms/bots/memory/render'
 import { RunCounters } from '../../src/mms/harness/budget'
 import { BOT_DEFAULT_APP_TOOLS } from '../../src/shared/bots/personal/manifest'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
 import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const INDIA = 'Asia/Calcutta'
 
@@ -61,6 +62,18 @@ describe('UTC times written on the owner\'s clock', () => {
 })
 
 describe('a bot\'s memory, on its owner\'s clock', () => {
+  it.each([
+    // [entry, zone, line]: a learned entry shows the minute it was saved; one given the day it became true shows that day.
+    [{ since: '2026-11-28T08:35:00.000Z', learnedAt: '2026-11-28T08:35:00.000Z' }, INDIA, '[m12 · 28 Nov 2026, 14:05] Tea, no sugar.'],
+    // 20:45 UTC is already the next day in India.
+    [{ since: '2026-11-28T20:45:00.000Z', learnedAt: '2026-11-28T20:45:00.000Z' }, INDIA, '[m12 · 29 Nov 2026, 02:15] Tea, no sugar.'],
+    [{ since: '2026-11-28T20:45:00.000Z', learnedAt: '2026-11-28T20:45:00.000Z' }, 'UTC', '[m12 · 28 Nov 2026, 20:45] Tea, no sugar.'],
+    [{ since: '2026-12-11T18:30:00.000Z', learnedAt: '2026-11-28T08:35:00.000Z' }, INDIA, '[m12 · 12 Dec 2026] Tea, no sugar.'],
+    [{ since: '2026-11-28T08:35:00.000Z', learnedAt: '2026-11-28T08:35:00.000Z', until: '2026-12-11T18:30:00.000Z' }, INDIA, '[m12 · 28 Nov 2026, 14:05] Tea, no sugar. (until 12 Dec 2026)']
+  ])('memory line %#', (dates, zone, line) => {
+    expect(memoryLine({ id: 'm12', version: 1, text: 'Tea, no sugar.', ...dates }, zone)).toBe(line)
+  })
+
   it('memory_search by a bare date finds the owner\'s day, not the UTC day', () => {
     const memory = memoryFixture({ timeZone: () => INDIA })
     // 00:30 on the 19th in India, still the 18th in UTC.
@@ -83,7 +96,7 @@ describe('a bot\'s memory, on its owner\'s clock', () => {
     turns.register(appTurn({
       threadId: 'thread-a',
       runId: run.runId,
-      bot: createBotAuthority({
+      bot: createBotAuthority({ files: NO_FILE_SCOPE,
         activationId: 'act-1',
         role: 'activation',
         permissions: { tools: [], appTools: [...BOT_DEFAULT_APP_TOOLS], mcp: [], skills: [], workspace: null },

@@ -8,6 +8,7 @@ import type { CustomModel } from '../../../../shared/harness/types'
 import { piInstanceId } from '../../../../shared/providerInstances'
 import type { ProviderAuthService } from '../../../providers/ProviderAuthService'
 import type { ToolRegistry } from '../../../run/mcp/appTools/registry'
+import { piFacingSchema } from '../../../run/mcp/appTools/threadCatalogue'
 import { customModelDefinition } from '../../catalog'
 import type { PiEngineCatalog, PiMousseTool } from '../../pi/engine'
 import { piRuntimePaths, type PiRuntimePaths } from '../../pi/launch'
@@ -103,7 +104,23 @@ export function piCredentialSubject(providerId: string, credential: Record<strin
   return undefined
 }
 
+/**
+ * The subject of a keyless local server's connection (`local:<hash>` of its id and address), so its
+ * threads keep their Pi session between turns. Ids are never given out again after a removal, and
+ * a connection keeps its address, so another server is always another subject.
+ */
+export function piLocalSubject(providerId: string, root: string): string {
+  return `local:${sha256(`${providerId}|${root}`)}`
+}
+
 const BUILTIN_IDS = new Set(builtinProviders().map((provider) => provider.id))
+
+/**
+ * A Mousse tool's input schema as Pi's model reads it: without `clientRequestId` (`piFacingSchema`). The extension drops
+ * a value the model sends anyway before Pi checks the arguments, so even a schema that refuses unknown fields never
+ * refuses it. Spares the model about 1.2K tokens of schema across the tools that declare it.
+ */
+export const piModelSchema = piFacingSchema
 
 /** The profile's `rpc` options for the `pi` driver, or undefined when this build ships no runtime. */
 export function piRpcProfileOptions(inputs: PiProfileInputs): PiRpcDriverOptions | undefined {
@@ -158,6 +175,12 @@ export function piRpcProfileOptions(inputs: PiProfileInputs): PiRpcDriverOptions
     identity: async (providerId) => {
       const env = inputs.env ?? process.env
       const subject = piCredentialSubject(providerId, credential(providerId), env)
+      // A keyless local server has no credential: its connection is the account (a saved key is an `apikey:` subject above).
+      if (!subject) {
+        const local = inputs.auth()?.local
+        const record = local?.has(providerId) ? local.get(providerId) : undefined
+        if (record) return piLocalSubject(providerId, record.root)
+      }
       if (subject || credential(providerId)?.type !== 'oauth') return subject
       // A sign-in whose token names no account (an opaque or never-expiring token, and one stored
       // before Mousse minted ids) gets a credential id now; refreshes keep it (`FileCredentialStore`).
@@ -173,14 +196,17 @@ export function piRpcProfileOptions(inputs: PiProfileInputs): PiRpcDriverOptions
           mousseTools: (threadId: string, runId?: string): PiMousseTool[] => inputs.registry!().listForTurn(threadId, runId).map((tool) => ({
             name: tool.name,
             description: tool.description,
-            inputSchema: tool.inputSchema as Record<string, unknown>,
-            class: tool.class
+            inputSchema: piModelSchema(tool.inputSchema as Record<string, unknown>),
+            class: tool.class,
+            ...(tool.hidden ? { hidden: true as const } : {})
           })),
           userMcpTools: async (threadId: string, runId?: string): Promise<PiMousseTool[]> => ((await inputs.registry!().userMcpListingForTurn?.(threadId, runId)) ?? []).map((tool) => ({
             name: tool.name,
             description: tool.description,
             inputSchema: tool.inputSchema as Record<string, unknown>,
-            class: tool.class
+            class: tool.class,
+            ...(tool.hidden ? { hidden: true as const } : {}),
+            ...(tool.server ? { server: tool.server } : {})
           }))
         }
       : {})

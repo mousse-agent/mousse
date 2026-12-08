@@ -74,7 +74,7 @@ function createServices(profileId: string, profileRoot: string, integration?: St
             hash: 'mcphash1'
           }
         ],
-        builtinToolIds: ['read', 'grep', 'ask_user']
+        builtinToolIds: ['read', 'grep', 'question_ask']
       })
   })
   return { registry, resolver }
@@ -183,6 +183,17 @@ describe('archive duplicate import export', () => {
     expect(() => registry.saveDraft(created.id, { expectedDraftHash: still.draftHash, systemPrompt: 'nope' })).toThrow(
       /Archived/
     )
+  })
+
+  it('Undo of Archive puts the definition back, enabled as it was, and editable again', () => {
+    const { registry } = createServices('profile-a', tempProfileRoot('unarchive'))
+    const created = registry.createDraft({ settings: nativeSettings('unarchive-bot'), systemPrompt: 'Keep me.' })
+    expect(created.flags.enabled).toBe(true)
+    registry.archive(created.id)
+    const back = registry.unarchive(created.id, true)
+    expect(back.flags).toMatchObject({ archived: false, enabled: true })
+    expect(registry.list().map((item) => item.id)).toEqual([created.id])
+    expect(registry.saveDraft(created.id, { expectedDraftHash: back.draftHash, systemPrompt: 'Edited.' }).systemPrompt).toBe('Edited.')
   })
 
   it('duplicates into a new UUID and slug', () => {
@@ -443,7 +454,7 @@ describe('integrations and grants', () => {
         { id: 'search', available: true, hash: 'h-search' }
       ],
       mcpTools: [{ serverId: 'docs', toolName: 'lookup', available: true, hash: 'h-mcp' }],
-      builtinToolIds: ['read', 'grep', 'ask_user']
+      builtinToolIds: ['read', 'grep', 'question_ask']
     })
     const inherited = resolveEffectiveGrants(nativeSettings('g'), lookup)
     expect(inherited.skills.map((item) => item.id).sort()).toEqual(['review', 'search'])

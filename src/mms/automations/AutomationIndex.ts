@@ -18,8 +18,6 @@ import { tellMeOf, type ScheduledJob, type ScheduledJobRunRecord, type Scheduled
 import { deliveryStartedRun, takesRequests } from '../../shared/requestTrigger'
 import { threadEventsOfOccurrence, threadEventText } from '../../shared/threadEvents'
 import type { BotAutomationFacts, BotAutomationRunStatus } from '../bots/chat/BotChatService'
-import type { AgentJobAsk } from './AgentJobAsks'
-import { describeSchedule } from '../../shared/scheduleLabel'
 import type { RemoteAutomationsPart } from '../protocol/remoteAutomationsPort'
 
 /** How many runs of each automation the list carries (the job keeps at most 20). */
@@ -40,8 +38,6 @@ export interface AutomationIndexSources {
   pendingApproval?(threadId: string): Extract<AttentionAnswer, { kind: 'thread_approval' }> | undefined
   /** A workflow run's open step approval, when it waits for one. */
   workflowApproval?(runId: string): Extract<AttentionAnswer, { kind: 'workflow_approval' }> | undefined
-  /** Agents' open first-creation asks: each is a Needs you item until it is answered. */
-  asks?(): AgentJobAsk[]
   /** A saved agent's name, for a job whose Who is one; undefined when it is gone. */
   savedAgentName?(definitionId: string): string | undefined
   watchStatus?(threadId: string): { state: 'watching' | 'paused' | 'ended' | 'off'; nextCheckAt: string | null }
@@ -91,12 +87,6 @@ function savedAgentName(definitionId: string, sources: AutomationIndexSources): 
   }
 }
 
-/** One line of a prompt, cut, for a name. */
-function lineOf(text: string, max = 70): string {
-  const line = text.trim().split(/\r?\n/).find((part) => part.trim())?.trim() ?? ''
-  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line
-}
-
 /** The effective May of a job: the strictest of its mode, its ceiling and the mode its thread runs in (a workflow's too, #338). */
 export function jobEffectiveMay(job: ScheduledJob, threadMode: PermissionMode): PermissionMode {
   return narrowPermissionMode(job.permissionMode, job.permissionCeiling, threadMode)
@@ -106,7 +96,9 @@ export function jobEffectiveMay(job: ScheduledJob, threadMode: PermissionMode): 
  * A job whose Who is a bot: the same record and row as any job, with the bot's face, its own pause, and the runs its
  * run lane made (the bot's activations). Its May is the bot's grant. Undefined for a bot that is gone or deleted.
  */
-function botJobItem(job: ScheduledJob & { bot: NonNullable<ScheduledJob['bot']> }, facts: BotAutomationFacts, computer: AutomationItem['computer']): AutomationItem {
+function botJobItem(job: ScheduledJob & { bot: NonNullable<ScheduledJob['bot']> }, facts: BotAutomationFacts, computer: AutomationItem['computer'], sources: AutomationIndexSources): AutomationItem {
+  // A request URL's address and its log, as for any automation that takes requests.
+  const request = requestPart(job, sources)
   const runs = facts.runs.map(run => {
     const parked = parkedBotRun(run, job.botSkip?.reason === 'bot_waiting_for_owner')
     if (parked) return parked
@@ -129,9 +121,10 @@ function botJobItem(job: ScheduledJob & { bot: NonNullable<ScheduledJob['bot']> 
     kind: 'job',
     id: job.id,
     name: job.name,
-    trigger: 'time',
+    trigger: job.trigger?.webhook && job.schedule.kind === 'manual' ? 'request' : job.schedule.kind === 'manual' ? 'on_demand' : 'time',
     schedule: job.schedule,
     whenText: facts.whenText ?? '',
+    ...(request ? { request } : {}),
     who: { kind: 'bot', name: facts.botName, look: facts.look },
     paused,
     ...(jobPaused && job.resumeAt ? { pausedUntil: job.resumeAt } : {}),
@@ -202,7 +195,8 @@ function jobItem(job: ScheduledJob, sources: AutomationIndexSources, computer: A
       ? { kind: 'saved_agent', name: savedAgentName(job.agent.definitionId, sources), definitionId: job.agent.definitionId }
       : { kind: 'agent', name: job.selection?.model ?? 'Default agent' }
   const wakesOn = job.trigger?.threadEvent
-  const trigger = wakesOn ? 'thread_event' : job.trigger?.webhook && job.schedule.kind === 'manual' ? 'request' : job.schedule.kind === 'manual' ? 'on_demand' : 'time'
+  // A draft that is to take requests shows as one before its URL is set up.
+  const trigger = wakesOn ? 'thread_event' : (job.trigger?.webhook || job.draft?.request) && job.schedule.kind === 'manual' ? 'request' : job.schedule.kind === 'manual' ? 'on_demand' : 'time'
   // A draft is not paused: it has never been on.
   const paused = !job.draft && (job.state === 'paused' || (!job.enabled && job.state !== 'running'))
   const active = jobActiveRun(job, now)
@@ -221,7 +215,8 @@ function jobItem(job: ScheduledJob, sources: AutomationIndexSources, computer: A
   const ask = job.liveStatus === 'needs_answer'
     ? { text: approval ? 'Wants your approval' : 'Waiting for your answer', ...(job.liveThreadId ? { threadId: job.liveThreadId } : {}), ...(approval ? { answer: approval } : {}) }
     : last?.state === 'incomplete' ? workflowAsk(job, sources) : undefined
-  const creator = job.createdBy ? sources.thread(job.createdBy.threadId) : undefined
+  // One an agent on another computer made names its thread there, which this computer does not keep.
+  const creator = job.createdBy && !job.createdBy.node ? sources.thread(job.createdBy.threadId) : undefined
   const projectName = job.projectId ? sources.projectName(job.projectId) : undefined
   // A saved agent keeps to what it may use (its grants), not a permission mode.
   const may = job.agent && !workflow ? undefined : jobEffectiveMay(job, sources.threadMode(job.threadId))
@@ -270,44 +265,6 @@ function jobItem(job: ScheduledJob, sources: AutomationIndexSources, computer: A
     ...(job.cliName ? { cliName: job.cliName } : {}),
     ...(attention ? { attention } : {}),
     link: { kind: 'job', jobId: job.id },
-    computer
-  }
-}
-
-/**
- * The words of an agent's first-creation ask: "<thread> wants to <what> <when>", with what cut to one short line.
- */
-export function askText(ask: Pick<AgentJobAsk, 'input'>, threadName: string | undefined, now: Date = new Date()): string {
-  const what = lineOf(ask.input.prompt, 60)
-  const lowered = what ? what.charAt(0).toLowerCase() + what.slice(1) : 'add an automation'
-  return `${threadName ?? 'An agent'} wants to ${lowered} ${scheduleWords(ask.input.schedule, now)}`.trim()
-}
-
-function scheduleWords(schedule: AgentJobAsk['input']['schedule'], now: Date): string {
-  if (schedule.kind === 'manual') return 'when you run it'
-  const text = describeSchedule(schedule, now)
-  return text.charAt(0).toLowerCase() + text.slice(1)
-}
-
-function askItem(ask: AgentJobAsk, sources: AutomationIndexSources, computer: AutomationItem['computer']): AutomationItem {
-  const thread = sources.thread(ask.threadId)
-  const projectName = ask.input.projectId ? sources.projectName(ask.input.projectId) : undefined
-  const trigger = ask.input.schedule.kind === 'manual' ? 'on_demand' : 'time'
-  return {
-    key: `ask:${ask.id}`,
-    kind: 'ask',
-    id: ask.id,
-    name: ask.input.name,
-    trigger,
-    schedule: ask.input.schedule,
-    whenText: '',
-    who: { kind: 'agent', name: thread?.name ?? 'An agent' },
-    ...(ask.input.projectId ? { where: { projectId: ask.input.projectId, name: projectName ?? 'Removed project' } } : {}),
-    paused: false,
-    runs: [],
-    addedBy: { threadId: ask.threadId, ...(thread?.name ? { threadName: thread.name } : {}) },
-    attention: { kind: 'ask', text: askText(ask, thread?.name, sources.now?.()), threadId: ask.threadId, answer: { kind: 'agent_ask', askId: ask.id } },
-    link: { kind: 'ask', askId: ask.id, threadId: ask.threadId },
     computer
   }
 }
@@ -400,12 +357,7 @@ export function buildAutomationIndex(sources: AutomationIndexSources): Automatio
       if (!unavailable.includes('bots')) unavailable.push('bots')
       continue
     }
-    if (facts) items.push(botJobItem(job as ScheduledJob & { bot: NonNullable<ScheduledJob['bot']> }, facts, computer))
-  }
-  try {
-    for (const ask of sources.asks?.() ?? []) items.push(askItem(ask, sources, computer))
-  } catch {
-    // The asks file could not be read: the jobs and the rest still show.
+    if (facts) items.push(botJobItem(job as ScheduledJob & { bot: NonNullable<ScheduledJob['bot']> }, facts, computer, sources))
   }
   if (sources.watchStatus) {
     try {

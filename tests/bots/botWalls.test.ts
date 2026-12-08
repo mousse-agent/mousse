@@ -4,7 +4,8 @@
  * never expire; consults run one at a time per context thread; the startup pass settles what a crash
  * left; trashing a bot's thread ends its activation; a deleted bot is archived, then purged.
  */
-import { BOT_AUTOMATION_APP_TOOLS } from '../../src/shared/bots/personal/manifest'
+import { STARTING_SANDBOX } from './sandboxSupport'
+import { BOT_AUTOMATION_APP_TOOLS, BOT_FILE_TOOLS, BOT_PROFILE_TOOL } from '../../src/shared/bots/personal/manifest'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -124,7 +125,8 @@ beforeEach(() => {
     runs: () => runs,
     harness: {
       checkPolicy: () => ({ ok: true }),
-      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [])]) })
+      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [])]) }),
+      botSandbox: () => STARTING_SANDBOX
     },
     notifyEffects: () => {},
     stopThread: (threadId) => { stopped.push(threadId) },
@@ -464,7 +466,7 @@ describe('answers and continuations', () => {
 describe('consults', () => {
   it('a consult runs on the context thread under the main dispatch\'s scopes and returns its answer', async () => {
     const { activation, prepared } = await running()
-    expect(prepared.policy.tools?.allow).toEqual(expect.arrayContaining(['consult', 'escalate']))
+    expect(prepared.policy.tools?.allow).toEqual(expect.arrayContaining(['consult', 'permission_ask']))
     const asked = prepared.authority.consult!({ context: 'docs', question: 'What changed?' })
     await tick()
     const consult = store.dispatches(activation.id).find((dispatch) => dispatch.kind === 'consult')!
@@ -476,8 +478,9 @@ describe('consults', () => {
     expect(context).toMatchObject({ history: 'thread', authority: { role: 'context' } })
     // Depth is 1: no consult from a context thread; it narrows to read.
     expect(context.authority.consult).toBeUndefined()
-    // What every bot has by default reaches it too: the automation tools and every skill.
-    expect(context.policy.tools?.allow).toEqual(['escalate', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS, ...BOT_AUTOMATION_APP_TOOLS, 'list_skills', 'load_skill', 'mcp_servers', 'read', 'running_list'].sort())
+    // What every bot has by default reaches it too: the automation tools and every skill, and its own profile, as
+    // `mcp_servers` (#2065).
+    expect(context.policy.tools?.allow).toEqual(['permission_ask', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS, ...BOT_AUTOMATION_APP_TOOLS, 'skill_list', 'skill_load', 'mcp_servers', BOT_PROFILE_TOOL, ...BOT_FILE_TOOLS, 'read', 'running_list'].sort())
     expect(context.authority.counters).toBe(prepared.authority.counters)
     expect(context.authority.time.signal).toBe(prepared.authority.time.signal)
     start(payload.runId)

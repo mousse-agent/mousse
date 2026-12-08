@@ -1,3 +1,4 @@
+import { computerFailureKindOfCode, isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { qualifyRoutedEvent, qualifyRoutedResult, type QualifyContext } from '../../../shared/bridge/routedIds'
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
@@ -5,7 +6,7 @@ import type { MmsProfileServices } from '../../MmsProfileServices'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { BridgeHub } from '../hub'
 import type { ThreadDisplayUpdate } from '../remote/ThreadDisplayProjection'
-import { computerOffline, type ComputerRef } from './computerErrors'
+import { computerOffline, translateNetError, type ComputerRef } from './computerErrors'
 import type { RoutedClient } from './RoutedClient'
 import { RemoteThreadView, type ViewChange } from './threadView'
 
@@ -28,6 +29,18 @@ const CATCH_UP_MS = 5_000
  * has so far is given to them. A stream that fails or is let go ends the wait at once.
  */
 const HOLD_MS = 60_000
+/**
+ * A thread in view whose stream was lost is attached again after 1, 2, 4... seconds, then once a minute for as long as
+ * it stays in view: a computer that has no place for the stream frees one when another of its streams goes idle, ten
+ * minutes on.
+ */
+const RETRY_FIRST_MS = 1_000
+const RETRY_MAX_MS = 60_000
+/** How long the stream may stay behind where its computer said it was before it counts as no longer fed. */
+const BEHIND_MS = 15_000
+
+/** The event that tells windows whether a thread of another computer shows a copy that may be out of date. */
+export const FRESHNESS_EVENT = 'thread.freshness'
 
 /** What windows were told of a thread's prompts and turn, so a resync can put right what differs. */
 interface Told {
@@ -67,8 +80,6 @@ interface Attachment {
   idle?: ReturnType<typeof setTimeout>
   /** The view came from the copy kept on disk, not from the computer. */
   replica: boolean
-  /** The snapshot has been installed before, so a new one is a resync of the windows. */
-  installed: boolean
   /**
    * Windows were answered without the live stream (a whole routed read, or the copy on disk): what they
    * were told about prompts and the turn, so the stream's first snapshot can put right what differs.
@@ -76,7 +87,40 @@ interface Attachment {
   served?: { questions: string[]; active: boolean }
   /** The attachment was let go of; an attach still on its way closes what it opens. */
   dropped?: boolean
+  /**
+   * The stream failed because the computer had no place for it (`rate_limited`): snapshots waiting for its first
+   * snapshot say busy at once instead of waiting `READY_MS` for one that is not coming. Cleared by the next attach.
+   */
+  busy?: boolean
+  /** Snapshots waiting for the stream's first snapshot, told when it fails busy. */
+  readyWaiters: Set<() => void>
+  /**
+   * Windows whose `focus` waited for an attempt to attach that failed, by lease: the read each makes next (`snapshot`
+   * with its lease) takes that failure instead of trying again. Each is used once; a new attempt clears them all, and a
+   * lease that lets go its own.
+   */
+  focusFailed?: Map<string, unknown>
+  /**
+   * The newest agents and tasks the stream brought, numbered (`AttachedThreads.registryClock`) so a snapshot can tell
+   * one that came while it asked the owner for them: that one is newer than the owner's answer.
+   */
+  registry?: Map<'agents' | 'tasks', { list: unknown[]; at: number }>
+  /** Attempts to attach again since the stream last caught up. */
   retries?: number
+  /** The next attempt to attach again, while the thread is in view. */
+  retry?: ReturnType<typeof setTimeout>
+  /** The view may be older than the thread on its computer: its stream was lost, or is no longer fed. */
+  stale?: boolean
+  /** When the view was last known to hold everything the computer had (the stream caught up, or a record came live). */
+  confirmedAt?: number
+  /** Where the stream's last record was, to compare with where its computer says the stream is. */
+  position?: { epoch: number; seq: number }
+  /** A check that the stream reaches where its computer said it was. */
+  behind?: ReturnType<typeof setTimeout>
+  /** What windows were last told of the view's freshness, so the same is not told twice. */
+  toldFreshness?: string
+  /** The stream said it has caught up with the owner, and has not started to catch up again since. */
+  caughtUpLive?: boolean
   /**
    * The stream is replaying what it has to catch up (the copy on disk, then what the owner has that the copy
    * lacks). Its records reach the view, not the windows: they are given the result in one resync when it is done.
@@ -135,12 +179,21 @@ export class AttachedThreads {
   private readonly channelHandles = new Map<NodeId, { close(): void }>()
   /** Streams being closed on the owner, by thread; a stream for the same thread is not opened until it is done. */
   private readonly closing = new Map<string, Promise<void>>()
+  /** Computers that say where a stream is (`streamHead`) when it is held: one that leaves it out no longer holds it. */
+  private readonly headsSeen = new Set<NodeId>()
   private closed = false
+  /** Numbers the agents and tasks the streams bring (`Attachment.registry`). */
+  private registryClock = 0
 
   constructor(private readonly options: AttachedThreadsOptions) {}
 
   private key(node: NodeId, threadId: string): string {
     return `${node}|${threadId}`
+  }
+
+  /** Whether the connection `lease` holds the thread in view (`focus`). */
+  holds(lease: string, node: NodeId, threadId: string): boolean {
+    return this.leases.get(lease)?.has(this.key(node, threadId)) ?? false
   }
 
   private focused(attachment: Attachment): boolean {
@@ -162,8 +215,13 @@ export class AttachedThreads {
     held.add(key)
     const attachment = this.obtain(node, threadId)
     this.touch(attachment)
-    // A computer that is offline keeps the lease; the thread is attached when it is back.
-    await this.attach(attachment).catch(() => undefined)
+    // A computer that is offline keeps the lease; the thread is attached when it is back. Any other failure is tried
+    // again while the thread stays in view.
+    await this.attach(attachment).catch((error: unknown) => {
+      // The window reads the thread next: that read is given this failure, not a second attempt (`snapshot`).
+      ;(attachment.focusFailed ??= new Map()).set(lease, error)
+      this.attachFailed(attachment, error)
+    })
   }
 
   unfocus(lease: string, node: NodeId, threadId: string): void {
@@ -171,6 +229,7 @@ export class AttachedThreads {
     held?.delete(this.key(node, threadId))
     if (held && !held.size) this.leases.delete(lease)
     const attachment = this.threads.get(this.key(node, threadId))
+    attachment?.focusFailed?.delete(lease)
     if (attachment && !this.focused(attachment)) this.touch(attachment)
   }
 
@@ -181,6 +240,7 @@ export class AttachedThreads {
     this.leases.delete(lease)
     for (const key of held) {
       const attachment = this.threads.get(key)
+      attachment?.focusFailed?.delete(lease)
       if (attachment && !this.focused(attachment)) this.touch(attachment)
     }
   }
@@ -214,7 +274,7 @@ export class AttachedThreads {
       revision: 0,
       lastUsed: Date.now(),
       replica: false,
-      installed: false
+      readyWaiters: new Set()
     }
     this.threads.set(key, attachment)
     return attachment
@@ -249,6 +309,7 @@ export class AttachedThreads {
 
   private drop(attachment: Attachment): void {
     if (attachment.idle) clearTimeout(attachment.idle)
+    this.stopRetrying(attachment)
     const held = attachment.handle
     held?.close()
     attachment.handle = undefined
@@ -272,40 +333,145 @@ export class AttachedThreads {
     this.closing.set(key, closing)
   }
 
-  /** A focused thread whose stream failed is attached again, a few times, before it waits for the next use. */
-  private reattachSoon(attachment: Attachment): void {
-    if (this.closed || attachment.dropped || !this.focused(attachment)) return
-    const attempt = (attachment.retries ?? 0) + 1
-    if (attempt > 3) return
-    attachment.retries = attempt
-    const timer = setTimeout(() => {
-      if (this.closed || attachment.dropped || attachment.handle || attachment.attaching) return
-      void this.attach(attachment).then(
-        () => {
-          attachment.retries = 0
-        },
-        () => this.reattachSoon(attachment)
-      )
-    }, 1000 * attempt)
-    timer.unref?.()
+  /**
+   * A thread in view whose stream was lost, or could not be opened, is attached again, sooner at first, then once a
+   * minute for as long as it stays in view. A computer that is offline is attached when it is back (`nodeOnline`); one
+   * that refuses this computer is not asked again until the next use. Windows keep what they show meanwhile, told it
+   * may be out of date.
+   */
+  private retrySoon(attachment: Attachment, code?: string): void {
+    if (this.closed || attachment.dropped) return
+    const kind = code === undefined ? undefined : computerFailureKindOfCode(code)
+    const waits = kind === 'offline' || kind === 'connecting' || kind === 'denied' || kind === 'update' || kind === 'not_used'
+    if (waits || !this.focused(attachment)) {
+      this.stopRetrying(attachment)
+      this.tellFreshness(attachment)
+      return
+    }
+    if (attachment.retry) return
+    const attempt = attachment.retries ?? 0
+    attachment.retries = attempt + 1
+    attachment.retry = setTimeout(
+      () => {
+        attachment.retry = undefined
+        if (this.closed || attachment.dropped || attachment.handle || attachment.attaching) return
+        if (!this.focused(attachment)) return this.tellFreshness(attachment)
+        void this.attach(attachment).catch((error: unknown) => this.attachFailed(attachment, error))
+      },
+      Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** Math.min(attempt, 16))
+    )
+    attachment.retry.unref?.()
+    this.tellFreshness(attachment)
+  }
+
+  private stopRetrying(attachment: Attachment): void {
+    if (attachment.retry) clearTimeout(attachment.retry)
+    attachment.retry = undefined
+    if (attachment.behind) clearTimeout(attachment.behind)
+    attachment.behind = undefined
+  }
+
+  /** The stream could not be opened: what windows hold may be out of date, and it is tried again (`retrySoon`). */
+  private attachFailed(attachment: Attachment, error: unknown): void {
+    if (attachment.view.ready) attachment.stale = true
+    const code = isRecord(error) || error instanceof Error ? (error as { code?: unknown }).code : undefined
+    // An owner from before the stream API never has one: it is read whole, and not asked again.
+    if (code === 'computer_outdated') return
+    this.retrySoon(attachment, typeof code === 'string' ? code : undefined)
+  }
+
+  /**
+   * The stream looks attached but its computer no longer feeds it (it said it holds no stream for this one, or the
+   * stream stayed behind where it said it was): it is let go of here and attached again, the view kept meanwhile.
+   */
+  private reattach(attachment: Attachment): void {
+    const held = attachment.handle
+    if (!held || attachment.dropped || this.closed) return
+    attachment.handle = undefined
+    attachment.caughtUpLive = false
+    attachment.stale = true
+    this.stopRetrying(attachment)
+    held.close()
+    this.caughtUp(attachment)
+    void this.attach(attachment).catch((error: unknown) => this.attachFailed(attachment, error))
+    this.tellFreshness(attachment)
+  }
+
+  /** The view holds everything its computer had: windows are told it is current again. */
+  private confirm(attachment: Attachment): void {
+    if (attachment.replica || !attachment.handle) return
+    attachment.confirmedAt = Date.now()
+    // Only a stream that caught up resets the wait: one that opens and fails again at once keeps backing off.
+    attachment.retries = 0
+    if (!attachment.stale) return
+    attachment.stale = false
+    this.stopRetrying(attachment)
+    this.tellFreshness(attachment)
+  }
+
+  /**
+   * When the view was last known to be current: when its stream last caught up or brought a record, or, for a copy
+   * this daemon has not seen current, the newest time the copy itself names. Never now for an old copy.
+   */
+  private cachedSince(attachment: Attachment): number | undefined {
+    if (attachment.confirmedAt !== undefined) return attachment.confirmedAt
+    const state = attachment.view.read()
+    if (!state) return undefined
+    const times = [state.thread.updatedAt, state.messages.at(-1)?.timestamp]
+      .map((value) => (typeof value === 'string' ? Date.parse(value) : typeof value === 'number' ? value : NaN))
+      .filter((value) => Number.isFinite(value))
+    return times.length ? Math.max(...times) : undefined
+  }
+
+  /**
+   * Tells windows whether the thread shows a copy that may be out of date (`cached`), since when it was last known
+   * current, and whether it is being attached again (`refreshing`). Only a change is told, unless `always`.
+   */
+  private tellFreshness(attachment: Attachment, always = false): void {
+    if (attachment.dropped || this.closed) return
+    const cached = (attachment.stale === true || attachment.replica) && attachment.view.ready
+    const since = cached ? this.cachedSince(attachment) : undefined
+    const refreshing = cached && (!!attachment.retry || !!attachment.attaching) && this.focused(attachment)
+    const data = cached
+      ? { threadId: attachment.qualified, cached: true, refreshing, ...(since !== undefined ? { since } : {}) }
+      : { threadId: attachment.qualified, cached: false }
+    const told = JSON.stringify(data)
+    if (!always && told === attachment.toldFreshness) return
+    if (!cached && attachment.toldFreshness === undefined && !always) return
+    attachment.toldFreshness = told
+    this.push(attachment, { type: FRESHNESS_EVENT, data })
   }
 
   private attach(attachment: Attachment): Promise<void> {
     if (attachment.handle) return Promise.resolve()
     if (attachment.attaching) return attachment.attaching
+    // A new attempt (a retry, the computer back online, another window's read): an earlier failure no longer stands.
+    attachment.focusFailed = undefined
     const { hub, client } = this.options
+    // The hub can report the stream failed before its attach has returned: that handle is not kept.
+    let failed = false
+    let mine: Attachment['handle']
     attachment.attaching = (async () => {
       // A stream let go of a moment ago is closed on the owner first, or the close would catch the new one.
       await this.closing.get(this.key(attachment.node, attachment.threadId))
+      attachment.busy = false
       const handle = await hub.attach(
         { nodeId: attachment.node, entityId: attachment.threadId },
-        (value) => this.onUpdate(attachment, value),
-        () => {
+        (value, position) => this.onUpdate(attachment, value, position),
+        (code) => {
           // The hub detached it after an error: it is attached again shortly, and by the next use. Windows are
           // given what it brought until then.
+          if (mine === undefined) failed = true
+          else if (attachment.handle !== mine) return
           attachment.handle = undefined
+          attachment.caughtUpLive = false
+          if (code === 'rate_limited') {
+            attachment.busy = true
+            for (const wake of [...attachment.readyWaiters]) wake()
+          }
+          if (attachment.view.ready) attachment.stale = true
           this.caughtUp(attachment)
-          this.reattachSoon(attachment)
+          this.retrySoon(attachment, code)
         },
         {
           open: async () => {
@@ -328,10 +494,21 @@ export class AttachedThreads {
         if (!this.threads.has(this.key(attachment.node, attachment.threadId))) this.tellOwnerClosed(attachment)
         return
       }
+      // The hub already let it go (`failed`): its error callback has asked for another attempt.
+      if (failed) {
+        handle.close()
+        return
+      }
+      mine = handle
       attachment.handle = handle
+      if (attachment.retry) clearTimeout(attachment.retry)
+      attachment.retry = undefined
+      // It caught up before its attach returned.
+      if (attachment.caughtUpLive) this.confirm(attachment)
     })().finally(() => {
       attachment.attaching = undefined
     })
+    this.tellFreshness(attachment)
     return attachment.attaching
   }
 
@@ -339,7 +516,7 @@ export class AttachedThreads {
   async nodeOnline(node: NodeId): Promise<void> {
     for (const attachment of this.threads.values())
       if (attachment.node === node && this.focused(attachment) && !attachment.handle)
-        await this.attach(attachment).catch(() => undefined)
+        await this.attach(attachment).catch((error: unknown) => this.attachFailed(attachment, error))
   }
 
   // ------------------------------------------------------------------ the stream's records
@@ -355,19 +532,25 @@ export class AttachedThreads {
       : attachment.served
   }
 
-  private onUpdate(attachment: Attachment, update: ThreadDisplayUpdate): void {
+  private onUpdate(
+    attachment: Attachment,
+    update: ThreadDisplayUpdate,
+    position?: { epoch: number; seq: number }
+  ): void {
+    if (position) attachment.position = { epoch: position.epoch, seq: position.seq }
+    // A record that came live, after the stream caught up: the view was current a moment ago.
+    if (attachment.handle && !attachment.catching && !attachment.stale) attachment.confirmedAt = Date.now()
     if (update.kind === 'snapshot') {
       const before = this.told(attachment)
-      const resync = attachment.installed || before !== undefined
       attachment.replica = false
       attachment.served = undefined
       attachment.view.install(update.value)
-      attachment.installed = true
       attachment.markReady()
-      // The first live snapshot after a whole read or the offline copy, and any snapshot after the first (the
-      // computer restarted, or the link was lost for long), replaces what windows hold: at once, or, while the
-      // stream catches up, once it has.
-      if (resync && this.focused(attachment)) {
+      // A thread in view is given the stream's transcript as soon as it has one: the first, which a window opening
+      // the thread shows before the rest of its snapshot (agents, tasks, terminals) is read; one after a whole read or
+      // the offline copy; and any later one (the computer restarted, or the link was lost for long). At once, or,
+      // while the stream catches up, once it has.
+      if (this.focused(attachment)) {
         if (attachment.catching) attachment.catching.owed ??= before ?? { questions: [], active: false }
         else this.pushResync(attachment, before)
       }
@@ -386,6 +569,9 @@ export class AttachedThreads {
     const catching = attachment.catching && this.focused(attachment) ? attachment.catching : undefined
     const before = catching && !catching.owed ? this.told(attachment) : undefined
     const change = attachment.view.apply(type, data)
+    const registry = type === 'agents.updated' ? 'agents' : type === 'tasks.updated' ? 'tasks' : undefined
+    if (registry && isRecord(data) && Array.isArray(data[registry]))
+      (attachment.registry ??= new Map()).set(registry, { list: data[registry] as unknown[], at: ++this.registryClock })
     // A thread nobody has in view forwards only settled records, never the notes.
     if (note && !this.focused(attachment)) return
     const events = this.translate(attachment, type, data, change)
@@ -404,6 +590,7 @@ export class AttachedThreads {
 
   /** The stream starts to replay what it has to catch up (`caught` false), or has caught up (true). */
   private onCatchUp(attachment: Attachment, caught: boolean): void {
+    attachment.caughtUpLive = caught
     if (!caught) {
       if (attachment.catching || this.closed || attachment.dropped) return
       let finish!: () => void
@@ -416,6 +603,8 @@ export class AttachedThreads {
       return
     }
     this.caughtUp(attachment)
+    // Caught up with the owner: the view is current.
+    this.confirm(attachment)
   }
 
   /** The stream has caught up, or windows stopped waiting for it: they are given what it brought, in one step. */
@@ -469,8 +658,9 @@ export class AttachedThreads {
               {
                 type,
                 data: qualified(type, {
-                  messages: data.messages,
-                  ...(data.replace ? { replace: true } : {})
+                  messages: change?.messages ?? data.messages,
+                  ...(data.replace ? { replace: true } : {}),
+                  ...(data.partial === true ? { partial: true } : {})
                 })
               }
             ]
@@ -507,6 +697,10 @@ export class AttachedThreads {
       case 'thread.title-generation-failed':
       case 'steer.now':
         return [{ type, data: qualified(type, isRecord(data) ? { threadId: owner, ...data } : data) }]
+      // The whole picture, with the thread's id qualified; one too large to send says only that it changed
+      // (`omitted`), and the window reads it again.
+      case 'thread.backgroundWork':
+        return isRecord(data) ? [{ type, data: qualified(type, { ...data, threadId: owner }) }] : []
       // The thread's row is a row of the merged lists: it is updated there, and windows hear it as `threads.updated`.
       case 'thread.metadata':
         if (isRecord(data) && isRecord(data.thread)) this.options.onMetadata?.(attachment.node, data.thread)
@@ -527,7 +721,16 @@ export class AttachedThreads {
     const owner = attachment.threadId
     this.push(attachment, {
       type: 'thread.messages',
-      data: qualifyRoutedEvent('thread.messages', { messages: state.messages, replace: true }, context)
+      // A long thread's older part is still there to load: the window keeps its "Load earlier messages".
+      data: qualifyRoutedEvent(
+        'thread.messages',
+        {
+          messages: state.messages,
+          replace: true,
+          ...(state.earlier !== undefined ? { earlier: state.earlier } : {})
+        },
+        context
+      )
     })
     this.push(attachment, {
       type: 'queue.updated',
@@ -572,13 +775,21 @@ export class AttachedThreads {
    * the view the stream feeds; a routed read adds what the stream does not carry (agents, tasks,
    * terminals, claimed messages, activity). A computer that cannot be reached answers from the copy
    * of the stream kept on disk, marked as such.
+   *
+   * `lease`: the connection reading it. A window opening a thread holds it first (`focus`); when that attempt to
+   * attach failed, this read takes its failure rather than trying again at once.
    */
-  async snapshot(node: NodeId, threadId: string, qualified: string): Promise<unknown> {
+  async snapshot(node: NodeId, threadId: string, qualified: string, lease?: string): Promise<unknown> {
     const attachment = this.obtain(node, threadId)
     this.touch(attachment)
     let online = true
     let streamed = true
+    // Why the computer could not be reached, in its own words (offline, not sharing, needs an update, did not answer).
+    let unreached: DomainRpcError | undefined
+    const failed = lease !== undefined && attachment.focusFailed?.has(lease) ? { error: attachment.focusFailed.get(lease) } : undefined
+    if (failed) attachment.focusFailed!.delete(lease!)
     try {
+      if (failed && !attachment.handle && !attachment.attaching) throw failed.error
       await this.attach(attachment)
       await this.waitReady(attachment)
       // The first view is the newest: what the stream replays to catch up is in it, not sent after it. A slow one
@@ -589,19 +800,23 @@ export class AttachedThreads {
         // An owner from before the stream API still has the whole read.
         streamed = false
       } else {
-        if (error instanceof DomainRpcError && error.code !== 'computer_offline' && error.code !== 'attach_timeout')
+        // Whatever windows are given now may be out of date: they are told, and the stream is tried again.
+        this.attachFailed(attachment, error)
+        if (error instanceof DomainRpcError && !isUnreachedCode(error.code) && error.code !== 'attach_timeout')
           throw error
+        if (error instanceof DomainRpcError && isUnreachedCode(error.code)) unreached = error
         online =
-          !(error instanceof DomainRpcError && error.code === 'computer_offline') &&
-          !(error instanceof NetError && ['peer_offline', 'route_unreachable'].includes(error.code))
+          !unreached && !(error instanceof NetError && ['peer_offline', 'route_unreachable'].includes(error.code))
         if (!attachment.view.ready) await this.fromReplica(attachment)
       }
     }
     if (!attachment.view.ready || !streamed) {
-      if (!online) throw computerOffline(this.options.computer(node))
+      if (!online) throw unreached ?? computerOffline(this.options.computer(node))
       return this.wholeRead(attachment, node, threadId)
     }
     let extras: Json = {}
+    // Agents and tasks the stream brings from here on are newer than the owner's answer, which may have been read first.
+    const asked = this.registryClock
     if (online) {
       try {
         // Asked once the stream has caught up, so it is never older than what the stream already said.
@@ -611,9 +826,10 @@ export class AttachedThreads {
         if (error instanceof DomainRpcError && error.code === 'computer_outdated')
           // This owner's snapshot has no way to leave the transcript out: it is read whole.
           return this.wholeRead(attachment, node, threadId)
-        if (!(error instanceof DomainRpcError && error.code === 'computer_offline')) throw error
+        if (!(error instanceof DomainRpcError && isUnreachedCode(error.code))) throw error
         online = false
       }
+      if (online) this.checkFed(attachment, extras.streamHead)
     }
     // Read after the extras, so the transcript and the queue are never older than what the extras say.
     const state = attachment.view.read()!
@@ -640,8 +856,8 @@ export class AttachedThreads {
       ...(state.earlier !== undefined ? { earlier: state.earlier } : {}),
       queue: state.queue,
       claimed,
-      agents: extras.agents ?? [],
-      tasks: extras.tasks ?? [],
+      agents: this.newerRegistry(attachment, 'agents', asked) ?? extras.agents ?? [],
+      tasks: this.newerRegistry(attachment, 'tasks', asked) ?? extras.tasks ?? [],
       ptys: extras.ptys ?? [],
       activity,
       pendingQuestions: state.pendingQuestions,
@@ -653,10 +869,50 @@ export class AttachedThreads {
       revision: attachment.revision || this.sequence()
     }
     const result = qualifyRoutedResult('thread.snapshot', body, this.context(node)) as Json
+    // A window that reads the thread is told whether what it shows may be out of date, a current copy too: it may hold
+    // a cached one from before this daemon started, or have missed the event that cleared it.
+    this.tellFreshness(attachment, attachment.stale === true || (online && !!attachment.handle && !attachment.replica))
     return {
       ...result,
       ...(online && !attachment.replica ? {} : { offline: { node, name: this.options.computer(node).name } })
     }
+  }
+
+  /** The agents or tasks the stream brought after `asked`, which an answer read before them must not replace. */
+  private newerRegistry(attachment: Attachment, kind: 'agents' | 'tasks', asked: number): unknown[] | undefined {
+    const seen = attachment.registry?.get(kind)
+    return seen && seen.at > asked ? seen.list : undefined
+  }
+
+  /**
+   * Whether the stream is still fed, from where its computer said it was (`streamHead`) as it answered the snapshot:
+   * a computer that says where its streams are but names none for this one, or another stream, no longer feeds this
+   * one; a stream behind where it was said to be must reach it within `BEHIND_MS`. Otherwise the view is current.
+   */
+  private checkFed(attachment: Attachment, head: unknown): void {
+    const held = attachment.handle
+    if (!held || attachment.replica || attachment.catching) return
+    const said =
+      isRecord(head) && typeof head.stream === 'string' && Number.isSafeInteger(head.epoch) && Number.isSafeInteger(head.seq)
+        ? { stream: head.stream, epoch: head.epoch as number, seq: head.seq as number }
+        : undefined
+    if (said) this.headsSeen.add(attachment.node)
+    if (!said) {
+      if (this.headsSeen.has(attachment.node)) this.reattach(attachment)
+      return
+    }
+    if (said.stream !== held.descriptor.id) return this.reattach(attachment)
+    const behind = (): boolean => {
+      const at = attachment.position
+      return !at || at.epoch < said.epoch || (at.epoch === said.epoch && at.seq < said.seq)
+    }
+    if (!behind()) return this.confirm(attachment)
+    if (attachment.behind) return
+    attachment.behind = setTimeout(() => {
+      attachment.behind = undefined
+      if (attachment.handle === held && behind()) this.reattach(attachment)
+    }, BEHIND_MS)
+    attachment.behind.unref?.()
   }
 
   /** The whole snapshot, read from the owner, for when the stream cannot give the transcript. */
@@ -689,7 +945,11 @@ export class AttachedThreads {
 
   private async waitReady(attachment: Attachment): Promise<void> {
     if (attachment.view.ready) return
+    const busy = (): unknown =>
+      translateNetError(new NetError('rate_limited'), this.options.computer(attachment.node), 'thread.snapshot')
+    if (attachment.busy) throw busy()
     let timer: ReturnType<typeof setTimeout> | undefined
+    let wake: (() => void) | undefined
     try {
       await Promise.race([
         attachment.ready,
@@ -698,10 +958,14 @@ export class AttachedThreads {
             () => reject(new DomainRpcError('attach_timeout', 'The thread did not arrive in time.')),
             READY_MS
           )
+          // The computer had no place for the stream: busy now, not after READY_MS.
+          wake = () => reject(busy())
+          attachment.readyWaiters.add(wake)
         })
       ])
     } finally {
       if (timer) clearTimeout(timer)
+      if (wake) attachment.readyWaiters.delete(wake)
     }
   }
 
@@ -723,6 +987,7 @@ export class AttachedThreads {
     if (!found || !view.ready || attachment.view.ready) return
     attachment.view = view
     attachment.replica = true
+    attachment.stale = true
     const read = view.read()!
     attachment.served = {
       questions: read.pendingQuestions.map((row) => String(row.requestId)),

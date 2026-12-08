@@ -17,7 +17,9 @@ import {
   pickerIdFor,
   pickerOffers,
   pickerProviders,
+  providerInstanceBadges,
   showsContextGauge,
+  snapshotInstanceInfo,
   sortInstances,
   useProviderSnapshotsStore
 } from '../src/renderer/lib/providerSnapshots'
@@ -58,7 +60,7 @@ describe('composer picker from snapshots', () => {
       models: [{ id: 'claude-opus-4', label: 'Claude Opus 4', speed: 'fast' }],
       status: { headline: 'Signed in · Max plan', tone: 'ready' }
     })
-    expect(providers[0].caps?.planMode).toBe(true)
+    expect(providers[0].caps?.childPolicy).toBe('enforced')
   })
 
   it('leaves out a default agent that is signed out, but keeps a model API that needs attention', () => {
@@ -111,6 +113,39 @@ describe('composer picker from snapshots', () => {
   it('never offers the locked "Claude for bots" entry, which runs bot turns only', () => {
     const runner = snapshot({ instanceId: 'claude:bots', displayName: 'Claude for bots', builtIn: false, models: { entries: claudeModels, source: 'live' }, config: { home: 'private', args: [], env: {}, profile: 'locked' } })
     expect(pickerProviders([snapshot({ models: { entries: claudeModels, source: 'live' } }), runner], []).map((entry) => entry.instanceId)).toEqual(['claude'])
+  })
+
+  it('computes matching picker and snapshot badges for accounts sharing a logo', () => {
+    const agyModels = [model('gemini-4-neon', { label: 'Gemini 4 Neon' })]
+    const primary = snapshot({ instanceId: 'antigravity', driver: 'antigravity', displayName: 'Antigravity', builtIn: true, models: { entries: agyModels, source: 'live' } })
+    const work = snapshot({ instanceId: 'antigravity:work', driver: 'antigravity', displayName: 'Antigravity Work', builtIn: false, models: { entries: agyModels, source: 'live' } })
+
+    const providers = pickerProviders([primary, work], [])
+    const pickerBadges = providerInstanceBadges(providers)
+    expect(pickerBadges.get('antigravity')).toBeUndefined()
+    expect(pickerBadges.get('antigravity:work')).toBe('W')
+
+    const activeInfo = snapshotInstanceInfo([primary, work])
+    expect(activeInfo.get('antigravity')).toEqual({ label: 'Antigravity' })
+    expect(activeInfo.get('antigravity:work')).toEqual({ label: 'Antigravity Work', badge: 'W' })
+
+    // When the built-in account is signed out, the only active account gets no badge (matching the picker).
+    const signedOutPrimary = { ...primary, auth: { state: 'signed_out' as const } }
+    expect(snapshotInstanceInfo([signedOutPrimary, work]).get('antigravity:work')).toEqual({ label: 'Antigravity Work' })
+
+    // When the second account is disabled, it still keeps its badge for older threads without badging the active primary.
+    const disabledWork = { ...work, enabled: { device: false, effective: false, setBy: 'device' as const } }
+    const withDisabled = snapshotInstanceInfo([primary, disabledWork])
+    expect(withDisabled.get('antigravity')).toEqual({ label: 'Antigravity' })
+    expect(withDisabled.get('antigravity:work')).toEqual({ label: 'Antigravity Work', badge: 'W' })
+
+    // Locked bot runners never badge user instances.
+    const claudePrimary = snapshot({ instanceId: 'claude', driver: 'claude', displayName: 'Claude Code', builtIn: true, models: { entries: claudeModels, source: 'live' } })
+    const botRunner = snapshot({ instanceId: 'claude:bots', driver: 'claude', displayName: 'Claude for bots', builtIn: false, models: { entries: claudeModels, source: 'live' }, config: { home: 'private', args: [], env: {}, profile: 'locked' } })
+    const withLocked = snapshotInstanceInfo([botRunner, claudePrimary])
+    expect(withLocked.get('claude')).toEqual({ label: 'Claude Code' })
+    expect(withLocked.get('claude-subscription')).toEqual({ label: 'Claude Code' })
+    expect(withLocked.get('claude:bots')).toBeUndefined()
   })
 
   it('orders providers as Settings does: Claude Code and its accounts, Codex, Antigravity, then APIs by name (D8)', () => {

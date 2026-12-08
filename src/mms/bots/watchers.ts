@@ -21,9 +21,9 @@ import {
 
 /** How long a watcher runs unless the bot says otherwise, and the most it may. */
 export const DEFAULT_WATCHER_MINUTES = 60
-export const MAX_WATCHER_MINUTES = 6 * 60
+export const MAX_WATCHER_MINUTES = 7 * 24 * 60
 /** Most characters of the command and the match. */
-export const MAX_WATCHER_COMMAND_CHARS = 2_000
+export { MAX_WATCHER_COMMAND_CHARS } from '../../shared/bots/personal/wakes'
 export const MAX_WATCHER_MATCH_CHARS = MAX_MATCH_CHARS
 /** All of a command's output the bot can read (`watch_list` with its id): its last characters. */
 export const WATCHER_OUTPUT_CHARS = JOB_OUTPUT_CHARS
@@ -51,6 +51,10 @@ export interface WatcherSpec {
   cwd: string
   /** Its whole environment (`lockedEnv`): nothing else is taken from Mousse's own. */
   env: NodeJS.ProcessEnv
+  /** The program that runs `command` in the bot's sandbox (`mousseHeldSpawn`); absent: a shell, as the owner's own. */
+  program?: { file: string; args: readonly string[] }
+  /** It runs in the bot's sandbox, so a failed start of the sandbox is told apart from the command's own end. Absent: `program` says it. */
+  held?: boolean
 }
 
 export interface WatcherView {
@@ -83,7 +87,7 @@ export interface BotWatchersDeps {
   onEnd(spec: WatcherSpec, end: WatcherEnd, tail: string): void
   /** The shared background jobs; tests and a lone engine get their own. */
   jobs?: BackgroundJobService
-  spawn?: (command: string, options: SpawnOptions) => ChildProcess
+  spawn?: (command: string, options: SpawnOptions, args?: readonly string[]) => ChildProcess
   now?: () => number
   setTimer?: (fn: () => void, ms: number) => { clear(): void }
   /** Signals a command's tree (tests); default its process group on macOS and Linux, its tree on Windows. */
@@ -171,6 +175,7 @@ export class BotWatchers {
         kind: 'watcher',
         label: spec.title,
         command: spec.command,
+        ...(spec.program ? { program: spec.program } : {}),
         cwd: spec.cwd,
         env: spec.env,
         ...(spec.match ? { match: spec.match } : {}),

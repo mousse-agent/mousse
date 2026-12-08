@@ -16,6 +16,7 @@ import type { EffectiveAgentGrants } from '../../src/shared/agents/types'
 import { appTurn } from '../run/appToolsFixture'
 import { harness, script, setup } from './piRpcEngineFixture'
 import type { RecordedRequest } from './piRpcFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 // PR 4 unit 4h: the user's own MCP servers reach Pi's agent through Mousse's MCP server
 // (`userMcp: 'proxy'`), as they reached the deleted loop. On the real pinned Pi child, Mousse's
@@ -107,7 +108,7 @@ async function run(options: { definition?: (project: string) => DefinitionAuthor
     const call = JSON.parse(raw) as { id: string; params: { name: string; arguments: Record<string, unknown> } }
     const { clientRequestId, ...args } = call.params.arguments
     const outcome = await registry.call(call.params.name, args, {
-      credential: { threadId: 't1', runId: 'r1', provider: 'pi', modeCeiling: 'default', binding: 'per_call', current: () => true },
+      credential: { threadId: 't1', runId: 'r1', provider: 'pi', binding: 'per_call', current: () => true },
       toolCallId: `mcp:${String(clientRequestId)}`,
       signal: new AbortController().signal
     }).catch((error: unknown) => ({ text: error instanceof Error ? error.message : String(error), isError: true }))
@@ -131,7 +132,7 @@ async function run(options: { definition?: (project: string) => DefinitionAuthor
 
 /** A bot's authority holding `granted` (`<server>::<tool>`), whose turn was offered GitHub's search_issues; `checks` records what its gate asked. */
 function botWith(granted: Array<`${string}::${string}`>) {
-  const base = createBotAuthority({
+  const base = createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1', role: 'activation',
     permissions: { tools: [], appTools: [], mcp: granted, skills: [], workspace: null },
     waiting: () => false, counters: new RunCounters(),

@@ -35,7 +35,7 @@ Until #1197 all of the first column sat behind an agent access level that was `l
 6. **The owner trusts no number the caller sends.** Mode and hop count from the caller only narrow further. The owner enforces its own limits (§6).
 7. **The sender is told when the other thread settles, if it asked.** Waiting on demand alone leaves results unread: in a week of Codex logs, 31 of 31 parents that were idle when a child finished were never woken (openai/codex #46120); T3 Code hit the same (#23399).
 8. **Labels come from the stored sender, never from reading message text.**
-9. **Chains are bounded.** A thread another device started cannot start work on a third computer. Agent messages in a row are capped at three, and so are thread creations per run and launched threads working at once. Since #1197 a launched thread's agents are no longer held to reading: they can start and message threads too, within those caps.
+9. **Chains are bounded.** A thread another device started can work back on that device, and on a third computer only when the person on its computer turns on "Threads started from other devices". Agent messages in a row are capped at three, and so are thread creations per run and launched threads working at once. Since #1197 a launched thread's agents are no longer held to reading: they can start and message threads too, within those caps.
 10. **Agents may start, read and message other threads without a visit to Settings.** Done by #1197, which removed the access level instead of raising its default.
 11. **On another computer an agent's work runs at the agent's own mode, narrowed only by the limit that computer set for this one.** No fixed mode caps it. Full access is used there when that computer allows this one Full access, and not otherwise.
 
@@ -48,7 +48,7 @@ Stored shape. `agentMessageText` returns, with the text, the length of the heade
 - `body?: {head, tail}`: those two lengths. The agent's own words are `content.slice(head, content.length - tail)`. Start and end positions would not survive: when another computer reads a thread, the router re-encodes references inside the text, which shifts positions, but it never touches the header or the closing line.
 - `title?`: the sender's title when it sent, for a sender that is later deleted.
 
-Every path that builds an envelope sets them: `thread_send`, `thread_steer`, a steer handed back and queued again, `queue_enqueue` and `queue_edit` on another thread, and a launch's first message. The stored content keeps the envelope, so everything that feeds a model (the provider, `thread_read`, the phone, the CLI) is unchanged.
+Every path that builds an envelope sets them: `thread_send`, `thread_steer`, a steer handed back and queued again, `queue_enqueue` and `queue_update op: edit` on another thread, and a launch's first message. The stored content keeps the envelope, so everything that feeds a model (the provider, `thread_read`, the phone, the CLI) is unchanged.
 
 Display:
 
@@ -117,7 +117,7 @@ Stored sender for a message from another computer: `origin.from {node, thread, r
 
 ### 4.4 Starting a thread on another computer
 
-`thread_create` takes `computer` (a name from `list_computers`) and, to choose among several checkouts, a project id of that computer.
+`thread_create` takes `computer` (a name from `computer_list`) and, to choose among several checkouts, a project id of that computer.
 
 1. Local checks: "Let agents work on your other devices" is on and the computer is ticked (the existing `agentAccess.remoteSubagents` key and list, reworded; off and empty by default, read at every call); the caller is not a private thread and was not itself started from another device; caps and hops.
 2. Project: `projects.match` (a root commit and a remote in common). No strong match, or several, refuses with the candidates and their ids. Nothing is cloned (#484).
@@ -142,7 +142,7 @@ Remote subagents keep working with an older far computer exactly as today. They 
 - **Stop.** A person's Stop on a launcher also stops the threads it launched on other computers: `orchestrator.abort` with the key, where the owner stops only runs this device's agents started and leaves a thread a person took over. A stop that could not be delivered is kept, survives a restart and is sent when the link returns; until then the launcher says the other run may still be going. Deleting or expiring a launcher stops that work and deletes nothing there.
 - **Blocked or switched off.** The owner's clean-up for a blocked device covers agent work because marked sends write `sentFrom`. `blocked` is final for the caller. Bridge off is retried, with a deadline.
 - **Approvals.** A launched thread's question or approval waits on its own computer and shows in this computer's windows through the existing view of that thread. No agent answers an approval on another computer. The settle notice and `needsInput` tell the launcher, so nothing waits unseen (in the Codex app a child's approval still shows only in the child, openai/codex #22361).
-- **Reachability.** A computer is reachable, offline, not shared, outdated or not allowed, and a refusal names which, with the computer's name, taken from its last answer and never from a cached state. A thread id of another computer never answers a bare not-found. Every call has a connect deadline separate from its own (T3 Code hung for five minutes on a stalled handshake while the link showed reachable, #28876). Listings ask every computer in parallel and name the ones not searched. One failed attempt is retried once, a second later, before a computer is called offline.
+- **Reachability.** A computer is reachable, offline, not shared, outdated or not allowed, and a refusal names which, with the computer's name, taken from its last answer and never from a cached state. A thread id of another computer never answers a bare not-found. Every call goes through the routed client, which alone decides whether it goes (the computer's one status: connecting is waited for within `connectWaitMs`, offline is refused at once) and owns its deadlines and its retry after a lost link; no caller probes or retries on its own. Listings ask every computer in parallel and name the ones not searched.
 
 ### 4.7 Defaults and settings
 

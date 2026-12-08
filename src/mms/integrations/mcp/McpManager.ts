@@ -13,6 +13,7 @@ import { mousseVersion } from '../../appVersion'
 import type { SettingsStore } from '../../settings/SettingsStore'
 import { McpRegistry } from './McpRegistry'
 import { allocateProviderToolName } from './toolNames'
+import { currentDesktopVariables } from '../../harness/graphicalSession'
 import {
   ensureMcpOAuthAuthorized,
   FileMcpOAuthProvider,
@@ -105,12 +106,6 @@ export interface McpCallOptions {
   signIn?: false
   /** Internal held-call certainty: distinguish failure before transport dispatch. */
   trackDispatch?: true
-  /**
-   * Runs synchronously once the call's setup is done (its authorization read, its connection), right before the request
-   * is sent to the server; a throw refuses the call, and the caller gets that error as thrown. What the caller may do can
-   * change while the call connects: this is where it is read last.
-   */
-  beforeDispatch?: () => void
 }
 
 /** One enabled server's tools (`getEnabledToolsByServer`). */
@@ -587,7 +582,6 @@ export class McpManager {
       if (signal?.aborted) throw Object.assign(new Error('MCP call cancelled before dispatch.'), { category: 'cancelled' })
       expected.assertDispatchActive?.()
     }
-    options?.beforeDispatch?.()
     const timeoutMs = options?.timeoutMs ?? CALL_TOOL_TIMEOUT_MS
     connection.inFlight += 1
     try {
@@ -1226,7 +1220,13 @@ export class McpManager {
         args: server.args ?? [],
         env,
         cwd: server.cwd,
-        signal: abort
+        signal: abort,
+        // A display variable the server's settings name, even empty, stays as they say.
+        desktop: async () => {
+          const desktop = await currentDesktopVariables()
+          for (const name of Object.keys(server.env ?? {})) delete desktop[name]
+          return desktop
+        }
       })
       transport.stderr.on('data', (chunk) => {
         stderrLines.push(redactSensitiveText(String(chunk).slice(0, 4_000)))

@@ -170,9 +170,9 @@ html[data-theme='high-contrast'] :is(.settings-page, .settings-scope) {
 
 /* ---------- Nav ---------- */
 .settings-nav {
-  flex: 0 0 216px;
-  width: 216px;
-  padding: var(--space-12) var(--space-8);
+  flex: 0 0 264px;
+  width: 264px;
+  padding: var(--space-16) var(--space-32);
   border-right: 1px solid var(--ui-line);
   overflow-y: auto;
   display: flex;
@@ -185,6 +185,8 @@ html[data-theme='high-contrast'] :is(.settings-page, .settings-scope) {
   position: relative;
   display: flex;
   align-items: center;
+  /* The nav scrolls when its rows overflow; without this the field squeezes down to its text. */
+  flex-shrink: 0;
   margin-bottom: var(--space-8);
 }
 
@@ -686,15 +688,20 @@ html[data-theme='high-contrast'] .settings-title-icon-btn {
   width: 72px;
 }
 
+/* Every control has one height, radius and text size (UI rule 55), also outside a settings group.
+   Buttons take the select's soft fill, so a button beside a select reads as the same set, not hollow. */
 .settings-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-4);
   padding: 0 var(--space-12);
+  height: var(--settings-control-h);
   border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-control-radius);
+  font-size: var(--settings-fs-small);
   color: var(--text-primary);
-  background: transparent;
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
   white-space: nowrap;
 }
 
@@ -874,18 +881,6 @@ html[data-theme='high-contrast'] .settings-seg button.on {
 .agent-access-cap-level {
   flex-shrink: 0;
   color: var(--text-primary);
-}
-
-/* Agents → Context → Cache time: each entry's time, then Change where it has a switch. */
-.agents-cache-times .agent-access-cap {
-  align-items: center;
-}
-
-.agents-cache-time {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-12);
-  flex-shrink: 0;
 }
 
 /* A quiet tag after a row title, e.g. "Experimental". */
@@ -1337,14 +1332,15 @@ button.theme-card:disabled {
     var(--ui-line-strong) var(--fill, 50%));
 }
 
-/* While the dim is adjusted (WallpaperRows), Settings steps aside so the chat and
-   its wallpaper show; only the dim row stays, on a solid card. The shadow spread
-   draws the card without moving the knob under the pointer. */
+/* While the dim is adjusted (WallpaperRows), Settings steps aside for the
+   wallpaper preview (ChatWallpaper on="preview"), drawn on a solid base so the dim
+   never shows the window behind; only the dim row stays, on a solid card. The
+   shadow spread draws the card without moving the knob under the pointer. */
 html[data-settings-peek] .settings-page {
   visibility: hidden;
 }
 
-html[data-settings-peek] .app[data-overlay-active='true'],
+html[data-settings-peek] .settings-page .wallpaper-preview,
 html[data-settings-peek] .settings-page .wallpaper-dim-row {
   visibility: visible;
 }
@@ -1917,6 +1913,11 @@ html[data-theme='high-contrast'] .notification-channel.on {
   color: var(--text-secondary);
 }
 
+/* Settings → General → You: a name that was not saved, in place of the row's description. */
+.owner-name-error {
+  color: var(--danger);
+}
+
 .agent-job-limit-error {
   margin: 0;
   font-size: 12px;
@@ -1943,4 +1944,20 @@ html[data-theme='high-contrast'] .notification-channel.on {
   font-weight: 400;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Settings › Pill › Bot for the pill: each bot with its still face, as in the Threads filter. */
+.pill-bot-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.pill-bot-face {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
 }

@@ -29,8 +29,8 @@ describe('parseBotCommand', () => {
     ['/forget history', { kind: 'forget', history: true }],
     ['/forget   History', { kind: 'forget', history: true }],
     ['/forget everything', { kind: 'invalid', text: 'Use /forget or /forget history.' }],
-    ['/xyz', { kind: 'unknown', name: 'xyz' }],
-    ['/xyz do the thing', { kind: 'unknown', name: 'xyz' }],
+    ['/xyz', null],
+    ['/xyz do the thing', null],
     ['/model', { kind: 'model-list' }],
     ['/model work', { kind: 'invalid', text: 'Use /model <slot> <model> [description], or /model <slot> off.' }],
     ['/model talk claude:opus-5.5', { kind: 'model-set', slot: 'talk', model: 'claude:opus-5.5' }],
@@ -60,7 +60,7 @@ const labels = (input: string, context: BotCommandContext = {}) => botCommandSug
 describe('botCommandSuggestions', () => {
   it('lists every command for a lone slash, each with its action, and narrows as the owner types', () => {
     const all = botCommandSuggestions('/')
-    expect(all.map((row) => row.label)).toEqual(['/clear', '/stop', '/status', '/pause', '/resume', '/memory', '/forget', '/forget history', '/reset', '/model'])
+    expect(all.map((row) => row.label)).toEqual(['/clear', '/stop', '/status', '/pause', '/resume', '/memory', '/forget', '/forget history', '/reset', '/model', '/secform [n]'])
     expect(all.every((row) => row.description.length > 0)).toBe(true)
     expect(labels('/st')).toEqual(['/stop', '/status'])
     expect(labels('/FOR')).toEqual(['/forget', '/forget history'])
@@ -173,5 +173,21 @@ describe('withNotes', () => {
       { id: 'n2', at: '2026-11-15T09:20:00.000Z', text: 'Nope', error: true }
     ])
     expect(merged.map((row) => (row.kind === 'system' ? [row.id, row.note ?? null] : null))).toEqual([['a', null], ['n1', 'info'], ['b', null], ['n2', 'error']])
+  })
+})
+
+describe('/secform in a bot chat', () => {
+  it('opens the form, never goes to the bot, and is no setup command', () => {
+    expect(parseBotCommand('/secform for email and password')).toEqual({ kind: 'secform', fields: [
+      { label: 'Email', name: 'EMAIL', masked: false },
+      { label: 'Password', name: 'PASSWORD', masked: true }
+    ] })
+    expect(parseBotCommand('/secform')).toMatchObject({ kind: 'secform', fields: [{ name: '' }] })
+  })
+
+  it('keeps its row while its fields are typed; Enter on it runs what the box holds', () => {
+    expect(botCommandSuggestions('/sec').map((row) => row.label)).toEqual(['/secform [n]'])
+    const [row] = botCommandSuggestions('/secform 2')
+    expect(row).toMatchObject({ label: '/secform [n]', description: 'Opens a form with 2 fields', fill: '/secform 2', complete: true })
   })
 })

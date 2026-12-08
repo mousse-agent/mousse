@@ -15,6 +15,7 @@ import { existsSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { ProfileDatabase } from '../db/ProfileDatabase'
 import type { Row } from '../db/rows'
+import { JOINED_SEND_COMMAND } from '../AgentChains'
 import { TERMINAL_RUN_STATUSES } from '../types'
 
 export interface FsckFinding {
@@ -73,6 +74,7 @@ export class RunFsck {
       ...danglingActiveAttempts(db),
       ...eventSequenceFindings(db),
       ...receiptsForUnknownRuns(db),
+      ...joinedSendsWithoutCopy(db),
       ...multipleActiveRuns(db),
       ...(db.userVersion() >= 10 ? [...pausedRunsWithLiveAttempt(db), ...pausedRunsWithoutTimer(db)] : [])
     ]
@@ -282,7 +284,7 @@ function receiptsForUnknownRuns(db: ProfileDatabase): FsckFinding[] {
   const rows = db
     .statement(
       `SELECT client_request_id, thread_id, command_kind, result FROM receipts
-       WHERE status = 'accepted' AND command_kind <> 'thread_create' ORDER BY created_at, client_request_id`
+       WHERE status = 'accepted' AND command_kind NOT IN ('thread_create', 'thread_address', 'schedule_delete', '${JOINED_SEND_COMMAND}') ORDER BY created_at, client_request_id`
     )
     .all()
   const exists = db.statement('SELECT 1 AS found FROM runs WHERE run_id = ?')
@@ -305,6 +307,39 @@ function receiptsForUnknownRuns(db: ProfileDatabase): FsckFinding[] {
           runId: runId ?? null
         }
       })
+  }
+  return findings
+}
+
+/**
+ * A repeat that joined the first copy of its message (`JOINED_SEND_COMMAND`, issue #2044) names that copy's key, not a
+ * run: the copy is an accepted send to the same thread whose run exists, or a held message to it (which has no run
+ * until Continue, and none after Stop).
+ */
+function joinedSendsWithoutCopy(db: ProfileDatabase): FsckFinding[] {
+  const rows = db
+    .statement(`SELECT client_request_id, thread_id, result FROM receipts WHERE status = 'accepted' AND command_kind = ? ORDER BY created_at, client_request_id`)
+    .all(JOINED_SEND_COMMAND)
+  if (!rows.length) return []
+  const send = db.statement(`SELECT 1 AS found FROM receipts r JOIN runs ON runs.run_id = json_extract(r.result, '$.runId')
+    WHERE r.client_request_id = ? AND r.thread_id = ? AND r.status = 'accepted' AND r.command_kind = 'send'`)
+  const holds = db.statement("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'agent_chain_holds'").get()
+  const hold = holds ? db.statement('SELECT 1 AS found FROM agent_chain_holds WHERE request_key = ? AND target_thread_id = ?') : undefined
+  const findings: FsckFinding[] = []
+  for (const row of rows) {
+    let joinedKey: unknown
+    try {
+      joinedKey = typeof row.result === 'string' ? (JSON.parse(row.result) as Row)?.joinedKey : undefined
+    } catch {
+      joinedKey = undefined
+    }
+    if (typeof joinedKey === 'string' && (send.get(joinedKey, row.thread_id) || hold?.get(joinedKey, row.thread_id))) continue
+    findings.push({
+      code: 'joined_send_unknown_copy',
+      severity: 'error',
+      message: `Accepted receipt ${String(row.client_request_id)} joined ${String(joinedKey)}, which is no send or held message to thread ${String(row.thread_id)}.`,
+      details: { clientRequestId: row.client_request_id, threadId: row.thread_id, joinedKey: joinedKey ?? null }
+    })
   }
   return findings
 }

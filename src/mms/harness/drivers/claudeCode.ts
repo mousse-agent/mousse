@@ -1,5 +1,5 @@
-import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { InstallOwner } from '../../../shared/harness/status'
 import type { HarnessCaps } from '../../../shared/harness/types'
 import type { ResolvedSettings } from '@anthropic-ai/claude-agent-sdk'
@@ -27,21 +27,26 @@ import {
   entryBaseUrl,
   type ClaudeApiKeyChecker
 } from '../claude/apiKey'
-import { cliNames, findOnPath, lockedEnv, ownedLaunchEnv, ownedUserEnv } from '../env'
-import { CLAUDE_LOCKED_PROFILE, CLAUDE_MANAGED_POLICY_REFUSAL, CLAUDE_NATIVE_TOOLS, claudeLockedCaps, claudeLockedHoldsBots, claudeSandboxFact } from '../claude/locked'
+import { cliNames, lockedEnv, ownedLaunchEnv, ownedUserEnv } from '../env'
+import { CLAUDE_LOCKED_PROFILE, CLAUDE_MANAGED_POLICY_REFUSAL, CLAUDE_NATIVE_TOOLS, claudeLockedCaps, claudeLockedHoldsBots } from '../claude/locked'
+import { claudeSandboxSupport } from '../../bots/sandbox/claudeSupport'
+import { sharedBotConnectProxy } from '../../bots/sandbox/connectProxy'
 import { readClaudeManagedPolicy, remoteSettingsHoldPolicy, type ManagedPolicyReadInput } from '../claude/managedPolicy'
-import { CLAUDE_LOCKED_TOOLS_ITEMS, compatibilityFields, CONTAINMENT_EVIDENCE, hasContainmentEvidence, type ContainmentEvidence } from '../compatibility'
+import { CLAUDE_LOCKED_TOOLS_ITEMS, CONTAINMENT_EVIDENCE, hasContainmentEvidence, type ContainmentEvidence } from '../containmentEvidence'
 import { CLAUDE_INSTANCE_ID } from '../../../shared/providerInstances'
-import { compareVersions, decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type InstanceConfig } from '../driver'
+import { compareVersions, decodeInstanceConfig, installableVersion, packageVersionCommand, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type InstanceConfig } from '../driver'
 import { ownedHomeProblem } from '../ownedHome'
 import { ptyAvailable, redactSignIn, runInPty, terminalText, transcriptLinks, type PtyRun, type PtySpawn } from '../pty'
 import { runHarness } from '../spawn'
 import { InstanceVault } from '../vault'
 import { ALL_MIRROR_FIELDS, SIGN_OUT_MIRROR_FIELDS } from '../vendorMirror'
+import { claudeFacts } from '../oneShot/routes'
+import type { OneShotRouteDecision } from '../oneShot/route'
+import { managedSettingsPaths } from '../vendors/claude/accountSubject'
+import { claudeSettingsFile } from '../vendors/claude/claudeSettingsFile'
 
 export const CLAUDE_CODE_CAPS: HarnessCaps = Object.freeze({
   ...CLAUDE_SUBSCRIPTION_CAPABILITIES,
-  planMode: true,
   contextUsage: 'reported',
   // Claude Code asks Mousse through its permission callback under the mode Mousse sets.
   toolControl: 'approval_only',
@@ -135,6 +140,8 @@ export interface ClaudeCodeDriverOptions {
   platform?: NodeJS.Platform
   /** Test seam: whether an organisation's Claude Code policy applies, fixed (default: read per entry). */
   managedPolicy?: () => boolean
+  /** Test seam: whether a Claude Code managed settings file is on this computer (default: looked for, `managedSettingsFound`). */
+  managedSettingsFile?: () => boolean
   /** Test seam: the fresh policy reading of one entry (default `readClaudeManagedPolicy`). */
   readPolicy?: (input: ManagedPolicyReadInput) => Promise<boolean>
   /** Test seam: the containment evidence (default `CONTAINMENT_EVIDENCE`). */
@@ -171,15 +178,34 @@ export function claudeFamilyAlias(model: string): string | undefined {
   return /(?:^|[^a-z])(opus|sonnet|haiku)(?:[^a-z]|$)/i.exec(model)?.[1]?.toLowerCase()
 }
 
+/** How long a look for Claude Code's managed settings files is reused by the title listing and admission. */
+const MANAGED_SETTINGS_LOOK_MS = 60_000
+let managedSettingsLook: { found: boolean; at: number; platform: NodeJS.Platform } | undefined
+
+/**
+ * Whether a managed settings file (`managed-settings.json` or its `managed-settings.d` drop-ins) is on this computer:
+ * Claude Code applies its hooks whatever a caller asks. A few existence checks, reused for a minute; never on a start path.
+ */
+function managedSettingsFound(platform: NodeJS.Platform): boolean {
+  const now = Date.now()
+  if (managedSettingsLook && managedSettingsLook.platform === platform && now - managedSettingsLook.at < MANAGED_SETTINGS_LOOK_MS) return managedSettingsLook.found
+  const found = managedSettingsPaths(platform).some((file) => existsSync(file) || existsSync(join(dirname(file), 'managed-settings.d')))
+  managedSettingsLook = { found, at: now, platform }
+  return found
+}
+
+const CLAUDE_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.freeze({ id: 'claude:cli' as const, facts: claudeFacts(false) }) })
+const CLAUDE_MANAGED_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.freeze({ id: 'claude:cli' as const, facts: claudeFacts(true) }) })
+
 /** Vault entries of an API-key entry. */
 const SECRET = { apiKey: 'anthropic_api_key' } as const
 
-function readAuth(service: ClaudeSubscriptionProviderService, status: Awaited<ReturnType<ClaudeSubscriptionProviderService['status']>>, signInCommand: string, inApp: boolean): AuthReading {
+function readAuth(service: ClaudeSubscriptionProviderService, status: Awaited<ReturnType<ClaudeSubscriptionProviderService['status']>>, signInCommand: string, inApp: boolean, userHome = false): AuthReading {
   const methodLabel = 'Claude Code sign-in'
   // Signed in from Mousse: the Sign in button, with the command to copy kept beside it as the fallback.
   const signedOut = (message: string | undefined): AuthReading =>
     inApp
-      ? { state: 'signed_out', methodLabel, message: 'Not signed in. Choose Sign in to sign this account in.', signInCommand, canSignIn: true }
+      ? { state: 'signed_out', methodLabel, message: userHome ? 'Not signed in. Choose Sign in to sign in.' : 'Not signed in. Choose Sign in to sign this account in.', signInCommand, canSignIn: true }
       : { state: 'signed_out', methodLabel, message, signInCommand }
   switch (status.state) {
     case 'connected': {
@@ -201,8 +227,8 @@ function readAuth(service: ClaudeSubscriptionProviderService, status: Awaited<Re
 /**
  * Claude Code through the official Agent SDK. The built-in `claude` instance runs exactly as the
  * user set Claude Code up (their home, settings and sign-in); an added instance gets its own
- * `CLAUDE_CONFIG_DIR`, signed in with Claude's own `claude auth login` in that home. Mousse never
- * handles Claude tokens.
+ * `CLAUDE_CONFIG_DIR`. Either signs in from Mousse with Claude's own `claude auth login` in its home
+ * (where no terminal runs here: the command to copy). Mousse never handles Claude tokens.
  */
 export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): HarnessDriver {
   /**
@@ -214,8 +240,12 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
   const owned = new Map<string, OwnedService>()
   const platform = options.platform ?? process.platform
   const evidence = options.evidence ?? CONTAINMENT_EVIDENCE
-  /** The locked entries whose runtime is bound: where their policy is read, and whether a program is on their PATH. */
-  const lockedEntries = new Map<string, { home?: string; cwd: () => string; onPath?: (name: string) => boolean }>()
+  /** Whether Claude Code `version` holds a bot's commands in its sandbox on this platform (a locked entry's evidence). */
+  const claudeSandboxEvidence = (version: string | undefined): boolean =>
+    version !== undefined && hasContainmentEvidence({ driver: 'claude', kind: 'sandbox', platform, cliVersion: version }, evidence)
+  /** The locked entries whose runtime is bound: where their policy is read, and their sandbox evidence now. */
+
+  const lockedEntries = new Map<string, { home?: string; cwd: () => string; sandboxEvidence?: () => Promise<boolean> }>()
   /**
    * The last policy reading of each locked entry, for the synchronous caps and `botAuthority`. A
    * reading is the entry's own (another entry's home may hold a server-managed policy), and a "no
@@ -264,16 +294,17 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
     kind: 'claude',
     label: 'Claude Code',
     binaryNames: cliNames('claude'),
-    ...compatibilityFields('claude'),
     latestVersion: { kind: 'npm', package: '@anthropic-ai/claude-code' },
     brewName: 'claude-code',
     multiInstance: true,
     privateHome: true,
     canInstall: false,
     customModels: true,
-    // Chat titles, pull request drafts and commit messages: one turn with no tools (`service.oneShot`).
-    oneShot: true,
+    // Thread titles, branch names, pull request drafts, commit messages: one turn with no tool offered and one request
+    // on the wire (`service.oneShotTransport`). Held, or best-effort where managed settings can enforce hooks.
+    oneShotRoute: () => ((options.managedSettingsFile ?? (() => managedSettingsFound(platform)))() ? CLAUDE_MANAGED_ROUTE : CLAUDE_ROUTE),
     methodLabel: 'Claude Code sign-in',
+    settingsFile: claudeSettingsFile,
     // Mousse's own PreToolUse hook stamps each Mousse call with the turn's token (`updatedInput`).
     mcpTurnBinding: 'per_call',
     userMcp: 'native',
@@ -306,16 +337,18 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
     botAuthority: (config, instanceId) => !claudeLocked(config) || claudeLockedHoldsBots(platform, managedFor(instanceId), evidence),
     // A locked entry holds it only exactly: on a version with no record it holds none.
     botApprovals: (config) => !claudeLocked(config),
-    // A locked entry runs Bash only in a proven sandbox (`admit`, `claudeLockedTools`); the owner's entry runs it either way.
-    botWithheldTools: (config, installedVersion, instanceId) => {
-      if (!claudeLocked(config)) return []
-      const entry = instanceId === undefined ? undefined : lockedEntries.get(instanceId)
-      const contained = entry?.onPath !== undefined && claudeSandboxFact(platform, entry.onPath) === 'available' &&
-        installedVersion !== undefined && hasContainmentEvidence({ driver: 'claude', kind: 'sandbox', platform, cliVersion: installedVersion }, evidence)
-      return contained ? [] : ['shell']
+    // A bot's commands in Claude Code's own sandbox, probed with the entry's own PATH and launch variables. A locked entry
+    // holds them there only with sandbox evidence for the Claude Code version it runs here.
+    botSandbox: (config, env, instanceId) => {
+      const entry = claudeLocked(config) ? (instanceId === undefined ? undefined : lockedEntries.get(instanceId)) : undefined
+      return claudeSandboxSupport({
+        platform,
+        // The environment the entry's Claude Code starts with (`environmentOf`), whose PATH its sandbox searches.
+        env: env.home ? ownedLaunchEnv('claude', env, config.env) : env.env,
+        ...(config.binaryPath ? { cliPath: config.binaryPath } : {}),
+        ...(claudeLocked(config) ? { lockedEvidence: entry?.sandboxEvidence ?? (async () => false) } : {})
+      })
     },
-    // A bot's Bash runs in Claude Code's sandbox where it can run here, read with the entry's own PATH, as each turn does.
-    botHold: (_config, env) => ({ runtime: 'claude', sandbox: claudeSandboxFact(platform, (name) => Boolean(findOnPath([name], env))) }),
     readPolicyFacts: async (config, instanceId) => {
       if (claudeLocked(config)) await readManaged(instanceId)
     },
@@ -328,6 +361,9 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
       if (owner === 'standalone') return 'claude update'
       return undefined
     },
+    // The native install's `claude install <version>` reinstalls that release (Claude Code's CLI reference).
+    installVersionCommand: (owner: InstallOwner, version: string) =>
+      owner === 'standalone' ? (installableVersion(version) ? `claude install ${version}` : undefined) : packageVersionCommand(owner, '@anthropic-ai/claude-code', version),
     create(context: DriverContext): DriverRuntime {
       const signInCommand = claudeSignInCommand(context.env.home)
       let service: ClaudeSubscriptionProviderService
@@ -378,6 +414,7 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
                 }
               : {}),
             stateDir: context.stateDir,
+            instanceId: context.instanceId,
             findBinary: () => live().findBinary(),
             baseEnv: () => environmentOf(live()),
             launchConfig: launch,
@@ -413,15 +450,22 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
       /** The sign-in terminal that is running, so removing the instance can end it. */
       let activeRun: PtyRun | undefined
       /**
-       * `claude auth login` in the instance's home. The link goes to the page (with a paste field
-       * for the code Claude may ask for), and the sign-in counts only once `claude auth status` in
-       * that home says signed in. The terminal's output is never logged or stored.
+       * An entry on the user's own home (the built-in one, or an added one without a home of its own)
+       * signs in from Mousse too: the same `claude auth login`, in that home. API-key and locked
+       * entries keep their own sign-in.
+       */
+      const inAppOnDefaultHome = !privateHome && !onKey && !claudeLocked(context.config)
+      /**
+       * `claude auth login` in the instance's home (the user's own one when it has none: no
+       * `CLAUDE_CONFIG_DIR` is set). The link goes to the page (with a paste field for the code Claude
+       * may ask for), and the sign-in counts only once `claude auth status` in that home says signed
+       * in. The terminal's output is never logged or stored.
        */
       const signInInTerminal = async (session: LoginSession, cwd: string): Promise<ProviderLoginResult> => {
         const pasted: string[] = []
         const fail = (message: string): ProviderLoginResult => ({ success: false, sessionId: session.sessionId, error: redactSignIn(message, pasted) })
         // Only a folder Mousse owns: a link to another account's folder would sign that account in.
-        const problem = ownedHomeProblem(privateHome!, context.profileHome)
+        const problem = privateHome ? ownedHomeProblem(privateHome, context.profileHome) : undefined
         if (problem) return fail(problem)
         const launch = service.authLaunch()
         // No terminal here (or no executable yet): the command to copy, as for the user's own Claude.
@@ -456,10 +500,14 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
               waiting = code
               type()
             }, () => undefined)
+          // A folder Mousse owns is the one Claude Code starts in (the home, or the entry's state folder
+          // on the user's own home): no project settings of Mousse's own folder or a project are read.
+          const startIn = privateHome ?? context.stateDir
+          if (!privateHome) mkdirSync(startIn, { recursive: true, mode: 0o700 })
           run = runInPty(launch.command, [...launch.args, 'auth', 'login'], {
-            env: launch.env,
-            // The home is the folder Claude Code starts in: no project settings of Mousse's own folder are read.
-            cwd: privateHome!,
+            // From another computer the browser is there: Claude shows its link and asks for the code instead.
+            env: session.remote ? claudeEnvWithoutBrowser(launch.env) : launch.env,
+            cwd: startIn,
             cols: SIGN_IN_COLUMNS,
             ...(options.pty?.spawn ? { spawn: options.pty.spawn } : {}),
             onOutput: (transcript) => {
@@ -554,13 +602,13 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
       const lockedEntry = !shared && claudeLocked(context.config)
       if (lockedEntry) {
         // Its policy is read as soon as the runtime is bound, so the entry's caps can say what it holds.
-        lockedEntries.set(context.instanceId, { ...(context.env.home ? { home: context.env.home } : {}), cwd: () => service.standaloneWorkspace('locked-policy'), onPath: (name) => Boolean(findOnPath([name], context.env)) })
+        lockedEntries.set(context.instanceId, { ...(context.env.home ? { home: context.env.home } : {}), cwd: () => service.standaloneWorkspace('locked-policy'), sandboxEvidence: async () => claudeSandboxEvidence((await service.cliConfig()).version) })
         void readManaged(context.instanceId).then(() => context.changed(), () => undefined)
       }
       const adapter = new ClaudeSubscriptionAdapter(() => service, () => integrations, lockedEntry
         ? {
             // Read again as each turn starts: the policy, the CLI version's gate-and-ledger evidence, and
-            // for shell the sandbox and its evidence for this version here.
+            // the sandbox's evidence for this version here (a held turn's commands need it).
             admit: async () => {
               // Every process of a bot turn is supervised (Bot Phase 1 §5.9): without the profile's
               // registry, nothing would end it at its deadline outside the daemon's loop.
@@ -569,8 +617,7 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
               const version = (await service.cliConfig()).version
               if (version === undefined || !hasContainmentEvidence({ driver: 'claude', kind: 'tools', platform, cliVersion: version, items: CLAUDE_LOCKED_TOOLS_ITEMS }, evidence))
                 return { ok: false, reason: `Mousse has no evidence that Claude Code ${version ?? '(unknown version)'} holds a bot to its permissions here.` }
-              const sandbox = claudeSandboxFact(platform, (name) => Boolean(findOnPath([name], context.env))) === 'available'
-              return { ok: true, shellContained: sandbox && hasContainmentEvidence({ driver: 'claude', kind: 'sandbox', platform, cliVersion: version }, evidence) }
+              return { ok: true, sandboxEvidence: claudeSandboxEvidence(version) }
             },
             // A server-managed policy Claude Code fetched at its own start (the first turn of a new
             // home) lands in the home's cache: from then on every call of the turn is denied.
@@ -579,9 +626,8 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
             ...(options.onLockedProcess ? { onProcess: options.onLockedProcess } : {})
           }
         : undefined,
-      // The owner's entry: a bot's Bash runs in Claude Code's sandbox when bubblewrap and socat (Linux)
-      // or Seatbelt (macOS) are here, read as each bot turn starts.
-      lockedEntry ? undefined : () => claudeSandboxFact(platform, (name) => Boolean(findOnPath([name], context.env))) === 'available',
+      // Mousse's proxy for held commands with the network open.
+      () => sharedBotConnectProxy(),
       // The user's choice for this entry (Settings → Providers), read as each turn starts.
       () => context.config.promptCacheHour)
       const runtime: DriverRuntime = {
@@ -596,7 +642,7 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
         // older Mousse; an added one only its sign-out (its launch settings were always in config).
         vendorMirror: service.vendorMirror(shared ? ALL_MIRROR_FIELDS : SIGN_OUT_MIRROR_FIELDS),
         ...(shared ? { validateLaunch: (patch: CliProviderConfigPatch) => service.validateLaunch(patch) } : {}),
-        auth: async ({ force }) => readAuth(service, await service.status({ force }), signInCommand, Boolean(privateHome) && ptyRuns()),
+        auth: async ({ force }) => readAuth(service, await service.status({ force }), signInCommand, (Boolean(privateHome) || inAppOnDefaultHome) && ptyRuns(), !privateHome),
         // Read from the home and the variables Claude Code reads; `claude auth status` is the turn's own check.
         identity: async () => service.accountSubject(),
         // Claude Code refuses `bypassPermissions` when the user's settings say so.
@@ -609,11 +655,12 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
           await service.status()
           await service.refreshModels(cwd)
         },
-        signIn: privateHome ? signInInTerminal : (session, cwd) => service.login(session, cwd),
+        signIn: privateHome || inAppOnDefaultHome ? signInInTerminal : (session, cwd) => service.login(session, cwd),
         signOut: privateHome ? signOutOfHome : () => service.logout(),
+        warm: (threadId) => service.warm(threadId),
         forgetConversation: (threadId) => service.forgetConversation(threadId),
         compactConversation: (request) => service.compactConversation(request.threadId, request.history, request.instanceId, request.focus, request.signal, { cacheCold: request.cacheCold === true }),
-        oneShot: (spec, signal) => service.oneShot(spec, signal),
+        oneShotTransport: (spec) => service.oneShotTransport(spec),
         setLiveHost: (host) => service.setLiveHost(host),
         inFlightContinuation: (threadId) => service.inFlightContinuation(threadId),
         hasContinuation: (threadId, id) => service.hasContinuation(threadId, id),
@@ -795,6 +842,20 @@ interface OwnedService {
   users: number
   /** The key store of an API-key entry (`apiKeyCredential`), kept with the service. */
   credential?: ApiKeyCredential
+}
+
+/**
+ * `env` for a `claude auth login` that must not open a browser on this computer. Claude Code opens its sign-in page
+ * with `$BROWSER` when that is set, and `true` is what it sets for its own background sessions (both seen in Claude
+ * Code 2.1.332): nothing opens (on Windows the command is not found, which Claude reads as a browser that did not open),
+ * and Claude goes on showing its link and asking for the code.
+ */
+export function claudeEnvWithoutBrowser(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {}
+  // Windows treats variable names as case-insensitive: another spelling would win.
+  for (const [key, value] of Object.entries(env)) if (key.toUpperCase() !== 'BROWSER') out[key] = value
+  out.BROWSER = 'true'
+  return out
 }
 
 /** Where an added Claude instance keeps its own Claude home. */

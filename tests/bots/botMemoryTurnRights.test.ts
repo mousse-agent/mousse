@@ -10,11 +10,11 @@ import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
 let f: BotFixture | undefined
 afterEach(() => { f?.close(); disposeFixtures() })
 
-// Owner messages (including continuations), tapped answers, all bot-started chat kinds,
-// and an unknown future kind: memory rights must never come from the requested kind.
+// Owner messages (including continuations), tapped answers and all bot-started chat kinds: memory rights must never come
+// from the requested kind. A kind no build names does not run at all (botTurnKinds).
 it.each([
   ['chat:message', true], ['chat:after:message', true], ['answer:question', true],
-  ['create:bot', false], ['wake:event', false], ['question:q:default', false], ['botmsg:sender:message', false], ['future:start', false]
+  ['create:bot', false], ['wake:event', false], ['question:q:default', false], ['botmsg:sender:message', false]
 ])('%s saves and forgets only with its turn’s memory rights', async (key, ownerStarted) => {
   f = botFixture()
   const { botId } = await createBot(f, { reply: 'Hello' })
@@ -27,7 +27,7 @@ it.each([
   const tools = new Map(botMemoryTools({ activationOf: (id) => f!.bots.tools.activationOf(id), memory: store }).map((tool) => [tool.name, tool]))
   const call = async (name: string, args: Record<string, unknown>) => {
     const result = await tools.get(name)!.handler(args, {
-      caller: { threadId: payload.threadId, runId: payload.runId, provider: 'pi', modeCeiling: 'default', accessLevel: 'lineage' },
+      caller: { threadId: payload.threadId, runId: payload.runId, provider: 'pi', accessLevel: 'lineage' },
       turn: { turnToken: 't', ...appTurn({ threadId: payload.threadId, runId: payload.runId }) },
       toolCallId: 'call', signal: new AbortController().signal, transport: 'mcp'
     })
@@ -108,4 +108,22 @@ it.each([
   await finish(f, payload)
   expect(memory.store.getState<number>(botId, WISH_OVER_CAP_KEY)).toBe(expectedCount)
   expect(memory.store.active(botId)).toHaveLength(6)
+})
+
+// A chat turn's reply is read for promises once it is posted (docs/bot-memory.md, "Open items"); a run's report is not.
+it.each([['chat:message', 1], ['wake:event', 1]])('%s has its posted reply read for promises', async (key, reads) => {
+  f = botFixture()
+  const { botId } = await createBot(f, { reply: 'Hello' })
+  const memory = memoryFixture()
+  const journal = createBotJournal({ store: memory.store, readThread: () => ({ messages: [] }), listThreads: () => [] })
+  const context = createBotContextProvider({ store: memory.store, journal })
+  const read: Array<{ botId: string; activationId: string }> = []
+  f.host.context = { ...context, afterReply: (e) => read.push(e) }
+  const activation = await f.bots.enqueueChat(botId, key, 'Continue')
+  await flush()
+  const { payload } = await start(f, activation.id)
+  await finish(f, payload, 'completed', { text: "I'll add the rollback next." })
+  await flush()
+  expect(f.store.message(`bm_${activation.id}_d1`)?.text).toBe("I'll add the rollback next.")
+  expect(read).toEqual(Array.from({ length: reads }, () => ({ botId, activationId: activation.id })))
 })

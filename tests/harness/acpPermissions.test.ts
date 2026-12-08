@@ -133,7 +133,6 @@ describe('ACP permission requests under a permission mode', () => {
     // The agent's own description of the call travels with it: it is what a saved request is fingerprinted by.
     expect(ask.choose.mock.calls[0][0].approval).toMatchObject({ action: 'command', permissionKey: 'acp:execute', tool: { name: 'execute' } })
     const questions = new UserQuestionService()
-    questions.setLineageSource(() => null)
     const waiter = questionsPrompter(questions).choose({ threadId: 'thread', title: 'Edit?', options: options.map(classifyGenericOption).filter((option) => option.scope === 'once'), approval: { action: 'edit', permissionKey: 'acp:edit' } })
     const requestId = questions.listPendingForThread('thread')[0]!.requestId
     // The agent's own option ids are mapped to what they mean.

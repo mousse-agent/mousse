@@ -2,6 +2,11 @@ import type { NodeId } from '../../shared/net'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { ModelOverride } from '../../shared/providerInstances'
 import type { Thread } from '../../shared/types'
+import { computerFailureKind } from '../../shared/bridge/computerErrors'
+import { showToast } from '../components/ui/Toast'
+import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
+import type { ComposerWorkspace } from './newThread'
+import { remoteErrorMessage } from './remoteComputers'
 import { errorCodeOf } from './threadSetup'
 
 /** Keep an asynchronous blank-composer creation from overriding later navigation. */
@@ -21,28 +26,47 @@ export async function createComposerThread(deps: {
   return deps.stillVisible() ? thread.id : null
 }
 
-/** The branch a new worktree starts from when it is not the project folder's own: made on this computer, in a project. */
-export function composerBaseBranch(workspace: { projectId?: string; worktreeEnabled?: boolean; node?: string; baseBranch?: string }): string | undefined {
-  return workspace.projectId && workspace.worktreeEnabled && !workspace.node && workspace.baseBranch ? workspace.baseBranch : undefined
+/**
+ * The branch a new worktree starts from when it is not the project folder's own, in a project of the computer the chat
+ * runs on. Another computer too old to take it refuses the create in words ("Update Mousse on …").
+ */
+export function composerBaseBranch(workspace: { projectId?: string; worktreeEnabled?: boolean; baseBranch?: string }): string | undefined {
+  return workspace.projectId && workspace.worktreeEnabled && workspace.baseBranch ? workspace.baseBranch : undefined
 }
 
 /**
  * Whether sending the new chat makes a thread instead of using the empty one shown. An empty thread is reused only
  * where the chat is to run: the same computer, the same project, and the same mode (Private is fixed when a thread
- * is created). A worktree from another branch also takes a new thread, since only a new thread can carry it. The
+ * is created). A worktree from another branch also takes a new thread. A local model or mode picked before the
+ * daemon finished creating the draft is applied on creation with the rest of the picks. The
  * composer and `prepareComposerThread` both ask this, so what the composer shows is what the send makes.
  */
 export function composerCreatesThread(
   thread: Pick<Thread, 'projectId' | 'node' | 'localOnly'> | undefined,
-  workspace: { projectId?: string; worktreeEnabled?: boolean; node?: string; localOnly?: boolean; baseBranch?: string }
+  workspace: Pick<ComposerWorkspace, 'projectId' | 'node' | 'localOnly' | 'baseBranch' | 'model' | 'permissionMode'> & { worktreeEnabled?: boolean }
 ): boolean {
   return (
     !thread ||
     thread.projectId !== workspace.projectId ||
     (thread.node ?? undefined) !== (workspace.node ?? undefined) ||
     Boolean(thread.localOnly) !== Boolean(workspace.localOnly) ||
+    (!workspace.node && Boolean(workspace.model || workspace.permissionMode)) ||
     composerBaseBranch(workspace) !== undefined
   )
+}
+
+/**
+ * What a chat on another computer keeps when setting its expiry there failed. A reply that was lost, or that did not
+ * come in time, says nothing of whether that computer saved it, so the bar above the chat (which shows an expiry once that computer has one) is the
+ * place to check. A refusal leaves the chat's earlier expiry, if it had one (an empty chat used again), or none.
+ */
+export function expiryNotSetLine(thread: Pick<Thread, 'expiresAt'>, node: NodeId, error: unknown): string {
+  const name = useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME
+  const kind = computerFailureKind(error)
+  if (kind === 'uncertain' || kind === 'no_answer')
+    return `${name} didn’t confirm when this chat archives itself. The bar above the chat shows it if it was set.`
+  const reason = remoteErrorMessage(error, name)
+  return thread.expiresAt ? `This chat still archives at its earlier time. ${reason}` : `This chat won’t archive itself. ${reason}`
 }
 
 /**
@@ -51,7 +75,7 @@ export function composerCreatesThread(
  */
 export async function prepareComposerThread(deps: {
   thread?: Thread
-  workspace: { projectId?: string; worktreeEnabled: boolean; node?: NodeId; localOnly?: boolean; expiryMs?: number; expiryStopsRun?: boolean; baseBranch?: string; worktreePicked?: true }
+  workspace: ComposerWorkspace
   /**
    * The new thread is made for a message being sent now: the sidebar lists it as soon as it exists, rather than
    * after the selection, model and send round trips that follow. Off for a pick applied without a message.
@@ -79,16 +103,28 @@ export async function prepareComposerThread(deps: {
   if (!deps.stillVisible()) return null
   const { thread, workspace } = deps
   const enabled = Boolean(workspace.projectId && workspace.worktreeEnabled)
-  // The expiry counts from now, when the chat is created; a chat on another computer has none (it is set there).
-  const expiresAt = workspace.expiryMs !== undefined && !workspace.node ? new Date((deps.now?.() ?? Date.now()) + workspace.expiryMs).toISOString() : undefined
-  const expiry = expiresAt ? { expiresAt, ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}
+  // The expiry counts from now, when the chat is created.
+  const expiresAt = workspace.expiryMs !== undefined ? new Date((deps.now?.() ?? Date.now()) + workspace.expiryMs).toISOString() : undefined
+  const expiry = expiresAt && !workspace.node ? { expiresAt, ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}
+  // Another computer’s `threads.create` takes no expiry: it is set there right after (`threads.setExpiry`). The chat is
+  // kept if that fails, so its message is still sent, and the person is told what expiry it has now, and why (an older
+  // Mousse there says to update it). Its menu offers the expiry again.
+  const expireThere = async (created: Thread): Promise<Thread> => {
+    const node = workspace.node
+    if (!expiresAt || !node || !deps.setExpiry) return created
+    try {
+      return await deps.setExpiry(created.id, expiresAt, workspace.expiryStopsRun === true)
+    } catch (error) {
+      showToast({ key: `expiry-not-set:${created.id}`, tone: 'error', message: expiryNotSetLine(created, node, error) })
+      return created
+    }
+  }
   const baseBranch = composerBaseBranch(workspace)
   const pickedOnCreate: Array<'model' | 'permissionMode' | 'worktreeEnabled'> = [...(deps.picked ?? []), ...(workspace.worktreePicked ? ['worktreeEnabled' as const] : [])]
   const createThread = () =>
     createComposerThread({
       ...deps,
-      create: () =>
-        deps.create(workspace.projectId, {
+      create: async () => expireThere(await deps.create(workspace.projectId, {
           worktreeEnabled: enabled,
           ...(deps.started ? { started: true } : {}),
           ...(workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
@@ -98,7 +134,7 @@ export async function prepareComposerThread(deps: {
           ...(!workspace.node && deps.shown?.permissionMode ? { permissionMode: deps.shown.permissionMode } : {}),
           ...(pickedOnCreate.length && !workspace.node ? { picked: pickedOnCreate } : {}),
           ...(deps.rememberedChoices && !workspace.node ? { rememberedChoices: true } : {})
-        })
+        }))
     })
   if (!thread || composerCreatesThread(thread, workspace)) return createThread()
   // An unset choice is recorded too, so the thread keeps the one it was sent with. A pick is sent even when the composer
@@ -117,9 +153,10 @@ export async function prepareComposerThread(deps: {
     deps.update(updated)
   }
   if (expiresAt && deps.setExpiry) {
-    const updated = await deps.setExpiry(thread.id, expiresAt, workspace.expiryStopsRun === true)
+    // An empty chat of another computer, used again (a send that failed, tried again), is kept as a new one is.
+    const updated = workspace.node ? await expireThere(thread) : await deps.setExpiry(thread.id, expiresAt, workspace.expiryStopsRun === true)
     if (!deps.stillVisible()) return null
-    deps.update(updated)
+    if (updated !== thread) deps.update(updated)
   }
   return deps.stillVisible() ? thread.id : null
 }

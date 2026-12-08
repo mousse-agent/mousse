@@ -1,9 +1,11 @@
 import { AppError } from '../../shared/errors'
-import { NET_ERRORS, NetError } from '../../shared/net'
+import { NET_ERRORS, NetError, isId, isNetErrorCode, type NetErrorCode, type NodeId } from '../../shared/net'
+import { computerFailureKind } from '../../shared/bridge/computerErrors'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
 import { BRIDGE_ACTIVITY_METHODS, BRIDGE_HUB_LOCAL_METHODS, BRIDGE_HUB_THREAD_EVENT } from '../../shared/bridge'
 import { validateActivityParams } from './deviceActivity'
-import { DomainHandlerRegistry } from '../protocol/domainRegistry'
+import { BRIDGE_LISTS_METHODS, type BridgeListsMethod } from '../../shared/bridge/computerProjects'
+import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import type { DomainConnectionContext, TrustedProfileBinding } from '../protocol/domainRegistry'
 import type { BridgeProfileService } from './BridgeProfileService'
 import { BridgeDisplayEmitter, executeBridgeHubLocal, validateBridgeHubLocal } from './hub'
@@ -22,8 +24,14 @@ const WORDED_REFUSAL_MAX = 1000
  * What a window is told: the code and its fixed message, never this computer's own error text. A refusal the
  * other computer worded for a person keeps its words, which are all that says why (a folder it will not open).
  */
-function publicError(error: unknown): AppError {
-  const code = error instanceof NetError ? error.code : 'internal',
+function publicError(error: unknown): AppError | DomainRpcError {
+  // A request another computer's status refused, or that failed on its way there, is told as any call to another
+  // computer is: its kind's code, the computer in the details, and fixed words naming it.
+  if (error instanceof DomainRpcError && computerFailureKind(error)) return error
+  const code =
+      error instanceof NetError || (error instanceof DomainRpcError && isNetErrorCode(error.code))
+        ? (error.code as NetErrorCode)
+        : 'internal',
     entry = NET_ERRORS[code]
   return new AppError({
     code,
@@ -149,4 +157,43 @@ export function registerBridgeMethods(
         }
       }
     })
+  // Where this computer is with each other computer's project list (`MergedLists`), and reading one again now.
+  for (const method of BRIDGE_LISTS_METHODS)
+    registry.register({
+      method,
+      scope: 'profile',
+      capability: NET_LOCAL_CAPABILITY,
+      requiredCapabilities: [NET_LOCAL_CAPABILITY],
+      validate: (value) => {
+        try {
+          return validateListsParams(method, value)
+        } catch (error) {
+          throw publicError(error)
+        }
+      },
+      handle: async (_context, params, binding) => {
+        try {
+          const service = await forProfile(binding!.profileId)
+          if (method === 'bridge.computerProjects') return { computers: service.lists.projectLists() }
+          const computer = await service.lists.retry((params as { node: NodeId }).node)
+          return computer ? { computer } : {}
+        } catch (error) {
+          throw publicError(error)
+        }
+      }
+    })
+}
+
+/** Exact params: none for the read, one computer's node for the retry. */
+export function validateListsParams(method: BridgeListsMethod, value: unknown): { node?: NodeId } {
+  const row = value ?? {}
+  if (typeof row !== 'object' || Array.isArray(row)) throw new NetError('bad_request')
+  const keys = Object.keys(row)
+  if (method === 'bridge.computerProjects') {
+    if (keys.length) throw new NetError('bad_request')
+    return {}
+  }
+  const node = (row as { node?: unknown }).node
+  if (keys.length !== 1 || !isId('node', node)) throw new NetError('bad_request')
+  return { node: node as NodeId }
 }

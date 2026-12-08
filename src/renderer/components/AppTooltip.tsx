@@ -1,6 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 /**
+ * Whether the pointer is on something that shows its own tooltip or pop-up, so a hover card around it stays closed.
+ * Includes native SVG tooltips, titles temporarily moved to data-app-tooltip by AppTooltip, and elements marked
+ * `data-hover-card-owner` that open a pop-up of their own.
+ */
+export function hasTooltipTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest('[title]:not([title=""]), [data-app-tooltip], [data-hover-card-owner], svg:has(> title), svg :has(> title)')
+}
+
+/**
  * The box a tooltip is placed against. `left` side tooltips sit to the left
  * of the box, vertically centred on it; the default sits centred above.
  */
@@ -64,18 +73,24 @@ export function placeTooltip(
 }
 
 const SHOW_DELAY_MS = 380
+const LEAVE_DELAY_MS = 450
 
 /**
  * Replaces the native title tooltip. The title is lifted off the element
- * while the pointer is over it so Windows never draws its own bubble.
- * A click or a key press closes it until the pointer leaves, as the native
- * one does, so a button that changes under it (Send, Stop, Send) does not
- * bring it back.
+ * while the pointer is over it, and off every titled element around it, so
+ * Windows never draws its own bubble. A titled element inside another one
+ * (a badge in a list row) shows its own title, and the outer one's again
+ * once the pointer moves back onto it.
+ * Once shown, it stays open long enough to move onto it and select its text.
+ * An outside click, Escape, or a key press over the trigger closes it until
+ * the pointer leaves, even if the trigger's title changes in the meantime.
  */
 export function AppTooltip() {
   const tipRef = useRef<HTMLDivElement>(null)
   const pendingRef = useRef<HTMLElement | null>(null)
   const hostRef = useRef<HTMLElement | null>(null)
+  /** The element the tooltip is for and every titled element around it, whose titles are lifted. */
+  const liftedRef = useRef<HTMLElement[]>([])
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** Closed by a click or a key; the title stays lifted until the pointer leaves. */
   const quietRef = useRef(false)
@@ -93,6 +108,9 @@ export function AppTooltip() {
   }, [anchor, text])
 
   useEffect(() => {
+    let overTip = false
+    let selectingPointer: number | null = null
+
     const clearTimer = () => {
       if (timerRef.current) {
         clearTimeout(timerRef.current)
@@ -109,16 +127,22 @@ export function AppTooltip() {
       delete element.dataset.appTooltip
     }
 
-    const hide = () => {
-      clearTimer()
-      restore(pendingRef.current)
-      restore(hostRef.current)
-      pendingRef.current = null
-      hostRef.current = null
-      quietRef.current = false
+    const clearTip = () => {
+      overTip = false
+      selectingPointer = null
       setText(null)
       setAnchor(null)
       setPlace(null)
+    }
+
+    const hide = () => {
+      clearTimer()
+      for (const element of liftedRef.current) restore(element)
+      liftedRef.current = []
+      pendingRef.current = null
+      hostRef.current = null
+      quietRef.current = false
+      clearTip()
     }
 
     const readTitle = (element: HTMLElement) => {
@@ -155,9 +179,7 @@ export function AppTooltip() {
       hostRef.current = current
       pendingRef.current = null
       quietRef.current = true
-      setText(null)
-      setAnchor(null)
-      setPlace(null)
+      clearTip()
     }
 
     const titledElement = (target: EventTarget | null) => {
@@ -167,30 +189,93 @@ export function AppTooltip() {
       return element
     }
 
-    const arm = (element: HTMLElement) => {
+    /** The element and the titled elements around it: the native bubble would show the nearest title left on any of them. */
+    const titledChain = (element: HTMLElement) => {
+      const chain: HTMLElement[] = []
+      for (let at: HTMLElement | null = element; at; at = at.parentElement?.closest<HTMLElement>('[title], [data-app-tooltip]') ?? null) chain.push(at)
+      return chain
+    }
+
+    const arm = (element: HTMLElement, alreadyWaited = false) => {
       clearTimer()
-      liftTitle(element)
+      hostRef.current = null
+      quietRef.current = false
+      clearTip()
+      const chain = titledChain(element)
+      for (const lifted of liftedRef.current) if (!chain.includes(lifted)) restore(lifted)
+      for (const titled of chain) liftTitle(titled)
+      liftedRef.current = chain
+      if (alreadyWaited) {
+        show(element)
+        return
+      }
       pendingRef.current = element
       timerRef.current = setTimeout(() => {
+        timerRef.current = null
         if (pendingRef.current === element) show(element)
       }, SHOW_DELAY_MS)
     }
 
     const onOver = (event: PointerEvent) => {
+      overTip = event.target instanceof Node && !!tipRef.current?.contains(event.target)
+      // The pointer might have been released outside the window.
+      if (selectingPointer === event.pointerId && !(event.buttons & 1)) selectingPointer = null
+      if (overTip || selectingPointer !== null) {
+        clearTimer()
+        return
+      }
       const current = hostRef.current ?? pendingRef.current
-      if (current && event.target instanceof Node && current.contains(event.target)) return
-      // The pointer is somewhere else, even when the way out of the element went unseen.
-      if (current) hide()
       const element = titledElement(event.target)
-      if (element) arm(element)
+      if (element && element === current) {
+        if (hostRef.current) clearTimer()
+        return
+      }
+      if (hostRef.current && !quietRef.current) {
+        // Keep the current tooltip while the pointer crosses the gap, even over another titled control.
+        clearTimer()
+        timerRef.current = setTimeout(() => {
+          const next = element?.isConnected ? titledElement(element) : null
+          if (next) arm(next, true)
+          else hide()
+        }, element ? SHOW_DELAY_MS : LEAVE_DELAY_MS)
+      } else if (element) arm(element)
+      else if (current) hide()
     }
 
     const onOut = (event: PointerEvent) => {
-      const current = hostRef.current ?? pendingRef.current
-      if (!current) return
-      const next = event.relatedTarget
-      if (next instanceof Node && current.contains(next)) return
-      hide()
+      // Within the window the next pointerover decides whether to keep the tooltip.
+      if (event.relatedTarget || !liftedRef.current.length) return
+      overTip = false
+      if (selectingPointer === null) hide()
+    }
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && tipRef.current?.contains(event.target)) {
+        if (event.button === 0) {
+          selectingPointer = event.pointerId
+          clearTimer()
+        }
+      } else dismiss()
+    }
+
+    const onPointerUp = (event: PointerEvent) => {
+      if (selectingPointer !== event.pointerId) return
+      selectingPointer = null
+      onOver(event)
+    }
+
+    const onPointerCancel = (event: PointerEvent) => {
+      if (selectingPointer === event.pointerId) hide()
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!overTip || event.key === 'Escape') dismiss()
+    }
+
+    const onBlur = () => {
+      selectingPointer = null
+      // A screenshot tool or the system context menu can temporarily take focus.
+      if (!overTip) hide()
     }
 
     const observer = new MutationObserver(() => {
@@ -201,7 +286,7 @@ export function AppTooltip() {
         hide()
         return
       }
-      liftTitle(element)
+      for (const titled of liftedRef.current) liftTitle(titled)
       if (hostRef.current === element && !quietRef.current) {
         const value = element.dataset.appTooltip?.trim()
         if (value) setText(value)
@@ -222,19 +307,23 @@ export function AppTooltip() {
 
     document.addEventListener('pointerover', onOver)
     document.addEventListener('pointerout', onOut)
-    document.addEventListener('pointerdown', dismiss, true)
-    document.addEventListener('keydown', dismiss, true)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('pointerup', onPointerUp, true)
+    document.addEventListener('pointercancel', onPointerCancel, true)
+    document.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('scroll', onScroll, true)
-    window.addEventListener('blur', hide)
+    window.addEventListener('blur', onBlur)
     return () => {
       hide()
       observer.disconnect()
       document.removeEventListener('pointerover', onOver)
       document.removeEventListener('pointerout', onOut)
-      document.removeEventListener('pointerdown', dismiss, true)
-      document.removeEventListener('keydown', dismiss, true)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('pointerup', onPointerUp, true)
+      document.removeEventListener('pointercancel', onPointerCancel, true)
+      document.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('scroll', onScroll, true)
-      window.removeEventListener('blur', hide)
+      window.removeEventListener('blur', onBlur)
     }
   }, [])
 

@@ -122,7 +122,8 @@ Object.assign(window, {
       request: async (method: string, params: Record<string, unknown> = {}) => {
         if (method.startsWith('bridge.hub.')) calls.push({ method, args: [structuredClone(params)] })
         switch (method) {
-          case 'net.status': return { enabled: true, self: { node: 'nod_self', name: 'This computer' }, keystore: 'unlocked' }
+          // Net v1 on, without routed threads or the new networking: Storage still lists the other computers.
+          case 'net.status': return { enabled: true, self: { node: 'nod_self', name: 'This computer' }, keystore: 'unlocked', features: { netBridge: true, netSpaces: false, netBridgeThreads: false } }
           case 'net.transport.list': return { manifests: [], records: {}, settings: {} }
           case 'net.ssh.list': return { records: [] }
           case 'bridge.nodes': return { nodes: [device('nod_self', 'This computer', 'open', true), device('nod_laptop', 'Laptop', 'open'), device('nod_server', 'Server', 'open'), device('nod_phone', 'Phone', 'closed'), { ...device('nod_guest', 'Guest', 'open'), caps: ['chat'] }] }
@@ -139,7 +140,7 @@ Object.assign(window, {
 const scrolled: string[] = []
 Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this.id) }
 useAppStore.setState({
-  profileId: 'fixture', settingsOpen: true, activeThreadId: null,
+  profileId: 'fixture', profileReady: true, settingsOpen: true, activeThreadId: null,
   threads: [
     { id: 't1', name: 'Fix storage', projectId: 'p1', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-10T00:00:00Z' },
     { id: 't2', name: 'Add search', projectId: 'p1', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-20T00:00:00Z' },
@@ -213,7 +214,8 @@ async function run() {
   $<HTMLButtonElement>(tid('storage-review-open'))!.click()
   await until(() => $(tid('storage-review-rules')), 'review dialog')
   review.dialog = text(tid('storage-review-rules'))
-  $<HTMLButtonElement>('[role="dialog"] .settings-btn')!.click()
+  review.dialogTooltips = Array.from(document.querySelectorAll(`${tid('storage-review-rules')} [title]`), (node) => node.getAttribute('title')).join(' ')
+  $<HTMLButtonElement>('[role="dialog"] .modal-close')!.click()
   await until(() => !$(tid('storage-review-rules')), 'review dialog closed')
   review.notNow = { configureCalls: callsOf('storage.configure').length, notice: Boolean($(tid('storage-review-notice'))) }
   $<HTMLButtonElement>(tid('storage-review-open'))!.click()

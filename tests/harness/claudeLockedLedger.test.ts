@@ -13,13 +13,14 @@ import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { ClaudeLockedGate, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
 import type { ToolLedger } from '../../src/mms/run/mcp/appTools/types'
 import type { NeutralTool } from '../../src/shared/harness/tools'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const dirs: string[] = []
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-function fixture(options: { tools?: NeutralTool[]; appTools?: string[]; charge?: 'ok' | 'refused'; ledger?: boolean; shell?: boolean } = {}) {
+function fixture(options: { tools?: NeutralTool[]; appTools?: string[]; charge?: 'ok' | 'refused'; ledger?: boolean; shell?: boolean; commandApproved?: (command: string, cwd: string | undefined, callId?: string) => boolean } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'claude-locked-ledger-'))
   dirs.push(base)
   const root = join(base, 'root')
@@ -27,7 +28,7 @@ function fixture(options: { tools?: NeutralTool[]; appTools?: string[]; charge?:
   mkdirSync(root)
   mkdirSync(scratch)
   const charge = vi.fn(() => (options.charge === 'refused' ? { ok: false as const, count: 3, limit: 3 } : { ok: true as const, count: 1 }))
-  const authority = createBotAuthority({
+  const authority = createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1',
     role: 'activation',
     permissions: {
@@ -40,7 +41,8 @@ function fixture(options: { tools?: NeutralTool[]; appTools?: string[]; charge?:
     waiting: () => false,
     counters: { charge },
     time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal },
-    spend: null
+    spend: null,
+    ...(options.commandApproved ? { commandApproved: options.commandApproved } : {})
   })
   const rows: Array<{ id: string; name: string; idempotent?: boolean; status: string }> = []
   const ledger: ToolLedger = {
@@ -56,7 +58,7 @@ function fixture(options: { tools?: NeutralTool[]; appTools?: string[]; charge?:
     authority,
     ...(options.ledger === false ? {} : { ledger }),
     cwd: scratch,
-    shellContained: options.shell ?? true,
+    commands: options.shell === false ? { kind: 'unavailable', refusal: 'No commands here.' } : { kind: 'held', network: 'blocked' },
     temps: [],
     systemPrompt: ''
   }
@@ -131,6 +133,21 @@ describe('locked Claude Code: built-in ledger rows', () => {
     expect(gate.preToolUse('Agent', {}).ok).toBe(false)
     expect(charge).toHaveBeenCalledTimes(2)
     expect(rows).toEqual([])
+  })
+})
+
+describe('locked Claude Code: a command allowed once', () => {
+  it('is asked for by the call\'s own tool-use id, in the hook and again before it runs', () => {
+    const approved = vi.fn((_command: string, _cwd: string | undefined, callId?: string) => callId === 'tu-1')
+    const { gate } = fixture({ commandApproved: approved })
+    const outside = mkdtempSync(join(tmpdir(), 'claude-locked-outside-'))
+    dirs.push(outside)
+    const command = { command: `rm -rf "${join(outside, 'old')}"` }
+    expect(gate.preToolUse('Bash', command, 'tu-1').ok).toBe(true)
+    expect(gate.canUse('Bash', command, 'tu-1')).toEqual({ ok: true })
+    // Another call of the same command is its own call, with its own id.
+    expect(gate.canUse('Bash', command, 'tu-2').ok).toBe(false)
+    expect(approved.mock.calls.map((call) => call[2])).toEqual(['tu-1', 'tu-1', 'tu-2'])
   })
 })
 

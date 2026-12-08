@@ -55,6 +55,25 @@ export interface GetAuthStatusResponse {
   authMethod?: string | null
   authToken?: string | null
 }
+/**
+ * `account/login/start` (codex-cli 0.172 v2 schema). Mousse starts only ChatGPT sign-ins: the browser one (Codex runs
+ * its own localhost callback server and answers with the link to open), or, for a sign-in started on another computer,
+ * the device code one (a page and a one-time code that work from any browser). Both end with `account/login/completed`.
+ */
+export interface LoginAccountParams {
+  type: 'chatgpt' | 'chatgptDeviceCode'
+}
+export type LoginAccountResponse =
+  | { type: 'chatgpt'; loginId: string; authUrl: string }
+  | { type: 'chatgptDeviceCode'; loginId: string; verificationUrl: string; userCode: string }
+  | { type: string; loginId?: string }
+/** `account/login/cancel`: ends a sign-in `account/login/start` began. */
+export interface CancelLoginAccountParams {
+  loginId: string
+}
+export interface CancelLoginAccountResponse {
+  status: 'canceled' | 'notFound'
+}
 
 export interface ModelListParams {
   cursor?: string | null
@@ -303,7 +322,7 @@ export interface ConfigReadResponse {
   /** The effective config, including the auth store mode and MCP servers. */
   config: { mcp_servers?: Record<string, McpServerEntry> | null } & Record<string, unknown>
   /** Each layer (user, system, project) with why it is switched off, when it is; requires `includeLayers`. */
-  layers?: Array<{ name?: { type: string; dotCodexFolder?: string }; disabledReason: string | null; config?: { mcp_servers?: Record<string, McpServerEntry> | null } | null }> | null
+  layers?: Array<{ name?: { type: string; file?: string; dotCodexFolder?: string }; disabledReason: string | null; config?: { mcp_servers?: Record<string, McpServerEntry> | null } | null }> | null
 }
 
 /** Request methods Mousse calls, with their params and results. `account/logout` is deliberately absent. */
@@ -312,6 +331,8 @@ export interface CodexRequestMap {
   'config/read': { params: ConfigReadParams; result: ConfigReadResponse }
   'account/read': { params: AccountReadParams; result: AccountReadResponse }
   getAuthStatus: { params: GetAuthStatusParams; result: GetAuthStatusResponse }
+  'account/login/start': { params: LoginAccountParams; result: LoginAccountResponse }
+  'account/login/cancel': { params: CancelLoginAccountParams; result: CancelLoginAccountResponse }
   'account/rateLimits/read': { params: undefined; result: RateLimitsReadResponse }
   'account/rateLimitResetCredit/consume': { params: ConsumeResetCreditParams; result: ConsumeResetCreditResponse }
   'model/list': { params: ModelListParams; result: ModelListResponse }
@@ -427,6 +448,8 @@ export interface CodexNotificationMap {
   }
   error: { threadId: string; turnId: string; error: TurnError; willRetry: boolean }
   'account/updated': { authMode: string | null; planType?: string | null }
+  /** The end of a sign-in `account/login/start` began, for its `loginId`. */
+  'account/login/completed': { loginId?: string | null; success: boolean; error?: string | null }
   'account/rateLimits/updated': { rateLimits: RateLimitSnapshot }
   /** Broadcast to every connection, not only subscribers of the thread. */
   'thread/status/changed': { threadId: string; status: { type: string } }
@@ -459,6 +482,8 @@ export interface CommandExecutionApprovalParams {
   reason?: string | null
   command?: string | null
   cwd?: string | null
+  /** Sandbox permissions the command asks for beyond its thread's (experimental). */
+  additionalPermissions?: unknown
 }
 export type FileChangeApprovalDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel'
 export interface FileChangeApprovalParams {

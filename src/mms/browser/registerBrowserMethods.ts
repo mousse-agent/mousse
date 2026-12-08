@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { BROWSER_ACCESS_METHODS } from '../../shared/browser/access'
+import { BROWSER_TAB_REQUEST_METHODS } from '../../shared/browser/tabRequests'
 import { BROWSER_ATTACHED_V1_CAPABILITY } from '../../shared/browser/connectionCommands'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../../shared/browser/automation'
 import {
@@ -76,8 +76,6 @@ function viewerPolicy(profileId: string): ExecutionPolicySnapshot {
     allowedCapabilities: ['browser.session', 'browser.observe', 'browser.action', 'browser.extract', 'browser.task'],
     allowedEffects: ['read', 'write', 'external'],
     approvalEffects: [],
-    maxToolCalls: 100,
-    maxElapsedMs: 30 * 60_000,
     maxArtifactBytes: 10 * 1024 * 1024
   })
 }
@@ -127,21 +125,19 @@ export function registerBrowserMethods(
     for (const service of known) service.revokeConnection(connectionId)
   })
 
-  for (const method of BROWSER_ACCESS_METHODS) {
+  for (const method of BROWSER_TAB_REQUEST_METHODS) {
     domains.register({
       method,
       scope: 'profile',
       capability: BROWSER_VIEWER_CAPABILITY,
       requiredCapabilities: [BROWSER_VIEWER_CAPABILITY],
-      validate: (value) => domainObject(value ?? {}, ['profileId', ...(method === 'browser.access.status' ? [] : method === 'browser.access.respond' ? ['requestId', 'allowed'] : ['allowed'])]),
-      async handle(context, params, binding) {
+      validate: (value) => domainObject(value ?? {}, ['profileId']),
+      async handle(context, _params, binding) {
         try {
           const owner = requireGui(context)
           if (binding && (binding.profileId !== owner.profileId || binding.epoch !== owner.profileEpoch)) throw new DomainRpcError('profile_mismatch', 'Browser request does not match the connection binding')
           const browser = await resolve(owner.profileId)
-          if (method === 'browser.access.status') return browser.accessStatus()
-          if (typeof params.allowed !== 'boolean') throw new DomainRpcError('invalid_params', 'allowed must be a boolean')
-          return await browser.setAccess(params.allowed, method === 'browser.access.respond' ? asString(params.requestId, 'requestId') : undefined)
+          return browser.tabRequestState()
         } catch (error) { rpc(error) }
       }
     })
@@ -219,37 +215,33 @@ export function registerBrowserMethods(
           if (!selected) throw new DomainRpcError('session_closed', 'Browser session is unavailable')
           const scope = browser.sessions.trustedSessionScope({ profileId: owner.profileId, threadId, sessionId: selected.id })
           const viewContext = viewerContext(owner.profileId, scope.threadId, scope.runId, viewerPolicy(owner.profileId))
-          try {
-            if (method === 'browser.artifacts.read') {
-              assertAttachedOwner(browser, selected.id, selected.backend, owner.connectionId)
-              const artifactId = asString(params.artifactId, 'artifactId', 160)
-              const bound = Math.min(viewContext.policy.maxArtifactBytes, MAX_BROWSER_ARTIFACT_READ_BYTES)
-              const file = await browser.artifacts.read({
-                profileId: owner.profileId,
-                threadId: scope.threadId,
-                sessionId: selected.id,
-                ...(scope.runId === undefined ? {} : { runId: scope.runId })
-              }, artifactId, bound)
-              if (file.ref.mediaType !== 'image/png') throw new DomainRpcError('artifact_denied', 'Browser artifact reads are limited to authorized PNG screenshots')
-              return {
-                artifact: { ...file.ref },
-                mediaType: file.ref.mediaType,
-                byteLength: file.bytes.byteLength,
-                bytesBase64: Buffer.from(file.bytes).toString('base64')
-              } satisfies BrowserArtifactReadResult
-            }
-            // Resume agent belongs to the in-app tab; a browser without a window has one hold rule, its view's.
-            if (selected.backend !== 'electron-attached') throw new DomainRpcError('policy_denied', WINDOWLESS_REFUSAL)
+          if (method === 'browser.artifacts.read') {
             assertAttachedOwner(browser, selected.id, selected.backend, owner.connectionId)
-            await browser.sessions.control(viewContext, selected.id, 'agent')
-            // A fresh generation fences input made before the agent had the tab again, without needing a screenshot.
-            await browser.sessions.observe({ ...viewContext, vision: false }, { sessionId: selected.id, includeScreenshot: false })
-            // The session as a window may see it: never its control lease.
-            const session: BrowserSessionPublicRecord = browser.listPublicSessions(threadId).find((record) => record.id === selected.id) ?? selected
-            return { session }
-          } finally {
-            browser.sessions.retireViewerBudget(viewContext)
+            const artifactId = asString(params.artifactId, 'artifactId', 160)
+            const bound = Math.min(viewContext.policy.maxArtifactBytes, MAX_BROWSER_ARTIFACT_READ_BYTES)
+            const file = await browser.artifacts.read({
+              profileId: owner.profileId,
+              threadId: scope.threadId,
+              sessionId: selected.id,
+              ...(scope.runId === undefined ? {} : { runId: scope.runId })
+            }, artifactId, bound)
+            if (file.ref.mediaType !== 'image/png') throw new DomainRpcError('artifact_denied', 'Browser artifact reads are limited to authorized PNG screenshots')
+            return {
+              artifact: { ...file.ref },
+              mediaType: file.ref.mediaType,
+              byteLength: file.bytes.byteLength,
+              bytesBase64: Buffer.from(file.bytes).toString('base64')
+            } satisfies BrowserArtifactReadResult
           }
+          // Resume agent belongs to the in-app tab; a browser without a window has one hold rule, its view's.
+          if (selected.backend !== 'electron-attached') throw new DomainRpcError('policy_denied', WINDOWLESS_REFUSAL)
+          assertAttachedOwner(browser, selected.id, selected.backend, owner.connectionId)
+          await browser.sessions.control(viewContext, selected.id, 'agent')
+          // A fresh generation fences input made before the agent had the tab again, without needing a screenshot.
+          await browser.sessions.observe({ ...viewContext, vision: false }, { sessionId: selected.id, includeScreenshot: false })
+          // The session as a window may see it: never its control lease.
+          const session: BrowserSessionPublicRecord = browser.listPublicSessions(threadId).find((record) => record.id === selected.id) ?? selected
+          return { session }
         } catch (error) { rpc(error) }
       }
     })

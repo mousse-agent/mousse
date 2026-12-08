@@ -1,6 +1,6 @@
 import { Star } from '../../lib/icons'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ArchiveDefinitionDialog, FixIssuesLink, PublishImpactDialog, SaveFailed, SaveStateLabel, useAutosave, type PublishUser } from '../automations/EditorParts'
+import { ArchiveDefinitionDialog, FixIssuesLink, PublishImpact, SaveFailed, SaveStateLabel, showArchivedToast, useAutosave, usePublishUsers, type PublishUser } from '../automations/EditorParts'
 import { definitionSaveState, publishBlockReason } from '../automations/editorState'
 import { RowMenu } from '../integrations/RowMenu'
 import { Switch } from '../settings/SettingsRow'
@@ -24,7 +24,7 @@ import {
 import { DraftConflictDialog, UnsavedChangesDialog } from './dialogs'
 import { collectEditorIssues, editorRuntimeIssues, fieldIdForPointer, runsOnLabel } from './editorIssues'
 import { downloadJson } from './importBundle'
-import { registerNavigationGuard } from '../../services/navigationGuards'
+import { confirmNavigation, registerNavigationGuard } from '../../services/navigationGuards'
 
 export interface AgentEditorProps {
   profileId: string
@@ -87,8 +87,6 @@ export function AgentEditor({
   /** The last save failed: its message, shown with Retry. */
   const [saveError, setSaveError] = useState<string | null>(null)
   const [moreOpen, setMoreOpen] = useState(false)
-  /** Automations that use this agent, asked about before Publish. */
-  const [publishUsers, setPublishUsers] = useState<PublishUser[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [conflictMessage, setConflictMessage] = useState<string | null>(null)
   const [leaveOpen, setLeaveOpen] = useState(false)
@@ -266,17 +264,10 @@ export function AgentEditor({
       return []
     }
   }
+  const publishUsers = usePublishUsers(usersOf, record?.id ?? null)
 
-  const publish = async (confirmed = false) => {
+  const publish = async () => {
     if (!record || !canPublish) return
-    if (!confirmed) {
-      const users = await usersOf()
-      if (users.length) {
-        setPublishUsers(users)
-        return
-      }
-    }
-    setPublishUsers(null)
     setSaving(true)
     setError(null)
     const started = gate.current.current()
@@ -334,6 +325,7 @@ export function AgentEditor({
   }
 
   // The draft, unsaved edits included, stays until the archive succeeds; a failure keeps it as it was.
+  // Undo puts it back as it was (enabled or not) and opens it again.
   const archive = async () => {
     if (!record) return
     const started = gate.current.current()
@@ -344,6 +336,12 @@ export function AgentEditor({
       if (!shouldApplyAsyncResult(started, gate.current.current())) return
       archived.current = true
       onBack()
+      const { id, flags } = record
+      const unarchive = client.unarchive?.bind(client)
+      showArchivedToast(record.settings.identity.name || 'Untitled agent', unarchive && (async () => {
+        await unarchive({ profileId, id, enabled: flags.enabled })
+        if (onOpenDefinition && await confirmNavigation()) onOpenDefinition(id)
+      }))
     } catch (caught) {
       if (shouldApplyAsyncResult(started, gate.current.current())) {
         setError(`Couldn't archive: ${isAgentDefinitionClientError(caught) ? caught.message : String(caught)}`)
@@ -389,6 +387,7 @@ export function AgentEditor({
         </button>
         <span className="agent-defs__title">{draft.settings.identity.name || 'Untitled agent'}</span>
         <SaveStateLabel state={saveState} extra={saving ? 'Saving…' : runsOn ? `Runs on ${runsOn}` : null} />
+        {saveState === 'changes' ? <PublishImpact users={publishUsers} /> : null}
         {!dirty ? <FixIssuesLink issues={blocking} onShow={() => focusIssue(blocking[0].fieldId)} /> : null}
         <div className="agent-defs__actions">
           <button
@@ -431,13 +430,12 @@ export function AgentEditor({
                   )
                 }
               },
-              { label: 'Archive', action: 'archive', danger: true, onSelect: () => setArchiveOpen(true) }
+              { label: 'Archive', action: 'archive', danger: true, onSelect: () => (dirty ? setArchiveOpen(true) : void archive()) }
             ]}
           />
         </div>
       </header>
       {saveError ? <SaveFailed message={saveError} busy={saving} onRetry={() => void saveDraft()} /> : null}
-      {publishUsers ? <PublishImpactDialog users={publishUsers} onCancel={() => setPublishUsers(null)} onPublish={() => void publish(true)} /> : null}
       {error ? (
         <div className="agent-banner agent-banner--error" role="alert">
           {error}
@@ -544,7 +542,6 @@ export function AgentEditor({
         open={archiveOpen}
         kind="agent"
         name={record.settings.identity.name || 'Untitled agent'}
-        dirty={dirty}
         onCancel={() => setArchiveOpen(false)}
         onConfirm={() => {
           setArchiveOpen(false)

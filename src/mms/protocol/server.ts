@@ -1,3 +1,4 @@
+import type { BotChatMessage } from '../../shared/bots/personal/chat'
 import { BOT_TELLING_CAPABILITY } from '../../shared/bots/personal/telling'
 import { ACTIVE_RUNS_EVENT, KEEP_AWAKE_CAPABILITY, type SleepBlocker } from '../../shared/keepAwake'
 import { KeepAwakeService, serviceSleepBlocker } from '../power/KeepAwakeService'
@@ -36,6 +37,7 @@ import {
   GIT_OPERATIONS_CAPABILITY,
   FIRST_SEND_BINDING_CAPABILITY,
   THREAD_ROWS_CAPABILITY,
+  PARTIAL_MESSAGES_CAPABILITY,
   PROTOCOL_CAPABILITIES,
   type ProtocolConnectionEventType,
   type ProtocolEvent,
@@ -63,9 +65,10 @@ import {
   MMS_PROTOCOL_MAX_REPLAYED_RESPONSE_BYTES
 } from './replayCache'
 import { EnvelopeAssembler, envelopeBudget, envelopeFrames } from './envelopeChunks'
-import { withImageBudget } from './transcriptPaging'
+import { newestByCount, withImageBudget } from './transcriptPaging'
 import { cachedUsage, onUsageKept } from './usageReads'
-import { maxConnectionEventBytes, PROTOCOL_CONNECTION_EVENT_TYPES } from './types'
+import { maxConnectionEventBytes, MMS_TRANSCRIPT_NEWEST_MESSAGES, PROTOCOL_CONNECTION_EVENT_TYPES } from './types'
+import { APPEND_TRACKED_MESSAGES, appendBetween, appendKey, keyInThread, MESSAGE_APPEND_CAPABILITY, MESSAGE_APPENDED_EVENT, RecentMap, streamedText, type StreamedText } from './messageAppend'
 import { BOTS_BROWSER_STREAM_CAPABILITY } from '../../shared/bots/personal/browser'
 import { BROWSER_VIEW_CAPABILITY } from '../../shared/browser/threadView'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../run/delegation/subagentEvents'
@@ -115,6 +118,11 @@ interface ClientSession {
   pending: number
   binding?: TrustedProfileBinding
   capabilities: Set<string>
+  /**
+   * For a client that takes appends (`MESSAGE_APPEND_CAPABILITY`): the sequence of the last update of each streamed
+   * message it was sent. An append goes only on top of that one; otherwise the whole row goes.
+   */
+  appendBase: RecentMap<number>
   /** Explicit subscription handshake: buffer live events until response is sent. */
   subscribeState: 'none' | 'buffering' | 'active'
   eventBuffer: ProtocolEvent[]
@@ -605,7 +613,9 @@ export class MmsProtocolServer {
     if (services.harness) {
       disposers.push(services.harness.instances.subscribe((event) => {
         if (event.type === 'snapshots') emitToSubscribers(this.ring.push('providers.snapshots', event.data))
-        else emitToSubscribers(this.ring.push('providers.operation', { event: event.data }))
+        // A sign-in started from another computer is that computer's: its links, codes and outcome go there only
+        // (`ProviderEventRelay`), never to this computer's windows or the replay they read.
+        else if (event.data.remoteSignIn !== true) emitToSubscribers(this.ring.push('providers.operation', { event: event.data }))
       }))
     }
     // Each usage reading kept, whichever read made it, reaches every window (bot headers' usage rings). The sign-ins
@@ -681,11 +691,20 @@ export class MmsProtocolServer {
       )
     })
 
-    onOrch('thread-messages', (payload: { threadId: string; messages: unknown; replace?: boolean }) => {
-      const messages = Array.isArray(payload.messages) ? withImageBudget(payload.messages as Array<{ images?: never }>) : payload.messages
-      emitToSubscribers(
-        this.ring.push('thread.messages', { messages, ...(payload.replace ? { replace: true } : {}) }, payload.threadId)
-      )
+    // A turn's end sends the rows it changed (`partial`), merged into what a window holds. A whole transcript (an undo,
+    // a redo, a branch switch) goes out as its newest page, with `earlier` naming the older messages: a window keeps the
+    // page it shows and the older pages it loaded, never every message of a long thread.
+    onOrch('thread-messages', (payload: { threadId: string; messages: unknown; replace?: boolean; partial?: boolean }) => {
+      if (!Array.isArray(payload.messages)) return
+      const all = payload.messages as Array<{ id: string; images?: never }>
+      const page = payload.partial ? { messages: all } : newestByCount(all, MMS_TRANSCRIPT_NEWEST_MESSAGES)
+      const data = {
+        messages: withImageBudget(page.messages),
+        ...(payload.replace ? { replace: true } : {}),
+        ...(payload.partial ? { partial: true } : {}),
+        ...(page.earlier ? { earlier: page.earlier } : {})
+      }
+      emitToSubscribers(this.ring.push('thread.messages', data, payload.threadId))
     })
 
     onOrch('queue-updated', (payload: { threadId: string; items: unknown }) => {
@@ -816,6 +835,11 @@ export class MmsProtocolServer {
     onOrch('quick-action-created', (payload: unknown) => {
       emitToSubscribers(this.ring.push('ui.quick-action-created', payload, undefined))
     })
+    // An agent saved a quick action to its thread's project: the project list says so, as a `projects.setSettings`
+    // request would, so this computer's windows and the computers that show the project read its actions again.
+    onOrch('project-quick-actions-changed', () => {
+      this.pushRequestEvent(services, false, 'projects.updated', { projects: services.projects.listProjects() })
+    })
 
     // Questions (daemon-owned)
     const questions = services.questions
@@ -854,6 +878,13 @@ export class MmsProtocolServer {
         // The last secret typed in, with no question left: the thread stops waiting, as after an answer.
         else if (!questions.listPendingForThread(payload.threadId).length) services.orchestrator.inputAnswered(payload.threadId)
         emitToSubscribers(this.ring.push('secrets.requests.changed', { threadId: payload.threadId }, payload.threadId))
+      })
+    }
+    // Secrets shared with /secform: only the thread id travels; a window reads the thread's chips itself.
+    const secretShares = services.secretShares
+    if (secretShares) {
+      onEmitter(secretShares, 'changed', (payload: { threadId: string }) => {
+        emitToSubscribers(this.ring.push('secrets.shares.changed', { threadId: payload.threadId }, payload.threadId))
       })
     }
     // Computer use setup cards: only the thread id travels; a window of this computer reads the card itself. Nothing
@@ -1004,9 +1035,15 @@ export class MmsProtocolServer {
       emitToSubscribers(this.ring.push('bots.changed', event, undefined))
     })
     // A new or changed chat row (run reports, asks and errors notify), and a working bot's live chip.
-    if (services.personalBots) onEmitter(services.personalBots.events, 'message', (event: unknown) => {
-      emitToSubscribers(this.ring.push('bots.message', event, undefined))
-    })
+    // Each goes once the pictures it shows are described (their sizes, for the window to give them their place), in order.
+    if (services.personalBots) {
+      const described = services.personalBots.service?.describedMessages?.()
+      onEmitter(services.personalBots.events, 'message', (event: { botId: string; message: BotChatMessage }) => {
+        const push = (shown: unknown) => emitToSubscribers(this.ring.push('bots.message', shown, undefined))
+        if (described && event?.message) described(event, push)
+        else push(event)
+      })
+    }
     if (services.personalBots) onEmitter(services.personalBots.events, 'tell', (event: unknown) => {
       emitToSubscribers(this.ring.push('bots.tell', event, undefined))
     })
@@ -1027,6 +1064,7 @@ export class MmsProtocolServer {
       authenticated: false,
       pending: 0,
       capabilities: new Set(),
+      appendBase: new RecentMap<number>(APPEND_TRACKED_MESSAGES),
       subscribeState: 'none',
       eventBuffer: [],
       lastSeq: 0,
@@ -1144,6 +1182,10 @@ export class MmsProtocolServer {
       if (v.hello.clientType === 'gui' && requested.has(FIRST_SEND_BINDING_CAPABILITY)) session.capabilities.add(FIRST_SEND_BINDING_CAPABILITY)
       // A window applies one thread's row; every other session keeps getting the whole list.
       if (v.hello.clientType === 'gui' && requested.has(THREAD_ROWS_CAPABILITY)) session.capabilities.add(THREAD_ROWS_CAPABILITY)
+      // A client that rebuilds appends is sent streamed text as appends; every other one gets whole messages.
+      if (requested.has(MESSAGE_APPEND_CAPABILITY)) session.capabilities.add(MESSAGE_APPEND_CAPABILITY)
+      // A client that merges a turn's changed rows is sent them as they are; every other one the newest page whole.
+      if (requested.has(PARTIAL_MESSAGES_CAPABILITY)) session.capabilities.add(PARTIAL_MESSAGES_CAPABILITY)
       if (requested.has(PROFILES_V1_CAPABILITY) && advertised.includes(PROFILES_V1_CAPABILITY)) {
         session.capabilities.add(PROFILES_V1_CAPABILITY)
       }
@@ -1341,6 +1383,12 @@ export class MmsProtocolServer {
     admittedCapabilities?: Set<string>
   ): Promise<void> {
     let response: ProtocolResponse | null = null
+    // A client reads a thread again after a gap, or after an append it could not apply: what it held of that thread's
+    // streamed messages is replaced by what it reads, so their next updates go whole.
+    if (method === 'thread.snapshot' && isObject(params) && typeof params.threadId === 'string') {
+      const threadId = params.threadId
+      session.appendBase.deleteWhere((key) => keyInThread(key, threadId))
+    }
     try {
       const { isInstallationMethod, resolveBoundServices } = await import('../profiles/admission')
       const resolved = await resolveBoundServices({
@@ -1488,8 +1536,9 @@ export class MmsProtocolServer {
     // A session that cannot apply rows is sent the whole list once, at the last row change, not once per row.
     let lastRow = -1
     if (!session.capabilities.has(THREAD_ROWS_CAPABILITY)) replay.events.forEach((event, index) => { if (event.type === 'threads.row') lastRow = index })
+    const inView = this.inViewFor(session)
     for (const [index, stored] of replay.events.entries()) {
-      if (session.clientType !== 'gui' && isQualifiedId(stored.threadId)) continue
+      if (!windowsOnlyAllowed(session, stored, inView)) continue
       // Project for this client first, so the budget counts what is actually sent.
       if (stored.type === 'bots.tell') continue // A telling is shown live once; durable rows supply catch-up.
       if (stored.type === 'threads.row' && lastRow >= 0 && index !== lastRow) continue
@@ -1561,6 +1610,7 @@ export class MmsProtocolServer {
         event.threadId,
         sourceProfileId
       )
+      this.noteStreamedMessage(scoped)
       this.broadcastEvent(scoped)
       return
     }
@@ -1583,6 +1633,50 @@ export class MmsProtocolServer {
     }
   }
 
+  /** The last message event of each streamed message, by `appendKey`: what the next update's append is made from. */
+  private readonly streamedMessages = new RecentMap<{ sequence: number; text: StreamedText }>(APPEND_TRACKED_MESSAGES)
+  /**
+   * The key of each message event, and whether the message is still being written (only those are followed: its last
+   * update ends it, on both ends), and the append form of an update that only added text.
+   */
+  private readonly messageEventKeys = new WeakMap<ProtocolEvent, { key: string; writing: boolean }>()
+  private readonly appendForms = new WeakMap<ProtocolEvent, ProtocolEvent & { data: { base: number } }>()
+
+  /**
+   * A message added or updated: an update that only added text to the one before it also gets its append form, with
+   * the same sequence, for the clients that hold that one (`messageFormFor`). The ring keeps the whole row.
+   */
+  private noteStreamedMessage(event: ProtocolEvent): void {
+    if (event.type !== 'thread.message' && event.type !== 'thread.message-updated') return
+    const message = (event.data as { message?: { id?: unknown } } | null)?.message
+    if (typeof message?.id !== 'string') return
+    const key = appendKey(event.profileId, event.threadId, message.id)
+    const text = streamedText(message)
+    this.messageEventKeys.set(event, { key, writing: text !== undefined })
+    const before = this.streamedMessages.get(key)
+    if (before && event.type === 'thread.message-updated') {
+      const append = appendBetween(before.text, message, before.sequence)
+      if (append) this.appendForms.set(event, { ...event, type: MESSAGE_APPENDED_EVENT, data: append })
+    }
+    if (text) this.streamedMessages.set(key, { sequence: event.sequence, text })
+    else this.streamedMessages.delete(key)
+  }
+
+  /**
+   * The form of a message event this client is sent: the append when it takes appends and holds the update the append
+   * follows, else the event itself. Either way the client then holds this event's message.
+   */
+  private messageFormFor(session: ClientSession, event: ProtocolEvent): ProtocolEvent {
+    const noted = this.messageEventKeys.get(event)
+    if (noted === undefined || !session.capabilities.has(MESSAGE_APPEND_CAPABILITY)) return event
+    const append = this.appendForms.get(event)
+    const form = append && session.appendBase.get(noted.key) === append.data.base ? append : event
+    // The client follows the message while it is being written, as this does (`LocalMmsClient`).
+    if (noted.writing) session.appendBase.set(noted.key, event.sequence)
+    else session.appendBase.delete(noted.key)
+    return form
+  }
+
   private broadcastEvent(event: ProtocolEvent, audienceProfileId?: string): void {
     for (const client of this.clients.values()) {
       if (!client.authenticated || client.closed) continue
@@ -1603,6 +1697,28 @@ export class MmsProtocolServer {
     }
   }
 
+  /** The whole-page form of a `partial` `thread.messages`, made once for the sessions that cannot merge one. */
+  private readonly wholePageForms = new WeakMap<ProtocolEvent, ProtocolEvent>()
+
+  /**
+   * A turn's changed rows (`partial`) as this session can take them. One that did not ask for them (an older app) reads
+   * every list as the whole transcript, and would keep only those rows (its warm start file did): it is sent the
+   * thread's newest page as it is now instead, as a plain list, with the same sequence.
+   */
+  private messagesFormFor(session: ClientSession, event: ProtocolEvent): ProtocolEvent {
+    if ((event.data as { partial?: unknown } | null)?.partial !== true || session.capabilities.has(PARTIAL_MESSAGES_CAPABILITY)) return event
+    let whole = this.wholePageForms.get(event)
+    if (!whole) {
+      const services = this.servicesByProfile.get(event.profileId ?? this.opts.mms.profileId)
+      if (!services || !event.threadId) return event
+      const page = newestByCount(services.orchestrator.getMessages(event.threadId), MMS_TRANSCRIPT_NEWEST_MESSAGES).messages
+      services.orchestrator.maskThreadMessages(event.threadId, page)
+      whole = { ...event, data: { messages: withImageBudget(page as Array<{ id: string; images?: never }>) } }
+      this.wholePageForms.set(event, whole)
+    }
+    return whole
+  }
+
   /** The whole-list form of a `threads.row` event, made once for all the sessions that need it. */
   private readonly wholeListForms = new WeakMap<ProtocolEvent, ProtocolEvent>()
 
@@ -1611,6 +1727,7 @@ export class MmsProtocolServer {
    * (`THREAD_ROWS_CAPABILITY`) becomes the whole list as it is now (`threads.updated`), with the same sequence.
    */
   private eventForSession(session: ClientSession, event: ProtocolEvent): ProtocolEvent {
+    if (event.type === 'thread.messages') return this.messagesFormFor(session, event)
     if (event.type !== 'threads.row' || session.capabilities.has(THREAD_ROWS_CAPABILITY)) return event
     let whole = this.wholeListForms.get(event)
     if (!whole) {
@@ -1629,9 +1746,14 @@ export class MmsProtocolServer {
     return this.servicesByProfile.get(profileId)?.remoteLists
   }
 
+  /** Whether the session holds a thread of another computer in view (`ThreadRouterPort.inViewOf`). */
+  private inViewFor(session: ClientSession): (threadId: string) => boolean {
+    return (threadId) =>
+      this.servicesByProfile.get(session.binding?.profileId ?? this.opts.mms.profileId)?.threadRouter?.inViewOf?.(session.id, threadId) ?? false
+  }
+
   private clientAcceptsEvent(session: ClientSession, event: ProtocolEvent): boolean {
-    // What happens in a thread of another computer is for windows: the CLI is not given its transcript or questions.
-    if (session.clientType !== 'gui' && isQualifiedId(event.threadId)) return false
+    if (!windowsOnlyAllowed(session, event, this.inViewFor(session))) return false
     if (!event.profileId || event.type === 'server.shutdown') return true
     const boundId = session.binding?.profileId ?? this.opts.mms.profileId
     return event.profileId === boundId
@@ -1639,8 +1761,8 @@ export class MmsProtocolServer {
 
   private deliverEventToClient(session: ClientSession, event: ProtocolEvent): void {
     if (event.type === 'bots.tell' && !session.capabilities.has(BOT_TELLING_CAPABILITY)) return
-    if (!this.sendRaw(session, event)) return
-    if (event.type === 'bots.message' && session.clientType === 'gui' && !session.capabilities.has(BOT_TELLING_CAPABILITY)) {
+    if (!this.sendRaw(session, this.messageFormFor(session, event))) return
+    if (event.type === 'bots.message' && session.clientType === 'gui' && !session.capabilities.has(BOT_TELLING_CAPABILITY) && !isQualifiedId((event.data as { botId?: unknown } | null)?.botId)) {
       const services = this.servicesByProfile.get(session.binding?.profileId ?? this.opts.mms.profileId)
       try { services?.personalBots?.noteLegacyTelling(event.data) } catch { /* A best-effort receipt cannot undo a sent frame. */ }
     }
@@ -1652,8 +1774,51 @@ export class MmsProtocolServer {
    * disconnect under outbound backpressure). Does not block on drain.
    */
   private sendRaw(session: ClientSession, value: unknown): boolean {
-    if (!session.capabilities.has(ERROR_INFO_CAPABILITY)) value = stripErrorInfo(value)
+    if (!session.capabilities.has(ERROR_INFO_CAPABILITY)) value = this.withoutErrorInfo(value)
     return this.writeFrame(session, value, true)
+  }
+
+  /**
+   * An event without `errorInfo`, made once for all the sessions that did not ask for it, and its JSON
+   * (`encodedBody`). Both are kept only until the current task ends: an event goes to every connection in one pass,
+   * and keeping them longer would hold a second copy of everything the replay ring holds.
+   */
+  private readonly strippedEvents = new Map<object, unknown>()
+  private readonly encodedEvents = new Map<object, Buffer>()
+  private encodingsHeld = false
+  private holdEncodingsForThisTask(): void {
+    if (this.encodingsHeld) return
+    this.encodingsHeld = true
+    queueMicrotask(() => {
+      this.encodingsHeld = false
+      this.strippedEvents.clear()
+      this.encodedEvents.clear()
+    })
+  }
+  private withoutErrorInfo(value: unknown): unknown {
+    if (!isObject(value) || value.kind !== 'event') return stripErrorInfo(value)
+    let stripped = this.strippedEvents.get(value)
+    if (stripped === undefined) {
+      stripped = stripErrorInfo(value)
+      this.strippedEvents.set(value, stripped)
+      this.holdEncodingsForThisTask()
+    }
+    return stripped
+  }
+
+  /**
+   * The JSON of each event as sent: an event goes to every subscribed window, the CLI and agents, and is encoded once
+   * for all of them instead of once per connection.
+   */
+  private encodedBody(value: unknown): Buffer {
+    if (!isObject(value) || value.kind !== 'event') return Buffer.from(JSON.stringify(value), 'utf8')
+    let body = this.encodedEvents.get(value)
+    if (!body) {
+      body = Buffer.from(JSON.stringify(value), 'utf8')
+      this.encodedEvents.set(value, body)
+      this.holdEncodingsForThisTask()
+    }
+    return body
   }
 
   private emitConnectionEvent(
@@ -1735,11 +1900,15 @@ export class MmsProtocolServer {
         session.socket.write(encodeFrame(value))
         return true
       }
-      let body = Buffer.from(JSON.stringify(value), 'utf8')
+      let body = this.encodedBody(value)
       let chunked = session.authenticated && session.capabilities.has(MMS_PROTOCOL_CHUNK_CAPABILITY) &&
         isObject(value) && (value.kind === 'res' || value.kind === 'event') && body.length > MMS_PROTOCOL_CHUNK_BYTES
       const limit = chunked ? MMS_PROTOCOL_MAX_ENVELOPE_BYTES : Math.min(MMS_PROTOCOL_MAX_FRAME_BYTES, MMS_PROTOCOL_MAX_OUTBOUND_QUEUED_BYTES - 4)
-      let supersedes = supersedingKey(value)
+      // A client that takes appends is sent every update of a message in order: an append applies only on top of the
+      // update before it, so none may be replaced in the queue.
+      let supersedes = session.capabilities.has(MESSAGE_APPEND_CAPABILITY) && isObject(value) && value.type === 'thread.message-updated'
+        ? undefined
+        : supersedingKey(value)
       if (body.length > limit) {
         supersedes = undefined
         if (isObject(value) && value.kind === 'res') {
@@ -1791,7 +1960,7 @@ export class MmsProtocolServer {
     for (const [profileId, services] of this.servicesByProfile) {
       const count = [...this.clients.values()].filter(c => !c.closed && c.authenticated && c.clientType === 'gui' &&
         c.subscribeState === 'active' && c.capabilities.has(BOT_TELLING_CAPABILITY) && (c.binding?.profileId ?? this.opts.mms.profileId) === profileId).length
-      services.personalBots?.setTellingWindows(count)
+      services.setTellingWindows?.(count)
     }
   }
 
@@ -1821,6 +1990,23 @@ export class MmsProtocolServer {
       /* ignore */
     }
   }
+}
+
+/**
+ * Whether a session may be given an event about another computer, live or on replay: a thread of another computer
+ * (its transcript, its questions) and a chat with a bot of another computer are for windows. The command line gets a
+ * thread of another computer's events only while it holds that thread in view (`threads.focus`, as the interactive
+ * chat does for the thread it shows; `inView`). Other clients and bots of another computer never reach them.
+ */
+function windowsOnlyAllowed(
+  session: Pick<ClientSession, 'clientType'>,
+  event: ProtocolEvent,
+  inView?: (threadId: string) => boolean
+): boolean {
+  if (session.clientType === 'gui') return true
+  if (isQualifiedId(event.threadId))
+    return session.clientType === 'cli' && !event.type.startsWith('bots.') && !!inView?.(event.threadId)
+  return !(event.type.startsWith('bots.') && isQualifiedId((event.data as { botId?: unknown } | null)?.botId))
 }
 
 /**

@@ -291,12 +291,15 @@ describe('Codex CLI config', () => {
     // The user's own Codex, never flipped: as the user set it up.
     expect(await service.status()).toMatchObject({ state: 'connected' })
     expect(fake.launches[0].args).toEqual(['-c', 'analytics.enabled=true'])
+    // A bot's sandbox probe reads the very list the app-server started with (its Windows sandbox can be set there).
+    expect(service.botSandboxProgram()?.args).toEqual(fake.launches[0].args)
 
     // Off: the switch last, so it wins over the entry's own `-c`; the home's config.toml is not touched.
     telemetry = { args: ['-c', 'analytics.enabled=false'] }
     service.launchChanged()
     expect(await service.status({ force: true })).toMatchObject({ state: 'connected' })
     expect(fake.launches[1].args).toEqual(['-c', 'analytics.enabled=true', '-c', 'analytics.enabled=false'])
+    expect(service.botSandboxProgram()?.args).toEqual(fake.launches[1].args)
   })
 
   it.runIf(process.platform === 'win32')('keeps a chosen npm codex.cmd and launches the program it runs', async () => {

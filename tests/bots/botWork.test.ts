@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BOT_WORK_ONLY_TOOLS, BOT_WORK_TOOLS } from '../../src/shared/bots/personal/manifest'
 import { BOT_TURN_WINDOW_MS } from '../../src/shared/bots/personal/definition'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
-import { BOT_FAILURE_PAUSE_STREAK, BOT_JOURNAL_ERROR, BotEngine, roomText, sayOnce } from '../../src/mms/bots/activation/BotEngine'
+import { BOT_JOURNAL_ERROR, BotEngine, roomText, sayOnce } from '../../src/mms/bots/activation/BotEngine'
 import { reminderLabel, reminderTime } from '../../src/mms/run/mcp/appTools/bots'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
@@ -36,7 +36,7 @@ async function chat(text: string, id: string, replyTo?: string) {
 const summary = () => f.bots.service.list().bots.find((bot) => bot.id === botId)!
 
 describe('the chat is the front desk', () => {
-  it('a chat turn gets the work and reminder tools and not what can take long; work gets the web and, of the work tools, its wait, models, reminders and background commands', async () => {
+  it('a chat turn gets the work and reminder tools and not what can take long; work gets the web and, of the work tools, its wait, models, reminders, background commands and handing on work', async () => {
     const { prepared, payload, activation } = await chat('Find me a good vacuum', 'm1')
     const allowed = prepared.policy.tools!.allow!
     for (const tool of BOT_WORK_TOOLS) expect(allowed).toContain(tool)
@@ -48,9 +48,9 @@ describe('the chat is the front desk', () => {
     const workAllowed = work.prepared.policy.tools!.allow!
     expect(workAllowed).toContain('web_search')
     expect(workAllowed).toContain('web_fetch')
-    // Of the chat's work tools, work keeps its wait tool, the list of models its subagents may run on, and (#1360)
-    // reminders and background commands, detached; it hands out no work and stops none.
-    const kept = ['work_models', 'work_wait', 'remind', 'watch_start']
+    // Of the chat's work tools, work keeps its wait tool, the list of models its subagents may run on, (#1360) reminders
+    // and background commands, detached, and (#1448) handing on separate work; it stops none.
+    const kept = ['model_list', 'work_wait', 'remind', 'watch_start', 'work_start']
     for (const tool of BOT_WORK_TOOLS) if (!kept.includes(tool)) expect(workAllowed).not.toContain(tool)
     for (const tool of kept) expect(workAllowed).toContain(tool)
     expect(work.prepared.prompt).toContain('Compare three vacuums under £250.')
@@ -108,7 +108,7 @@ describe('the chat is the front desk', () => {
   })
 
   it("work that fails doesn't pause the bot's schedules", async () => {
-    for (let i = 0; i < BOT_FAILURE_PAUSE_STREAK + 1; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       const turn = await chat(`Job ${i}`, `m${i}`)
       const { workId } = await f.bots.tools.work.start(botId, turn.activation.id, { title: `Job ${i}`, brief: 'Fail.', key: `k${i}` })
       await finish(f, turn.payload, 'completed', { text: 'On it.' })
@@ -300,11 +300,12 @@ describe('reminders', () => {
     expect(f.store.reminder(one.reminderId)).toMatchObject({ status: 'cancelled' })
   })
 
-  it('refuses a time that has passed or is too far, and a reminder with no text', async () => {
+  it('accepts reminders years away, and refuses past times and empty text', async () => {
     const turn = await chat('Remind me', 'm1')
     const add = (dueAt: number, text = 'x') => () => f.bots.tools.reminders.add(botId, turn.activation.id, { dueAt: new Date(dueAt).toISOString(), text })
     expect(add(f.clock.now - 10 * 60_000)).toThrow('has passed')
-    expect(add(f.clock.now + 400 * 24 * 60 * 60_000)).toThrow('a year ahead')
+    const future = f.clock.now + 800 * 24 * 60 * 60_000
+    expect(add(future)()).toMatchObject({ dueAt: new Date(future).toISOString() })
     expect(add(f.clock.now + 60_000, '  ')).toThrow('needs its text')
   })
 

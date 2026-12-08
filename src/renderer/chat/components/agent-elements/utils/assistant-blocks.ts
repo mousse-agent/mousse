@@ -25,7 +25,7 @@ export function isTextPart(
 
 export function isErrorPart(
   part: unknown,
-): part is { type: "error"; title?: string; message: string } {
+): part is { type: "error"; title?: string; message: string; code?: string } {
   return (
     isRecord(part) && part.type === "error" && typeof part.message === "string"
   );
@@ -131,7 +131,7 @@ export function analyzeAssistantMessage(
       if (part.text) return notGroupable;
       continue;
     }
-    if (isRecord(part) && (part.type === "data-applet" || part.type === "data-applet-pending")) return notGroupable;
+    if (isRecord(part) && (part.type === "data-applet" || part.type === "data-applet-pending" || part.type === "data-handed-files")) return notGroupable;
     if (isErrorPart(part)) return notGroupable;
     if (!isV5ToolPart(part)) continue;
     if (part.type === "tool-TaskOutput") continue;
@@ -194,9 +194,20 @@ function isHandoffMarker(message: SettleTurnMessage): boolean {
   return (message.metadata as { contextHandoff?: unknown } | undefined)?.contextHandoff != null;
 }
 
+/**
+ * A line Mousse adds to the thread (a warning, the secrets shared with /secform), drawn as a quiet notice. Like a
+ * compaction row it is never the agent's answer.
+ */
+function isThreadNoticeRow(message: SettleTurnMessage): boolean {
+  return (message.metadata as { notice?: unknown } | undefined)?.notice === true;
+}
+
 /** The text of a reply row, or "" when the message is not one. */
 function replyText(message: SettleTurnMessage): string {
-  if (message.role !== "assistant" || isCompactionRow(message) || isProviderRetryRow(message) || isHandoffMarker(message)) return "";
+  if (
+    message.role !== "assistant" || isCompactionRow(message) || isProviderRetryRow(message) || isHandoffMarker(message) ||
+    isThreadNoticeRow(message)
+  ) return "";
   return (message.parts ?? [])
     .filter(isTextPart)
     .map((part) => part.text.trim())
@@ -206,13 +217,18 @@ function replyText(message: SettleTurnMessage): string {
 
 export type SettleTurnMessage = { id: string; role?: string; parts?: unknown[]; metadata?: unknown };
 
-/** The text of a turn's answer: its last reply row, the one a finished turn draws last. */
-export function turnAnswerText(messages: SettleTurnMessage[]): string {
+/** A turn's answer: its last reply row, the one a finished turn draws last, by id with its text. */
+export function turnAnswer(messages: SettleTurnMessage[]): { id: string; text: string } | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const text = replyText(messages[index]!);
-    if (text) return text;
+    if (text) return { id: messages[index]!.id, text };
   }
-  return "";
+  return undefined;
+}
+
+/** The text of a turn's answer (`turnAnswer`). */
+export function turnAnswerText(messages: SettleTurnMessage[]): string {
+  return turnAnswer(messages)?.text ?? "";
 }
 
 /**
@@ -540,6 +556,25 @@ export function foldTurnWork(rows: FoldRow[]): boolean[] {
     }
   }
   return folded;
+}
+
+/**
+ * The runs of a turn's wake-up notice rows that read as next to each other: nothing in view between them, only rows
+ * that draw nothing or that a closed fold hides (the work each wake-up started). Each run lists its row indices in
+ * order; a wake-up with nothing to join is a run of one.
+ */
+export function wakeNoticeRuns(isWake: readonly boolean[], hidden: readonly boolean[]): number[][] {
+  const runs: number[][] = [];
+  let current: number[] | null = null;
+  isWake.forEach((wake, index) => {
+    if (wake) {
+      if (current) current.push(index);
+      else runs.push((current = [index]));
+    } else if (!hidden[index]) {
+      current = null;
+    }
+  });
+  return runs;
 }
 
 /** Time the agent waited on the person (an approval, a question, a secret); `to` is null while it still waits. */

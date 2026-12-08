@@ -1,4 +1,6 @@
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
+import { groupProjects } from '../../lib/projectGroups'
+import { useAppStore } from '../../stores/appStore'
 import { Check, Loader2, MessageSquare, MessageSquarePlus, Pencil, Plus, Terminal } from '../../lib/icons'
 import { quickActionKindLabel, type QuickAction, type QuickActionKind } from '../../lib/quickActions'
 import {
@@ -24,7 +26,14 @@ export function QuickActionKindIcon({ kind }: { kind: QuickActionKind }) {
  */
 export function ActionsSection({ threadId }: SideCardSectionContext) {
   const { profileId, actions } = useQuickActions()
-  return <ActionsList key={profileId} threadId={threadId} profileId={profileId} actions={actions} />
+  const projects = useAppStore((state) => state.projects)
+  const projectId = useAppStore((state) =>
+    state.composerWorkspaceDrafts[threadId ?? '__blank__']?.projectId ?? state.threads.find((thread) => thread.id === threadId)?.projectId
+  )
+  const { groupOf } = useMemo(() => groupProjects(projects), [projects])
+  const groupId = projectId ? groupOf.get(projectId) ?? projectId : undefined
+  const visible = actions.filter((action) => !action.projectId || (groupId && (groupOf.get(action.projectId) ?? action.projectId) === groupId))
+  return <ActionsList key={profileId} threadId={threadId} profileId={profileId} actions={visible} />
 }
 
 interface ActionsListProps {
@@ -61,7 +70,7 @@ function ActionsList({ threadId, profileId, actions }: ActionsListProps) {
               // A row blocked by another run stays focusable: aria-disabled, with clicks ignored.
               const blocked = running && own?.phase !== 'running'
               return (
-                <div key={action.id} role="listitem">
+                <div key={JSON.stringify([action.projectId, action.id])} role="listitem">
                   <div className="side-card-action-row">
                     <button
                       type="button"

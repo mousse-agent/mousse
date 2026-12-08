@@ -120,9 +120,9 @@ Mousse answers an editor's SSH connection itself (`src/mms/net/editor/endpoint/`
 
 The full licence text of each package is in its folder under `node_modules` and is included in every build.
 
-## windows-sys and the Rust standard library (the Windows SSH helper)
+## windows-sys and the Rust standard library (the Windows SSH helper and bot command runner)
 
-The Windows package carries `resources\editor-ssh\sshd.exe`, built from `native/sshd-helper` (Mousse's own code, in Rust). The program links the Rust standard library and these crates, unmodified and pinned in `native/sshd-helper/Cargo.lock`. Each is offered under MIT or Apache-2.0, and Mousse uses them under MIT.
+The Windows package carries `resources\editor-ssh\sshd.exe`, built from `native/sshd-helper`, and `resources\bot-runner\mousse-bot-run.exe`, built from `native/bot-runner` (both Mousse's own code, in Rust). Each program links the Rust standard library and these crates, unmodified and pinned in its `Cargo.lock`. Each is offered under MIT or Apache-2.0, and Mousse uses them under MIT.
 
 | Crate | Licence | Copyright |
 | --- | --- | --- |
@@ -156,6 +156,18 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## bubblewrap, socat and libcap (bots' command sandbox on Linux and WSL 2)
+
+The Linux app and CLI carry `resources/sandbox-helpers`, built by `scripts/build-sandbox-helpers.mjs` for each architecture. Each is a separate program Mousse starts; none is linked into Mousse.
+
+| Program | Version | Licence | Copyright | Source |
+| --- | --- | --- | --- | --- |
+| `bwrap/bwrap` (bubblewrap) | 0.13.1, unmodified | LGPL-2.0-or-later | Alexander Larsson and the bubblewrap contributors | https://github.com/containers/bubblewrap/releases/tag/v0.13.1 |
+| `socat/socat` | 1.8.1.3, unmodified, built without OpenSSL or readline | GPL-2.0 | Gerhard Rieger and the socat contributors | http://www.dest-unreach.org/socat/ |
+| libcap, linked into `bwrap` | 2.44 (Ubuntu 22.04's `libcap-dev`, the packaging computer's) | BSD-3-Clause or GPL-2.0; Mousse uses it under BSD-3-Clause | Andrew G. Morgan and the libcap contributors | https://git.kernel.org/pub/scm/libs/libcap/libcap.git |
+
+The exact source archives `bwrap` and `socat` were built from ship beside them, in `resources/sandbox-helpers/sources/`, each with its full licence text (`COPYING`), with the script that built them (`build-sandbox-helpers.mjs`) and libcap's copyright and licence (`libcap-copyright`). `relay/mousse-sandbox-relay`, built from `native/sandbox-helpers`, is Mousse's own code in Rust and links only the Rust standard library (MIT or Apache-2.0, used under MIT; The Rust Project Developers).
 
 ## kokoro-js (read aloud's Kokoro text front end)
 
@@ -202,3 +214,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## sharp and libvips (pictures drawn smaller, and their colour)
+
+The packages carry `sharp` 0.34.5 and its prebuilt parts for the platform they are built for, unmodified, under `resources/app.asar.unpacked/node_modules/` (`sharp`, `@img/sharp-<platform>`, `@img/sharp-libvips-<platform>` outside Windows, and `@img/colour`). Mousse calls them, from `src/mms/pictures/pictureCodec.ts`, to draw a picture of a bot's chat smaller for another device and to read its one colour. libvips and the libraries it is built with are separate shared libraries (`libvips-42.dll` and `libvips-cpp-*.dll` on Windows, `libvips-cpp.*` elsewhere), loaded at run time and kept apart from Mousse's own code, so they can be replaced by another build of the same version.
+
+| Component | Licence | Copyright |
+| --- | --- | --- |
+| `sharp` 0.34.5 | Apache-2.0 | Lovell Fuller and others |
+| `@img/sharp-<platform>` 0.34.5 | Apache-2.0 AND LGPL-3.0-or-later | Lovell Fuller and others |
+| libvips 8.17.3 (in `@img/sharp-<platform>` on Windows, `@img/sharp-libvips-<platform>` elsewhere) | LGPL-3.0-or-later | John Cupitt and others |
+| `@img/colour` 1.1.0 | MIT | Heather Arthur, Josh Junon and others (its `LICENSE.md`) |
+
+The full Apache License 2.0 text is in `node_modules/sharp/LICENSE`. The libraries libvips is built with, and the licence each is used under, are listed in the `README.md` of `@img/sharp-<platform>` (Windows) or `@img/sharp-libvips-<platform>` (elsewhere), with the full texts in that package's `THIRD-PARTY-NOTICES.md` where it has one. The GNU Lesser General Public License 3.0 is at https://www.gnu.org/licenses/lgpl-3.0.html, and the source of libvips at https://github.com/libvips/libvips (version 8.17.3).

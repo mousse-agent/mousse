@@ -25,8 +25,16 @@ export interface RemoteSubagentRecord {
    * to the limit it set for this one (`RemoteSubagents.advanceStart`), so Full access is used only when both allow it.
    */
   permissionMode: PermissionMode
-  /** `plan` for a read-only task (`readOnly`, or a plan ceiling): it plans and reads, never edits. */
-  chatMode: 'agent' | 'plan'
+  /**
+   * The task is held read-only there (`threads.create` `readOnly`, column `read_only`): its thread there has the
+   * read-only tools only, in that computer's project folder.
+   */
+  readOnly: boolean
+  /**
+   * A task an older version started read-only through Plan mode (its row's `chat_mode` is `plan`, with no `read_only`).
+   * Its thread there was never held read-only the way a task is now, so it is never started or continued again.
+   */
+  legacyReadOnly: boolean
   /** The far thread works in a worktree of its own (`workspace: 'isolated'`). */
   worktree: boolean
   /** The far project that is the same repository as the parent's; null for a thread with no project. */
@@ -98,7 +106,8 @@ function fromRow(row: Row): RemoteSubagentRecord {
     node: String(row.node),
     prompt: String(row.prompt),
     permissionMode: isPermissionMode(mode) ? mode : 'ask',
-    chatMode: row.chat_mode === 'agent' ? 'agent' : 'plan',
+    readOnly: row.read_only !== null && row.read_only !== undefined && int(row.read_only) === 1,
+    legacyReadOnly: row.chat_mode === 'plan' && (row.read_only === null || row.read_only === undefined),
     worktree: int(row.worktree) === 1,
     projectId: str(row.project_id),
     instanceId: str(row.instance_id),
@@ -141,17 +150,19 @@ const COLUMNS: Record<keyof RemoteSubagentPatch, string> = {
 export class RemoteSubagentRecords {
   constructor(private readonly store: RunStore) {}
 
-  create(input: Omit<RemoteSubagentRecord, 'remoteThreadId' | 'remoteRunId' | 'limitMinutes' | 'state' | 'waitingInput' | 'lastError' | 'lastSeenAt' | 'marked' | 'hidden' | 'subagent' | 'createdAt' | 'updatedAt'> & {
+  create(input: Omit<RemoteSubagentRecord, 'readOnly' | 'legacyReadOnly' | 'remoteThreadId' | 'remoteRunId' | 'limitMinutes' | 'state' | 'waitingInput' | 'lastError' | 'lastSeenAt' | 'marked' | 'hidden' | 'subagent' | 'createdAt' | 'updatedAt'> & {
     limitMinutes?: number | null
     /** A follow-up on a subagent whose far thread already exists. */
     remoteThreadId?: string | null
+    /** The task is held read-only there. */
+    readOnly?: boolean
   }): RemoteSubagentRecord {
     const now = this.now()
     this.store.db
       .statement(
         `INSERT INTO remote_subagents(delegation_id, child_thread_id, child_run_id, node, prompt, permission_mode,
-           chat_mode, worktree, project_id, instance_id, model, remote_thread_id, deadline_at, limit_minutes, hidden, subagent, state, created_at, updated_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 'starting', ?, ?)`
+           chat_mode, worktree, project_id, instance_id, model, remote_thread_id, deadline_at, limit_minutes, hidden, subagent, read_only, state, created_at, updated_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, 'starting', ?, ?)`
       )
       .run(
         input.delegationId,
@@ -160,7 +171,8 @@ export class RemoteSubagentRecords {
         input.node,
         input.prompt,
         input.permissionMode,
-        input.chatMode,
+        // The column is retired: every new task runs as an agent there.
+        'agent',
         input.worktree ? 1 : 0,
         input.projectId,
         input.instanceId,
@@ -168,6 +180,7 @@ export class RemoteSubagentRecords {
         input.remoteThreadId ?? null,
         input.deadlineAt,
         input.limitMinutes ?? null,
+        input.readOnly ? 1 : 0,
         now,
         now
       )

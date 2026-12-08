@@ -184,6 +184,10 @@ describe('lineageStatusLabel', () => {
     expect(label('waiting', { waitingOn: [{ title: 'A', state: 'working' }, { title: 'B', state: 'queued' }] })).toBe('Waiting on 2 subagents')
   })
 
+  it('says a subagent waits for a wake-up it set', () => {
+    expect(label('waiting', { wakeSet: true })).toBe('Waiting for a wake-up')
+  })
+
   it('shows how long ago a finished subagent ended', () => {
     expect(label('done', { updatedAt: minutesAgo(12) })).toBe('12m ago')
     expect(label('failed', { updatedAt: minutesAgo(3) })).toBe('Failed 3m ago')

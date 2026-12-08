@@ -1,6 +1,6 @@
 /**
  * Every remote method and stream kind has an access class (`shared/net/accessClasses.ts`), and "Work on threads from
- * this device" off (`net_node_policy.work`) leaves a device to view threads and chat with bots. Over two real daemons
+ * this device" off (`net_node_policy.work`) leaves a device to view threads; its bot level is separate. Over two real daemons
  * linked by Bridge: the keeper (`owner`) and a member (`caller`), each the receiver in turn, so the switch holds on a
  * computer that is not the keeper too. What is checked is the receiver's dispatcher, the one place every call and every
  * lookup of a saved result passes.
@@ -15,7 +15,7 @@ import {
   ROUTED_STREAM_ACCESS,
   STREAM_ACCESS
 } from '../../../../src/shared/net/accessClasses'
-import { accessPresetOf } from '../../../../src/shared/net/accessPresets'
+import { ACCESS_PRESETS, accessPreset, accessPresetOf } from '../../../../src/shared/net/accessPresets'
 import type { MousseMainService } from '../../../../src/mms/MousseMainService'
 import type { BridgeNodePolicy } from '../../../../src/shared/net/local'
 import { cleanupAll, cleanups, linked } from './routerFixture'
@@ -46,6 +46,41 @@ describe('the access table', () => {
   })
 })
 
+describe('speech (dictation and read-aloud)', () => {
+  it('is admitted for every access preset, at every bot level, and refused only to a blocked device', async () => {
+    // Deleting a model and changing speech settings change this computer: they follow "Work on threads".
+    const manage = ['speech.delete', 'speech.configure']
+    const speech = Object.keys(METHOD_ACCESS).filter((name) => name.startsWith('speech.') && !manage.includes(name))
+    expect(speech).toContain('speech.transcribe')
+    // Its own class, which no device switch reads: not the bots class it shared before.
+    for (const method of speech) expect(METHOD_ACCESS[method as keyof typeof METHOD_ACCESS], method).toBe('speech')
+    for (const method of manage) expect(METHOD_ACCESS[method as keyof typeof METHOD_ACCESS], method).toBe('work')
+    const peer = t.owner.net.session(t.callerNode).peer
+    const admitted = (method: string): boolean => {
+      try {
+        t.owner.net.runtime().rpc.authorizedMethod(method, peer)
+        return true
+      } catch {
+        return false
+      }
+    }
+    try {
+      for (const preset of ACCESS_PRESETS)
+        for (const bots of ['off', 'use', 'full']) {
+          await t.owner.net.request('bridge.policy', { node: t.callerNode, ...preset.fields, bots })
+          for (const method of speech) expect(admitted(method), `${preset.id}, bots ${bots}: ${method}`).toBe(true)
+          for (const method of manage)
+            expect(admitted(method), `${preset.id}, bots ${bots}: ${method}`).toBe(preset.fields.work)
+        }
+      // The one device-level rule speech had, and keeps: a blocked device gets nothing.
+      await t.owner.net.request('bridge.policy', { node: t.callerNode, blocked: true })
+      for (const method of speech) expect(admitted(method), method).toBe(false)
+    } finally {
+      await t.owner.net.request('bridge.policy', { node: t.callerNode, ...accessPreset('work').fields, blocked: false })
+    }
+  }, 60_000)
+})
+
 const forbidden = (reason: string) => ({ code: 'forbidden', details: { reason } })
 const mark = (): RoutedAgentMark => ({ thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits' })
 const BOT = 'bot-0123456789ab'
@@ -60,8 +95,8 @@ function standInBots(receiver: MousseMainService) {
       if (botId !== BOT) throw Object.assign(new Error('No such bot.'), { code: 'bot_not_found' })
       return { summary: bot, permissions: [], runs: [] }
     },
-    chatSend: async (input: { text: string }) => {
-      reached.push(`chatSend:${input.text}`)
+    chatAccept: async (input: { text: string }) => {
+      reached.push(`chatAccept:${input.text}`)
       return { message: { seq: 1, role: 'owner', text: input.text, at: new Date().toISOString() } }
     },
     create: async () => {
@@ -79,7 +114,7 @@ function standInBots(receiver: MousseMainService) {
   return reached
 }
 
-describe('a device that may view threads and chat with bots only', () => {
+describe('a device that may view threads only, at bot level Use', () => {
   // The keeper receives from its member, then a member that is not the keeper receives from the keeper.
   const directions = () => [
     { receiver: t.owner, caller: t.caller, receiverNode: t.node, callerNode: t.callerNode },
@@ -90,6 +125,8 @@ describe('a device that may view threads and chat with bots only', () => {
     it(`reads the transcript and chats with bots; starting, sending, steering, stopping and making a bot are refused (${index ? 'member' : 'keeper'} receives)`, async () => {
       const { receiver, caller, receiverNode, callerNode } = directions()[index]!
       const reached = standInBots(receiver)
+      // A bot reaches only its own computer until the owner adds a device to its Devices: the calling device is added.
+      receiver.botDeviceAccess.set(BOT, { mode: 'chosen', nodes: [callerNode] })
       const session = caller.net.session(receiverNode)
       const rpc = (method: string, params: unknown, extra: { id?: RpcId; idem?: string } = {}) =>
         session.rpc(method, params, { id: extra.id ?? newId('rpc'), deadlineMs: 15_000, ...(extra.idem ? { idem: extra.idem } : {}) })
@@ -111,7 +148,7 @@ describe('a device that may view threads and chat with bots only', () => {
       expect(await rpc('routed.threads.list', {})).toMatchObject({ ok: true })
       expect(await rpc('bots.get', { botId: BOT })).toMatchObject({ summary: { id: BOT } })
       expect(await rpc('bots.chat.send', { botId: BOT, text: 'What is on today?', clientRequestId: `chat-${index}` }, { idem: `chat-${index}` })).toMatchObject({ message: { text: 'What is on today?' } })
-      expect(reached).toEqual(['chatSend:What is on today?'])
+      expect(reached).toEqual(['chatAccept:What is on today?'])
 
       // Work is refused, a person's call and an agent's alike, in every family, before anything runs.
       const refused: Array<[string, Record<string, unknown>]> = [
@@ -124,13 +161,20 @@ describe('a device that may view threads and chat with bots only', () => {
         ['routed.orchestrator.abort', { threadId: thread.id }],
         ['routed.orchestrator.abort', { threadId: thread.id, agent: mark() }],
         ['routed.files.read', { threadId: thread.id, path: 'a.txt' }],
+        // Taking the agent's browser there and using it is work too; watching it is not (its view stream is held to
+        // `routed.browser.view.get`).
+        ['routed.browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'take' } }],
+        ['routed.browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', inputs: [] }],
+        ['routed.browser.view.files', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', files: [{ name: 'a.txt', data: 'aGk=' }] }],
         ['threads.create', { name: 'From a phone' }],
-        ['orchestrator.send', { threadId: thread.id, content: 'From a phone' }],
-        ['bots.create', { look: { colour: 'teal', accessory: 'cap' }, description: 'Tidy notes', clientRequestId: `make-${index}` }]
+        ['orchestrator.send', { threadId: thread.id, content: 'From a phone' }]
       ]
       for (const [method, params] of refused)
         await expect(rpc(method, params, { idem: `${method}-${index}-${JSON.stringify(params).length}` }), method).rejects.toMatchObject(forbidden('work_off'))
-      expect(reached).toEqual(['chatSend:What is on today?'])
+      // Making a bot follows the bot level, not Work on threads: at Use (the default) it is refused for that.
+      const make = { look: { colour: 'teal', accessory: 'cap' }, description: 'Tidy notes', clientRequestId: `make-${index}` }
+      await expect(rpc('bots.create', make, { idem: `make-${index}` })).rejects.toMatchObject(forbidden('bots_full_needed'))
+      expect(reached).toEqual(['chatAccept:What is on today?'])
       expect(receiver.threads.getThread(thread.id)?.name).toBe('Plan B')
       // The result it asked for earlier cannot be read back either.
       await expect(session.rpcResult(renamed, { deadlineMs: 15_000 })).rejects.toMatchObject(forbidden('work_off'))
@@ -148,7 +192,7 @@ describe('a device that may view threads and chat with bots only', () => {
       const client = t.client()
       const person = await t.refused(client.call(t.node, 'orchestrator.send', { threadId: thread.id, content: 'Go on' }, { idem: 'person-send' }))
       expect(person).toMatchObject({ code: 'computer_forbidden', details: { reason: 'work_off' } })
-      expect(person.message).toContain('view threads and chat with bots only')
+      expect(person.message).toContain('view threads only')
       const agent = await t.refused(client.call(t.node, 'threads.create', { name: 'Launched', agent: mark() }, { idem: 'agent-create' }))
       expect(agent).toMatchObject({ code: 'computer_forbidden', details: { reason: 'work_off' } })
       // Reading goes on.

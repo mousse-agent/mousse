@@ -1,5 +1,9 @@
-import { BOTS_PERSONAL_V2_CAPABILITY, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
-import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, type BotModelPick, type BotModelSlots, type BotSchedule } from '../../shared/bots/personal/definition'
+import { BOT_SANDBOX_LAUNCH_ANSWERS, isBotSandboxNetwork, isNewBotSandbox, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type NewBotSandbox } from '../../shared/bots/personal/sandbox'
+import { fileAccessChangeProblem, type BotFileAccessChange } from '../../shared/bots/personal/fileAccess'
+import { forwardChangeProblem, isBotSandboxServers, type BotForwardChange, type BotSandboxServers } from '../../shared/bots/personal/localServers'
+import { BOT_ASK_ANSWERS, BOT_WEB_PICTURE_PIECE_BYTES, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotAskAnswer, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
+import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH } from '../../shared/bots/personal/remoteFiles'
+import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_BYTES, type BotModelPick, type BotModelSlots, type BotSchedule } from '../../shared/bots/personal/definition'
 import { modelPickProblem, modelRowsProblem } from '../../shared/bots/personal/modelSlots'
 import { MAX_CHOICE_LABEL_CHARS } from '../../shared/bots/personal/questions'
 import { isAbsolutePath } from '../../shared/bots/personal/manifest'
@@ -9,7 +13,12 @@ import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol
 import { BotEngineError } from './activation/BotEngine'
 import type { BotChatService } from './chat/BotChatService'
 import { botMemoryMethods } from './memory/methods'
+import { assertLocalCaller } from './localCallers'
+import { localBotMethod, localBotMethods } from '../../shared/bots/personal/methodTable'
 import { BotDefinitionError, isBotId } from './definitions/BotDefinitionStore'
+import { isFacePictureKey, MAX_FACE_PICTURE_BYTES } from './facePicture'
+import { WEB_PICTURE_MAX_BYTES } from '../net-public/publicImageFetch'
+import { SECFORM_MAX_FIELDS } from '../../shared/secform'
 
 /**
  * The Bot UI's methods (`bots.personal.v2`, Bot Phase 1 §5.11): profile-bound, validated with exact
@@ -19,43 +28,8 @@ import { BotDefinitionError, isBotId } from './definitions/BotDefinitionStore'
 
 type Params = Record<string, unknown>
 
-const KEYS: Record<BotsPersonalV2Method, readonly string[]> = {
-  'bots.personal.list': [],
-  'bots.create': ['look', 'name', 'description', 'clientRequestId', 'model', 'slots', 'image', 'access'],
-  'bots.get': ['botId'],
-  'bots.update': ['botId', 'name', 'look', 'description'],
-  'bots.personal.pause': ['botId'],
-  'bots.personal.resume': ['botId'],
-  'bots.delete': ['botId'],
-  'bots.chat.list': ['botId', 'beforeSeq', 'limit'],
-  'bots.chat.send': ['botId', 'text', 'attachments', 'clientRequestId', 'replyTo'],
-  'bots.chat.stop': ['botId'],
-  'bots.work.stop': ['botId', 'workId'],
-  'bots.reminders.snooze': ['botId', 'messageId', 'choice'],
-  'bots.reminders.cancel': ['botId', 'reminderId'],
-  'bots.chat.markRead': ['botId', 'seq'],
-  'bots.chat.react': ['botId', 'messageId', 'emoji'],
-  'bots.asks.answer': ['botId', 'askId', 'answer'],
-  'bots.actions.answer': ['actionId', 'digest', 'answer'],
-  'bots.questions.answer': ['botId', 'questionId', 'choice', 'clientRequestId'],
-  'bots.permissions.set': ['botId', 'permissionId', 'enabled'],
-  'bots.permissions.revoke': ['botId', 'permissionId'],
-  'bots.schedules.add': ['botId', 'when', 'prompt', 'model'],
-  'bots.schedules.remove': ['botId', 'scheduleId'],
-  'bots.model.get': ['botId'],
-  'bots.model.choices': [],
-  'bots.model.set': ['botId', 'model'],
-  'bots.model.setSlots': ['botId', 'slots', 'oneWork'],
-  'bots.model.setImage': ['botId', 'pick'],
-  'bots.memory.list': ['botId', 'history'],
-  'bots.memory.forget': ['botId', 'id'],
-  'bots.memory.edit': ['botId', 'id', 'text'],
-  'bots.memory.export': ['botId', 'dir'],
-  'bots.chat.clear': ['botId'],
-  'bots.memory.wipe': ['botId', 'keep'],
-  'bots.reset': ['botId'],
-  'bots.model.setCustom': ['botId', 'name', 'pick', 'description']
-}
+/** A face picture's base64, at most `MAX_FACE_PICTURE_BYTES` decoded. */
+const FACE_PICTURE_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/
 const ASK_ID = /^esc_[0-9a-f-]{36}$/
@@ -115,9 +89,13 @@ function attachments(value: unknown): BotChatAttachment[] {
 }
 
 function validate(method: BotsPersonalV2Method, value: unknown): Params {
-  const p = domainObject(value ?? {}, ['profileId', ...KEYS[method]])
-  if (KEYS[method].includes('botId') && !isBotId(p.botId)) throw new DomainRpcError('invalid_params', 'A bot id is required')
-  if (KEYS[method].includes('clientRequestId') && (typeof p.clientRequestId !== 'string' || !REQUEST_ID.test(p.clientRequestId)))
+  const keys = localBotMethod(method).keys
+  // `/secform`'s unknown fields are refused without naming them: even a malformed form may hold a value there.
+  if (method === 'bots.secrets.share' && value && typeof value === 'object' && Object.keys(value).some((key) => key !== 'profileId' && !keys.includes(key)))
+    throw new DomainRpcError('invalid_params', 'Fill in the form again.')
+  const p = domainObject(value ?? {}, ['profileId', ...keys])
+  if (keys.includes('botId') && !isBotId(p.botId)) throw new DomainRpcError('invalid_params', 'A bot id is required')
+  if (keys.includes('clientRequestId') && (typeof p.clientRequestId !== 'string' || !REQUEST_ID.test(p.clientRequestId)))
     throw new DomainRpcError('invalid_params', 'A request id is required')
   switch (method) {
     case 'bots.create':
@@ -128,8 +106,15 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.slots !== undefined) slots(p.slots, { all: true })
       if (p.slots !== undefined && p.model !== undefined) throw new DomainRpcError('invalid_params', 'Give the models as slots or as one model, not both')
       if (p.image !== undefined) imagePick(p.image)
-      // New bot offers every device or this computer alone; picking devices one by one is About's.
-      if (p.access !== undefined && !isNewBotAccess(p.access)) throw new DomainRpcError('invalid_params', 'A new bot reaches every device or only this computer')
+      // New bot's Devices step: this computer alone, or with the devices ticked (`all`, from an older app, is this computer).
+      if (p.access !== undefined && !isNewBotAccess(p.access)) throw new DomainRpcError('invalid_params', 'A new bot reaches this computer, and the devices picked for it')
+      // New bot's Sandbox step: on or off, with a network the owner can choose now.
+      if (p.sandbox !== undefined && !isNewBotSandbox(p.sandbox)) throw new DomainRpcError('invalid_params', 'sandbox is { sandbox: on or off, network: { kind: blocked, public or direct } }')
+      break
+    case 'bots.facePicture.save':
+      if (!isFacePictureKey(p.key)) throw new DomainRpcError('invalid_params', 'A face picture key is 1 to 512 printable characters')
+      if (typeof p.png !== 'string' || p.png.length > Math.ceil(MAX_FACE_PICTURE_BYTES / 3) * 4 || !FACE_PICTURE_BASE64.test(p.png))
+        throw new DomainRpcError('invalid_params', 'A face picture is a PNG of at most 2 MB, in base64')
       break
     case 'bots.model.setImage':
       if (p.pick === undefined) throw new DomainRpcError('invalid_params', 'Give the pick, or null')
@@ -148,6 +133,10 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.description !== undefined && p.description !== null && !text(p.description, MAX_BOT_DESCRIPTION_CHARS))
         throw new DomainRpcError('invalid_params', `Say what the bot should do in 1 to ${MAX_BOT_DESCRIPTION_CHARS} characters`)
       break
+    case 'bots.systemInstructions.set':
+      // Text, or null for Mousse's own; its length is checked once its line endings are made `\n` (`setSystemInstructions`).
+      if (p.text !== null && (typeof p.text !== 'string' || p.text.length > MAX_BOT_SYSTEM_TEXT_BYTES)) throw new DomainRpcError('invalid_params', 'The instructions are text, or null')
+      break
     case 'bots.chat.list':
       if (p.beforeSeq !== undefined && !whole(p.beforeSeq, 1)) throw new DomainRpcError('invalid_params', 'beforeSeq must be a positive whole number')
       if (p.limit !== undefined && (!whole(p.limit, 1) || p.limit > MAX_BOT_CHAT_PAGE)) throw new DomainRpcError('invalid_params', `limit must be 1 to ${MAX_BOT_CHAT_PAGE}`)
@@ -158,9 +147,11 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (typeof p.text !== 'string' || p.text.length > MAX_BOT_CHAT_TEXT || (!p.text.trim() && !(p.attachments as BotChatAttachment[] | undefined)?.length))
         throw new DomainRpcError('invalid_params', 'The message is empty or too long')
       if (p.replyTo !== undefined && !text(p.replyTo, 200)) throw new DomainRpcError('invalid_params', 'replyTo is a message id')
+      if (p.spoken !== undefined && typeof p.spoken !== 'boolean') throw new DomainRpcError('invalid_params', 'spoken must be a boolean')
       break
+    // A piece of work, or a background command (`rem_…`): its line's Stop and `/stop` name either.
     case 'bots.work.stop':
-      if (typeof p.workId !== 'string' || !/^act_[0-9a-f-]{36}$/.test(p.workId)) throw new DomainRpcError('invalid_params', 'A work id is required')
+      if (typeof p.workId !== 'string' || !/^(act|rem)_[0-9a-f-]{36}$/.test(p.workId)) throw new DomainRpcError('invalid_params', 'A work id is required')
       break
     case 'bots.reminders.snooze':
       if (!text(p.messageId, 200) || !['10m', '1h', 'tomorrow'].includes(p.choice as string)) throw new DomainRpcError('invalid_params', 'Choose a reminder and snooze time.')
@@ -171,6 +162,12 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
     case 'bots.chat.markRead':
       if (!whole(p.seq, 0)) throw new DomainRpcError('invalid_params', 'seq must be a whole number')
       break
+    case 'bots.chat.webPicture':
+      if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
+      if (!text(p.src, 4096)) throw new DomainRpcError('invalid_params', 'A picture address is required')
+      if (p.offset !== undefined && (!whole(p.offset, 0) || p.offset > WEB_PICTURE_MAX_BYTES)) throw new DomainRpcError('invalid_params', 'offset is outside the picture')
+      if (p.width !== undefined && (!whole(p.width, BOT_FILE_MIN_WIDTH) || (p.width as number) > BOT_FILE_MAX_WIDTH)) throw new DomainRpcError('invalid_params', 'width is the width of a box, in pixels')
+      break
     case 'bots.chat.react':
       if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
       // One emoji (a flag or a family is several code points), or null to remove it.
@@ -178,7 +175,10 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       break
     case 'bots.asks.answer':
       if (typeof p.askId !== 'string' || !ASK_ID.test(p.askId)) throw new DomainRpcError('invalid_params', 'An ask id is required')
-      if (p.answer !== 'allow' && p.answer !== 'not_now') throw new DomainRpcError('invalid_params', 'The answer must be allow or not_now')
+      if (!BOT_ASK_ANSWERS.includes(p.answer as BotAskAnswer)) throw new DomainRpcError('invalid_params', 'The answer must be allow, allow_once or not_now')
+      break
+    case 'bots.chainHold.answer':
+      if (!text(p.holdId, 100) || (p.answer !== 'continue' && p.answer !== 'stop')) throw new DomainRpcError('invalid_params', 'Name the held batch and Continue or Stop.')
       break
     case 'bots.actions.answer':
       if (!text(p.actionId, 100) || !text(p.digest, 64) || (p.answer !== 'send' && p.answer !== 'not_now')) throw new DomainRpcError('invalid_params', 'Name the held action, its digest and Send or Not now.')
@@ -225,6 +225,47 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
     case 'bots.memory.wipe':
       if (p.keep !== undefined && p.keep !== 'saved') throw new DomainRpcError('invalid_params', 'keep is saved, or left out')
       break
+    case 'bots.sandbox.get':
+      if (p.recheck !== undefined && typeof p.recheck !== 'boolean') throw new DomainRpcError('invalid_params', 'recheck must be true or false')
+      break
+    case 'bots.fileAccess.set': {
+      const problem = fileAccessChangeProblem(p.change)
+      if (problem) throw new DomainRpcError('invalid_params', problem)
+      if (!(Number.isInteger(p.expectedRevision) && (p.expectedRevision as number) >= 0)) throw new DomainRpcError('invalid_params', 'expectedRevision is a revision number')
+      if (p.askId !== undefined && !text(p.askId, 200)) throw new DomainRpcError('invalid_params', 'askId is an ask id')
+      break
+    }
+    case 'bots.sandbox.set':
+      if (p.sandbox !== undefined && p.sandbox !== 'on' && p.sandbox !== 'off') throw new DomainRpcError('invalid_params', 'sandbox is on or off')
+      if (p.network !== undefined && !(isBotSandboxNetwork(p.network) && Object.keys(p.network as object).length === 1)) throw new DomainRpcError('invalid_params', 'network is { kind: blocked }, { kind: public } or { kind: direct }')
+      if (p.expectedRevision !== undefined && !(Number.isInteger(p.expectedRevision) && (p.expectedRevision as number) >= 1)) throw new DomainRpcError('invalid_params', 'expectedRevision is a revision number')
+      if (p.removeAllowance !== undefined && !(typeof p.removeAllowance === 'string' && p.removeAllowance.length > 0 && p.removeAllowance.length <= 200)) throw new DomainRpcError('invalid_params', 'removeAllowance is an allowance id')
+      if (p.servers !== undefined && !isBotSandboxServers(p.servers)) throw new DomainRpcError('invalid_params', 'servers is inside or ask')
+      if (p.sandbox === undefined && p.network === undefined && p.servers === undefined && p.removeAllowance === undefined) throw new DomainRpcError('invalid_params', 'Give sandbox, network, servers or removeAllowance')
+      break
+    // `/secform`: the names in `fields`, their values apart in `values`, as many of each. The values themselves are checked
+    // where they are kept (`SecretShares`), in words that never repeat them.
+    case 'bots.secrets.share':
+      if (!Array.isArray(p.fields) || !Array.isArray(p.values) || p.fields.length === 0 || p.fields.length !== p.values.length || p.fields.length > SECFORM_MAX_FIELDS)
+        throw new DomainRpcError('invalid_params', 'Fill in the form again.')
+      if (typeof p.expiry !== 'string') throw new DomainRpcError('invalid_params', 'Choose when it expires.')
+      if (p.singleUse !== undefined && typeof p.singleUse !== 'boolean') throw new DomainRpcError('invalid_params', 'singleUse is true or false')
+      break
+    case 'bots.secrets.revoke':
+      if (!text(p.shareId, 256)) throw new DomainRpcError('invalid_params', 'A share id is required')
+      break
+    case 'bots.sandbox.forward': {
+      const problem = forwardChangeProblem(p.change)
+      if (problem) throw new DomainRpcError('invalid_params', problem)
+      if (!(Number.isInteger(p.expectedRevision) && (p.expectedRevision as number) >= 1)) throw new DomainRpcError('invalid_params', 'expectedRevision is a revision number')
+      if (p.askId !== undefined && !text(p.askId, 200)) throw new DomainRpcError('invalid_params', 'askId is an ask id')
+      break
+    }
+    case 'bots.sandbox.launch':
+      if (typeof p.launchId !== 'string' || !p.launchId || p.launchId.length > 200) throw new DomainRpcError('invalid_params', "launchId is the kept command's id")
+      if (!BOT_SANDBOX_LAUNCH_ANSWERS.includes(p.answer as BotSandboxLaunchAnswer)) throw new DomainRpcError('invalid_params', 'answer is allow_once or keep_allowing')
+      if (!(Number.isInteger(p.expectedRevision) && (p.expectedRevision as number) >= 1)) throw new DomainRpcError('invalid_params', 'expectedRevision is a revision number')
+      break
     // The service checks the name and the description in plain words; this keeps a payload of the wrong shape out.
     case 'bots.model.setCustom':
       if (!text(p.name, 64)) throw new DomainRpcError('invalid_params', 'A slot needs a name')
@@ -246,22 +287,36 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
   const botId = p.botId as string
   switch (method) {
     case 'bots.personal.list': return bots.list()
-    case 'bots.create': return bots.create({ look: p.look as BotLook, ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name } : {}), description: p.description as string, clientRequestId: p.clientRequestId as string, ...(typeof p.model === 'string' ? { model: p.model.trim() } : {}), ...(p.slots !== undefined ? { slots: p.slots as BotModelSlots } : {}), ...(p.image !== undefined ? { image: p.image as BotModelPick } : {}), ...(p.access !== undefined ? { access: p.access as NewBotAccess } : {}) })
+    case 'bots.create': return bots.create({ look: p.look as BotLook, ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name } : {}), description: p.description as string, clientRequestId: p.clientRequestId as string, ...(typeof p.model === 'string' ? { model: p.model.trim() } : {}), ...(p.slots !== undefined ? { slots: p.slots as BotModelSlots } : {}), ...(p.image !== undefined ? { image: p.image as BotModelPick } : {}), ...(p.access !== undefined ? { access: p.access as NewBotAccess } : {}), ...(p.sandbox !== undefined ? { sandbox: p.sandbox as NewBotSandbox } : {}) })
     case 'bots.get': return bots.get(botId)
     case 'bots.update': return bots.update(botId, { ...(p.name !== undefined ? { name: p.name as string } : {}), ...(p.look !== undefined ? { look: p.look as BotLook } : {}), ...(p.description !== undefined ? { description: p.description as string | null } : {}) })
+    case 'bots.systemInstructions.get': return bots.systemInstructionsGet(botId)
+    case 'bots.systemInstructions.set': return bots.systemInstructionsSet(botId, p.text as string | null)
+    case 'bots.sandbox.get': return bots.sandboxGet(botId, p.recheck === true)
+    case 'bots.sandbox.set': return bots.sandboxSet(botId, { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.servers !== undefined ? { servers: p.servers as BotSandboxServers } : {}), ...(p.removeAllowance !== undefined ? { removeAllowance: p.removeAllowance as string } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
+    case 'bots.sandbox.forward': return bots.sandboxForward(botId, p.change as BotForwardChange, p.expectedRevision as number, typeof p.askId === 'string' ? p.askId : undefined)
+    case 'bots.sandbox.install': return bots.sandboxInstall(botId, typeof p.entry === 'string' ? p.entry : undefined)
+    case 'bots.fileAccess.get': return bots.fileAccessGet(botId)
+    case 'bots.fileAccess.set': return bots.fileAccessSet(botId, p.change as BotFileAccessChange, p.expectedRevision as number, typeof p.askId === 'string' ? p.askId : undefined)
+    case 'bots.sandbox.launch': return bots.sandboxLaunch(botId, p.launchId as string, p.answer as BotSandboxLaunchAnswer, p.expectedRevision as number)
+    case 'bots.secrets.share': return bots.secretsShare(botId, { fields: p.fields, values: p.values, expiry: p.expiry, singleUse: p.singleUse })
+    case 'bots.secrets.list': return bots.secretsList(botId)
+    case 'bots.secrets.revoke': return bots.secretsRevoke(botId, p.shareId as string)
     case 'bots.personal.pause': return bots.pause(botId)
     case 'bots.personal.resume': return bots.resume(botId)
     case 'bots.delete': return bots.delete(botId)
-    case 'bots.chat.list': return bots.chatList(botId, { ...(p.beforeSeq !== undefined ? { beforeSeq: p.beforeSeq as number } : {}), ...(p.limit !== undefined ? { limit: p.limit as number } : {}) })
-    case 'bots.chat.send': return bots.chatSend({ botId, text: p.text as string, ...(p.attachments ? { attachments: p.attachments as BotChatAttachment[] } : {}), clientRequestId: p.clientRequestId as string, ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}) })
+    case 'bots.chat.list': return bots.chatListShown(botId, { ...(p.beforeSeq !== undefined ? { beforeSeq: p.beforeSeq as number } : {}), ...(p.limit !== undefined ? { limit: p.limit as number } : {}) })
+    case 'bots.chat.send': return bots.chatAccept({ botId, text: p.text as string, ...(p.attachments ? { attachments: p.attachments as BotChatAttachment[] } : {}), clientRequestId: p.clientRequestId as string, ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}), ...(p.spoken === true ? { spoken: true } : {}) })
     case 'bots.chat.stop': return bots.chatStop(botId)
     case 'bots.work.stop': return bots.workStop(botId, p.workId as string)
     case 'bots.reminders.snooze': return bots.reminderSnooze(botId, p.messageId as string, p.choice as import('../../shared/bots/personal/chat').BotSnoozeChoice)
     case 'bots.reminders.cancel': return bots.reminderCancel(botId, p.reminderId as string)
     case 'bots.chat.markRead': return bots.markRead(botId, p.seq as number)
     case 'bots.chat.react': return bots.react(botId, p.messageId as string, p.emoji as string | null)
-    case 'bots.asks.answer': return bots.answer(botId, p.askId as string, p.answer as 'allow' | 'not_now')
-    case 'bots.actions.answer': return bots.answerAction({ actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
+    case 'bots.chat.webPicture': return bots.webPicture(botId, p.messageId as string, p.src as string, (p.offset as number | undefined) ?? 0, BOT_WEB_PICTURE_PIECE_BYTES, p.width as number | undefined)
+    case 'bots.asks.answer': return bots.answer(botId, p.askId as string, p.answer as BotAskAnswer)
+    case 'bots.chainHold.answer': return bots.answerChainHold(botId, p.holdId as string, p.answer as 'continue' | 'stop')
+    case 'bots.actions.answer': return bots.answerAction({ forBot: botId, actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
     case 'bots.questions.answer': return bots.answerQuestion({ botId, questionId: p.questionId as string, choice: p.choice as string, clientRequestId: p.clientRequestId as string })
     case 'bots.permissions.set': return bots.setPermission(botId, p.permissionId as string, p.enabled as boolean)
     case 'bots.permissions.revoke': return bots.revokePermission(botId, p.permissionId as string)
@@ -275,6 +330,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.chat.clear': return bots.chatClear(botId)
     case 'bots.memory.wipe': return bots.memoryWipe(botId, p.keep === 'saved' ? 'saved' : undefined)
     case 'bots.reset': return bots.reset(botId)
+    case 'bots.facePicture.save': return bots.facePictureSave(botId, p.key as string, Buffer.from(p.png as string, 'base64'))
     case 'bots.schedules.remove': return bots.removeSchedule(botId, p.scheduleId as string)
     // WP6's handlers, over the profile's memory (their own checks: an entry id like m12, a folder that exists).
     case 'bots.memory.list':
@@ -287,15 +343,17 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
 
 /** Bind once before server seal. The bots come from the daemon's admitted profile, never a client path. */
 export function registerPersonalBotMethods(domains: DomainHandlerRegistry, botsForProfile: (profileId: string) => BotChatService | null | undefined | Promise<BotChatService | null | undefined>): void {
-  for (const method of [...BOTS_PERSONAL_V2_METHODS, ...BOTS_WORK_METHODS]) {
+  for (const method of localBotMethods('chat')) {
+    const { capability } = localBotMethod(method)
     domains.register({
       method,
       scope: 'profile',
-      capability: BOTS_PERSONAL_V2_CAPABILITY,
+      capability,
       validate: (params) => validate(method, params),
       async handle(_context, params, binding) {
-        if (method === 'bots.permissions.set' && (_context.connection?.clientType !== 'gui' || _context.connection?.bridgeCaller))
-          throw new DomainRpcError('forbidden', 'Change permissions in the app window.')
+        // A few are a person's at this computer's window alone (`BOT_METHODS`' `only`): Allow on a permission, letting
+        // bots go on messaging each other (issue #1443), and the window's drawing of the bot's face.
+        assertLocalCaller(method, _context.connection)
         try {
           const bots = await botsForProfile(binding!.profileId)
           // The profile's bots.db could not be opened: bots are unavailable, nothing else is affected.

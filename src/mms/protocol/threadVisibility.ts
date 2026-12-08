@@ -1,5 +1,6 @@
 import type { Project, Thread, ThreadActivitySnapshot } from '../../shared/types'
 import { isLocalOnlyThread, visibleThreads } from '../../shared/threadLineage'
+import { withProjectOrigin } from '../sourceControl/projectOrigin'
 import type { RemoteListsPort } from './remoteListsPort'
 import type { ProtocolClientType, ProtocolEvent, ThreadRowEventData } from './types'
 
@@ -63,16 +64,19 @@ export interface ListedContext {
  * computers after them. Every result a handler returns as the list of threads, and every event of the
  * list, goes through this, so a local rename or create never drops the rows of other computers. Give
  * `scope` when `threads` is one project's (or the standalone) slice, so only that group's remote rows
- * are added.
+ * are added. The command line gets them only when it asks (`otherComputers`), so a command that picks "the open
+ * thread" from the list still picks one of this computer's.
  */
 export function listedThreadsFor(
   ctx: ListedContext,
   threads: readonly Thread[],
   inventory: readonly Thread[] = threads,
-  scope?: { projectId: string | null }
+  scope?: { projectId: string | null },
+  options: { otherComputers?: boolean } = {}
 ): Thread[] {
   const local = visibleThreadsFor(ctx.connection, threads, inventory)
-  if (ctx.connection?.clientType !== 'gui') return local
+  const type = ctx.connection?.clientType
+  if (type !== 'gui' && !(type === 'cli' && options.otherComputers)) return local
   const remote = ctx.mms?.remoteLists?.threads(scope)
   return remote?.length ? [...local, ...remote] : local
 }
@@ -81,7 +85,7 @@ export function listedThreadsFor(
 export function listedProjectsFor(ctx: ListedContext, projects: readonly Project[]): Project[] {
   if (ctx.connection?.clientType !== 'gui') return [...projects]
   const remote = ctx.mms?.remoteLists?.projects()
-  return remote?.length ? [...projects, ...remote] : [...projects]
+  return [...projects.map(withProjectOrigin), ...(remote ?? [])]
 }
 
 /** Rows that are not another computer's: the ones an event or result of this computer wrote itself. */
@@ -105,7 +109,12 @@ function withRemoteLists(event: ProtocolEvent, remote: RemoteListsPort): Protoco
       if (data && typeof data === 'object' && Array.isArray((data as { projects?: unknown }).projects))
         return {
           ...event,
-          data: { ...data, projects: [...ownRows((data as { projects: Project[] }).projects), ...remote.projects()] }
+          data: {
+            ...data,
+            projects: [...ownRows((data as { projects: Project[] }).projects).map(withProjectOrigin), ...remote.projects()],
+            // Where this computer is with each other computer's list, taken by the window with the rows.
+            ...(remote.projectLists ? { computers: remote.projectLists() } : {})
+          }
         }
       return undefined
     }

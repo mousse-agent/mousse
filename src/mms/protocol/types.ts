@@ -59,6 +59,12 @@ export const MMS_PROTOCOL_REPLAY_RING_SIZE = 512
  */
 export const MMS_PROTOCOL_REPLAY_RING_BYTES = 8 * 1024 * 1024
 export const MMS_PROTOCOL_MAX_PENDING_REQUESTS = 64
+/**
+ * A window opens a thread at its newest messages (`thread.snapshot` with `newest`), and a whole transcript sent as an
+ * event (`thread.messages` that is not `partial`) carries only that many of the newest too, with `earlier` naming the
+ * rest: a long thread's window keeps the page it shows and loads older messages as it scrolls back.
+ */
+export const MMS_TRANSCRIPT_NEWEST_MESSAGES = 200
 /** Per-connection outbound write backlog before disconnecting a slow client. */
 export const MMS_PROTOCOL_MAX_OUTBOUND_QUEUED_BYTES = 2 * 1024 * 1024 // 2 MiB
 export const MMS_PROTOCOL_MAX_ID_LENGTH = 128
@@ -161,8 +167,8 @@ export interface ProtocolEvent {
  * What a connection event can carry: bridge display, MCP sign-in, the live output of the Git action this socket started,
  * and the pictures of a bot's browser, or of a thread's browser without a window, this socket watches.
  */
-export type ProtocolConnectionEventType = 'bridge.hub.thread' | 'mcp.auth-url' | 'git.operation' | 'bots.browser.frame' | 'browser.view.frame'
-export const PROTOCOL_CONNECTION_EVENT_TYPES: readonly ProtocolConnectionEventType[] = ['bridge.hub.thread', 'mcp.auth-url', 'git.operation', 'bots.browser.frame', 'browser.view.frame']
+export type ProtocolConnectionEventType = 'bridge.hub.thread' | 'mcp.auth-url' | 'git.operation' | 'bots.browser.frame' | 'browser.view.frame' | 'speech.remote.progress'
+export const PROTOCOL_CONNECTION_EVENT_TYPES: readonly ProtocolConnectionEventType[] = ['bridge.hub.thread', 'mcp.auth-url', 'git.operation', 'bots.browser.frame', 'browser.view.frame', 'speech.remote.progress']
 
 /** Granted to every session: it may receive `git.operation` events for the Git actions it starts. */
 export const GIT_OPERATIONS_CAPABILITY = 'git.operations.v1'
@@ -185,6 +191,12 @@ export const FILE_WORKSPACE_BINDING_CAPABILITY = 'files.workspaceBinding.v1'
 export const THREAD_ROWS_CAPABILITY = 'threads.rows.v1'
 
 /**
+ * Asked for by a client that merges a `thread.messages` list marked `partial` (the rows a turn changed) into what it
+ * holds. A session without it reads every list as the whole transcript, and is sent the thread's newest page instead.
+ */
+export const PARTIAL_MESSAGES_CAPABILITY = 'thread.messages.partial.v1'
+
+/**
  * `threads.row`'s data: the changed thread's row as the list has it now, or `removed` when it left the list (or became
  * a personal bot's), and the version of the list snapshot it was read from (`ThreadListVersion`).
  */
@@ -203,7 +215,10 @@ export interface ProtocolConnectionEvent {
   data: unknown
 }
 export const MMS_PROTOCOL_MAX_CONNECTION_EVENT_BYTES = 64 * 1024
-/** A watched browser's picture (a bot's, or a thread's) is a JPEG of up to 960 px (a sharp one included), in base64. */
+/**
+ * A watched browser's picture event (a bot's, or a thread's): a JPEG of up to 2,560 px in base64, with its metadata. The
+ * browser worker keeps each picture under 900,000 base64 characters (`MAX_PICTURE_CHARS`), so the event stays under this.
+ */
 export const MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES = 1024 * 1024
 /** The largest connection event of a type. */
 export function maxConnectionEventBytes(type: ProtocolConnectionEventType): number {
@@ -282,6 +297,9 @@ export type ProtocolEnvelope =
  */
 export const PROTOCOL_METHODS = [
   'applets.get', 'applets.state.get', 'applets.state.save', 'applets.export',
+  'meetings.start', 'meetings.append', 'meetings.pause', 'meetings.resume', 'meetings.transcribe', 'meetings.interrupt',
+  'meetings.finish', 'meetings.get', 'meetings.list', 'meetings.active',
+  'meetings.audio.append', 'meetings.audio.read', 'meetings.audio.delete',
   'health',
   'capabilities',
   'projects.list',
@@ -295,6 +313,8 @@ export const PROTOCOL_METHODS = [
   'projects.trustGitSettings',
   'projects.icon',
   'projects.setIcon',
+  'projects.setSettings',
+  'projects.quickActions',
   'projects.setPath',
   'appearance.wallpaperImport',
   'appearance.wallpaperImportBytes',
@@ -309,7 +329,22 @@ export const PROTOCOL_METHODS = [
   'threads.setHidden',
   'threads.archive',
   'threads.settle',
+  'threads.dismissArchiveKept',
   'threads.focus',
+  'bots.focus',
+  'bots.remote.list',
+  'bots.remote.file',
+  'bots.remote.webPicture',
+  'bots.transfer',
+  'bots.remote.applet',
+  'bots.remote.appletState',
+  'bots.remote.offerSend',
+  'bots.remote.offerState',
+  'bots.remote.grantOpen',
+  'bots.remote.grantEnd',
+  'bots.remote.grantState',
+  'bots.marks.list',
+  'bots.marks.set',
   'threads.markSeen',
   'threads.reorder',
   'threads.search',
@@ -327,9 +362,14 @@ export const PROTOCOL_METHODS = [
   'thread.snapshot',
   'thread.messages',
   'thread.messageImage',
+  'thread.replyImage',
+  'thread.attachedFile',
+  'thread.handedFile',
+  'thread.handedFileStates',
   'thread.changesSince',
   'orchestrator.send',
   'orchestrator.sendAccepted',
+  'computers.threadFiles',
   'orchestrator.abort',
   'orchestrator.steer',
   'orchestrator.steerNow',
@@ -348,6 +388,7 @@ export const PROTOCOL_METHODS = [
   'runs.resumeNow',
   'runs.cancelPause',
   'threads.goal',
+  'threads.chainHold',
   'thread.fork',
   'thread.mergeBack',
   'orchestrator.answerQuestions',
@@ -395,10 +436,18 @@ export const PROTOCOL_METHODS = [
   'pty.write',
   'pty.resize',
   'pty.kill',
+  'pty.detach',
   'pty.isAlive',
   'pty.lookup',
   'pty.scrollback',
+  'pty.agentRead',
   'pty.outputSince',
+  'pty.bot.create',
+  'pty.bot.write',
+  'pty.bot.resize',
+  'pty.bot.kill',
+  'pty.bot.isAlive',
+  'pty.bot.outputSince',
   'activity.get',
   'activity.snapshot',
   'stats.usage',
@@ -434,7 +483,10 @@ export const PROTOCOL_METHODS = [
   'skills.openFolderIntent',
   'settings.get',
   'settings.set',
+  'ownerAddress.set',
+  'ownerAddress.shown',
   'settings.getOptions',
+  'settings.titleOptions',
   'providers.getUsage',
   'providers.getSubscriptionUsage',
   'providers.usageSlots',
@@ -451,6 +503,12 @@ export const PROTOCOL_METHODS = [
   // and report through `providers.operation` events.
   'providers.snapshots',
   'providers.events',
+  // Settings → Devices of another computer (`node`): routed there, never answered here.
+  'devices.read',
+  'devices.policy',
+  'devices.block',
+  'devices.remove',
+  'devices.workOnThreads',
   'providers.instances.add',
   'providers.instances.setSecret',
   'providers.instances.remove',
@@ -463,10 +521,12 @@ export const PROTOCOL_METHODS = [
   'providers.instances.signIn',
   'providers.instances.respondSignIn',
   'providers.instances.signOut',
-  'providers.instances.allowKnownProblem',
   'providers.instances.recheck',
   'providers.instances.vendorSettings',
   'providers.instances.setVendorSetting',
+  'providers.instances.modelRoute',
+  'providers.instances.setModelRoute',
+  'providers.instances.addPreview',
   'providers.instances.refreshModels',
   'providers.instances.refreshAllModels',
   'providers.instances.setModelPrefs',
@@ -512,6 +572,7 @@ export const PROTOCOL_METHODS = [
   'files.list',
   'files.read',
   'files.write',
+  'files.save',
   'files.stat',
   'files.root',
   'files.drives',
@@ -614,12 +675,15 @@ export type ProtocolEventType =
   | 'chats.changed'
   | 'bots.message'
   | 'bots.activity'
+  | 'bots.reply'
+  | 'bots.usage'
   | 'run.event'
   | 'run.stop-requested'
   | 'run.steer-accepted'
   | 'run.interrupted-on-boot'
   | 'projects.updated'
   | 'threads.updated'
+  | 'threads.deleteReturned'
   | 'threads.row'
   | 'threads.touched'
   | 'pullRequests.updated'
@@ -628,6 +692,7 @@ export type ProtocolEventType =
   | 'thread.title-generation-failed'
   | 'subagents.updated'
   | 'thread.backgroundWork'
+  | 'thread.freshness'
   | 'thread.message'
   | 'thread.message-updated'
   | 'thread.messages'
@@ -649,6 +714,7 @@ export type ProtocolEventType =
   | 'questions.pending'
   | 'questions.cleared'
   | 'secrets.requests.changed'
+  | 'secrets.shares.changed'
   | 'computerUse.setupRequest.changed'
   | 'secrets.changed'
   | 'pty.data'
@@ -658,6 +724,7 @@ export type ProtocolEventType =
   | 'scheduled.status'
   | 'scheduled.runEnded'
   | 'stats.lineEdits.updated'
+  | 'meetings.activeChanged'
   | 'settings.changed'
   | 'providers.install-event'
   | 'providers.snapshots'
@@ -677,6 +744,7 @@ export type ProtocolEventType =
   | 'questions.pending'
   | 'questions.cleared'
   | 'secrets.requests.changed'
+  | 'secrets.shares.changed'
   | 'computerUse.setupRequest.changed'
   | 'secrets.changed'
   | 'pty.data'

@@ -22,7 +22,7 @@ const mockWin = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
-  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, on: () => undefined },
+  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
   BrowserWindow: { getAllWindows: () => [mockWin] },
   Notification: class { static isSupported() { return false } },
   app: { getPath: () => '', getVersion: () => '0.0.0', on: () => undefined },
@@ -36,6 +36,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 
 const inert = (base: object = {}): object =>
@@ -93,7 +94,7 @@ const msg = (id: string, content: string) => ({ id, role: 'assistant', content, 
 beforeAll(() => {
   registerGuiIpc(
     { guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert({ get: () => ({ notifications: {} }) }), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices,
-    () => mockWin as never
+    new WindowRoles(mockWin as never)
   )
 })
 
@@ -113,6 +114,27 @@ beforeEach(async () => {
 })
 
 describe('background subagent and thread IPC filtering in main', () => {
+  it('forwards transcript and approval events only while an unselected thread is open in the panel', async () => {
+    const question = { requestId: 'approval-1', questions: [], approval: { action: 'tool' } }
+    await invoke('threads:focus', 'sub-1', true)
+    pushWindowEvent('thread.message', { message: msg('m1', 'started') }, 'sub-1')
+    pushWindowEvent('thread.message-updated', { message: msg('m1', 'streamed') }, 'sub-1')
+    pushWindowEvent('questions.pending', question, 'sub-1')
+    pushWindowEvent('questions.cleared', { requestId: question.requestId }, 'sub-1')
+    pushWindowEvent('questions.pending', question, 'bg-1')
+    expect(sent.map(({ channel }) => channel)).toEqual([
+      'orchestrator:thread-message', 'orchestrator:thread-message-updated',
+      'orchestrator:questionsPending', 'orchestrator:questionsCleared'
+    ])
+    expect(sent[2]?.data).toMatchObject({ threadId: 'sub-1', requestId: question.requestId })
+
+    sent.length = 0
+    await invoke('threads:focus', 'sub-1', false)
+    pushWindowEvent('thread.message-updated', { message: msg('m1', 'still running') }, 'sub-1')
+    pushWindowEvent('questions.pending', question, 'sub-1')
+    expect(sent).toEqual([])
+  })
+
   it('drops streaming transcript updates for unselected subagents and background threads, while forwarding selected, side-chat, bot, and replace updates', () => {
     pushWindowEvent('thread.message', { message: msg('m1', 'subagent new') }, 'sub-1')
     pushWindowEvent('thread.message-updated', { message: msg('m1', 'subagent delta') }, 'sub-1')
@@ -144,5 +166,26 @@ describe('background subagent and thread IPC filtering in main', () => {
     pushWindowEvent('activity', { state: 'processing', activity: { 'sub-1': 'processing' } }, 'sub-1')
     // routeWindowState handles both single-thread state and full snapshot; bridgeProtocolEvent must not emit a third time.
     expect(sent.filter((entry) => entry.channel === 'threads:activity').length).toBeLessThanOrEqual(2)
+  })
+})
+
+describe('a thread\'s action history in main', () => {
+  it('tells the window which thread\'s history or workspace changed, here or on another computer, without the action', () => {
+    pushWindowEvent('actions.updated', { threadId: 'bg-1', action: { id: 'a1', changedPaths: [{ path: 'big.txt' }] } }, 'bg-1')
+    pushWindowEvent('workspace.updated', { threadId: 'nod_0123456789abcdefghjkmnpqrs:t1', metadata: {} }, 'nod_0123456789abcdefghjkmnpqrs:t1')
+    expect(sent.filter((entry) => entry.channel === 'actions:updated').map((entry) => entry.data)).toEqual([
+      { threadId: 'bg-1' },
+      { threadId: 'nod_0123456789abcdefghjkmnpqrs:t1' }
+    ])
+  })
+
+  it('asks the service for the prompts\' view only when the window does', async () => {
+    guiMms.request.mockClear()
+    await invoke('actions:list', 'selected-1', { view: 'prompts' })
+    await invoke('actions:list', 'selected-1')
+    expect(guiMms.request.mock.calls.map((call) => (call as unknown[]).slice(0, 2))).toEqual([
+      ['actions.list', { threadId: 'selected-1', view: 'prompts' }],
+      ['actions.list', { threadId: 'selected-1' }]
+    ])
   })
 })

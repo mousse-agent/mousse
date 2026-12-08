@@ -18,11 +18,13 @@ import {
 } from '../lib/threadHistory'
 import { hiddenSegmentCount, siblingThreads, threadPath, withNativeSubagent, withProjectLead, type PathSegment } from '../lib/threadPath'
 import { useThreadPathInTitleBar } from '../lib/threadPathSetting'
+import { isThreadStarted } from '../../shared/threadTitle'
 import { cardTitle } from '../chat/components/agent-elements/tools/subagent-card-logic'
 import { useNativeSubagents } from '../hooks/useNativeSubagents'
-import { useAppStore } from '../stores/appStore'
+import { openingCueOf, useAppStore } from '../stores/appStore'
 import { useChatsStore } from '../stores/chatsStore'
 import { useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
+import { ThreadOpeningTitle } from './ThreadOpening'
 import './titleBarNav.css'
 
 const logFailure = (what: string) => (error: unknown) => console.error(`${what} failed`, error)
@@ -319,6 +321,11 @@ export function ThreadPath() {
   const activeThreadId = useAppStore((s) => s.activeThreadId)
   const threads = useAppStore((s) => s.threads)
   const projects = useAppStore((s) => s.projects)
+  // A new chat's thread gets the project picked in its composer only when it is sent: until then the path names that pick.
+  const draft = useAppStore((s) => {
+    const thread = s.activeThreadId ? s.threads.find((entry) => entry.id === s.activeThreadId) : undefined
+    return thread && !isThreadStarted(thread) ? s.composerWorkspaceDrafts[thread.id] : undefined
+  })
   // In Chats and on Automations or Usage the open thread is not what the window shows.
   const shown = useAppStore((s) => s.sidebarMode === 'projects' && !s.scheduledOpen && !s.usageOpen)
   const chats = useChatsStore((s) => s.snapshot.chats)
@@ -332,9 +339,9 @@ export function ThreadPath() {
   const nativeName = nativeView ? (nativeCard ? cardTitle(nativeCard) : 'Subagent') : null
   const segments = useMemo(
     () => (shown && activeThreadId && !chatThreadIds.has(activeThreadId)
-      ? withNativeSubagent(withProjectLead(threadPath(activeThreadId, threads, projects)), nativeView && nativeName ? { id: nativeView.toolCallId, name: nativeName } : null)
+      ? withNativeSubagent(withProjectLead(threadPath(activeThreadId, threads, projects, draft)), nativeView && nativeName ? { id: nativeView.toolCallId, name: nativeName } : null)
       : []),
-    [shown, activeThreadId, chatThreadIds, threads, projects, nativeView, nativeName]
+    [shown, activeThreadId, chatThreadIds, threads, projects, draft, nativeView, nativeName]
   )
   const slotRef = useRef<HTMLDivElement>(null)
   const measureRef = useRef<HTMLDivElement>(null)
@@ -342,9 +349,11 @@ export function ThreadPath() {
   const [menu, setMenu] = useState<OpenMenu>(null)
   const menuAnchor = useRef<HTMLElement | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
+  // A thread asked for and still held: the title says it is opening instead of naming the thread still shown.
+  const heldCue = useAppStore((s) => s.openingThreadId !== null && openingCueOf(s) === s.openingThreadId)
   const segmentsKey = segments.map((segment) => `${segment.kind}:${segment.id}:${segment.name}`).join('\n')
 
-  useEffect(() => setMenu(null), [activeThreadId, nativeView?.toolCallId])
+  useEffect(() => setMenu(null), [activeThreadId, nativeView?.toolCallId, heldCue])
 
   useLayoutEffect(() => {
     const slot = slotRef.current
@@ -384,7 +393,8 @@ export function ThreadPath() {
     if (slot.parentElement) observer.observe(slot.parentElement)
     observer.observe(document.documentElement)
     return () => observer.disconnect()
-  }, [segmentsKey])
+    // The path is measured again when it comes back after an opening thread's cue.
+  }, [segmentsKey, heldCue])
 
   const openSegment = (segment: PathSegment) => {
     setMenu(null)
@@ -436,7 +446,8 @@ export function ThreadPath() {
 
   return (
     <div ref={slotRef} className="titlebar-path-slot">
-      {segments.length > 0 && (
+      <ThreadOpeningTitle />
+      {segments.length > 0 && !heldCue && (
         <>
           <ThreadPathView
             segments={segments}

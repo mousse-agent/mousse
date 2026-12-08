@@ -62,15 +62,23 @@ describe('the mark on a cut-off turn', () => {
   it.each([
     ['user', 'Stopped', 'You stopped this turn before it finished.'],
     ['agent', 'Stopped', 'An agent in another thread stopped this turn.'],
+    // The Stop of the thread that launched it reached it: never told as the person's own Stop.
+    ['launcher', 'Stopped', 'The thread that started this one was stopped, which stopped this turn.'],
     ['daemon_restart', 'Interrupted', 'Mousse restarted during this turn.'],
     ['crash', 'Interrupted', 'Mousse quit during this turn.']
   ] as const)('cause %s reads "%s after" the time, with why in its tooltip', (cause, word, title) => {
-    show([...turn('r1', 0), stopLine('r1', { cause }, 7, cause === 'user' || cause === 'agent' ? TURN_STOPPED_TEXT : RESTART_INTERRUPTED_TEXT)])
+    show([...turn('r1', 0), stopLine('r1', { cause }, 7, cause === 'user' || cause === 'agent' || cause === 'launcher' ? TURN_STOPPED_TEXT : RESTART_INTERRUPTED_TEXT)])
     expect(headers()).toEqual([`${word} after 7s`])
     expect(marks()).toEqual([{ word: `${word} after 7s`, title }])
     // The line itself shows nothing of its own.
     expect(host.textContent).not.toContain(TURN_STOPPED_TEXT)
     expect(host.textContent).not.toContain(RESTART_INTERRUPTED_TEXT)
+  })
+
+  // A crash from a full disk carries its reason beside the cause, so a viewer that predates it still reads a crash.
+  it('a crash whose reason was a full disk says so in its tooltip', () => {
+    show([...turn('r1', 0), stopLine('r1', { cause: 'crash', reason: 'disk_full' }, 7, RESTART_INTERRUPTED_TEXT)])
+    expect(marks()).toEqual([{ word: 'Interrupted after 7s', title: 'Mousse stopped during this turn because the disk was full.' }])
   })
 
   it('a crash that may have run tools names them in the tooltip', () => {
@@ -157,7 +165,7 @@ describe('the time of a stopped turn', () => {
     stopLine('r1', { cause }, 15)
   ]
 
-  it.each(['user', 'agent'] as const)('a turn stopped by cause %s runs to its Stop line, not to where its last message started', (cause) => {
+  it.each(['user', 'agent', 'launcher'] as const)('a turn stopped by cause %s runs to its Stop line, not to where its last message started', (cause) => {
     show(stoppedTurn(cause))
     expect(headers()).toEqual(['Stopped after 15s'])
   })

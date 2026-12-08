@@ -74,7 +74,6 @@ describe('saved approval requests: the store and the question service', () => {
     const unknownModes = new Set<string>()
     const continuations: ContinuationDue[] = []
     const mode = { effects: false }
-    questions.setLineageSource((threadId) => engine.delegations.getLineage(threadId))
     questions.setApprovalStore({
       store: engine.approvals,
       context: (threadId) => {
@@ -258,7 +257,7 @@ describe('saved approval requests: the store and the question service', () => {
       expect(f.store.listEvents('t').filter((event) => event.type === 'approval.cancelled').map((event) => (event.payload as { reason: string }).reason)).toEqual(['withdrawn', 'stopped'])
     })
 
-    it('a run that ends closes its request and the thread leaves awaiting input; an in-memory ask_user still waits', async () => {
+    it('a run that ends closes its request and the thread leaves awaiting input; an in-memory question_ask still waits', async () => {
       const f = fixture()
       const run = await running(f.engine, 't', 'req-1')
       const request = ask(f, 't')
@@ -350,18 +349,16 @@ describe('saved approval requests: the store and the question service', () => {
   })
 
   describe('who may answer is decided where the request is settled', () => {
-    const lineage = { parentThreadId: 'parent', relationship: 'subagent' as const }
     const store = () => {
       const f = fixture()
-      const approvals = new ThreadApprovals(f.store, { outbox: f.engine.outbox, lineage: (threadId) => (threadId === 'child' ? lineage : null) })
+      const approvals = new ThreadApprovals(f.store, { outbox: f.engine.outbox })
       approvals.create({ requestId: 'r-1', threadId: 'child', instanceId: 'codex', provider: 'codex', action: 'command', permissionKey: 'codex:command', questions: [{ id: 'permission', prompt: 'Run it?', options: [{ id: 'allow', label: 'Allow once', decision: 'allow', scope: 'once' }, { id: 'always', label: 'Always', decision: 'allow', scope: 'always' }, { id: 'reject', label: 'Reject', decision: 'reject' }] }] })
       return approvals
     }
     const parent = (permissionMode: 'ask' | 'accept_edits' | 'full', threadId = 'parent') => ({ kind: 'agent', threadId, runId: 'run-p', permissionMode }) as const
 
-    it('refuses an agent that is not the parent, its own request, a mode that would ask, and a standing grant; the request stays pending', () => {
+    it('refuses an agent its own request, a mode that would ask, and a standing grant; the request stays pending', () => {
       const approvals = store()
-      expect(approvals.settle('r-1', { permission: 'allow' }, parent('full', 'stranger'))).toEqual({ ok: false, reason: 'not_parent' })
       expect(approvals.settle('r-1', { permission: 'allow' }, parent('full', 'child'))).toEqual({ ok: false, reason: 'own_request' })
       expect(approvals.settle('r-1', { permission: 'allow' }, parent('accept_edits'))).toEqual({ ok: false, reason: 'mode_forbids' })
       expect(approvals.settle('r-1', { permission: 'always' }, parent('full'))).toEqual({ ok: false, reason: 'agent_no_standing_grant' })
@@ -615,10 +612,9 @@ describe('saved approval requests: the store and the question service', () => {
       expect(rules(f)).toEqual([])
       expect(f.engine.approvals.get(typed.requestId)).toMatchObject({ decision: 'reject', decisionScope: null })
 
-      // An agent answering for its subagent may approve once, never "always": the request stays pending.
+      // An agent may approve once, never "always": the request stays pending.
       const child = f.engine.approvals
-      const lineage = { parentThreadId: 'parent', relationship: 'subagent' as const }
-      const agentStore = new ThreadApprovals(f.store, { outbox: f.engine.outbox, lineage: (threadId) => (threadId === 't' ? lineage : null) })
+      const agentStore = new ThreadApprovals(f.store, { outbox: f.engine.outbox })
       const asked = request(f, BASH('npm test'))
       expect(agentStore.settle(asked.requestId, { permission: ALWAYS }, { kind: 'agent', threadId: 'parent', runId: 'run-p', permissionMode: 'full' })).toEqual({ ok: false, reason: 'agent_no_standing_grant' })
       expect(child.get(asked.requestId)!.status).toBe('pending')
@@ -1281,10 +1277,11 @@ describe('approval requests across a daemon restart', () => {
     it('a sender that may not answer leaves the group untouched', async () => {
       const { threadId, requestIds } = await crashWhileAsking([BASH('npm test')])
       const second = boot()
+      // An agent in Ask mode would ask before a command, so it may not answer one, not even by denying it.
       await second.orch.send('Redirect', false, {
         threadId,
         clientRequestId: 'message-1',
-        actor: { kind: 'agent', threadId: 'someone-else', runId: 'run-x', permissionMode: 'full' }
+        actor: { kind: 'agent', threadId: 'someone-else', runId: 'run-x', permissionMode: 'ask' }
       })
       expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ status: 'pending', decision: null })
       expect(second.questions.listPendingForThread(threadId)).toHaveLength(1)

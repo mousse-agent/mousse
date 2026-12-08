@@ -18,7 +18,7 @@ import { keepImagesWithin } from '../../protocol/transcriptPaging'
 import { ThreadIndex, type IndexHit, type IndexSearchRequest, type IndexTarget } from './threadIndex'
 import { estimateMessage, withoutMissingImages, type MessageEstimate } from '../../orchestrator/contextEstimate'
 import type { Message } from '../../../shared/transcript'
-import { collectBlobs, encodeRow, hydratePayload, parseBlobPaths, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
+import { collectBlobs, encodeRow, hydratePayload, parseBlobPaths, repairInlineImages, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
 
 export const THREAD_DB_FILE = 'thread.db'
 export const THREAD_DB_FORMAT = 2
@@ -130,9 +130,13 @@ function fsyncDir(path: string): void {
   try { fsyncSync(fd) } finally { closeSync(fd) }
 }
 
-function createSchema(db: DatabaseSync): void {
-  // auto_vacuum only takes effect before the first table exists.
+function configureStagedDatabase(db: DatabaseSync): void {
+  db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;')
+  // Set auto_vacuum before the first table and before starting a transaction.
   db.exec('PRAGMA auto_vacuum=INCREMENTAL')
+}
+
+function createSchema(db: DatabaseSync): void {
   db.exec(SCHEMA)
   db.exec(`PRAGMA user_version=${THREAD_DB_FORMAT}`)
 }
@@ -171,9 +175,9 @@ function readInfo(db: DatabaseSync): DbInfo {
 function hydrateRows(dir: string, raw: Array<DbRow & { blob_paths: string | null }>, options: { images?: boolean | 'presence' } = {}): DbRow[] {
   return raw.map((row) => {
     const base = { rid: row.rid, coll: row.coll, ord: row.ord, seq: row.seq }
-    if (!row.blob_paths) return { ...base, payload: row.payload }
+    if (!row.blob_paths) return { ...base, payload: repairInlineImages(row.payload) ?? row.payload }
     const hydrated = hydratePayload(dir, row.payload, row.blob_paths, options)
-    return { ...base, payload: hydrated.payload, hasBlobs: true, ...(hydrated.missing.length ? { missing: hydrated.missing } : {}) }
+    return { ...base, payload: repairInlineImages(hydrated.payload) ?? hydrated.payload, hasBlobs: true, ...(hydrated.missing.length ? { missing: hydrated.missing } : {}) }
   })
 }
 
@@ -675,9 +679,9 @@ export class ThreadDbEngine {
     const tmp = join(dir, tmpName)
     const db = new DatabaseSync(sqliteFilePath(tmp))
     try {
-      db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;')
-      createSchema(db)
+      configureStagedDatabase(db)
       db.exec('BEGIN')
+      createSchema(db)
       insertAll(db, dir, { messages: [], agents: [], tasks: [], llmContext: undefined, mousseAgentSessions: [] }, { createdAt: new Date().toISOString() })
       db.exec('COMMIT')
     } finally {
@@ -718,7 +722,7 @@ export class ThreadDbEngine {
       const db = new DatabaseSync(sqliteFilePath(tmp))
       let rows: number
       try {
-        db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;')
+        configureStagedDatabase(db)
         createSchema(db)
         db.exec('BEGIN')
         rows = insertAll(db, stage, source, {

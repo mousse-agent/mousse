@@ -5,7 +5,7 @@
 Which agent setups Mousse has been tested with, for each operating system, where the agent comes from
 and how it signs in. "Tested" names the pull request whose description records the run; every other
 cell says why it is untested or not supported. See [agent-setup.md](agent-setup.md) for how each setup
-works and [compatibility.md](compatibility.md) for the agent versions.
+works.
 
 - **Source:** On PATH, Installed by Mousse, Custom command or executable, Ships with Mousse.
 - **Sign-in:** Account in the agent's home, Sign-in in Mousse, API key, Cloud credentials from the environment.
@@ -39,17 +39,6 @@ works and [compatibility.md](compatibility.md) for the agent versions.
 | Installed by Mousse | Sign-in in Mousse | Windows x64, Windows arm64, macOS arm64, Linux x64, Linux arm64 | Untested: Install from Google's feed and the sign-in were tested with fakes and replays; no live install or Google sign-in. |
 | Custom command or executable | Sign-in in Mousse | Windows x64, Windows arm64, macOS arm64, Linux x64, Linux arm64 | Untested: An executable set in Settings (agy, or the 1.1.1 server beside its helper) was not run separately. |
 
-## Grok
-
-| Source | Sign-in | OS | State |
-|---|---|---|---|
-| On PATH | Account in the agent's home | Windows x64, macOS arm64, Linux x64, Linux arm64 | Untested: Device sign-in in a Mousse terminal was tested with a fake grok (#226); no real sign-in. |
-| On PATH | Account in the agent's home | Windows arm64 | Untested: The node-pty prebuild is not packaged, so sign-in falls back to Grok's browser sign-in over ACP; not run. |
-| On PATH | API key | Windows x64, Windows arm64, macOS arm64, Linux x64, Linux arm64 | Untested: Tested with a fake grok (#226); no run with a real key. |
-| Installed by Mousse | Account in the agent's home | Windows x64, Windows arm64, macOS arm64, Linux x64, Linux arm64 | Untested: Install from npm was tested against a local registry (#226); only for an entry with its own home. No real sign-in. |
-| Installed by Mousse | API key | Windows x64, Windows arm64, macOS arm64, Linux x64, Linux arm64 | Untested: Install from npm was tested against a local registry (#226); no run with a real key. |
-| Custom command or executable | Account in the agent's home | Windows x64, Windows arm64, macOS arm64, Linux x64, Linux arm64 | Untested: An executable set in Settings starts like the one on PATH; it was not run separately. |
-
 ## OpenCode
 
 | Source | Sign-in | OS | State |
@@ -58,11 +47,11 @@ works and [compatibility.md](compatibility.md) for the agent versions.
 | Installed by Mousse | Account in the agent's home | Windows x64, Windows arm64, macOS arm64, Linux x64, Linux arm64 | Untested: Install from the ACP registry's opencode entry was tested with a fake registry and download; no live install or sign-in. |
 | Custom command or executable | Account in the agent's home | Windows x64, Windows arm64, macOS arm64, Linux x64, Linux arm64 | Untested: An executable set in Settings starts like the one on PATH; it was not run separately. |
 
-## Cursor
+## Grok Build
 
 | Source | Sign-in | OS | State |
 |---|---|---|---|
-| Ships with Mousse | Sign-in in Mousse | Windows x64 | Untested: Tested with a fake SDK and host replays (#210); a live sign-in needs a Cursor account. |
+| Ships with Mousse | Sign-in in Mousse | Windows x64 | Untested: Tested with a fake SDK and host replays (#210); a live sign-in needs a Grok Build account. |
 | Ships with Mousse | API key | Windows x64 | Untested: Tested with a fake SDK and host replays (#210); no run with a real key. |
 | Ships with Mousse | Sign-in in Mousse | Windows arm64 | Not supported: The Cursor SDK publishes no win32-arm64 package, so its rg and sandbox helpers are missing. |
 | Ships with Mousse | API key | Windows arm64 | Not supported: The Cursor SDK publishes no win32-arm64 package, so its rg and sandbox helpers are missing. |

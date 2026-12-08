@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { SignInPrompt, SignInResponse } from '../../../shared/harness/types'
+import { endsOnLoopback } from '../../../shared/providerAuth'
 import { Check, Copy, ExternalLink, Loader2 } from '../../lib/icons'
 import { useProviderSnapshotsStore } from '../../lib/providerSnapshots'
 import { useProvidersComputer } from '../../lib/providersComputer'
@@ -32,6 +33,23 @@ export function pastesBackFromHere(prompt: SignInPrompt, remote: boolean): boole
   return remote && prompt.type === 'auth_url' && prompt.usesCallbackServer && prompt.acceptsRedirectPaste === true
 }
 
+/**
+ * A sign-in page of another computer that ends on a loopback address, with no address or code to paste back: a
+ * browser link whose page returns to a server on that computer, or any page that names a loopback address (a device
+ * page included). It finishes only there, and opened here it would hand the provider's code to whatever listens on
+ * that port here.
+ */
+export function returnsToOtherComputer(prompt: SignInPrompt, remote: boolean): boolean {
+  if (!remote) return false
+  if (prompt.type === 'device_code') return endsOnLoopback(prompt.verificationUri)
+  return prompt.type === 'auth_url' && !offersRedirectPaste(prompt) && (prompt.usesCallbackServer || endsOnLoopback(prompt.url))
+}
+
+/** A browser sign-in that nothing listens for: it finishes only with the code or address pasted here, so the field shows at once. */
+export function pastesOnly(prompt: SignInPrompt): boolean {
+  return offersRedirectPaste(prompt) && prompt.type === 'auth_url' && !prompt.usesCallbackServer
+}
+
 /** What to say when the sign-in refuses an answer. */
 export function refusedText(response: SignInResponse): string {
   return response.kind === 'redirect_url'
@@ -47,18 +65,21 @@ export function refusedText(response: SignInResponse): string {
  * first one was started (the dialog follows it through its new `operationId`).
  *
  * On Settings → Providers of another computer the sign-in runs there: its link opens in this computer's browser,
- * and an answer typed here goes to that computer only.
+ * and an answer typed here goes to that computer only. `olderComputer`: that computer runs an older Mousse (its start
+ * did not say `remoteSignIn`), whose sign-in may open a browser there instead; one line says so.
  */
 export function SignInDialog({
   operationId,
   name,
   onClose,
-  onRetry
+  onRetry,
+  olderComputer = false
 }: {
   operationId: string | null
   name: string
   onClose: () => void
   onRetry?: () => Promise<void>
+  olderComputer?: boolean
 }) {
   const { api, node, name: computerName } = useProvidersComputer()
   const event = useProviderSnapshotsStore((state) => (operationId ? state.operations[operationId] : undefined))
@@ -88,16 +109,20 @@ export function SignInDialog({
   }, [operationId])
   // The browser here cannot finish a sign-in that returns to the other computer: the paste field shows at once.
   const pasteBack = prompt ? pastesBackFromHere(prompt, Boolean(node)) : false
+  const pasteOnly = prompt ? pastesOnly(prompt) : false
   useEffect(() => {
-    if (pasteBack) setShowPaste(true)
-  }, [pasteBack])
+    if (pasteBack || pasteOnly) setShowPaste(true)
+  }, [pasteBack, pasteOnly])
 
   useEffect(() => {
     if (event?.phase === 'completed' || event?.phase === 'cancelled') onClose()
   }, [event, onClose])
 
+  // A link of another computer that returns there with nothing to paste back: this browser cannot finish it, and
+  // opening it here would hand the provider's code to whatever listens on that port here. It is never opened here.
+  const returnsThere = prompt ? returnsToOtherComputer(prompt, Boolean(node)) : false
   // Open the browser once per sign-in target so the user never has to hunt for a link.
-  const target = prompt?.type === 'auth_url' ? prompt.url : prompt?.type === 'device_code' ? prompt.verificationUri : undefined
+  const target = returnsThere ? undefined : prompt?.type === 'auth_url' ? prompt.url : prompt?.type === 'device_code' ? prompt.verificationUri : undefined
   useEffect(() => {
     if (!target || openedRef.current === target) return
     openedRef.current = target
@@ -152,19 +177,31 @@ export function SignInDialog({
           </div>
         )}
 
+        {node && olderComputer && !failed && (!prompt || prompt.type === 'auth_url') && (
+          <p className="provider-login-hint">
+            {computerName ?? 'That computer'} runs an older Mousse, so a browser may open there instead. Update it to sign in from here.
+          </p>
+        )}
+
         {prompt?.type === 'auth_url' && (
           <>
-            <p className="provider-login-message">
-              {prompt.instructions ?? 'We opened your browser to finish signing in. Come back here when you’re done and this window will close on its own.'}
-            </p>
-            {node && prompt.usesCallbackServer && !offersRedirectPaste(prompt) && (
-              <p className="provider-login-hint">This sign-in returns to {computerName ?? 'the other computer'}. Finish it there.</p>
+            {(prompt.instructions || !returnsThere) && (
+              <p className="provider-login-message">
+                {prompt.instructions ?? 'We opened your browser to finish signing in. Come back here when you’re done and this window will close on its own.'}
+              </p>
+            )}
+            {returnsThere && (
+              <p className="provider-login-hint">
+                This sign-in returns to {computerName ?? 'the other computer'}, so it can’t finish here. Open the link on that computer, or sign in there.
+              </p>
             )}
             <div className="provider-login-actions">
-              <button type="button" className="settings-btn" onClick={() => void window.mousse.providers.openLoginUrl(prompt.url)}>
-                <ExternalLink size={14} />
-                Open sign-in page again
-              </button>
+              {!returnsThere && (
+                <button type="button" className="settings-btn" onClick={() => void window.mousse.providers.openLoginUrl(prompt.url)}>
+                  <ExternalLink size={14} />
+                  Open sign-in page again
+                </button>
+              )}
               <button type="button" className="settings-btn" onClick={() => copy(prompt.url, 'link')}>
                 {copied === 'link' ? <Check size={14} /> : <Copy size={14} />}
                 {copied === 'link' ? 'Copied' : 'Copy link'}
@@ -226,7 +263,15 @@ export function SignInDialog({
         {prompt?.type === 'device_code' && (
           <div className="provider-login-device-code">
             <p className="provider-login-message">
-              We opened <strong>{prompt.verificationUri}</strong>. Enter this code there to connect:
+              {returnsThere ? (
+                <>
+                  <strong>{prompt.verificationUri}</strong> is on {computerName ?? 'the other computer'}. Open it there and enter this code:
+                </>
+              ) : (
+                <>
+                  We opened <strong>{prompt.verificationUri}</strong>. Enter this code there to connect:
+                </>
+              )}
             </p>
             <code className="provider-login-code">{prompt.userCode}</code>
             <div className="provider-login-actions">
@@ -234,10 +279,12 @@ export function SignInDialog({
                 {copied === 'code' ? <Check size={14} /> : <Copy size={14} />}
                 {copied === 'code' ? 'Copied' : 'Copy code'}
               </button>
-              <button type="button" className="settings-btn" onClick={() => void window.mousse.providers.openLoginUrl(prompt.verificationUri)}>
-                <ExternalLink size={14} />
-                Open page again
-              </button>
+              {!returnsThere && (
+                <button type="button" className="settings-btn" onClick={() => void window.mousse.providers.openLoginUrl(prompt.verificationUri)}>
+                  <ExternalLink size={14} />
+                  Open page again
+                </button>
+              )}
             </div>
           </div>
         )}

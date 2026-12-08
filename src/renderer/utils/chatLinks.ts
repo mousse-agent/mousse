@@ -4,8 +4,14 @@ import { useAppStore } from '../stores/appStore'
 import { openViewedPullRequest } from '../stores/pullRequestStore'
 import { visibleThreads } from '../../shared/threadLineage'
 import { parseThreadLink } from '../../shared/threadLink'
+import { parseBotLink } from '../../shared/botLink'
+import { parseBotMessageLink } from '../../shared/ownerRelay'
+import { openBotMessage } from '../lib/botMessageLink'
+import { useChatsStore } from '../stores/chatsStore'
+import { UNKNOWN_COMPUTER_NAME, refreshComputers, threadIdOfHere, useComputersStore } from '../lib/computers'
 import { isQualifiedId } from '../../shared/threadRef'
-import { selectThread } from '../lib/threadActions'
+import { readUnlistedThread } from '../lib/unlistedThreads'
+import { selectOrSettle, selectThread } from '../lib/threadActions'
 import { showToast } from '../components/ui/Toast'
 
 const UNSAFE_SCHEME = /^(?:javascript|data|vbscript|blob):/i
@@ -14,6 +20,8 @@ export type RoutedLink =
   | { kind: 'file'; path: string; line?: number; column?: number }
   | { kind: 'web'; url: string }
   | { kind: 'thread'; threadId: string }
+  /** One of the owner's bots, tagged in a message (`shared/botLink.ts`): it opens that bot's chat. */
+  | { kind: 'bot'; botId: string; messageId?: string }
   | { kind: 'relative-file'; path: string; line?: number; column?: number }
   | { kind: 'reject' }
 
@@ -25,6 +33,11 @@ export function classifyLink(href: string): RoutedLink {
   if (mousseFile) return { kind: 'file', ...mousseFile }
   const threadId = parseThreadLink(value)
   if (threadId) return { kind: 'thread', threadId }
+  const botId = parseBotLink(value)
+  if (botId) return { kind: 'bot', botId }
+  // One message of a bot's chat: where an owner's relayed answer came from (docs/plans/owner-answer-relay.md).
+  const botMessage = parseBotMessageLink(value)
+  if (botMessage) return { kind: 'bot', ...botMessage }
   if (/^https?:\/\//i.test(value)) {
     try {
       const url = new URL(value)
@@ -34,9 +47,14 @@ export function classifyLink(href: string): RoutedLink {
   }
   if (/^(?:mailto|tel):/i.test(value)) return { kind: 'reject' }
   // A file URL names a path like any other, but only one on this computer: another host would be reached when opened.
-  const target = /^file:/i.test(value) ? fileUrlPath(value) : value
+  const target = /^file:/i.test(value) ? fileUrlPath(value) : withoutSlashBeforeDrive(value)
   if (target === null) return { kind: 'reject' }
   return classifyPath(target.replace(/%5c/gi, '\\'))
+}
+
+/** `/C:/a` is `C:/a`: agents often write a Windows path with the slash a URL path puts before its drive. */
+function withoutSlashBeforeDrive(value: string): string {
+  return /^[/\\][a-zA-Z]:[/\\]/.test(value) ? value.slice(1) : value
 }
 
 /** The path of a `file:` URL with no host or `localhost` (`file:///C:/a` is `C:/a`); null for any other host. */
@@ -93,6 +111,17 @@ export function inlineCodeFileHref(raw: string): string | null {
   return value
 }
 
+/**
+ * Whether a web address names the computer that opens it (`localhost`, `*.localhost`, `127.x.x.x`, `[::1]`, and
+ * `0.0.0.0` or `[::]`, which browsers send there too): a server of that computer, not a site.
+ */
+export function isLoopbackUrl(url: string): boolean {
+  let host: string
+  try { host = new URL(url).hostname.toLowerCase().replace(/\.$/, '') } catch { return false }
+  return host === 'localhost' || host.endsWith('.localhost') || /^127(?:\.\d{1,3}){3}$/.test(host)
+    || host === '0.0.0.0' || host === '[::1]' || host === '[::]'
+}
+
 /** Parses a GitHub pull request URL (`https://github.com/<owner>/<repo>/pull/<number>[/...]`); null for other URLs. */
 export function parseGitHubPullRequestUrl(href: string): PullRequestIdentity | null {
   if (!/^https?:\/\//i.test(href.trim())) return null
@@ -109,8 +138,29 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
     openLinkedThread(route.threadId)
     return true
   }
+  if (route.kind === 'bot') {
+    if (route.messageId) void openBotMessage(route.botId, route.messageId)
+    else void useChatsStore.getState().openBot(route.botId)
+    return true
+  }
   if (route.kind === 'web') {
     const store = useAppStore.getState()
+    // A thread of another computer names a server of that computer by `localhost`. A tab of that thread reaches it
+    // (its loopback goes to that computer); any other way of opening it here would reach this computer's own.
+    const linkThreadId = context?.threadId ?? (store.sidebarMode === 'chats' ? null : store.activeThreadId)
+    const node = linkThreadId ? store.threads.find((thread) => thread.id === linkThreadId)?.node : undefined
+    if (node && linkThreadId && isLoopbackUrl(route.url)) {
+      if (store.sidebarMode === 'chats') {
+        const computer = useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME
+        showToast({ key: 'remote-loopback-link', message: `This server runs on ${computer}. Open it from its thread.`, detail: route.url })
+        return true
+      }
+      const tabId = store.addBrowserTab(linkThreadId)
+      store.updateBrowserTab(tabId, { url: route.url, title: route.url })
+      store.setActiveBrowserTab(linkThreadId, tabId)
+      store.openSurfaceKind('browser')
+      return true
+    }
     // In Chats (a bot's or an agent chat) the Browser or Pull Request panel would swap the chat for the Projects
     // workspace, so a web link opens in the person's own browser and the chat stays on screen.
     if (store.sidebarMode === 'chats') {
@@ -119,8 +169,8 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
     }
     const pullRequest = parseGitHubPullRequestUrl(route.url)
     if (pullRequest && typeof window !== 'undefined' && typeof window.mousse?.pullRequests?.view === 'function') {
-      openViewedPullRequest(pullRequest, context?.threadId ?? store.activeThreadId)
-      store.openSurfaceKind('pullRequest')
+      // A link in a thread of another computer is read there first, with that computer's GitHub login.
+      openViewedPullRequest(node && linkThreadId ? { ...pullRequest, threadId: linkThreadId } : pullRequest)
       return true
     }
     const tabId = store.addBrowserTab(store.activeThreadId)
@@ -140,18 +190,65 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
 }
 
 /**
- * Opens the thread a `mousse://thread/<id>` link names, in the app (out of Chats or a bot's chat). A thread this
- * window does not list, such as a deleted one, gets a short toast instead.
+ * Opens the thread a `mousse://thread/<id>` link names, in the app (out of Chats or a bot's chat). A link another
+ * computer wrote may name a thread of this one by this computer's node: it is that thread here. A thread this window
+ * does not list is read from its service first (`readUnlistedThread`): one it still has opens, one it no longer has
+ * (deleted) gets a short toast, and so does one it could not read (its computer out of reach or not sharing). That read
+ * opens nothing once the person moved on: another profile, another thread or chat, or a newer link clicked meanwhile.
+ * A thread that fails to open is called gone only when its service says so.
  */
-export function openLinkedThread(threadId: string): void {
-  const store = useAppStore.getState()
-  const missing = (): void => { showToast({ key: 'thread-link-missing', message: 'That thread is no longer here.' }) }
-  if (!store.threads.some((thread) => thread.id === threadId)) return missing()
-  // The sidebar lands on Projects. Only the list tab is set here: the switch out of Chats is selectThread's, after the
-  // navigation guards agree and together with the thread it opens, so the history records that thread and not the one
-  // the workspace showed before (see trackThreadHistory).
-  useAppStore.setState({ lastThreadListView: 'projects' })
-  void selectThread(threadId).catch(missing)
+export function openLinkedThread(linked: string): void {
+  const click = ++linkClicks
+  const profileId = useAppStore.getState().profileId
+  const shown = navigationMark()
+  const sameProfile = (): boolean => useAppStore.getState().profileId === profileId
+  const missing = (): void => { if (sameProfile()) showToast({ key: 'thread-link-missing', message: 'That thread is no longer here.' }) }
+  const unreachable = (): void => { if (sameProfile()) showToast({ key: 'thread-link-missing', message: UNREACHABLE }) }
+  const failed = (threadId: string): void => {
+    // Opening failed: gone only when its service says it no longer has it; any other failure is said as one.
+    if (!sameProfile()) return
+    void readUnlistedThread(threadId).then((thread) => (thread === null ? missing() : unreachable()), unreachable)
+  }
+  const open = (threadId: string): void => {
+    // The sidebar lands on Projects. Only the list tab is set here: the switch out of Chats is selectThread's, after the
+    // navigation guards agree and together with the thread it opens, so the history records that thread and not the one
+    // the workspace showed before (see trackThreadHistory).
+    useAppStore.setState({ lastThreadListView: 'projects' })
+    void selectThread(threadId).catch(() => failed(threadId))
+  }
+  // Still the click that counts: the same profile, nothing else shown since, and no newer link clicked.
+  const current = (): boolean => click === linkClicks && sameProfile() && navigationMark() === shown
+  const resolve = (threadId: string): void => {
+    const listed = (): boolean => useAppStore.getState().threads.some((thread) => thread.id === threadId)
+    if (listed()) return open(threadId)
+    void readUnlistedThread(threadId).then(
+      (thread) => {
+        if (!current()) return
+        if (!thread) return missing()
+        if (!listed()) useAppStore.getState().upsertThread(thread)
+        open(threadId)
+      },
+      () => { if (current()) unreachable() }
+    )
+  }
+  const threadId = threadIdOfHere(linked)
+  if (isQualifiedId(threadId) && !useComputersStore.getState().loaded) {
+    void refreshComputers().then(() => { if (current()) resolve(threadIdOfHere(linked)) })
+    return
+  }
+  resolve(threadId)
+}
+
+const UNREACHABLE = 'This thread can’t be reached now. Try again in a moment.'
+
+/** Link clicks so far: a read for an older click opens nothing. */
+let linkClicks = 0
+
+/** What the window shows now: its profile, thread, sidebar mode and chat. */
+function navigationMark(): string {
+  const app = useAppStore.getState()
+  const chats = useChatsStore.getState()
+  return JSON.stringify([app.profileId, app.activeThreadId, app.sidebarMode, chats.activeChatId, chats.activeBotId])
 }
 
 /** Opens a file in the Files panel; a relative path is read from the thread's folder. */
@@ -195,7 +292,7 @@ export async function ensureProjectReferenceThread(projectId: string, stillCurre
   let thread = visibleThreads(store.threads).find((item) => item.projectId === projectId)
   if (!thread) {
     const listed = await window.mousse.projects.listThreads(projectId)
-    thread = visibleThreads(listed, [...store.threads, ...listed])[0]
+    thread = visibleThreads(listed, [...store.threads, ...listed]).find((item) => item.projectId === projectId)
     if (!stillCurrent()) return null
   }
   if (!thread) {
@@ -220,7 +317,7 @@ export async function openProjectReference(projectId: string): Promise<void> {
   if (thread.id !== expectedThreadId) {
     expectedThreadId = thread.id
     useAppStore.getState().switchToThread(thread.id)
-    await window.mousse.threads.select(thread.id)
+    await selectOrSettle(thread.id)
     if (!stillCurrent()) return
   }
   const current = useAppStore.getState()

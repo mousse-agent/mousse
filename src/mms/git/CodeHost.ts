@@ -12,6 +12,22 @@ import type {
   RepositoryIdentity
 } from '../../shared/pullRequests'
 
+/** Minimal title and description of a linked pull request or issue, used as reference context when naming a thread. */
+export interface LinkSubject {
+  readonly url: string
+  readonly kind: 'pull' | 'issue'
+  readonly number: number
+  readonly title: string
+  readonly body: string
+}
+
+export interface LinkSubjectQuery {
+  readonly host: string
+  readonly nameWithOwner: string
+  readonly kind: 'pull' | 'issue'
+  readonly number: number
+}
+
 /**
  * Everything Mousse asks a code hosting service about pull requests. GitHub through `gh` is
  * the only implementation; callers depend on this interface, never on `gh`. `cwd` only picks the
@@ -20,6 +36,11 @@ import type {
 export interface CodeHost {
   /** Host and `owner/repo` of the folder's repository; cached for 10 minutes per folder. */
   repositoryIdentity(cwd: string): Promise<RepositoryIdentity>
+  /**
+   * Reads a pull request or issue's title and description by explicit host, `owner/repo`, kind and number.
+   * Cached briefly per link and returns null on any error, timeout, or missing `gh` CLI (never throws).
+   */
+  readLinkSubject?(link: LinkSubjectQuery, options?: { cwd?: string; timeoutMs?: number }): Promise<LinkSubject | null>
   /** The pull request for a branch, by default the folder's current one. Cached for 30 seconds per repository and branch. */
   lookupPullRequest(cwd: string, branch?: string, options?: { force?: boolean }): Promise<GitPullRequestLookup>
   /**

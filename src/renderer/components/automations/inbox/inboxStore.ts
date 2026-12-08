@@ -6,13 +6,14 @@ import type { AutomationInbox, InboxCounts, InboxRun, TuningNote } from '../../.
 import type { TurnPhase, TurnState } from '../../../../shared/types'
 import { createAutomationsClient, type AutomationsClient } from '../../../services/automationsClient'
 import { useAppStore } from '../../../stores/appStore'
+import { selectOrSettle } from '../../../lib/threadActions'
 import { quietThreadToasts, threadToastKey } from '../../../lib/threadToasts'
 import { dismissToastByKey } from '../../ui/Toast'
 
 /** What narrows the Runs list: one automation, one project group, words. */
 export interface InboxFilter {
   automationId?: string
-  /** A project group of the Chats sidebar: its name and the ids of this computer's projects in it. */
+  /** A project group of the Chats sidebar: its name and the ids of its projects (another computer's by qualified id). */
   project?: { name: string; projectIds: string[] }
   text?: string
 }
@@ -384,7 +385,7 @@ export function inboxPageClosed(): void {
   openedByInbox.clear()
   if (saved.threadId && saved.threadId !== app.activeThreadId) {
     app.switchToThread(saved.threadId)
-    void window.mousse.threads.select(saved.threadId).catch(() => undefined)
+    void selectOrSettle(saved.threadId).catch(() => undefined)
   }
   // Opening the run's thread moved the sidebar off Chats; giving the workspace back to Chats moves the tab with it.
   if (saved.sidebarMode !== useAppStore.getState().sidebarMode) useAppStore.getState().setSidebarMode(saved.sidebarMode)
@@ -398,7 +399,7 @@ export function openRun(run: Pick<InboxRun, 'id' | 'threadId'>): void {
   if (app.activeThreadId === run.threadId) return
   openedByInbox.add(run.threadId)
   app.switchToThread(run.threadId)
-  void window.mousse.threads.select(run.threadId).catch(() => undefined)
+  void selectOrSettle(run.threadId).catch(() => undefined)
 }
 
 export function openManage(expanded: string | null = null): void {
@@ -426,7 +427,8 @@ export function toggleFold(fold: 'bots' | 'quiet'): void {
 }
 
 export const resolveRun = (runId: string) => act((api) => api.resolve(runId))
-export const undoResolve = () => act((api) => api.undo())
+/** Undo the Resolve the page offers, on the computer that keeps its run; a newer Resolve there since is left alone. */
+export const undoResolve = () => act((api) => api.undo(useInboxStore.getState().inbox?.undo?.runId))
 export const calibrateRun = (runId: string, kind: TuningNote['kind']) => act((api) => api.calibrate(runId, kind))
 export const removeTuning = (noteId: string) => act((api) => api.removeTuning(noteId))
 export const runAutomationNow = (jobId: string) => act(() => window.mousse.scheduled.run(jobId))

@@ -73,7 +73,7 @@ describe('subagent provider icons', () => {
       ['claude', 'claude'],
       ['claude:work', 'claude'],
       ['codex', 'openai'],
-      ['cursor', 'cursor'],
+      ['cursor', 'xai'],
       ['opencode', 'opencode'],
       ['antigravity', 'antigravity'],
       ['pi:openai', 'openai']
@@ -147,7 +147,7 @@ describe('ACP agent logos', () => {
     ['acp:mistral-vibe', 'mistral'],
     ['acp:glm-acp-agent', 'zhipu'],
     ['acp:grok-build', 'xai'],
-    ['acp:cursor', 'cursor']
+    ['acp:cursor', 'xai']
   ])('%s shows the %s logo Mousse ships', (providerId, brand) => {
     expect(normalizeProviderId(providerId)).toBe(brand)
     expect(render(providerId)).toBe(render(brand))
@@ -171,9 +171,12 @@ describe('ACP agent logos', () => {
   })
 
   // A local server's id is its runtime or address: "ollama" is not Meta's llama, "local-mistral-box" not Mistral.
-  it.each(['pi:local-ollama', 'pi:local-mistral-box', 'pi:local-192-168-1-20-8000'])('a local server %s shows the generic mark', (providerId) => {
-    expect(render(providerId)).toBe(generic())
-    expect(providerIconKey(providerId)).toBe('generic')
+  // It shows Mousse's own mark (the one Mousse's tools carry in the transcript), not a maker's brand.
+  it.each(['pi:local-ollama', 'pi:local-mistral-box', 'pi:local-192-168-1-20-8000'])('a local server %s shows the Mousse mark', (providerId) => {
+    const markup = render(providerId)
+    expect(markup).toContain('data-icon="mousse"')
+    expect(markup).not.toBe(generic())
+    expect(providerIconKey(providerId)).toBe('local')
   })
 
   it('takes the agent an entry runs from this computer first, and from other scopes only when they agree', () => {

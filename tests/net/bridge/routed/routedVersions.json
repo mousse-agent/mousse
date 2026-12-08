@@ -20,8 +20,8 @@
     "security": "04f7c680ffd36337"
   },
   "actions.list": {
-    "version": 1,
-    "digest": "5682d15e453fd69e",
+    "version": 2,
+    "digest": "08b0c09668f2dc5f",
     "security": "04f7c680ffd36337"
   },
   "actions.pin": {
@@ -89,10 +89,70 @@
     "digest": "402ff47a04e385f6",
     "security": "926c4af141d1208d"
   },
+  "automations.inbox.calibrate": {
+    "version": 1,
+    "digest": "ca5f4e28b70101a4",
+    "security": "f6de1278fc74cc34"
+  },
+  "automations.inbox.counts": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
+    "security": "412a1de3adf5afef"
+  },
+  "automations.inbox.list": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
+    "security": "412a1de3adf5afef"
+  },
+  "automations.inbox.resolve": {
+    "version": 1,
+    "digest": "8393dffbd4ee435b",
+    "security": "f6de1278fc74cc34"
+  },
+  "automations.inbox.undo": {
+    "version": 1,
+    "digest": "ee382b28199e9562",
+    "security": "f6de1278fc74cc34"
+  },
+  "automations.keep": {
+    "version": 1,
+    "digest": "89ae1b33cd4fa6be",
+    "security": "f6de1278fc74cc34"
+  },
   "automations.list": {
     "version": 1,
     "digest": "e1b2634dfa7c5469",
     "security": "412a1de3adf5afef"
+  },
+  "automations.request.resend": {
+    "version": 1,
+    "digest": "b816ec17727d7856",
+    "security": "bcd36d70041b9b3d"
+  },
+  "automations.tuning.remove": {
+    "version": 1,
+    "digest": "a7b1d371766a3165",
+    "security": "f6de1278fc74cc34"
+  },
+  "browser.view.files": {
+    "version": 2,
+    "digest": "195b2e5243bf80a1",
+    "security": "47802bb364681d96"
+  },
+  "browser.view.get": {
+    "version": 1,
+    "digest": "e65b8538fa7d816f",
+    "security": "60219ce49c8ee245"
+  },
+  "browser.view.hold": {
+    "version": 1,
+    "digest": "c92eb16b0510865c",
+    "security": "bd61f8ed269941e4"
+  },
+  "browser.view.send": {
+    "version": 1,
+    "digest": "ef56c7640a09e8f8",
+    "security": "bd61f8ed269941e4"
   },
   "chatReferences.resolve": {
     "version": 1,
@@ -100,9 +160,34 @@
     "security": "2455464eaace895f"
   },
   "composer.options": {
-    "version": 1,
-    "digest": "2a27f073e7829290",
+    "version": 2,
+    "digest": "6ddcd18d1392f10c",
     "security": "4f2aa5f92e3a87e6"
+  },
+  "devices.block": {
+    "version": 1,
+    "digest": "a782debd8982502d",
+    "security": "6f4539c345ae2836"
+  },
+  "devices.policy": {
+    "version": 1,
+    "digest": "305522d474a4b492",
+    "security": "6f4539c345ae2836"
+  },
+  "devices.read": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
+    "security": "2455464eaace895f"
+  },
+  "devices.remove": {
+    "version": 1,
+    "digest": "1acfc7def474cbe8",
+    "security": "6f4539c345ae2836"
+  },
+  "devices.workOnThreads": {
+    "version": 1,
+    "digest": "153b2c15294d07dd",
+    "security": "6f4539c345ae2836"
   },
   "editor.ask": {
     "version": 1,
@@ -133,6 +218,11 @@
     "version": 1,
     "digest": "654615c0ceab0f4f",
     "security": "23c8269058d1b9db"
+  },
+  "files.save": {
+    "version": 2,
+    "digest": "deeb1b534049ea69",
+    "security": "4ad9001de2441ed0"
   },
   "files.search": {
     "version": 1,
@@ -339,6 +429,11 @@
     "digest": "561d0ba0df9fd5f7",
     "security": "074bdce0c6e26440"
   },
+  "orchestrator.heldSend": {
+    "version": 1,
+    "digest": "728f36e2cb7584ac",
+    "security": "04f7c680ffd36337"
+  },
   "orchestrator.isTurnActive": {
     "version": 1,
     "digest": "2a27f073e7829290",
@@ -360,9 +455,9 @@
     "security": "926c4af141d1208d"
   },
   "orchestrator.send": {
-    "version": 8,
-    "digest": "f0c64070d7cee134",
-    "security": "1447c39a3cdfbf97"
+    "version": 13,
+    "digest": "cfde7b8fba9ce5f6",
+    "security": "3c57741c7d7e24e3"
   },
   "orchestrator.sendAccepted": {
     "version": 1,
@@ -379,6 +474,11 @@
     "digest": "17e18b3b34ebef49",
     "security": "56bf730c16aa9cd1"
   },
+  "projects.icon": {
+    "version": 1,
+    "digest": "0b514123a517746d",
+    "security": "066fa977e9dd8084"
+  },
   "projects.list": {
     "version": 1,
     "digest": "e1b2634dfa7c5469",
@@ -390,14 +490,19 @@
     "security": "4f2aa5f92e3a87e6"
   },
   "projects.open": {
-    "version": 1,
-    "digest": "999e7395ea13b6e6",
+    "version": 2,
+    "digest": "96fafae69c28b75a",
     "security": "26bfa1eda1a22097"
   },
   "projects.pin": {
     "version": 1,
     "digest": "2f201305d9b6a7be",
     "security": "de3ef6c62fff7e7d"
+  },
+  "projects.quickActions": {
+    "version": 1,
+    "digest": "0b514123a517746d",
+    "security": "066fa977e9dd8084"
   },
   "projects.remove": {
     "version": 1,
@@ -409,14 +514,34 @@
     "digest": "10c6fd7389bbd96b",
     "security": "de3ef6c62fff7e7d"
   },
+  "projects.setIcon": {
+    "version": 1,
+    "digest": "e90dfab85c98dffc",
+    "security": "de3ef6c62fff7e7d"
+  },
+  "projects.setPath": {
+    "version": 1,
+    "digest": "12954c638088693e",
+    "security": "dd3394ef8e4f6b34"
+  },
+  "projects.setSettings": {
+    "version": 2,
+    "digest": "92db4b20d49fbd3d",
+    "security": "de3ef6c62fff7e7d"
+  },
+  "projects.trustGitSettings": {
+    "version": 1,
+    "digest": "0b514123a517746d",
+    "security": "de3ef6c62fff7e7d"
+  },
   "providers.catalog.addOptions": {
     "version": 1,
     "digest": "e1b2634dfa7c5469",
     "security": "2455464eaace895f"
   },
   "providers.events": {
-    "version": 1,
-    "digest": "beb677bdc7607756",
+    "version": 2,
+    "digest": "1f37255be0f0859c",
     "security": "2455464eaace895f"
   },
   "providers.instances.add": {
@@ -424,10 +549,10 @@
     "digest": "3b66affe3ee20f84",
     "security": "6f4539c345ae2836"
   },
-  "providers.instances.allowKnownProblem": {
+  "providers.instances.addPreview": {
     "version": 1,
-    "digest": "c00cdccf760b0f8a",
-    "security": "6f4539c345ae2836"
+    "digest": "02839c5691e5848d",
+    "security": "2455464eaace895f"
   },
   "providers.instances.cancelInstall": {
     "version": 1,
@@ -443,6 +568,11 @@
     "version": 1,
     "digest": "f0782cac7656bdc6",
     "security": "6f4539c345ae2836"
+  },
+  "providers.instances.modelRoute": {
+    "version": 1,
+    "digest": "f0782cac7656bdc6",
+    "security": "2455464eaace895f"
   },
   "providers.instances.recheck": {
     "version": 1,
@@ -484,6 +614,11 @@
     "digest": "f952ed7ea788601d",
     "security": "6f4539c345ae2836"
   },
+  "providers.instances.setModelRoute": {
+    "version": 1,
+    "digest": "228dc3ebf7a40650",
+    "security": "6f4539c345ae2836"
+  },
   "providers.instances.setSecret": {
     "version": 1,
     "digest": "82c4011f6bf674ec",
@@ -500,9 +635,14 @@
     "security": "6f4539c345ae2836"
   },
   "providers.instances.update": {
-    "version": 1,
-    "digest": "f0782cac7656bdc6",
+    "version": 2,
+    "digest": "d0958f14ecb183be",
     "security": "6f4539c345ae2836"
+  },
+  "providers.limitTrends": {
+    "version": 1,
+    "digest": "df46d24a9d441c13",
+    "security": "2455464eaace895f"
   },
   "providers.local.checkTools": {
     "version": 1,
@@ -534,9 +674,44 @@
     "digest": "232e8492957800bd",
     "security": "2455464eaace895f"
   },
-  "pty.create": {
+  "pty.agentRead": {
     "version": 1,
-    "digest": "be1cfae362a90041",
+    "digest": "380c8fe75ddb98c7",
+    "security": "93fe361153e38aaa"
+  },
+  "pty.bot.create": {
+    "version": 1,
+    "digest": "4a26906803c54cef",
+    "security": "143fc049335346bd"
+  },
+  "pty.bot.isAlive": {
+    "version": 1,
+    "digest": "6dfbdcbe438e89a9",
+    "security": "fcd749226b70cb0e"
+  },
+  "pty.bot.kill": {
+    "version": 1,
+    "digest": "6dfbdcbe438e89a9",
+    "security": "033affbc45b2f8b1"
+  },
+  "pty.bot.outputSince": {
+    "version": 1,
+    "digest": "2010a452e84ec30c",
+    "security": "fcd749226b70cb0e"
+  },
+  "pty.bot.resize": {
+    "version": 1,
+    "digest": "b38a82e1cb20b6da",
+    "security": "dc475c20d8902270"
+  },
+  "pty.bot.write": {
+    "version": 1,
+    "digest": "ea4b9c91e3f14bc4",
+    "security": "dc475c20d8902270"
+  },
+  "pty.create": {
+    "version": 3,
+    "digest": "9f94ef2e8884c0a8",
     "security": "a45a3a455870a3f6"
   },
   "pty.isAlive": {
@@ -659,6 +834,11 @@
     "digest": "2a27f073e7829290",
     "security": "ceacd93869361a7a"
   },
+  "pullRequests.view": {
+    "version": 1,
+    "digest": "7250765e1f6d52d3",
+    "security": "04f7c680ffd36337"
+  },
   "pullRequests.watch": {
     "version": 1,
     "digest": "4bcc011389a86ed9",
@@ -675,9 +855,9 @@
     "security": "b4dd46cdf246cfd1"
   },
   "queue.enqueue": {
-    "version": 3,
-    "digest": "28376f325cba7d57",
-    "security": "1447c39a3cdfbf97"
+    "version": 5,
+    "digest": "8f8b3394da3c3533",
+    "security": "be5412b6059d3319"
   },
   "queue.list": {
     "version": 1,
@@ -709,24 +889,44 @@
     "digest": "dd946eaa04f957e3",
     "security": "23c8269058d1b9db"
   },
+  "review.turnFile": {
+    "version": 2,
+    "digest": "5b705755fbbac6e9",
+    "security": "f1257d2ae9d126db"
+  },
   "routed.page": {
     "version": 1,
     "digest": "1efc227a3067936f",
     "security": "2455464eaace895f"
+  },
+  "routed.send.open": {
+    "version": 1,
+    "digest": "f58e4436412372ec",
+    "security": "72e89bafebed915a"
   },
   "routed.stage": {
     "version": 1,
     "digest": "2e60c015cf6b49d7",
     "security": "72e89bafebed915a"
   },
-  "routed.stream.close": {
+  "routed.stage.open": {
     "version": 1,
-    "digest": "be8d58f94ee217ef",
+    "digest": "1efe08b2dba3d886",
+    "security": "72e89bafebed915a"
+  },
+  "routed.stage.part": {
+    "version": 1,
+    "digest": "085a9b43a9986465",
+    "security": "72e89bafebed915a"
+  },
+  "routed.stream.close": {
+    "version": 2,
+    "digest": "f1e5dce141a8cf04",
     "security": "2455464eaace895f"
   },
   "routed.stream.open": {
-    "version": 1,
-    "digest": "be8d58f94ee217ef",
+    "version": 2,
+    "digest": "f1e5dce141a8cf04",
     "security": "2455464eaace895f"
   },
   "runs.cancelPause": {
@@ -760,18 +960,23 @@
     "security": "ade27276cc757950"
   },
   "scheduled.create": {
-    "version": 1,
-    "digest": "2e60c015cf6b49d7",
+    "version": 2,
+    "digest": "2880088c3d311839",
     "security": "72e89bafebed915a"
   },
   "scheduled.delete": {
-    "version": 1,
-    "digest": "23ee4261bf80dd28",
+    "version": 2,
+    "digest": "c3739f6a5427e219",
     "security": "6f4539c345ae2836"
   },
-  "scheduled.pause": {
+  "scheduled.list": {
     "version": 1,
-    "digest": "fd67e884be73e8e3",
+    "digest": "1f88e5b0b1117b1d",
+    "security": "2455464eaace895f"
+  },
+  "scheduled.pause": {
+    "version": 2,
+    "digest": "050fbf5b216c8c2a",
     "security": "6f4539c345ae2836"
   },
   "scheduled.resume": {
@@ -780,14 +985,29 @@
     "security": "6f4539c345ae2836"
   },
   "scheduled.run": {
-    "version": 1,
-    "digest": "23ee4261bf80dd28",
+    "version": 2,
+    "digest": "c3739f6a5427e219",
     "security": "72e89bafebed915a"
   },
   "scheduled.update": {
-    "version": 1,
-    "digest": "b477a176fd68d228",
+    "version": 2,
+    "digest": "d0c80e301dd9220b",
     "security": "72e89bafebed915a"
+  },
+  "secrets.share": {
+    "version": 1,
+    "digest": "2d82d30b7bbb4bae",
+    "security": "c9923214d4204e7d"
+  },
+  "secrets.shares.list": {
+    "version": 1,
+    "digest": "2a27f073e7829290",
+    "security": "60219ce49c8ee245"
+  },
+  "secrets.shares.revoke": {
+    "version": 1,
+    "digest": "4a1f9a2b10f60aca",
+    "security": "c9923214d4204e7d"
   },
   "skills.list": {
     "version": 1,
@@ -805,14 +1025,19 @@
     "security": "f6de1278fc74cc34"
   },
   "sourceControl.clone": {
-    "version": 1,
-    "digest": "1f9db127db196a15",
+    "version": 2,
+    "digest": "d253773489266cc1",
     "security": "d75e0295e334e6db"
   },
   "sourceControl.connect": {
     "version": 1,
     "digest": "a4b10ec84d73c4fe",
     "security": "f6de1278fc74cc34"
+  },
+  "sourceControl.projectSource": {
+    "version": 1,
+    "digest": "0b514123a517746d",
+    "security": "d905ceded494b1b5"
   },
   "sourceControl.repositories": {
     "version": 1,
@@ -849,15 +1074,30 @@
     "digest": "ae0ab127e121dfb9",
     "security": "926c4af141d1208d"
   },
+  "thread.attachedFile": {
+    "version": 1,
+    "digest": "49e3d76422f7d6b9",
+    "security": "f1257d2ae9d126db"
+  },
   "thread.changesSince": {
     "version": 1,
     "digest": "41a6af7bae317b8f",
     "security": "04f7c680ffd36337"
   },
   "thread.fork": {
-    "version": 1,
-    "digest": "97b6aa68346e085a",
+    "version": 3,
+    "digest": "6820b4c21b7ffa74",
     "security": "1752fa5bd745efcc"
+  },
+  "thread.handedFile": {
+    "version": 1,
+    "digest": "7add8fa604c11029",
+    "security": "04f7c680ffd36337"
+  },
+  "thread.handedFileStates": {
+    "version": 1,
+    "digest": "c0bc47d18a31fef3",
+    "security": "04f7c680ffd36337"
   },
   "thread.mergeBack": {
     "version": 1,
@@ -872,6 +1112,11 @@
   "thread.messages": {
     "version": 3,
     "digest": "e3300eb7696bc9fd",
+    "security": "04f7c680ffd36337"
+  },
+  "thread.replyImage": {
+    "version": 2,
+    "digest": "7027d27fed6e34dd",
     "security": "04f7c680ffd36337"
   },
   "thread.snapshot": {
@@ -890,14 +1135,19 @@
     "security": "04f7c680ffd36337"
   },
   "threads.archive": {
-    "version": 2,
-    "digest": "9d09de715d1c881b",
+    "version": 3,
+    "digest": "17364e750895a960",
     "security": "ceacd93869361a7a"
   },
   "threads.backgroundWork": {
     "version": 1,
     "digest": "2a27f073e7829290",
     "security": "04f7c680ffd36337"
+  },
+  "threads.chainHold": {
+    "version": 1,
+    "digest": "17cfab93e54b5e6e",
+    "security": "926c4af141d1208d"
   },
   "threads.clearApprovalRules": {
     "version": 1,
@@ -915,19 +1165,29 @@
     "security": "926c4af141d1208d"
   },
   "threads.create": {
-    "version": 4,
-    "digest": "3b332811d5aed256",
+    "version": 8,
+    "digest": "95cf34cdcb90767b",
     "security": "38223490f704a80a"
   },
   "threads.delete": {
+    "version": 2,
+    "digest": "3018ebf01571707f",
+    "security": "ceacd93869361a7a"
+  },
+  "threads.dismissArchiveKept": {
     "version": 1,
-    "digest": "d536a70a70cc7c8c",
+    "digest": "2a27f073e7829290",
     "security": "ceacd93869361a7a"
   },
   "threads.get": {
     "version": 1,
     "digest": "2a27f073e7829290",
     "security": "04f7c680ffd36337"
+  },
+  "threads.goal": {
+    "version": 1,
+    "digest": "6290b7d01bd383b9",
+    "security": "926c4af141d1208d"
   },
   "threads.inventory": {
     "version": 1,
@@ -960,8 +1220,8 @@
     "security": "ceacd93869361a7a"
   },
   "threads.search": {
-    "version": 1,
-    "digest": "70c38e267069982a",
+    "version": 3,
+    "digest": "560aa311996d068d",
     "security": "2455464eaace895f"
   },
   "threads.setExpiry": {
@@ -969,8 +1229,13 @@
     "digest": "2a770365061273f0",
     "security": "ceacd93869361a7a"
   },
+  "threads.setHidden": {
+    "version": 1,
+    "digest": "c62eaffc5e2fa19f",
+    "security": "ceacd93869361a7a"
+  },
   "threads.setModel": {
-    "version": 3,
+    "version": 4,
     "digest": "5133a625fa703d05",
     "security": "926c4af141d1208d"
   },
@@ -998,6 +1263,11 @@
     "version": 1,
     "digest": "2a27f073e7829290",
     "security": "926c4af141d1208d"
+  },
+  "usage.history": {
+    "version": 1,
+    "digest": "f3df56718390264d",
+    "security": "4f2aa5f92e3a87e6"
   },
   "workflowRuns.answer": {
     "version": 1,

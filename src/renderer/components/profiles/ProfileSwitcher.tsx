@@ -10,10 +10,13 @@ import { useAppStore } from '../../stores/appStore'
 import { devicesLine, mousseIdName, mousseIdSignedIn, useMousseId, useMousseIdAvailable } from '../../stores/mousseIdStore'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import { sidebarProfileShown } from '../../lib/railPages'
+import { runWithToast } from '../../lib/actionToast'
 import { MousseIdAvatar } from '../MousseIdAvatar'
+import { showToast } from '../ui/Toast'
 import { ProfileEditDialog, type ProfileEditMode, type ProfileEditValues } from './ProfileEditDialog'
 import { ProfileRowMenu } from './ProfileRowMenu'
 import './profile-switcher.css'
+import { errorText } from '../../lib/errorText'
 
 interface ProfileSwitcherProps {
   onSwitched?: (profile: ProfilePublicDto) => void
@@ -21,7 +24,7 @@ interface ProfileSwitcherProps {
   variant?: 'sidebar' | 'rail'
 }
 
-const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
+const messageOf = (cause: unknown) => errorText(cause)
 
 /**
  * The sidebar footer: a trigger showing the account and current profile, and a two-column popover.
@@ -61,6 +64,7 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
 
   const reload = async () => {
     const epoch = ++reloadEpoch.current
+    const shown = useAppStore.getState().profileId
     let result: Awaited<ReturnType<typeof window.mousse.profiles.list>>
     let status: Awaited<ReturnType<typeof window.mousse.profiles.status>>
     try {
@@ -72,14 +76,19 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       if (epoch !== reloadEpoch.current) return
       throw cause
     }
-    if (epoch !== reloadEpoch.current) return
-    const bound = status.binding?.profileId ?? result.defaultProfileId
-    // A footer always belongs to the active window profile, including while
-    // replies for a previous profile or an unmounted sidebar are still pending.
-    if (bound !== useAppStore.getState().profileId) return
+    // A reply read while the window changed profile, or for an unmounted sidebar, belongs to neither profile.
+    if (epoch !== reloadEpoch.current || useAppStore.getState().profileId !== shown) return
+    const binding = status.binding?.profileId
+    if ((binding ?? result.defaultProfileId) !== shown) {
+      // The service has the window on another profile, as after a switch that reported a failure but went
+      // through: the window follows it, and this footer reads again for that profile.
+      const moved = binding ? result.profiles.find((profile) => profile.id === binding && profile.status === 'active') : undefined
+      if (moved) onSwitched?.(moved)
+      return
+    }
     setProfiles(result.profiles)
     setError(null)
-    const selected = result.profiles.find((profile) => profile.id === bound)
+    const selected = result.profiles.find((profile) => profile.id === shown)
     if (selected) {
       migrateLegacyProfilePreferences(selected)
       onSwitched?.(selected)
@@ -173,6 +182,13 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
     }
   }, [open])
 
+  /** The active profile the service has this window on, if it says. */
+  const boundProfile = async (): Promise<ProfilePublicDto | undefined> => {
+    const [result, status] = await Promise.all([window.mousse.profiles.list(), window.mousse.profiles.status()])
+    const binding = status.binding?.profileId
+    return binding ? result.profiles.find((profile) => profile.id === binding && profile.status === 'active') : undefined
+  }
+
   /**
    * Binds the window to a profile; true once it is bound. `holdBusy` leaves the busy state on for a
    * caller that has more to do after the switch (archiving the profile left behind).
@@ -194,7 +210,19 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       onSwitched?.(result.profile)
       return true
     } catch (cause) {
-      if (epoch === requestEpoch.current) setError(messageOf(cause))
+      if (epoch !== requestEpoch.current) return false
+      // A switch can fail here after the service already moved the window (its answer timed out, or a step
+      // after the bind failed). The window then follows where it really is.
+      const moved = await boundProfile().catch(() => undefined)
+      if (epoch !== requestEpoch.current) return false
+      if (moved?.id === ref) {
+        switched = true
+        setOpen(false)
+        migrateLegacyProfilePreferences(moved)
+        onSwitched?.(moved)
+        return true
+      }
+      setError(messageOf(cause))
       return false
     } finally {
       endSwitch(switched)
@@ -245,7 +273,6 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
 
   const archiveProfile = async (profile: ProfilePublicDto) => {
     if (profile.isDefault || active.length <= 1) return
-    if (!window.confirm(`Archive ${profile.displayName}?`)) return
     setBusy(true)
     setError(null)
     setDialogError(null)
@@ -255,9 +282,17 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
         const fallback = active.find((item) => item.isDefault) ?? active.find((item) => item.id !== profile.id)
         if (!fallback || !await switchProfile(fallback.id, { holdBusy: true })) return
       }
-      await window.mousse.profiles.archive(profile.id, profile.revision)
+      const archived = await window.mousse.profiles.archive(profile.id, profile.revision)
       setDialog(null)
       window.dispatchEvent(new Event('mousse:profiles-changed'))
+      showToast({
+        message: `Archived ${profile.displayName}`,
+        key: `profile-archive:${profile.id}`,
+        action: { label: 'Undo', run: () => void runWithToast('restore', async () => {
+          await window.mousse.profiles.restore(profile.id, archived.profile.revision)
+          window.dispatchEvent(new Event('mousse:profiles-changed'))
+        }) }
+      })
       await reload()
     } catch (cause) {
       if (dialog) setDialogError(messageOf(cause))

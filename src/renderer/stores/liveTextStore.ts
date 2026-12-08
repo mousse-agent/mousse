@@ -49,7 +49,7 @@ export function hasLiveText(id: string): boolean {
   return entries.has(id)
 }
 
-function subscribeVersion(listener: () => void): () => void {
+export function subscribeLiveText(listener: () => void): () => void {
   versionListeners.add(listener)
   return () => {
     versionListeners.delete(listener)
@@ -58,7 +58,7 @@ function subscribeVersion(listener: () => void): () => void {
 
 /** `subscribeVersion`, telling its listener at most once every `everyMs`: at the first change, then once at the end of the interval. */
 function subscribeVersionEvery(everyMs: number): (listener: () => void) => () => void {
-  if (everyMs <= 0) return subscribeVersion
+  if (everyMs <= 0) return subscribeLiveText
   return (listener) => {
     let lastAt = -Infinity
     let timer: ReturnType<typeof setTimeout> | null = null
@@ -67,7 +67,7 @@ function subscribeVersionEvery(everyMs: number): (listener: () => void) => () =>
       lastAt = Date.now()
       listener()
     }
-    const unsubscribe = subscribeVersion(() => {
+    const unsubscribe = subscribeLiveText(() => {
       if (timer !== null) return
       const wait = lastAt + everyMs - Date.now()
       if (wait <= 0) tell()
@@ -284,37 +284,50 @@ export function handOverLiveThoughts(messages: readonly ChatMessage[], write: (m
 }
 
 /**
- * A new message of the selected thread lands (`onThreadMessage`): the streamed updates held for the
- * frame are applied first (`flush`), then the live text of a thought it follows is handed to the
- * transcript, then the message is added. A user message replaces its optimistic copy.
+ * Hands over a thought's live text before a new row lands. A user message replaces its optimistic copy.
  */
-export function landMessage(message: ChatMessage, flush: () => void): void {
-  flush()
-  const store = useAppStore.getState()
-  handOverLiveThoughts(store.messages, store.updateMessages)
-  const state = useAppStore.getState()
+export function landTranscriptMessage(message: ChatMessage, transcript: {
+  read(): readonly ChatMessage[]
+  update(messages: ChatMessage[]): void
+  replace(messages: ChatMessage[]): void
+  append(message: ChatMessage): void
+}): void {
+  handOverLiveThoughts(transcript.read(), transcript.update)
+  const messages = transcript.read()
   if (message.role === 'user') {
     const isCopy = (m: ChatMessage) => m.id.startsWith('optimistic:') && m.content === message.content
-    if (state.messages.some(isCopy)) {
-      state.setMessages([...state.messages.filter((m) => !isCopy(m)), message])
+    if (messages.some(isCopy)) {
+      transcript.replace([...messages.filter((m) => !isCopy(m)), message])
       return
     }
   }
-  state.addMessage(message)
+  transcript.append(message)
+}
+
+/** Flushes the main pane's frame before landing a new message. */
+export function landMessage(message: ChatMessage, flush: () => void): void {
+  flush()
+  const store = useAppStore.getState()
+  landTranscriptMessage(message, {
+    read: () => useAppStore.getState().messages,
+    update: store.updateMessages,
+    replace: store.setMessages,
+    append: store.addMessage
+  })
 }
 
 /**
  * Drops the live text of every reply or thought the transcript `messages` no longer holds as being
  * written: it ended (by any path), or it is not there (another thread or profile is shown).
  */
-export function dropSettledLiveText(messages: readonly ChatMessage[]): void {
+export function dropSettledLiveText(messages: readonly ChatMessage[], previous?: readonly ChatMessage[]): void {
   for (const id of [...entries.keys()]) {
-    if (!isStillWritten(findFromEnd(messages, id))) clearLiveText(id)
+    if ((!previous || findFromEnd(previous, id)) && !isStillWritten(findFromEnd(messages, id))) clearLiveText(id)
   }
 }
 
 // Runs inside each store write, before React renders it: the transcript and the live text change together.
 useAppStore.subscribe((state, previous) => {
   if (state.profileId !== previous.profileId) clearAllLiveText()
-  else if (state.messages !== previous.messages && entries.size > 0) dropSettledLiveText(state.messages)
+  else if (state.messages !== previous.messages && entries.size > 0) dropSettledLiveText(state.messages, previous.messages)
 })

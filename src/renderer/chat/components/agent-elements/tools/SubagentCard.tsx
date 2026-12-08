@@ -1,15 +1,17 @@
 import { Fragment, memo, useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import type { SubagentCardModel } from "../../../adapters/subagentCards";
-import { IconChevronDown, IconChevronRight } from "../../../../lib/icons";
+import { IconChevronDown, IconChevronRight, RefreshCw } from "../../../../lib/icons";
+import { parseQualifiedId } from "../../../../../shared/threadRef";
+import { useComputersStore } from "../../../../lib/computers";
 import { isSubagentStartTool } from "../../../../../shared/subagentTools";
-import { openThread } from "../../../../lib/openThread";
+import { openSubagentThread } from "../../../../lib/sideThreadActions";
 import { useProviderSnapshotsStore } from "../../../../lib/providerSnapshots";
 import { SubagentAvatar } from "../../../../components/SubagentAvatar";
 import { Collapse } from "../../../../components/ui/Collapse";
 import { subagentBadgeTone, subagentIconId } from "../../../../components/subagentStatus";
 import { getToolStatus } from "../utils/format-tool";
-import { Markdown } from "../markdown";
+import { Markdown, markdownWithPlainThreadLinks } from "../markdown";
 import { GenericTool } from "./generic-tool";
 import { toolRegistry } from "./tool-registry";
 import { useInheritedProvider, useSubagentCard, useSubagentCards } from "./subagent-cards-context";
@@ -43,7 +45,14 @@ export type SubagentCardViewProps = {
   /** The provider the parent runs on, for a subagent that names none. */
   inheritedProvider?: string | null;
   onOpen: (childThreadId: string) => void;
+  /** The subagent's reply could not be read (its computer was out of reach): the row says so and offers this. */
+  onRetry?: () => void;
+  /** The reply is being read again: the retry is unavailable until that read settles. */
+  retrying?: boolean;
 };
+
+/** The second line of a row whose reply could not be read from the subagent's computer. */
+const RESULT_UNREAD = "Couldn't load the result";
 
 /** Provider icon size inside a row's 24px avatar. */
 const ROW_ICON_SIZE = 14;
@@ -52,8 +61,8 @@ const ROW_ICON_SIZE = 14;
  * The inside of a row: the provider's icon with a status dot, the name (and where it runs) on the first
  * line, and on the second line one line of plain text: a state worth reading, then the result or the state.
  */
-function SubagentRowBody({ card, result, label, inheritedProvider }: { card: SubagentCardModel; result: string | null | undefined; label: string | null; inheritedProvider?: string | null }) {
-  const line = cardLine(card, result);
+function SubagentRowBody({ card, result, label, inheritedProvider, unread }: { card: SubagentCardModel; result: string | null | undefined; label: string | null; inheritedProvider?: string | null; unread?: boolean }) {
+  const line = unread ? { note: { text: RESULT_UNREAD, tone: "attention" as const }, text: null } : cardLine(card, result);
   return (
     <>
       <SubagentAvatar providerId={subagentIconId(card.provider, inheritedProvider)} tone={subagentBadgeTone(card)} size={ROW_ICON_SIZE} chip />
@@ -77,7 +86,7 @@ function SubagentRowBody({ card, result, label, inheritedProvider }: { card: Sub
  * the subagent's name and where it runs, one line of what it last said (or its state), and how long it
  * took. Clicking opens the subagent's own thread, which holds the full result.
  */
-export function SubagentCardView({ card, now, result, inheritedProvider, onOpen }: SubagentCardViewProps) {
+export function SubagentCardView({ card, now, result, inheritedProvider, onOpen, onRetry, retrying }: SubagentCardViewProps) {
   // The model's name comes from the providers' lists: a list that loads later renames the row.
   useProviderSnapshotsStore((state) => state.scopes);
   const title = cardTitle(card);
@@ -99,10 +108,15 @@ export function SubagentCardView({ card, now, result, inheritedProvider, onOpen 
       }}
       {...refMenu.bind}
     >
-      <SubagentRowBody card={card} result={result} label={cardModelLabel(card)} inheritedProvider={inheritedProvider} />
+      <SubagentRowBody card={card} result={result} label={cardModelLabel(card)} inheritedProvider={inheritedProvider} unread={Boolean(onRetry)} />
       {elapsed && <span className="subagent-card-elapsed">{elapsed}</span>}
       {childThreadId && <IconChevronRight className="subagent-card-chevron" aria-hidden="true" />}
     </button>
+    {onRetry && (
+      <button type="button" className="subagent-card-retry" title="Load the result again" aria-label={`Load ${title}'s result again`} disabled={retrying} aria-busy={retrying || undefined} onClick={onRetry}>
+        <RefreshCw size={14} aria-hidden="true" />
+      </button>
+    )}
     {refMenu.menu}
   </>);
 }
@@ -127,35 +141,76 @@ function useOnceVisible(ref: RefObject<HTMLElement | null>): boolean {
   return visible;
 }
 
+/** A finished card's result: the text it quotes, and a retry when the subagent's computer could not be read. */
+interface CardResult {
+  text: string | null;
+  /** Set while the last read of a remote subagent's reply failed: reads it again. */
+  retry?: () => void;
+  /** A read is under way: the retry waits for it to settle. */
+  retrying?: boolean;
+}
+
 /**
  * What a finished card quotes: why the task failed, or the subagent's last reply for a task that
  * is done and is still the subagent's latest. The reply is read from the subagent's thread the
  * first time the card is on screen; an older task has no reply of its own to quote.
+ *
+ * A subagent on another computer can be out of reach. Its failed read is not kept as an empty reply:
+ * the card says so with a retry, and reads again when that computer connects or the card is shown again.
+ * One read runs at a time; a connection made while it runs is answered by one more read if it fails.
  */
-function useCardResult(card: SubagentCardModel, visible: boolean): string | null {
+function useCardResult(card: SubagentCardModel, visible: boolean): CardResult {
   const key = card.childThreadId && card.latest && !card.continued && card.state === "done"
     ? `${card.childThreadId}:${card.completedAt ?? ""}`
     : null;
-  const [fetched, setFetched] = useState<{ key: string; text: string | null } | null>(null);
+  const remoteNode = parseQualifiedId(card.childThreadId)?.node;
+  const [fetched, setFetched] = useState<{ key: string; text: string | null; failed?: boolean } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [reading, setReading] = useState(false);
+  const readingRef = useRef(false);
+  const failed = Boolean(key && fetched?.key === key && fetched.failed && !resultCache.has(key));
+  // The subagent's computer, as its pushed status says: a failed read is read again once it connects.
+  const online = useComputersStore((state) => Boolean(remoteNode && state.byNode[remoteNode]?.online));
+  const wasOnline = useRef(online);
+  // How many times the computer has connected again: a read that fails after one began under it is retried.
+  const connections = useRef(0);
+  useEffect(() => {
+    const cameBack = online && !wasOnline.current;
+    wasOnline.current = online;
+    if (!cameBack) return;
+    connections.current += 1;
+    // A read under way is not doubled: it reads once more when it settles, if it fails.
+    if (failed && !readingRef.current) setAttempt((count) => count + 1);
+  }, [online, failed]);
   useEffect(() => {
     if (!key || !visible || resultCache.has(key)) return;
     let cancelled = false;
+    const startedUnder = connections.current;
+    readingRef.current = true;
+    setReading(true);
     void window.mousse.orchestrator
       .getMessages(card.childThreadId!)
-      .then((messages) => lastResultText(messages))
-      .catch(() => null)
-      .then((text) => {
-        resultCache.set(key, text);
-        if (!cancelled) setFetched({ key, text });
+      .then((messages) => ({ text: lastResultText(messages), failed: false }))
+      .catch(() => ({ text: null, failed: Boolean(remoteNode) }))
+      .then(({ text, failed: unread }) => {
+        if (!unread) resultCache.set(key, text);
+        if (cancelled) return;
+        readingRef.current = false;
+        setReading(false);
+        setFetched({ key, text, failed: unread });
+        // The computer connected again while this read ran: read once more, now that it is there.
+        if (unread && connections.current !== startedUnder) setAttempt((count) => count + 1);
       });
     return () => {
       cancelled = true;
+      readingRef.current = false;
     };
-  }, [key, visible, card.childThreadId]);
-  if (!isCardRunning(card) && card.error && card.state !== "done") return card.error;
+  }, [key, visible, card.childThreadId, remoteNode, attempt]);
+  if (!isCardRunning(card) && card.error && card.state !== "done") return { text: card.error };
   // A subagent whose thread is gone quotes the result the daemon kept for its task.
-  if (!key) return card.state === "done" ? card.summary ?? null : null;
-  return resultCache.get(key) ?? (fetched?.key === key ? fetched.text : null);
+  if (!key) return { text: card.state === "done" ? card.summary ?? null : null };
+  if (failed) return { text: null, retrying: reading, retry: () => { if (!readingRef.current) setAttempt((count) => count + 1); } };
+  return { text: resultCache.get(key) ?? (fetched?.key === key ? fetched.text : null) };
 }
 
 function useTick(enabled: boolean): number {
@@ -176,13 +231,15 @@ function LiveSubagentCard({ card }: { card: SubagentCardModel }) {
   const result = useCardResult(card, visible);
   const inheritedProvider = useInheritedProvider();
   return (
-    <div ref={ref} className="subagent-card-slot">
+    <div ref={ref} className="subagent-card-slot" data-retry={result.retry ? "" : undefined}>
       <SubagentCardView
         card={card}
         now={now}
-        result={result}
+        result={result.text}
         inheritedProvider={inheritedProvider}
-        onOpen={(threadId) => void openThread(threadId)}
+        onOpen={(threadId) => void openSubagentThread(threadId)}
+        onRetry={result.retry}
+        retrying={result.retrying}
       />
     </div>
   );
@@ -242,7 +299,7 @@ export function NativeSubagentCardView({ card, now, nestedTools, chatStatus, inh
           {task && (
             <div className="subagent-card-full">
               <strong>Assigned task</strong>
-              <p className="whitespace-pre-wrap">{task}</p>
+              <Markdown content={task} components={markdownWithPlainThreadLinks} />
             </div>
           )}
           {noActivity && <p className="subagent-card-full">No subagent activity reported</p>}

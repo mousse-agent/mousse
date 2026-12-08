@@ -1,4 +1,5 @@
 import { workWaits } from './bots/store/BotStore'
+import { botInvitationClaim, botInvitationLedger } from './bots/ownerInvitation'
 import { readSelfUpdateReport } from './updates/selfUpdateReport'
 import { remoteUpdatesFor } from './updates/remoteUpdates'
 import { UpdateRollouts } from './updates/rollout'
@@ -8,24 +9,29 @@ import { onSettingsSaved } from './settings/SettingsStore'
 import { ResourceLifecycleError } from './lifecycle/ResourceLifecycleStore'
 import { SecretVault, secretThreadBusy } from './secrets/SecretVault'
 import { BugReportService } from './bugReports/BugReportService'
+import { WebPictures } from './webPictures/WebPictures'
 import { createGhFallbackRunner, execRunner } from './git/ghRunner'
 import { userAction } from './git/gitPolicy'
+import { SecretShares } from './secrets/SecretShares'
 import { SecretRequests } from './secrets/SecretRequests'
 import { createSecretToolHost } from './secrets/secretToolHost'
 import { forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders } from './worktree/worktreeLayout'
 import { registerBranchNamer } from './workspace/branchNaming'
 import { AgentEpisodeStore } from './agents/AgentEpisodeStore'
 import { join } from 'path'
+import { UsageProxyKeyStore } from './providers/usageProxyKeys'
 import { EventEmitter } from 'node:events'
 import { homedir, hostname } from 'os'
 import { MousseConfigStore } from './config/MousseConfigStore'
 import { MmsEventBus } from './events'
 import { SettingsStore } from './settings/SettingsStore'
-import { normalizeExperimentalSettings, type MousseSettingsUpdate } from '../shared/settings'
+import { OwnerAddress } from './settings/OwnerAddress'
+import { commandMaxMinutes, normalizeExperimentalSettings, normalizeGuardrailSettings, type MousseSettingsUpdate } from '../shared/settings'
 import { normalizeErrorReportSettings } from '../shared/bugReports'
 import { rewriteMovedDefaults } from './settings/movedDefaults'
 import { ProviderAuthService } from './providers/ProviderAuthService'
 import { AppletStore } from './applets/AppletStore'
+import { MeetingStore } from './meetings/MeetingStore'
 import { ClaudeSubscriptionProviderService } from './harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { ClaudeIntegrationResolver } from './harness/vendors/claude/integrations'
 import { removeClaudeBotTemp } from './harness/claude/locked'
@@ -40,7 +46,7 @@ import { AcpRegistry } from './harness/agents/registry'
 import { claudeCodeDriver } from './harness/drivers/claudeCode'
 import { codexDriver } from './harness/drivers/codex'
 import { cursorDriver } from './harness/drivers/cursor'
-import { grokDriver } from './harness/drivers/grok'
+import { replacedGrokDriver } from './harness/drivers/replacedGrok'
 import { opencodeDriver } from './harness/drivers/opencode'
 import { piDriver } from './harness/drivers/pi'
 import { findPiRuntime, piRpcProfileOptions } from './harness/drivers/pi/profile'
@@ -55,21 +61,24 @@ import type { CliProviderConfigPatch } from '../shared/providerAuth'
 import type { ChatMessage, ScheduledJob, Thread } from '../shared/types'
 import { ProjectManager } from './data/ProjectManager'
 import { migrateWorktreeDefaultSetting, settleNewThreadPickerDefault } from './data/newThreadChoice'
-import { ThreadDataStore } from './data/ThreadDataStore'
+import { ThreadDataStore, executionThreadId, type ThreadDataPatch } from './data/ThreadDataStore'
+import type { ThreadData } from '../shared/types'
 import { backfillSubagentLineage } from './data/subagentLineage'
 import { OrchestratorService } from './orchestrator/OrchestratorService'
 import { ProfileDatabase } from './run/db/ProfileDatabase'
 import { McpCredentials } from './run/mcp/McpCredentials'
 import { MousseMcpServer } from './run/mcp/MousseMcpServer'
-import { isPersonMessage, personTurnRequest } from './run/mcp/appTools/agentMessage'
 import { EffectWorker } from './run/EffectWorker'
-import { TERMINAL_RUN_STATUSES, type RunRecord, type ThreadEvent } from './run/types'
-import { jobThreadIn, launchedThreadsIn, watchLaunchedThreads } from './bots/launchedThreads'
-import { readRunResultText } from './run/delegation/hold'
+import { TERMINAL_RUN_STATUSES, type DaemonEndCause, type RunRecord, type ThreadEvent } from './run/types'
+import { jobThreadIn, launchedHereAndThere, launchedThreadsIn, watchLaunchedThreads } from './bots/launchedThreads'
+import { childBusy, readRunResultText } from './run/delegation/hold'
 import { Reconciler } from './run/Reconciler'
 import { RunEngine } from './run/RunEngine'
 import type { BotEngine } from './bots/activation/BotEngine'
 import { pullRequestStateOf, wakeThreadState, type WakeThreadDeps } from './bots/wakeSources'
+import { RemoteWakeThreads } from './bots/remoteWakeThreads'
+import { isQualifiedId } from '../shared/threadRef'
+import { answeredAsJournalRow, answeredAsPreamble } from './bots/answeredAs'
 import { wakeEventLabel } from '../shared/bots/personal/wakes'
 import { botThreadReach } from './run/mcp/appTools/thread'
 import { openPersonalBots } from './bots/activation/open'
@@ -90,15 +99,15 @@ import { BOT_PACK_REACTIONS, type BotSituation } from './bots/memory/contextPack
 import { BOT_CHAT_DIGEST } from '../shared/bots/personal/memory'
 import { BOT_LAUNCHED_RECENT_MS } from '../shared/bots/personal/chat'
 import { BOT_COMPUTER_PERMISSION, BOT_THREADS_PERMISSION } from '../shared/bots/personal/manifest'
+import { botPromptProfile } from '../shared/bots/personal/catalogue'
 import { createBotModelResolver, type BotModelChooser } from './bots/model/BotModelResolver'
 import { UsageLimitTracker } from './models/usageLimits'
 import { BOT_SUPERVISOR_MISSING, createBotProcessRegistry, type BotProcessRegistry } from './bots/supervisor/BotProcessRegistry'
-import { BotScheduleBook, botWhenOf } from './scheduled/botJobs'
+import { BotScheduleBook, botJobWhenOf } from './scheduled/botJobs'
 import { migrateBotSchedules } from './scheduled/botScheduleMigration'
 import type { BotStore } from './bots/store/BotStore'
 import { botScheduleLabel } from '../shared/scheduleLabel'
 import { RunStore } from './run/RunStore'
-import { jobPermissionRequest } from './scheduled/jobPermission'
 import { ScheduledJobService, ScheduledWebhookError } from './scheduled/ScheduledJobService'
 import { ScheduledJobStore } from './scheduled/ScheduledJobStore'
 import { ScheduledWebhookServer, scheduledWebhookPort } from './scheduled/ScheduledWebhookServer'
@@ -113,6 +122,7 @@ import { ThreadMonitors, withShellPath } from './monitors/ThreadMonitors'
 import { BackgroundJobService } from './background/BackgroundJobService'
 import { ThreadWakes } from './wakes/ThreadWakes'
 import { sharedShellPath } from './harness/shellPath'
+import { syncProcessGraphicalSession } from './harness/graphicalSession'
 import { postNote } from './run/mcp/appTools/threadNotes'
 import { McpRegistry } from './integrations/mcp/McpRegistry'
 import { McpManager } from './integrations/mcp/McpManager'
@@ -122,7 +132,7 @@ import { GitService } from './git/GitService'
 import { LineEditStatsStore } from './stats/LineEditStatsStore'
 import type { TerminalSendSink } from './terminals/PtyManager'
 import { type MmsOwnerHandle, type MmsOwnerRecord } from './ownership/MmsOwnerLease'
-import { ThreadRuntimeManager } from './runtime/ThreadRuntimeManager'
+import { THREAD_DONE_DELAY_MS, ThreadRuntimeManager } from './runtime/ThreadRuntimeManager'
 import { UnseenDoneStore } from './runtime/UnseenDoneStore'
 import { LiveWorkMarks } from './runtime/LiveWorkMarks'
 import { UserQuestionService } from './orchestrator/UserQuestionService'
@@ -130,7 +140,7 @@ import { ModeRegistry } from './modes/ModeRegistry'
 import { createProfileSecretAdapter, deleteProfileSecret, listProfileKeyNames, writeProfileSecret } from './profiles/secrets'
 import { AutomationDrafts } from './automations/AutomationDrafts'
 import { AutomationRuns } from './automations/AutomationRuns'
-import type { AutomationInbox, InboxCounts } from '../shared/automationInbox'
+import { inboxCountsOf, type AutomationInbox, type InboxCounts } from '../shared/automationInbox'
 import { AUTOMATION_MANAGER_NAME, AUTOMATION_MANAGER_THREAD_KEY, automationManagerWorkspace } from './automations/automationManager'
 import { computerNameIfKnown } from './computerName'
 import { mousseVersion } from './appVersion'
@@ -145,6 +155,7 @@ import { NetService } from './net/NetService'
 import { mousseIdNetModule } from './net/plus'
 import { BridgeProfileService } from './bridge/BridgeProfileService'
 import { PeerDirectory } from './bridge/peers'
+import { DeviceNicknames } from './bridge/deviceNicknames'
 import { NetEngineService } from './netEngine/NetEngineService'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { ChatNetworkBindingService } from './chats/network/ChatNetworkBindingService'
@@ -152,15 +163,21 @@ import type { SpaceProfileService } from './spaces/SpaceProfileService'
 import type { BotProfileService } from './bots/space/BotProfileService'
 import { randomUUID } from 'crypto'
 import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
+import { threadAncestors } from './secrets/threadAncestors'
 import { threadFolderExpired, threadFolderRoot } from './data/expiredThreads'
 import { isThreadExpired } from '../shared/threadExpiry'
 import { DomainHandlerRegistry, DomainRpcError } from './protocol/domainRegistry'
 import type { ThreadRouterPort } from './protocol/threadRouterPort'
+import type { BotRouterPort } from './protocol/botRouterPort'
 import type { RoutedTerminalsPort } from './protocol/routedTerminalsPort'
 import type { EditorAsksPort } from './protocol/editorAsksPort'
-import type { BotsSharingPort } from './protocol/botsSharingPort'
 import type { BotReachPort } from './protocol/botReachPort'
+import type { OtherComputersBotsPort } from './protocol/otherComputersBotsPort'
 import { BotDeviceAccessStore } from './bots/definitions/BotDeviceAccessStore'
+import { PhoneBotOffers } from './bots/definitions/PhoneBotOffers'
+import { BotOfferAccessStore } from './bots/definitions/BotOfferAccessStore'
+import { ensureBuiltInBots, renameOldDefaultBot } from './bots/builtIn'
+import { BotMarksStore } from './bots/marks/BotMarksStore'
 import type { RemoteListsPort } from './protocol/remoteListsPort'
 import type { MmsOptions } from './MmsOptions'
 import { MmsProfilePlatform } from './platform/MmsProfilePlatform'
@@ -172,6 +189,7 @@ import { ResourceLifecycleCoordinator } from './lifecycle/ResourceLifecycleCoord
 import { buildResourceInventory } from './lifecycle/ResourceInventory'
 import { returnTrashedThreadsToArchive } from './lifecycle/trashToArchive'
 import { ThreadDeleter, type DeleteOptions } from './lifecycle/threadDelete'
+import { deleteStep, timedDelete } from './lifecycle/deleteTiming'
 import { clearCleanupMarker, StorageCleanupService } from './lifecycle/StorageCleanupService'
 import { StorageUsageService } from './lifecycle/StorageUsageService'
 import { StoragePolicyStore } from './lifecycle/StoragePolicyStore'
@@ -180,18 +198,17 @@ import { threadDescendants, threadHasPendingWork } from './lifecycle/threadIdle'
 import { listPendingQueue } from './queue/ThreadMessageQueue'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { settleThreadMutationOwnership } from './queue/ThreadExecutionLease'
-import type { TaskLifecycleRecord } from '../shared/resourceLifecycle'
+import { currentLifecycleOperation, type TaskLifecycleRecord } from '../shared/resourceLifecycle'
 import { UndoRetentionSweeper } from './actions/UndoRetentionSweeper'
 import { releaseThreadSnapshots } from './actions/SnapshotRefReleaseService'
 import { PullRequestWatchService, type PullRequestWatchRead, type PullRequestWatchUpdate } from './git/PullRequestWatchService'
 import { ThreadEventTriggers } from './automations/threadEventTriggers'
 import { buildAutomationIndex, mergeRemoteAutomations } from './automations/AutomationIndex'
-import { jobSharedWithComputers, privateThreadOf } from './automations/sharedAutomations'
-import type { RemoteAutomationsPart, RemoteAutomationsPort } from './protocol/remoteAutomationsPort'
+import { jobSharedWithComputers, noteSharedWithComputers, privateThreadOf, runSharedWithComputers } from './automations/sharedAutomations'
+import { mergeRemoteCounts, mergeRemoteInboxes } from './automations/remoteInbox'
+import type { RemoteAutomationsPart, RemoteAutomationsPort, RemoteInboxPart } from './protocol/remoteAutomationsPort'
 import { usedWallpapers, WallpaperStore } from './appearance/WallpaperStore'
 import { ThemeRestoreStore } from './appearance/ThemeRestoreStore'
-import { AgentJobAskStore, type AgentJobAsk } from './automations/AgentJobAsks'
-import { agentJobExpiry, isActiveAgentJob } from './scheduled/agentJobLimits'
 import type { AutomationIndex, ManagerTurn } from '../shared/automations'
 import { resolveThreadProjectPath } from './data/resolveActiveProjectPath'
 import { SpeechRelay } from './speech/SpeechRelay'
@@ -201,6 +218,11 @@ import { LimitPoller } from './usageHistory/limitPoller'
 import { forEachYielding, startupBackgroundTimed, startupPhase } from './startup/startupTiming'
 import { logInfo } from './log/diag'
 import { onThreadBranchChanged } from './workspace/threadHeads'
+import { schedulePlaceSweep } from './harness/oneShot/sweep'
+import { sweepLegacyGrokOneShots } from './harness/grok/legacyOneShots'
+import { ANTIGRAVITY_LEFTOVER_RULES, sweepLegacyAntigravityOneShots } from './harness/acp/presets/antigravity/oneShotGuards'
+import { botDigestOneShot, botNameOneShot } from './bots/botOneShots'
+import { meterToolList } from './bots/activation/toolListMeter'
 
 const STORAGE_LIFECYCLE_METHODS = new Set([
   'threads.delete'
@@ -301,10 +323,14 @@ export class MmsProfileServices {
   readonly domains: DomainHandlerRegistry
   readonly config: MousseConfigStore
   readonly settings: SettingsStore
+  /** What bots call the owner (docs/plans/what-bots-call-you.md): the only writer of `settings.profile.ownerAddress`. */
+  readonly ownerAddress: OwnerAddress
   private forgetBranchNamer?: () => void
   readonly providerAuth: ProviderAuthService
   readonly antigravity: AntigravityProviderService
   readonly claudeSubscription: ClaudeSubscriptionProviderService
+  /** The CLI-to-API proxy keys saved in Mousse (`UsageProxyKeyStore`), shared by Claude's and Codex's usage. */
+  readonly usageProxyKeys: UsageProxyKeyStore
   /** Codex through `codex app-server`, reusing the terminal `codex login` (never logged out). */
   readonly codex: CodexProviderService
   /** Provider instances of this profile: the agents callers pick by `{ instanceId, model }`. */
@@ -320,10 +346,13 @@ export class MmsProfileServices {
   private catalogUnsubscribe?: () => void
   readonly projects: ProjectManager
   readonly applets: AppletStore
+  readonly meetings: MeetingStore
   readonly threads: ThreadDataStore
   readonly lifecycle: ResourceLifecycleCoordinator
   private readonly threadDeletes: ThreadDeleter
   readonly undoRetention: UndoRetentionSweeper
+  /** Stops looking at the projects' folders; set once the start looks. */
+  private stopProjectFolderWatch?: () => void
   /** Watches the pull requests of threads that opted in and tells them about checks and reviews. */
   readonly pullRequestWatch: PullRequestWatchService
   readonly storagePolicy: StoragePolicyStore
@@ -348,14 +377,27 @@ export class MmsProfileServices {
    * the Bridge service while it is composed and cleared when it closes; the handlers consult it first.
    */
   threadRouter?: ThreadRouterPort
+  /**
+   * Sends a window's calls about a bot of another of the user's computers to that computer. Set by the Bridge service
+   * with `threadRouter`; the handlers consult it before the thread router.
+   */
+  botRouter?: BotRouterPort
   /** The terminals other computers opened here, set while Bridge is on. */
   routedTerminals?: RoutedTerminalsPort
   /** The asks other computers made for editor connections, set while Bridge is on. */
   editorAsks?: EditorAsksPort
-  /** "Share bots with other devices" on this computer, set while Bridge is on. */
-  botsSharing?: BotsSharingPort
   /** Which of the owner's devices reach which bot here (each device's switch, each bot's Devices), set while Bridge is on. */
   botReach?: BotReachPort
+  /**
+   * The bots of the owner's other computers, for the bots of this one (`bot_list`, `bot_send`): what this computer
+   * keeps of their feeds, and a message sent to their computer. Set by the Bridge service with `botRouter`.
+   */
+  otherComputersBots?: OtherComputersBotsPort
+  /**
+   * Another device's name as Settings, Devices names it, for words a bot says about it (an offer names the computer it
+   * is for). Set by the Bridge service; absent while it is off.
+   */
+  deviceName?: (node: string) => string | undefined
   /**
    * The threads, projects and statuses of the user's other computers, merged into this computer's lists
    * for windows. Set and cleared with `threadRouter`; empty while routing is off.
@@ -368,6 +410,8 @@ export class MmsProfileServices {
   readonly netEngine: NetEngineService
   /** The other computers Bridge reaches, over v1 (while on) and engine pairings. */
   readonly peers: PeerDirectory
+  /** The names given devices on this computer only (Settings → Devices). */
+  readonly deviceNicknames: DeviceNicknames
   private updateRolloutsInstance?: UpdateRollouts
   readonly chatNetwork: ChatNetworkBindingService
   private bridgeService?: BridgeProfileService
@@ -379,6 +423,49 @@ export class MmsProfileServices {
     return this.speechRelayInstance
   }
 
+  /**
+   * Puts a phone on every bot here (each bot's About → Devices), or takes it off all of them, in one write: the answer
+   * to a paired phone's bot access question, and a phone of the account given bot access (`offerBotsToPhones`).
+   */
+  setPhoneBotAccess(node: string, enabled: boolean): void {
+    const bots = this.personalBots
+    if (!bots) throw new Error('Bots are unavailable on this computer.')
+    const ids = bots.botIds()
+    this.botDeviceAccess.setPhoneAccess(ids, node, enabled)
+    // The lists are written: telling each bot is best effort, so a caller never takes the write as not done.
+    for (const id of ids) {
+      try {
+        bots.reachChanged(id)
+      } catch (error) {
+        console.warn('a bot could not hear its devices changed', { botId: id, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+  }
+
+  /**
+   * The one-time move to explicit Devices lists (`BotDeviceAccessStore.snapshot`): every bot that reached every device
+   * ("All my devices", or no choice stored) gets the owner's other devices linked now, so nobody loses a bot they reached
+   * and a device linked later reaches none. Until then such a bot reaches this computer alone. A profile with no
+   * networking set up (no `net.db`) has no other device: it runs when the bots open, so a device linked later is in no
+   * list. Otherwise it waits until the account's devices can be read, tried whenever Bridge reads them (with its own
+   * directory). Once written, it never runs again.
+   */
+  snapshotBotDevices(
+    // `peers` is set later in construction than the bots open: until then, the devices are not known.
+    linked: () => readonly string[] | undefined = () =>
+      existsSync(join(this.homeDir, 'net', 'net.db')) ? (this.peers as PeerDirectory | undefined)?.accountDevices() : []
+  ): void {
+    const store = this.botStore
+    if (!store || !this.botDeviceAccess.needsSnapshot()) return
+    const devices = linked()
+    if (!devices) return
+    try {
+      this.botDeviceAccess.snapshot(store.listRegistry().map((row) => row.botId), devices)
+    } catch (error) {
+      console.warn('bot device lists could not be written', error instanceof Error ? error.message : String(error))
+    }
+  }
+
   private domainService(): BridgeProfileService {
     this.net.runtime()
     if (!this.bridgeService) throw new Error('Bridge profile composition is unavailable')
@@ -388,6 +475,16 @@ export class MmsProfileServices {
     // Bridge is on with v1's Bridge feature or with the engine.
     if (!this.netEngine.on()) this.net.assertFeature('netBridge')
     return this.domainService()
+  }
+  /** Windows that show bot notifications attached or left: what came while none was open is told once one is. */
+  setTellingWindows(count: number): void {
+    this.tellingWindows = count
+    this.personalBots?.setTellingWindows(count)
+    this.bridgeService?.remoteTellings.attach(count)
+  }
+  /** A bot was marked here (`bots.marks.set`): what is held of another computer's bot now muted or hidden goes. */
+  botMarksChanged(): void {
+    this.bridgeService?.remoteTellings.marksChanged()
   }
   get spaces(): SpaceProfileService {
     this.net.assertFeature('netSpaces')
@@ -417,6 +514,25 @@ export class MmsProfileServices {
   /** Personal bots (PR 6 §4). */
   /** Null when `bots.db` could not be opened: bots are unavailable, every other thread works. */
   readonly personalBots: BotEngine | null
+  /**
+   * How a bot's wake sees a thread on another computer: followed there through the routed reads, and its run's end told
+   * to the bots as a run's end here is (`RemoteWakeThreads`).
+   */
+  private readonly remoteBotWakes = new RemoteWakeThreads({
+    reads: () => this.orchestrator.remoteWakeSource().reads(),
+    describe: (node, remoteThreadId) => this.orchestrator.remoteWakeSource().describe(node, remoteThreadId),
+    wanted: (threadId) => this.personalBots?.waitsOnThread(threadId) ?? false,
+    ended: (threadId, ended) => this.personalBots?.threadRunEnded(threadId, ended)
+  })
+
+  threadAnswerBot(botId: string) {
+    const row = this.botStore?.registry(botId)
+    if (!row || row.deletedAt) return undefined
+    const bot = this.personalBots?.definitionOf(botId)
+    return bot?.owner.kind === 'person' && bot.owner.id === 'self' && bot.placement.kind === 'this_computer' ? bot : undefined
+  }
+  /** How many windows show bot notifications (`bots.telling.v1`): this computer's own bots and other computers' bots. */
+  tellingWindows = 0
   /** The bots' hidden model choice; also lists the Settings bot model choices (`holdable`). */
   readonly botModels: BotModelChooser
   /** Usage limits met by any of the profile's requests, shared by bots' model choice and Automatic thread naming. */
@@ -425,6 +541,12 @@ export class MmsProfileServices {
   readonly botBrowsers: BotBrowsers
   /** Which devices reach each bot (About → Devices), in `<profile>/bots/device-access.json`. */
   readonly botDeviceAccess: BotDeviceAccessStore
+  /** The phones already put on every bot once (`offerBotsToPhones`). */
+  readonly phoneBotOffers: PhoneBotOffers
+  /** Which bots here take offered messages (issue #2490); Make private closes a bot. */
+  readonly botOfferAccess: BotOfferAccessStore
+  /** Pin, hide, mute and marked unread on every bot this computer lists, in `<profile>/bots/bot-marks.json`. */
+  readonly botMarks: BotMarksStore
   /** Bots' schedules: automations whose Who is the bot, in the shared scheduled-job store. */
   readonly botSchedules: BotScheduleBook
   private readonly botStore: BotStore | null
@@ -468,11 +590,18 @@ export class MmsProfileServices {
   private finishStartupLifecycle: () => void = () => undefined
   private deferredStartupWork?: Promise<void>
   private startupWorkStopped = false
+  /** Cancels the post-ready sweep of single requests' places, while it waits. */
+  private cancelPlaceSweep?: () => void
   private readonly requests = new OwnedWorkBarrier()
   private stopOperation?: Promise<void>
   private readonly ownerHandle: MmsOwnerHandle | null
   private readonly homeDir: string
   private readonly installationHome: string
+
+  /** A bot's files folder in this profile (`<profile>/bots/files/<botId>`), whether or not the bot is kept here. */
+  botFilesFolder(botId: string): string {
+    return botFilesFolder(this.homeDir, botId)
+  }
 
   constructor(
     config: MousseConfigStore,
@@ -509,6 +638,10 @@ export class MmsProfileServices {
     })
     this.events = new MmsEventBus()
     this.settings = new SettingsStore(config)
+    // Before any bot reads it: a profile without the record gets it once, from its old username as the file holds it.
+    // A bot's turn taking or spending the chat ask shows in every window at once (their setup fields hide).
+    this.ownerAddress = new OwnerAddress(config, undefined, () => this.ownerAddressChanged())
+    this.ownerAddress.migrate()
     // Before anything reads or moves a worktree: the folders this profile chose for them are Mousse's (`worktreeLayout`).
     setWorktreeFolders(homeDir, this.settings.get().storage)
     this.providerAuth = shared.providerAuth
@@ -534,14 +667,23 @@ export class MmsProfileServices {
       shared.installationHome,
       this.questions,
       undefined,
-      { launch: launchOf(ANTIGRAVITY_INSTANCE_ID), saveLaunch: saveLaunchOf(ANTIGRAVITY_INSTANCE_ID) }
+      {
+        launch: launchOf(ANTIGRAVITY_INSTANCE_ID),
+        telemetryArgs: () => this.harnessImpl?.enforcedFor(ANTIGRAVITY_INSTANCE_ID).args,
+        saveLaunch: saveLaunchOf(ANTIGRAVITY_INSTANCE_ID)
+      }
     )
     this.antigravity.hooks.changed = () => this.harnessImpl?.vendorStateChanged(ANTIGRAVITY_INSTANCE_ID)
     this.antigravity.hooks.installProgress = (message) =>
       this.events.emit({ channel: 'providers:install', data: { instanceId: 'antigravity', type: 'progress', message } })
     // Every profile uses the terminal Claude sign-in, like Codex. Both find their CLI through the
     // gateway (the inherited PATH first, then the login shell's) and start through its spawn path.
+    // The CLI-to-API proxy keys saved in Mousse, one per proxy origin: Claude's usage and a Codex entry on
+    // the same proxy read the same key. Kept where Claude's usage first saved them.
+    const usageProxyKeys = new UsageProxyKeyStore(join(homeDir, 'providers', 'claude-subscription', 'usage-proxy-keys.json'))
+    this.usageProxyKeys = usageProxyKeys
     this.claudeSubscription = new ClaudeSubscriptionProviderService(homeDir, this.questions, {
+      proxyKeys: usageProxyKeys,
       findBinary: () => this.harnessImpl?.findBinaryFor(CLAUDE_INSTANCE_ID),
       runAuth: harnessAuthRunner(CLAUDE_INSTANCE_ID),
       launchConfig: launchOf(CLAUDE_INSTANCE_ID),
@@ -560,7 +702,8 @@ export class MmsProfileServices {
       launch: launchOf(CODEX_INSTANCE_ID),
       telemetry: () => this.harnessImpl?.enforcedFor(CODEX_INSTANCE_ID),
       signedOut: signedOutOf(CODEX_INSTANCE_ID),
-      saveLaunch: saveLaunchOf(CODEX_INSTANCE_ID)
+      saveLaunch: saveLaunchOf(CODEX_INSTANCE_ID),
+      modelRoute: () => this.harnessImpl?.modelRouteFor(CODEX_INSTANCE_ID)
     })
     // Seeded on load; a stored instance is never rewritten.
     this.providerInstances = new ProviderInstanceService({
@@ -625,6 +768,9 @@ export class MmsProfileServices {
       console.warn('the New thread picker default could not be saved', error instanceof Error ? error.message : String(error))
     }
     this.applets = new AppletStore(homeDir, id => this.threads.getThreadDir(id))
+    this.meetings = new MeetingStore(homeDir, active => {
+      this.events.emit({ channel: 'protocol:event', data: { type: 'meetings.activeChanged', data: { active } } })
+    })
     this.projects.setThreadStore(this.threads)
     this.platform = new MmsProfilePlatform(this)
 
@@ -712,11 +858,11 @@ export class MmsProfileServices {
           }),
           onLockedProcess: superviseBotProcess
         }),
-        codexDriver({ builtIn: () => this.codex }),
+        codexDriver({ builtIn: () => this.codex, proxyKeys: () => this.usageProxyKeys }),
         antigravityDriver({ builtIn: () => this.antigravity }),
         acpDriver({ agents: agentInstalls }),
         cursorDriver(),
-        grokDriver({ agents: agentInstalls }),
+        replacedGrokDriver(),
         opencodeDriver({ agents: agentInstalls, registry: agentRegistry })
       ],
       // Search, and the icons snapshots carry (cached under `<installationHome>/agents/icons`).
@@ -736,6 +882,8 @@ export class MmsProfileServices {
       },
       cwd: () => this.worktrees.getRepoRoot(),
       piDisplayName: (providerId) => this.providerAuth.getProviderDisplayName(providerId),
+      // Linux: each turn starts on the desktop's current display; Mousse's own environment follows it too.
+      graphicalSession: syncProcessGraphicalSession,
       // A moved entry's device default follows it to the agent; its title model becomes Automatic.
       defaults: {
         rewrite: (from, to) => {
@@ -800,6 +948,10 @@ export class MmsProfileServices {
     })
     this.botBrowsers = botBrowsers
     this.botDeviceAccess = new BotDeviceAccessStore(join(homeDir, 'bots'))
+    this.phoneBotOffers = new PhoneBotOffers(join(homeDir, 'bots'))
+    this.botOfferAccess = new BotOfferAccessStore(join(homeDir, 'bots'))
+    // Read on first use (the Bots list asks once it shows), never here.
+    this.botMarks = new BotMarksStore(join(homeDir, 'bots'))
     this.platform.onDispose(() => botBrowsers.dispose())
     // Looked up now, so a bot's Runs on has this computer's name when it is first opened.
     computerNameIfKnown()
@@ -808,20 +960,26 @@ export class MmsProfileServices {
     this.backgroundJobs = backgroundJobs
     const opened = openPersonalBots({
       profileHome: homeDir,
+      webPictures: () => this.webPictures,
       backgroundJobs,
       threads: {
         // Every thread the bot engine makes is the bot's: no thread list or search shows it.
         ensureExecutionThread: (key, name, projectId, ownership) => this.threads.ensureExecutionThread(key, name, projectId, ownership, { botOwned: true }),
         // A subagent's thread whose delegation was refused: removed while nothing has used it.
         discardUnusedThread: (threadId, ownedBy) => this.threads.discardUnusedThread(threadId, ownedBy ? { ownedBy } : undefined),
+        // A bot moved back here: a thread of its own, archived when it moved away, comes back from Archived.
+        restoreArchived: (key) => {
+          const id = executionThreadId(key)
+          if (!this.threads.getThread(id)?.archivedAt) return false
+          this.threads.setThreadArchived(id, false)
+          return true
+        },
         threadState: (threadId) => {
           const record = this.threads.lifecycleStore.get(threadId)
           if (record && record.state !== 'active') return 'trashed'
           return this.threads.getThread(threadId) ? 'active' : record ? 'trashed' : 'missing'
         }
       },
-      // A bot's checklist: the task list of its thread (read when its summary is built).
-      threadTasks: (threadId) => this.threadRuntimes.listTasks(threadId),
       // A deleted bot's home thread: like the lifecycle RPCs, wait briefly for other requests to
       // finish, and retry a busy refusal a few times before reporting it.
       trashThread: async (threadId) => {
@@ -840,16 +998,30 @@ export class MmsProfileServices {
       },
       runs: () => this.runEngine,
       // What a bot's wakes wait on: one of the owner's threads it may see, and a pull request of one of their projects.
-      wakeThread: (from, threadId, runId) => wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId),
+      // One on another computer is followed there (`remoteBotWakes`) and answered from what was last seen there.
+      wakeThread: (from, threadId, runId, settled) => isQualifiedId(threadId) ? this.remoteBotWakes.state(threadId, runId) : wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId, settled),
+      remoteWakeThread: (threadId) => this.remoteBotWakes.prime(threadId),
       pullRequestState: (repo, number, fresh) => this.wakePullRequestState(repo, number, fresh),
       // The threads a bot started, hidden ones too, and how each stands: the bot is busy while any of them works. Of
       // those done, only the ones not archived and updated in the last six hours ("Recent").
-      launchedThreads: (creators) => launchedThreadsIn({
-        threads: this.threads,
-        engine: this.runEngine,
-        asks: (id) => this.questions.listPendingForThread(id).length > 0,
-        projectName: (id) => this.projects.getProject(id)?.name
-      }, creators, { doneSince: new Date(Date.now() - BOT_LAUNCHED_RECENT_MS).toISOString() }),
+      // Those it started on the user's other computers too, as the merged lists show them and how each stands there.
+      launchedThreads: (creators) => {
+        const doneSince = new Date(Date.now() - BOT_LAUNCHED_RECENT_MS).toISOString()
+        const projectName = (id: string) => this.projects.getProject(id)?.name
+        const local = launchedThreadsIn({
+          threads: this.threads,
+          engine: this.runEngine,
+          asks: (id) => this.questions.listPendingForThread(id).length > 0,
+          projectName
+        }, creators, { doneSince })
+        // A thread on another computer carries what every computer knows that computer by (its helper identity), so a
+        // device reading the bot names it as that device does.
+        return launchedHereAndThere(local, this.remoteLists, creators, { doneSince, projectName, computerKey: (node) => this.netEngine.endpointOf(node as NodeId) })
+      },
+      // A question of a thread a bot started, shown to its owner to answer through it; and Forget reaching the rows of
+      // the answers it relayed (docs/plans/owner-answer-relay.md).
+      ownerRelayQuestion: (botId, requestId) => this.orchestrator.ownerRelayQuestion(botId, requestId),
+      forgetOwnerRelays: (rows) => this.orchestrator.forgetOwnerRelays(rows),
       // A thread a bot handed a job to, for its ledger: how it stands and its last answer.
       jobThread: (threadId) => jobThreadIn({
         threads: this.threads,
@@ -867,11 +1039,27 @@ export class MmsProfileServices {
       }, threadId),
       harness,
       notifyEffects: () => this.orchestrator.notifyEffects(),
-      stopThread: (threadId) => this.orchestrator.stopThread(threadId, 'user', { clientRequestId: `bot-stop:${threadId}:${Date.now()}` }),
+      stopThread: (threadId, opts) => this.orchestrator.stopThread(threadId, 'user', { clientRequestId: `bot-stop:${threadId}:${Date.now()}`, ...(opts?.onlyLaunched ? { onlyLaunched: opts.onlyLaunched } : {}), ...(opts?.launchedSince ? { launchedSince: opts.launchedSince } : {}) }),
       // A resumed bot's due schedules are claimed at once; before the scheduler started this does nothing.
       settings: this.settings,
       settingsChanged: (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } }),
+      // What bots call the owner: a name saved from a chat shows at once in every window's Settings.
+      ownerAddress: {
+        asking: (activationId) => this.ownerAddress.asking(activationId),
+        spend: (activationId) => this.ownerAddress.spend(activationId),
+        name: () => this.ownerAddress.name(),
+        setName: (name) => {
+          const saved = this.ownerAddress.setName(name)
+          this.ownerAddressChanged()
+          return saved
+        }
+      },
       schedulesChanged: () => { this.scheduled?.wake() },
+      // A device's limit now, for a turn held to it; while Bridge is off it can't be read, and the saved limit holds.
+      deviceLimit: (botId, node) => this.botReach?.turnLimit?.(botId, node),
+      deviceLevel: (node) => this.botReach?.level(node),
+      otherComputersBots: () => this.otherComputersBots,
+      deviceName: (node) => this.deviceName?.(node),
       // The shared store, through the book made once the scheduler exists below (nothing reads it before that).
       schedules: {
         list: (botId) => this.botSchedules?.list(botId) ?? [],
@@ -879,6 +1067,8 @@ export class MmsProfileServices {
         add: (botId, input, createdBy, options) => this.botSchedules.add(botId, input, createdBy, options),
         remove: (botId, scheduleId) => this.botSchedules?.remove(botId, scheduleId) ?? false,
         removeAll: (botId) => this.botSchedules?.removeAll(botId) ?? 0,
+        exportBot: (botId) => this.botSchedules?.exportBot(botId) ?? [],
+        importBot: (botId, rows) => { this.botSchedules?.importBot(botId, rows) },
         labelOf: (when) => botScheduleLabel(when)
       },
       // A scheduled run's reported level: a quiet one posts nothing in the bot chat (made below, like the book).
@@ -887,30 +1077,26 @@ export class MmsProfileServices {
       activity: botActivity,
       clearContext: (threadId) => this.orchestrator.clearConversationContext(threadId),
       // A turn's Mousse tools as its runtime lists them (`bot_turn_usage`): how many, and their characters.
-      toolList: (threadId, runId) => {
-        const tools = this.orchestrator.mcpToolRegistry().listForTurn(threadId, runId)
-        return { count: tools.length, chars: tools.reduce((sum, tool) => sum + tool.name.length + tool.description.length + JSON.stringify(tool.inputSchema ?? {}).length, 0) }
-      },
+      // Hidden (catalogued) tools are never declared; Pi declares each schema without `clientRequestId` (`piModelSchema`).
+      toolList: (threadId, runId, instanceId) => meterToolList(
+        this.orchestrator.mcpToolRegistry().listForTurn(threadId, runId),
+        instanceId !== undefined && this.providerInstances.get(instanceId)?.driver === 'pi'
+      ),
       // Bot chat epochs (docs/plans/bot-context.md §14) run where the runtime resumes the thread's own session: Claude
       // Code and Codex. Pi's bot process is made for each turn and seeds a new session from the transcript, which holds
       // none of the packs, so its chat starts every turn from a cleared context, as before.
       // A bot's tool catalogue (docs/plans/bot-context.md §15): Claude Code loads listed tools on demand with its own tool
       // search; every other runtime (Codex, Pi, an ACP agent) is listed the core set and calls the rest through `use_tool`.
       toolCatalogue: (instanceId) => (this.providerInstances.get(instanceId)?.driver === 'claude' ? 'search' : 'use_tool'),
+      // A bot's prompt profile follows the connection's tool catalogue switch (`botPromptProfile`).
+      promptProfile: (instanceId) => botPromptProfile(this.providerInstances.get(instanceId)?.config, instanceId),
       chatResumes: (instanceId) => {
         const driver = this.providerInstances.get(instanceId)?.driver
         return driver === 'claude' || driver === 'codex'
       },
       archiveThread: (threadId) => { this.threads.setThreadArchived(threadId, true) },
       // Naming a new bot: one short call on the model its activations would use.
-      oneShot: async ({ selection, prompt, signal }) => (await harness.oneShot({
-        selection: { instanceId: selection.instanceId, llmProvider: selection.instanceId.split(':')[0] ?? '', model: selection.model, ...(selection.effort ? { effort: selection.effort } : {}) },
-        signal,
-        purpose: 'title',
-        system: 'Name a helper in 2–3 words.',
-        prompt,
-        maxChars: 60
-      })).text,
+      oneShot: ({ selection, prompt, signal }) => botNameOneShot(harness, { selection, prompt, ...(signal ? { signal } : {}) }),
       // The owner's home folder by its real path: `~` and variables are refused in a bot's paths.
       instructions: (bot) => botInstructions({ ...bot, homeFolder: homedir() }),
       scheduleLabel: (when) => botScheduleLabel(when),
@@ -932,14 +1118,37 @@ export class MmsProfileServices {
       unavailableModelReason: (instanceId) => this.providerInstances.get(instanceId)?.driver === 'acp'
         ? 'This agent can run tools without asking Mousse.'
         : undefined,
-      runsOnNote: (instanceId) => harness.botRunsOnNote(instanceId),
       images: { options: () => botImages.options(), usage: (botId) => botImages.usage(botId) },
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
       // The lookup starts with the bots below and answers in milliseconds; until then the hostname stands in.
       computerName: () => computerNameIfKnown() || hostname(),
-      otherComputers: () => this.remoteAutomations?.computers() ?? [],
+      otherComputers: () => {
+        const byNode = new Map<string, { node: string; name: string; online: boolean; fullBotAccess?: boolean }>()
+        for (const computer of this.remoteAutomations?.computers() ?? []) {
+          byNode.set(computer.node, {
+            ...computer,
+            fullBotAccess: this.botRouter?.hasFullBotAccess?.(computer.node) ?? false
+          })
+        }
+        for (const computer of this.botRouter?.otherComputers?.() ?? []) {
+          const existing = byNode.get(computer.node)
+          if (!existing) byNode.set(computer.node, computer)
+          else byNode.set(computer.node, { ...existing, online: existing.online || computer.online, fullBotAccess: computer.fullBotAccess })
+        }
+        return [...byNode.values()]
+      },
       // Which devices reach each bot: a new bot's choice is saved before the bot is published.
       deviceAccess: this.botDeviceAccess,
+      // Which bots take offered messages from bots of the owner's other computers.
+      offerAccess: this.botOfferAccess,
+      // New bot's Devices step lists the owner's other devices, as About's Devices does.
+      devices: async () => this.botReach?.devices(),
+      // The secrets a bot's home thread may use, for its profile: names and labels only, read when it asks.
+      secretsHeld: (threadId) => {
+        const vault = this.secretVault
+        if (!vault) return []
+        return vault.list().filter((entry) => vault.usableIn(entry.name, threadId)).map((entry) => ({ name: entry.name, ...(entry.label ? { label: entry.label } : {}) }))
+      },
       browser: botBrowsers,
       // "Use your threads" removed: what the bot sent that has not started leaves its owner's threads.
       threadsWithdrawn: (bot) => { this.orchestrator.withdrawBotThreadMessages(bot) },
@@ -962,22 +1171,16 @@ export class MmsProfileServices {
         context: {
           asksFirstEnabled: () => botAsksFirst(this.settings.get()),
           filesFolder: (botId) => botFilesFolder(homeDir, botId),
-          situation: (botId) => this.botSituation(botId),
+          situation: (botId, activationId) => this.botSituation(botId, activationId),
+          // The one chat ask (docs/plans/what-bots-call-you.md): only a greeting or a reply to the owner can hold it.
+          ownerInvitation: botInvitationClaim(store, this.ownerAddress),
           scheduleCreatedAt: (botId, scheduleId) => this.botSchedules?.get(botId, scheduleId)?.createdAt,
           jobs: (botId, limit, since) => store.recentJobs(botId, limit, since),
           jobOn: (botId, threadId) => store.latestJobOn(botId, threadId),
           reactions: (botId, since) => store.reactionsSince(botId, since, BOT_PACK_REACTIONS)
             .map((row) => ({ messageId: row.id, emoji: row.ownerReaction!.emoji, at: row.ownerReaction!.at, text: row.text, fromWork: row.kind === 'run_report' || (row.activationId !== null && store.activation(row.activationId)?.lane === 'run') })),
           // The digest of a fold (docs/plans/bot-context.md §14): one call with no tools on the bot's chat model.
-          digest: async ({ selection, system, prompt, signal }) => (await harness.oneShot({
-            selection: { instanceId: selection.instanceId, llmProvider: selection.instanceId.split(':')[0] ?? '', model: selection.model },
-            signal,
-            purpose: 'title',
-            task: 'chat_digest',
-            system,
-            prompt,
-            maxChars: BOT_CHAT_DIGEST.digest * 8
-          })).text
+          digest: ({ selection, system, prompt, signal }) => botDigestOneShot(harness, { selection, system, prompt, ...(signal ? { signal } : {}) })
         }
       })
       botMemory = memory
@@ -996,18 +1199,45 @@ export class MmsProfileServices {
           }
         }
       }
-      const admin = createBotMemoryAdmin({
+      const plainAdmin = createBotMemoryAdmin({
         store: memory,
         name: (botId) => this.personalBots?.definitionOf(botId)?.name,
         definition: (botId) => {
           try { return this.personalBots?.definitionOf(botId) } catch { return undefined }
         }
       })
+      // A Forget here reaches the threads an owner answer a bot relayed went to, as one in the chat does
+      // (docs/plans/owner-answer-relay.md).
+      const relayForget = <T>(value: T): T => {
+        if (value instanceof Promise) return value.finally(() => this.personalBots?.forgetRelayedAnswers()) as T
+        this.personalBots?.forgetRelayedAnswers()
+        return value
+      }
+      const admin: typeof plainAdmin = {
+        ...plainAdmin,
+        forget: (botId, id) => relayForget(plainAdmin.forget(botId, id)),
+        forgetAll: (botId) => relayForget(plainAdmin.forgetAll(botId))
+      }
       // Process control (WP1) over this `bots.db`: the engine arms each dispatch, the runtimes attach to it.
       botProcesses = createBotProcessRegistry({ store })
-      return { journal, context, progress: memory, memory: admin, supervision: botProcesses }
+      return { journal, context, progress: memory, ownerAskMemory: memory, memory: admin, supervision: botProcesses }
     })
     this.botStore = opened?.store ?? null
+    // Whether the chat turn that holds the one ask can still post its name question.
+    if (opened) this.ownerAddress.bind(botInvitationLedger(opened.store, (activationId) => opened.engine.replyPending(activationId)))
+    let pillBotsEnsured = false
+    const ensurePillBots = (): void => {
+      if (!opened) return
+      if (!this.settings.get().pill?.enabled) pillBotsEnsured = false
+      else if (!pillBotsEnsured) {
+        try {
+          ensureBuiltInBots(opened.engine, this.botDeviceAccess)
+          pillBotsEnsured = true
+        } catch (error) {
+          console.warn('built-in bots could not be made', error instanceof Error ? error.message : String(error))
+        }
+      }
+    }
     // A new bot's choice of devices is saved before the bot: one left by a crash between the two names a bot that was
     // never made, and goes now, before any call can make a bot.
     if (opened) {
@@ -1016,6 +1246,18 @@ export class MmsProfileServices {
       } catch (error) {
         console.warn('bot device choices could not be tidied', error instanceof Error ? error.message : String(error))
       }
+      try {
+        this.botOfferAccess.dropBots((botId) => opened.store.registry(botId) !== undefined)
+      } catch (error) {
+        console.warn('bot offer choices could not be tidied', error instanceof Error ? error.message : String(error))
+      }
+      try {
+        renameOldDefaultBot(opened.engine)
+      } catch (error) {
+        console.warn('the default bot could not be renamed', error instanceof Error ? error.message : String(error))
+      }
+      ensurePillBots()
+      this.snapshotBotDevices()
     }
     // A bot's thread from an earlier build, or of a bot that never runs again, is marked as well.
     if (opened) {
@@ -1026,7 +1268,17 @@ export class MmsProfileServices {
       }
     }
     this.personalBots = opened?.engine ?? null
-    this.platform.onDispose(onSettingsSaved(() => this.personalBots?.settingsChanged()))
+    // `/secform` for a bot, from a window here or on another device (`bots.secrets.*`), kept in the profile's secret store.
+    this.personalBots?.service.setSecretShares(() => this.secretShares)
+    // A bot muted or hidden on this computer tells nothing here (`bot-marks.json`); the marks are read once a row is due.
+    this.personalBots?.tellings.setQuiet((botId) => {
+      const marks = this.botMarks.get(botId)
+      return marks.muted === true || marks.hidden === true
+    })
+    this.platform.onDispose(onSettingsSaved(() => {
+      ensurePillBots()
+      this.personalBots?.settingsChanged()
+    }))
     // A bot's browser that comes back to it on its own (the window that held it went away) says so in its chat.
     const chat = opened?.engine.chat
     // A bot's reply shows the applets its turn published in its thread, as a thread's reply does.
@@ -1045,10 +1297,18 @@ export class MmsProfileServices {
     }
     const personalBots = this.personalBots
     if (personalBots) this.orchestrator.setBotThreads(personalBots)
+    // A thread question a bot showed its owner closes in its chat once the thread no longer waits on it
+    // (docs/plans/owner-answer-relay.md).
+    if (personalBots) this.questions.on('cleared', (event: { requestId: string }) => { personalBots.threadQuestionClosed(event.requestId) })
     // What runs for each turn's folder: its terminals, agents' background commands and bots' (`RunningRegistry`).
     const orchestrator = this.orchestrator
     const ptys = this.ptyManager
     this.orchestrator.setBotNames(personalBots ? (botId) => personalBots.botName(botId) : null)
+    const answerMemory = botMemory
+    if (personalBots && answerMemory) this.orchestrator.setAnsweredAsPreamble((botId) => {
+      const bot = this.threadAnswerBot(botId)
+      return bot ? answeredAsPreamble(bot, answerMemory.active(botId), Date.now()) : undefined
+    }, (botId, reader) => this.botReach?.canReach(botId, reader) === true)
     // A bot answers for the threads it started while it exists, is not paused and holds "use your threads" (`supervisorOf`).
     const botStore = opened?.store
     this.orchestrator.setBotSupervision(personalBots && botStore ? (botId) => {
@@ -1077,7 +1337,9 @@ export class MmsProfileServices {
       working: (threadId, active) => this.threadRuntimes?.setPendingMonitors(threadId, active),
       changed: (threadId) => this.orchestrator.backgroundWorkChanged(threadId),
       recordFile: join(this.homeDir, 'monitors.json'),
-      threadExists: (threadId) => Boolean(this.threads.getThread(threadId))
+      threadExists: (threadId) => Boolean(this.threads.getThread(threadId)),
+      // The person's longest command time (Settings → Agents → Guardrails), read at each start.
+      backgroundMaxMinutes: () => commandMaxMinutes(normalizeGuardrailSettings(this.settings.get().guardrails))
     })
     this.monitors = monitors
     this.orchestrator.setMonitors(monitors)
@@ -1088,12 +1350,13 @@ export class MmsProfileServices {
       file: join(this.homeDir, 'thread-wakes.json'),
       post: (threadId, payload, key) => { postNote(runEngine, key, payload, threadId) },
       changed: (threadId) => this.orchestrator.backgroundWorkChanged(threadId),
-      threadState: (from, threadId, runId) => wakeThreadState(this.wakeThreadDeps((caller, id) => {
+      // A wake due soon, or on an event that comes without a person, keeps the thread Waiting rather than Done.
+      holding: (threadId, holds) => this.threadRuntimes?.setPendingWakes(threadId, holds),
+      threadState: (from, threadId, runId, settled) => wakeThreadState(this.wakeThreadDeps((caller, id) => {
         if (this.orchestrator.mcpToolHost().botRole?.(id)) return false
         return !(this.threads.getThread(id)?.localOnly && !this.threads.getThread(caller)?.localOnly)
-      }), from, threadId, runId),
+      }), from, threadId, runId, settled),
       pullRequestState: (repo, number, fresh) => this.wakePullRequestState(repo, number, fresh),
-      personLastWroteAt: (threadId) => [...this.orchestrator.visibleMessagesWithoutLoading(threadId)].reverse().find((message) => !message.hidden && isPersonMessage(message))?.timestamp,
       threadExists: (threadId) => Boolean(this.threads.getThread(threadId))
     })
     this.threadWakes = threadWakes
@@ -1114,6 +1377,7 @@ export class MmsProfileServices {
         memory: {
           activationOf: (threadId) => personalBots.tools.activationOf(threadId),
           memory,
+          ownerAsks: personalBots.tools.ownerAsks,
           // A save's or forget's chip, on the caller's current dispatch.
           onAppResult: (at, tool, result) => botActivity.onAppResult({ botId: at.botId, activationId: at.activationId, dispatchId: personalBots.activationOf(at.threadId)?.dispatchId ?? '' }, tool, result)
         }
@@ -1140,6 +1404,18 @@ export class MmsProfileServices {
       if (event.type !== 'run.status') return
       const run = event.payload as RunRecord
       if (!TERMINAL_RUN_STATUSES.has(run.status)) return
+      if (answerMemory && run.startedAt && run.source !== 'bot') {
+        try {
+          const thread = this.threads.getThread(run.threadId)
+          // Local actions such as Clear also finish runs, but do not bind a provider turn.
+          if (thread?.answeredAs && !thread.answeredAsJournaled && this.runEngine.bindingForRun(run.runId) && this.threadAnswerBot(thread.answeredAs.botId)) {
+            answerMemory.append(answeredAsJournalRow(thread, thread.answeredAs))
+            this.threads.updateThreadMeta(thread.id, { answeredAsJournaled: true }, { touch: false })
+          }
+        } catch (error) {
+          console.warn('A thread answered as a bot could not be journaled', { threadId: run.threadId, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
       // A work's subagent runs as a delegation: the run database says which (a plain subagent never reads bots.db).
       if (run.source !== 'bot' && !(run.source === 'delegation' && this.runEngine.delegations.getByChildRun(run.runId)?.bot)) return
       setImmediate(() => {
@@ -1150,6 +1426,20 @@ export class MmsProfileServices {
     if (personalBots) {
       const stop = watchLaunchedThreads({ runs: this.runEngine, questions: this.questions, threads: this.threads, thread: (id) => this.threads.getThread(id), changed: (creator, threadId) => personalBots.launchedThreadChanged(creator, threadId) })
       this.platform.onDispose(stop)
+    }
+    // Name the producing activation on bot-to-bot deltas. A window may still be reading the updated summary.
+    if (personalBots) {
+      const emitBotReply = (added: boolean) => ({ threadId, message }: { threadId: string; message: ChatMessage }): void => {
+        if (message.hidden) return
+        const source = personalBots.botMessageReplySource(threadId, message.turnId)
+        if (!source || (!added && message.role !== 'assistant')) return
+        this.events.emit({ channel: 'protocol:event', data: { type: 'bots.reply', data: {
+          ...source, messageId: message.id, role: message.role, kind: message.kind, timestamp: message.timestamp, added,
+          ...(message.role === 'assistant' ? { text: message.content } : {})
+        } } })
+      }
+      this.orchestrator.on('thread-message', emitBotReply(true))
+      this.orchestrator.on('thread-message-updated', emitBotReply(false))
     }
     // A step of a bot's turn began: its words just before it are what it is doing now, beside its typing dots.
     if (personalBots) this.orchestrator.on('thread-message', (payload: { threadId?: unknown; message?: ChatMessage }) => {
@@ -1163,6 +1453,8 @@ export class MmsProfileServices {
     this.orchestrator.setWorkflowChatExecutor(this.platform.workflowChat)
     this.orchestrator.setFeatureFlags(this.config.get().features)
     this.threadRuntimes = new ThreadRuntimeManager()
+    // A thread whose work ended shows Done only once nothing started again for a few seconds (a notice often follows).
+    this.threadRuntimes.setDoneDelay(THREAD_DONE_DELAY_MS)
     this.threadRuntimes.attach({
       threadStore: this.threads,
       orchestrator: this.orchestrator,
@@ -1171,14 +1463,6 @@ export class MmsProfileServices {
       unseenDone: new UnseenDoneStore(homeDir),
       liveWork: new LiveWorkMarks(homeDir)
     })
-    // A bot's task list changed: its header's checklist reads it again.
-    if (personalBots) {
-      const onTasks = (payload: { threadId?: unknown }): void => {
-        if (typeof payload?.threadId === 'string') personalBots.threadTasksChanged(payload.threadId)
-      }
-      this.threadRuntimes.on('tasks.updated', onTasks)
-      this.platform.onDispose(() => { this.threadRuntimes.off('tasks.updated', onTasks) })
-    }
     // Mousse made a thread's worktree or renamed its branch: windows read that card's branch again (`git.heads`).
     this.platform.onDispose(onThreadBranchChanged((threadId) => {
       if (this.threads.getThread(threadId)) this.events.broadcast('protocol:event', { type: 'git.headsChanged', data: { threadIds: [threadId] } })
@@ -1188,6 +1472,7 @@ export class MmsProfileServices {
     this.orchestrator.setPersistCallback((threadId) => {
       this.persistOrchestratorThread(threadId)
     })
+    this.orchestrator.setPersistInBackgroundCallback((threadId) => this.persistOrchestratorThreadInBackground(threadId))
     // PTY membership + capability events (no BrowserWindow).
     this.ptyManager.on('created', (p: { ptyId: string; threadId: string }) => {
       if (p.threadId && p.threadId !== '__unbound__') {
@@ -1262,7 +1547,7 @@ export class MmsProfileServices {
       this.scheduled.on('jobRemoved', (_jobId: string, job: ScheduledJob) => {
         if (job.bot) personalBots.scheduleRemoved(job.bot.botId, job.bot.scheduleId, { tellMe: tellMeOf(job) })
       })
-      this.scheduled.setBotRunner({ editSchedule: (botId, save) => personalBots.editSchedule(botId, save), findOccurrence: (input) => personalBots.findScheduledOccurrence(input), runOccurrence: (input) => personalBots.runScheduledOccurrence(input) })
+      this.scheduled.setBotRunner({ editSchedule: (botId, save) => personalBots.editSchedule(botId, save), findOccurrence: (input) => personalBots.findScheduledOccurrence(input), runOccurrence: (input) => personalBots.runScheduledOccurrence(input), deviceLimit: (botId, node) => this.botReach?.turnLimit?.(botId, node) })
       // Each tick also brings the inbox's bot runs up to date, so their items appear without the page open.
       this.scheduled.setTickHook(async (now) => {
         await personalBots.maintain(now)
@@ -1273,7 +1558,7 @@ export class MmsProfileServices {
       onOccurrenceSettled: (event) => this.scheduled.occurrenceSettled(event),
       currentPermissionRequest: (jobId) => {
         const job = this.scheduled.getJob(jobId)
-        return job ? jobPermissionRequest(job) : undefined
+        return job ? this.scheduled.permissionRequestNow(job) : undefined
       }
     })
     this.scheduled.setQuestionProbe((threadId) => this.questions.listPendingForThread(threadId).length > 0)
@@ -1297,7 +1582,7 @@ export class MmsProfileServices {
     } catch (error) {
       console.warn('scheduled job permission ceilings could not be stamped; jobs without one follow their thread\'s mode', error instanceof Error ? error.message : String(error))
     }
-    // Agents' schedule tools: the same checks and store the protocol uses, behind `scheduled.agentJobs` (off by default).
+    // Agents' schedule tools: the same checks and store the protocol uses.
     const jobOptionDeps = scheduledJobOptionsDepsFrom({
       providerInstances: this.providerInstances,
       harness: () => {
@@ -1307,7 +1592,6 @@ export class MmsProfileServices {
       projects: this.projects,
       threads: this.threads
     })
-    this.agentJobAsks = new AgentJobAskStore(homeDir)
     this.themeRestore = new ThemeRestoreStore(homeDir)
     this.wallpapers = new WallpaperStore(homeDir, { used: () => this.usedWallpaperIds() })
     // The agents' theme tools: a change is saved like one made in Settings and reaches every window of the profile.
@@ -1323,13 +1607,6 @@ export class MmsProfileServices {
       restorePoint: this.themeRestore
     })
     this.orchestrator.setScheduledJobs({
-      // A thread whose first ask the person allowed; a profile that turned the old switch on lets every thread add them.
-      threadAllowed: (threadId) => config.agentJobsEnabled() || this.agentJobAsks.threadAllowed(threadId),
-      askFirst: (input) => {
-        const ask = this.agentJobAsks.ask(input)
-        this.events.emit({ channel: 'scheduled:updated', data: this.scheduled.listJobs() })
-        return ask
-      },
       jobLimits: () => config.agentJobLimits(),
       // A bot's schedules are the bot's: an agent's schedule tools never see or change them.
       list: () => this.scheduled.listJobs().filter((job) => !job.bot),
@@ -1341,6 +1618,7 @@ export class MmsProfileServices {
       create: (input) => this.scheduled.createJob(input),
       update: (id, patch) => this.scheduled.updateJob(id, patch),
       pause: (id, reason) => this.scheduled.pauseJob(id, reason),
+      resume: (id) => this.scheduled.resumeJob(id),
       remove: (id) => this.deleteScheduledJob(id),
       trigger: (id) => this.scheduled.triggerJob(id),
       wake: () => this.scheduled.wake()
@@ -1353,14 +1631,16 @@ export class MmsProfileServices {
       update: (id, patch) => this.scheduled.updateJob(id, patch),
       remove: (id) => this.scheduled.deleteJob(id),
       pause: (id, reason, until) => this.scheduled.pauseJob(id, reason, until),
+      resume: (id) => this.scheduled.resumeJob(id),
+      updateBotSchedule: (job, patch, device) => this.botSchedules.update(job, patch, { device }),
       projects: () => this.projects.listProjects().map(({ id, name }) => ({ id, name })),
       thread: (id) => this.threads.getThread(id),
       watch: (threadId) => this.syncThreadEventWatch(threadId),
       botExists: (botId) => this.personalBots?.list().some((bot) => bot.id === botId) ?? false,
       addBotSchedule: (botId, input) => {
-        const when = botWhenOf(input.schedule)
-        if (!when) throw new Error('A bot repeats: give it a time that repeats.')
-        const entry = this.botSchedules.add(botId, { when, prompt: input.prompt, name: input.name, tellMe: input.tellMe }, 'owner')
+        const when = botJobWhenOf(input.schedule)
+        if (!when) throw new Error('That time is not valid.')
+        const entry = this.botSchedules.add(botId, { when, prompt: input.prompt, name: input.name, tellMe: input.tellMe, ...(input.cliName ? { cliName: input.cliName } : {}) }, 'owner')
         return this.scheduled.getJob(entry.jobId)!
       },
       personCeiling: (threadId) => this.orchestrator.scheduledCreatorCeiling(threadId),
@@ -1370,11 +1650,10 @@ export class MmsProfileServices {
     this.orchestrator.setAutomationTools({
       drafts: this.automationDrafts,
       isManagerThread: (threadId) => this.threads.getThread(threadId)?.automationManager === true,
-      // The person's own message that started the manager's current turn: none when an agent's or a bot's message did.
-      personRequest: (threadId, runId) => this.automationManagerRequest(threadId, runId),
       managerWorkspace: () => automationManagerWorkspace(this.homeDir, this.automationManagerProjectId ? this.projects.getProject(this.automationManagerProjectId)?.path : undefined),
       botOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.botId,
       activationOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.activationId,
+      deviceOf: (activationId) => this.personalBots?.ownerDevice(activationId),
       saveLeftOff: (activationId, text) => this.personalBots?.saveLeftOff(activationId, text),
       // "Check this daily" in an ordinary chat: a person's thread, not a run's, a bot's or the manager's.
       ordinaryThread: (threadId) => {
@@ -1400,17 +1679,25 @@ export class MmsProfileServices {
       threadAlive: (threadId) => Boolean(this.threads.getThread(threadId)),
       threadTitle: (threadId) => this.threads.getThread(threadId)?.name,
       // A subagent's thread is masked with its parents' secrets: their agents may hand it the value.
-      ancestorsOf: (threadId) => {
-        const lineage = this.threads.getThread(threadId)?.lineage
-        if (!lineage) return []
-        const ancestors = [lineage.rootThreadId]
-        for (let id: string | undefined = lineage.parentThreadId; id && !ancestors.includes(id) && ancestors.length < 32; id = this.threads.getThread(id)?.lineage?.parentThreadId) ancestors.push(id)
-        return ancestors
-      },
+      ancestorsOf: (threadId) => threadAncestors(this.threads, threadId),
       threadBusy: (threadId) => secretThreadBusy(threadId, this.orchestrator, this.runEngine),
-      changed: () => this.secretsChanged.emit('changed')
+      changed: () => {
+        this.secretsChanged.emit('changed')
+        this.secretShares?.storeChanged()
+      },
+      usedUp: (name, shareId) => this.secretShares?.usedUp(name, shareId)
     })
     this.secretRequests = new SecretRequests(this.secretVault)
+    // Secrets a person shares with /secform (asks i121, i125): kept in the same store, for the thread or bot chosen.
+    this.secretShares = new SecretShares({
+      profileRoot: homeDir,
+      vault: this.secretVault,
+      threadAlive: (threadId) => Boolean(this.threads.getThread(threadId)),
+      botHome: (botId) => {
+        if (!this.personalBots) throw new Error('Bots are not available.')
+        return this.personalBots.service.secretHome(botId)
+      }
+    })
     const vault = this.secretVault
     // Bug reports (Settings → General → Error reports): the Report button's and report_bug's filing.
     const runner = createGhFallbackRunner(execRunner)
@@ -1432,6 +1719,7 @@ export class MmsProfileServices {
     this.orchestrator.setSecrets({
       masker: (threadId) => vault.maskerFor(threadId),
       storeMasker: (threadId) => vault.maskerForStore(threadId),
+      strictMasker: (threadIds) => vault.strictMasker(threadIds),
       copies: { allow: (threadId) => vault.allowCopies(threadId, true), hold: (threadIds) => vault.holdCopies(threadIds) },
       tools: createSecretToolHost({ vault, requests: this.secretRequests, scratchRoot: join(homeDir, 'secrets', 'run') })
     })
@@ -1509,7 +1797,9 @@ export class MmsProfileServices {
         }
       }
     })
+    this.deviceNicknames = new DeviceNicknames(this.homeDir)
     this.netEngine = new NetEngineService({
+      nickname: (node) => this.deviceNicknames.get(node),
       profileDir: this.homeDir,
       installationHome: shared.installationHome,
       profileId: this.profileId,
@@ -1517,19 +1807,44 @@ export class MmsProfileServices {
       loginStart: loginStartQuestion(shared.installationHome),
       net: this.net,
       bridge: () => this.bridgeService,
+      setPhoneBotAccess: (node, enabled) => this.setPhoneBotAccess(node, enabled),
       // "<computer> (<profile>)", as the other computer's question names it (§5.1).
       name: () => {
         const computer = computerNameIfKnown() || hostname()
         const profile = shared.listProfiles?.().find((item) => item.id === this.profileId)?.displayName
         return profile ? `${computer} (${profile})` : computer
       },
+      // With the devices asking in on an open invitation (names and ids, never a link or code): the desktop
+      // notifies each once, across its windows.
       onChanged: () =>
+        this.events.emit({
+          channel: 'protocol:event',
+          data: {
+            type: 'ui.notify',
+            data: { kind: 'net-engine', profileId: this.profileId, asks: this.netEngine?.inviteAsks() ?? [] }
+          }
+        }),
+      // Each computer's one status, pushed as it changes (`docs/plans/online-status.md`).
+      onStatus: (node, status) =>
+        this.events.emit({
+          channel: 'protocol:event',
+          data: {
+            type: 'ui.notify',
+            data: { kind: 'computer-status', profileId: this.profileId, node, ...(status ? { status } : {}) }
+          }
+        })
+    })
+    this.peers = new PeerDirectory({ net: this.net, engine: () => this.netEngine, nicknames: this.deviceNicknames })
+    // A nickname given or cleared: the windows read their devices, computers and pickers again.
+    this.platform.onDispose(
+      this.deviceNicknames.onChange(() => {
+        this.peers.changed()
         this.events.emit({
           channel: 'protocol:event',
           data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: this.profileId } }
         })
-    })
-    this.peers = new PeerDirectory({ net: this.net, engine: () => this.netEngine })
+      })
+    )
     this.platform.onDispose(
       onSettingsSaved(() => {
         const on = normalizeExperimentalSettings(this.settings.get().experimental).plusLegacy
@@ -1552,10 +1867,10 @@ export class MmsProfileServices {
     this.platform.onDispose(() => this.chatNetwork.close())
     this.threadDeletes = new ThreadDeleter({
       store: this.threads.lifecycleStore,
-      purge: { preview: (taskId, options) => this.lifecycle.cleanup.preview(taskId, options), purge: (input) => this.lifecycle.cleanup.purge(input) },
+      purge: { preview: (taskId, options) => deleteStep('preview', () => this.lifecycle.cleanup.preview(taskId, options)), purge: (input) => deleteStep('purge', () => this.lifecycle.cleanup.purge(input)) },
       getThread: (threadId) => this.threads.getThread(threadId),
       listThreads: () => this.threads.listAllThreads(),
-      trash: (threadId, operationId, expectedGeneration, keepWork) => this.trashThread(threadId, operationId, expectedGeneration, keepWork),
+      trash: (threadId, operationId, expectedGeneration, keepWork, chatOnly) => deleteStep('trash', () => this.trashThread(threadId, operationId, expectedGeneration, keepWork, chatOnly)),
       restore: (threadId) => this.restoreThread(threadId),
       archive: (threadId) => this.archiveIfStartedByPerson(threadId),
       stopRuns: (threadIds) => this.stopRunsForDelete(threadIds),
@@ -1569,7 +1884,9 @@ export class MmsProfileServices {
       },
       // The delete's own request, and the other lifecycle calls, are not waited for (as at its admission); nor are
       // requests of threads the delete does not touch (`deleteGuard`).
-      settle: (threadId, budgetMs, options) => this.waitForDeleteRequests(threadId, budgetMs, options).catch(() => undefined)
+      settle: (threadId, budgetMs, options) => this.waitForDeleteRequests(threadId, budgetMs, options).catch(() => undefined),
+      // Storage cleanup purges an admitted delete in the background; Delete answers once it is in the trash.
+      purgeLater: (threadIds) => this.storageCleanup.purgeDeleted(threadIds)
     })
     this.lifecycle = new ResourceLifecycleCoordinator(this.threads.lifecycleStore, {
       assertCanTrash: (record, options) => this.assertLifecycleIdle(record.taskId, options),
@@ -1592,8 +1909,10 @@ export class MmsProfileServices {
             'Cannot trash thread: an owned workflow is still active or waiting'
           )
         }
-        // A delete that keeps the work does not verify the worktrees it keeps.
-        const inventory = await buildResourceInventory(this.threads.lifecycleStore, record, { keepWork: record.operations.at(-1)?.keepWork === true })
+        const operation = currentLifecycleOperation(record)
+        const inventory = await buildResourceInventory(this.threads.lifecycleStore, record, {
+          keepWork: operation?.keepWork === true, threadLocal: operation?.chatOnly === true
+        })
         if (inventory.blockers.length)
           throw new ResourceLifecycleError('ambiguous', `Resource ownership is not established: ${inventory.blockers.join('; ')}`)
         // The trash was accepted for exactly these threads (fresh operation, current generation) and
@@ -1620,6 +1939,7 @@ export class MmsProfileServices {
             await new Promise((resolve) => setTimeout(resolve, 50))
           }
         }
+        if (operation?.chatOnly) return inventory
       },
       settleMutationOwnership: async (record) => {
         const owned = this.lifecycleOwnedTasks(record.taskId)
@@ -1627,19 +1947,22 @@ export class MmsProfileServices {
       },
       projectIndex: (record) => {
         this.threads.projectLifecycleIndex(record)
-        for (const task of this.lifecycleOwnedTasks(record.taskId)) {
-          this.threads.cancelLifecycleQueue(task, record.operations.at(-1)!.id)
+        const restoring = currentLifecycleOperation(record)?.kind === 'restore'
+        const owned = this.lifecycleOwnedTasks(record.taskId)
+        for (const task of owned) {
+          this.threads.cancelLifecycleQueue(task, currentLifecycleOperation(record)!.id)
           this.threadRuntimes.disposeRuntime(task.taskId)
-          if (record.location === record.originalLocation)
+          if (restoring)
             this.orchestrator.markThreadRestored(task.taskId)
           else this.orchestrator.markThreadDeleted(task.taskId)
         }
         // A second, idempotent pass once the threads moved; restoring never revives an activation.
-        if (record.location !== record.originalLocation) {
-          try { this.personalBots?.afterTrash(this.lifecycleOwnedTasks(record.taskId).map((task) => task.taskId)) } catch (error) { console.warn('bot activations could not be ended after the trash', { error: error instanceof Error ? error.message : String(error) }) }
+        if (!restoring) {
+          try { this.personalBots?.afterTrash(owned.map((task) => task.taskId)) } catch (error) { console.warn('bot activations could not be ended after the trash', { error: error instanceof Error ? error.message : String(error) }) }
         }
       },
-      quiesceDisk: () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() },
+      quiesceDisk: () => deleteStep('quiesceDisk', () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() }),
+      quiesceThreadStorage: (location) => this.threads.quiesceThreadStorage(location),
       beforePurgeRemoval: async (record) => {
         // A delete that keeps the thread's work keeps its snapshots too: nothing is released, and no store is collected.
         if (record.purge?.keptWork) return
@@ -1653,13 +1976,16 @@ export class MmsProfileServices {
         }
         if (failures.length) throw new Error(`The snapshots of a deleted thread could not be released yet; the delete will try again. ${failures.join('; ')}`)
       },
-      projectPurged: (record) => {
+      projectPurged: async (record) => {
         // A permanent delete freed space.
         this.storageUsage.rescanSoon()
         clearCleanupMarker(this.threads.lifecycleStore, record.taskId)
-        this.threads.projectPurgedIndex(record)
+        await this.threads.projectPurgedIndex(record)
         this.threadRuntimes.disposeRuntime(record.taskId)
         this.orchestrator.markThreadDeleted(record.taskId, { purged: true })
+        // The copies of web pictures its replies showed go with it (each thread of the family, also a purge finished at
+        // the next start); nothing could ask for them again.
+        void this.webPictures.drop({ kind: 'thread', id: record.taskId }).catch(() => undefined)
       },
       configurationChanged: () => {
         this.config.reloadFromDisk()
@@ -1701,12 +2027,16 @@ export class MmsProfileServices {
       codeHost: this.gitService.codeHost,
       // The project's checkout names the repository every worktree of it shares, and exists whatever happens to a worktree.
       folderFor: (threadId) => resolveThreadProjectPath(this.projects, this.threads, threadId) ?? null,
+      checkoutFolderFor: (threadId) => this.orchestrator.mcpToolHost().gitFolderOf?.({ threadId }) ?? null,
       isAvailable: (threadId) => {
         const record = this.threads.lifecycleStore.get(threadId)
         return !record || record.state === 'active'
       },
       runStore: () => this.runEngine.store,
       notify: (threadId, text, messageId) => this.orchestrator.noteThreadUpdate(threadId, text, { messageId }),
+      wake: (threadId, payload, key) => { postNote(this.runEngine, key, payload, threadId) },
+      projectFolders: () => this.projects.listProjects().map((project) => project.path),
+      onChanged: (threadId) => this.orchestrator.backgroundWorkChanged(threadId),
       noteStates: (details) => { this.threads.notePullRequestStates(details) },
       onRunEnd: (listener) => {
         const handler = (event: ThreadEvent): void => {
@@ -1717,6 +2047,7 @@ export class MmsProfileServices {
         return () => { this.orchestrator.off('run-event', handler) }
       }
     })
+    this.orchestrator.setPullRequestWatch(this.pullRequestWatch)
     // A bot's wakes on a thread look when its run ends or it is archived, not only at the next tick. The run's end is
     // told before its turn lets go of the thread, and its next run may start at once: the wakes take the outcome from
     // this event, not from how the thread stands.
@@ -1731,6 +2062,15 @@ export class MmsProfileServices {
       this.personalBots?.threadRunEnded(payload.threadId)
       this.threadWakes.threadRunEnded(payload.threadId)
     })
+    // What a thread runs in the background changed (a monitor, command or hold ended, a wake-up of its own fired): wakes
+    // waiting for it to be done look now, not at the next tick.
+    this.orchestrator.on('background-work', (payload: { threadId: string }) => {
+      void this.personalBots?.checkWakeEvents(undefined, { threadId: payload.threadId }).catch(() => undefined)
+      this.threadWakes.threadRunEnded(payload.threadId)
+    })
+    // Retry clears why a thread's worktree could not be set up: a bot's job still open on its failed run (a restart lost
+    // the run's end) reads it first and ends with why, and the retried run's work opens a follow-up job.
+    this.orchestrator.on('setup-retry', (payload: { threadId: string }) => this.personalBots?.checkJobs(payload.threadId))
     // Any Stop that reaches a thread, and every subagent below it, ends its watch at once.
     this.orchestrator.on('threads-stopped', (payload: { threadIds: string[] }) => this.pullRequestWatch.onStopped(payload.threadIds))
     // An archived thread's watch ends as archived, not as stopped (`OrchestratorService.archiveThread`).
@@ -1759,7 +2099,17 @@ export class MmsProfileServices {
       browserCaptures: { workerArtifactRoot: this.platform.workerArtifactRoot, sessions: (staleBefore) => this.platform.browserSessionStates(staleBefore) },
       // A run that freed space has made the cached numbers wrong.
       onRunComplete: (report) => { if (report.counts.removed > 0) this.storageUsage.rescanSoon() },
-      quiesceDisk: () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() }
+      onDeletesPurged: () => this.storageUsage.rescanSoon(),
+      quiesceDisk: () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() },
+      deletes: {
+        finish: async (only) => {
+          // After the start's lifecycle pass, which finishes the deletes a crash cut short and reads the same records.
+          await this.startupLifecycleDone
+          this.threads.assertLifecycleMutationAvailable()
+          return timedDelete(only ? 'purge of a delete' : 'purge of the deletes left', () => this.threads.lifecycleStore.withListReading(() => this.threadDeletes.finishPending({ only })))
+        },
+        returned: (threadId, reason) => this.deleteGivenUp(threadId, reason)
+      }
     })
     this.storageUsage = new StorageUsageService({
       store: this.threads.lifecycleStore,
@@ -1783,7 +2133,9 @@ export class MmsProfileServices {
     for (const task of owned) this.threadRuntimes.assertDeletable(task.taskId, { ignoreTurn: botThreads.has(task.taskId) })
     this.platform.chats.assertLifecycleIdle(new Set(owned.map((task) => task.taskId)))
     this.platform.workflowRuns.assertLifecycleIdle(new Set(owned.map((task) => task.taskId)))
-    const blocks = this.deleteGuard([taskId, ...owned.map((task) => task.taskId)], { removesWork: options.keepWork !== true })
+    let guard: ReturnType<MmsProfileServices['deleteGuard']> | undefined
+    const blocks = (scope: WorkScope | null) =>
+      (guard ??= this.deleteGuard([taskId, ...owned.map((task) => task.taskId)], { removesWork: options.keepWork !== true }))(scope)
     const execution = this.lifecycleExecution().filter(({ label }) => !(label.startsWith('bot-turn:') && botThreads.has(label.slice('bot-turn:'.length))))
     const blocked = execution.flatMap((entry) => { const why = blocks(entry.scope); return why ? [{ label: entry.label, why }] : [] })
     if (blocked.length) throw deleteBusy(blocked)
@@ -1801,7 +2153,7 @@ export class MmsProfileServices {
         if (existsSync(task.location)) settleThreadMutationOwnership(task.location)
       }
     }
-    if (['trashed', 'purge-started'].includes(root.state))
+    if (['trashed', 'purge-started'].includes(root.state) || root.state === 'purged' && root.conversationDeleted)
       this.threads.lifecycleStore.withCleanupSettlement(taskId, settle)
     else settle()
   }
@@ -1830,6 +2182,15 @@ export class MmsProfileServices {
       run: (id, runId) => {
         const run = this.runEngine.store.getRun(runId)
         return run && run.threadId === id ? { status: run.status, endedAt: run.completedAt, ended: TERMINAL_RUN_STATUSES.has(run.status) } : undefined
+      },
+      // The rule a subagent's result waits on, and the thread's own wake-ups still to come. One that can't be read keeps
+      // the wake waiting: the next look reads it again.
+      busy: (id, from) => {
+        try {
+          return childBusy(this.runEngine.store, id) || this.threadWakes?.has(id, from) === true
+        } catch {
+          return true
+        }
       }
     }
   }
@@ -1842,7 +2203,13 @@ export class MmsProfileServices {
     return pullRequestStateOf({
       folders: () => this.projects.listProjects().map((project) => project.path),
       repository: async (folder) => (await this.gitService.codeHost.repositoryIdentity(folder)).nameWithOwner,
-      pullRequest: (folder, n, read) => this.gitService.codeHost.getPullRequestDetail(folder, n, { lineComments: false, ...(read ? { notBefore: read.notBefore } : {}) })
+      pullRequest: async (folder, n, read) => {
+        const [detail, viewer] = await Promise.all([
+          this.gitService.codeHost.getPullRequestDetail(folder, n, { lineComments: false, ...(read ? { notBefore: read.notBefore } : {}) }),
+          this.gitService.codeHost.viewerLogin(folder).catch(() => null)
+        ])
+        return { ...detail, viewer }
+      }
     }, repo, number, fresh)
   }
 
@@ -1982,8 +2349,10 @@ export class MmsProfileServices {
    * profile or of unknown reach, and requests of the threads it touches. Lifecycle calls are not waited for.
    */
   private waitForDeleteRequests(threadId: string, budgetMs: number, options: { keepWork?: boolean } = {}): Promise<void> {
-    const blocks = this.deleteGuard([threadId], { removesWork: options.keepWork === false })
-    return this.requests.waitForIdle(Math.max(1, Math.round(budgetMs)), (label, scope) => !LIFECYCLE_EXEMPT_METHODS.has(label.replace(/^rpc:/, '')) && blocks(scope) !== undefined)
+    let guard: ReturnType<MmsProfileServices['deleteGuard']> | undefined
+    return this.requests.waitForIdle(Math.max(1, Math.round(budgetMs)), (label, scope) =>
+      !LIFECYCLE_EXEMPT_METHODS.has(label.replace(/^rpc:/, ''))
+      && (guard ??= this.deleteGuard([threadId], { removesWork: options.keepWork === false }))(scope) !== undefined)
   }
 
   private lifecycleOwnedTasks(taskId: string): TaskLifecycleRecord[] {
@@ -2079,7 +2448,8 @@ export class MmsProfileServices {
     taskId: string,
     operationId?: string,
     expectedGeneration?: number,
-    keepWork?: boolean
+    keepWork?: boolean,
+    chatOnly?: boolean
   ): Promise<TaskLifecycleRecord> {
     this.threads.assertLifecycleMutationAvailable()
     if (!this.threads.lifecycleStore.get(taskId)) this.threads.getThreadDir(taskId)
@@ -2091,7 +2461,8 @@ export class MmsProfileServices {
       taskId,
       operationId: this.resolveLifecycleOperationId(taskId, 'trash', operationId),
       expectedGeneration,
-      ...(keepWork ? { keepWork: true } : {})
+      ...(keepWork ? { keepWork: true } : {}),
+      ...(chatOnly ? { chatOnly: true } : {})
     })
     return this.threads.lifecycleStore.require(taskId)
   }
@@ -2105,6 +2476,17 @@ export class MmsProfileServices {
     // After the start's lifecycle pass, which finishes the deletes a crash cut short and reads the same records.
     await this.startupLifecycleDone
     return this.threadDeletes.delete(taskId, options)
+  }
+
+  /**
+   * A delete storage cleanup could not finish put its thread back in Archived: every window lists it there again and
+   * tells the person why (`threads.deleteReturned`).
+   */
+  private deleteGivenUp(threadId: string, reason: string): void {
+    const threads = this.threads.listAllThreads()
+    this.events.emit({ channel: 'threads:updated', data: threads })
+    const name = threads.find((thread) => thread.id === threadId)?.name
+    this.events.emit({ channel: 'protocol:event', data: { type: 'threads.deleteReturned', data: { threadId, ...(name ? { name } : {}), reason } } })
   }
 
   /** `threads.delete` before its admission: see `ThreadDeleter.stopBeforeDelete`. */
@@ -2223,12 +2605,13 @@ export class MmsProfileServices {
       expectedGeneration
     })
     // Its delete is over: the consent recorded for it can never be used again.
-    if (record.state === 'active') this.threadDeletes.forgetIntent(taskId)
+    if (record.state === 'active') {
+      this.threadDeletes.forgetIntent(taskId)
+      // Owner answers a bot relayed into it and forgotten while it was in the trash leave it now.
+      this.personalBots?.forgetRelayedAnswers()
+    }
     return record
   }
-
-  /** First-creation asks of agents that add automations (`AgentJobAskStore`). */
-  agentJobAsks!: AgentJobAskStore
 
   /** The profile's wallpaper images (`<profileHome>/wallpapers`); settings name them by id only. */
   wallpapers!: WallpaperStore
@@ -2240,21 +2623,6 @@ export class MmsProfileServices {
   private usedWallpaperIds(): Set<string> {
     const kept = Object.values(this.themeRestore?.get()?.themes ?? {}).filter((theme) => theme !== null)
     return usedWallpapers([...this.settings.get().appearance.userThemes, ...kept])
-  }
-
-  /**
-   * Answers an agent's first-creation ask. Allow makes the automation as the agent asked, ending after the lifetime
-   * limit from now and counted against the active limit, and lets that thread add more; Not now closes the ask.
-   */
-  answerAgentJobAsk(askId: string, answer: 'allow' | 'not_now'): AgentJobAsk {
-    const limits = this.config.agentJobLimits()
-    const answered = this.agentJobAsks.answer(askId, answer, (ask) => {
-      const active = this.scheduled.listJobs().filter(isActiveAgentJob).length
-      if (active >= limits.maxActive) throw new Error(`Agents already have ${active} active automations (the limit is ${limits.maxActive}). Pause or delete one, or raise the limit in Settings, Agent access.`)
-      return this.scheduled.createJob({ ...ask.input, expiresAt: agentJobExpiry(limits.lifetimeDays) })
-    })
-    this.events.emit({ channel: 'scheduled:updated', data: this.scheduled.listJobs() })
-    return answered
   }
 
   /** The Automations page's one list (`automations.list`): jobs (bots' schedules among them) and pull request watches. */
@@ -2291,6 +2659,7 @@ export class MmsProfileServices {
   automationKeys!: { list(): string[]; set(name: string, value: string): void; has(name: string): boolean }
   /** Secrets agents asked for in threads, over the profile's secret store (#595). */
   secretVault!: SecretVault
+  secretShares?: SecretShares
   secretRequests!: SecretRequests
   /** Emits `changed` when a secret is added, used, removed or expires (Settings → Secrets refreshes). */
   readonly secretsChanged = new EventEmitter()
@@ -2333,13 +2702,6 @@ export class MmsProfileServices {
     }
   }
 
-  /**
-   * The person's request in the manager's turn `runId`: the person's own message that started that turn, else none. An
-   * agent's or a bot's message that started it has none, so an older message of the person's never stands in for one.
-   */
-  automationManagerRequest(threadId: string, runId: string): string | undefined {
-    return personTurnRequest(this.orchestrator.getMessagesForPersistence(threadId), runId)
-  }
 
   /** The Automations inbox (`automations/automations.db`); absent when it could not be opened. */
   automationRuns: AutomationRuns | undefined
@@ -2362,11 +2724,15 @@ export class MmsProfileServices {
     }
   }
 
-  /** `automations.inbox.list`: every run (newest first) with its report, items and usage, the Tuning notes and this month's cost. */
-  automationInbox(): AutomationInbox {
+  /**
+   * `automations.inbox.list`: every run (newest first) with its report, items and usage, the Tuning notes and this month's
+   * cost. `sync: false` reads only: another computer's read (`automationInboxForComputer`) changes nothing here, and this
+   * computer's own reads and scheduler bring the bots' runs up to date.
+   */
+  automationInbox(options: { sync?: boolean } = {}): AutomationInbox {
     const runs = this.automationRuns
     if (!runs) throw new Error('The automations inbox is not available in this profile.')
-    this.syncBotRuns()
+    if (options.sync !== false) this.syncBotRuns()
     const inbox = runs.list()
     // A run's pull request is its thread's link, read now.
     const threads = new Map<string, Thread | undefined>()
@@ -2389,6 +2755,88 @@ export class MmsProfileServices {
     return runs.counts()
   }
 
+  /**
+   * The inbox another of the user's computers is given (`automations.inbox.list` over Bridge): only the runs, Tuning
+   * notes and usage of automations it may see (`runSharedWithComputers`). The runs stay here; it resolves them here.
+   */
+  automationInboxForComputer(): AutomationInbox {
+    const inbox = this.automationInbox({ sync: false })
+    const isPrivate = privateThreadOf(this.threads)
+    const jobs = new Map(this.scheduled.listJobs().filter((job) => jobSharedWithComputers(job, isPrivate)).map((job) => [job.id, job]))
+    const shared = new Set(jobs.keys())
+    const runs = inbox.runs.filter((run) => runSharedWithComputers(run, jobs.get(run.jobId), isPrivate))
+    const store = this.automationRuns!
+    // Usage counts only the runs it may see; a note only when its run is one too (its text quotes that run's report).
+    const byJob = store.monthUsage((run) => runSharedWithComputers(run, jobs.get(run.jobId), isPrivate))
+    const tuning = inbox.tuning.filter((note) => noteSharedWithComputers(note, jobs.get(note.jobId), note.runId ? store.get(note.runId) : undefined, isPrivate))
+    // An automation made from a private chat keeps that chat here: neither the chat nor what "this" meant in it (`context`)
+    // goes to another computer. The rest of its entry does.
+    const meta = inbox.meta.filter((entry) => shared.has(entry.jobId)).map((entry) => {
+      if (!entry.originThreadId || !isPrivate(entry.originThreadId)) return entry
+      const { originThreadId: _private, context: _privateContext, ...rest } = entry
+      return rest
+    })
+    const { undo, ...rest } = inbox
+    return {
+      ...rest,
+      runs,
+      tuning,
+      meta,
+      month: { ...inbox.month, byJob },
+      // The Resolve offered here, whether or not its run is among the newest listed.
+      ...(undo && this.inboxRunShared(undo.runId) ? { undo } : {})
+    }
+  }
+
+  /** The project dots another computer is given: of the runs `automationInboxForComputer` gives it. */
+  automationInboxCountsForComputer(): InboxCounts {
+    if (!this.automationRuns) return { byProject: {}, total: 0 }
+    return inboxCountsOf(this.automationInboxForComputer().runs)
+  }
+
+  /** Whether another computer may see and act on this run of the inbox (`runSharedWithComputers`). */
+  inboxRunShared(runId: string): boolean {
+    const run = this.automationRuns?.get(runId)
+    if (!run) return false
+    return runSharedWithComputers(run, this.scheduled.getJob(run.jobId), privateThreadOf(this.threads))
+  }
+
+  /** Whether another computer may remove this Tuning note: one it is shown (`noteSharedWithComputers`). */
+  inboxNoteShared(noteId: string): boolean {
+    const runs = this.automationRuns
+    const note = runs?.tuning().find((entry) => entry.id === noteId)
+    if (!runs || !note) return false
+    return noteSharedWithComputers(note, this.scheduled.getJob(note.jobId), note.runId ? runs.get(note.runId) : undefined, privateThreadOf(this.threads))
+  }
+
+  /** The inbox a window of this computer is given: this computer's runs, then the other computers' (`mergeRemoteInboxes`). */
+  async automationInboxForWindow(signal?: AbortSignal): Promise<AutomationInbox> {
+    const local = this.automationInbox()
+    const remote = this.remoteAutomations
+    if (!remote) return local
+    let parts: RemoteInboxPart[] = []
+    try {
+      parts = await remote.readInbox(signal)
+    } catch {
+      // The other computers could not be read now: this computer's runs still show.
+    }
+    return mergeRemoteInboxes(local, parts)
+  }
+
+  /** The project dots of a window: this computer's, and the other computers' by their qualified project ids. */
+  async automationInboxCountsForWindow(signal?: AbortSignal): Promise<InboxCounts> {
+    const local = this.automationInboxCounts()
+    const remote = this.remoteAutomations
+    if (!remote) return local
+    let parts: InboxCounts[] = []
+    try {
+      parts = await remote.readCounts(signal)
+    } catch {
+      // Only this computer's dots show.
+    }
+    return mergeRemoteCounts(local, parts, (remote.computers()?.length ?? 0) > 0)
+  }
+
   automationIndex(): AutomationIndex {
     const bots = this.personalBots
     return buildAutomationIndex({
@@ -2405,7 +2853,6 @@ export class MmsProfileServices {
         }
       },
       ...(bots ? { bot: (botId: string, scheduleId: string) => bots.service.automationFacts(botId, scheduleId) } : {}),
-      asks: () => this.agentJobAsks?.open() ?? [],
       pendingApproval: (threadId) => {
         const pending = this.questions.listPendingForThread(threadId)[0]
         const question = pending?.questions.length === 1 ? pending.questions[0] : undefined
@@ -2479,6 +2926,13 @@ export class MmsProfileServices {
     return this.homeDir
   }
 
+  private webPicturesKept?: WebPictures
+  /** The pictures from the web that replies show, fetched and kept by this service for its bots' chats and threads. */
+  get webPictures(): WebPictures {
+    this.webPicturesKept ??= new WebPictures({ folder: join(this.homeDir, 'web-pictures') })
+    return this.webPicturesKept
+  }
+
   getProfileId(): string {
     return this.profileId
   }
@@ -2516,7 +2970,7 @@ export class MmsProfileServices {
         const include = (active: string, activeScope: WorkScope | null) =>
           !LIFECYCLE_EXEMPT_METHODS.has(active.replace(/^rpc:/, '')) && blocks(activeScope) !== undefined
         try {
-          await this.requests.waitForIdle(2_000, include)
+          await deleteStep('admission', () => this.requests.waitForIdle(2_000, include))
         } catch (error) {
           if (!(error instanceof Error) || !('code' in error) || error.code !== 'profile_busy')
             throw error
@@ -2582,13 +3036,36 @@ export class MmsProfileServices {
   }
 
   /** Close admission synchronously, before any teardown await can admit another request. */
+  /**
+   * Why this profile's run engine is going down, before anything drains (`RunEngine.noteEnding`): the daemon says so
+   * first when it knows (a crash, a full disk); any other stop is one someone asked for (`beginShutdown`).
+   */
+  noteStopCause(cause: DaemonEndCause): void {
+    this.noteRunEngineStopCause(cause)
+  }
+
+  /** This profile's own part of `noteStopCause`: its run engine's epoch, and nothing else. */
+  noteRunEngineStopCause(cause: DaemonEndCause): void {
+    // A partially constructed profile has no engine yet.
+    const engine = this.runEngine as RunEngine | undefined
+    try {
+      engine?.noteEnding(cause)
+    } catch (error) {
+      console.warn('why the profile is stopping could not be noted', error)
+    }
+  }
+
   beginShutdown(): void {
+    // Unless the daemon already said why (a crash, a full disk), this stop is one someone asked for.
+    this.noteRunEngineStopCause('requested')
     // The start's deferred passes stop at their next step; what waits for the lifecycle pass goes on (and is refused).
     this.startupWorkStopped = true
+    this.cancelPlaceSweep?.()
     this.finishStartupLifecycle()
     void this.undoRetention.stop()
     void this.threadExpiry.stop()
     void this.pullRequestWatch.stop()
+    this.stopProjectFolderWatch?.()
     void this.storageCleanup.stop()
     void this.storageUsage.stop()
     void this.lifecycle.cleanup.stop()
@@ -2612,6 +3089,7 @@ export class MmsProfileServices {
     this.bugReports?.dispose()
     this.monitors.close()
     this.threadWakes.close()
+    this.remoteBotWakes.stop()
     this.webhooksClosed = true
     if (this.webhookRetryTimer) clearTimeout(this.webhookRetryTimer)
     this.webhookRetryTimer = null
@@ -2638,12 +3116,18 @@ export class MmsProfileServices {
     return this.threadDeletes.finishCutShort(skip)
   }
 
+  /** What bots call the owner changed outside a window's request (a bot's chat): every window reads the settings again. */
+  private ownerAddressChanged(): void {
+    this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings: this.settings.get() } } })
+  }
+
   /** What a bot's context pack says about the present (bot-context.md §5.1): the owner's name, open asks and schedules. */
-  private botSituation(botId: string): BotSituation {
+  private botSituation(botId: string, activationId?: string): BotSituation {
     const engine = this.personalBots
     const store = this.botStore
     if (!engine || !store) return {}
-    const ownerName = this.settings.get().profile.username.trim()
+    // The name the owner gave, or null (unset): never any other name.
+    const ownerName = this.ownerAddress.name()
     const openAsks = store.openAsks(botId).filter((ask) => ask.messageId !== null).map((ask) => engine.chat.card(ask).title)
     const schedules = engine.listSchedules(botId).map((schedule) => ({ label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}) }))
     // What its work is doing and what it will say later, so a chat turn answers "how's it going?" without a tool.
@@ -2658,10 +3142,14 @@ export class MmsProfileServices {
     const questions = engine.questionLines(botId)
     // The owner's custom slots: the chat routes work whose job matches one to it (`work_start`'s `slot`).
     const slots = engine.customSlots(botId).map((slot) => ({ name: slot.name, ...(slot.description ? { description: slot.description } : {}) }))
+    // Offered messages (issue #2490): what became of the bot's recent offers, and whether this turn's message came with
+    // the chat allowed.
+    const offered = engine.offerSituation(botId, activationId)
     return {
-      ...(ownerName ? { ownerName } : {}), ...(openAsks.length ? { openAsks } : {}), ...(schedules.length ? { schedules } : {}),
+      ownerName, ...(openAsks.length ? { openAsks } : {}), ...(schedules.length ? { schedules } : {}),
       work, ...(reminders.length ? { reminders } : {}), ...(blocked.length ? { blocked } : {}), ...(questions.length ? { questions } : {}),
-      ...(slots.length ? { slots } : {})
+      ...(slots.length ? { slots } : {}),
+      ...(offered.allowed ? { offerAllowed: true as const } : {}), ...(offered.offers.length ? { offers: offered.offers } : {})
     }
   }
 
@@ -2788,6 +3276,17 @@ export class MmsProfileServices {
     void startupBackgroundTimed('queueRecovery', () => this.orchestrator.recoverStartupQueues(), log)
     // The storage service is the only scheduler; it runs the trash sweep inside its own run.
     this.storageCleanup.start()
+    // What ended single requests left (thread titles and the like, `oneShot/places.ts`), a minute after ready.
+    // Antigravity's own leftovers (its settings folder and session files) are typed by its rules.
+    this.cancelPlaceSweep = schedulePlaceSweep(this.homeDir, {
+      stopped: stopping,
+      rules: ANTIGRAVITY_LEFTOVER_RULES,
+      // What older versions' single requests left outside places: Grok's headless route, then Antigravity's.
+      also: () => {
+        sweepLegacyGrokOneShots(this.homeDir)
+        sweepLegacyAntigravityOneShots(this.homeDir)
+      }
+    })
     await startupBackgroundTimed('threadRuntimes', () => this.threadRuntimes.settleRestartedThreads(stopping), log)
   }
 
@@ -2822,6 +3321,8 @@ export class MmsProfileServices {
         if (seen.get(botId) !== botSchedulesSeen.get(botId)) this.personalBots?.schedulesEdited(botId)
       }
       botSchedulesSeen = seen
+      // The jobs a thread's agent made show with that thread's background work, kept current as they change.
+      this.orchestrator.setScheduledJobList(jobs as ScheduledJob[])
       // A change to the jobs (a rotated or removed secret, a deleted job) applies to the listener at once.
       this.webhookSecretCache.invalidate()
       this.reconcileScheduledWebhookListener(jobs as ScheduledJob[])
@@ -2829,6 +3330,12 @@ export class MmsProfileServices {
     this.scheduled.on('status', (status) => {
       this.events.emit({ channel: 'scheduled:status', data: status })
     })
+    try {
+      this.orchestrator.setScheduledJobList(this.scheduled.listJobs())
+    } catch (error) {
+      // The jobs are listed with the next change instead.
+      console.warn('scheduled jobs could not be read for the threads that made them', { error: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   /** True when at least one job has a webhook (the listener has a reason to run). */
@@ -2960,6 +3467,8 @@ export class MmsProfileServices {
     if (this.started) return
     this.started = true
 
+    startupPhase('start.meetingRecovery', () => this.meetings.recover())
+
     // Runs the previous daemon left active cannot resume (SPEC §5); settle them before any turn,
     // and before anything that can send one (H4): scheduled jobs and the network both
     // start below, so none of their sends can create a run that boot recovery then interrupts.
@@ -3014,6 +3523,14 @@ export class MmsProfileServices {
     await startupPhase('start.workflowRecovery', () => this.platform.workflowRuns.startRecovery())
     startupPhase('start.undoRetention', () => this.undoRetention.start())
     startupPhase('start.pullRequestWatch', () => this.pullRequestWatch.start())
+    // A project whose folder is gone (deleted, or on a drive that is not connected) is marked in every window's list,
+    // and in the lists of the user's other computers, as the projects.updated of a request would be.
+    startupPhase('start.projectFolders', () => {
+      this.stopProjectFolderWatch ??= this.projects.watchFolders(() => this.events.emit({
+        channel: 'protocol:event',
+        data: { type: 'projects.updated', data: { projects: this.projects.listProjects() } }
+      }))
+    })
     // A profile with no storage policy gets one now: what it had before for a profile in use, the recommended rules for a new one.
     try { startupPhase('start.storagePolicy', () => this.storagePolicy.initialize(() => this.threads.lifecycleStore.list().length > 0 || this.threads.listAllThreads().length > 0)) }
     catch { /* The policy is read again by every run; one that cannot be written is reported there. */ }
@@ -3050,23 +3567,37 @@ export class MmsProfileServices {
     if (!this.orchestrator.hasSession(id)) return
 
     // Atomic RMW: merge live messages/llm with latest agents/tasks under one lock.
-    this.threads.mutateThreadData(id, (current) => {
-      let agents = current.agents
-      let tasks = current.tasks
-      try {
-        const rt = this.threadRuntimes.getOrHydrate(id)
-        agents = rt.agents.list()
-        tasks = rt.tasks.list()
-      } catch {
-        /* keep current */
-      }
-      return {
-        messages: this.orchestrator.liveMessagesForSave(id) as ChatMessage[],
-        agents,
-        tasks,
-        llmContext: this.orchestrator.getNativeContext(id)
-      }
-    })
+    this.threads.mutateThreadData(id, (current) => this.orchestratorThreadPatch(id, current))
+  }
+
+  /** What a save of an orchestrator thread writes: its live messages and model context, with its agents and tasks. */
+  private orchestratorThreadPatch(id: string, current: ThreadData): ThreadDataPatch {
+    let agents = current.agents
+    let tasks = current.tasks
+    try {
+      const rt = this.threadRuntimes.getOrHydrate(id)
+      agents = rt.agents.list()
+      tasks = rt.tasks.list()
+    } catch {
+      /* keep current */
+    }
+    return {
+      messages: this.orchestrator.liveMessagesForSave(id) as ChatMessage[],
+      agents,
+      tasks,
+      llmContext: this.orchestrator.getNativeContext(id)
+    }
+  }
+
+  /**
+   * `persistOrchestratorThread` for the timed save, which nothing waits on: the database worker writes it while the
+   * event loop runs on (`ThreadDataStore.mutateThreadDataInBackground`). Same checks, same data, same failures.
+   */
+  private async persistOrchestratorThreadInBackground(id: string): Promise<void> {
+    const owed = (): boolean => Boolean(this.threads.getThread(id)) && this.orchestrator.hasSession(id)
+    if (!owed()) return
+    // Asked again when the save starts: a thread deleted or released meanwhile is not saved.
+    await this.threads.mutateThreadDataInBackground(id, (current) => this.orchestratorThreadPatch(id, current), { skip: () => !owed() })
   }
 
   /** Stop personal services only. Installation retains shared providers and owner lease. */
@@ -3204,7 +3735,7 @@ export class MmsProfileServices {
     this.runReconciler?.stop()
     this.stopInboxWakes?.()
     this.stopInboxWakes = null
-    // No new credentials; in-flight Mousse tool calls (a blocked ask_user) abort so turns can drain.
+    // No new credentials; in-flight Mousse tool calls (a blocked question_ask) abort so turns can drain.
     // Only detach what start() attached; a partially constructed profile has no server.
     const mcpServer = this.mcpServer as MousseMcpServer | undefined
     if (mcpServer?.running) this.orchestrator.setMcpAttachment(null)
@@ -3245,6 +3776,7 @@ export class MmsProfileServices {
       () => this.deferredStartupWork,
       () => this.undoRetention.stop(),
       () => this.pullRequestWatch.stop(),
+      () => this.stopProjectFolderWatch?.(),
       () => this.storageCleanup.stop(),
       () => this.storageUsage.stop(),
       () => this.lifecycle.cleanup.stop(),
@@ -3252,8 +3784,15 @@ export class MmsProfileServices {
       () => this.scheduledWebhookServer.stop(),
       () => this.scheduled.shutdown(),
       () => this.stopRunEngine(),
-      () => this.netEngine.stop(),
-      () => this.net.shutdown(),
+      // The engine's rows are in the network's database: it stops before that database closes, or a connection
+      // it is still attaching reads a closed store.
+      async () => {
+        try {
+          await this.netEngine.stop()
+        } finally {
+          await this.net.shutdown()
+        }
+      },
       () => this.requests.waitForIdle(),
       () => this.catalogUnsubscribe?.(),
       () => this.harnessImpl?.stop(),
@@ -3304,6 +3843,12 @@ export class MmsProfileServices {
       } catch (error) {
         console.warn(`${what} failed`, error)
       }
+    }
+    // The search index last, once the index has the final notices the thread databases' close sent.
+    try {
+      await this.threads.closeSearchIndex()
+    } catch (error) {
+      console.warn('thread search index close failed', error)
     }
     // What this profile chose for worktrees is no longer Mousse's to act on through it.
     forgetWorktreeFolders(this.homeDir)

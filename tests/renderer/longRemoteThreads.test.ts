@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { forgetMessageImageRequests, hydrateMessageImages, missingImages, resetMessageImageRequests, type MessageImageDeps } from '../../src/renderer/lib/messageImages'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { mousseToUIMessages } from '../../src/renderer/chat/adapters/mousseToUI'
-import type { ChatMessage } from '../../src/shared/types'
+import type { ChatMessage, ThreadMessagesSnapshot } from '../../src/shared/types'
+import { bridgeProtocolEvent } from '../../src/main/mms/protocolEventBridge'
+import { PresentationState } from '../../src/main/mms/PresentationState'
 
 const message = (id: string, patch: Partial<ChatMessage> = {}): ChatMessage =>
   ({ id, role: 'user', content: id, timestamp: `2026-10-27T10:00:${id.padStart(2, '0').slice(-2)}Z`, ...patch }) as ChatMessage
@@ -152,6 +154,85 @@ describe('the older part of a long thread in the window', () => {
   })
 })
 
+describe('a resync of a long thread of another computer', () => {
+  const initial = useAppStore.getInitialState()
+  beforeEach(() => {
+    useAppStore.setState({ ...initial, profileId: 'p', activeThreadId: 'nod_a:t', messages: [], earlierByThread: {} })
+  })
+  afterEach(() => { useAppStore.setState({ ...initial }) })
+  const view = (messages: ChatMessage[], earlier?: { before: string; count: number }) =>
+    useAppStore.getState().applyThreadView({ threadId: 'nod_a:t', messages, ...(earlier ? { earlier } : {}) })
+  // The resync event as the service sends it, through the main process to the window.
+  const resync = (messages: ChatMessage[], earlier?: { before: string; count: number }) => {
+    const presentation = new PresentationState()
+    presentation.setActiveThreadId('nod_a:t')
+    bridgeProtocolEvent(
+      { type: 'thread.messages', sequence: 1, threadId: 'nod_a:t', data: { messages, replace: true, ...(earlier ? { earlier } : {}) } } as never,
+      (channel, data) => { if (channel === 'orchestrator:thread-messages') useAppStore.getState().applyThreadMessages(data as ThreadMessagesSnapshot, 'p') },
+      presentation
+    )
+  }
+  const shown = () => useAppStore.getState().messages.map((entry) => entry.id)
+  const prompt = () => useAppStore.getState().earlierByThread['nod_a:t']
+
+  it('keeps "Load earlier messages" when older messages are still on the other computer', () => {
+    view([message('8'), message('9')], { before: '8', count: 7 })
+    resync([message('8'), message('9'), message('10')], { before: '8', count: 7 })
+    expect(shown()).toEqual(['8', '9', '10'])
+    expect(prompt()).toEqual({ before: '8', count: 7 })
+  })
+
+  it('keeps the older pages this window loaded, and the prompt where they left it', () => {
+    view([message('8'), message('9')], { before: '8', count: 7 })
+    useAppStore.getState().applyEarlierMessages('nod_a:t', [message('5'), message('6'), message('7')], { before: '5', count: 4 })
+    resync([message('8'), message('9'), message('10')], { before: '8', count: 7 })
+    expect(shown()).toEqual(['5', '6', '7', '8', '9', '10'])
+    expect(prompt()).toEqual({ before: '5', count: 4 })
+  })
+
+  it('shows no prompt once every older page was loaded', () => {
+    view([message('8'), message('9')], { before: '8', count: 7 })
+    useAppStore.getState().applyEarlierMessages('nod_a:t', [message('1'), message('7')], undefined)
+    resync([message('8'), message('9')], { before: '8', count: 7 })
+    expect(shown()).toEqual(['1', '7', '8', '9'])
+    expect(prompt()).toBeUndefined()
+  })
+
+  it('keeps no loaded page when the replacement does not start where they end (an undo removed it)', () => {
+    view([message('8'), message('9')], { before: '8', count: 7 })
+    useAppStore.getState().applyEarlierMessages('nod_a:t', [message('5'), message('6'), message('7')], { before: '5', count: 4 })
+    resync([message('1'), message('2')], { before: '8', count: 7 })
+    expect(shown()).toEqual(['1', '2'])
+  })
+
+  it('keeps every row before the copy of a repeated id the replacement begins at, in a window holding the whole thread', () => {
+    // An older build wrote one message twice; the window has every row, so it shows no "Load earlier messages".
+    const at = (second: number) => `2026-10-27T10:01:${String(second).padStart(2, '0')}Z`
+    const rows = [message('1', { timestamp: at(1) }), message('dup', { content: 'first copy', timestamp: at(2) }), message('2', { timestamp: at(3) }), message('3', { timestamp: at(4) }), message('dup', { content: 'second copy', timestamp: at(5) }), message('4', { timestamp: at(6) })]
+    view(rows)
+    // An undo: the newest part now begins at the second copy (the service's cursor names it), with four rows before it.
+    resync([rows[4]!, message('5', { timestamp: at(7) })], { before: 'dup1', count: 4 })
+    expect(useAppStore.getState().messages.map((entry) => entry.content)).toEqual(['1', 'first copy', '2', '3', 'second copy', '5'])
+    expect(prompt()).toBeUndefined()
+  })
+
+  it('keeps no loaded page when the replacement begins at a copy of a repeated id a window holding part of the thread cannot count', () => {
+    const at = (second: number) => `2026-10-27T10:01:${String(second).padStart(2, '0')}Z`
+    view([message('dup', { content: 'a copy', timestamp: at(2) }), message('3', { timestamp: at(4) }), message('dup', { content: 'another copy', timestamp: at(5) })], { before: 'dup1', count: 3 })
+    resync([message('dup', { content: 'another copy', timestamp: at(5) }), message('5', { timestamp: at(7) })], { before: 'dup2', count: 4 })
+    expect(useAppStore.getState().messages.map((entry) => entry.content)).toEqual(['another copy', '5'])
+    // Its prompt pages back every row it no longer shows.
+    expect(prompt()).toEqual({ before: 'dup2', count: 4 })
+  })
+
+  it('drops the prompt for a replacement that is the whole thread', () => {
+    view([message('8'), message('9')], { before: '8', count: 7 })
+    resync([message('1'), message('9')])
+    expect(shown()).toEqual(['1', '9'])
+    expect(prompt()).toBeUndefined()
+  })
+})
+
 describe('images that were fetched stay', () => {
   const initial = useAppStore.getInitialState()
   beforeEach(() => { useAppStore.setState({ ...initial, activeThreadId: 'nod_a:t', messages: [], earlierByThread: {} }); resetMessageImageRequests() })
@@ -238,5 +319,36 @@ describe('a reconnect to a long thread whose ids repeat', () => {
     })
     useAppStore.getState().applyThreadView({ threadId: 't', messages: [withId('d', 'second'), withId('y', 'y')], earlier: { before: 'd\u001f1', count: 3 } } as never)
     expect(useAppStore.getState().earlierByThread.t).toEqual({ before: 'x', count: 2 })
+  })
+})
+
+describe("a turn's end in a long thread", () => {
+  const initial = useAppStore.getInitialState()
+  beforeEach(() => {
+    useAppStore.setState({ ...initial, profileId: 'p', activeThreadId: 't', messages: [], earlierByThread: {} })
+  })
+  afterEach(() => { useAppStore.setState({ ...initial }) })
+  // The rows the turn changed, as the service sends them, through the main process to the window.
+  const turnEnd = (messages: ChatMessage[]) => {
+    const presentation = new PresentationState()
+    presentation.setActiveThreadId('t')
+    bridgeProtocolEvent(
+      { type: 'thread.messages', sequence: 1, threadId: 't', data: { messages, partial: true } } as never,
+      (channel, data) => { if (channel === 'orchestrator:thread-messages') useAppStore.getState().applyThreadMessages(data as ThreadMessagesSnapshot, 'p') },
+      presentation
+    )
+  }
+
+  it('adds its rows to the page the window shows, which keeps "Load earlier messages"', () => {
+    useAppStore.getState().applyThreadView({ threadId: 't', messages: [message('8'), message('9', { content: 'old' })], earlier: { before: '8', count: 7 } })
+    turnEnd([message('9', { content: 'new' }), message('10')])
+    expect(useAppStore.getState().messages.map((entry) => [entry.id, entry.content])).toEqual([['8', '8'], ['9', 'new'], ['10', '10']])
+    expect(useAppStore.getState().earlierByThread.t).toEqual({ before: '8', count: 7 })
+  })
+
+  it('is not the transcript a thread being opened waits for', () => {
+    useAppStore.setState({ transcriptPending: true })
+    turnEnd([message('10')])
+    expect(useAppStore.getState().transcriptPending).toBe(true)
   })
 })

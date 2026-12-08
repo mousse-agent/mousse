@@ -1,8 +1,11 @@
 import { existsSync, readdirSync, readFileSync } from 'fs'
 import { basename, dirname, join, relative, sep } from 'path'
 import { homedir } from 'os'
+import { fileURLToPath } from 'node:url'
 import { logDebug } from '../log/diag'
 import type { ModeDescriptor } from '../../shared/modes'
+
+const moduleDirectory = dirname(typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url))
 
 type UnknownRecord = Record<string, unknown>
 
@@ -162,7 +165,7 @@ export function getModeRootPaths(projectPath?: string, options: ModeRegistryOpti
 }
 
 function findRepoAgentsRoot(projectPath?: string): string | undefined {
-  let dir = projectPath ? dirname(projectPath) : __dirname
+  let dir = projectPath ? dirname(projectPath) : moduleDirectory
   for (let i = 0; i < 12; i += 1) {
     const candidate = join(dir, 'agents')
     if (existsSync(candidate)) {
@@ -177,7 +180,7 @@ function findRepoAgentsRoot(projectPath?: string): string | undefined {
     if (parent === dir) break
     dir = parent
   }
-  let probe = dirname(__dirname)
+  let probe = dirname(moduleDirectory)
   for (let i = 0; i < 12; i += 1) {
     const candidate = join(probe, '..', '..', 'agents')
     const abs = join(probe, candidate)
@@ -190,7 +193,7 @@ function findRepoAgentsRoot(projectPath?: string): string | undefined {
 }
 
 function resolveBuiltinAgentsDir(): string | undefined {
-  let dir = dirname(__dirname)
+  let dir = dirname(moduleDirectory)
   for (let i = 0; i < 8; i += 1) {
     const candidate = join(dir, '..', '..', 'agents')
     if (existsSync(candidate)) return candidate
@@ -315,17 +318,6 @@ export class ModeRegistry {
         scope: 'global',
         source: 'builtin',
         path: 'builtin:agent',
-      },
-      {
-        id: 'plan',
-        name: 'Plan',
-        description: 'Read-only planning',
-        mode: 'primary',
-        prompt: '',
-        permission: { read: 'allow', grep: 'allow', glob: 'allow', list: 'allow', edit: 'deny', bash: 'deny' },
-        scope: 'global',
-        source: 'builtin',
-        path: 'builtin:plan',
       },
       {
         id: 'build',

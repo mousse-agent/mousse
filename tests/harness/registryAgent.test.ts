@@ -74,7 +74,7 @@ async function fixture(options: { gate?: Promise<void>; registry?: AcpRegistry }
     if (event.type === 'operation') events.push(event.data)
   })
   const snapshot = async () => (await harness.instances.snapshots({ kind: 'device' }))[0]!
-  return { home, harness, agents, calls, events, snapshot, entries: () => instances.list() }
+  return { home, harness, agents, agent, calls, events, snapshot, entries: () => instances.list() }
 }
 
 describe('a registry agent through the gateway', () => {
@@ -146,6 +146,31 @@ describe('a registry agent through the gateway', () => {
     expect(snapshot.runs.state).toBe('yes')
     // The file check, not again for the handshake process right after it.
     expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it('an update keeps the version it replaced, and Roll back runs it again in place, the entry bound to it', async () => {
+    const { home, harness, agent, events, snapshot, entries } = await fixture()
+    const source = (version: string) => ({ kind: 'registry' as const, agentId: 'demo-agent', version, distribution: 'binary' as const })
+    const { instanceId: id } = await harness.instances.add({ driver: 'acp', config: { displayName: 'Demo', source: source('1.0.0') } })
+    await harness.instances.install(id)
+    await vi.waitFor(() => expect(events.some((event) => event.phase === 'completed')).toBe(true))
+    const firstHash = (entries()[id]!.config as { source: { receiptHash: string } }).source.receiptHash
+    agent.version = '2.0.0'
+    await harness.instances.configure(id, { source: source('2.0.0') })
+    events.length = 0
+    await harness.instances.install(id)
+    await vi.waitFor(() => expect(events.some((event) => event.phase === 'completed')).toBe(true))
+    await vi.waitFor(async () => expect(await snapshot()).toMatchObject({ binary: { version: '2.0.0' }, rollback: { version: '1.0.0', kept: true } }))
+
+    events.length = 0
+    const started = await harness.instances.update(id, '1.0.0')
+    expect(started.kind).toBe('rollback')
+    await vi.waitFor(() => expect(events.find((event) => event.operationId === started.operationId && event.phase === 'completed')).toBeDefined())
+    // The entry runs the kept install again, bound to its record; the newer one is kept on disk.
+    expect((entries()[id]!.config as { source: { version: string; receiptHash: string } }).source).toMatchObject({ version: '1.0.0', receiptHash: firstHash })
+    await vi.waitFor(async () => expect(await snapshot()).toMatchObject({ install: { state: 'installed' }, runs: { state: 'yes' }, binary: { version: '1.0.0' } }))
+    expect((await snapshot()).rollback).toBeUndefined()
+    expect(existsSync(join(home, 'agents', 'demo-agent', '2.0.0', KEY, 'receipt.json'))).toBe(true)
   })
 
   it('refuses a version change while the entry is being installed', async () => {

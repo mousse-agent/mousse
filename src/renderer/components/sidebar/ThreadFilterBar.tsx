@@ -26,10 +26,10 @@ export interface ComputerOption extends FilterOption {
   local?: boolean
 }
 
-/** Three lines, shorter each: the filter button's glyph. */
-function FilterLines() {
+/** Three lines, shorter each: the filter button's glyph (the Bots list's filter uses it too). */
+export function FilterLines({ size = 16 }: { size?: number }) {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
       <path d="M4 7h16M7 12h10M10 17h4" />
     </svg>
   )
@@ -67,13 +67,26 @@ const EMPTY_COMPUTERS: readonly ComputerOption[] = []
  *   five in place, more in a "Projects ›" list of checkboxes); unticking one leaves it out of the tree.
  *
  * The swap button after it switches the Threads tab between the Projects tree and the list of cards (`onSwapView`).
+ * In the list, right-clicking it offers "Group by status" (`byStatus`, `onByStatusChange`).
  */
-export function ThreadFilterBar({ view, projects, bots, computers = EMPTY_COMPUTERS, onSwapView }: { view: 'projects' | 'threads'; projects: readonly ProjectOption[]; bots: readonly BotOption[]; computers?: readonly ComputerOption[]; onSwapView?: () => void }) {
+export function ThreadFilterBar({ view, projectId, projects, bots, computers = EMPTY_COMPUTERS, onSwapView, byStatus = false, onByStatusChange }: {
+  view: 'projects' | 'threads'
+  projectId: string | null
+  projects: readonly ProjectOption[]
+  bots: readonly BotOption[]
+  computers?: readonly ComputerOption[]
+  onSwapView?: () => void
+  byStatus?: boolean
+  onByStatusChange?: (on: boolean) => void
+}) {
   const filter = useThreadFilterStore()
   const fieldId = useId()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [viewMenuOpen, setViewMenuOpen] = useState(false)
   const [active, setActive] = useState(0)
   const buttonRef = useRef<HTMLButtonElement>(null)
+  const swapRef = useRef<HTMLButtonElement>(null)
+  const listOptions = view === 'threads' && onByStatusChange !== undefined
   const fieldRef = useRef<HTMLInputElement>(null)
 
   // The bots are read once something here needs them.
@@ -82,9 +95,9 @@ export function ThreadFilterBar({ view, projects, bots, computers = EMPTY_COMPUT
     if (needBots && !useBotsStore.getState().loaded) void useBotsStore.getState().refresh()
   }, [needBots])
 
-  const suggestions = useMemo(() => filterSuggestions(filter.query, filter, projects, bots, computers), [filter, projects, bots, computers])
+  const suggestions = useMemo(() => filterSuggestions(filter.query, { ...filter, projectId }, projects, bots, computers), [filter, projectId, projects, bots, computers])
   useEffect(() => setActive(0), [filter.query])
-  const projectOption = projects.find((option) => option.id === filter.projectId)
+  const projectOption = projects.find((option) => option.id === projectId)
   const botOption = bots.find((option) => option.id === filter.botId)
 
   const pick = (suggestion: FilterSuggestion) => {
@@ -175,11 +188,16 @@ export function ThreadFilterBar({ view, projects, bots, computers = EMPTY_COMPUT
         </button>
         {onSwapView && (
           <button
+            ref={swapRef}
             type="button"
             className="thread-filter-button thread-filter-swap"
             aria-label={view === 'projects' ? 'Show as a list' : 'Show by project'}
             title={view === 'projects' ? 'Show as a list' : 'Show by project'}
             onClick={onSwapView}
+            onContextMenu={listOptions ? (event) => {
+              event.preventDefault()
+              setViewMenuOpen(true)
+            } : undefined}
           >
             <ArrowLeftRight size={15} strokeWidth={1.8} aria-hidden="true" />
           </button>
@@ -227,6 +245,18 @@ export function ThreadFilterBar({ view, projects, bots, computers = EMPTY_COMPUT
         </div>
       )}
 
+      {viewMenuOpen && listOptions && (
+        <ListViewMenu
+          anchorRef={swapRef}
+          byStatus={byStatus}
+          onByStatusChange={onByStatusChange}
+          onClose={(refocus) => {
+            setViewMenuOpen(false)
+            if (refocus) swapRef.current?.focus()
+          }}
+        />
+      )}
+
       {menuOpen && (
         <FilterMenu
           view={view}
@@ -243,6 +273,67 @@ export function ThreadFilterBar({ view, projects, bots, computers = EMPTY_COMPUT
         />
       )}
     </div>
+  )
+}
+
+/** The list view's own menu, from a right-click on the swap button: how the cards are laid out. */
+function ListViewMenu({ anchorRef, byStatus, onByStatusChange, onClose }: {
+  anchorRef: React.RefObject<HTMLButtonElement | null>
+  byStatus: boolean
+  onByStatusChange(on: boolean): void
+  onClose(refocus: boolean): void
+}) {
+  const menuRef = useRef<HTMLDivElement>(null)
+  const style = useFloatingPosition({ open: true, anchorRef, contentRef: menuRef, placement: 'below-end', gap: 6 })
+  const onMenuKeyDown = useMenuKeyboard(menuRef, () => onClose(true))
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => focusInitialMenuItem(menuRef.current))
+    return () => cancelAnimationFrame(frame)
+  }, [])
+  useEffect(() => {
+    const away = (event: MouseEvent) => {
+      if (menuRef.current?.contains(event.target as Node)) return
+      onClose(false)
+    }
+    document.addEventListener('mousedown', away)
+    return () => document.removeEventListener('mousedown', away)
+  }, [onClose])
+
+  return (
+    <FloatingPortal>
+      <div
+        ref={menuRef}
+        className="threads-context-menu thread-filter-menu"
+        role="menu"
+        aria-label="List options"
+        style={style}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            onClose(true)
+            return
+          }
+          onMenuKeyDown(event)
+        }}
+      >
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={byStatus}
+          className="threads-context-menu-item thread-filter-menu-item"
+          title="Working threads fold into a section at the bottom"
+          onClick={() => {
+            onByStatusChange(!byStatus)
+            onClose(true)
+          }}
+        >
+          <span className="thread-filter-check" aria-hidden="true">{byStatus && <Check size={14} strokeWidth={2.2} />}</span>
+          <span>Group by status</span>
+        </button>
+      </div>
+    </FloatingPortal>
   )
 }
 
@@ -302,7 +393,7 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
       anyLabel: 'All projects',
       searchLabel: 'Search projects',
       options: projects,
-      selected: filter.projectId !== null ? [filter.projectId] : [],
+      selected: projectOption ? [projectOption.id] : [],
       mark: (option) => <ProjectMark option={option as ProjectOption} />,
       pick: (id) => filter.setProject(id)
     },

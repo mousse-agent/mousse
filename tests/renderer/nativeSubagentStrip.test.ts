@@ -13,7 +13,8 @@ import { TitleBarNav } from '../../src/renderer/components/TitleBarNav'
 import { setThreadPathInTitleBar } from '../../src/renderer/lib/threadPathSetting'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useNativeSubagentViewStore } from '../../src/renderer/stores/nativeSubagentViewStore'
-import { backgroundHeadline, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
+import { PROVIDER_BACKGROUND_ID, backgroundHeadline, providerTaskStopId, type ProviderBackgroundTask, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
+import { islandNote, lineRing } from '../../src/renderer/components/BackgroundWorkIsland'
 import type { SubagentCardModel } from '../../src/renderer/chat/adapters/subagentCards'
 import type { AgentActivityItem } from '../../src/shared/agentActivity'
 import type { ChatMessage, Project, Thread } from '../../src/shared/types'
@@ -39,7 +40,7 @@ const row = (id: string, seconds: number, activity: Partial<AgentActivityItem> &
   }) as ChatMessage
 
 const explore = (id: string, description: string, status: 'running' | 'done' = 'running') =>
-  row(id, 1, { kind: 'subagent', agentType: 'Explore', description, status, prompt: `Find ${description}`, ...(status === 'done' ? { summary: 'Found it', endedAt: at(9) } : {}) } as never)
+  row(id, 1, { kind: 'subagent', agentType: 'Explore', description, status, prompt: `Find **${description}**. Read [source thread](mousse://thread/source).`, ...(status === 'done' ? { summary: 'Found it', endedAt: at(9) } : {}) } as never)
 const call = (id: string, seconds: number, parentId: string, status: 'running' | 'done' = 'done') =>
   row(id, seconds, { kind: 'command', toolName: 'Bash', command: `rg ${id}`, output: 'ok', parentId, status } as never)
 
@@ -75,9 +76,127 @@ describe('native subagents in the strip', () => {
   })
 })
 
+describe('the provider background tasks, by name', () => {
+  const shell = (id: string, description = `run ${id}`): ProviderBackgroundTask => ({ id, kind: 'shell', description })
+  const agent = (id: string): ProviderBackgroundTask => ({ id, kind: 'agent', description: `look into ${id}` })
+  const named = (tasks: ProviderBackgroundTask[]): ThreadBackgroundWork => ({ threadId: 't1', items: [], providerWork: true, providerTasks: tasks })
+
+  it.each([
+    // [case, tasks, running native, headline, titles, kinds]
+    ['one shell', [shell('b1', 'Run the tests')], 0, 'Waiting on 1 command', ['Run the tests'], ['Command']],
+    ['two shells', [shell('b1'), shell('b2')], 0, 'Waiting on 2 commands', ['run b1', 'run b2'], ['Command', 'Command']],
+    ['a shell with no description', [shell('b1', '  ')], 0, 'Waiting on 1 command', ['Background command'], ['Command']],
+    ['a helper agent nothing else lists', [agent('a1')], 0, 'Waiting on 1 subagent', ['look into a1'], ['Agent']],
+    // The agent is the native subagent already listed: counted and shown once, as it; the shell still shows.
+    ['an agent listed as a native subagent, and a shell', [agent('a1'), shell('b1')], 1, 'Waiting on 1 subagent and 1 command', ['Agent n1', 'run b1'], ['Native subagent', 'Command']],
+    ['a kind a newer version added', [{ id: 'w1', kind: 'workflow' as never, description: 'spec' }], 0, 'Waiting on 1 command', ['spec'], ['Task']],
+    // An older daemon, or a provider that names none: one line for all of it.
+    ['none named', [], 0, 'Waiting on 1 command', ['Agent background work'], ['Command']]
+  ])('%s', (_case, tasks, running, headline, titles, kinds) => {
+    const cards = running ? [nativeCard('n1', 'working')] : []
+    expect(backgroundHeadline(stripCounts(named(tasks), 0, running))).toBe(headline)
+    const lines = backgroundLines([], named(tasks), actions, { native: cards, inheritedProvider: 'claude' })
+    expect(lines.map((line) => line.title)).toEqual(titles)
+    expect(lines.map((line) => line.kind)).toEqual(kinds)
+  })
+
+  it('tasks the provider names do not show once its background work has ended', () => {
+    const ended = { ...named([shell('b1')]), providerWork: false }
+    expect(backgroundLines([], ended, actions)).toEqual([])
+    expect(backgroundHeadline(stripCounts(ended, 0, 0))).toBe('')
+  })
+
+  it('a task has its own Stop only while it is the only one and no native subagent runs, since the provider work stops as a whole', () => {
+    const stopItem = vi.fn()
+    const [only] = backgroundLines([], named([shell('b1')]), { ...actions, stopItem })
+    only!.stop!()
+    expect(stopItem).toHaveBeenCalledWith(PROVIDER_BACKGROUND_ID)
+    expect(backgroundLines([], named([shell('b1'), shell('b2')]), actions).map((line) => line.stop)).toEqual([undefined, undefined])
+    // Stopping it would end the native subagent too.
+    const withNative = backgroundLines([], named([shell('b1')]), actions, { native: [nativeCard('n1', 'working')], inheritedProvider: 'claude' })
+    expect(withNative.find((line) => line.title === 'run b1')!.stop).toBeUndefined()
+  })
+
+  it('a task the provider can stop on its own has its own Stop, whatever else runs', () => {
+    const stopItem = vi.fn()
+    const stoppable = (id: string): ProviderBackgroundTask => ({ ...shell(id), stoppable: true })
+    const lines = backgroundLines([], named([stoppable('b1'), stoppable('b2')]), { ...actions, stopItem }, { native: [nativeCard('n1', 'working')], inheritedProvider: 'claude' })
+    lines.find((line) => line.title === 'run b2')!.stop!()
+    expect(stopItem).toHaveBeenCalledExactlyOnceWith(providerTaskStopId('b2'))
+    expect(lines.find((line) => line.title === 'run b1')!.stop).toBeDefined()
+  })
+
+  it('a native subagent whose task the provider can stop alone gets that Stop on its own line, shown once', () => {
+    const stopItem = vi.fn()
+    const card = { ...nativeCard('n1', 'working'), native: { ...nativeCard('n1', 'working').native!, taskId: 'a1' } }
+    const lines = backgroundLines([], named([{ ...agent('a1'), stoppable: true }]), { ...actions, stopItem }, { native: [card], inheritedProvider: 'claude' })
+    expect(lines.map((line) => line.title)).toEqual(['Agent n1'])
+    lines[0]!.stop!()
+    expect(stopItem).toHaveBeenCalledExactlyOnceWith(providerTaskStopId('a1'))
+    // Once its stop is on its way, it says so and offers no second Stop.
+    const [stopping] = backgroundLines([], named([{ ...agent('a1'), stopping: true }]), actions, { native: [card], inheritedProvider: 'claude' })
+    expect(stopping!.note).toBe('Stopping')
+    expect(stopping!.stop).toBeUndefined()
+  })
+
+  it('a native subagent whose task finished says so, and a finished agent no native line stands for keeps its own line', () => {
+    const running = { ...nativeCard('n2', 'working'), native: { ...nativeCard('n2', 'working').native!, taskId: 'a2' } }
+    const ended = { ...nativeCard('n1', 'working'), native: { ...nativeCard('n1', 'working').native!, taskId: 'a1' } }
+    const work = named([{ ...agent('a1'), ended: true }, agent('a2')])
+    // a1's tool call has not settled yet, but Claude says its task ended.
+    const both = backgroundLines([], work, actions, { native: [ended, running], inheritedProvider: 'claude' })
+    expect(both.map((line) => [line.title, line.note, line.finished])).toEqual([['Agent n1', 'Finished, not read yet', true], ['Agent n2', 'Working', undefined]])
+    // Only a2's native line runs: a1 is kept on its own line, a2 is shown once.
+    const lines = backgroundLines([], work, actions, { native: [running], inheritedProvider: 'claude' })
+    expect(lines.map((line) => [line.title, line.note])).toEqual([['Agent n2', 'Working'], ['look into a1', 'Finished, not read yet']])
+    expect(backgroundHeadline(stripCounts(work, 0, 1, ['a2']))).toBe('Waiting on 2 subagents')
+    // A native line with no task id could be any agent task: they are all taken as listed.
+    const unknown = backgroundLines([], work, actions, { native: [nativeCard('n3', 'working')], inheritedProvider: 'claude' })
+    expect(unknown.map((line) => line.title)).toEqual(['Agent n3'])
+    expect(backgroundHeadline(stripCounts(work, 0, 1))).toBe('Waiting on 1 subagent')
+  })
+
+  it('a task whose stop is on its way says so and has no Stop', () => {
+    const [line] = backgroundLines([], named([{ ...shell('b1'), stopping: true }, shell('b2')]), actions)
+    expect(line!.note).toBe('Stopping')
+    expect(line!.stop).toBeUndefined()
+  })
+
+  it('a finished task says it waits to be read, stops spinning, and has no Stop', () => {
+    const [line] = backgroundLines([], named([{ ...shell('b1'), ended: true }]), actions)
+    expect(line!.note).toBe('Finished, not read yet')
+    expect(islandNote(line!)).toBe('Finished, not read yet')
+    expect(lineRing(line!, Date.now()).spin).toBe(false)
+    expect(line!.stop).toBeUndefined()
+    // Still owed: the thread waits for it, so it still counts.
+    expect(backgroundHeadline(stripCounts(named([{ ...shell('b1'), ended: true }]), 0, 0))).toBe('Waiting on 1 command')
+  })
+
+  it('the island above the composer lists each task by its description', async () => {
+    ;(window as unknown as { mousse: unknown }).mousse = { orchestrator: { abort: vi.fn() }, threads: { stopBackground: vi.fn() } }
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(createElement(BackgroundWorkRow, { threadId: 't1', subagents: [], work: named([shell('b1', 'Run the tests'), shell('b2', 'Watch the build')]), onStopAll: () => undefined })))
+      const bar = host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!
+      expect(bar.getAttribute('aria-label')).toContain('Waiting on 2 commands')
+      act(() => bar.click())
+      const list = host.querySelector('ul[aria-label="What runs in the background"]')!
+      expect(list.textContent).toContain('Run the tests')
+      expect(list.textContent).toContain('Watch the build')
+      expect(list.textContent).not.toContain('Agent background work')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
+  })
+})
+
 describe('the native subagent page', () => {
   let host: HTMLDivElement
   let root: Root
+  const getThread = vi.fn(async () => null)
   const messages = [
     user('u1', 0, 'Look into the picker'),
     explore('a1', 'picker code'),
@@ -87,6 +206,7 @@ describe('the native subagent page', () => {
   ]
 
   beforeEach(() => {
+    getThread.mockClear()
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class {
       observe() {}
       unobserve() {}
@@ -94,7 +214,7 @@ describe('the native subagent page', () => {
     }
     ;(window as unknown as { mousse: unknown }).mousse = {
       orchestrator: { abort: vi.fn(), getMessages: async () => [] },
-      threads: { stopBackground: vi.fn() }
+      threads: { stopBackground: vi.fn(), get: getThread }
     }
     useAppStore.setState({
       activeThreadId: 't1',
@@ -126,14 +246,21 @@ describe('the native subagent page', () => {
       createElement(TitleBarNav),
       createElement(BackgroundWorkRow, { threadId: 't1', subagents: [], work: providerWork(true), onStopAll: () => undefined }),
       createElement(NativeSubagentPage, { threadId: 't1' }))))
-    expect(host.textContent).toContain('Waiting on 1 subagent')
+    const island = () => host.querySelector('button.bgi-bar[aria-expanded="false"]')
+    expect(island()!.getAttribute('aria-label')).toContain('Waiting on 1 subagent')
     expect(pathNames()).toEqual(['acme-web', 'Fix the picker'])
-    click(host.querySelector('.background-work-summary[aria-expanded="false"]'))
-    click([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('picker code')))
+    // The closed island shows the subagent by name; its line is in the list it opens.
+    expect(island()!.textContent).toContain('picker code')
+    click(island())
+    click([...host.querySelectorAll('ul[aria-label="What runs in the background"] button')].find((button) => button.textContent?.includes('picker code')))
 
     const page = () => host.querySelector('section[aria-label="picker code, native subagent"]')
     expect(page()).not.toBeNull()
     expect(page()!.textContent).toContain('Find picker code')
+    expect(page()!.querySelector('strong')?.textContent).toBe('picker code')
+    expect(page()!.querySelector('a[href="mousse://thread/source"]')?.textContent).toBe('source thread')
+    await act(async () => {})
+    expect(getThread).not.toHaveBeenCalled()
     // Its own calls at every depth, not another agent's.
     expect(page()!.textContent).toContain('rg c1')
     expect(page()!.textContent).toContain('rg c2')
@@ -171,6 +298,17 @@ describe('the native subagent page', () => {
     expect(document.activeElement).toBe(page)
     act(() => { page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(host.querySelector('.native-subagent-page')).toBeNull()
+  })
+
+  it('keeps the launch provider on a native subagent after the parent model changes', async () => {
+    useAppStore.setState((state) => ({
+      threads: state.threads.map((thread) => ({ ...thread, modelOverride: { llmProvider: 'openai-codex', model: 'gpt' } })),
+      messages: [{ ...messages[0]!, modelSelection: { provider: 'claude-subscription', model: 'sonnet' } }, ...messages.slice(1)]
+    }))
+    useNativeSubagentViewStore.setState({ open: { threadId: 't1', toolCallId: 'a1' } })
+    await act(async () => root.render(createElement(NativeSubagentPage, { threadId: 't1' })))
+    expect(host.querySelector('[data-provider-icon="claude"]')).not.toBeNull()
+    expect(host.querySelector('[data-provider-icon="openai"]')).toBeNull()
   })
 
   it('closes when another thread is opened', async () => {

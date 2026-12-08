@@ -85,6 +85,27 @@ export type ProviderLoginEvent =
       message: string
     }
 
+/**
+ * Whether a sign-in page ends on the loopback of the computer whose browser opens it: it is a loopback address itself,
+ * or it names one as the address to return to (`redirect_uri`, the OAuth parameter). A browser on another computer
+ * cannot finish it, and would hand the provider's code to whatever listens on that port there.
+ */
+export function endsOnLoopback(url: string): boolean {
+  const loopback = (value: string | null): boolean => {
+    if (!value) return false
+    try {
+      // One root dot ends the same name (`localhost.`); the URL parser writes [::ffff:127.0.0.1] as [::ffff:7f00:1].
+      const host = new URL(value).hostname.toLowerCase().replace(/\.$/, '')
+      return host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || host === '::1' ||
+        /^127(?:\.\d{1,3}){3}$/.test(host) || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(host)
+    } catch { return false }
+  }
+  try {
+    const link = new URL(url)
+    return loopback(url) || link.searchParams.getAll('redirect_uri').some(loopback)
+  } catch { return false }
+}
+
 export interface ProviderLoginResponse {
   sessionId: string
   kind: 'prompt' | 'select' | 'manual_code' | 'cancel'
@@ -136,6 +157,8 @@ export interface ProviderUsage {
   accounts?: UsageAccount[]
   /** A prepaid credit balance, for a provider billed by credits rather than limit windows. */
   credit?: UsageCredit
+  /** Credits the plan has beside its limit windows (ChatGPT credits), counted in credits, not money. */
+  planCredits?: UsagePlanCredits
   /** Limit resets the account has available, when the provider reports them. */
   resets?: UsageResets
   /** The usage page can use those resets (`providers.useLimitReset`). */
@@ -177,6 +200,15 @@ export interface UsageCredit {
   limitUsd?: number
 }
 
+/**
+ * Credits a plan has beside its limits, in the provider's own unit: unlimited, a balance in whole
+ * credits, or neither when the provider says only that there are some.
+ */
+export interface UsagePlanCredits {
+  balance?: number
+  unlimited?: true
+}
+
 /** One account of a provider that reads several: its label, its windows, or why it has none. */
 export interface UsageAccount {
   id: string
@@ -187,6 +219,10 @@ export interface UsageAccount {
   problem?: string
   /** Limit resets this account has available, when the provider reports them. */
   resets?: UsageResets
+  /** The plan its limits belong to, as the provider names it ("Plus", "Pro"), when it says. */
+  plan?: string
+  /** Credits it has beside its limits, when the provider says. */
+  planCredits?: UsagePlanCredits
   /** Listed, its usage not read yet (a page filling sign-ins in one by one). */
   pending?: true
 }

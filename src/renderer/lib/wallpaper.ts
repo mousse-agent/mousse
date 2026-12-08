@@ -29,6 +29,8 @@ export interface WallpaperLayer {
   url: string
   fit: ThemeWallpaper['fit']
   position: ThemeWallpaper['position']
+  /** Where it shows: behind chats only, or behind Settings, Usage and Automations too. */
+  placement: ThemeWallpaper['placement']
   /** The theme's background colour, resolved (`rgb(r g b)`), painted under the image (when `opacity` is 1) and as its scrim. */
   base: string
   /**
@@ -77,6 +79,7 @@ let displayLong: Promise<number> | null = null
 let generation = 0
 let layer: WallpaperLayer | null = null
 let problem: string | null = null
+let previewing = false
 let requested: { profileId: string; wallpaper: ThemeWallpaper } | null = null
 const listeners = new Set<() => void>()
 let watchingDisplays = false
@@ -93,6 +96,7 @@ export function resetWallpapersForTests(bridge?: WallpaperBridge): void {
   displayLong = null
   layer = null
   problem = null
+  previewing = false
   requested = null
   watchingDisplays = false
   listeners.clear()
@@ -330,6 +334,7 @@ export function showWallpaper(profileId: string | null | undefined, wallpaper: T
       url: copy.url,
       fit: wallpaper.fit,
       position: wallpaper.position,
+      placement: wallpaper.placement,
       base: `rgb(${base.r} ${base.g} ${base.b})`,
       opacity: seeThrough?.opacity ?? 1,
       scrim: Math.max(dim, floor),
@@ -361,6 +366,20 @@ function subscribe(listener: () => void): () => void {
 /** The layer the chat draws, or null for none. */
 export function useWallpaperLayer(): WallpaperLayer | null {
   return useSyncExternalStore(subscribe, () => layer, () => null)
+}
+
+/**
+ * Whether the dim slider is being moved in Settings: the page then shows the wallpaper alone, on a solid base, wherever
+ * the wallpaper is placed.
+ */
+export function setWallpaperPreview(on: boolean): void {
+  if (previewing === on) return
+  previewing = on
+  notify()
+}
+
+export function useWallpaperPreview(): boolean {
+  return useSyncExternalStore(subscribe, () => previewing, () => false)
 }
 
 /** Why the active wallpaper does not show, when the image itself is the reason. */

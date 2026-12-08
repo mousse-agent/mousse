@@ -22,11 +22,11 @@ export interface InstallFolderListing {
 
 /**
  * The executables a Mousse install runs: the app (and the background service it hosts), the console copy behind
- * `mousse-cli`, the voice engine, the SSH endpoint's helper and node-pty's console hosts. Only these are stopped;
+ * `mousse-cli`, the voice engine, the SSH endpoint's helper, bots' command runner's helper and node-pty's console hosts. Only these are stopped;
  * anything else running from the install folder (a custom folder such as `D:\Apps` holds other programs) is left
  * alone and the install waits for the user instead.
  */
-export const MOUSSE_IMAGE_NAMES: readonly string[] = ['mousse.exe', 'mousse-cli.exe', 'mousse-voice.exe', 'sshd.exe', 'openconsole.exe', 'winpty-agent.exe']
+export const MOUSSE_IMAGE_NAMES: readonly string[] = ['mousse.exe', 'mousse-cli.exe', 'mousse-voice.exe', 'sshd.exe', 'mousse-bot-run.exe', 'openconsole.exe', 'winpty-agent.exe']
 
 export interface FreeInstallFolderOptions {
   /** This process. It quits once the installer has started. */

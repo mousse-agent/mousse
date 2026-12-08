@@ -14,6 +14,12 @@ export interface LocalModelFile {
    * includes it; otherwise it is fetched and verified the first time it is read.
    */
   optional?: boolean
+  /**
+   * The repository holds this file packed: `packed.path` is downloaded, checked against its own
+   * size and hash, and stored restored as `path` (whose `size` and `sha256` describe the restored
+   * bytes). `byte-shuffle-gzip` is gzip over 1 MiB blocks whose four byte planes were split apart.
+   */
+  packed?: { path: string; size: number; sha256: string; encoding: 'byte-shuffle-gzip' }
 }
 
 export interface LocalModelManifest {
@@ -49,8 +55,14 @@ export function localModelFileUrl(model: LocalModelManifest, path: string): stri
   return `https://huggingface.co/${model.repo}/resolve/${model.revision}/${path}`
 }
 
+/** Bytes the download of `file` transfers: the packed size when the repository packs it. */
+export function localModelFileDownloadBytes(file: LocalModelFile): number {
+  return file.packed?.size ?? file.size
+}
+
+/** Bytes a full download of the model transfers. */
 export function localModelBytes(model: LocalModelManifest): number {
-  return model.files.reduce((total, file) => total + file.size, 0)
+  return model.files.reduce((total, file) => total + localModelFileDownloadBytes(file), 0)
 }
 
 export type LocalModelState =

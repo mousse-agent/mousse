@@ -125,6 +125,23 @@ describe('quick actions store', () => {
     expect(stored('alice')?.map((action) => action.label)).toEqual(['Commit and push'])
   })
 
+  it('keeps the new-action draft when the editor closes and drops it on a profile switch', () => {
+    const store = useQuickActionsStore.getState()
+    store.syncProfile()
+    store.openEditor({ mode: 'add' }, 'alice')
+    store.setDraft({ label: 'Half written', kind: 'bash', payload: 'git status' })
+    store.closeEditor()
+    expect(useQuickActionsStore.getState().draft).toEqual({ label: 'Half written', kind: 'bash', payload: 'git status' })
+
+    // Reopening "Add action" offers the draft again; it is still not an action.
+    useQuickActionsStore.getState().openEditor({ mode: 'add' }, 'alice')
+    expect(labels()).toEqual(['Commit and push'])
+
+    setProfile('bob')
+    useQuickActionsStore.getState().syncProfile()
+    expect(useQuickActionsStore.getState().draft).toBeNull()
+  })
+
   it('adds an action created by the agent once and ignores malformed ones', () => {
     const created = { id: 'agent-1', label: 'Run tests', kind: 'bash', payload: 'npm test' }
     const store = useQuickActionsStore.getState()
@@ -134,6 +151,27 @@ describe('quick actions store', () => {
     useQuickActionsStore.getState().receiveCreated(null)
     expect(labels()).toEqual(['Commit and push', 'Run tests'])
     expect(stored('alice')?.filter((action) => action.id === 'agent-1')).toHaveLength(1)
+  })
+
+  it('loads linked checkout actions when its list revision changes, including deletions', async () => {
+    const local = { id: 'local', path: '/project', name: 'Project', createdAt: '', order: 0 }
+    const remote = { id: 'nod_remote:remote', node: 'nod_remote', checkoutOf: local.id, path: '/checkout', name: 'Project', createdAt: '', order: 1 }
+    const action = { id: 'test-action', ...input('Run on either checkout'), createdAt: '', updatedAt: '' }
+    const request = vi.fn().mockResolvedValueOnce({ version: 1, actions: [action] })
+      .mockResolvedValueOnce({ version: 2, actions: [] })
+    vi.stubGlobal('window', { mousse: { platformRequest: { request } } })
+    useAppStore.setState({ profileReady: true, projects: [local, { ...remote, quickActionsVersion: 1 }] })
+    const stop = startQuickActionsSync()
+    try {
+      await vi.waitFor(() => expect(useQuickActionsStore.getState().projectActions[remote.id]?.actions).toEqual([action]))
+      expect(request).toHaveBeenCalledWith('projects.quickActions', { projectId: remote.id })
+
+      useAppStore.setState({ projects: [local, { ...remote, quickActionsVersion: 2 }] })
+      await vi.waitFor(() => expect(useQuickActionsStore.getState().projectActions[remote.id]?.actions).toEqual([]))
+    } finally {
+      stop()
+      useAppStore.setState({ profileReady: false, projects: [] })
+    }
   })
 
   it('feeds onCreated events from the bridge into the store, and follows profile switches', () => {
@@ -324,8 +362,8 @@ describe('quick action editor dialog', () => {
     const html = dialog({
       id: 'x', label: 'X', kind: 'bash', payload: 'ls', createdAt: '2026-10-24T10:00:00Z', updatedAt: '2026-10-24T10:00:00Z'
     })
-    expect(html).toContain('class="modal-overlay"')
-    expect(html).toContain('class="modal"')
+    expect(html).toContain('class="modal-overlay ui-modal-overlay"')
+    expect(html).toContain('class="modal ui-modal-surface"')
     expect(html).toContain('modal-close')
     const body = html.slice(html.indexOf('class="modal-body"'), html.indexOf('class="modal-footer"'))
     const footer = html.slice(html.indexOf('class="modal-footer"'))
@@ -334,6 +372,17 @@ describe('quick action editor dialog', () => {
     expect(footer).toContain('Delete')
     expect(footer).toContain('Cancel')
     expect(footer).toContain('btn btn-primary')
+  })
+
+  it('starts from the kept draft when creating, so closing without saving loses nothing', () => {
+    const html = renderToStaticMarkup(createElement(QuickActionDialog, {
+      action: null,
+      draft: { label: 'Half written', kind: 'bash', payload: 'git status' },
+      onSave: () => undefined,
+      onClose: () => undefined
+    }))
+    expect(html).toContain('value="Half written"')
+    expect(html).toContain('git status')
   })
 })
 

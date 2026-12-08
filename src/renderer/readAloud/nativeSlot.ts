@@ -1,6 +1,8 @@
 import type { KokoroTtsModel, NativeSpeechResult } from '../../shared/readAloud'
 import type { LocalTtsWorkerEvent, LocalTtsWorkerRequest } from './localTtsWorker'
 import type { SentenceCut } from './speechText'
+import { KOKORO_MAX_MODEL_SPEED, splitSpeed, stretchSpeech } from './timeStretch'
+import { errorText } from '../lib/errorText'
 
 /** What the read aloud engine uses of a worker; a WebAssembly `Worker` or a `NativeTtsSlot`. */
 export interface TtsWorker {
@@ -33,7 +35,7 @@ export function nativeKokoroUnavailable(): boolean {
   return nativeUnavailable
 }
 
-const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const errorMessage = (error: unknown): string => errorText(error)
 
 function errorEvent(message: string): ErrorEvent {
   return Object.assign(new Event('error'), { message }) as ErrorEvent
@@ -42,7 +44,8 @@ function errorEvent(message: string): ErrorEvent {
 /**
  * Kokoro on a native engine slot (the voice engine process main runs), behind the same messages
  * as the WebAssembly worker. Requests run one at a time in the order they were sent. `cancel` and
- * `terminate` stop a segment being voiced at once.
+ * `terminate` stop a segment being voiced at once. As there, a pace above
+ * `KOKORO_MAX_MODEL_SPEED` is voiced at that pace and stretched here, so no words are lost.
  *
  * When the slot cannot start, or its engine ends before it voiced anything, Kokoro is switched to
  * WebAssembly for the rest of the app session: this slot starts `createFallback()` and hands it the
@@ -145,7 +148,8 @@ export class NativeTtsSlot implements TtsWorker {
     const request = this.queue.shift()
     if (!request) return
     this.running = request
-    window.mousse.readAloud.nativeSpeak(this.slotId, request.text, request.voice, request.speed).then(
+    const pace = splitSpeed(request.speed, KOKORO_MAX_MODEL_SPEED)
+    window.mousse.readAloud.nativeSpeak(this.slotId, request.text, request.voice, pace.model).then(
       (result: NativeSpeechResult) => {
         if (this.running !== request) return
         this.running = null
@@ -154,7 +158,10 @@ export class NativeTtsSlot implements TtsWorker {
           if (!dropped) this.emit({ type: 'error', id: request.id, message: result.error })
         } else {
           this.voiced = true
-          if (!dropped) this.emit({ type: 'audio', id: request.id, samples: result.samples, sampleRate: result.sampleRate })
+          if (!dropped) {
+            const samples = stretchSpeech(result.samples, result.sampleRate, pace.stretch)
+            this.emit({ type: 'audio', id: request.id, samples, sampleRate: result.sampleRate })
+          }
         }
         this.pump()
       },

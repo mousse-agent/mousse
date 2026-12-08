@@ -191,9 +191,9 @@ describe('harness gateway: resolution (absorbs AdapterRegistry)', () => {
     expect(() => testHarness({ adapters: [pi(), pi()], profileHome: home() })).toThrow(/already registered/)
   })
 
-  it('keeps today\'s capability values and adds planMode and contextUsage', () => {
+  it('keeps today\'s capability values and adds contextUsage', () => {
     const { harness } = full()
-    expect(harness.resolveStored({ instanceId: 'pi:openai', llmProvider: '', model: 'm' }, { purpose: 'turn' }).caps).toMatchObject({ ...pi().capabilities, planMode: true, contextUsage: 'none' })
+    expect(harness.resolveStored({ instanceId: 'pi:openai', llmProvider: '', model: 'm' }, { purpose: 'turn' }).caps).toMatchObject({ ...pi().capabilities, contextUsage: 'none' })
   })
 })
 
@@ -763,11 +763,12 @@ describe('harness gateway: update available', () => {
     const marker = join(dir, 'updated.txt')
     const script = join(dir, 'update.js')
     writeFileSync(script, `if (process.argv[2] === '--fail') { console.error('EACCES: permission denied'); process.exit(3) } require('node:fs').writeFileSync(${JSON.stringify(marker)}, process.argv.slice(2).join(' '))`)
-    let command = `node ${script} --latest`
+    let command = `node ${script} --fail`
     let checks = 0
+    // The update writes the marker: the CLI is then the newer version.
     const base = adapterDriver(fake('claude'), {
       runtime: {
-        managed: () => ({ path: process.execPath, version: '2.1.0' }),
+        managed: () => ({ path: process.execPath, version: existsSync(marker) ? '2.2.0' : '2.1.0' }),
         auth: async () => {
           checks += 1
           return { state: 'signed_in' }
@@ -787,21 +788,113 @@ describe('harness gateway: update available', () => {
 
     const snapshot = (await harness.instances.snapshots(device)).find((entry) => entry.instanceId === 'claude')
     expect(snapshot?.update).toEqual({ kind: 'advisory', command, latestVersion: '2.2.0' })
+
+    const failing = await harness.instances.update('claude')
+    await waitFor(() => phase(failing.operationId, 'failed'), 10_000)
+    const failed = events.find((event) => event.type === 'operation' && event.data.operationId === failing.operationId && event.data.phase === 'failed')
+    expect(failed?.type === 'operation' && failed.data.phase === 'failed' && failed.data.error.message).toContain('EACCES: permission denied')
+
+    command = `node ${script} --latest`
     const checked = checks
     const started = await harness.instances.update('claude')
     expect(started).toMatchObject({ instanceId: 'claude', kind: 'update' })
     await waitFor(() => phase(started.operationId, 'completed'), 10_000)
     // The very executable the instance runs, with the command's arguments.
-    expect(spawned).toEqual([[process.execPath, script, '--latest']])
+    expect(spawned).toEqual([[process.execPath, script, '--fail'], [process.execPath, script, '--latest']])
     expect(readFileSync(marker, 'utf8')).toBe('--latest')
-    // Checked again afterwards, so a new version shows without a click on Check again.
+    // Checked again afterwards, so the new version shows without a click on Check again.
     await waitFor(() => checks > checked)
+    expect((await harness.instances.snapshots(device)).find((entry) => entry.instanceId === 'claude')?.update).toBeUndefined()
+    stops()
+    harness.stop()
+  })
 
-    command = `node ${script} --fail`
-    const failing = await harness.instances.update('claude')
-    await waitFor(() => phase(failing.operationId, 'failed'), 10_000)
-    const failed = events.find((event) => event.type === 'operation' && event.data.operationId === failing.operationId && event.data.phase === 'failed')
-    expect(failed?.type === 'operation' && failed.data.phase === 'failed' && failed.data.error.message).toContain('EACCES: permission denied')
+  it('an owner command that succeeds but leaves the version as it was fails: it updated another copy', async () => {
+    const fetchImpl = vi.fn(async () => response('2.2.0')) as unknown as typeof fetch
+    const dir = home()
+    const latest = new LatestVersionCache(dir, { fetchImpl })
+    await latest.refresh({ kind: 'npm', package: '@anthropic-ai/claude-code' })
+    const script = join(dir, 'update.js')
+    // Exits 0, as npm does after updating a copy under another prefix.
+    writeFileSync(script, 'process.exit(0)')
+    const base = adapterDriver(fake('claude'), { runtime: { managed: () => ({ path: process.execPath, version: '2.1.0' }), auth: async () => ({ state: 'signed_in' }) } })
+    const driver: HarnessDriver = { ...base, latestVersion: { kind: 'npm', package: '@anthropic-ai/claude-code' }, updateCommand: () => `node ${script}` }
+    const harness = testHarness({ drivers: [adapterDriver(pi()), driver, adapterDriver(fake('codex')), adapterDriver(fake('antigravity'))], instances: instances(), profileHome: dir, latest })
+    const events: HarnessGatewayEvent[] = []
+    harness.instances.subscribe((event) => events.push(event))
+    await harness.instances.snapshots(device)
+    const started = await harness.instances.update('claude')
+    const failed = () => events.find((event) => event.type === 'operation' && event.data.operationId === started.operationId && event.data.phase === 'failed')
+    await waitFor(() => Boolean(failed()), 10_000)
+    const event = failed()
+    expect(event?.type === 'operation' && event.data.phase === 'failed' && event.data.error.message).toMatch(/^Still 2\.1\.0 after /)
+    harness.stop()
+  })
+
+  it('two entries on one executable update it once: the second Update joins the first, and neither is checked while it is replaced', async () => {
+    const fetchImpl = vi.fn(async () => response('2.2.0')) as unknown as typeof fetch
+    const dir = home()
+    const latest = new LatestVersionCache(dir, { fetchImpl })
+    await latest.refresh({ kind: 'npm', package: '@anthropic-ai/claude-code' })
+    // The owner's updater waits until the test lets it finish, then records one run.
+    const runs = join(dir, 'runs.txt')
+    const go = join(dir, 'go')
+    const script = join(dir, 'update.js')
+    writeFileSync(script, `const fs = require('node:fs'); const wait = () => fs.existsSync(${JSON.stringify(go)}) ? fs.appendFileSync(${JSON.stringify(runs)}, 'run\\n') : setTimeout(wait, 20); wait()`)
+    let replacing = false
+    let checksWhileReplacing = 0
+    const held: boolean[] = []
+    const released: number[] = []
+    const base = adapterDriver(fake('claude'), {
+      runtime: {
+        managed: () => ({ path: process.execPath, version: existsSync(runs) ? '2.2.0' : '2.1.0' }),
+        auth: async () => {
+          if (replacing) checksWhileReplacing += 1
+          return { state: 'signed_in' }
+        },
+        holdExecutable: (on) => void held.push(on),
+        // How many holds came first: each entry is held before its processes are closed (Windows only).
+        releaseExecutable: async () => void released.push(held.length)
+      }
+    })
+    const driver: HarnessDriver = {
+      ...base,
+      multiInstance: true,
+      privateHome: true,
+      decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
+      latestVersion: { kind: 'npm', package: '@anthropic-ai/claude-code' },
+      updateCommand: () => `node ${script}`
+    }
+    const harness = testHarness({ drivers: [adapterDriver(pi()), driver, adapterDriver(fake('codex')), adapterDriver(fake('antigravity'))], instances: instances(), profileHome: dir, latest })
+    const { instanceId: second } = await harness.instances.add({ driver: 'claude', config: { displayName: 'Work' } })
+    const events: HarnessGatewayEvent[] = []
+    harness.instances.subscribe((event) => events.push(event))
+    let spawned = 0
+    const stops = observeHarnessSpawns((entry) => {
+      if (entry.purpose === 'update') spawned += 1
+    })
+    const phase = (operationId: string, wanted: string) =>
+      events.some((event) => event.type === 'operation' && event.data.operationId === operationId && event.data.phase === wanted)
+    const offered = (await harness.instances.snapshots(device)).filter((entry) => entry.update?.kind === 'advisory').map((entry) => entry.instanceId)
+    expect(offered.sort()).toEqual(['claude', second].sort())
+
+    const first = await harness.instances.update('claude')
+    // Both entries hold the executable once the command is about to replace it.
+    await waitFor(() => held.length === 2)
+    expect(held).toEqual([true, true])
+    replacing = true
+    // A check of the other entry meanwhile keeps what it found: the file may be missing mid-swap.
+    expect((await harness.instances.recheck(second)).binary?.path).toBe(process.execPath)
+    const joined = await harness.instances.update(second)
+    expect(joined).toMatchObject({ instanceId: second, kind: 'update' })
+    expect(checksWhileReplacing).toBe(0)
+    replacing = false
+    writeFileSync(go, '')
+    await waitFor(() => phase(first.operationId, 'completed') && phase(joined.operationId, 'completed'), 10_000)
+    expect(readFileSync(runs, 'utf8')).toBe('run\n')
+    expect(spawned).toBe(1)
+    expect(held).toEqual([true, true, false, false])
+    expect(released).toEqual(process.platform === 'win32' ? [2, 2] : [])
     stops()
     harness.stop()
   })

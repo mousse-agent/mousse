@@ -30,7 +30,7 @@ import { listingKey, listingServes } from '../../shared/providerInstances'
 import { useAppStore } from '../stores/appStore'
 import { useCommandBindings, useCommandOverlay, useCommands } from '../commands/commandRegistry'
 import { FloatingPortal, usePinnedPopover } from '../lib/floatingLayer'
-import { favoriteKey, useModelFavorites, type ModelFavoriteKey } from '../lib/modelFavorites'
+import { favoriteKey, useModelFavorites, type ModelFavoriteKey, type ModelFavorites } from '../lib/modelFavorites'
 import type { StatusDescription } from '../../shared/harness/status'
 import { formatBinding, type CommandId } from '../../shared/commands'
 
@@ -94,7 +94,16 @@ interface ModelFamilyMenuProps {
     rows?: (all: ModelPickTarget[]) => number
     footer?: (target: ModelPickTarget | undefined, all: ModelPickTarget[]) => ReactNode
   }
+  /**
+   * The other computer whose offer `providers` is, as it lists it (a bot of that computer's models): its own hidden
+   * models already left out there. This computer's entries, hidden models and favorites have nothing to do with it,
+   * even an entry of the same id, so none of them filters or marks it, there are no stars, and nothing is saved here.
+   */
+  offeredBy?: string
 }
+
+/** An offer of another computer: nothing of this computer's hides or stars its models. */
+const OFFERED_ELSEWHERE: ModelFavorites = { isFavorite: () => false, toggle: () => undefined, hiddenOf: () => undefined }
 
 interface FlatModelEntry {
   providerId: string
@@ -103,6 +112,8 @@ interface FlatModelEntry {
   listing: string
   /** The instance's name ("Claude Code 2"), with the model's maker for a multi-brand API. */
   providerLabel: string
+  /** The source a routing provider sends this model to (`openai` in `openai/o3`), shown after its name. */
+  upstream?: string
   /** The instance's name alone. */
   providerName: string
   /** The model's maker ("DeepSeek") where it is worth naming: a multi-brand API, and not the provider itself. */
@@ -122,6 +133,8 @@ interface FlatModelEntry {
   key: ModelFavoriteKey
   /** Every model of the family is an older one (`LlmModelOption.older`), folded behind "Show more". */
   older: boolean
+  /** The model a single request sends in its place (`TitleModelListing.runsAs`), for the row's tooltip. */
+  runsAs?: string
 }
 
 function getInitialVariantOptions(
@@ -238,11 +251,14 @@ function ProfileModelFamilyMenu({
   anchorRef,
   contentRef,
   closing = false,
-  runSettings
+  runSettings,
+  offeredBy
 }: ModelFamilyMenuProps) {
   // The menu mounts when it opens: local servers' lists are read again then (each at most every few seconds).
-  useEffect(() => refreshLocalModels(useProviderSnapshotsStore.getState().scopes.device?.snapshots), [])
-  const favorites = useModelFavorites()
+  // Another computer's offer is read there: this computer's local servers have nothing to do with it.
+  useEffect(() => { if (!offeredBy) refreshLocalModels(useProviderSnapshotsStore.getState().scopes.device?.snapshots) }, [offeredBy])
+  const localFavorites = useModelFavorites()
+  const favorites = offeredBy ? OFFERED_ELSEWHERE : localFavorites
   const { hiddenOf } = favorites
   const groupedProviders = useMemo(
     () => {
@@ -286,6 +302,7 @@ function ProfileModelFamilyMenu({
           listing: listingKey(provider),
           badge: badges.get(listingKey(provider)),
           olderIds: new Set(provider.models.filter((model) => model.older).map((model) => model.id)),
+          runsAs: new Map(provider.models.flatMap((model) => (model.title?.runsAs ? [[model.id, model.title.runsAs] as const] : []))),
           status: provider.status && provider.status.tone !== 'ready' ? provider.status.headline : undefined
         }
       })
@@ -309,12 +326,20 @@ function ProfileModelFamilyMenu({
           providerRank,
           familyRank: provider.familyRanks.get(family.familyId) ?? Number.MAX_SAFE_INTEGER,
           providerStatus: provider.status,
+          ...(() => {
+            const upstream = upstreamOf(family.variants.map((variant) => variant.id))
+            return upstream ? { upstream } : {}
+          })(),
           family,
           brandId: family.brandId,
           brandLabel: family.brandLabel,
           multiBrand: Boolean(provider.multiBrand),
           key: favoriteKey(provider.instanceId ?? provider.providerId, family.familyId),
-          older: family.variants.every((variant) => provider.olderIds.has(variant.id) || provider.olderIds.has(parseThinkingSuffixFromModelId(variant.id).baseId))
+          older: family.variants.every((variant) => provider.olderIds.has(variant.id) || provider.olderIds.has(parseThinkingSuffixFromModelId(variant.id).baseId)),
+          ...(() => {
+            const runsAs = family.variants.map((variant) => provider.runsAs.get(variant.id)).find(Boolean)
+            return runsAs ? { runsAs } : {}
+          })()
         })
       }
     })
@@ -674,17 +699,15 @@ function ProfileModelFamilyMenu({
     return portaled ? <FloatingPortal>{emptyShell}</FloatingPortal> : emptyShell
   }
   const unavailableQuery = searchQuery.trim().toLowerCase()
-  const matchingUnavailable = favoritesShown && !searching
+  const matchingUnavailable = (favoritesShown || railFilter !== null) && !searching
     ? []
     : (unavailableProviders ?? []).filter(({ label }) => label.toLowerCase().includes(unavailableQuery))
 
-  // Rows filtered to one single-maker provider drop the logo and provider line, which would only
-  // repeat the selected rail item on every row. A multi-brand API keeps them: the logo is the maker.
+  // Rows filtered to one provider drop the provider line, which would only repeat the selected rail item.
   const oneProvider =
     (railFilter !== null || railItems.length <= 1) &&
     filteredEntries.length > 0 &&
     filteredEntries.every((entry) => entry.listing === filteredEntries[0]!.listing)
-  const compactRows = oneProvider && filteredEntries.every((entry) => !entry.multiBrand)
 
   const renderEntry = (entry: FlatModelEntry, index: number) => {
     const selected = isEntrySelected(entry)
@@ -713,7 +736,7 @@ function ProfileModelFamilyMenu({
       <div
         key={entry.key}
         data-model-index={index}
-        className={`model-picker-row${compactRows ? ' compact' : ''}${!compactRows && !subtitle && !entry.providerStatus ? ' bare' : ''}${isActive ? ' active' : ''}${
+        className={`model-picker-row compact${isActive ? ' active' : ''}${
           isHighlighted ? ' highlighted' : ''
         }${selected ? ' selected' : ''}`}
         onMouseEnter={(event) => {
@@ -728,7 +751,7 @@ function ProfileModelFamilyMenu({
           id={`${idPrefix}-model-${index}`}
           aria-selected={selected}
           className="model-picker-row-main"
-          title={[entry.family.familyLabel, entry.providerLabel, entry.providerStatus].filter(Boolean).join(' · ')}
+          title={[entry.family.familyLabel, entry.providerLabel, entry.providerStatus, entry.runsAs ? `Runs as ${entry.runsAs}` : undefined].filter(Boolean).join(' · ')}
           onFocus={(event) => {
             setHighlightIndex(index)
             openVariantPanel(event.currentTarget.parentElement!)
@@ -738,12 +761,11 @@ function ProfileModelFamilyMenu({
             if (event.key === 'ArrowRight') enterRunSettings(event)
           }}
         >
-          {compactRows ? null : (
-            <span className="model-picker-row-icon">
-              <ProviderIcon providerId={entry.providerId} size={16} />
-              {entry.badge ? <span className="model-picker-instance-badge" aria-hidden="true">{entry.badge}</span> : null}
-            </span>
-          )}
+          {/* Every row carries its provider's logo, at the size of the name's line so rows stay one line high. */}
+          <span className="model-picker-row-icon">
+            <ProviderIcon providerId={entry.providerId} size={14} />
+            {entry.badge ? <span className="model-picker-instance-badge" aria-hidden="true">{entry.badge}</span> : null}
+          </span>
           <span className="model-picker-row-text">
             {/* Beside its own maker's logo (Claude Code's), the brand is not repeated ("Opus 5.5"); elsewhere it is named in full. */}
             <span className="model-picker-row-title-line">
@@ -752,6 +774,7 @@ function ProfileModelFamilyMenu({
               </span>
               <span className="model-picker-row-check" aria-hidden="true">{selected ? <Check size={14} /> : null}</span>
             </span>
+            {entry.upstream ? <span className="model-picker-row-upstream">{entry.upstream}</span> : null}
             {!subtitle && !entry.providerStatus ? null : (
               <span className="model-picker-row-subtitle">
                 {subtitle ? <span className="model-picker-row-provider">{subtitle}</span> : null}
@@ -763,7 +786,7 @@ function ProfileModelFamilyMenu({
             <ChevronRight size={12} className="model-picker-row-chevron" />
           ) : null}
         </button>
-        <button
+        {offeredBy ? null : <button
           type="button"
           className={`model-picker-star${isFavorite ? ' active' : ''}`}
           aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
@@ -771,7 +794,7 @@ function ProfileModelFamilyMenu({
           onClick={(event) => handleToggleFavorite(entry, event)}
         >
           <Star size={14} strokeWidth={2} fill={isFavorite ? 'currentColor' : 'none'} />
-        </button>
+        </button>}
         {shortcut ? (
           <span
             className="model-picker-shortcut"
@@ -812,8 +835,10 @@ function ProfileModelFamilyMenu({
         <div className="model-picker-main">
           {railItems.length > 1 ? (
             <div className="model-picker-rail" data-tooltip-placement="outside-left">
-              {favoritesToggle('model-picker-rail-item')}
-              <div className="model-picker-rail-sep" aria-hidden="true" />
+              {offeredBy ? null : <>
+                {favoritesToggle('model-picker-rail-item')}
+                <div className="model-picker-rail-sep" aria-hidden="true" />
+              </>}
               <div className="model-picker-rail-tabs" role="tablist" aria-label="Filter by provider">
                 {railItems.map((item) => (
                   <button
@@ -838,7 +863,7 @@ function ProfileModelFamilyMenu({
 
           <div className="model-picker-center">
             <div className="model-picker-search">
-              {railItems.length > 1 ? null : favoritesToggle('model-picker-favorites-toggle')}
+              {railItems.length > 1 || offeredBy ? null : favoritesToggle('model-picker-favorites-toggle')}
               <SettingsSearch
                 className="model-picker-search-field"
                 inputRef={searchInputRef}
@@ -995,6 +1020,21 @@ export function makerLabelOf(
 export function modelRowSubtitle(entry: { providerName: string; makerLabel?: string }, oneProvider: boolean): string | undefined {
   if (oneProvider) return entry.makerLabel
   return [entry.providerName, entry.makerLabel].filter(Boolean).join(' · ')
+}
+
+/**
+ * The upstream source a routing provider (OpenCode, Pi, an ACP agent, a gateway) sends a model to: the
+ * `source/` prefix its ids carry (`openai/o3` → `openai`). None when the ids carry no prefix (Claude,
+ * Codex) or their prefixes differ.
+ */
+export function upstreamOf(ids: readonly string[]): string | undefined {
+  const prefixes = new Set(ids.map((id) => {
+    const slash = id.indexOf('/')
+    return slash > 0 ? id.slice(0, slash) : ''
+  }))
+  if (prefixes.size !== 1) return undefined
+  const [prefix] = prefixes
+  return prefix || undefined
 }
 
 /** `open` with `listing` added: the same set when there is none or it is open already. */

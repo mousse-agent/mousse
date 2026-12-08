@@ -2,6 +2,7 @@ import type { BotAuthority } from '../../../shared/bots/personal/authority'
 import type { BotLane } from '../../../shared/bots/personal/definition'
 import type { BrowserRuntimePort } from '../../../shared/browser/runtime'
 import type { BindPolicy, ProviderSelection } from '../../../shared/harness/types'
+import type { ChatImageAttachment } from '../../../shared/types'
 import type { BrowserExecutionBinding } from '../../orchestrator/browser/binding'
 import type { BotTurnPayload } from '../../run/types'
 import type { ProviderMetrics } from '../../harness/adapter'
@@ -28,6 +29,8 @@ export interface BotTurnDispatcher {
   settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean }): void
   /** The bot's name when `threadId` is one of its threads: ordinary sends there are refused. */
   ownerOf(threadId: string): string | undefined
+  /** The chat thread (home) of the bot `threadId` is one of, if it is a bot's: its chat replies' events are filtered. */
+  homeOf?(threadId: string): string | undefined
 }
 
 export interface PreparedBotTurn {
@@ -35,6 +38,11 @@ export interface PreparedBotTurn {
   dispatchN: number
   /** The trigger's text, sent as the turn's user message. */
   prompt: string
+  /**
+   * Optional async loader for small owner-attached raster images on a chat turn: returns the images to send inline
+   * alongside the adjusted prompt text (keeping saved paths for tools/handoffs), or undefined when none are inlined.
+   */
+  inlineImages?(signal: AbortSignal): Promise<{ prompt: string; images: ChatImageAttachment[] } | undefined>
   /**
    * The bot's system text (who it is, its lane's rules, what its owner allows now): the turn's system prompt, which a
    * compaction keeps. Claude Code's is replaced by it; Codex takes it as developer instructions; Pi adds it to its own.
@@ -82,6 +90,11 @@ export interface PreparedBotTurn {
   lane?: BotLane
   /** The context pack (bot-context.md §5), frozen for the activation: placed in the turn's preamble. */
   preamble?: string
+  /**
+   * Whether the turn's conversation already holds this list of Mousse tools usable now (a later turn of a running chat
+   * epoch): the turn's preamble then leaves the list out. A list it does not hold is recorded as held for the next turn.
+   */
+  usableToolsHeld?(names: readonly string[]): boolean
   /** The bot's own browser, when its grant holds "use the browser": the turn's browser tools run on it. */
   browser?: BotTurnBrowser
   /**

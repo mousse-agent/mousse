@@ -151,7 +151,7 @@ describe('another computer’s lists over a real link', () => {
               (event) => event.type === 'activity' && event.threadId === t.qualified(thread.id)
             )
             .map((event) => event.data.state)
-        ).toEqual(['completed']),
+        ).toEqual(['waiting', 'completed']),
       { timeout: 20_000 }
     )
   }, 90_000)
@@ -265,23 +265,72 @@ describe('another computer’s lists over a real link', () => {
     expect(found.skipped).toBeUndefined()
   }, 90_000)
 
-  it('archives a thread of the other computer first, and leaves its permanent delete to that computer', async () => {
+  it('names its threads whose messages match for the sidebar filter, once each, beside the window’s other search', async () => {
+    const at = new Date().toISOString()
+    const message = (id: string, content: string) => ({ id, role: 'user', content, timestamp: at })
+    const thread = t.owner.threads.createThread('Quiet title elsewhere')
+    t.owner.threads.updateThreadMeta(thread.id, { startedAt: at } as never)
+    t.owner.threads.mutateThreadData(thread.id, () => ({
+      messages: [message('m1', 'the okapi retry'), message('m2', 'okapi retry again')] as never
+    }))
+    t.caller.threads.createThread('Okapi retry here')
+    // Both at once, as when the palette is open while the sidebar filter is typed in: neither replaces the other.
+    const [filter, palette] = await Promise.all([
+      t.dispatch('threads.search', { query: 'okapi retry', limit: 5000, perThread: true, others: true }),
+      t.dispatch('threads.search', { query: 'okapi retry', limit: 20 })
+    ])
+    // Only the other computer's matches, one hit for the thread however many of its messages hold the words.
+    expect(filter.results).toEqual([
+      expect.objectContaining({ threadId: t.qualified(thread.id), node: t.node, matchType: 'message' })
+    ])
+    expect(filter.skipped).toBeUndefined()
+    expect(palette.skipped).toBeUndefined()
+    expect(palette.results.map((result: { threadId: string }) => result.threadId)).toContain(t.qualified(thread.id))
+  }, 90_000)
+
+  it('finds the other computer’s threads by title for the composer’s # list, archived ones too, never by message, beside the palette’s search', async () => {
+    const at = new Date().toISOString()
+    const old = t.owner.threads.createThread('Pairing protocol notes')
+    t.owner.threads.updateThreadMeta(old.id, { startedAt: at } as never)
+    await t.dispatch('threads.archive', { threadId: t.qualified(old.id), archived: true })
+    const talky = t.owner.threads.createThread('Unrelated title')
+    t.owner.threads.updateThreadMeta(talky.id, { startedAt: at } as never)
+    t.owner.threads.mutateThreadData(talky.id, () => ({
+      messages: [{ id: 'm1', role: 'user', content: 'we talked about pairing here', timestamp: at }] as never
+    }))
+    // Both at once, as when the palette is open while `#` is typed: neither replaces the other.
+    const [tags, palette] = await Promise.all([
+      t.dispatch('threads.search', { query: 'pairing', limit: 40, titlesOnly: true }),
+      t.dispatch('threads.search', { query: 'pairing', limit: 20 })
+    ])
+    expect(tags.results).toEqual([
+      expect.objectContaining({ threadId: t.qualified(old.id), node: t.node, matchType: 'thread', archived: true })
+    ])
+    expect(tags.skipped).toBeUndefined()
+    expect(palette.results.map((result: { threadId: string }) => result.threadId)).toContain(t.qualified(talky.id))
+  }, 90_000)
+
+  it('archives a thread of the other computer first, then deletes it there for good', async () => {
     const thread = t.owner.threads.createThread('Archive me elsewhere')
     const threadId = t.qualified(thread.id)
     // Not archived: refused, with what to do first.
     await expect(t.dispatch('threads.delete', { threadId })).rejects.toThrow('Archive the thread before deleting it.')
     await t.dispatch('threads.archive', { threadId, archived: true })
     expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeTruthy()
-    // Archived: deleting for good is done on the computer that runs it, never from another one.
-    await expect(t.dispatch('threads.delete', { threadId })).rejects.toThrow('Delete the thread on the computer that runs it.')
     // The trash and restore steps of a delete are not methods anyone can call, here or there.
     await expect(t.dispatch('threads.trash', { threadId })).rejects.toThrow()
     await expect(t.dispatch('threads.restore', { threadId })).rejects.toThrow()
-    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeTruthy()
     expect(t.owner.threads.lifecycleStore.get(thread.id)?.state ?? 'active').toBe('active')
     // Unarchive is routed too: the thread is back where it was.
     await t.dispatch('threads.archive', { threadId, archived: false })
     expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
+    // Archived again, a window's confirmed delete removes it on the computer that runs it.
+    await t.dispatch('threads.archive', { threadId, archived: true })
+    await t.dispatch('threads.delete', { threadId, discard: true })
+    // It answers once the thread is in the trash there; that computer's storage cleanup removes it right after.
+    await t.owner.storageCleanup.deletesSettled()
+    expect(t.owner.threads.getThread(thread.id)).toBeUndefined()
+    expect(t.owner.threads.lifecycleStore.get(thread.id)?.state).toBe('purged')
   }, 90_000)
 
   it('archives and unarchives a thread here when a computer that runs an older Mousse calls threads.settle', async () => {

@@ -1,3 +1,4 @@
+import { checkoutLinkWithinPermission, readCheckoutLink } from '../../shared/projectCheckoutLink'
 import { isSourceControlProvider, type SourceControlProviderStatus, type SourceControlStatus, type SourceRepositoryList } from '../../shared/sourceControl'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
@@ -5,7 +6,8 @@ import { userAction, type UserAction } from '../git/gitPolicy'
 import type { GitHubAccount } from '../git/GitHubAccount'
 import { cloneHere, validBranch, type CloneHereResult } from './cloneHere'
 import { browseFolders, type FolderBrowseResult } from '../files/folderBrowse'
-import { projectSource, type ProjectSource } from './projectSource'
+import { projectSource, readProjectRemotes, type ProjectSource } from './projectSource'
+import { refreshProjectOrigin, withProjectOrigin } from './projectOrigin'
 
 const provider = (value: unknown) => {
   if (!isSourceControlProvider(value)) throw new DomainRpcError('invalid_params', 'provider must be github')
@@ -121,22 +123,27 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
     method: 'sourceControl.clone',
     scope: 'profile',
     validate: (params) => {
-      const raw = domainObject(params ?? {}, ['profileId', 'provider', 'repository', 'path', 'branch'])
+      const raw = domainObject(params ?? {}, ['profileId', 'provider', 'repository', 'path', 'branch', 'checkoutLink'])
       const repository = raw.repository
       if (typeof repository !== 'string' || !repository || repository.length > 512) throw new DomainRpcError('invalid_params', 'repository is required')
       const branch = validBranch(raw.branch)
-      return { provider: provider(raw.provider), repository, path: absolutePath(raw.path, 'path'), ...(branch ? { branch } : {}) }
+      const checkoutLink = readCheckoutLink(raw.checkoutLink)
+      if (raw.checkoutLink !== undefined && !checkoutLink) throw new DomainRpcError('invalid_params', 'Invalid checkout link')
+      return { provider: provider(raw.provider), repository, path: absolutePath(raw.path, 'path'), branch, checkoutLink }
     },
     handle: async (context: HandlerContext, params): Promise<CloneHereResult> => {
       const userRequested = requirePerson(context, 'Clone repository')
       const mms = context.mms
       const result = await cloneHere(params, {
         clone: (input, action) => mms.gitService.github.cloneRepository(input, action),
-        openProject: (path) => mms.projects.openProject(path),
-        homes: [mms.getProfileHomeDir(), mms.getHomeDir()]
+        openProject: (path) => mms.projects.openProject(path, checkoutLinkWithinPermission(params.checkoutLink, context.connection?.bridgeCaller?.maxPermissionMode)),
+        homes: [mms.getProfileHomeDir(), mms.getHomeDir()],
+        ...(context.connection?.bridgeCaller?.fullControl === true ? { fullControl: true } : {})
       }, userRequested)
+      // Read the actual checkout before the first reply or lists event. The requested name could have been redirected.
+      await refreshProjectOrigin(result.project, readProjectRemotes(result.project.path))
       context.emitEvent?.('projects.updated', { projects: mms.projects.listProjects() })
-      return result
+      return { ...result, project: withProjectOrigin(result.project) }
     }
   })
   // A project of this computer, to add to another one: its GitHub repository and branch, which a clone there takes.
@@ -148,10 +155,13 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
       if (typeof raw.projectId !== 'string' || !raw.projectId) throw new DomainRpcError('invalid_params', 'projectId is required')
       return { projectId: raw.projectId }
     },
-    handle: async (context: HandlerContext, params): Promise<ProjectSource> => {
+    handle: async (context: HandlerContext, params): Promise<ProjectSource & { repositoryOrigin?: string | null }> => {
       const project = context.mms.projects.getProject(params.projectId)
       if (!project) throw new DomainRpcError('not_found', 'That project is not on this computer.')
-      return await projectSource(project.path)
+      const remotes = readProjectRemotes(project.path)
+      const [source] = await Promise.all([projectSource(project.path, undefined, remotes), refreshProjectOrigin(project, remotes)])
+      const { repositoryOrigin } = withProjectOrigin(project)
+      return { ...source, ...(repositoryOrigin !== undefined ? { repositoryOrigin } : {}) }
     }
   })
   // Where a clone from another computer goes: the folders of this computer, by name, to pick one by browsing.
@@ -163,6 +173,9 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
       return { path: raw.path === undefined ? undefined : absolutePath(raw.path, 'path') }
     },
     handle: async (context: HandlerContext, params): Promise<FolderBrowseResult> =>
-      await browseFolders(params.path, { homes: [context.mms.getProfileHomeDir(), context.mms.getHomeDir()] })
+      await browseFolders(params.path, {
+        homes: [context.mms.getProfileHomeDir(), context.mms.getHomeDir()],
+        ...(context.connection?.bridgeCaller?.fullControl === true ? { fullControl: true } : {})
+      })
   })
 }

@@ -1,10 +1,17 @@
+import type { PictureInfo } from '../../shared/pictureInfo'
+import type { BotChatGrantView, BotGrantApi, BotOfferApi } from '../../shared/bots/personal/offers'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../shared/bots/personal/chat'
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { BotMemoryEntry, BotMemoryListing } from '../../shared/bots/personal/memory'
 import type { BotModelPick, BotModelSlots, BotSchedule } from '../../shared/bots/personal/definition'
-import type { BotChatAttachment, BotsPersonalV2EventData, BotsPersonalV2Method, BotsPersonalV2Params, BotsPersonalV2Result } from '../../shared/bots/personal/methods'
+import type { BotTalkUsageEvent } from '../../shared/bots/personal/talkUsage'
+import type { BotAskAnswer, BotChatAttachment, BotComputerChoice, BotElsewhereComputer, BotReplyEvent, BotsElsewhereApi, BotsElsewhereMethod, BotsPersonalV2EventData, BotsPersonalV2Method, BotsPersonalV2Params, BotsPersonalV2Result, BotWebPicturePiece } from '../../shared/bots/personal/methods'
+import type { BotTransferResult } from '../../shared/bots/personal/transfer'
 import type { PlatformRequestApi } from '../../shared/platform'
 import type { BotDeviceAccess, BotDevicesView, NewBotAccess } from '../../shared/bots/personal/deviceAccess'
+import type { BotMark, BotMarksApi, BotMarksByRef } from '../../shared/bots/personal/marks'
+import type { NewBotSandbox } from '../../shared/bots/personal/sandbox'
+import type { SecformExpiry, SecformValue, SecretShareView } from '../../shared/secform'
 
 /**
  * The Bot UI's methods (`bots.personal.v2`, Bot Phase 1 §5.11) over the host's profile-bound
@@ -13,12 +20,46 @@ import type { BotDeviceAccess, BotDevicesView, NewBotAccess } from '../../shared
 export interface PersonalBotsClient {
   list(): Promise<BotSummary[]>
   /**
+   * The bots of the owner's other computers, as this computer lists them (`bots.remote.list`): qualified ids, each with
+   * the computer it lives on (`lives`). Read from what this computer keeps; never waits on another one.
+   */
+  remoteList(): Promise<BotsElsewhereApi['bots.remote.list']['result']>
+  /** Moves a personal bot from its current computer to `targetNode` (`'this_computer'` or another computer's node id). */
+  transfer(botId: string, targetNode: string): Promise<BotTransferResult>
+  /** This window shows (or no longer shows) the chat of a bot of another computer: its chat streams here while it does. */
+  focus(botId: string, focused: boolean): Promise<void>
+  /**
+   * A file a bot of another computer's chat shows, by its place in that bot's files folder: its copy on this computer
+   * (`bots.remote.file`), read from there when there is none or it changed. `hash`: the content hash its message gives;
+   * a copy here with those bytes is answered without asking that computer. `width`: a picture to show in a box that
+   * many device pixels wide: its copy drawn that wide, when that computer draws one. `messageId`: the message the file
+   * is opened from; a copy read for another message is read again unless that computer says its bytes are the same.
+   * An older service, which refuses it, is asked without it.
+   */
+  remoteFile(botId: string, path: string, hash?: string, width?: number, messageId?: string): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
+  /**
+   * A picture from the web a message of a bot of another computer shows, by the content hash that message gives: its
+   * copy on this computer (`bots.remote.webPicture`), read from the bot's computer when there is none. An older service
+   * lacks it and rejects.
+   */
+  remoteWebPicture(botId: string, messageId: string, src: string, hash?: string, width?: number): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
+  /**
+   * A piece of a picture from the web a message of the bot shows (`bots.chat.webPicture`), fetched and kept by the
+   * bot's computer; a qualified id reads it from there. An older service lacks it and rejects.
+   */
+  webPicture(botId: string, messageId: string, src: string, offset: number, width?: number): Promise<BotWebPicturePiece>
+  /** What this computer marks on the bots it lists (pin, hide, mute, marked unread), by bot ref. An older service lacks it. */
+  marks(): Promise<BotMarksByRef>
+  /** Sets or clears one mark on one bot, on this computer only; every bot's marks as they are now. */
+  setMark(botId: string, mark: BotMark, on: boolean): Promise<BotMarksByRef>
+  /**
    * `slots`: the rows picked on New bot (#673), all four, sent only to a service whose choices carry `providers`;
    * `model`: one model on every row (the single picker of an older service). An older service refuses the keys.
    * `image`: the Images row (#1088), sent only to a service whose choices carry `imageProviders`. `access`: the Devices
-   * row, sent only to a service whose choices carry `reachOnCreate`.
+   * step (this computer alone when it is not shown), sent only to a service whose choices carry `reachOnCreate`.
+   * `node`: made on that other computer (New bot's "Lives on"); its answer names the bot by a qualified id.
    */
-  create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess }): Promise<BotSummary>
+  create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string }): Promise<BotSummary>
   get(botId: string): Promise<BotDetail>
   /** `description`: the bot's prompt, as the owner edits it in About; null resets it. An older service refuses it. */
   update(botId: string, change: { name?: string; look?: BotLook; description?: string | null }): Promise<BotSummary>
@@ -27,20 +68,22 @@ export interface PersonalBotsClient {
   /** Archives the bot now; its chat and memory are erased at `purgeAt`. */
   remove(botId: string): Promise<{ purgeAt: string }>
   messages(botId: string, page?: { beforeSeq?: number; limit?: number }): Promise<BotsPersonalV2Result<'bots.chat.list'>>
-  send(botId: string, text: string, clientRequestId: string, attachments?: BotChatAttachment[], replyTo?: string): Promise<BotChatMessage>
+  send(botId: string, text: string, clientRequestId: string, attachments?: BotChatAttachment[], replyTo?: string, options?: { spoken?: true }): Promise<BotChatMessage>
   stop(botId: string): Promise<void>
   /** Stops one piece of work; the chat goes on. */
   stopWork(botId: string, workId: string): Promise<void>
   markRead(botId: string, seq: number): Promise<void>
   /** The owner's reaction on one of the bot's messages: an emoji, or `null` to remove it. The message as it is now. */
   react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
-  answer(botId: string, askId: string, answer: 'allow' | 'not_now'): Promise<BotChatMessage>
+  answer(botId: string, askId: string, answer: BotAskAnswer): Promise<BotChatMessage>
   snoozeReminder(botId: string, messageId: string, choice: import('../../shared/bots/personal/chat').BotSnoozeChoice): Promise<BotsPersonalV2Result<'bots.reminders.snooze'>>
   /**
    * The owner taps one of a question's answers: their reply, and the question's bubble as it is now. An older service
    * lacks it and rejects; the owner answers with Reply there.
    */
-  answerAction(actionId: string, digest: string, answer: 'send' | 'not_now'): Promise<BotsPersonalV2Result<'bots.actions.answer'>>
+  answerAction(botId: string, actionId: string, digest: string, answer: 'send' | 'not_now'): Promise<BotsPersonalV2Result<'bots.actions.answer'>>
+  /** The owner's Continue or Stop on what the bot holds past the limit between bots, by its batch (`BotSummary.chainHold`). */
+  answerChainHold(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<BotsPersonalV2Result<'bots.chainHold.answer'>>
   answerQuestion(botId: string, questionId: string, choice: string, clientRequestId: string): Promise<BotsPersonalV2Result<'bots.questions.answer'>>
   setPermission(botId: string, permissionId: string, enabled: boolean): Promise<BotDetail>
   revokePermission(botId: string, permissionId: string): Promise<BotDetail>
@@ -64,8 +107,13 @@ export interface PersonalBotsClient {
   wipeMemory(botId: string, keep?: 'saved'): Promise<{ forgotten: number }>
   /** A fresh start: chat, memory, schedules and reminders go; name, look, permissions and models stay. */
   reset(botId: string): Promise<BotSummary>
-  /** What New bot's Runs on line offers before the bot exists; an older service lacks it and rejects. */
-  modelChoices(): Promise<BotsPersonalV2Result<'bots.model.choices'>>
+  /** Saves the bot's face picture (a PNG in base64) drawn from `key`. Only a service whose summaries carry `facePicture` has it. */
+  saveFacePicture(botId: string, key: string, png: string): Promise<{ path: string }>
+  /**
+   * What New bot's Runs on line offers before the bot exists; an older service lacks it and rejects. `node`: what that
+   * other computer offers, for a bot made there ("Lives on").
+   */
+  modelChoices(node?: string): Promise<BotsPersonalV2Result<'bots.model.choices'>>
   removeSchedule(botId: string, scheduleId: string): Promise<BotDetail>
   /** Cancels a waiting reminder; it never fires. */
   cancelReminder(botId: string, reminderId: string): Promise<BotDetail>
@@ -78,32 +126,113 @@ export interface PersonalBotsClient {
   editMemory(botId: string, ref: string, text: string): Promise<BotMemoryEntry>
   /** Which of the owner's devices reach the bot, and the devices to pick from. An older service lacks it and rejects. */
   devices(botId: string): Promise<BotDevicesView>
-  /** Saves which devices reach the bot; only this computer's window and command line may. */
-  setDevices(botId: string, access: BotDeviceAccess): Promise<BotDevicesView>
+  /**
+   * Saves which devices reach the bot; only this computer's window and command line may. `closeOffers`: Make private of a
+   * bot of another computer, which takes no offered messages there either (when that computer takes the word).
+   */
+  setDevices(botId: string, access: BotDeviceAccess, closeOffers?: boolean): Promise<BotDevicesView>
+  /** Opens or closes a bot of this computer to offered messages (About; Make private closes it). An older service rejects. */
+  setOffers(botId: string, open: boolean): Promise<BotDevicesView>
+  /** Send on a message a bot of another computer offered for a bot here (issue #2490): a person at this window only. */
+  offerSend(input: BotOfferApi['bots.remote.offerSend']['params']): Promise<BotOfferApi['bots.remote.offerSend']['result']>
+  /** The bots here an offered message may go to, and which offers of that bot's chat are kept here. */
+  offerState(botId: string, offerIds: string[]): Promise<BotOfferApi['bots.remote.offerState']['result']>
+  /** Allow for this chat: what that bot of another computer offers `recipients` is sent here with no Send (issue #2490). */
+  grantOpen(botId: string, recipients: string[]): Promise<BotChatGrantView>
+  /** End access: the chat's grant, opened in this window, ends. */
+  grantEnd(botId: string): Promise<BotChatGrantView>
+  /** The chat's grant as this window sees it. */
+  grantState(botId: string): Promise<BotChatGrantView>
+  /** The Mousse-written part of the bot's chat system text, and whether the owner's edit stands in for it. */
+  systemInstructions(botId: string): Promise<BotsPersonalV2Result<'bots.systemInstructions.get'>>
+  /** Keeps the owner's edit of it, or (null) goes back to Mousse's text. */
+  setSystemInstructions(botId: string, text: string | null): Promise<BotsPersonalV2Result<'bots.systemInstructions.set'>>
+  /** The bot's command sandbox setting and what its commands run with now; `recheck` starts the sandbox again first. */
+  sandbox(botId: string, recheck?: boolean): Promise<BotsPersonalV2Result<'bots.sandbox.get'>>
+  /** Changes the sandbox or network switch (a Mousse window only). */
+  setSandbox(botId: string, change: Omit<BotsPersonalV2Params<'bots.sandbox.set'>, 'botId'>): Promise<BotsPersonalV2Result<'bots.sandbox.set'>>
+  /** The command that adds what the sandbox misses on the bot's computer, for a terminal there. */
+  sandboxInstall(botId: string, entry?: string): Promise<BotsPersonalV2Result<'bots.sandbox.install'>>
+  /** The bot's file access on its computer, and what its commands reach (Sandbox settings → Files). */
+  fileAccess(botId: string): Promise<BotsPersonalV2Result<'bots.fileAccess.get'>>
+  /** The owner's change of the bot's file access, or their answer to a folder ask's card (`askId`). */
+  setFileAccess(botId: string, change: BotsPersonalV2Params<'bots.fileAccess.set'>['change'], expectedRevision: number, askId?: string): Promise<BotsPersonalV2Result<'bots.fileAccess.set'>>
+  /** A kept background command's Allow once or Keep allowing (`BotSandboxCard.launch`). */
+  sandboxLaunch(botId: string, launchId: string, answer: BotsPersonalV2Params<'bots.sandbox.launch'>['answer'], expectedRevision: number): Promise<BotsPersonalV2Result<'bots.sandbox.launch'>>
+  /** Opens a server of the bot's sandbox to the owner, or closes one; `askId`: the server ask it answers. */
+  sandboxForward(botId: string, change: BotsPersonalV2Params<'bots.sandbox.forward'>['change'], expectedRevision: number, askId?: string): Promise<BotsPersonalV2Result<'bots.sandbox.forward'>>
+  /**
+   * `/secform`'s Save securely for a bot, here or of another computer (over the encrypted link, by its qualified id): the
+   * values are sent once, apart from their names, to that computer's secret store; the chip's view comes back, names only.
+   */
+  shareSecrets(botId: string, input: { fields: SecformValue[]; expiry: SecformExpiry; singleUse: boolean }): Promise<SecretShareView>
+  /** The chips of what was shared with the bot. */
+  secretShares(botId: string): Promise<SecretShareView[]>
+  /** Revoke on a chip. */
+  revokeSecretShare(botId: string, shareId: string): Promise<SecretShareView>
 }
 
 export function createPersonalBotsClient(transport: PlatformRequestApi): PersonalBotsClient {
   const call = <M extends BotsPersonalV2Method>(method: M, params: BotsPersonalV2Params<M>) =>
     transport.request<BotsPersonalV2Result<M>>(method, params)
+  const elsewhere = <M extends BotsElsewhereMethod>(method: M, params: BotsElsewhereApi[M]['params']) =>
+    transport.request<BotsElsewhereApi[M]['result']>(method, params)
   return {
     list: async () => (await call('bots.personal.list', {})).bots,
-    create: async ({ look, name, description, clientRequestId, model, slots, image, access }) =>
-      (await call('bots.create', { look, description, clientRequestId, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}) })).bot,
+    remoteList: () => elsewhere('bots.remote.list', {}),
+    transfer: (botId, targetNode) => elsewhere('bots.transfer', { botId, targetNode }),
+    focus: async (botId, focused) => { await elsewhere('bots.focus', { botId, focused }) },
+    remoteFile: async (botId, path, hash, width, messageId) => {
+      const params = { botId, path, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }
+      if (!messageId) return elsewhere('bots.remote.file', params)
+      try {
+        return await elsewhere('bots.remote.file', { ...params, messageId })
+      } catch (error) {
+        // An older service refuses the key: it compares the copy by its size and first page, as before.
+        if ((error as { code?: unknown } | null)?.code !== 'invalid_params' || !/messageId is not allowed/.test(String((error as { message?: unknown }).message))) throw error
+        return elsewhere('bots.remote.file', params)
+      }
+    },
+    remoteWebPicture: (botId, messageId, src, hash, width) => elsewhere('bots.remote.webPicture', { botId, messageId, src, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }),
+    webPicture: (botId, messageId, src, offset, width) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}), ...(width ? { width } : {}) }),
+    marks: async () => (await transport.request<BotMarksApi['bots.marks.list']['result']>('bots.marks.list', {})).marks,
+    setMark: async (botId, mark, on) => (await transport.request<BotMarksApi['bots.marks.set']['result']>('bots.marks.set', { botId, mark, on })).marks,
+    create: async ({ look, name, description, clientRequestId, model, slots, image, access, sandbox, node }) =>
+      (await call('bots.create', { look, description, clientRequestId, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(sandbox ? { sandbox } : {}), ...(node ? { node } : {}) })).bot,
     get: (botId) => call('bots.get', { botId }),
+    systemInstructions: (botId) => call('bots.systemInstructions.get', { botId }),
+    setSystemInstructions: (botId, text) => call('bots.systemInstructions.set', { botId, text }),
+    sandbox: (botId, recheck) => call('bots.sandbox.get', { botId, ...(recheck ? { recheck: true } : {}) }),
+    setSandbox: (botId, change) => call('bots.sandbox.set', { botId, ...change }),
+    sandboxInstall: (botId, entry) => call('bots.sandbox.install', { botId, ...(entry !== undefined ? { entry } : {}) }),
+    fileAccess: (botId) => call('bots.fileAccess.get', { botId }),
+    setFileAccess: (botId, change, expectedRevision, askId) => call('bots.fileAccess.set', { botId, change, expectedRevision, ...(askId !== undefined ? { askId } : {}) }),
+    sandboxLaunch: (botId, launchId, answer, expectedRevision) => call('bots.sandbox.launch', { botId, launchId, answer, expectedRevision }),
+    sandboxForward: (botId, change, expectedRevision, askId) => call('bots.sandbox.forward', { botId, change, expectedRevision, ...(askId !== undefined ? { askId } : {}) }),
+    shareSecrets: async (botId, { fields, expiry, singleUse }) => (await call('bots.secrets.share', {
+      botId,
+      fields: fields.map(({ name, label }) => ({ name, ...(label ? { label } : {}) })),
+      values: fields.map((field) => field.value),
+      expiry,
+      ...(singleUse ? { singleUse: true } : {})
+    })).share,
+    secretShares: async (botId) => (await call('bots.secrets.list', { botId })).shares,
+    revokeSecretShare: async (botId, shareId) => (await call('bots.secrets.revoke', { botId, shareId })).share,
     update: async (botId, change) => (await call('bots.update', { botId, ...change })).bot,
     pause: async (botId) => (await call('bots.personal.pause', { botId })).bot,
     resume: async (botId) => (await call('bots.personal.resume', { botId })).bot,
     remove: (botId) => call('bots.delete', { botId }),
     messages: (botId, page = {}) => call('bots.chat.list', { botId, ...page }),
-    send: async (botId, text, clientRequestId, attachments, replyTo) =>
-      (await call('bots.chat.send', { botId, text, clientRequestId, ...(attachments?.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}) })).message,
+    send: async (botId, text, clientRequestId, attachments, replyTo, options) =>
+      (await call('bots.chat.send', { botId, text, clientRequestId, ...(attachments?.length ? { attachments } : {}), ...(replyTo ? { replyTo } : {}), ...(options?.spoken ? { spoken: true } : {}) })).message,
     stop: async (botId) => { await call('bots.chat.stop', { botId }) },
     stopWork: async (botId, workId) => { await call('bots.work.stop', { botId, workId }) },
     markRead: async (botId, seq) => { await call('bots.chat.markRead', { botId, seq }) },
     react: async (botId, messageId, emoji) => (await call('bots.chat.react', { botId, messageId, emoji })).message,
     answer: async (botId, askId, answer) => (await call('bots.asks.answer', { botId, askId, answer })).message,
     snoozeReminder: (botId, messageId, choice) => call('bots.reminders.snooze', { botId, messageId, choice }),
-    answerAction: (actionId, digest, answer) => call('bots.actions.answer', { actionId, digest, answer }),
+    answerAction: (botId, actionId, digest, answer) => call('bots.actions.answer', { botId, actionId, digest, answer }),
+    answerChainHold: (botId, holdId, answer) => call('bots.chainHold.answer', { botId, holdId, answer }),
     answerQuestion: (botId, questionId, choice, clientRequestId) => call('bots.questions.answer', { botId, questionId, choice, clientRequestId }),
     setPermission: (botId, permissionId, enabled) => call('bots.permissions.set', { botId, permissionId, enabled }),
     revokePermission: (botId, permissionId) => call('bots.permissions.revoke', { botId, permissionId }),
@@ -117,7 +246,8 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     clearChat: async (botId) => { await call('bots.chat.clear', { botId }) },
     wipeMemory: (botId, keep) => call('bots.memory.wipe', { botId, ...(keep ? { keep } : {}) }),
     reset: async (botId) => (await call('bots.reset', { botId })).bot,
-    modelChoices: () => call('bots.model.choices', {}),
+    saveFacePicture: (botId, key, png) => call('bots.facePicture.save', { botId, key, png }),
+    modelChoices: (node) => call('bots.model.choices', node ? { node } : {}),
     removeSchedule: (botId, scheduleId) => call('bots.schedules.remove', { botId, scheduleId }),
     cancelReminder: (botId, reminderId) => call('bots.reminders.cancel', { botId, reminderId }),
     exportMemory: (botId, dir) => call('bots.memory.export', { botId, dir }),
@@ -125,14 +255,29 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     forgetMemory: async (botId, id) => { await call('bots.memory.forget', { botId, id }) },
     editMemory: async (botId, ref, text) => (await call('bots.memory.edit', { botId, id: ref, text })).entry,
     devices: (botId) => transport.request<BotDevicesView>('bots.devices.get', { botId }),
-    setDevices: (botId, access) => transport.request<BotDevicesView>('bots.devices.set', { botId, access })
+    setDevices: (botId, access, closeOffers) => transport.request<BotDevicesView>('bots.devices.set', { botId, access, ...(closeOffers ? { offers: false } : {}) }),
+    setOffers: (botId, open) => transport.request<BotDevicesView>('bots.devices.offers', { botId, open }),
+    offerSend: (input) => transport.request<BotOfferApi['bots.remote.offerSend']['result']>('bots.remote.offerSend', input),
+    offerState: (botId, offerIds) => transport.request<BotOfferApi['bots.remote.offerState']['result']>('bots.remote.offerState', { botId, offerIds }),
+    grantOpen: async (botId, recipients) => (await transport.request<BotGrantApi['bots.remote.grantOpen']['result']>('bots.remote.grantOpen', { botId, recipients })).grant,
+    grantEnd: async (botId) => (await transport.request<BotGrantApi['bots.remote.grantEnd']['result']>('bots.remote.grantEnd', { botId })).grant,
+    grantState: async (botId) => (await transport.request<BotGrantApi['bots.remote.grantState']['result']>('bots.remote.grantState', { botId })).grant
   }
 }
 
-/** The preload's bot group: the events it forwards (`bots:changed`, `bots:message`, `bots:activity`) and a file's path. */
+/** The preload's bot group: the events it forwards (`bots:changed`, `bots:message`, `bots:activity`, `bots:reply`, `bots:usage`) and a file's path. */
 export interface PersonalBotsEvents {
-  /** `reread`: the window's service connection was opened again; chats it holds may have missed rows. */
-  onChanged?(cb: (event: { botId?: string; reread?: boolean }) => void): () => void
+  /**
+   * `reread`: the window's service connection was opened again, so chats it holds may have missed rows; with `botId`,
+   * that one bot's chat stream opened again (a bot of another computer). `remote`: the other computers' bots changed.
+   */
+  /** `marks`: only what this computer marks on bots changed (`bots.marks.set`, from any of its windows). */
+  /** `grant`: only that chat's grant ("Allow for this chat") opened or ended; its bot's qualified id. */
+  onChanged?(cb: (event: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean; grant?: string }) => void): () => void
+  /** A bot of another computer writing its reply, while this window shows its chat. */
+  onReply?(cb: (event: BotReplyEvent) => void): () => void
+  /** The usage of the provider a bot of another computer talks on, while this window shows its chat. */
+  onUsage?(cb: (event: BotTalkUsageEvent) => void): () => void
   onMessage?(cb: (event: BotsPersonalV2EventData['bots.message']) => void): () => void
   onActivity?(cb: (event: { botId: string; activationId: string; chip: BotChip | null; status?: string }) => void): () => void
   /** A composer file's path on this computer (see `attachmentPath`). */
@@ -153,8 +298,13 @@ export function attachmentPath(file: File): Promise<string> {
   return bridge.attachmentPath ? bridge.attachmentPath(file) : Promise.reject(new Error('Restart Mousse to attach files to a bot message.'))
 }
 
-/** The plain message of a failed request (RPC errors carry a code and a message). */
+/**
+ * The plain message of a failed request (RPC errors carry a code and a message). A refusal that crossed from another
+ * computer can arrive with only its code's general wording; its `details.reason` says what it was, so that is shown.
+ */
 export function errorText(cause: unknown): string {
+  const reason = (cause as { details?: { reason?: unknown } } | null)?.details?.reason
+  if (reason === 'svg') return 'SVG files can’t be sent to another computer.'
   if (cause && typeof cause === 'object' && 'message' in cause) return String((cause as { message: unknown }).message)
   return String(cause)
 }

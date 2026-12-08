@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react'
 import { FROSTED_COMPOSER_RANGES, type ChatWidth, type FrostedComposerSlider, type MousseSettings, type MousseSettingsUpdate, type TurnChangedFilesMode } from '../../../shared/settings'
 import { Select, type SelectOption } from '../ui/Select'
 import { SettingsGroup, SettingsRow, Switch } from './SettingsRow'
-import { MessageSquare, MessagesSquare } from '../../lib/icons'
+import { MessageSquare, MessagesSquare, PanelRightOpen } from '../../lib/icons'
 
 const CHAT_WIDTH_OPTIONS: readonly SelectOption<ChatWidth>[] = [
   { value: 'normal', label: 'Normal' },
@@ -150,6 +150,31 @@ export function ChatSettings({ settings, onUpdate, onPreviewFrostedComposer, onC
             />
           )
         })}
+      </SettingsGroup>
+
+      <SettingsGroup title="Side panel" icon={PanelRightOpen} anchor="chat-side-panel">
+        <SettingsRow
+          title="Open bot threads beside the chat"
+          anchor="chat-bot-threads-side-panel"
+          control={
+            <Switch
+              label="Open bot threads beside the chat"
+              checked={appearance.openBotThreadsInSidePanel}
+              onChange={(openBotThreadsInSidePanel) => void onUpdate({ appearance: { ...appearance, openBotThreadsInSidePanel } })}
+            />
+          }
+        />
+        <SettingsRow
+          title="Open subagents beside the thread"
+          anchor="chat-subagents-side-panel"
+          control={
+            <Switch
+              label="Open subagents beside the thread"
+              checked={appearance.openSubagentsInSidePanel}
+              onChange={(openSubagentsInSidePanel) => void onUpdate({ appearance: { ...appearance, openSubagentsInSidePanel } })}
+            />
+          }
+        />
       </SettingsGroup>
     </section>
   )

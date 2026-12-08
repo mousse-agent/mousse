@@ -23,7 +23,17 @@ export interface AskText {
 export const THREADS_TEXT: AskText = {
   title: 'use your threads',
   note: 'Threads it starts run with full access on this computer.',
-  tip: 'It can read your threads, their queues and their Git status and diffs, here and on your other computers that let agents work there. When you ask it in its chat, or in work you gave it, it can start new threads, message, steer or stop them, change what waits in their queues, fork one and hand a fork\'s work back, and archive or unarchive them. A thread it starts runs commands and changes files without asking; a message it sends runs in that thread\'s own mode. It answers the questions and approvals of the threads it starts. In other threads it answers an approval only while you let agents answer approvals on other threads, and never a question.'
+  tip: 'It can read your threads, their queues and their Git status and diffs, here and on your other computers that let agents work there. When you ask it in its chat, or in work you gave it, it can start new threads, message, steer or stop them, change what waits in their queues, fork one and hand a fork\'s work back, and archive or unarchive them. A thread it starts runs commands and changes files without asking; a message it sends runs in that thread\'s own mode. It answers the questions and approvals of the threads it starts, and of your other threads it reaches; its answers are labelled as its own.'
+}
+
+/**
+ * "Create and turn on automations" (`automation_enable`): what the card and About say. The line names what matters most,
+ * that what it turns on runs without the owner's Turn on, in their permission mode.
+ */
+export const AUTOMATION_ENABLE_TEXT: AskText = {
+  title: 'create and turn on automations',
+  note: 'They run without you pressing Turn on, within the permissions you hold.',
+  tip: "It can turn on the automation drafts it wrote, or write one and turn it on at once, as if you pressed Turn on: each runs on its schedule in your permission mode, until you pause or delete it in Automations. Another bot's message never makes it do so. Without this it writes drafts you turn on yourself."
 }
 
 /** Tools by name, as a card says them after "wants to". */
@@ -33,7 +43,8 @@ const TOOL_TEXT: Record<string, AskText> = {
   search: { title: 'search in files', note: 'In its files folder.' },
   edit: { title: 'edit files', note: 'In its files folder.' },
   write: { title: 'create files', note: 'In its files folder.' },
-  shell: { title: 'run commands', note: 'Any command, started in its files folder. Commands can reach other files on this computer.' },
+  shell: { title: 'run commands', note: 'Ordinary commands run; ones that delete, overwrite or change the system wait for your OK.', tip: 'Commands start in its files folder and can reach other files on this computer. Deleting, moving or overwriting outside its folders, force-pushing, system and registry changes, running as administrator, uninstalling and stopping processes each ask you first.' },
+  shell_full: { title: 'run full commands', note: 'Any command without asking you, destructive ones too.' },
   web_search: { title: 'search the web', note: 'It sees search results, not your files.' },
   web_fetch: { title: 'read web pages', note: 'It sees the pages, not your files.' },
   browser: { title: 'use the browser', note: 'Its own browser, apart from your tabs. It can open pages, click and type. Sites you sign in to there stay signed in for it.' },
@@ -43,20 +54,22 @@ const TOOL_TEXT: Record<string, AskText> = {
     tip: "It can read app windows, click, type and run steps in apps on this computer through Cua Driver, as a thread's agent can, in its work (never in the chat itself). Threads it starts get it too. Settings → Computer use can still turn it off for everyone."
   },
   threads: THREADS_TEXT,
+  automation_enable: AUTOMATION_ENABLE_TEXT,
   // The bot's own tools: a bot made before one of them existed has none of it in its grant, so its first use asks.
   bot_schedule_add: { title: 'run on a schedule', note: '' },
   bot_schedule_remove: { title: 'remove its schedules', note: '' },
   bot_schedule_list: { title: 'see its schedules', note: '' },
-  set_profile: { title: 'change its name or description', note: '' },
+  set_profile: { title: 'change its name, description or look', note: '' },
   set_depth: { title: 'change how long it thinks', note: '' },
   use_model: { title: 'switch its model', note: '' },
-  escalate: { title: 'ask you for permissions', note: '' },
+  permission_ask: { title: 'ask you for permissions', note: '' },
   run_report: { title: 'report on its automation runs', note: '' },
   memory_search: { title: 'search its memory', note: '' },
   memory_read: { title: 'read its memory', note: '' },
   memory_list: { title: 'list its memory', note: '' },
   memory_save: { title: 'save to its memory', note: '' },
   memory_forget: { title: 'forget things in its memory', note: '' },
+  asks_save: { title: 'save what you asked for', note: '' },
   item_save: { title: 'keep its list of what you asked for', note: '' },
   item_list: { title: 'read its list of what you asked for', note: '' }
 }
@@ -107,9 +120,13 @@ function budgetText(key: string, amount: number | undefined, budget: BotBudget |
 }
 
 /** `request` in plain words. `budget`, the bot's current limits, turns a limit ask into its new total. */
-export function askText(request: BotAskRequest, options: { budget?: BotBudget } = {}): AskText {
+export function askText(request: BotAskRequest, options: { budget?: BotBudget; computer?: string } = {}): AskText {
   if (isSpecialAsk(request)) return request.ask === 'export_memory' ? { title: 'save its memory to a folder', note: 'You pick the folder. Nothing else changes.' } : { title: 'allow this request', note: 'This request grants no tools.' }
   if ('path' in request) return OLD_FILES_TEXT
+  // A folder ask: "read F: on Desktop" (its card: "Read F: on Desktop?"). The owner may widen it on the card.
+  // A server ask: "open port 3000 on Desktop" (its card: "Open port 3000 on Desktop?").
+  if ('server' in request) return { title: `open port ${request.server.port}${options.computer ? ` on ${options.computer}` : ''}`, note: '' }
+  if ('files' in request) return { title: `${request.files.access === 'readWrite' ? 'read and change' : 'read'} ${request.files.folder}${options.computer ? ` on ${options.computer}` : ''}`, note: '' }
   if ('skill' in request) return { title: `use the ${request.skill} skill`, note: '' }
   // The owner's MCP tools are one ask per server: "use your GitHub tools", and "use GitHub's new tools" once it added some.
   if ('mcp' in request) {
@@ -122,6 +139,12 @@ export function askText(request: BotAskRequest, options: { budget?: BotBudget } 
       return request.mcp.added ? { title: `use ${name}'s new tools`, note: `${name} has new tools. ${changes}` } : { title: `use your ${name} tools`, note: changes }
     }
     return { title: request.mcp.tool ? `use the MCP tool ${request.mcp.tool}` : 'use the tools of an MCP server', note: '' }
+  }
+  if ('tool' in request && request.command) {
+    // One destructive command: the card names it and why it waits (`commandRisk`).
+    const { command, reason } = request.command
+    const shown = command.length > 160 ? `${command.slice(0, 157)}…` : command
+    return { title: `run \`${shown}\``, note: reason, tip: `${command}${request.command.cwd ? `\nIn ${request.command.cwd}` : ''}\nAllow once lets it run this command now. Allow Full commands lets it run any command without asking.` }
   }
   if ('tool' in request) {
     // Every browser tool is one permission: "use the browser", never "the browser act tool".

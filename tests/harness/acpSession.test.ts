@@ -18,10 +18,10 @@ import type { LlmModelOption } from '../../src/shared/settings'
 import type { HarnessCaps } from '../../src/shared/harness/types'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import type { ContinuationInfo, ProviderTaskEnd } from '../../src/mms/harness/driver'
+import type { ProviderBackgroundTask } from '../../src/shared/backgroundWork'
 import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
 import { BACKGROUND_SUMMARY } from '../../src/shared/agentActivity'
 import { GENERIC_ACP_CAPS } from '../../src/mms/harness/acp/presets/generic'
-import { GROK_CAPS } from '../../src/mms/harness/acp/presets/grok'
 import { holdControl } from '../support/steerHoldControl'
 import { transcriptSink } from '../support/transcriptSink'
 
@@ -96,7 +96,7 @@ function scriptedAgent(script: AgentScript) {
   return { ...agentApp, calls, cancels }
 }
 
-function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number; idleCloseMs?: number } = {}) {
+function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleSessions?: number } = {}) {
   const saved = new Map<string, SavedAcpSession>()
   let models: LlmModelOption[] = []
   const questions = new UserQuestionService()
@@ -114,6 +114,8 @@ function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { c
     ...(options.continuationQuietMs !== undefined ? { continuationQuietMs: options.continuationQuietMs } : {}),
     ...(options.wakeGraceMs !== undefined ? { wakeGraceMs: options.wakeGraceMs } : {}),
     ...(options.idleCloseMs !== undefined ? { idleCloseMs: options.idleCloseMs } : {}),
+    ...(options.delegateIdleCloseMs !== undefined ? { delegateIdleCloseMs: options.delegateIdleCloseMs } : {}),
+    ...(options.maxIdleSessions !== undefined ? { maxIdleSessions: options.maxIdleSessions } : {}),
     store: {
       saved: (threadId) => saved.get(threadId),
       setSaved: (threadId, value) => (value ? saved.set(threadId, value) : saved.delete(threadId)),
@@ -331,7 +333,8 @@ describe('ACP sessions', () => {
       await expect(chat(sessions)).rejects.toMatchObject({ code: 'provider_api_error', message: '429 · Resource has been exhausted (e.g. check quota).' })
       const signIn = scriptedAgent({ prompt: async () => { throw RequestError.authRequired() } })
       const second = core(signIn.connect)
-      await expect(chat(second.sessions)).rejects.not.toMatchObject({ code: 'provider_api_error' })
+      // Its own words with its code, never the generic "Something went wrong … Reference" a plain Error becomes.
+      await expect(chat(second.sessions)).rejects.toMatchObject({ code: 'signed_out', message: 'Sign in first' })
     })
 
     it('cancelled, when nobody asked for a cancel, ends the turn as interrupted, not as a reply', async () => {
@@ -414,7 +417,7 @@ describe('ACP sessions', () => {
       expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'ask me', onText: vi.fn(), prompter })).toBe('allowed')
     })
 
-    it('does not count the time one of Mousse’s own tools waits for the user (ask_user, plans, approvals), then counts again once it is answered', async () => {
+    it('does not count the time one of Mousse’s own tools waits for the user (question_ask, plans, approvals), then counts again once it is answered', async () => {
       let release: (() => void) | undefined
       const agent = scriptedAgent({
         prompt: async () => {
@@ -427,7 +430,7 @@ describe('ACP sessions', () => {
       const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'plan it', onText: vi.fn() })
       const outcome = turn.then(() => 'finished', (error: { code?: string }) => error.code)
       await vi.waitFor(() => expect(release).toBeDefined())
-      // The same call the Mousse MCP server makes for `ask_user`: through the thread's questions, not the ACP connection.
+      // The same call the Mousse MCP server makes for `question_ask`: through the thread's questions, not the ACP connection.
       const asked = questions.requestAnswers([{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], 't', { timeoutMs: 5_000 })
       await new Promise((resolve) => setTimeout(resolve, 400))
       expect(agent.connections[0].killed).toBe(false)
@@ -845,98 +848,11 @@ describe('ACP sessions', () => {
       order(turn.events(), 'tool:complete:call-1', 'awaiting:tool-1:true', `drain:${STEER}`, `accepted:${STEER}@drain-1`)
     })
 
-    it('Grok, with its measured window: an agent\'s steer goes in about 100 ms after the tool\'s result when the agent shows nothing', async () => {
-      const toolStarted = gate()
-      const finishTool = gate()
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.update(toolCall('call-1'))
-          toolStarted.open()
-          await finishTool.opened
-          await ctx.update(toolDone('call-1'))
-          await ctx.cancelled
-          return 'cancelled'
-        }
-      })
-      const turn = holdTurn(agent, GROK_CAPS)
-      await toolStarted.opened
-      turn.hold.steer(STEER, { person: false })
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      finishTool.open()
-      await turn.result
-      expect(agent.cancels).toEqual(['native-1'])
-      expect(turn.hold.at('drain')! - turn.hold.at('tool', 'complete:call-1')!).toBeGreaterThanOrEqual(100 - 10)
-      expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-    })
-
-    it('Grok\'s subagent call is never waited on: a steer while only the subagent runs cuts', async () => {
-      const subagentStarted = gate()
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-1', title: 'research', name: 'start_subagent', status: 'in_progress' })
-          subagentStarted.open()
-          await ctx.cancelled
-          return 'cancelled'
-        }
-      })
-      const turn = holdTurn(agent, GROK_CAPS)
-      await subagentStarted.opened
-      turn.hold.steer(STEER)
-      await turn.result
-      expect(agent.cancels).toEqual(['native-1'])
-      expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-    })
-
-    it('Grok: a subagent reporting progress does not keep an agent\'s steer held after the turn\'s own tool ends', async () => {
-      const toolStarted = gate()
-      const finishTool = gate()
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-1', title: 'research', name: 'start_subagent', status: 'in_progress' })
-          await ctx.update(toolCall('call-1'))
-          toolStarted.open()
-          await finishTool.opened
-          await ctx.update(toolDone('call-1'))
-          // The subagent reports progress every 40 ms for a second, longer than Grok's 100 ms window many times over.
-          let cancelled = false
-          void ctx.cancelled.then(() => { cancelled = true })
-          for (let tick = 0; tick < 25 && !cancelled; tick++) {
-            await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-1', status: 'in_progress', content: [{ type: 'content', content: { type: 'text', text: `step ${tick}` } }] })
-            await sleep(40)
-          }
-          await ctx.cancelled
-          return 'cancelled'
-        }
-      })
-      const turn = holdTurn(agent, GROK_CAPS)
-      await toolStarted.opened
-      turn.hold.steer(STEER, { person: false })
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      finishTool.open()
-      await turn.result
-      expect(agent.cancels).toEqual(['native-1'])
-      // About Grok's window after the tool's result, never the subagent's second of progress.
-      expect(turn.hold.at('drain')! - turn.hold.at('tool', 'complete:call-1')!).toBeLessThan(500)
-      expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-    })
-
     describe.each([
       ['as Claude Code names MCP calls', 'mcp__mousse__ask_user'],
-      ['as some agents title them', 'ask_user (mousse MCP Server)'],
+      ['as some agents title them', 'question_ask (mousse MCP Server)'],
       ['a relayed tool waiting for its approval, named with capitals', 'mousse-relay/github__createIssue']
-    ])("Mousse's ask_user over MCP (%s): the steer cuts and answers it, on an agent whose window was never measured (strict)", (_name, title) => {
+    ])("Mousse's question_ask over MCP (%s): the steer cuts and answers it, on an agent whose window was never measured (strict)", (_name, title) => {
       const asks = (held: boolean) => {
         const toolStarted = gate()
         const finishTool = gate()
@@ -1300,8 +1216,10 @@ describe('ACP sessions', () => {
       const bgStates: Array<[string, boolean]> = []
       const endedTasks: Array<[string, ProviderTaskEnd]> = []
       const continuations: Array<[string, ContinuationInfo]> = []
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
       sessions.setLiveHost({
         backgroundWork: (threadId, active) => bgStates.push([threadId, active]),
+        backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]),
         taskEnded: (threadId, info) => endedTasks.push([threadId, info]),
         continuationStarted: (threadId, info) => continuations.push([threadId, info])
       })
@@ -1323,6 +1241,7 @@ describe('ACP sessions', () => {
         expect.objectContaining({ phase: 'complete', callId: 'cmd-1', toolName: 'run_command', status: 'background' })
       ])
       expect(bgStates).toEqual([['t-bg', true]])
+      expect(namedTasks).toEqual([['t-bg', [{ id: 'cmd-1', kind: 'shell', description: 'node scripts/verify.mjs', command: 'node scripts/verify.mjs', startedAt: expect.any(String) }]]])
 
       // Background command finishes out-of-turn: taskEnded updates the row while backgroundWork stays true during grace.
       await agentClient!.notify(methods.client.session.update, {
@@ -1337,6 +1256,8 @@ describe('ACP sessions', () => {
       await vi.waitFor(() => expect(endedTasks).toHaveLength(1))
       expect(endedTasks[0]).toEqual(['t-bg', expect.objectContaining({ toolUseId: 'cmd-1', taskId: 'cmd-1', status: 'completed', summary: 'All 42 checks passed' })])
       expect(bgStates).toEqual([['t-bg', true]])
+      // The command is no longer named, though backgroundWork holds through the grace.
+      expect(namedTasks.at(-1)).toEqual(['t-bg', []])
 
       // Reactive wakeup arrives: thought + follow-up tool + permission request BEFORE chat({ continuation: true }) attaches!
       await agentClient!.notify(methods.client.session.update, {
@@ -1430,6 +1351,7 @@ describe('ACP sessions', () => {
         expect.objectContaining({ phase: 'complete', callId: 'pr-1', status: 'completed' })
       ])
       expect(bgStates).toEqual([['t-bg', true], ['t-bg', false]])
+      expect(namedTasks).toHaveLength(2)
       expect(sessions.inFlightContinuation('t-bg')).toBeUndefined()
       expect(agent.connections).toHaveLength(1)
     })
@@ -1510,8 +1432,10 @@ describe('ACP sessions', () => {
       const bgStates: Array<[string, boolean]> = []
       const endedTasks: Array<[string, ProviderTaskEnd]> = []
       const continuations: Array<[string, ContinuationInfo]> = []
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
       sessions.setLiveHost({
         backgroundWork: (threadId, active) => bgStates.push([threadId, active]),
+        backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]),
         taskEnded: (threadId, info) => endedTasks.push([threadId, info]),
         continuationStarted: (threadId, info) => continuations.push([threadId, info])
       })
@@ -1520,6 +1444,7 @@ describe('ACP sessions', () => {
       await sessions.chat({ threadId: 't-sub', cwd: process.cwd(), model: 'default', prompt: 'fast subagent', onText: vi.fn() })
       sessions.commitConversation('t-sub', 'h-fast')
       expect(bgStates).toEqual([])
+      expect(namedTasks).toEqual([])
       expect(endedTasks).toEqual([['t-sub', expect.objectContaining({ toolUseId: 'sub-fast', status: 'completed' })]])
 
       // 2) Slow subagent is still running at end_turn: emits status: 'background' & background: true, sets backgroundWork(true).
@@ -1538,6 +1463,7 @@ describe('ACP sessions', () => {
         expect.objectContaining({ phase: 'complete', callId: 'sub-slow', status: 'background' })
       ])
       expect(bgStates).toEqual([['t-sub', true]])
+      expect(namedTasks).toEqual([['t-sub', [{ id: 'sub-slow', kind: 'agent', description: 'Slow Researcher', startedAt: expect.any(String) }]]])
 
       // Reactive wakeup arrives when slow subagent finishes.
       await agentClient!.notify(methods.client.session.update, {
@@ -1563,6 +1489,8 @@ describe('ACP sessions', () => {
       expect(endedTasks).toHaveLength(2)
       expect(endedTasks[1]).toEqual(['t-sub', expect.objectContaining({ toolUseId: 'sub-slow', status: 'completed' })])
       expect(bgStates).toEqual([['t-sub', true], ['t-sub', false]])
+      expect(namedTasks.at(-1)).toEqual(['t-sub', []])
+      expect(namedTasks).toHaveLength(2)
     })
 
     it('stopThread kills a process waiting on background work, marks pending tasks stopped, and clears backgroundWork', async () => {
@@ -1583,18 +1511,110 @@ describe('ACP sessions', () => {
       const { sessions } = core(agent.connect, { backgroundWork: true })
       const bgStates: Array<[string, boolean]> = []
       const endedTasks: Array<[string, ProviderTaskEnd]> = []
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
       sessions.setLiveHost({
         backgroundWork: (threadId, active) => bgStates.push([threadId, active]),
+        backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]),
         taskEnded: (threadId, info) => endedTasks.push([threadId, info])
       })
 
       await sessions.chat({ threadId: 't-stop', cwd: process.cwd(), model: 'default', prompt: 'build', onText: vi.fn() })
       expect(bgStates).toEqual([['t-stop', true]])
+      expect(namedTasks).toEqual([['t-stop', [{ id: 'cmd-stop', kind: 'shell', description: 'npm run build', command: 'npm run build', startedAt: expect.any(String) }]]])
       expect(sessions.stopThread('t-stop')).toBe('stopped')
+      expect(namedTasks).toEqual([['t-stop', [{ id: 'cmd-stop', kind: 'shell', description: 'npm run build', command: 'npm run build', startedAt: expect.any(String) }]], ['t-stop', []]])
       expect(endedTasks).toEqual([['t-stop', expect.objectContaining({ toolUseId: 'cmd-stop', status: 'stopped' })]])
       expect(bgStates).toEqual([['t-stop', true], ['t-stop', false]])
       expect(agent.connections[0].killed).toBe(true)
       expect(sessions.stopThread('t-stop')).toBe('not_active')
+    })
+
+    it('names a background command and subagent by the arguments that arrive after their call opened, and by the title when none do', async () => {
+      // Rows: a command and a subagent whose arguments come in a later update, a command whose command line comes after
+      // other arguments, a subagent whose role comes with its launch's completion, a subagent whose role comes after its
+      // launch completed, and a command whose arguments never come.
+      const agent = scriptedAgent({
+        prompt: async (_text, ctx) => {
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-late', name: 'run_command', title: 'Run command', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-late', status: 'in_progress', rawInput: { CommandLine: 'npm test' } })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-partial', name: 'run_command', title: 'Run command', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-partial', status: 'in_progress', rawInput: { Cwd: '/repo' } })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-partial', status: 'in_progress', rawInput: { Cwd: '/repo', CommandLine: 'npm run lint' } })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-bare', name: 'run_command', title: 'Run command', status: 'in_progress' })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-late', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-late', status: 'in_progress', rawInput: { Role: 'Reviewer', Prompt: 'Review it' } })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-late', status: 'completed' })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-on-launch', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-on-launch', status: 'completed', rawInput: { Role: 'Tester' } })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-after-launch', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after-launch', status: 'completed' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after-launch', status: 'in_progress', rawInput: { Role: 'Auditor' } })
+          await ctx.notify('Working in the background.')
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true })
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
+      sessions.setLiveHost({ backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]) })
+
+      await sessions.chat({ threadId: 't-late', cwd: process.cwd(), model: 'default', prompt: 'go', onText: vi.fn() })
+      expect(namedTasks).toEqual([['t-late', expect.arrayContaining([
+        { id: 'cmd-late', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) },
+        { id: 'cmd-partial', kind: 'shell', description: 'npm run lint', command: 'npm run lint', startedAt: expect.any(String) },
+        // No command line ever came: the title names it, and there is no command to open or copy.
+        { id: 'cmd-bare', kind: 'shell', description: 'Run command', startedAt: expect.any(String) },
+        { id: 'sub-late', kind: 'agent', description: 'Reviewer', startedAt: expect.any(String) },
+        { id: 'sub-on-launch', kind: 'agent', description: 'Tester', startedAt: expect.any(String) },
+        { id: 'sub-after-launch', kind: 'agent', description: 'Auditor', startedAt: expect.any(String) }
+      ])]])
+      expect(namedTasks[0]![1]).toHaveLength(6)
+      sessions.stopThread('t-late')
+    })
+
+    it('names background tasks by arguments that arrive after the turn ended or during a later turn, and keeps the title when an update brings none', async () => {
+      let later: ((update: Record<string, unknown>) => Promise<void>) | undefined
+      const agent = scriptedAgent({
+        prompt: async (text, ctx) => {
+          if (text === 'next') {
+            await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after', status: 'in_progress', rawInput: { Role: 'Reviewer' } })
+            await ctx.notify('Still waiting.')
+            return 'end_turn'
+          }
+          later = ctx.update
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-after', name: 'run_command', title: 'Run command', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-after', name: 'invoke_subagent', title: 'Run invoke_subagent', status: 'pending' })
+          await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-after', status: 'completed' })
+          await ctx.notify('Working in the background.')
+          return 'end_turn'
+        }
+      })
+      const { sessions } = core(agent.connect, { backgroundWork: true })
+      const namedTasks: Array<[string, ProviderBackgroundTask[]]> = []
+      sessions.setLiveHost({ backgroundTasks: (threadId, tasks) => namedTasks.push([threadId, tasks]) })
+
+      await sessions.chat({ threadId: 't-after', cwd: process.cwd(), model: 'default', prompt: 'go', onText: vi.fn() })
+      const byId = (tasks: ProviderBackgroundTask[]) => Object.fromEntries(tasks.map((task) => [task.id, task]))
+      expect(byId(namedTasks.at(-1)![1])).toEqual({
+        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'Run command', startedAt: expect.any(String) },
+        'sub-after': expect.objectContaining({ id: 'sub-after', kind: 'agent' })
+      })
+      const reported = namedTasks.length
+
+      // An update with no command line or role changes nothing.
+      await later!({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-after', status: 'in_progress', rawInput: { Cwd: '/repo' } })
+      await later!({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-after', status: 'in_progress', rawInput: { CommandLine: 'npm test' } })
+      await vi.waitFor(() => expect(namedTasks).toHaveLength(reported + 1))
+      expect(byId(namedTasks.at(-1)![1])['cmd-after']).toEqual({ id: 'cmd-after', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) })
+
+      // The subagent's role comes while the next turn runs.
+      sessions.commitConversation('t-after', 'h-after')
+      await sessions.chat({ threadId: 't-after', cwd: process.cwd(), model: 'default', history: 'h-after', prompt: 'next', onText: vi.fn() })
+      expect(byId(namedTasks.at(-1)![1])).toEqual({
+        'cmd-after': { id: 'cmd-after', kind: 'shell', description: 'npm test', command: 'npm test', startedAt: expect.any(String) },
+        'sub-after': { id: 'sub-after', kind: 'agent', description: 'Reviewer', startedAt: expect.any(String) }
+      })
+      expect(namedTasks).toHaveLength(reported + 2)
+      sessions.stopThread('t-after')
     })
 
     it('records bounded subagent call metadata for Antigravity mcp_mousse_delegate_task calls and keeps drained_turn settled for native background tools', async () => {
@@ -2078,5 +2098,93 @@ describe('an idle thread’s agent process', () => {
     await vi.waitFor(() => expect(background).toEqual([true, false]))
     expect(agent.connections[0].killed).toBe(false)
     await vi.waitFor(() => expect(agent.connections[0].killed).toBe(true))
+  })
+
+  it('bounds idle processes per instance, evicting delegated children first while preserving saved sessions for resume', async () => {
+    let nextSession = 0
+    const calls: string[] = []
+    const agent = inProcessAgent((app: AgentApp) => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true }, authMethods: [] }))
+        .onRequest(methods.agent.session.new, () => {
+          const sessionId = `native-${++nextSession}`
+          calls.push(`new:${sessionId}`)
+          return { sessionId, ...DEFAULT_SESSION } as never
+        })
+        .onRequest(methods.agent.session.load, (c) => {
+          calls.push(`load:${c.params.sessionId}`)
+          return DEFAULT_SESSION as never
+        })
+        .onRequest(methods.agent.session.prompt, () => ({ stopReason: 'end_turn' as const }))
+    })
+    const { sessions, saved } = core(agent.connect, { idleCloseMs: 60_000, delegateIdleCloseMs: 60_000, maxIdleSessions: 2 })
+    const run = (threadId: string, opts: { delegated?: true; history?: string } = {}) =>
+      sessions.chat({ threadId, cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'hi', onText: vi.fn(), ...opts })
+
+    // Two interactive threads fill the cap of 2.
+    await run('i1')
+    sessions.commitConversation('i1', 'h-i1')
+    await run('i2')
+    sessions.commitConversation('i2', 'h-i2')
+    expect(agent.connections.map((c) => c.killed)).toEqual([false, false])
+
+    // A delegated child finishes while 2 interactive threads are idle: the delegated child is evicted first,
+    // and its subsequent commitConversation still fingerprints the saved session so a follow-up resumes it.
+    await run('child', { delegated: true })
+    sessions.commitConversation('child', 'h-child')
+    expect(agent.connections[0].killed).toBe(false)
+    expect(agent.connections[1].killed).toBe(false)
+    expect(agent.connections[2].killed).toBe(true)
+    expect(saved.get('child')?.historyKey).toBeTruthy()
+
+    // A third interactive thread evicts the oldest interactive one (i1).
+    await run('i3')
+    sessions.commitConversation('i3', 'h-i3')
+    expect(agent.connections[0].killed).toBe(true)
+    expect(agent.connections[1].killed).toBe(false)
+    expect(agent.connections[3].killed).toBe(false)
+
+    // Resuming the evicted delegated child reopens its saved session instead of creating a new one.
+    await run('child', { delegated: true, history: 'h-child' })
+    expect(calls).toContain('load:native-3')
+  })
+
+  it('closes an idle delegated child after the shorter delegate grace while an interactive thread stays open', async () => {
+    let nextSession = 0
+    const agent = inProcessAgent((app: AgentApp) => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true }, authMethods: [] }))
+        .onRequest(methods.agent.session.new, () => ({ sessionId: `native-${++nextSession}`, ...DEFAULT_SESSION } as never))
+        .onRequest(methods.agent.session.prompt, () => ({ stopReason: 'end_turn' as const }))
+    })
+    const { sessions } = core(agent.connect, { idleCloseMs: 60_000, delegateIdleCloseMs: 40, maxIdleSessions: 4 })
+
+    await sessions.chat({ threadId: 'interactive', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'hi', onText: vi.fn() })
+    await sessions.chat({ threadId: 'child', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'hi', onText: vi.fn(), delegated: true })
+    await vi.waitFor(() => expect(agent.connections[1].killed).toBe(true))
+    expect(agent.connections[0].killed).toBe(false)
+  })
+
+  it('AcpAdapter forwards child turns as delegated so they use the shorter idle grace', async () => {
+    const received: Array<{ threadId: string; delegated?: true }> = []
+    const adapter = new AcpAdapter(
+      () => ({
+        chat: async (input) => {
+          received.push({ threadId: input.threadId, ...(input.delegated ? { delegated: input.delegated } : {}) })
+          return 'ok'
+        },
+        commitConversation: vi.fn(),
+        configured: () => true
+      }),
+      { driver: 'acp', label: 'Fake agent', capabilities: {} as never }
+    )
+    const noop = () => {}
+    const sink = { text: noop, thinking: noop, tool: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, nativeMessages: noop, compaction: noop, retry: noop, lineEdits: noop } as never
+    const ctl = { drainSteer: () => undefined, heartbeat: noop } as never
+    const host = { tools: {}, context: { nativeHistoryAfterTurn: (t: string) => t, recoverOverflow: () => null, prepareNativeContext: () => null } } as never
+    const base = { runId: 'r1', attemptId: 'a1', cwd: process.cwd(), instanceId: 'acp:fake', model: 'default', llmProvider: 'acp', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal } as never
+    await adapter.startTurn({ ...base, threadId: 'interactive' }, sink, ctl, host)
+    await adapter.startTurn({ ...base, threadId: 'child', child: { readOnly: false } }, sink, ctl, host)
+    expect(received).toEqual([{ threadId: 'interactive' }, { threadId: 'child', delegated: true }])
   })
 })

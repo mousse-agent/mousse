@@ -1,4 +1,5 @@
 import type { AppletApi, AppletUiEvent } from '../shared/appletRuntime'
+import type { MeetingAudioChunk, MeetingDetail, MeetingRecord, MeetingSegment, MeetingSource } from '../mms/meetings/types'
 import type { GitSetup } from '../shared/gitSetup'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import type { BreachKind, MemoryNotice, MemoryStatus } from '../shared/diagnostics/memory'
@@ -10,9 +11,12 @@ import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../shared/attache
 import { MAX_DRAG_BYTES, type FileDragAnswer, type FileDragRequest } from '../shared/fileDrag'
 import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
 import type { NetStatus } from '../shared/net/local'
+import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
+import type { ComputerProjectList } from '../shared/bridge/computerProjects'
 import type { ThreadToastPayload } from '../shared/threadToast'
+import type { HandedFileState } from '../shared/handedFiles'
 import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
-import type { CommandId } from '../shared/commands'
+import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
 import type { StoredWallpaperInfo, WallpaperPieceResult } from '../shared/themes/wallpaperImage'
 import type { LocalTtsModelId, LocalTtsModelStatus, NativeSpeechResult, ProviderSpeechRequest, ProviderSpeechResult } from '../shared/readAloud'
@@ -20,10 +24,14 @@ import type { LocalSttModelId, LocalSttModelStatus, ProviderTranscriptionRequest
 import type { WindowResizeEdge } from '../shared/windowResize'
 import { UPDATE_IPC, type UpdateChannel, type UpdateState } from '../shared/updates'
 import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdates'
+import { ipcResult } from '../shared/ipcFailure'
+import type { ComputerFailureKind, LocalOnlyRefusal } from '../shared/bridge/computerErrors'
 import type { SubagentSummary, SubagentsUpdatedEvent } from '../shared/subagents'
 import type { ThreadBackgroundWork } from '../shared/backgroundWork'
+import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
 import type {
   Agent,
+  ThreadFreshness,
   BrowserBounds,
   BrowserState,
   ChatMessage,
@@ -95,6 +103,7 @@ import type {
   Task,
   TaskStatus,
   Thread,
+  ThreadAnsweredAsInput,
   ThreadListVersion,
   ThreadRowPayload,
   ThreadActivitySnapshot,
@@ -104,6 +113,7 @@ import type {
   ThreadApprovalRequest,
   UserQuestionAnswers, UserQuestionAttachments
 } from '../shared/types'
+import type { BotTerminalCreated, BotTerminalRef } from '../shared/bots/personal/terminal'
 import type {
   CreatePullRequestResult,
   PullRequestActionResult,
@@ -125,7 +135,9 @@ import type {
 } from '../shared/pullRequests'
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
-import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent } from '../shared/settings'
+import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
+import type { PillAction, PillContentBounds, PillShapeRect, PillShortcutStatus, PillSizeRequest, SystemAudioAvailability } from '../shared/pill'
+import type { PasteResult, UndoResult } from '../shared/pillTextDelivery'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
@@ -139,10 +151,12 @@ import type { LimitTrendRange, LimitTrendsResponse } from '../shared/limitTrends
 import type { CliInstallEvent, ProviderUsage, UsageForResponse, UsageProxyKeyResult, UsageSlotsResponse, UseLimitResetResponse } from '../shared/providerAuth'
 import type { InstanceSnapshot, ModelRefreshResult, ProviderSnapshotsEvent } from '../shared/harness/status'
 import type { SetVendorSettingInput, VendorSettingsView } from '../shared/harness/vendorSettings'
+import type { ModelRouteView, SetModelRouteInput } from '../shared/harness/modelRoute'
 import type { MoveResult } from '../shared/harness/move'
 import type { LocalCheckToolsInput, LocalCheckToolsResult, LocalConnectInput, LocalConnectResult, LocalServerRow, LocalSetModelInput } from '../shared/localServers'
 import type {
   AddInstanceInput,
+  AddPreview,
   InstanceConfigPatch,
   ModelPrefsPatch,
   ProviderAddOption,
@@ -153,14 +167,15 @@ import type {
   RemoveInstallResult,
   SignInResponse
 } from '../shared/harness/types'
-import type { BotsPersonalV2EventData } from '../shared/bots/personal/methods'
+import type { BotReplyEvent, BotsPersonalV2EventData } from '../shared/bots/personal/methods'
+import type { BotTalkUsageEvent } from '../shared/bots/personal/talkUsage'
 import type { BotBrowserFrameEvent, BotBrowserView } from '../shared/bots/personal/browser'
 import type { ThreadBrowserFrameEvent } from '../shared/browser/threadView'
 import type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMethod, PlatformResponse } from '../shared/platform'
 import type { ChatReference } from '../shared/chatReferences'
 import type { InAppBrowserApi, InAppBrowserCursor, InAppBrowserState, InAppBrowserTabCommand } from '../shared/browser/inApp'
 import type { ReviewFileParams, ReviewFileResult, ReviewFilesParams, ReviewFilesResult } from '../shared/review'
-import type { TurnFileParams, TurnFileResult } from '../shared/turnFiles'
+import type { TurnFileParams, TurnFileRead, TurnFileReply } from '../shared/turnFiles'
 import type {
   GitHubApi,
   GitHubAvailability,
@@ -181,9 +196,16 @@ export interface AppInfo {
   llmProvider: string
 }
 
+/**
+ * A call to main. A known error it failed with arrives as a value (`shared/ipcFailure.ts`) and is thrown here with its
+ * code, message and details, which an error thrown across the IPC boundary would lose.
+ */
+const invoke = (channel: string, ...args: unknown[]): ReturnType<typeof ipcRenderer.invoke> =>
+  ipcRenderer.invoke(channel, ...args).then(ipcResult)
+
 const platformRequest: PlatformRequestApi['request'] = async <T>(method: PlatformRequestMethod, params?: unknown): Promise<T> => {
   try {
-    const response = await ipcRenderer.invoke('platform:request', { method, params }) as PlatformResponse<unknown>
+    const response = await invoke('platform:request', { method, params }) as PlatformResponse<unknown>
     if (response?.ok) return response.value as T
     const error = response?.error
     if (error && typeof error.code === 'string') {
@@ -202,7 +224,7 @@ const platformRequest: PlatformRequestApi['request'] = async <T>(method: Platfor
 }
 
 async function storageInvoke<T>(channel: string, ...args: unknown[]): Promise<T> {
-  const response = await ipcRenderer.invoke(channel, ...args) as PlatformResponse<T>
+  const response = await invoke(channel, ...args) as PlatformResponse<T>
   if (response?.ok) return response.value
   if (response?.error) throw { ...response.error, name: 'StorageRequestError' }
   throw { code: 'storage_invalid_response', message: 'Storage bridge returned an invalid response', errorInfo: { category: 'internal', retryable: false } }
@@ -216,21 +238,34 @@ let windowCountersProvider: (() => { mountedTurns?: number; mountedRows?: number
  * app writes for the bot or thread it is attached in.
  */
 async function attachmentPath(file: File, target: { kind: 'bot' } | { kind: 'thread'; threadId: string | null }): Promise<string> {
-  return webUtils.getPathForFile(file) || ipcRenderer.invoke('attachments:stage', target, file.name, new Uint8Array(await file.arrayBuffer()))
+  return webUtils.getPathForFile(file) || invoke('attachments:stage', target, file.name, new Uint8Array(await file.arrayBuffer()))
 }
 
 /** The warm start is read once per page load (`app.warmStartView`). */
 let warmStartTaken = false
 
+// Open in Mousse can create this page. Hold the latest request until the
+// main renderer has bound its profile and installed its listener.
+let pendingOpenThread: string | undefined
+const openThreadListeners = new Set<(threadId: string) => void>()
+ipcRenderer.on('app:openThread', (_event, threadId: string) => {
+  if (openThreadListeners.size === 0) pendingOpenThread = threadId
+  else for (const listener of openThreadListeners) listener(threadId)
+})
+
 const api = {
   platform: process.platform,
+  lanFirewall: {
+    status: (): Promise<import('../shared/netEngine/lanFirewall').LanFirewallStatus> => invoke('lanFirewall:status'),
+    openSettings: (): Promise<boolean> => invoke('lanFirewall:openSettings')
+  },
   startupAppearance: readStartupAppearanceArgument(process.argv),
   /** This computer's home folder, for showing paths as `~/…`. */
   homeFolder: readHomeFolderArgument(process.argv),
   fonts: {
     /** A Google Fonts family's cached files; downloads them first only when `download` is true. */
     loadGoogle: (family: string, role: FontRole, download: boolean): Promise<LoadedGoogleFont | null> =>
-      ipcRenderer.invoke('fonts:loadGoogle', family, role, download)
+      invoke('fonts:loadGoogle', family, role, download)
   },
   /** Bounded profile-aware bridge for new platform feature clients. */
   platformRequest: {
@@ -249,14 +284,12 @@ const api = {
       platformRequest<ChatReference | null>('chatReferences.resolve', { reference })
   } satisfies ChatReferencesApi,
   applets: {
-    get: input => ipcRenderer.invoke('applets:get', input),
-    mount: input => ipcRenderer.invoke('applets:mount', input),
-    update: input => ipcRenderer.invoke('applets:update', input),
-    appearance: input => ipcRenderer.invoke('applets:appearance', input),
-    snapshot: input => ipcRenderer.invoke('applets:snapshot', input),
-    suspend: input => ipcRenderer.invoke('applets:suspend', input),
-    unmount: input => ipcRenderer.invoke('applets:unmount', input),
-    export: input => ipcRenderer.invoke('applets:export', input),
+    get: input => invoke('applets:get', input),
+    mount: input => invoke('applets:mount', input),
+    visible: input => invoke('applets:visible', input),
+    appearance: input => invoke('applets:appearance', input),
+    unmount: input => invoke('applets:unmount', input),
+    export: input => invoke('applets:export', input),
     onEvent: callback => {
       const handler = (_event: Electron.IpcRendererEvent, value: AppletUiEvent) => callback(value)
       ipcRenderer.on('applets:event', handler)
@@ -266,17 +299,17 @@ const api = {
   orchestrator: {
     /** Compatibility: send to the active thread (stacks on the queue when busy). */
     send: (request: OrchestratorSendInput): Promise<OrchestratorResponse> =>
-      ipcRenderer.invoke('orchestrator:send', request),
+      invoke('orchestrator:send', request),
     /** Thread-id-aware send for concurrent multi-thread clients. */
     sendToThread: (
       threadId: string,
       request: OrchestratorSendInput
     ): Promise<OrchestratorResponse> =>
-      ipcRenderer.invoke('orchestrator:sendToThread', threadId, request),
+      invoke('orchestrator:sendToThread', threadId, request),
     getMessages: (threadId?: string): Promise<ChatMessage[]> =>
-      ipcRenderer.invoke('orchestrator:getMessages', threadId),
+      invoke('orchestrator:getMessages', threadId),
     getContextUsage: (request?: OrchestratorContextUsageInput): Promise<ContextUsageSnapshot> =>
-      ipcRenderer.invoke('orchestrator:getContextUsage', request),
+      invoke('orchestrator:getContextUsage', request),
     onResponse: (cb: (resp: OrchestratorResponse) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, resp: OrchestratorResponse) => cb(resp)
       ipcRenderer.on('orchestrator:response', handler)
@@ -322,6 +355,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string }) => cb(payload)
       ipcRenderer.on('secrets:requestsChanged', handler)
       return () => ipcRenderer.removeListener('secrets:requestsChanged', handler)
+    },
+    /** A thread's secrets shared with `/secform` changed; read them with `secrets.shares.list`. Carries no value. */
+    onSecretSharesChanged: (cb: (payload: { threadId: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string }) => cb(payload)
+      ipcRenderer.on('secrets:sharesChanged', handler)
+      return () => ipcRenderer.removeListener('secrets:sharesChanged', handler)
     },
     /** A thread's computer use setup card changed; read it with `computerUse.setupRequest.get`. */
     onComputerUseSetupRequestChanged: (cb: (payload: { threadId: string }) => void): (() => void) => {
@@ -371,31 +410,34 @@ const api = {
      * the run is no longer the thread's active one.
      */
     steerNow: (request: { threadId: string; runId: string; holdGeneration: number; itemIds: string[]; clientRequestId: string }): Promise<{ ok: boolean; reason?: string }> =>
-      ipcRenderer.invoke('orchestrator:steerNow', request),
+      invoke('orchestrator:steerNow', request),
     /** `threadId` names the thread that asked; a thread on another computer needs it. */
     answerQuestions: (requestId: string, answers: UserQuestionAnswers, threadId?: string): Promise<boolean> =>
-      ipcRenderer.invoke('orchestrator:answerQuestions', requestId, answers, threadId),
+      invoke('orchestrator:answerQuestions', requestId, answers, threadId),
     /**
      * `answerQuestions` with its outcome: who answered a saved approval request first, or why it was closed.
      * `attachments`: images sent with the answers, by the id of the question each answers.
      */
     answerQuestionsDetailed: (requestId: string, answers: UserQuestionAnswers, threadId?: string, attachments?: UserQuestionAttachments): Promise<QuestionAnswerOutcome> =>
-      ipcRenderer.invoke('orchestrator:answerQuestionsDetailed', requestId, answers, threadId, attachments),
+      invoke('orchestrator:answerQuestionsDetailed', requestId, answers, threadId, attachments),
     dismissQuestions: (requestId: string, threadId?: string): Promise<boolean> =>
-      ipcRenderer.invoke('orchestrator:dismissQuestions', requestId, threadId),
+      invoke('orchestrator:dismissQuestions', requestId, threadId),
     /** The thread's saved approval requests, oldest first, with the answers they got. */
     approvalRequests: (threadId: string): Promise<ThreadApprovalRequest[]> =>
-      ipcRenderer.invoke('orchestrator:approvalRequests', threadId),
-    /** Every thread's waiting questions and approval requests. */
-    pendingQuestions: (): Promise<PendingUserQuestions[]> =>
-      ipcRenderer.invoke('orchestrator:pendingQuestions'),
+      invoke('orchestrator:approvalRequests', threadId),
+    /**
+     * Every thread's waiting questions and approval requests on this computer, or, given a thread, that thread's own:
+     * a thread of another computer is read there.
+     */
+    pendingQuestions: (threadId?: string): Promise<PendingUserQuestions[]> =>
+      invoke('orchestrator:pendingQuestions', threadId),
     abort: (threadId?: string): Promise<boolean> =>
-      ipcRenderer.invoke('orchestrator:abort', threadId),
+      invoke('orchestrator:abort', threadId),
     /** `true`: the running turn takes it. `'queued'`: queued at the end. `'uncertain'`: reply lost. `{ refused: true }`: refused before running. */
     steer: (text: string, threadId?: string): Promise<OrchestratorSteerResult> =>
-      ipcRenderer.invoke('orchestrator:steer', text, threadId),
+      invoke('orchestrator:steer', text, threadId),
     isTurnActive: (threadId?: string): Promise<boolean> =>
-      ipcRenderer.invoke('orchestrator:isTurnActive', threadId),
+      invoke('orchestrator:isTurnActive', threadId),
     onTurnState: (cb: (state: TurnState) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, data: TurnState) => cb(data)
       ipcRenderer.on('orchestrator:turn-state', handler)
@@ -406,14 +448,14 @@ const api = {
       ipcRenderer.on('turns:state', handler)
       return () => ipcRenderer.removeListener('turns:state', handler)
     },
-    getTurnSnapshot: (): Promise<TurnStateSnapshot> => ipcRenderer.invoke('turn:getSnapshot'),
+    getTurnSnapshot: (): Promise<TurnStateSnapshot> => invoke('turn:getSnapshot'),
     retryConnection: (threadId?: string): Promise<boolean> =>
-      ipcRenderer.invoke('orchestrator:retryConnection', threadId),
+      invoke('orchestrator:retryConnection', threadId),
     /** Retry on a thread whose worktree could not be set up: sends the message it kept again, once. */
     retrySetup: (threadId: string): Promise<{ ok: boolean; queued: boolean }> =>
-      ipcRenderer.invoke('orchestrator:retrySetup', threadId),
-    onConnectionFailed: (cb: () => void): (() => void) => {
-      const handler = () => cb()
+      invoke('orchestrator:retrySetup', threadId),
+    onConnectionFailed: (cb: (data?: { threadId?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, data?: { threadId?: string }) => cb(data)
       ipcRenderer.on('orchestrator:connection-failed', handler)
       return () => ipcRenderer.removeListener('orchestrator:connection-failed', handler)
     }
@@ -429,26 +471,26 @@ const api = {
       ipcRenderer.on('turns:state', handler)
       return () => ipcRenderer.removeListener('turns:state', handler)
     },
-    getSnapshot: (): Promise<TurnStateSnapshot> => ipcRenderer.invoke('turn:getSnapshot')
+    getSnapshot: (): Promise<TurnStateSnapshot> => invoke('turn:getSnapshot')
   },
   queue: {
     list: (threadId: string): Promise<QueuedMessage[]> =>
-      ipcRenderer.invoke('queue:list', threadId),
+      invoke('queue:list', threadId),
     enqueue: (threadId: string, request: OrchestratorSendInput): Promise<QueuedMessage> =>
-      ipcRenderer.invoke('queue:enqueue', threadId, request),
+      invoke('queue:enqueue', threadId, request),
     remove: (threadId: string, itemId: string): Promise<QueuedMessage | null> =>
-      ipcRenderer.invoke('queue:remove', threadId, itemId),
+      invoke('queue:remove', threadId, itemId),
     /**
      * Replaces a queued message's text in place. With `expectedContent` (the content the edit started from) it saves
      * only if the message still has it, and otherwise answers the message as it is now, `changed`.
      */
     edit: (threadId: string, itemId: string, content: string, expectedContent?: string): Promise<QueueEditResult> =>
-      ipcRenderer.invoke('queue:edit', threadId, itemId, content, expectedContent),
+      invoke('queue:edit', threadId, itemId, content, expectedContent),
     reorder: (threadId: string, orderedIds: string[]): Promise<QueuedMessage[]> =>
-      ipcRenderer.invoke('queue:reorder', threadId, orderedIds),
+      invoke('queue:reorder', threadId, orderedIds),
     /** `notice: 'compaction_finished'`: the compaction it would skip had finished; the message goes first with the compacted context. */
     promoteToSteer: (threadId: string, itemId: string): Promise<{ ok: boolean; notice?: 'compaction_finished' }> =>
-      ipcRenderer.invoke('queue:promoteToSteer', threadId, itemId),
+      invoke('queue:promoteToSteer', threadId, itemId),
     onUpdated: (
       cb: (payload: { threadId: string; items: QueuedMessage[] }) => void
     ): (() => void) => {
@@ -468,8 +510,8 @@ const api = {
     }
   },
   subagents: {
-    list: (threadId: string): Promise<SubagentSummary[]> => ipcRenderer.invoke('subagents:list', threadId),
-    stopAll: (threadId: string): Promise<boolean> => ipcRenderer.invoke('subagents:stopAll', threadId),
+    list: (threadId: string): Promise<SubagentSummary[]> => invoke('subagents:list', threadId),
+    stopAll: (threadId: string): Promise<boolean> => invoke('subagents:stopAll', threadId),
     onUpdated: (cb: (payload: SubagentsUpdatedEvent) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, payload: SubagentsUpdatedEvent) => cb(payload)
       ipcRenderer.on('subagents:updated', handler)
@@ -478,8 +520,8 @@ const api = {
   },
   agents: {
     /** Omit threadId to list agents for the active thread. */
-    list: (threadId?: string): Promise<Agent[]> => ipcRenderer.invoke('agents:list', threadId),
-    stop: (agentId: string, threadId?: string): Promise<string[]> => ipcRenderer.invoke('agents:stop', agentId, threadId),
+    list: (threadId?: string): Promise<Agent[]> => invoke('agents:list', threadId),
+    stop: (agentId: string, threadId?: string): Promise<string[]> => invoke('agents:stop', agentId, threadId),
     onUpdated: (cb: (agents: Agent[]) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, agents: Agent[]) => cb(agents)
       ipcRenderer.on('agents:updated', handler)
@@ -492,12 +534,12 @@ const api = {
     }
   },
   tasks: {
-    list: (): Promise<Task[]> => ipcRenderer.invoke('tasks:list'),
+    list: (): Promise<Task[]> => invoke('tasks:list'),
     create: (input: {
       description: string
       agentId?: string
       status?: TaskStatus
-    }): Promise<Task> => ipcRenderer.invoke('tasks:create', input),
+    }): Promise<Task> => invoke('tasks:create', input),
     update: (input: {
       id: string
       description?: string
@@ -506,7 +548,7 @@ const api = {
       message?: string
       summary?: string
       agentId?: string | null
-    }): Promise<Task> => ipcRenderer.invoke('tasks:update', input),
+    }): Promise<Task> => invoke('tasks:update', input),
     onUpdated: (cb: (tasks: Task[]) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, tasks: Task[]) => cb(tasks)
       ipcRenderer.on('tasks:updated', handler)
@@ -516,24 +558,29 @@ const api = {
   pty: {
     /** `threadId` names the terminal's thread; a terminal on another computer needs it. */
     write: (ptyId: string, data: string, threadId?: string): Promise<void> =>
-      ipcRenderer.invoke('pty:write', ptyId, data, threadId),
+      invoke('pty:write', ptyId, data, threadId),
     resize: (ptyId: string, cols: number, rows: number, threadId?: string): Promise<void> =>
-      ipcRenderer.invoke('pty:resize', ptyId, cols, rows, threadId),
-    /** `heldBy` is set on a terminal another of the user's computers opened on this thread. */
-    list: (): Promise<
+      invoke('pty:resize', ptyId, cols, rows, threadId),
+    /**
+     * The terminals of `threadId` (absent: the thread the window shows). `heldBy` is set on a terminal another of the
+     * user's computers opened on this thread.
+     */
+    list: (threadId?: string): Promise<
       Array<{ ptyId: string; agentId: string; heldBy?: { node: string; name: string; openedAt: number } }>
-    > => ipcRenderer.invoke('pty:list'),
+    > => invoke('pty:list', threadId),
     /** `threadId` names the terminal's thread; a thread on another computer needs it. */
-    isAlive: (ptyId: string, threadId?: string): Promise<boolean> => ipcRenderer.invoke('pty:isAlive', ptyId, threadId),
+    isAlive: (ptyId: string, threadId?: string): Promise<boolean> => invoke('pty:isAlive', ptyId, threadId),
+    /** Stops reading a terminal of another computer whose tab closed here; it keeps running there. */
+    detach: (ptyId: string, threadId?: string): Promise<void> => invoke('pty:detach', ptyId, threadId),
     lookup: (
       ptyId: string,
       threadId?: string
     ): Promise<{ alive: true; ptyId: string; agentId: string } | { alive: false; ptyId: string }> =>
-      ipcRenderer.invoke('pty:lookup', ptyId, threadId),
+      invoke('pty:lookup', ptyId, threadId),
     create: (request: PtyCreateRequest): Promise<PtyCreateResult> =>
-      ipcRenderer.invoke('pty:create', request),
+      invoke('pty:create', request),
     kill: (ptyId: string, threadId?: string): Promise<void> =>
-      ipcRenderer.invoke('pty:kill', ptyId, threadId),
+      invoke('pty:kill', ptyId, threadId),
     onData: (cb: (payload: { ptyId: string; data: string }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, payload: { ptyId: string; data: string }) =>
         cb(payload)
@@ -550,62 +597,75 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, payload: { ptyId: string }) => cb(payload)
       ipcRenderer.on('pty:activated', handler)
       return () => ipcRenderer.removeListener('pty:activated', handler)
+    },
+    /**
+     * A bot's terminals: a shell in the bot's files folder, on this computer or on another of the owner's computers
+     * (`ref.node`). The computer it runs on picks the folder and answers with it. Output and the end come as any
+     * terminal's (`onData`, `onExit`).
+     */
+    bot: {
+      create: (ref: BotTerminalRef, agentId: string): Promise<BotTerminalCreated> => invoke('pty:bot:create', ref, agentId),
+      write: (ref: BotTerminalRef, ptyId: string, data: string): Promise<void> => invoke('pty:bot:write', ref, ptyId, data),
+      resize: (ref: BotTerminalRef, ptyId: string, cols: number, rows: number): Promise<void> =>
+        invoke('pty:bot:resize', ref, ptyId, cols, rows),
+      kill: (ref: BotTerminalRef, ptyId: string): Promise<void> => invoke('pty:bot:kill', ref, ptyId),
+      isAlive: (ref: BotTerminalRef, ptyId: string): Promise<boolean> => invoke('pty:bot:isAlive', ref, ptyId)
     }
   },
   fs: {
     /** `root`: an absolute folder the Files panel browses instead of the thread's (this computer's window only). */
     listDir: (dirPath?: string, projectId?: string, threadId?: string | null, root?: string): Promise<FileEntry[]> =>
-      ipcRenderer.invoke('fs:listDir', dirPath, projectId, threadId, root),
+      invoke('fs:listDir', dirPath, projectId, threadId, root),
     readFile: (filePath: string, projectId?: string, threadId?: string | null, root?: string): Promise<string> =>
-      ipcRenderer.invoke('fs:readFile', filePath, projectId, threadId, root),
+      invoke('fs:readFile', filePath, projectId, threadId, root),
     readFileInWorkspace: (filePath: string, threadId: string, expectedRoot?: string): Promise<FileText & { workspaceRoot?: string }> =>
-      ipcRenderer.invoke('fs:readFile', filePath, undefined, threadId, undefined, { expectedRoot }),
+      invoke('fs:readFile', filePath, undefined, threadId, undefined, { expectedRoot }),
     readFileDetails: (filePath: string, projectId?: string, threadId?: string | null, root?: string): Promise<FileText> =>
-      ipcRenderer.invoke('fs:readFile', filePath, projectId, threadId, root, true),
+      invoke('fs:readFile', filePath, projectId, threadId, root, true),
     readAsset: (filePath: string, projectId?: string, threadId?: string | null, root?: string, details?: boolean): Promise<FileAsset> =>
-      ipcRenderer.invoke('fs:readAsset', filePath, projectId, threadId, root, details),
+      invoke('fs:readAsset', filePath, projectId, threadId, root, details),
     /** A preview's size and write time (`mtimeMs` absent from an older daemon), without reading it. */
     assetStamp: (filePath: string, projectId?: string, threadId?: string | null, root?: string): Promise<{ size: number; mtimeMs?: number }> =>
-      ipcRenderer.invoke('fs:assetStamp', filePath, projectId, threadId, root),
+      invoke('fs:assetStamp', filePath, projectId, threadId, root),
     /** Opens a byte-range streaming URL (`mousse-media://`) for a video file without buffering it in memory. */
-    openMediaUrl: (filePath: string, projectId?: string, threadId?: string | null, root?: string, details?: boolean): Promise<FileMediaSource> =>
-      ipcRenderer.invoke('fs:openMediaUrl', filePath, projectId, threadId, root, details),
+    openMediaUrl: (filePath: string, projectId?: string, threadId?: string | null, root?: string, details?: boolean, thumbnail?: boolean): Promise<FileMediaSource> =>
+      invoke('fs:openMediaUrl', filePath, projectId, threadId, root, details, thumbnail),
     /** Releases a streaming URL returned by `openMediaUrl` when the preview closes or reloads. */
     releaseMediaUrl: (url: string): Promise<void> =>
-      ipcRenderer.invoke('fs:releaseMediaUrl', url),
+      invoke('fs:releaseMediaUrl', url),
     writeFile: (filePath: string, content: string, projectId?: string, threadId?: string | null, root?: string, expectedRoot?: string): Promise<void> =>
-      ipcRenderer.invoke('fs:writeFile', filePath, content, projectId, threadId, root, expectedRoot),
+      invoke('fs:writeFile', filePath, content, projectId, threadId, root, expectedRoot),
     /** This computer's drives (or root and volumes) and home folder, for the Files panel's path menu. */
-    listDrives: (): Promise<{ home: string; drives: Array<{ path: string; label: string; volume?: string }> }> => ipcRenderer.invoke('fs:listDrives'),
+    listDrives: (): Promise<{ home: string; drives: Array<{ path: string; label: string; volume?: string }> }> => invoke('fs:listDrives'),
     search: (
       query: string,
       options?: { limit?: number; kinds?: Array<'file' | 'directory'> },
       projectId?: string,
       threadId?: string | null
-    ): Promise<FileSearchResponse> => ipcRenderer.invoke('fs:search', query, options, projectId, threadId),
+    ): Promise<FileSearchResponse> => invoke('fs:search', query, options, projectId, threadId),
     grep: (
       query: string,
       options?: { regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; limit?: number; timeoutMs?: number },
       projectId?: string,
       threadId?: string | null
-    ): Promise<FileGrepResponse> => ipcRenderer.invoke('fs:grep', query, options, projectId, threadId)
+    ): Promise<FileGrepResponse> => invoke('fs:grep', query, options, projectId, threadId)
   },
   github: {
-    status: (): Promise<GitHubAvailability> => ipcRenderer.invoke('github:status'),
+    status: (): Promise<GitHubAvailability> => invoke('github:status'),
     createRepository: (input: GitHubCreateRepositoryInput): Promise<GitHubCreateRepositoryResult> =>
-      ipcRenderer.invoke('github:createRepository', input),
+      invoke('github:createRepository', input),
     chooseCloneDestination: (): Promise<string | null> =>
-      ipcRenderer.invoke('github:chooseCloneDestination'),
+      invoke('github:chooseCloneDestination'),
     cloneRepository: (input: GitHubCloneRepositoryInput): Promise<GitHubCloneRepositoryResult> =>
-      ipcRenderer.invoke('github:cloneRepository', input)
+      invoke('github:cloneRepository', input)
   } satisfies GitHubApi,
   git: {
     // Reads name their folder by scope, like the mutations: the thread when it is the thread's own worktree, else the project.
     status: (scope: GitScope): Promise<GitStatusSnapshot> =>
-      ipcRenderer.invoke('git:status', scope),
+      invoke('git:status', scope),
     /** The branches thread cards name, from Git's files: no Git process. */
     heads: (request: GitHeadsRequest): Promise<GitHeadsResult> =>
-      ipcRenderer.invoke('git:heads', request),
+      invoke('git:heads', request),
     /** Mousse changed these threads' branches (made a worktree, renamed its branch). */
     onHeadsChanged: (cb: (event: GitHeadsChangedEvent) => void): (() => void) => {
       const handler = (_event: Electron.IpcRendererEvent, payload: GitHeadsChangedEvent): void => cb(payload)
@@ -613,11 +673,11 @@ const api = {
       return () => ipcRenderer.removeListener('git:headsChanged', handler)
     },
     log: (limit: number | undefined, scope: GitScope): Promise<GitCommit[]> =>
-      ipcRenderer.invoke('git:log', limit, scope),
+      invoke('git:log', limit, scope),
     branches: (scope: GitScope): Promise<GitBranchInfo> =>
-      ipcRenderer.invoke('git:branches', scope),
+      invoke('git:branches', scope),
     diffStats: (scope: GitScope): Promise<GitDiffStats> =>
-      ipcRenderer.invoke('git:diffStats', scope),
+      invoke('git:diffStats', scope),
     // Mutations run in the daemon and reject with `{ code, message, details }` (storage handlers).
     checkout: (scope: GitScope, branch: string, options?: GitCheckoutOptions): Promise<GitMutationResult<GitCheckoutResult>> =>
       storageInvoke('git:checkout', scope, branch, options),
@@ -686,36 +746,39 @@ const api = {
     deleteBranch: (scope: GitScope, name: string, options?: GitDeleteBranchOptions): Promise<GitMutationResult> =>
       storageInvoke('git:deleteBranch', scope, name, options),
     lastCommitMessage: (scope: GitScope): Promise<string | null> =>
-      ipcRenderer.invoke('git:lastCommitMessage', scope),
+      invoke('git:lastCommitMessage', scope),
     checkUpstream: (scope: GitScope): Promise<GitUpstreamCheck> =>
-      ipcRenderer.invoke('git:checkUpstream', scope)
+      invoke('git:checkUpstream', scope)
   },
   pullRequests: {
     get: (ref: PullRequestRef, branch: string, force?: boolean): Promise<GitPullRequestLookup> =>
-      ipcRenderer.invoke('pullRequests:get', ref, branch, force),
+      invoke('pullRequests:get', ref, branch, force),
     detail: (ref: PullRequestRef, number: number, force?: boolean): Promise<PullRequestDetail> =>
-      ipcRenderer.invoke('pullRequests:detail', ref, number, force),
-    /** One pull request read by explicit repository identity (`host`, `owner/repo`, `number`), e.g. from a chat link. */
-    view: (identity: PullRequestIdentity, force?: boolean): Promise<PullRequestDetail> =>
-      ipcRenderer.invoke('pullRequests:view', identity, force),
+      invoke('pullRequests:detail', ref, number, force),
+    /**
+     * One pull request read by explicit repository identity (`host`, `owner/repo`, `number`), e.g. from a chat link. With
+     * `threadId`, a thread of another computer whose message links it: read there, with that computer's GitHub login.
+     */
+    view: (identity: PullRequestIdentity, force?: boolean, threadId?: string): Promise<PullRequestDetail> =>
+      invoke('pullRequests:view', identity, force, threadId),
     draft: (scope: PullRequestScope, base?: string): Promise<PullRequestDraft> =>
-      ipcRenderer.invoke('pullRequests:draft', scope, base),
+      invoke('pullRequests:draft', scope, base),
     create: (scope: PullRequestScope, input: PullRequestFormInput): Promise<CreatePullRequestResult> =>
-      ipcRenderer.invoke('pullRequests:create', scope, input),
+      invoke('pullRequests:create', scope, input),
     /** The method the host's merge button offers in this folder's repository; null when it cannot be read. */
     mergeMethod: (ref: PullRequestRef): Promise<PullRequestMergeMethod | null> =>
-      ipcRenderer.invoke('pullRequests:mergeMethod', ref),
+      invoke('pullRequests:mergeMethod', ref),
     /**
      * Merges the pull request with `method`, the one the person confirmed, exactly; without it, the repository's usual
      * method, else squash. `headSha` refuses when its head moved since.
      */
     merge: (ref: PullRequestRef, number: number, headSha?: string, method?: PullRequestMergeMethod): Promise<PullRequestActionResult> =>
-      ipcRenderer.invoke('pullRequests:merge', ref, number, headSha, method),
+      invoke('pullRequests:merge', ref, number, headSha, method),
     /** Closes the pull request without merging it; its branch stays. */
     close: (ref: PullRequestRef, number: number): Promise<PullRequestActionResult> =>
-      ipcRenderer.invoke('pullRequests:close', ref, number),
+      invoke('pullRequests:close', ref, number),
     baseBranches: (ref: PullRequestRef): Promise<PullRequestBaseBranches> =>
-      ipcRenderer.invoke('pullRequests:baseBranches', ref),
+      invoke('pullRequests:baseBranches', ref),
     /** The project's open pull requests, most recently updated first. */
     list: (projectId: string, force?: boolean): Promise<PullRequestListItem[]> =>
       storageInvoke('pullRequests:list', projectId, force),
@@ -727,12 +790,12 @@ const api = {
       storageInvoke('pullRequests:startThread', input),
     /** Where Push goes for a thread linked to a pull request. */
     pushTarget: (threadId: string): Promise<PullRequestPushTarget> =>
-      ipcRenderer.invoke('pullRequests:pushTarget', threadId),
+      invoke('pullRequests:pushTarget', threadId),
     /** Turns a thread's watch of its pull request off, to notify, or to wake the agent. `number` links that pull request first. */
     watch: (threadId: string, watch: PullRequestWatchMode, number?: number): Promise<PullRequestWatchStatus> =>
-      ipcRenderer.invoke('pullRequests:watch', threadId, watch, number),
+      invoke('pullRequests:watch', threadId, watch, number),
     watchStatus: (threadId: string): Promise<PullRequestWatchStatus> =>
-      ipcRenderer.invoke('pullRequests:watchStatus', threadId),
+      invoke('pullRequests:watchStatus', threadId),
     /** A watched pull request changed (checks finished, a review or comment arrived, the watch ended). */
     onUpdated: (cb: (event: { threadId: string; number: number; changes: string[] }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, event: { threadId: string; number: number; changes: string[] }) => cb(event)
@@ -742,25 +805,25 @@ const api = {
   },
   editors: {
     list: (options?: { refresh?: boolean }): Promise<EditorInfo[]> =>
-      ipcRenderer.invoke('editors:list', options),
+      invoke('editors:list', options),
     open: (editorId: string, path: string): Promise<void> =>
-      ipcRenderer.invoke('editors:open', editorId, path),
+      invoke('editors:open', editorId, path),
     /** Opens the folder of a thread of another computer in an editor of this one, over SSH. */
     openRemote: (editorId: string, threadId: string): Promise<RemoteOpenResult> =>
-      ipcRenderer.invoke('editors:openRemote', editorId, threadId),
+      invoke('editors:openRemote', editorId, threadId),
     /** How this computer reaches the computer that runs a thread, for an editor. */
-    remoteRoute: (threadId: string): Promise<RemoteRoute> => ipcRenderer.invoke('editors:remoteRoute', threadId),
+    remoteRoute: (threadId: string): Promise<RemoteRoute> => invoke('editors:remoteRoute', threadId),
     /** Asks the computer that runs a thread to allow editor connections from this one. A person there answers. */
-    askAccess: (threadId: string): Promise<RemoteAskResult> => ipcRenderer.invoke('editors:askAccess', threadId)
+    askAccess: (threadId: string): Promise<RemoteAskResult> => invoke('editors:askAccess', threadId)
   },
   /** A file or folder of this computer by its absolute path (a bot's file chip or picture); each refuses one that is not there. */
   localFiles: {
     /** What the path names. A folder is opened in the computer's file manager; a file is for the window to show. */
-    open: (path: string): Promise<'file' | 'folder'> => ipcRenderer.invoke('localFiles:open', path),
+    open: (path: string): Promise<'file' | 'folder'> => invoke('localFiles:open', path),
     /** Shows the file or folder selected in the computer's file manager. */
-    showInFolder: (path: string): Promise<void> => ipcRenderer.invoke('localFiles:showInFolder', path),
+    showInFolder: (path: string): Promise<void> => invoke('localFiles:showInFolder', path),
     /** Saves a copy where the person picks; the path it was saved to, or null when they closed the dialog. */
-    saveCopy: (path: string): Promise<string | null> => ipcRenderer.invoke('localFiles:saveCopy', path)
+    saveCopy: (path: string): Promise<string | null> => invoke('localFiles:saveCopy', path)
   },
   /**
    * Dragging a file out of the window into Finder, File Explorer or another app. Call from a `dragstart` handler that
@@ -768,7 +831,7 @@ const api = {
    */
   fileDrag: {
     /** A file of the thread's folder, an attached file by its path, or bytes with a name. */
-    start: (request: FileDragRequest): Promise<FileDragAnswer> => ipcRenderer.invoke('files:startDrag', request),
+    start: (request: FileDragRequest): Promise<FileDragAnswer> => invoke('files:startDrag', request),
     /**
      * A file the composer holds: its bytes under its name, or, for a file too large to hand over, its own path on
      * this computer (which the app drags only when it belongs to the thread).
@@ -777,19 +840,19 @@ const api = {
       const path = webUtils.getPathForFile(file)
       if (file.size > MAX_DRAG_BYTES) {
         if (!path) return { refused: `${file.name} is too large to drag.` }
-        return ipcRenderer.invoke('files:startDrag', { ...scope, item: { kind: 'attachment', path, name: file.name } })
+        return invoke('files:startDrag', { ...scope, item: { kind: 'attachment', path, name: file.name } })
       }
-      return ipcRenderer.invoke('files:startDrag', { ...scope, item: { kind: 'bytes', name: file.name, data: new Uint8Array(await file.arrayBuffer()) } })
+      return invoke('files:startDrag', { ...scope, item: { kind: 'bytes', name: file.name, data: new Uint8Array(await file.arrayBuffer()) } })
     },
     /** Where a dropped file is on this computer; empty when it has no path (a pasted one). */
     pathOf: (file: File): string => webUtils.getPathForFile(file)
   },
   inAppBrowser: {
-    registerTab: (input) => ipcRenderer.invoke('browser:register-tab', input),
-    selectTab: (input) => ipcRenderer.invoke('browser:select-tab', input),
-    resumeAgent: (localTabId) => ipcRenderer.invoke('browser:resume-agent', localTabId),
-    reportActivity: (activity) => ipcRenderer.invoke('browser:user-activity', activity),
-    setTabOwner: (input) => ipcRenderer.invoke('browser:tab-owner', input),
+    registerTab: (input) => invoke('browser:register-tab', input),
+    selectTab: (input) => invoke('browser:select-tab', input),
+    resumeAgent: (localTabId) => invoke('browser:resume-agent', localTabId),
+    reportActivity: (activity) => invoke('browser:user-activity', activity),
+    setTabOwner: (input) => invoke('browser:tab-owner', input),
     onState: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, state: InAppBrowserState) => listener(state)
       ipcRenderer.on('browser:automation-state', handler)
@@ -807,17 +870,18 @@ const api = {
     }
   } satisfies InAppBrowserApi,
   browser: {
-    navigate: (url: string): Promise<BrowserState> => ipcRenderer.invoke('browser:navigate', url),
-    goBack: (): Promise<BrowserState> => ipcRenderer.invoke('browser:goBack'),
-    goForward: (): Promise<BrowserState> => ipcRenderer.invoke('browser:goForward'),
-    reload: (): Promise<BrowserState> => ipcRenderer.invoke('browser:reload'),
-    getState: (): Promise<BrowserState> => ipcRenderer.invoke('browser:getState'),
-    clearCookies: (): Promise<void> => ipcRenderer.invoke('browser:clearCookies'),
-    clearCache: (): Promise<void> => ipcRenderer.invoke('browser:clearCache'),
+    navigate: (url: string): Promise<BrowserState> => invoke('browser:navigate', url),
+    goBack: (): Promise<BrowserState> => invoke('browser:goBack'),
+    goForward: (): Promise<BrowserState> => invoke('browser:goForward'),
+    reload: (): Promise<BrowserState> => invoke('browser:reload'),
+    getState: (): Promise<BrowserState> => invoke('browser:getState'),
+    /** Clears the session of the tab's computer (`node`, for a tab of a thread on another computer), else this computer's. */
+    clearCookies: (node?: string): Promise<void> => invoke('browser:clearCookies', node),
+    clearCache: (node?: string): Promise<void> => invoke('browser:clearCache', node),
     setVisible: (visible: boolean): Promise<void> =>
-      ipcRenderer.invoke('browser:setVisible', visible),
+      invoke('browser:setVisible', visible),
     setBounds: (bounds: BrowserBounds): Promise<void> =>
-      ipcRenderer.invoke('browser:setBounds', bounds),
+      invoke('browser:setBounds', bounds),
     onState: (cb: (state: BrowserState) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, state: BrowserState) => cb(state)
       ipcRenderer.on('browser:state', handler)
@@ -835,13 +899,15 @@ const api = {
      * paths), or that they cancelled, or why it was refused.
      */
     chooseViewFiles: (request: { threadId: string; viewId: string; holdId: string; multiple: boolean; site?: string }): Promise<{ token?: string; count?: number; cancelled?: true; refused?: string }> =>
-      ipcRenderer.invoke('browser:chooseViewFiles', request)
+      invoke('browser:chooseViewFiles', request)
   },
   settings: {
-    get: (): Promise<MousseSettings> => ipcRenderer.invoke('settings:get'),
+    get: (): Promise<MousseSettings> => invoke('settings:get'),
     set: (partial: MousseSettingsUpdate): Promise<MousseSettings> =>
-      ipcRenderer.invoke('settings:set', partial),
-    getOptions: (): Promise<SettingsOptions> => ipcRenderer.invoke('settings:getOptions'),
+      invoke('settings:set', partial),
+    getOptions: (): Promise<SettingsOptions> => invoke('settings:getOptions'),
+    /** Thread titles' choices from the daemon's cached state: it never waits for a provider check. */
+    getTitleOptions: (): Promise<TitleOptions> => invoke('settings:getTitleOptions'),
     onChanged: (cb: (settings: MousseSettings) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, settings: MousseSettings) => cb(settings)
       ipcRenderer.on('settings:changed', handler)
@@ -851,16 +917,16 @@ const api = {
   /** Theme wallpapers, kept by the daemon (`WallpaperStore`). Every call names the profile it is for. */
   wallpapers: {
     /** Opens the file dialog and stores the chosen image; null when cancelled. Rejects when the file cannot be used. */
-    choose: (profileId: string): Promise<StoredWallpaperInfo | null> => ipcRenderer.invoke('appearance:chooseWallpaper', profileId),
+    choose: (profileId: string): Promise<StoredWallpaperInfo | null> => invoke('appearance:chooseWallpaper', profileId),
     /** Stores an image carried as base64 (a theme file's wallpaper). */
     importBytes: (profileId: string, dataBase64: string): Promise<StoredWallpaperInfo> =>
-      ipcRenderer.invoke('appearance:importWallpaperBytes', profileId, dataBase64),
+      invoke('appearance:importWallpaperBytes', profileId, dataBase64),
     /** A piece of the original (no bucket) or of a display copy; `missing` when it is not stored. */
     read: (profileId: string, id: string, bucket: number | null, offset: number): Promise<WallpaperPieceResult> =>
-      ipcRenderer.invoke('appearance:readWallpaper', profileId, id, bucket, offset),
+      invoke('appearance:readWallpaper', profileId, id, bucket, offset),
     saveCopy: (profileId: string, id: string, bucket: number, dataBase64: string, replace: boolean): Promise<boolean> =>
-      ipcRenderer.invoke('appearance:saveWallpaperCopy', profileId, id, bucket, dataBase64, replace),
-    displayLongEdge: (): Promise<number> => ipcRenderer.invoke('appearance:displayLongEdge'),
+      invoke('appearance:saveWallpaperCopy', profileId, id, bucket, dataBase64, replace),
+    displayLongEdge: (): Promise<number> => invoke('appearance:displayLongEdge'),
     onDisplaysChanged: (cb: () => void): (() => void) => {
       const handler = () => cb()
       ipcRenderer.on('appearance:displaysChanged', handler)
@@ -868,7 +934,7 @@ const api = {
     }
   },
   lineEdits: {
-    getStats: (): Promise<LineEditStatsSnapshot> => ipcRenderer.invoke('lineEdits:getStats'),
+    getStats: (): Promise<LineEditStatsSnapshot> => invoke('lineEdits:getStats'),
     onUpdated: (cb: (stats: LineEditStatsSnapshot) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, stats: LineEditStatsSnapshot) => cb(stats)
       ipcRenderer.on('lineEdits:updated', handler)
@@ -876,28 +942,28 @@ const api = {
     }
   },
   usageStats: {
-    getStats: (): Promise<UsageStatsSnapshot> => ipcRenderer.invoke('usageStats:getStats')
+    getStats: (): Promise<UsageStatsSnapshot> => invoke('usageStats:getStats')
   },
   mcp: {
     listServers: (projectId?: string): Promise<McpServerConfig[]> =>
-      ipcRenderer.invoke('mcp:listServers', projectId),
+      invoke('mcp:listServers', projectId),
     listTools: (serverId: string, projectId?: string): Promise<McpToolDescriptor[]> =>
-      ipcRenderer.invoke('mcp:listTools', serverId, projectId),
+      invoke('mcp:listTools', serverId, projectId),
     testServer: (serverId: string, projectId?: string): Promise<{ success: boolean; error?: string }> =>
-      ipcRenderer.invoke('mcp:testServer', serverId, projectId),
+      invoke('mcp:testServer', serverId, projectId),
     authenticate: (serverId: string, projectId?: string): Promise<{ success: boolean; error?: string }> =>
-      ipcRenderer.invoke('mcp:authenticate', serverId, projectId),
+      invoke('mcp:authenticate', serverId, projectId),
     restartServer: (serverId: string): Promise<void> =>
-      ipcRenderer.invoke('mcp:restartServer', serverId),
+      invoke('mcp:restartServer', serverId),
     getConfigSources: (projectId?: string): Promise<McpConfigSourceDescriptor[]> =>
-      ipcRenderer.invoke('mcp:getConfigSources', projectId),
+      invoke('mcp:getConfigSources', projectId),
     writeCursorConfig: (
       scope: 'global' | 'project',
       patch: Record<string, unknown>,
       projectId?: string
-    ): Promise<void> => ipcRenderer.invoke('mcp:writeCursorConfig', scope, patch, projectId),
+    ): Promise<void> => invoke('mcp:writeCursorConfig', scope, patch, projectId),
     openConfig: (scope: 'global' | 'project', projectId?: string): Promise<string> =>
-      ipcRenderer.invoke('mcp:openConfig', scope, projectId),
+      invoke('mcp:openConfig', scope, projectId),
     onChanged: (cb: () => void): (() => void) => {
       const handler = () => cb()
       ipcRenderer.on('mcp:changed', handler)
@@ -923,6 +989,18 @@ const api = {
       ipcRenderer.on('bots:activity', handler)
       return () => ipcRenderer.removeListener('bots:activity', handler)
     },
+    /** A bot of another computer writing its reply, while this window shows its chat (`bots.reply`). */
+    onReply: (cb: (event: BotReplyEvent) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, event: BotReplyEvent) => cb(event)
+      ipcRenderer.on('bots:reply', handler)
+      return () => ipcRenderer.removeListener('bots:reply', handler)
+    },
+    /** The usage of the provider a bot of another computer talks on, while this window shows its chat (`bots.usage`). */
+    onUsage: (cb: (event: BotTalkUsageEvent) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, event: BotTalkUsageEvent) => cb(event)
+      ipcRenderer.on('bots:usage', handler)
+      return () => ipcRenderer.removeListener('bots:usage', handler)
+    },
     /** A picture of a bot's browser this window watches (`bots.browser.watch`), pushed as the page paints. */
     onBrowserFrame: (cb: (event: BotBrowserFrameEvent) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, event: BotBrowserFrameEvent) => cb(event)
@@ -937,23 +1015,23 @@ const api = {
      * cancelled, or why it was refused.
      */
     chooseBrowserFiles: (request: { botId: string; viewId: string; holdId: string; multiple: boolean; site?: string }): Promise<{ token?: string; count?: number; cancelled?: true; refused?: string }> =>
-      ipcRenderer.invoke('bots:chooseBrowserFiles', request),
+      invoke('bots:chooseBrowserFiles', request),
     /**
      * Open in a window (`open`) or Close window (`close`) for the bot's browser this window holds: the app opens it
      * on its own screen and answers the browser's view, or why it was refused.
      */
     browserWindow: (request: { botId: string; viewId: string; holdId: string; op: 'open' | 'close' }): Promise<{ browser?: BotBrowserView; refused?: string }> =>
-      ipcRenderer.invoke('bots:browserWindow', request)
+      invoke('bots:browserWindow', request)
   },
   skills: {
     list: (projectId?: string): Promise<SkillsRegistrySnapshot> =>
-      ipcRenderer.invoke('skills:list', projectId),
+      invoke('skills:list', projectId),
     read: (skillId: string, projectId?: string): Promise<SkillReadResult> =>
-      ipcRenderer.invoke('skills:read', skillId, projectId),
+      invoke('skills:read', skillId, projectId),
     refresh: (projectId?: string): Promise<SkillsRegistrySnapshot> =>
-      ipcRenderer.invoke('skills:refresh', projectId),
+      invoke('skills:refresh', projectId),
     openFolder: (scope: 'global' | 'project', projectId?: string): Promise<string> =>
-      ipcRenderer.invoke('skills:openFolder', scope, projectId),
+      invoke('skills:openFolder', scope, projectId),
     onChanged: (cb: (snapshot: SkillsRegistrySnapshot) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, snapshot: SkillsRegistrySnapshot) => cb(snapshot)
       ipcRenderer.on('skills:changed', handler)
@@ -974,82 +1052,100 @@ const api = {
     resetWorktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus }> => storageInvoke('storage:resetWorktreeFolder')
   },
   workspace: {
-    getStatus: (threadId: string, fresh?: boolean): Promise<unknown> => ipcRenderer.invoke('workspace:getStatus', threadId, fresh),
+    getStatus: (threadId: string, fresh?: boolean): Promise<unknown> => invoke('workspace:getStatus', threadId, fresh),
     restore: (threadId: string, expectedJournalGeneration?: number): Promise<unknown> =>
-      ipcRenderer.invoke('workspace:restore', threadId, expectedJournalGeneration),
+      invoke('workspace:restore', threadId, expectedJournalGeneration),
     /**
      * Discard on a conflict in the thread worktree, after the person confirmed. Keeps a copy under `backupRef`, and
      * `notice` says how to bring the files back; `left` names files that changed after Discard was pressed, so stayed.
      */
     discardPendingChanges: (threadId: string): Promise<{ backupRef: string; notice: string; left?: string }> =>
-      ipcRenderer.invoke('workspace:discardPendingChanges', threadId)
+      invoke('workspace:discardPendingChanges', threadId)
   },
   actions: {
-    pin: (params: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke('actions:pin', params),
-    configureRetention: (params: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke('actions:configureRetention', params),
-    sweepRetention: (threadId: string): Promise<unknown> => ipcRenderer.invoke('actions:sweepRetention', threadId),
-    list: (threadId: string): Promise<unknown> => ipcRenderer.invoke('actions:list', threadId),
+    pin: (params: Record<string, unknown>): Promise<unknown> => invoke('actions:pin', params),
+    configureRetention: (params: Record<string, unknown>): Promise<unknown> => invoke('actions:configureRetention', params),
+    sweepRetention: (threadId: string): Promise<unknown> => invoke('actions:sweepRetention', threadId),
+    /** `{ view: 'prompts' }` asks for only what the thread's prompts show; an older service answers the whole history. */
+    list: (threadId: string, options?: { view?: 'prompts' }): Promise<unknown> =>
+      options ? invoke('actions:list', threadId, options) : invoke('actions:list', threadId),
+    /** A thread's action history changed (a save, Undo, Redo, a Git action or its Undo retention), here or on another computer. */
+    onUpdated: (cb: (event: { threadId: string }) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: { threadId: string }): void => cb(payload)
+      ipcRenderer.on('actions:updated', handler)
+      return () => ipcRenderer.removeListener('actions:updated', handler)
+    },
     undoLatest: (threadId: string, expectedJournalGeneration: number, expectedTurnId?: string): Promise<unknown> =>
-      ipcRenderer.invoke('actions:undoLatest', threadId, expectedJournalGeneration, expectedTurnId),
-    revertCode: (params: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke('actions:revertCode', params),
+      invoke('actions:undoLatest', threadId, expectedJournalGeneration, expectedTurnId),
+    revertCode: (params: Record<string, unknown>): Promise<unknown> => invoke('actions:revertCode', params),
     redo: (threadId: string, expectedJournalGeneration: number): Promise<unknown> =>
-      ipcRenderer.invoke('actions:redo', threadId, expectedJournalGeneration),
-    fork: (params: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke('actions:fork', params),
-    activateBranch: (params: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke('actions:activateBranch', params)
+      invoke('actions:redo', threadId, expectedJournalGeneration),
+    fork: (params: Record<string, unknown>): Promise<unknown> => invoke('actions:fork', params),
+    activateBranch: (params: Record<string, unknown>): Promise<unknown> => invoke('actions:activateBranch', params)
   },
   review: {
-    files: (params: ReviewFilesParams): Promise<ReviewFilesResult> => ipcRenderer.invoke('review:files', params),
-    file: (params: ReviewFileParams): Promise<ReviewFileResult> => ipcRenderer.invoke('review:file', params),
-    /** A file the thread's agent wrote, anywhere on this computer: a diff against its own repository, or the file itself. */
-    turnFile: (params: TurnFileParams): Promise<TurnFileResult> => ipcRenderer.invoke('review:turnFile', params)
+    files: (params: ReviewFilesParams): Promise<ReviewFilesResult> => invoke('review:files', params),
+    file: (params: ReviewFileParams): Promise<ReviewFileResult> => invoke('review:file', params),
+    /** A file the thread's agent wrote, anywhere on its computer: a diff against its own repository, or the file itself. */
+    turnFile: <R extends TurnFileRead | undefined = undefined>(params: TurnFileParams<R>): Promise<TurnFileReply<R>> =>
+      invoke('review:turnFile', params)
   },
   publish: {
-    start: (params: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke('publish:start', params)
+    start: (params: Record<string, unknown>): Promise<unknown> => invoke('publish:start', params)
   },
   operations: {
-    abort: (params: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke('operations:abort', params),
+    abort: (params: Record<string, unknown>): Promise<unknown> => invoke('operations:abort', params),
     /** Finishes or settles what a thread's worktree or its Publish is waiting on. Never moves the branch or HEAD. */
     recover: (threadId: string): Promise<import('../shared/workspace').WorkspaceRecoverResult> =>
-      ipcRenderer.invoke('operations:recover', threadId)
+      invoke('operations:recover', threadId)
   },
   projects: {
-    list: (): Promise<Project[]> => ipcRenderer.invoke('projects:list'),
+    list: (): Promise<Project[]> => invoke('projects:list'),
     /** Asks for a folder; or opens `path` as it is, or with `create` makes it first as a new empty Git project. */
-    open: (target?: { path: string; create?: boolean }): Promise<Project | null> => ipcRenderer.invoke('projects:open', target),
+    open: (target?: { path: string; create?: boolean }): Promise<Project | null> => invoke('projects:open', target),
     /** Asks where new and cloned projects go; null when cancelled. */
-    chooseFolder: (): Promise<string | null> => ipcRenderer.invoke('projects:chooseFolder'),
+    chooseFolder: (): Promise<string | null> => invoke('projects:chooseFolder'),
     remove: (projectId: string): Promise<void> =>
-      ipcRenderer.invoke('projects:remove', projectId),
+      invoke('projects:remove', projectId),
     rename: (projectId: string, name: string): Promise<Project> =>
-      ipcRenderer.invoke('projects:rename', projectId, name),
+      invoke('projects:rename', projectId, name),
     pin: (projectId: string, pinned: boolean): Promise<Project> =>
-      ipcRenderer.invoke('projects:pin', projectId, pinned),
+      invoke('projects:pin', projectId, pinned),
     /** Asks for a new folder for the project, starting at `defaultPath`, and points the project there; null when cancelled. */
     changeFolder: (projectId: string, defaultPath?: string): Promise<Project | null> =>
-      ipcRenderer.invoke('projects:changeFolder', projectId, defaultPath),
+      invoke('projects:changeFolder', projectId, defaultPath),
+    /** Points a project of another computer at `path`, a folder there picked by browsing its folders. */
+    setFolder: (projectId: string, path: string): Promise<Project> =>
+      invoke('projects:setFolder', projectId, path),
     reorder: (projectIds: string[]): Promise<Project[]> =>
-      ipcRenderer.invoke('projects:reorder', projectIds),
+      invoke('projects:reorder', projectIds),
     trustGitSettings: (projectId: string): Promise<{ filters: string[] }> =>
-      ipcRenderer.invoke('projects:trustGitSettings', projectId),
+      invoke('projects:trustGitSettings', projectId),
     /** The project's icon as a checked data URL, or null for the folder glyph. */
-    icon: (projectId: string): Promise<ProjectIconImage | null> => ipcRenderer.invoke('projects:icon', projectId),
+    icon: (projectId: string): Promise<ProjectIconImage | null> => invoke('projects:icon', projectId),
     setIcon: (projectId: string, choice: ProjectIconChoice): Promise<Project> =>
-      ipcRenderer.invoke('projects:setIcon', projectId, choice),
+      invoke('projects:setIcon', projectId, choice),
     /** Opens the icon file picker in `defaultPath`; null when cancelled. */
-    pickIcon: (defaultPath?: string): Promise<string | null> => ipcRenderer.invoke('projects:pickIcon', defaultPath),
+    pickIcon: (defaultPath?: string): Promise<string | null> => invoke('projects:pickIcon', defaultPath),
     listThreads: (projectId: string): Promise<Thread[]> =>
-      ipcRenderer.invoke('projects:threads', projectId),
+      invoke('projects:threads', projectId),
     onUpdated: (cb: (projects: Project[]) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, projects: Project[]) => cb(projects)
       ipcRenderer.on('projects:updated', handler)
       return () => ipcRenderer.removeListener('projects:updated', handler)
+    },
+    /** Where this computer is with each other computer's project list, pushed with the project rows. */
+    onComputers: (cb: (computers: ComputerProjectList[]) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, computers: ComputerProjectList[]) => cb(computers)
+      ipcRenderer.on('projects:computers', handler)
+      return () => ipcRenderer.removeListener('projects:computers', handler)
     }
   },
   threads: {
     /** What the thread runs in the background besides its subagents (the composer's status row). */
-    backgroundWork: (threadId: string): Promise<ThreadBackgroundWork> => ipcRenderer.invoke('threads:backgroundWork', threadId),
+    backgroundWork: (threadId: string): Promise<ThreadBackgroundWork> => invoke('threads:backgroundWork', threadId),
     /** Stops one item of it by id (`PROVIDER_BACKGROUND_ID` for the provider's own work); false when it was not running. */
-    stopBackground: (threadId: string, id: string): Promise<boolean> => ipcRenderer.invoke('threads:stopBackground', threadId, id),
+    stopBackground: (threadId: string, id: string): Promise<boolean> => invoke('threads:stopBackground', threadId, id),
     /** The daemon's whole picture of a thread's background work, each time it changes. */
     onBackgroundWork: (cb: (work: ThreadBackgroundWork) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, work: ThreadBackgroundWork) => cb(work)
@@ -1057,76 +1153,150 @@ const api = {
       return () => ipcRenderer.removeListener('threads:backgroundWork', handler)
     },
     /**
+     * A thread of another computer shows a copy that may be out of date (`cached`): since when it was last known
+     * current (`since`, ms) and whether it is being read again (`refreshing`); `cached: false` once it is current.
+     */
+    /** A deleted thread storage cleanup could not remove, put back in Archived, with why. */
+    onDeleteReturned: (cb: (returned: { threadId: string; name?: string; reason: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, returned: { threadId: string; name?: string; reason: string }) => cb(returned)
+      ipcRenderer.on('threads:deleteReturned', handler)
+      return () => ipcRenderer.removeListener('threads:deleteReturned', handler)
+    },
+    onFreshness: (cb: (freshness: ThreadFreshness) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, freshness: ThreadFreshness) => cb(freshness)
+      ipcRenderer.on('threads:freshness', handler)
+      return () => ipcRenderer.removeListener('threads:freshness', handler)
+    },
+    /**
      * A file attached in a thread's composer as a path on this computer: where it is, or, for a pasted one, a
-     * temporary copy under the thread's folder (`new` before the thread is made).
+     * temporary copy under the thread's folder (`new` before the thread is made). A picked or dropped file from
+     * outside the thread's folder is named by a copy kept with the thread (`keepAttachedFile`), which the thread's
+     * other devices can open; when no copy is kept it keeps its own path.
      */
     attachmentPath: async (file: File, threadId?: string | null): Promise<string> => {
-      if (!webUtils.getPathForFile(file) && file.size > MAX_STAGED_FILE_BYTES) throw new Error(stagedFileTooLargeText(file.name))
+      const own = webUtils.getPathForFile(file)
+      if (own) return threadId ? (invoke('attachments:keep', threadId, own) as Promise<string>).catch(() => own) : own
+      if (file.size > MAX_STAGED_FILE_BYTES) throw new Error(stagedFileTooLargeText(file.name))
       return attachmentPath(file, { kind: 'thread', threadId: threadId ?? null })
     },
-    initialize: (): Promise<void> => ipcRenderer.invoke('threads:initialize'),
-    list: (): Promise<Thread[]> => ipcRenderer.invoke('threads:list'),
-    listAll: (): Promise<Thread[]> => ipcRenderer.invoke('threads:listAll'),
+    /** Removes a copy `attachmentPath` kept, for a message that was certainly not sent. False for any other file. */
+    discardAttachmentCopy: (path: string): Promise<boolean> => invoke('attachments:discard', path) as Promise<boolean>,
+    initialize: (): Promise<void> => invoke('threads:initialize'),
+    list: (): Promise<Thread[]> => invoke('threads:list'),
+    listAll: (): Promise<Thread[]> => invoke('threads:listAll'),
     /** `listAll` with the snapshot's version (`ThreadListVersion`) when the service gave one. */
     listAllVersioned: async (): Promise<{ threads: Thread[]; version?: ThreadListVersion }> => {
-      const data = await ipcRenderer.invoke('threads:listAllVersioned') as Thread[] | { threads: Thread[]; version: ThreadListVersion }
+      const data = await invoke('threads:listAllVersioned') as Thread[] | { threads: Thread[]; version: ThreadListVersion }
       return Array.isArray(data) ? { threads: data } : data
     },
-    active: (): Promise<string | null> => ipcRenderer.invoke('threads:active'),
-    getActivity: (): Promise<ThreadActivitySnapshot> => ipcRenderer.invoke('threads:activity'),
+    active: (): Promise<string | null> => invoke('threads:active'),
+    getActivity: (): Promise<ThreadActivitySnapshot> => invoke('threads:activity'),
     /**
      * `opts.node` creates the chat on another of the user's computers (`projectId` is then that computer's, as this computer lists it).
      * `opts.rememberedChoices`: a new chat of this window, which starts with its project's remembered model, mode and checkout.
      * `opts.model` and `opts.permissionMode`: what the composer shows, so the thread is made with them.
      * `opts.started` lists it in the sidebar at once, for a chat created to send a message (ignored with `node`).
      */
-    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
-      ipcRenderer.invoke('threads:create', name, projectId, opts),
-    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
-      ipcRenderer.invoke('threads:createAndSelect', name, projectId, opts),
-    select: (threadId: string): Promise<void> => ipcRenderer.invoke('threads:select', threadId),
+    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+      invoke('threads:create', name, projectId, opts),
+    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+      invoke('threads:createAndSelect', name, projectId, opts),
+    select: (threadId: string): Promise<void> => invoke('threads:select', threadId),
     /** A page of the messages before `before` of a long thread of another computer. */
     loadEarlier: (threadId: string, before: string): Promise<{ messages: ChatMessage[]; earlier?: { before: string; count: number } }> =>
-      ipcRenderer.invoke('threads:loadEarlier', threadId, before),
+      invoke('threads:loadEarlier', threadId, before),
     /** One image of a message that arrived without its bytes. */
     messageImage: (threadId: string, messageId: string, index: number): Promise<{ name: string; mimeType: string; data: string }> =>
-      ipcRenderer.invoke('threads:messageImage', threadId, messageId, index),
+      invoke('threads:messageImage', threadId, messageId, index),
     /** One image of a queued message that arrived without its bytes (a queue list sends large ones by name). */
     queueImage: (threadId: string, queueItemId: string, index: number): Promise<{ name: string; mimeType: string; data: string }> =>
-      ipcRenderer.invoke('threads:queueImage', threadId, queueItemId, index),
+      invoke('threads:queueImage', threadId, queueItemId, index),
+    /** A picture a reply of another computer's thread shows by its file's path (`src`, as the reply writes it). */
+    replyImage: (threadId: string, messageId: string, src: string): Promise<FileAsset> =>
+      invoke('threads:replyImage', threadId, messageId, src),
+    /**
+     * A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id.
+     * Another computer's is copied whole to this one (at most 25 MiB) and read from the copy.
+     */
+    handedFile: (threadId: string, messageId: string, fileId: string): Promise<FileAsset & { changed: boolean }> =>
+      invoke('threads:handedFile', threadId, messageId, fileId),
+    /**
+     * A video a reply of another computer's thread hands the person, copied whole to this computer and streamed from the
+     * copy. `path`, the file's path there, says what kind of video it is.
+     */
+    handedFileMedia: (threadId: string, messageId: string, fileId: string, path: string): Promise<FileMediaSource | null> =>
+      invoke('threads:handedFileMedia', threadId, messageId, fileId, path),
+    /**
+     * A video in the attachment folder of another computer's thread, copied whole to this computer and streamed from the
+     * copy. `cachedOnly` (a thumbnail): only a copy already here, else null, so nothing is copied.
+     */
+    attachedFileMedia: (threadId: string, path: string, cachedOnly?: boolean): Promise<FileMediaSource | null> =>
+      invoke('threads:attachedFileMedia', threadId, path, cachedOnly),
+    /** A file in the attachment folder of another computer's thread, copied whole to this computer and read from the copy. */
+    attachedFile: (threadId: string, path: string): Promise<FileAsset & { name: string; hash: string }> =>
+      invoke('threads:attachedFile', threadId, path),
+    /**
+     * Saves the copy of such a file where the person picks; the path saved to, or null when the dialog was closed.
+     * `shown`, the version a preview showed (with the hash of its bytes): refused when the file is no longer that version.
+     */
+    saveAttachedFile: (threadId: string, path: string, name: string, shown?: { size: number; mtimeMs?: number; hash?: string }): Promise<string | null> =>
+      invoke('threads:saveAttachedFile', threadId, path, name, shown),
+    /** What each file a reply hands is now: as handed, changed since, or no longer there. */
+    handedFileStates: (threadId: string, messageId: string): Promise<{ files: Array<{ id: string; state: HandedFileState }> }> =>
+      invoke('threads:handedFileStates', threadId, messageId),
+    /**
+     * Saves a copy of a handed file where the person picks, read a piece at a time, whatever its size; the path saved to,
+     * or null when the dialog was closed. `shown`, the version a preview showed (with the hash of its bytes when it read them): refused when the file is no longer that version.
+     * `onProgress` hears the bytes written so far, once the person picked where.
+     */
+    saveHandedFile: async (threadId: string, messageId: string, fileId: string, name: string, shown?: { size: number; mtimeMs?: number; hash?: string }, onProgress?: (saved: number, size: number) => void): Promise<string | null> => {
+      if (!onProgress) return invoke('threads:saveHandedFile', threadId, messageId, fileId, name, shown)
+      const saveId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+      const handler = (_event: unknown, progress: { saveId: string; saved: number; size: number }) => {
+        if (progress?.saveId === saveId) onProgress(progress.saved, progress.size)
+      }
+      ipcRenderer.on('threads:saveProgress', handler)
+      try {
+        return await invoke('threads:saveHandedFile', threadId, messageId, fileId, name, shown, saveId)
+      } finally {
+        ipcRenderer.removeListener('threads:saveProgress', handler)
+      }
+    },
     /** Deletes an archived thread and its subagent threads for good; a thread that is not archived is refused. */
     delete: (threadId: string): Promise<void> => storageInvoke('threads:delete', threadId),
     rename: (threadId: string, name: string): Promise<Thread> =>
-      ipcRenderer.invoke('threads:rename', threadId, name),
+      invoke('threads:rename', threadId, name),
     regenerateTitle: (threadId: string): Promise<Thread> =>
-      ipcRenderer.invoke('threads:regenerateTitle', threadId),
+      invoke('threads:regenerateTitle', threadId),
     /** `/clear`: the thread's next turn starts a fresh provider session with no earlier context. */
-    clearContext: (threadId: string): Promise<void> => ipcRenderer.invoke('threads:clearContext', threadId),
+    clearContext: (threadId: string): Promise<void> => invoke('threads:clearContext', threadId),
     /** `/compact`: summarizes the thread's context now; `focus` says what the summary keeps. */
-    compact: (threadId: string, focus?: string): Promise<void> => ipcRenderer.invoke('threads:compact', threadId, focus),
+    compact: (threadId: string, focus?: string): Promise<void> => invoke('threads:compact', threadId, focus),
     /** Stops the thread's running `/compact`; the full history stays. */
-    stopCompaction: (threadId: string): Promise<void> => ipcRenderer.invoke('threads:stopCompaction', threadId),
+    stopCompaction: (threadId: string): Promise<void> => invoke('threads:stopCompaction', threadId),
     /** `/fork`: a new thread from the thread's latest finished turn, selected. */
     /** Forks after the thread's latest finished turn, or after the turn `atRunId` names (a message's `turnId`). */
-    fork: (threadId: string, options?: { atRunId?: string }): Promise<{ threadId: string }> => ipcRenderer.invoke('threads:fork', threadId, options),
+    fork: (threadId: string, options?: { atRunId?: string }): Promise<{ threadId: string }> => invoke('threads:fork', threadId, options),
     /** A side chat of the thread: a fork of it as it is now, not selected (`Thread.lineage.relationship: 'side'`). */
-    newSideChat: (threadId: string): Promise<{ threadId: string }> => ipcRenderer.invoke('threads:newSideChat', threadId),
+    newSideChat: (threadId: string): Promise<{ threadId: string }> => invoke('threads:newSideChat', threadId),
+    /** Holds a thread of another computer in view while this window shows it unselected (an open side chat), or lets go. */
+    focus: (threadId: string, focused: boolean): Promise<void> => invoke('threads:focus', threadId, focused),
     setModel: (
       threadId: string,
       model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }
-    ): Promise<Thread> => ipcRenderer.invoke('threads:setModel', threadId, model),
+    ): Promise<Thread> => invoke('threads:setModel', threadId, model),
     pin: (threadId: string, pinned: boolean): Promise<Thread> =>
-      ipcRenderer.invoke('threads:pin', threadId, pinned),
+      invoke('threads:pin', threadId, pinned),
     /** One thread as the computer that runs it has it now, its settings revision included; null when it is not there. */
-    get: (threadId: string): Promise<Thread | null> => ipcRenderer.invoke('threads:get', threadId),
+    get: (threadId: string): Promise<Thread | null> => invoke('threads:get', threadId),
     /** The new chat a window goes to after its thread was deleted; windows asking at once share one. */
-    newChatAfterDelete: (): Promise<Thread> => ipcRenderer.invoke('threads:newChatAfterDelete'),
+    newChatAfterDelete: (): Promise<Thread> => invoke('threads:newChatAfterDelete'),
     /**
      * `picked`: the person chose this checkout, so it is remembered for the project's next new threads. `worktree_locked`:
      * the thread already has a workspace of the other kind, so the checkout cannot change.
      */
     setWorktreeEnabled: (threadId: string, enabled: boolean, picked?: boolean): Promise<Thread | { ok: false; code: 'worktree_locked'; message: string }> =>
-      ipcRenderer.invoke('threads:setWorktreeEnabled', threadId, enabled, picked),
+      invoke('threads:setWorktreeEnabled', threadId, enabled, picked),
     /**
      * Sets a new chat's thread's model and then its permission mode, each only while its settings revision is
      * `ifRevision` and then the one the previous set returned. Never retried; a refusal answers with its code and the
@@ -1137,20 +1307,27 @@ const api = {
       settings: { model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode },
       ifRevision: number
     ): Promise<{ ok: true; thread?: Thread } | { ok: false; code: string; message: string; thread?: Thread }> =>
-      ipcRenderer.invoke('threads:applySettings', threadId, settings, ifRevision),
+      invoke('threads:applySettings', threadId, settings, ifRevision),
     setPermissionMode: (threadId: string, mode: PermissionMode): Promise<Thread> =>
-      ipcRenderer.invoke('threads:setPermissionMode', threadId, mode),
-    /** Archives (`archived`) or unarchives the thread. */
-    archive: (threadId: string, archived: boolean): Promise<Thread> =>
-      ipcRenderer.invoke('threads:archive', threadId, archived),
+      invoke('threads:setPermissionMode', threadId, mode),
+    /**
+     * Archives (`archived`) or unarchives the thread. An archive that would stop what the thread still runs is refused
+     * with what that is (`thread_busy`), unless `force` (Stop and archive).
+     */
+    archive: (threadId: string, archived: boolean, options?: { force?: boolean }): Promise<Thread | ThreadArchiveRefusal> =>
+      invoke('threads:archive', threadId, archived, options),
     /** When the thread archives itself (`Thread.expiresAt`); null: never. */
     setExpiry: (threadId: string, expiresAt: string | null, stopsRun?: boolean): Promise<Thread> =>
-      ipcRenderer.invoke('threads:setExpiry', threadId, expiresAt, stopsRun),
+      invoke('threads:setExpiry', threadId, expiresAt, stopsRun),
     reorder: (projectId: string | undefined, threadIds: string[]): Promise<Thread[]> =>
-      ipcRenderer.invoke('threads:reorder', projectId, threadIds),
-    /** `perThread`: which threads match, one message hit each, from this computer only (the sidebar's filter). */
-    search: (query: string, limit?: number, options?: { perThread?: boolean }): Promise<ThreadSearchResponse> =>
-      ipcRenderer.invoke('threads:search', query, limit, options),
+      invoke('threads:reorder', projectId, threadIds),
+    /**
+     * `perThread`: which threads match, one message hit each, from this computer only (the sidebar's filter); with
+     * `others`, from the user's other computers only. `titlesOnly`: thread titles only, archived ones too (the
+     * composer's `#` list); with `others`, those of the user's other computers only, each within its short deadline.
+     */
+    search: (query: string, limit?: number, options?: { perThread?: boolean; titlesOnly?: boolean; others?: boolean }): Promise<ThreadSearchResponse> =>
+      invoke('threads:search', query, limit, options),
     /** Saves that moved only these threads' `updatedAt` (`threads.touched`), throttled by the service. */
     onTouched: (cb: (touches: Array<{ id: string; updatedAt: string }>) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, touches: Array<{ id: string; updatedAt: string }>) => cb(touches)
@@ -1208,6 +1385,12 @@ const api = {
       ipcRenderer.on('thread:view', handler)
       return () => ipcRenderer.removeListener('thread:view', handler)
     },
+    /** The thread a window opened on at load could not be read (its computer cannot be reached); no view follows. */
+    onViewFailed: (cb: (payload: { threadId: string; reason?: string; kind?: ComputerFailureKind }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string; reason?: string; kind?: ComputerFailureKind }) => cb(payload)
+      ipcRenderer.on('thread:view-failed', handler)
+      return () => ipcRenderer.removeListener('thread:view-failed', handler)
+    },
     onActivity: (cb: (activity: ThreadActivitySnapshot) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, activity: ThreadActivitySnapshot) =>
         cb(activity)
@@ -1216,32 +1399,32 @@ const api = {
     }
   },
   scheduled: {
-    list: (): Promise<ScheduledJob[]> => ipcRenderer.invoke('scheduled:list'),
-    get: (id: string): Promise<ScheduledJob | undefined> => ipcRenderer.invoke('scheduled:get', id),
+    list: (): Promise<ScheduledJob[]> => invoke('scheduled:list'),
+    get: (id: string): Promise<ScheduledJob | undefined> => invoke('scheduled:get', id),
     /** `node`: the other computer that owns and runs it; absent, this one. */
     create: (input: CreateScheduledJobInput, node?: string): Promise<ScheduledJob> =>
-      ipcRenderer.invoke('scheduled:create', input, node),
+      invoke('scheduled:create', input, node),
     update: (id: string, patch: ScheduledJobPatch): Promise<ScheduledJob | null> =>
-      ipcRenderer.invoke('scheduled:update', id, patch),
+      invoke('scheduled:update', id, patch),
     webhook: {
-      enable: (id: string): Promise<ScheduledWebhookGrant> => ipcRenderer.invoke('scheduled:webhook:enable', id),
-      rotate: (id: string): Promise<ScheduledWebhookGrant> => ipcRenderer.invoke('scheduled:webhook:rotate', id),
-      disable: (id: string): Promise<ScheduledJob> => ipcRenderer.invoke('scheduled:webhook:disable', id),
+      enable: (id: string): Promise<ScheduledWebhookGrant> => invoke('scheduled:webhook:enable', id),
+      rotate: (id: string): Promise<ScheduledWebhookGrant> => invoke('scheduled:webhook:rotate', id),
+      disable: (id: string): Promise<ScheduledJob> => invoke('scheduled:webhook:disable', id),
       deliveries: (id: string): Promise<ScheduledWebhookDeliveryLog> =>
-        ipcRenderer.invoke('scheduled:webhook:deliveries', id)
+        invoke('scheduled:webhook:deliveries', id)
     },
-    delete: (id: string): Promise<boolean> => ipcRenderer.invoke('scheduled:delete', id),
+    delete: (id: string): Promise<boolean> => invoke('scheduled:delete', id),
     /** `until` (ISO): the pause ends by itself then; without it the job stays paused until resumed. */
     pause: (id: string, reason?: string, until?: string): Promise<ScheduledJob | null> =>
-      ipcRenderer.invoke('scheduled:pause', id, reason, until),
+      invoke('scheduled:pause', id, reason, until),
     resume: (id: string): Promise<ScheduledJob | null> =>
-      ipcRenderer.invoke('scheduled:resume', id),
-    run: (id: string): Promise<ScheduledJob | null> => ipcRenderer.invoke('scheduled:run', id),
-    status: (): Promise<SchedulerStatus> => ipcRenderer.invoke('scheduled:status'),
-    extend: (id: string): Promise<ScheduledJob | null> => ipcRenderer.invoke('scheduled:extend', id),
+      invoke('scheduled:resume', id),
+    run: (id: string): Promise<ScheduledJob | null> => invoke('scheduled:run', id),
+    status: (): Promise<SchedulerStatus> => invoke('scheduled:status'),
+    extend: (id: string): Promise<ScheduledJob | null> => invoke('scheduled:extend', id),
     settings: {
-      get: (): Promise<ScheduledSettings> => ipcRenderer.invoke('scheduled:settings:get'),
-      set: (update: ScheduledSettingsUpdate): Promise<ScheduledSettings> => ipcRenderer.invoke('scheduled:settings:set', update)
+      get: (): Promise<ScheduledSettings> => invoke('scheduled:settings:get'),
+      set: (update: ScheduledSettingsUpdate): Promise<ScheduledSettings> => invoke('scheduled:settings:set', update)
     },
     onUpdated: (cb: (jobs: ScheduledJob[]) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, jobs: ScheduledJob[]) => cb(jobs)
@@ -1256,18 +1439,18 @@ const api = {
   },
   webTools: {
     getCredentialStatus: (): Promise<{ exa: boolean; parallel: boolean }> =>
-      ipcRenderer.invoke('webTools:getCredentialStatus'),
+      invoke('webTools:getCredentialStatus'),
     setApiKey: (service: 'exa' | 'parallel', apiKey: string): Promise<void> =>
-      ipcRenderer.invoke('webTools:setApiKey', service, apiKey),
+      invoke('webTools:setApiKey', service, apiKey),
     clearApiKey: (service: 'exa' | 'parallel'): Promise<void> =>
-      ipcRenderer.invoke('webTools:clearApiKey', service)
+      invoke('webTools:clearApiKey', service)
   },
   providers: {
-    getUsage: () => ipcRenderer.invoke('providers:getUsage'),
+    getUsage: () => invoke('providers:getUsage'),
     /** Every provider the usage page shows, with its last reading, before any is read. */
-    usageSlots: (): Promise<UsageSlotsResponse> => ipcRenderer.invoke('providers:usageSlots'),
+    usageSlots: (): Promise<UsageSlotsResponse> => invoke('providers:usageSlots'),
     /** Keeps a provider read every 5 minutes for a few minutes (a bot header's usage ring); answers with its last reading. */
-    watchUsage: (providerId: string): Promise<{ watched: boolean; cached?: ProviderUsage }> => ipcRenderer.invoke('providers:watchUsage', providerId),
+    watchUsage: (providerId: string): Promise<{ watched: boolean; cached?: ProviderUsage }> => invoke('providers:watchUsage', providerId),
     /** Each usage reading the service keeps, whichever read made it. */
     onUsage: (cb: (event: { usage: ProviderUsage }) => void): (() => void) => {
       const handler = (_: unknown, event: { usage: ProviderUsage }) => cb(event)
@@ -1275,36 +1458,37 @@ const api = {
       return () => ipcRenderer.removeListener('providers:usage', handler)
     },
     /** How the 5-hour and weekly limits moved over the range, from the readings kept of them. */
-    limitTrends: (range: LimitTrendRange): Promise<LimitTrendsResponse> => ipcRenderer.invoke('providers:limitTrends', range),
+    limitTrends: (range: LimitTrendRange, node?: string): Promise<LimitTrendsResponse> =>
+      node ? invoke('providers:limitTrends', range, node) : invoke('providers:limitTrends', range),
     /** Tokens and cost over time, read from the coding agents' own logs on this computer. */
-    usageHistory: (request: UsageHistoryRequest): Promise<UsageHistoryResponse> => ipcRenderer.invoke('usage:history', request),
+    usageHistory: (request: UsageHistoryRequest): Promise<UsageHistoryResponse> => invoke('usage:history', request),
     /** Uses one of a provider's limit-reset credits (the one named, or the next); it asks nothing itself. */
     useLimitReset: (request: { providerId: string; creditId?: string }): Promise<UseLimitResetResponse> =>
-      ipcRenderer.invoke('providers:useLimitReset', request),
+      invoke('providers:useLimitReset', request),
     /** One provider's usage (or one proxy sign-in's, or its sign-ins before their usage). */
     getUsageFor: (request: { providerId: string; accountId?: string; preview?: boolean }): Promise<UsageForResponse> =>
-      ipcRenderer.invoke('providers:getUsageFor', request),
+      invoke('providers:getUsageFor', request),
     getSubscriptionUsage: (providerId: string): Promise<string | undefined> =>
-      ipcRenderer.invoke('providers:getSubscriptionUsage', providerId),
+      invoke('providers:getSubscriptionUsage', providerId),
     /** Saves a proxy's management key for usage (checked first); the key never comes back. */
     setUsageProxyKey: (providerId: string, key: string): Promise<UsageProxyKeyResult> =>
-      ipcRenderer.invoke('providers:setUsageProxyKey', providerId, key),
+      invoke('providers:setUsageProxyKey', providerId, key),
     clearUsageProxyKey: (providerId: string): Promise<void> =>
-      ipcRenderer.invoke('providers:clearUsageProxyKey', providerId),
+      invoke('providers:clearUsageProxyKey', providerId),
     onInstallEvent: (cb: (event: CliInstallEvent) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, event: CliInstallEvent) => cb(event)
       ipcRenderer.on('providers:install:event', handler)
       return () => ipcRenderer.removeListener('providers:install:event', handler)
     },
     openLoginUrl: (url: string): Promise<{ ok: boolean }> =>
-      ipcRenderer.invoke('providers:openLoginUrl', url),
+      invoke('providers:openLoginUrl', url),
     /** What Add provider offers: each option's sign-in methods and the exact `instances.add` input. */
     catalog: {
-      addOptions: (): Promise<ProviderAddOption[]> => ipcRenderer.invoke('providers:catalog:addOptions')
+      addOptions: (): Promise<ProviderAddOption[]> => invoke('providers:catalog:addOptions')
     },
     /** Status of every provider instance in `scope` (device, or a project's overrides on top). */
     snapshots: (scope: ProviderScope): Promise<InstanceSnapshot[]> =>
-      ipcRenderer.invoke('providers:snapshots', scope),
+      invoke('providers:snapshots', scope),
     /** Pushed on every change; a page showing another scope refetches with `snapshots`. */
     onSnapshots: (cb: (event: ProviderSnapshotsEvent) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, event: ProviderSnapshotsEvent) => cb(event)
@@ -1332,99 +1516,106 @@ const api = {
      * with the same value the call of this computer's own API answers. A key goes to that computer only.
      */
     remote: <T = unknown>(node: string, method: string, params: Record<string, unknown>): Promise<T> =>
-      ipcRenderer.invoke('providers:remote', node, method, params),
+      invoke('providers:remote', node, method, params),
     /** The ACP agent registry ("More ACP agents"): agents that fit this computer, best match first. */
     registry: {
-      search: (query: string): Promise<RegistryAgentView[]> => ipcRenderer.invoke('providers:registry:search', query)
+      search: (query: string): Promise<RegistryAgentView[]> => invoke('providers:registry:search', query)
     },
     instances: {
       add: (input: AddInstanceInput): Promise<InstanceSnapshot> =>
-        ipcRenderer.invoke('providers:instances:add', input),
+        invoke('providers:instances:add', input),
       /** Saves or replaces the instance's key (a model API's shared key); resolves with its snapshot. */
       setSecret: (instanceId: string, value: string): Promise<InstanceSnapshot> =>
-        ipcRenderer.invoke('providers:instances:setSecret', instanceId, value),
+        invoke('providers:instances:setSecret', instanceId, value),
       /** Deletes the instance; the user's own CLI and its sign-in are not touched. */
-      remove: (instanceId: string): Promise<void> => ipcRenderer.invoke('providers:instances:remove', instanceId),
+      remove: (instanceId: string): Promise<void> => invoke('providers:instances:remove', instanceId),
       configure: (instanceId: string, patch: InstanceConfigPatch): Promise<InstanceSnapshot> =>
-        ipcRenderer.invoke('providers:instances:configure', instanceId, patch),
+        invoke('providers:instances:configure', instanceId, patch),
       /** Turns the instance on or off on this computer. */
       setEnabled: (instanceId: string, enabled: boolean): Promise<InstanceSnapshot> =>
-        ipcRenderer.invoke('providers:instances:setEnabled', instanceId, enabled),
+        invoke('providers:instances:setEnabled', instanceId, enabled),
       install: (instanceId: string): Promise<ProviderOperationStarted> =>
-        ipcRenderer.invoke('providers:instances:install', instanceId),
+        invoke('providers:instances:install', instanceId),
       /** Deletes the files Mousse downloaded for it; other entries using them block it unless `force`. */
       removeInstall: (instanceId: string, force = false): Promise<RemoveInstallResult> =>
-        ipcRenderer.invoke('providers:instances:removeInstall', instanceId, force),
+        invoke('providers:instances:removeInstall', instanceId, force),
       /** Cancels a running install or update; false when it is not running. */
       cancelInstall: (operationId: string): Promise<boolean> =>
-        ipcRenderer.invoke('providers:instances:cancelInstall', operationId),
-      update: (instanceId: string): Promise<ProviderOperationStarted> =>
-        ipcRenderer.invoke('providers:instances:update', instanceId),
+        invoke('providers:instances:cancelInstall', operationId),
+      /** With `version`, goes back to that earlier version (the snapshot's `rollback`) instead. */
+      update: (instanceId: string, version?: string): Promise<ProviderOperationStarted> =>
+        invoke('providers:instances:update', instanceId, version),
       signIn: (instanceId: string, method?: string): Promise<ProviderOperationStarted> =>
-        ipcRenderer.invoke('providers:instances:signIn', instanceId, method),
+        invoke('providers:instances:signIn', instanceId, method),
       /** Answers a sign-in prompt, or cancels the sign-in with `{ kind: 'cancel' }`. */
       respondSignIn: (operationId: string, response: SignInResponse): Promise<boolean> =>
-        ipcRenderer.invoke('providers:instances:respondSignIn', operationId, response),
+        invoke('providers:instances:respondSignIn', operationId, response),
       signOut: (instanceId: string): Promise<InstanceSnapshot> =>
-        ipcRenderer.invoke('providers:instances:signOut', instanceId),
-      /** "Run anyway with <version>": allows a version with a known problem for the program checked now. */
-      allowKnownProblem: (instanceId: string, version: string): Promise<InstanceSnapshot> =>
-        ipcRenderer.invoke('providers:instances:allowKnownProblem', instanceId, version),
+        invoke('providers:instances:signOut', instanceId),
       /** Checks again, bypassing the cached status. */
       recheck: (instanceId: string): Promise<InstanceSnapshot> =>
-        ipcRenderer.invoke('providers:instances:recheck', instanceId),
+        invoke('providers:instances:recheck', instanceId),
       /** The provider's own settings file (Claude's settings.json), secrets masked; null when Mousse does not edit it. */
       vendorSettings: (instanceId: string): Promise<VendorSettingsView | null> =>
-        ipcRenderer.invoke('providers:instances:vendorSettings', instanceId),
-      /** Sets or removes (`value: null`) one setting there; a file shared with the terminal needs `confirmShared`. */
+        invoke('providers:instances:vendorSettings', instanceId),
+      /** Sets or removes (`value: null`) one setting there. */
       setVendorSetting: (input: SetVendorSettingInput): Promise<VendorSettingsView> =>
-        ipcRenderer.invoke('providers:instances:setVendorSetting', input),
+        invoke('providers:instances:setVendorSetting', input),
+      /** A Codex entry's model provider, or the one its config.toml offers (key masked); null for other agents. */
+      modelRoute: (instanceId: string): Promise<ModelRouteView | null> =>
+        invoke('providers:instances:modelRoute', instanceId),
+      /** Agrees to the offered provider (as shown), or `route: null` for ChatGPT again. */
+      setModelRoute: (input: SetModelRouteInput): Promise<ModelRouteView> =>
+        invoke('providers:instances:setModelRoute', input),
+      /** The settings file an entry added with `input` would read, before it is added (Codex's setup choice). */
+      addPreview: (input: Pick<AddInstanceInput, 'driver' | 'config'>): Promise<AddPreview> =>
+        invoke('providers:instances:addPreview', input),
       /**
        * Moves a model API entry to the agent that now serves it; lists the defaults rewritten.
        * `copyKey` gives the agent the entry's saved API key.
        */
       move: (instanceId: string, toInstanceId: string, options?: { copyKey?: boolean }): Promise<MoveResult> =>
-        ipcRenderer.invoke('providers:instances:move', instanceId, toInstanceId, options),
+        invoke('providers:instances:move', instanceId, toInstanceId, options),
       refreshModels: (instanceId: string): Promise<InstanceSnapshot> =>
-        ipcRenderer.invoke('providers:instances:refreshModels', instanceId),
+        invoke('providers:instances:refreshModels', instanceId),
       /** Refreshes every enabled provider's model list; each result carries the new snapshot or why it was skipped or failed. */
       refreshAllModels: (): Promise<ModelRefreshResult[]> =>
-        ipcRenderer.invoke('providers:instances:refreshAllModels'),
+        invoke('providers:instances:refreshAllModels'),
       /** Each present field replaces the stored one. */
       setModelPrefs: (instanceId: string, patch: ModelPrefsPatch): Promise<InstanceSnapshot> =>
-        ipcRenderer.invoke('providers:instances:setModelPrefs', instanceId, patch)
+        invoke('providers:instances:setModelPrefs', instanceId, patch)
     },
     /** Local model servers of this computer (Add provider → Local models). Detection runs only when called. */
     local: {
-      detect: (): Promise<LocalServerRow[]> => ipcRenderer.invoke('providers:local:detect'),
-      connect: (input: LocalConnectInput): Promise<LocalConnectResult> => ipcRenderer.invoke('providers:local:connect', input),
-      setModel: (input: LocalSetModelInput): Promise<boolean> => ipcRenderer.invoke('providers:local:setModel', input),
-      checkTools: (input: LocalCheckToolsInput): Promise<LocalCheckToolsResult> => ipcRenderer.invoke('providers:local:checkTools', input)
+      detect: (): Promise<LocalServerRow[]> => invoke('providers:local:detect'),
+      connect: (input: LocalConnectInput): Promise<LocalConnectResult> => invoke('providers:local:connect', input),
+      setModel: (input: LocalSetModelInput): Promise<boolean> => invoke('providers:local:setModel', input),
+      checkTools: (input: LocalCheckToolsInput): Promise<LocalCheckToolsResult> => invoke('providers:local:checkTools', input)
     }
   },
   readAloud: {
     /** Download state of every local text-to-speech model. */
-    localModels: (): Promise<LocalTtsModelStatus[]> => ipcRenderer.invoke('readAloud:localModels'),
+    localModels: (): Promise<LocalTtsModelStatus[]> => invoke('readAloud:localModels'),
     /** Downloads a local model from Hugging Face; resolves with its final state. */
     downloadLocalModel: (modelId: LocalTtsModelId): Promise<LocalTtsModelStatus> =>
-      ipcRenderer.invoke('readAloud:downloadLocalModel', modelId),
+      invoke('readAloud:downloadLocalModel', modelId),
     cancelLocalModelDownload: (modelId: LocalTtsModelId): Promise<void> =>
-      ipcRenderer.invoke('readAloud:cancelLocalModelDownload', modelId),
+      invoke('readAloud:cancelLocalModelDownload', modelId),
     /** Removes a downloaded local model's files; resolves with its new (not-downloaded) state. */
     deleteLocalModel: (modelId: LocalTtsModelId): Promise<LocalTtsModelStatus> =>
-      ipcRenderer.invoke('readAloud:deleteLocalModel', modelId),
+      invoke('readAloud:deleteLocalModel', modelId),
     /** Bytes of one file of a downloaded local model. */
     readLocalModelFile: (modelId: LocalTtsModelId, path: string): Promise<Uint8Array> =>
-      ipcRenderer.invoke('readAloud:readLocalModelFile', modelId, path),
+      invoke('readAloud:readLocalModelFile', modelId, path),
     /** Opens a native engine slot for a downloaded Kokoro model; resolves with its id once the model has loaded. */
-    nativeOpen: (modelId: LocalTtsModelId): Promise<number> => ipcRenderer.invoke('readAloud:nativeOpen', modelId),
+    nativeOpen: (modelId: LocalTtsModelId): Promise<number> => invoke('readAloud:nativeOpen', modelId),
     /** Voices one segment on a slot; rejects when the slot stopped. */
     nativeSpeak: (slotId: number, text: string, voice: string, speed: number): Promise<NativeSpeechResult> =>
-      ipcRenderer.invoke('readAloud:nativeSpeak', slotId, text, voice, speed),
+      invoke('readAloud:nativeSpeak', slotId, text, voice, speed),
     /** Stops the slot's segments at once, also mid-segment; they resolve with an error. The slot stays open. */
-    nativeCancel: (slotId: number): Promise<void> => ipcRenderer.invoke('readAloud:nativeCancel', slotId),
+    nativeCancel: (slotId: number): Promise<void> => invoke('readAloud:nativeCancel', slotId),
     /** Closes a slot; its segments stop at once. */
-    nativeClose: (slotId: number): Promise<void> => ipcRenderer.invoke('readAloud:nativeClose', slotId),
+    nativeClose: (slotId: number): Promise<void> => invoke('readAloud:nativeClose', slotId),
     /** The engine of a slot ended without the slot being closed. */
     onNativeSlotExit: (cb: (slotId: number) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, event: { slotId: number }) => cb(event.slotId)
@@ -1433,30 +1624,51 @@ const api = {
     },
     /** Speech audio for at most PROVIDER_TTS_MAX_CHARS characters, made with a provider's TTS model. */
     synthesizeWithProvider: (request: ProviderSpeechRequest): Promise<ProviderSpeechResult> =>
-      ipcRenderer.invoke('readAloud:synthesizeWithProvider', request),
+      invoke('readAloud:synthesizeWithProvider', request),
     onLocalModelStatus: (cb: (status: LocalTtsModelStatus) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, status: LocalTtsModelStatus) => cb(status)
       ipcRenderer.on('readAloud:localModelStatus', handler)
       return () => ipcRenderer.removeListener('readAloud:localModelStatus', handler)
     }
   },
+  speech: {
+    claimMicrophone: (kind: import('../shared/microphone').MicrophoneKind): Promise<import('../shared/microphone').MicrophoneClaim> =>
+      invoke('speech:claimMicrophone', kind),
+    releaseMicrophone: (token: number): Promise<void> =>
+      invoke('speech:releaseMicrophone', token),
+    /** The conversation the voice chat holding this claim talks in, or null for none yet. Its replies do not alert. */
+    voiceConversation: (token: number, conversation: import('../shared/microphone').VoiceConversation | null): Promise<void> =>
+      invoke('speech:voiceConversation', token, conversation),
+    /** Live progress of a remote speech RPC (`speech.remote.call`) sent by this window. */
+    onRemoteProgress: (
+      cb: (event: import('../shared/speechRelay').SpeechRemoteProgressEvent) => void
+    ): (() => void) => {
+      const handler = (
+        _: Electron.IpcRendererEvent,
+        event: import('../shared/speechRelay').SpeechRemoteProgressEvent
+      ) => cb(event)
+      ipcRenderer.on('speech:remoteProgress', handler)
+      return () => ipcRenderer.removeListener('speech:remoteProgress', handler)
+    }
+  },
+
   dictation: {
     /** Download state of every local speech-to-text model. */
-    localModels: (): Promise<LocalSttModelStatus[]> => ipcRenderer.invoke('dictation:localModels'),
+    localModels: (): Promise<LocalSttModelStatus[]> => invoke('dictation:localModels'),
     /** Downloads a local model from Hugging Face; resolves with its final state. */
     downloadLocalModel: (modelId: LocalSttModelId): Promise<LocalSttModelStatus> =>
-      ipcRenderer.invoke('dictation:downloadLocalModel', modelId),
+      invoke('dictation:downloadLocalModel', modelId),
     cancelLocalModelDownload: (modelId: LocalSttModelId): Promise<void> =>
-      ipcRenderer.invoke('dictation:cancelLocalModelDownload', modelId),
+      invoke('dictation:cancelLocalModelDownload', modelId),
     /** Removes a downloaded local model's files; resolves with its new (not-downloaded) state. */
     deleteLocalModel: (modelId: LocalSttModelId): Promise<LocalSttModelStatus> =>
-      ipcRenderer.invoke('dictation:deleteLocalModel', modelId),
+      invoke('dictation:deleteLocalModel', modelId),
     /** Bytes of one file of a downloaded local model. */
     readLocalModelFile: (modelId: LocalSttModelId, path: string): Promise<Uint8Array> =>
-      ipcRenderer.invoke('dictation:readLocalModelFile', modelId, path),
+      invoke('dictation:readLocalModelFile', modelId, path),
     /** Transcript of at most PROVIDER_STT_MAX_BYTES of recorded audio, made with a provider's model. */
     transcribeWithProvider: (request: ProviderTranscriptionRequest): Promise<ProviderTranscriptionResult> =>
-      ipcRenderer.invoke('dictation:transcribeWithProvider', request),
+      invoke('dictation:transcribeWithProvider', request),
     onLocalModelStatus: (cb: (status: LocalSttModelStatus) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, status: LocalSttModelStatus) => cb(status)
       ipcRenderer.on('dictation:localModelStatus', handler)
@@ -1466,7 +1678,7 @@ const api = {
   /** Settings → Computer use. */
   computerUse: {
     /** The system's file picker for a Cua Driver file; null when the person cancels. */
-    chooseDriver: (): Promise<string | null> => ipcRenderer.invoke('computerUse:chooseDriver')
+    chooseDriver: (): Promise<string | null> => invoke('computerUse:chooseDriver')
   },
   /** The profiler's memory monitor (Settings → Labs, and its notice). */
   diagnostics: {
@@ -1474,17 +1686,17 @@ const api = {
     reportError: (report: RendererErrorReport): void => {
       try { ipcRenderer.send(RENDERER_ERROR_CHANNEL, report) } catch { /* the window is closing */ }
     },
-    memoryStatus: (): Promise<MemoryStatus> => ipcRenderer.invoke('diagnostics:memoryStatus'),
-    memoryNoticeShown: (kind: BreachKind): Promise<void> => ipcRenderer.invoke('diagnostics:memoryNoticeShown', kind),
+    memoryStatus: (): Promise<MemoryStatus> => invoke('diagnostics:memoryStatus'),
+    memoryNoticeShown: (kind: BreachKind): Promise<void> => invoke('diagnostics:memoryNoticeShown', kind),
     /** Opens the prefilled GitHub issue in the browser; nothing is sent until the person submits it there. */
-    memoryReport: (): Promise<{ ok: boolean; url: string; copied: boolean; complete: boolean }> => ipcRenderer.invoke('diagnostics:memoryReport'),
+    memoryReport: (): Promise<{ ok: boolean; url: string; copied: boolean; complete: boolean }> => invoke('diagnostics:memoryReport'),
     onMemoryNotice: (cb: (notice: MemoryNotice) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, notice: MemoryNotice) => cb(notice)
       ipcRenderer.on('diagnostics:memoryNotice', handler)
       return () => ipcRenderer.removeListener('diagnostics:memoryNotice', handler)
     },
-    /** Writes a service heap snapshot to `diagnostics/heap-snapshots/`, after the person confirmed the warning. */
-    heapSnapshot: (): Promise<{ file: string; mb: number }> => ipcRenderer.invoke('diagnostics:heapSnapshot'),
+    /** Writes a service heap snapshot to `diagnostics/heap-snapshots/`, on a click of Write in Settings. */
+    heapSnapshot: (): Promise<{ file: string; mb: number }> => invoke('diagnostics:heapSnapshot'),
     /**
      * The window's own counters (mounted turns and rows, its caches), read only when the profiler asks for this
      * window's detail. Returns a function that removes the provider.
@@ -1495,19 +1707,25 @@ const api = {
     }
   },
   app: {
-    getInfo: (): Promise<AppInfo> => ipcRenderer.invoke('app:getInfo'),
-    installGit: (): Promise<boolean> => ipcRenderer.invoke('app:installGit'),
+    getInfo: (): Promise<AppInfo> => invoke('app:getInfo'),
+    installGit: (): Promise<boolean> => invoke('app:installGit'),
     /**
      * The app's link to its background service: `ready` when connected; `connecting`, `reconnecting`, `failed` and the
      * rest while it is not.
      */
-    serviceConnection: (): Promise<string> => ipcRenderer.invoke('app:serviceConnection'),
+    serviceConnection: (): Promise<string> => invoke('app:serviceConnection'),
     onServiceConnectionChanged: (cb: (state: string) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, state: string) => cb(state)
       ipcRenderer.on('app:serviceConnectionChanged', handler)
       return () => ipcRenderer.removeListener('app:serviceConnectionChanged', handler)
     },
-    gitSetup: (): Promise<GitSetup> => ipcRenderer.invoke('app:gitSetup'),
+    /** This window's own connection to the service was opened again: events sent meanwhile may be missing. */
+    onWindowReconnected: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('app:windowReconnected', handler)
+      return () => ipcRenderer.removeListener('app:windowReconnected', handler)
+    },
+    gitSetup: (): Promise<GitSetup> => invoke('app:gitSetup'),
     onGitSetupChanged: (cb: (setup: GitSetup) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, setup: GitSetup) => cb(setup)
       ipcRenderer.on('app:gitSetupChanged', handler)
@@ -1523,12 +1741,12 @@ const api = {
       return (ipcRenderer.sendSync('app:warmStartView') as WarmStartView | null) ?? null
     },
     getActiveProjectPath: (threadId?: string | null): Promise<string | null> =>
-      ipcRenderer.invoke('app:getActiveProjectPath', threadId),
+      invoke('app:getActiveProjectPath', threadId),
     getFilesRoot: (threadId?: string | null, fresh?: boolean): Promise<string> =>
-      ipcRenderer.invoke('app:getFilesRoot', threadId, fresh),
-    restart: (): Promise<void> => ipcRenderer.invoke('app:restart'),
+      invoke('app:getFilesRoot', threadId, fresh),
+    restart: (): Promise<void> => invoke('app:restart'),
     navigateMainView: (view: MainView): Promise<void> =>
-      ipcRenderer.invoke('app:navigateMainView', view),
+      invoke('app:navigateMainView', view),
     onNavigateMainView: (cb: (view: MainView) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, view: MainView) => cb(view)
       ipcRenderer.on('app:navigateMainView', handler)
@@ -1536,12 +1754,14 @@ const api = {
     },
     /** How many threads need the person in this window, shown on the dock or taskbar icon. 0 clears it. */
     setAttentionCount: (count: number): Promise<void> =>
-      ipcRenderer.invoke('app:attentionCount', count),
+      invoke('app:attentionCount', count),
     /** A thread the person asked to open from outside the window, such as by clicking its notification. */
     onOpenThread: (cb: (threadId: string) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, threadId: string) => cb(threadId)
-      ipcRenderer.on('app:openThread', handler)
-      return () => ipcRenderer.removeListener('app:openThread', handler)
+      openThreadListeners.add(cb)
+      const threadId = pendingOpenThread
+      pendingOpenThread = undefined
+      if (threadId) cb(threadId)
+      return () => { openThreadListeners.delete(cb) }
     },
     /** A bot whose notification was clicked: open its chat. */
     onOpenBot: (cb: (botId: string) => void): (() => void) => {
@@ -1551,27 +1771,36 @@ const api = {
     },
     /** The bot whose chat this window shows (null: none), so its replies don't notify while it is on screen. */
     setViewedBot: (botId: string | null): Promise<void> =>
-      ipcRenderer.invoke('notifications:viewBot', botId),
+      invoke('notifications:viewBot', botId),
     /** Settings' "Try it": shows the system notification and plays the sound an event would use. */
     previewNotification: (request: { kind: ThreadNotificationEvent; system: boolean; sound: boolean }): Promise<void> =>
-      ipcRenderer.invoke('notifications:preview', request),
+      invoke('notifications:preview', request),
     /** A thread event to show as a toast: one the person is not looking at finished, needs them, or stopped. */
     onThreadToast: (cb: (toast: ThreadToastPayload) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, toast: ThreadToastPayload) => cb(toast)
       ipcRenderer.on('notifications:threadToast', handler)
       return () => ipcRenderer.removeListener('notifications:threadToast', handler)
+    },
+    /**
+     * A call of this window named a thread of another computer and reached something that happens only on the computer
+     * it is called on: the message says which computer (`LocalOnlyRefusal`).
+     */
+    onLocalOnlyRefusal: (cb: (refusal: LocalOnlyRefusal) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, refusal: LocalOnlyRefusal) => cb(refusal)
+      ipcRenderer.on('app:localOnlyRefusal', handler)
+      return () => ipcRenderer.removeListener('app:localOnlyRefusal', handler)
     }
   },
-  /** Registry commands started outside the renderer: the application menu and keys typed in the browser surface. */
+  /** Registry commands and keys captured outside the renderer. */
   commands: {
-    onRun: (cb: (run: { id: CommandId; source: 'menu' | 'guest' }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, run: { id: CommandId; source: 'menu' | 'guest' }) => cb(run)
+    onRun: (cb: (run: CommandRun) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, run: CommandRun) => cb(run)
       ipcRenderer.on('commands:run', handler)
       return () => ipcRenderer.removeListener('commands:run', handler)
     },
     /** The chords the browser surface forwards to the renderer: binding and the command it runs. */
     setGuestShortcuts: (shortcuts: { binding: string; id: CommandId }[]): Promise<void> =>
-      ipcRenderer.invoke('commands:setGuestShortcuts', shortcuts)
+      invoke('commands:setGuestShortcuts', shortcuts)
   },
   net: {
     /** Network status pushed by the daemon whenever it changes, including its list of phone requests. */
@@ -1594,6 +1823,12 @@ const api = {
       ipcRenderer.on('netEngine:changed', handler)
       return () => ipcRenderer.removeListener('netEngine:changed', handler)
     },
+    /** One computer's status changed (`status` absent: its pairing went away). */
+    onComputerStatus: (cb: (change: ComputerStatusChange) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: ComputerStatusChange) => cb(change)
+      ipcRenderer.on('netEngine:computerStatus', handler)
+      return () => ipcRenderer.removeListener('netEngine:computerStatus', handler)
+    },
     /** A `mousse://pair` link reached Mousse: take it with `takePairLink`. */
     onPairLink: (cb: () => void): (() => void) => {
       const handler = () => cb()
@@ -1601,28 +1836,40 @@ const api = {
       return () => ipcRenderer.removeListener('netEngine:pairLink', handler)
     },
     /** The `mousse://pair` link waiting for a window, once (null when none). */
-    takePairLink: (): Promise<string | null> => ipcRenderer.invoke('netEngine:takePairLink')
+    takePairLink: (): Promise<string | null> => invoke('netEngine:takePairLink'),
+    /** This window's Let a device in dialog shows (or stopped showing) an invitation: no notification for its asks. */
+    inviteShown: (profileId: string, invitation: string, shown: boolean): void =>
+      ipcRenderer.send('netEngine:inviteShown', { profileId, invitation, shown }),
+    /** A notification about a device asking in was clicked: open that profile's Active invites at that request. */
+    onOpenInviteAsk: (cb: (target: { profileId: string; invitation: string; request: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, target: { profileId: string; invitation: string; request: string }) =>
+        cb(target)
+      ipcRenderer.on('netEngine:openInviteAsk', handler)
+      return () => ipcRenderer.removeListener('netEngine:openInviteAsk', handler)
+    }
   },
   /** In-app updates from GitHub Releases (src/main/updates). */
   updates: {
-    getState: (): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.getState),
-    check: (): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.check),
-    download: (): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.download),
-    install: (): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.install),
-    setChannel: (channel: UpdateChannel): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.setChannel, channel),
+    getState: (): Promise<UpdateState> => invoke(UPDATE_IPC.getState),
+    check: (): Promise<UpdateState> => invoke(UPDATE_IPC.check),
+    download: (): Promise<UpdateState> => invoke(UPDATE_IPC.download),
+    install: (): Promise<UpdateState> => invoke(UPDATE_IPC.install),
+    /** The turns a restart of this computer stops, in every profile; null when the service can't say. */
+    runningTurns: (): Promise<number | null> => invoke(UPDATE_IPC.runningTurns),
+    setChannel: (channel: UpdateChannel): Promise<UpdateState> => invoke(UPDATE_IPC.setChannel, channel),
     onState: (cb: (state: UpdateState) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, state: UpdateState) => cb(state)
       ipcRenderer.on(UPDATE_IPC.state, handler)
       return () => ipcRenderer.removeListener(UPDATE_IPC.state, handler)
     },
     /** Another computer is updating this one: its countdown (null when none). */
-    remoteToast: (): Promise<RemoteUpdateToast | null> => ipcRenderer.invoke(REMOTE_UPDATE_IPC.get),
+    remoteToast: (): Promise<RemoteUpdateToast | null> => invoke(REMOTE_UPDATE_IPC.get),
     onRemoteToast: (cb: (toast: RemoteUpdateToast | null) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, toast: RemoteUpdateToast | null) => cb(toast)
       ipcRenderer.on(REMOTE_UPDATE_IPC.toast, handler)
       return () => ipcRenderer.removeListener(REMOTE_UPDATE_IPC.toast, handler)
     },
-    cancelRemote: (job: string): Promise<void> => ipcRenderer.invoke(REMOTE_UPDATE_IPC.cancel, job),
+    cancelRemote: (job: string): Promise<void> => invoke(REMOTE_UPDATE_IPC.cancel, job),
     /** Update everywhere of a profile changed: read `updates.rollout.get` again. */
     onRolloutChanged: (cb: (change: { profileId?: string }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, change: { profileId?: string }) => cb(change)
@@ -1632,62 +1879,145 @@ const api = {
   },
   mousseId: {
     /** Runtime service origin from `MOUSSE_ID_ORIGIN`; empty when unset. */
-    config: (): Promise<{ origin: string }> => ipcRenderer.invoke('mousseId:config'),
+    config: (): Promise<{ origin: string }> => invoke('mousseId:config'),
     /** Starts a one-shot loopback listener for the approval page to return to. */
-    startCallback: (): Promise<{ id: string; url: string }> => ipcRenderer.invoke('mousseId:callback.start'),
+    startCallback: (): Promise<{ id: string; url: string }> => invoke('mousseId:callback.start'),
     waitCallback: (id: string): Promise<'approved' | 'denied' | 'cancelled' | 'expired'> =>
-      ipcRenderer.invoke('mousseId:callback.wait', id),
-    cancelCallback: (id: string): Promise<void> => ipcRenderer.invoke('mousseId:callback.cancel', id)
+      invoke('mousseId:callback.wait', id),
+    cancelCallback: (id: string): Promise<void> => invoke('mousseId:callback.cancel', id)
   },
   profiles: {
     list: (): Promise<{ defaultProfileId: string; profiles: ProfilePublicDto[] }> =>
-      ipcRenderer.invoke('profiles:list'),
+      invoke('profiles:list'),
     status: (): Promise<{ defaultProfileId: string; activeCount: number; binding: { profileId: string; epoch: number } | null }> =>
-      ipcRenderer.invoke('profiles:status'),
+      invoke('profiles:status'),
     bind: (profile: string): Promise<{ profile: ProfilePublicDto; epoch: number }> =>
-      ipcRenderer.invoke('profiles:bind', profile),
+      invoke('profiles:bind', profile),
     create: (input: ProfileCreateInput): Promise<{ profile: ProfilePublicDto }> =>
-      ipcRenderer.invoke('profiles:create', input),
+      invoke('profiles:create', input),
     update: (profileId: string, expectedRevision: number, patch: ProfileUpdateInput): Promise<{ profile: ProfilePublicDto }> =>
-      ipcRenderer.invoke('profiles:update', { profileId, expectedRevision, ...patch }),
+      invoke('profiles:update', { profileId, expectedRevision, ...patch }),
     archive: (profileId: string, expectedRevision: number): Promise<{ profile: ProfilePublicDto }> =>
-      ipcRenderer.invoke('profiles:archive', { profileId, expectedRevision }),
+      invoke('profiles:archive', { profileId, expectedRevision }),
     restore: (profileId: string, expectedRevision: number): Promise<{ profile: ProfilePublicDto }> =>
-      ipcRenderer.invoke('profiles:restore', { profileId, expectedRevision }),
+      invoke('profiles:restore', { profileId, expectedRevision }),
     removePreview: (profileId: string): Promise<unknown> =>
-      ipcRenderer.invoke('profiles:removePreview', profileId),
+      invoke('profiles:removePreview', profileId),
     remove: (profileId: string, expectedRevision: number): Promise<unknown> =>
-      ipcRenderer.invoke('profiles:remove', { profileId, expectedRevision })
+      invoke('profiles:remove', { profileId, expectedRevision })
   },
   clipboard: {
     showCopyMenu: (x: number, y: number, text: string): Promise<void> =>
-      ipcRenderer.invoke('clipboard:showCopyMenu', x, y, text),
+      invoke('clipboard:showCopyMenu', x, y, text),
     /** Puts a picture, as PNG bytes, on the clipboard as an image that other apps paste. */
-    writeImage: (png: Uint8Array): Promise<void> => ipcRenderer.invoke('clipboard:writeImage', png)
+    writeImage: (png: Uint8Array): Promise<void> => invoke('clipboard:writeImage', png)
+  },
+  zoom: {
+    /** A page the window draws (a browser without a window) has the keyboard, or no longer: its zoom keys are its own then. */
+    pageKeyboard: (on: boolean): Promise<void> => invoke('zoom:pageKeyboard', on === true)
   },
   dialog: {
     /** Native open-file dialog; resolves to the chosen absolute path, or null when cancelled. */
     pickExecutable: (options?: { title?: string; defaultPath?: string }): Promise<string | null> =>
-      ipcRenderer.invoke('dialog:pickExecutable', options ?? {}),
+      invoke('dialog:pickExecutable', options ?? {}),
     /** Native folder picker; resolves to the chosen absolute path, or null when cancelled. */
     pickFolder: (options?: { title?: string; buttonLabel?: string }): Promise<string | null> =>
-      ipcRenderer.invoke('dialog:pickFolder', options ?? {})
+      invoke('dialog:pickFolder', options ?? {})
+  },
+  meetings: {
+    active: (): Promise<boolean> => invoke('meetings:active'),
+    onActiveChanged: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('meetings:activeChanged', handler)
+      return () => ipcRenderer.removeListener('meetings:activeChanged', handler)
+    },
+    systemAudioAvailability: (hasOutput?: boolean): Promise<SystemAudioAvailability> =>
+      invoke('meetings:systemAudioAvailability', hasOutput),
+    disarmComputerAudio: (id: string): Promise<void> => invoke('meetings:disarmComputerAudio', id),
+    start: (profileId: string, token: number, sources: MeetingSource[]): Promise<MeetingRecord> =>
+      invoke('meetings:start', profileId, token, sources),
+    append: (profileId: string, id: string, segment: MeetingSegment): Promise<{ ok: true }> =>
+      invoke('meetings:append', profileId, id, segment),
+    pause: (profileId: string, id: string): Promise<MeetingRecord> => invoke('meetings:pause', profileId, id),
+    resume: (profileId: string, id: string, captureComputerAudio = true): Promise<MeetingRecord> =>
+      invoke('meetings:resume', profileId, id, captureComputerAudio),
+    transcribe: (profileId: string, id: string): Promise<MeetingRecord> => invoke('meetings:transcribe', profileId, id),
+    interrupt: (profileId: string, id: string): Promise<MeetingRecord> => invoke('meetings:interrupt', profileId, id),
+    finish: (profileId: string, id: string): Promise<MeetingRecord> => invoke('meetings:finish', profileId, id),
+    get: (profileId: string, id: string): Promise<MeetingDetail> => invoke('meetings:get', profileId, id),
+    list: (profileId: string): Promise<MeetingRecord[]> => invoke('meetings:list', profileId),
+    appendAudio: (profileId: string, id: string, index: number, chunk: MeetingAudioChunk): Promise<{ ok: true }> =>
+      invoke('meetings:appendAudio', profileId, id, index, chunk),
+    readAudio: (profileId: string, id: string, index: number): Promise<MeetingAudioChunk> =>
+      invoke('meetings:readAudio', profileId, id, index),
+    deleteAudio: (profileId: string, id: string, index: number): Promise<{ ok: true }> =>
+      invoke('meetings:deleteAudio', profileId, id, index)
+  },
+  pill: {
+    shortcutStatus: (): Promise<PillShortcutStatus> => invoke('pill:shortcutStatus'),
+    onShortcutStatusChanged: (cb: (status: PillShortcutStatus) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, status: PillShortcutStatus) => cb(status)
+      ipcRenderer.on('pill:shortcutStatusChanged', handler)
+      return () => ipcRenderer.removeListener('pill:shortcutStatusChanged', handler)
+    },
+    onAction: (cb: (action: PillAction) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, action: PillAction) => cb(action)
+      ipcRenderer.on('pill:action', handler)
+      return () => ipcRenderer.removeListener('pill:action', handler)
+    },
+    resize: (size: PillSizeRequest): Promise<PillContentBounds> => invoke('pill:resize', size),
+    /**
+     * Main moves the window with the pointer from `dragStart` until `dragEnd`, which returns the window as placed. The
+     * pointer is the event's screen point (`screenX`, `screenY`).
+     */
+    dragStart: (pointer: { x: number; y: number }): Promise<void> => invoke('pill:dragStart', pointer),
+    dragMove: (pointer: { x: number; y: number }): Promise<void> => invoke('pill:dragMove', pointer),
+    dragEnd: (): Promise<PillContentBounds> => invoke('pill:dragEnd'),
+    /** The window's frame changed under the page (a drag at a screen's edge, a display change): where the bead is now. */
+    onFrame: (cb: (frame: PillContentBounds) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, frame: PillContentBounds) => cb(frame)
+      ipcRenderer.on('pill:frame', handler)
+      return () => ipcRenderer.removeListener('pill:frame', handler)
+    },
+    /** What the page draws, in its CSS pixels: on Windows and Linux the window takes clicks only there. */
+    setShape: (rects: PillShapeRect[]): Promise<void> => invoke('pill:setShape', rects),
+    /** macOS: clicks go through the window while the pointer is off what the page draws. */
+    setPointerThrough: (through: boolean): Promise<void> => invoke('pill:setPointerThrough', through),
+    focusForTyping: (typing: boolean): Promise<boolean> => invoke('pill:focusForTyping', typing),
+    deliverText: (text: string): Promise<PasteResult> => invoke('pill:deliverText', text),
+    undoDelivery: (): Promise<UndoResult> => invoke('pill:undoDelivery'),
+    /** Available when delivery reports the Accessibility settings link. Returns false off macOS. */
+    openInputPermissionSettings: (): Promise<boolean> => invoke('pill:openInputPermissionSettings'),
+    openThread: (threadId: string): Promise<void> => invoke('pill:openThread', threadId),
+    setCurrentThread: (threadId: string | null): Promise<void> => invoke('pill:setCurrentThread', threadId),
+    /** Voice chat talks in this bot's chat: main forwards its chat rows and its home thread's reply (null: none). */
+    followBot: (target: { botId: string; homeThreadId?: string } | null): Promise<void> => invoke('pill:followBot', target),
+    /** Opens the bot's chat in the main window. */
+    openBot: (botId: string): Promise<void> => invoke('pill:openBot', botId),
+    hide: (): Promise<void> => invoke('pill:hide'),
+    onHideRefused: (cb: (message: string) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, message: string) => cb(message)
+      ipcRenderer.on('pill:hideRefused', handler)
+      return () => ipcRenderer.removeListener('pill:hideRefused', handler)
+    },
+    openMousse: (): Promise<void> => invoke('pill:openMousse'),
+    quit: (): Promise<void> => invoke('pill:quit')
   },
   window: {
-    resizeStart: (edge: WindowResizeEdge, pointerId: number): Promise<boolean> => ipcRenderer.invoke('window:resizeStart', edge, pointerId),
-    resizeMove: (pointerId: number): Promise<void> => ipcRenderer.invoke('window:resizeMove', pointerId),
-    resizeEnd: (pointerId: number): Promise<void> => ipcRenderer.invoke('window:resizeEnd', pointerId),
-    minimize: (): Promise<void> => ipcRenderer.invoke('window:minimize'),
-    maximize: (): Promise<void> => ipcRenderer.invoke('window:maximize'),
+    resizeStart: (edge: WindowResizeEdge, pointerId: number): Promise<boolean> => invoke('window:resizeStart', edge, pointerId),
+    resizeMove: (pointerId: number): Promise<void> => invoke('window:resizeMove', pointerId),
+    resizeEnd: (pointerId: number): Promise<void> => invoke('window:resizeEnd', pointerId),
+    minimize: (): Promise<void> => invoke('window:minimize'),
+    maximize: (): Promise<void> => invoke('window:maximize'),
     dragStart: (point: { screenX: number; screenY: number }): Promise<void> =>
-      ipcRenderer.invoke('window:dragStart', point),
+      invoke('window:dragStart', point),
     dragMove: (point: { screenX: number; screenY: number }): Promise<void> =>
-      ipcRenderer.invoke('window:dragMove', point),
-    dragEnd: (): Promise<void> => ipcRenderer.invoke('window:dragEnd'),
-    close: (): Promise<void> => ipcRenderer.invoke('window:close'),
-    isMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:isMaximized'),
-    syncBackground: (): Promise<boolean> => ipcRenderer.invoke('window:syncBackground'),
-    focusMain: (): Promise<void> => ipcRenderer.invoke('window:focusMain'),
+      invoke('window:dragMove', point),
+    dragEnd: (): Promise<void> => invoke('window:dragEnd'),
+    close: (): Promise<void> => invoke('window:close'),
+    isMaximized: (): Promise<boolean> => invoke('window:isMaximized'),
+    syncBackground: (): Promise<boolean> => invoke('window:syncBackground'),
+    focusMain: (): Promise<void> => invoke('window:focusMain'),
     onMaximizedChange: (cb: (maximized: boolean) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, maximized: boolean) => cb(maximized)
       ipcRenderer.on('window:maximized-changed', handler)

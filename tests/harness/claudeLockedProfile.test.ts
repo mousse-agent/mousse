@@ -5,9 +5,10 @@
  * folder with exactly its granted built-ins, and Mousse's `PreToolUse` gate and `canUseTool` decide
  * every call. Interactive entries are untouched, and no locked entry holds a bot without evidence.
  */
+import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, posix, resolve } from 'node:path'
 import { EventEmitter } from 'node:events'
 import type { HookCallback, Options, Query } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -24,10 +25,9 @@ import {
   claudeLockedSandbox,
   claudeLockedSpawn,
   claudeLockedTools,
-  claudeSandboxFact,
   type ClaudeLockedTurn
 } from '../../src/mms/harness/claude/locked'
-import { CONTAINMENT_EVIDENCE, hasContainmentEvidence, type ContainmentEvidence } from '../../src/mms/harness/compatibility'
+import { CONTAINMENT_EVIDENCE, hasContainmentEvidence, type ContainmentEvidence } from '../../src/mms/harness/containmentEvidence'
 import { isProviderTurnCap, PROVIDER_TURN_CAP, providerFailureText } from '../../src/shared/harness/types'
 import { normalizeAppError, serializeAppError } from '../../src/shared/errors'
 import { botFixture, createBot, finish as botFinish, runDispatch, start as botStart } from '../bots/botFixture'
@@ -43,6 +43,9 @@ import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors
 import { ClaudeSubscriptionAdapter, type ClaudeLockedProfile } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { ToolLedger } from '../../src/mms/run/mcp/appTools/types'
 import type { NeutralTool } from '../../src/shared/harness/tools'
+import type { BotCommandSandbox } from '../../src/shared/bots/personal/authority'
+import { botSandboxRefusal, type BotSandboxPolicy, type BotSandboxUnavailable } from '../../src/shared/bots/personal/sandbox'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const repoRoot = resolve(__dirname, '..', '..')
 const dirs: string[] = []
@@ -60,10 +63,18 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-function authorityFor(tools: NeutralTool[], workspace: { root: string; scratch: string; access?: 'read' | 'write' }, appTools: string[] = ['thread_read']) {
-  return createBotAuthority({
+const HELD_BLOCKED: BotSandboxPolicy = { kind: 'held', revision: 1, network: { kind: 'blocked' } }
+
+/** A turn's command sandbox as the engine gives it: `policy`, on a computer named Studio; what the turn reports goes to `failed`. */
+function sandboxOf(policy: BotSandboxPolicy = HELD_BLOCKED, failed: BotSandboxUnavailable[] = []): BotCommandSandbox {
+  return { policy, computer: 'Studio', startFailed: (unavailable) => void failed.push(unavailable), runner: async () => policy }
+}
+
+function authorityFor(tools: NeutralTool[], workspace: { root: string; scratch: string; access?: 'read' | 'write' }, appTools: string[] = ['thread_read'], sandbox: BotCommandSandbox = sandboxOf()) {
+  return createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1',
     role: 'activation',
+    sandbox,
     permissions: { tools, appTools, mcp: [], skills: [], workspace: { roots: [workspace.root], access: workspace.access ?? 'write', scratch: workspace.scratch } },
     waiting: () => false,
     counters: { charge: () => ({ ok: true, count: 1 }) },
@@ -177,11 +188,13 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
     const root = temp('claude-clean-root-')
     const scratch = temp('claude-clean-scratch-')
     const { service, captured } = entry === 'owner' ? ownerService(async () => {}) : lockedService(async () => {})
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ...(entry === 'owner' ? { ownerEntry: true as const } : {}), cwd: root, shellContained: false, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ...(entry === 'owner' ? { ownerEntry: true as const } : {}), cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
     await service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })
     const env = captured.find((options) => options.hooks)!.env!
     for (const name of secrets) expect(env, name).not.toHaveProperty(name)
-    expect(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe('1')
+    // No command runs in a sandbox here: Claude Code's scrub is off, and the command file hides the sign-in.
+    expect(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe('0')
+    expect(readFileSync(env.CLAUDE_ENV_FILE!, 'utf8')).toMatch(/^unset -v .*\bANTHROPIC_AUTH_TOKEN\b/)
     // A bot turn always loads Mousse's tools on demand (its tool catalogue): the list it starts with is names only.
     expect(env.ENABLE_TOOL_SEARCH).toBe('true')
     if (entry === 'owner' && process.platform !== 'win32') expect(env.TMPDIR).toBe(join(scratch, 'tmp'))
@@ -216,7 +229,7 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
     if (source === 'environment') for (const [name, value] of Object.entries(variables)) vi.stubEnv(name, value)
     else writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), JSON.stringify({ env: variables }))
     const { service, captured } = ownerService(async () => {})
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, shellContained: false, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
     await service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })
     const env = captured.find((entry) => entry.hooks)!.env!
     expect(env).toMatchObject({ ...cloud, ...(route ? { [route]: '1' } : {}), ANTHROPIC_AUTH_TOKEN: 'signin-token' })
@@ -256,7 +269,7 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
     if (source === 'environment') for (const [name, value] of Object.entries(variables)) vi.stubEnv(name, value)
     else writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), JSON.stringify({ env: variables }))
     const { service, captured } = ownerService(async () => {})
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, shellContained: false, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
     await service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })
     const env = captured.find((entry) => entry.hooks)!.env!
     expect(env).toMatchObject(choices)
@@ -267,7 +280,7 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
     const root = temp('claude-owner-root-')
     const scratch = temp('claude-owner-scratch-')
     const { service, captured } = ownerService(async () => {})
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, shellContained: false, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
     await service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', permissionMode: 'full', mcp: { url: 'http://127.0.0.1:1/mcp', token: 'bearer' }, mcpTurnToken: 'tok', locked, onText: vi.fn() })
     const options = captured.find((entry) => entry.hooks)!
     expect(options).toMatchObject({ cwd: root, settingSources: [], strictMcpConfig: true, plugins: [], permissionMode: 'default', tools: ['Read', 'ToolSearch'] })
@@ -287,7 +300,7 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
     const scratch = temp('claude-owner-scratch-')
     writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://proxy.test:8317', ANTHROPIC_AUTH_TOKEN: 'proxy-key' } }))
     const { service, captured } = ownerService(async () => {})
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, shellContained: false, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
     await service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })
     const options = captured.find((entry) => entry.hooks)!
     expect(options.settingSources).toEqual([])
@@ -298,7 +311,7 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
     const root = temp('claude-owner-root-')
     const scratch = temp('claude-owner-scratch-')
     const { service } = ownerService(async () => {}, { subtype: 'success', is_error: true, result: 'Failed to authenticate: OAuth session expired and could not be refreshed' })
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, shellContained: false, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
     await expect(service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })).rejects.toThrow('Failed to authenticate: OAuth session expired')
   })
 
@@ -306,7 +319,7 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
     const root = temp('claude-owner-root-')
     const scratch = temp('claude-owner-scratch-')
     const { service, captured } = ownerService(async () => {})
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, shellContained: false, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
     const turn = (history: string) => service.chat({ threadId: 'bot-home', cwd: root, model: 'sonnet', prompt: 'go', history, locked, onText: vi.fn() })
     await turn('')
     service.commitConversation('bot-home', 'H1')
@@ -317,6 +330,47 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
     await turn('')
     const turns = captured.filter((entry) => entry.hooks)
     expect(turns.map((entry) => entry.resume)).toEqual([undefined, 'owner-session', undefined])
+  })
+
+  // A bot's turn reads none of the owner's Claude settings files and starts from an allowlist, so the cache lifetime
+  // they chose there (or in their environment) is carried as Claude Code's variable. Without it the bot wrote 5-minute
+  // caches while their threads, which read the same file, kept an hour. The route is a proxy Mousse cannot list (no
+  // subscription confirmed), as on the machine this was seen on: Mousse's own rule alone sets nothing there.
+  it.each([
+    { choice: 'promptCacheTtl 1h in their settings', settings: { promptCacheTtl: '1h' }, expected: '1h' },
+    { choice: 'promptCacheTtl 5m in their settings', settings: { promptCacheTtl: '5m' }, expected: '5m' },
+    { choice: 'the variable in their settings\' env', settings: { promptCacheTtl: '5m', env: { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } }, expected: '1h' },
+    { choice: 'ENABLE_PROMPT_CACHING_1H in their settings\' env', settings: { env: { ENABLE_PROMPT_CACHING_1H: '1' } }, expected: '1h' },
+    { choice: 'the variable in their environment', environment: { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' }, settings: { promptCacheTtl: '5m' }, expected: '1h' },
+    { choice: 'a lifetime Claude Code does not take', settings: { promptCacheTtl: '2h' }, expected: undefined },
+    { choice: 'none', settings: {}, expected: undefined }
+  ])('the owner\'s cache lifetime reaches a bot\'s turn: $choice', async ({ settings, environment, expected }) => {
+    for (const name of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'ENABLE_PROMPT_CACHING_1H', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']) vi.stubEnv(name, undefined)
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://gateway.example/anthropic')
+    vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'signin-token')
+    for (const [name, value] of Object.entries(environment ?? {})) vi.stubEnv(name, value)
+    writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), JSON.stringify(settings))
+    const root = temp('claude-owner-root-')
+    const scratch = temp('claude-owner-scratch-')
+    const { service, captured } = ownerService(async () => {})
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    await service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })
+    expect(captured.find((entry) => entry.hooks)!.env!.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe(expected)
+    // A thread's turn reads the same settings itself: Mousse still sets nothing there.
+    await service.chat({ threadId: 'thread', cwd: root, model: 'sonnet', prompt: 'go', onText: vi.fn() })
+    expect(captured.at(-1)!.env!.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe(environment?.CLAUDE_CODE_PROMPT_CACHE_TTL)
+  })
+
+  it('a bot on a confirmed subscription keeps the cache for an hour when the owner\'s choice is not one Claude Code takes', async () => {
+    for (const name of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'ENABLE_PROMPT_CACHING_1H']) vi.stubEnv(name, undefined)
+    writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), JSON.stringify({ promptCacheTtl: '2h' }))
+    const root = temp('claude-owner-root-')
+    const scratch = temp('claude-owner-scratch-')
+    const { service, captured } = ownerService(async () => {})
+    await service.status()
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    await service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })
+    expect(captured.find((entry) => entry.hooks)!.env!.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe('1h')
   })
 
   it('every approval is answered by the bot\'s authority, never the person: allowed, a wall, and a refusal', async () => {
@@ -342,7 +396,7 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
       decisions.question = await canUse(options, 'AskUserQuestion', { questions: [{ question: 'ok?' }] }, 'tu-5')
       decisions.preUnknown = await pre(options, 'TodoWrite', { todos: [] })
     })
-    const locked: ClaudeLockedTurn = { authority, ownerEntry: true, cwd: root, shellContained: false, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    const locked: ClaudeLockedTurn = { authority, ownerEntry: true, cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
     await service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })
     expect(decisions.allowed).toMatchObject({ behavior: 'allow' })
     expect(decisions.refused).toMatchObject({ behavior: 'deny', message: 'The owner has not allowed this yet.' })
@@ -356,64 +410,154 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
   })
 })
 
-describe('"run commands" on the owner\'s own Claude Code entry', () => {
-  function ownerAuthority(tools: NeutralTool[], root: string, scratch: string, files: string) {
-    return createBotAuthority({
-      activationId: 'act-1', role: 'activation',
-      permissions: { tools, appTools: [], mcp: [], skills: [], workspace: { roots: [root], access: 'read', writeRoots: [], scratch, files } },
+describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/plans/bot-sandbox-setting.md)', () => {
+  function shellAuthority(tools: NeutralTool[], dirs: { root: string; scratch: string; files: string }, sandbox: BotCommandSandbox) {
+    return createBotAuthority({ files: NO_FILE_SCOPE,
+      activationId: 'act-1', role: 'activation', sandbox,
+      permissions: { tools, appTools: [], mcp: [], skills: [], workspace: { roots: [dirs.root], access: 'read', writeRoots: [], scratch: dirs.scratch, files: dirs.files } },
       waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
       time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
     })
   }
+  const folders = () => ({ root: temp('claude-cmd-root-'), scratch: temp('claude-cmd-scratch-'), files: temp('claude-cmd-files-') })
+  const MISSING_SOCAT: BotSandboxUnavailable = { reason: 'missing_packages', provider: 'Claude Code', missing: ['socat'], repair: 'install' }
+  const HELD_OPEN: BotSandboxPolicy = { kind: 'held', revision: 1, network: { kind: 'open' } }
 
-  it('offers Bash only with the grant; with Claude Code\'s sandbox here, it runs in it, writing only the bot\'s own folders', async () => {
-    const root = temp('claude-owner-root-')
-    const scratch = temp('claude-owner-scratch-')
-    const files = temp('claude-owner-files-')
-    const decisions: Record<string, unknown> = {}
-    const { service, captured } = ownerService(async (options) => {
-      decisions.command = await pre(options, 'Bash', { command: 'rm -rf build && ls /etc' })
-      decisions.escape = await pre(options, 'Bash', { command: 'ls', dangerouslyDisableSandbox: true })
+  /** One bot turn through the adapter, on the owner's entry or a locked one; what it was started with. */
+  async function turnOf(row: { entry: 'owner' | 'locked'; evidence?: boolean; policy: BotSandboxPolicy; proxy?: () => Promise<{ port: number }> }) {
+    const dirs = folders()
+    const failed: BotSandboxUnavailable[] = []
+    const service = { standaloneWorkspace: () => dirs.scratch, chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
+    const locked: ClaudeLockedProfile | undefined = row.entry === 'locked' ? { admit: async () => ({ ok: true as const, sandboxEvidence: row.evidence ?? true }) } : undefined
+    const adapter = new ClaudeSubscriptionAdapter(() => service as never, () => null, locked, row.proxy ?? (async () => ({ port: 4242 })))
+    await adapter.startTurn(turnInput(dirs.root), sink(), control(), host({ bot: shellAuthority(['read', 'shell'], dirs, sandboxOf(row.policy, failed)) }))
+    const turn = (service.chat.mock.calls[0] as unknown as [{ locked: ClaudeLockedTurn }])[0].locked
+    const options = claudeLockedOptions(turn, { env: {}, mousseTools: false })
+    const gate = new ClaudeLockedGate({ ...turn, ledger: fakeLedger().ledger }, false)
+    return { turn, options, sandbox: (options.settings as { sandbox?: Record<string, unknown> }).sandbox, gate, failed, dirs }
+  }
+
+  // Every kind of policy, on each kind of entry: whether Bash is offered, what sandbox it starts with, what the gate says.
+  const rows: Array<{ name: string; entry: 'owner' | 'locked'; evidence?: boolean; policy: BotSandboxPolicy; proxy?: () => Promise<{ port: number }>; bash: boolean; network?: Record<string, unknown>; refusal?: (failed: BotSandboxUnavailable[]) => string; reports?: Partial<BotSandboxUnavailable> }> = [
+    { name: 'owner, sandbox off', entry: 'owner', policy: { kind: 'open', revision: 2 }, bash: true },
+    { name: 'owner, held, network blocked', entry: 'owner', policy: HELD_BLOCKED, bash: true, network: { allowedDomains: [], strictAllowlist: true } },
+    { name: 'owner, held, network open', entry: 'owner', policy: HELD_OPEN, bash: true, network: { allowedDomains: [], strictAllowlist: true, httpProxyPort: 4242 } },
+    { name: 'owner, held, network open, proxy fails', entry: 'owner', policy: HELD_OPEN, proxy: async () => { throw new Error('EADDRINUSE') }, bash: false, refusal: (failed) => botSandboxRefusal(failed[0]!, 'Studio'), reports: { reason: 'start_failed', provider: 'Claude Code' } },
+    { name: 'owner, unavailable', entry: 'owner', policy: { kind: 'unavailable', revision: 1, ...MISSING_SOCAT }, bash: false, refusal: () => botSandboxRefusal(MISSING_SOCAT, 'Studio') },
+    { name: 'locked, sandbox off', entry: 'locked', evidence: false, policy: { kind: 'open', revision: 2 }, bash: true },
+    { name: 'locked, held, with evidence', entry: 'locked', policy: HELD_BLOCKED, bash: true, network: { allowedDomains: [], strictAllowlist: true } },
+    { name: 'locked, held, without evidence', entry: 'locked', evidence: false, policy: HELD_BLOCKED, bash: false, refusal: (failed) => botSandboxRefusal(failed[0]!, 'Studio'), reports: { reason: 'start_failed', provider: 'Claude Code', detail: 'no evidence for this Claude Code version' } },
+    { name: 'locked, held, network open, without evidence', entry: 'locked', evidence: false, policy: HELD_OPEN, bash: false, refusal: (failed) => botSandboxRefusal(failed[0]!, 'Studio'), reports: { reason: 'start_failed', detail: 'no evidence for this Claude Code version' } },
+    { name: 'locked, unavailable', entry: 'locked', policy: { kind: 'unavailable', revision: 1, ...MISSING_SOCAT }, bash: false, refusal: () => botSandboxRefusal(MISSING_SOCAT, 'Studio') }
+  ]
+  for (const row of rows) {
+    it(`${row.name}: Bash ${row.bash ? 'offered' : 'not offered'}${row.network ? ', in the sandbox' : row.bash ? ', with no sandbox' : ''}`, async () => {
+      const { options, sandbox, gate, failed } = await turnOf(row)
+      expect(options.tools?.includes('Bash')).toBe(row.bash)
+      expect(options.disallowedTools?.includes('Bash')).toBe(!row.bash)
+      if (row.network) {
+        expect(sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, network: row.network })
+        if (!('httpProxyPort' in row.network)) expect(sandbox!.network).not.toHaveProperty('httpProxyPort')
+        expect(gate.preToolUse('Bash', { command: 'ls', dangerouslyDisableSandbox: true }).ok).toBe(false)
+      } else expect(sandbox).toBeUndefined()
+      const call = gate.preToolUse('Bash', { command: 'make test' })
+      if (row.bash) expect(call).toEqual({ ok: true })
+      else expect(call).toEqual({ ok: false, reason: row.refusal!(failed) })
+      if (row.reports) expect(failed).toEqual([expect.objectContaining(row.reports)])
+      else expect(failed).toEqual([])
     })
-    const service2 = { standaloneWorkspace: () => scratch, chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
-    const adapter = new ClaudeSubscriptionAdapter(() => service2 as never, () => null, undefined, () => true)
-    await adapter.startTurn(turnInput(root), sink(), control(), host({ bot: ownerAuthority(['read', 'shell'], root, scratch, files) }))
-    const turn = (service2.chat.mock.calls[0] as unknown as [{ locked: ClaudeLockedTurn }])[0].locked
-    expect(turn).toMatchObject({ ownerEntry: true, cwd: files, shellContained: true })
-    expect(turn).not.toHaveProperty('shellOpen')
-    await service.chat({ threadId: 'bot-thread', cwd: files, model: 'sonnet', prompt: 'go', mcp: { url: 'http://127.0.0.1:1/mcp', token: 'bearer' }, mcpTurnToken: 'tok', locked: { ...turn, ledger: fakeLedger().ledger }, onText: vi.fn() })
-    const options = captured.find((entry) => entry.hooks)!
-    expect(options.tools).toEqual(['Bash', 'Read', 'ToolSearch'])
-    expect(options.disallowedTools).not.toContain('Bash')
-    // Writable: the files folder and scratch; the read-only folder is denied; the network is closed.
-    expect(settingsOf(options).sandbox).toMatchObject({ enabled: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: [files, scratch], denyWrite: expect.arrayContaining([root]) }, network: { allowedDomains: [] } })
-    // Any command is allowed by the grant (it goes on to canUseTool, never the person); the sandbox is never left.
-    expect(decisions.command).toMatchObject({ hookSpecificOutput: { permissionDecision: 'ask' } })
-    expect(decisions.escape).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } })
+  }
 
-    // Without the grant, Bash does not exist for the model, and a call to it is denied.
-    service2.chat.mockClear()
-    await adapter.startTurn(turnInput(root), sink(), control(), host({ bot: ownerAuthority(['read'], root, scratch, files) }))
-    const plain = (service2.chat.mock.calls[0] as unknown as [{ locked: ClaudeLockedTurn }])[0].locked
-    expect(claudeLockedTools(plain, false).tools).toEqual(['Read'])
-    expect(new ClaudeLockedGate(plain, false).preToolUse('Bash', { command: 'ls' })).toMatchObject({ ok: false })
+  it('a bot without "Run commands" is offered no Bash and starts no proxy, whatever its sandbox', async () => {
+    const dirs = folders()
+    const proxy = vi.fn(async () => ({ port: 4242 }))
+    const service = { standaloneWorkspace: () => dirs.scratch, chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
+    const failed: BotSandboxUnavailable[] = []
+    await new ClaudeSubscriptionAdapter(() => service as never, () => null, undefined, proxy).startTurn(turnInput(dirs.root), sink(), control(), host({ bot: shellAuthority(['read'], dirs, sandboxOf(HELD_OPEN, failed)) }))
+    const turn = (service.chat.mock.calls[0] as unknown as [{ locked: ClaudeLockedTurn }])[0].locked
+    expect(claudeLockedTools(turn, false).tools).toEqual(['Read'])
+    expect(new ClaudeLockedGate(turn, false).preToolUse('Bash', { command: 'ls' })).toMatchObject({ ok: false })
+    expect(proxy).not.toHaveBeenCalled()
+    expect(failed).toEqual([])
   })
 
-  it('without the sandbox here, a granted Bash still runs, outside any sandbox', async () => {
-    const root = temp('claude-owner-root-')
-    const scratch = temp('claude-owner-scratch-')
-    const files = temp('claude-owner-files-')
-    const service2 = { standaloneWorkspace: () => scratch, chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
-    // No sandbox fact at all reads as no sandbox.
-    for (const adapter of [new ClaudeSubscriptionAdapter(() => service2 as never, () => null, undefined, () => false), new ClaudeSubscriptionAdapter(() => service2 as never, () => null)]) {
-      service2.chat.mockClear()
-      await adapter.startTurn(turnInput(root), sink(), control(), host({ bot: ownerAuthority(['read', 'shell'], root, scratch, files) }))
-      const turn = (service2.chat.mock.calls[0] as unknown as [{ locked: ClaudeLockedTurn }])[0].locked
-      expect(turn).toMatchObject({ ownerEntry: true, shellContained: false, shellOpen: true })
-      expect(claudeLockedTools(turn, false).tools).toEqual(['Bash', 'Read'])
-      expect(new ClaudeLockedGate({ ...turn, ledger: fakeLedger().ledger }, false).preToolUse('Bash', { command: 'make' })).toEqual({ ok: true })
-      expect(claudeLockedOptions(turn, { env: {}, mousseTools: false }).settings).not.toHaveProperty('sandbox')
+  it('through the service: the settings file carries the sandbox with Mousse\'s proxy, or none when the sandbox is off', async () => {
+    for (const policy of [HELD_OPEN, { kind: 'open', revision: 2 } as BotSandboxPolicy]) {
+      const decisions: Record<string, unknown> = {}
+      const { service, captured } = ownerService(async (options) => {
+        decisions.command = await pre(options, 'Bash', { command: 'gh api /zen' })
+      })
+      const { turn, dirs } = await turnOf({ entry: 'owner', policy })
+      await service.chat({ threadId: 'bot-thread', cwd: dirs.files, model: 'sonnet', prompt: 'go', mcp: { url: 'http://127.0.0.1:1/mcp', token: 'bearer' }, mcpTurnToken: 'tok', locked: { ...turn, ledger: fakeLedger().ledger }, onText: vi.fn() })
+      const options = captured.find((entry) => entry.hooks)!
+      expect(options.tools).toEqual(['Bash', 'Read', 'ToolSearch'])
+      // Every command still goes through the gate, which never asks the person: it goes on to canUseTool.
+      expect(decisions.command).toMatchObject({ hookSpecificOutput: { permissionDecision: 'ask' } })
+      // Held, commands run with Claude Code's own scrub of credentials. Off, the scrub is off (on Linux it needs
+      // bubblewrap and socat, and sandboxes every command), and Mousse's command file unsets the credentials instead.
+      expect(options.env?.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe(policy.kind === 'held' ? '1' : '0')
+      // Held, Mousse's command file sets up the tools commands run, inside the sandbox: their own settings in the turn's
+      // scratch folder, and Mousse's proxy for npm, pip and Node's fetch. Read by a real shell where there is one.
+      if (policy.kind === 'held') {
+        const file = options.env!.CLAUDE_ENV_FILE!
+        // Never in a folder the bot's commands write (a link there could turn Mousse's write elsewhere); they read this file alone.
+        expect(file.startsWith(dirs.scratch)).toBe(false)
+        expect((settingsOf(options).sandbox as { filesystem: { allowRead: string[] } }).filesystem.allowRead).toContain(file)
+        const sourced = spawnSync('sh', ['-c', '. "$0"; printf "%s|%s|%s|%s" "$GH_CONFIG_DIR" "$npm_config_https_proxy" "$PIP_PROXY" "$NODE_USE_ENV_PROXY"', file], { env: { PATH: process.env.PATH ?? '', HTTPS_PROXY: 'http://localhost:4242' }, encoding: 'utf8' })
+        if (!sourced.error) expect(sourced.stdout).toBe(`${posix.join(dirs.scratch, 'gh')}|http://localhost:4242|http://localhost:4242|1`)
+        else expect(readFileSync(file, 'utf8')).toContain('NODE_USE_ENV_PROXY=1')
+      } else expect(readFileSync(options.env!.CLAUDE_ENV_FILE!, 'utf8').trim().split(' ')).toEqual(expect.arrayContaining(['unset', '-v', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN']))
+      if (policy.kind === 'held') expect(settingsOf(options).sandbox).toMatchObject({ enabled: true, filesystem: { allowWrite: expect.arrayContaining([dirs.files, dirs.scratch]) }, network: { allowedDomains: [], strictAllowlist: true, httpProxyPort: 4242 } })
+      else expect(settingsOf(options)).not.toHaveProperty('sandbox')
     }
+  })
+
+  it('a command whose sandbox did not start is not the command\'s failure: the owner is told, and later commands are refused', async () => {
+    const results: Record<string, unknown> = {}
+    const { service, captured } = ownerService(async (options) => {
+      const post = (tool: string, response: unknown, id: string) => options.hooks!.PostToolUse![0].hooks[0]({ hook_event_name: 'PostToolUse', tool_name: tool, tool_input: {}, tool_response: response, tool_use_id: id, session_id: 's', transcript_path: '', cwd: '' } as never, id, { signal: new AbortController().signal })
+      const failure = (tool: string, error: string, id: string) => options.hooks!.PostToolUseFailure![0].hooks[0]({ hook_event_name: 'PostToolUseFailure', tool_name: tool, tool_input: {}, error, tool_use_id: id, session_id: 's', transcript_path: '', cwd: '' } as never, id, { signal: new AbortController().signal })
+      // A command's own failures: a sign-in error, a name that does not resolve.
+      results.auth = await post('Bash', { stdout: '', stderr: 'gh: To get started with GitHub CLI, please run:  gh auth login' }, 'tu-1')
+      results.dns = await failure('Bash', 'curl: (6) Could not resolve host: api.github.com', 'tu-2')
+      results.before = await pre(options, 'Bash', { command: 'ls' })
+      // The sandbox itself: Claude Code could not set it up for this command.
+      results.sandbox = await failure('Bash', 'Sandbox is required but failed to initialize: bwrap: setting up uid map: Permission denied. Restart to retry.', 'tu-3')
+      results.after = await pre(options, 'Bash', { command: 'ls' })
+    })
+    const { turn, dirs, failed } = await turnOf({ entry: 'owner', policy: HELD_BLOCKED })
+    await service.chat({ threadId: 'bot-thread', cwd: dirs.files, model: 'sonnet', prompt: 'go', locked: { ...turn, ledger: fakeLedger().ledger }, onText: vi.fn() })
+    expect(captured.length).toBeGreaterThan(0)
+    expect(results.auth).toEqual({})
+    expect(results.dns).toEqual({})
+    expect(results.before).toMatchObject({ hookSpecificOutput: { permissionDecision: 'ask' } })
+    expect(failed).toHaveLength(1)
+    const refusal = botSandboxRefusal(failed[0]!, 'Studio')
+    expect(results.sandbox).toEqual({ hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: refusal } })
+    expect(results.after).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: refusal } })
+  })
+
+  it('a Claude Code that would not start for its sandbox: the owner is told, and the turn runs again without commands', async () => {
+    const dirs = folders()
+    const failed: BotSandboxUnavailable[] = []
+    const startError = new Error("Mousse's tools could not be attached to Claude Code, so this turn did not start. Claude Code ended before Mousse's MCP server was attached. Claude Code said: Error: sandbox required but unavailable: socat not installed sandbox.failIfUnavailable is set — refusing to start without a working sandbox.")
+    const chat = vi.fn(async (_input: { locked: ClaudeLockedTurn }) => 'done').mockRejectedValueOnce(startError)
+    const service = { standaloneWorkspace: () => dirs.scratch, chat, commitConversation: vi.fn(), configured: () => true }
+    const result = await new ClaudeSubscriptionAdapter(() => service as never, () => null).startTurn(turnInput(dirs.root), sink(), control(), host({ bot: shellAuthority(['read', 'shell'], dirs, sandboxOf(HELD_BLOCKED, failed)) }))
+    expect(result.text).toBe('done')
+    expect(chat).toHaveBeenCalledTimes(2)
+    expect(failed).toHaveLength(1)
+    expect(failed[0]).toMatchObject({ provider: 'Claude Code', ...(process.platform === 'linux' ? { reason: 'missing_packages', missing: ['socat'] } : { reason: 'start_failed' }) })
+    const again = chat.mock.calls[1]![0].locked
+    expect(claudeLockedTools(again, false).tools).toEqual(['Read'])
+    expect(new ClaudeLockedGate(again, false).preToolUse('Bash', { command: 'ls' })).toEqual({ ok: false, reason: botSandboxRefusal(failed[0]!, 'Studio') })
+
+    // Any other failure is the turn's own, and is not tried again.
+    const other = vi.fn(async () => 'done').mockRejectedValueOnce(new Error('Claude Code process exited with code 1: rate limited'))
+    const plain = { ...service, chat: other }
+    await expect(new ClaudeSubscriptionAdapter(() => plain as never, () => null).startTurn(turnInput(dirs.root), sink(), control(), host({ bot: shellAuthority(['read', 'shell'], dirs, sandboxOf(HELD_BLOCKED, failed)) }))).rejects.toThrow('rate limited')
+    expect(other).toHaveBeenCalledTimes(1)
+    expect(failed).toHaveLength(1)
   })
 })
 
@@ -425,7 +569,7 @@ describe('locked Claude Code: launch options (item 1, 4, 7)', () => {
     const scratch = temp('claude-locked-scratch-')
     const { service, captured, instanceHome } = lockedService(async () => {})
     const authority = authorityFor(['read', 'search'], { root, scratch })
-    const locked: ClaudeLockedTurn = { authority, cwd: scratch, shellContained: false, temps: [], systemPrompt: 'You are a bot.', ledger: fakeLedger().ledger }
+    const locked: ClaudeLockedTurn = { authority, cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a bot.', ledger: fakeLedger().ledger }
     // A relay the bridge offered is never attached to a bot's turn.
     await service.chat({ threadId: 'bot-thread', cwd: scratch, model: 'sonnet', prompt: 'go', permissionMode: 'full', mcp: { url: 'http://127.0.0.1:1/mcp', token: 'bearer', relay: { url: 'http://127.0.0.1:1/mcp/relay', revision: 'r1' } }, mcpTurnToken: 'tok', locked, onText: vi.fn() })
     const options = captured[0]
@@ -462,7 +606,7 @@ describe('locked Claude Code: launch options (item 1, 4, 7)', () => {
   it('a turn that reaches the cap on model turns ends with provider_turn_cap, so the bot carries the work on', async () => {
     const scratch = temp('claude-locked-scratch-')
     const { service } = lockedService(async () => {}, { type: 'result', subtype: 'error_max_turns', is_error: true, errors: [], num_turns: CLAUDE_LOCKED_MAX_TURNS, session_id: 'locked-session' })
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root: scratch, scratch }), cwd: scratch, shellContained: false, temps: [], systemPrompt: 'You are a bot.', ledger: fakeLedger().ledger }
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root: scratch, scratch }), cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a bot.', ledger: fakeLedger().ledger }
     const failure = await service.chat({ threadId: 'bot-thread', cwd: scratch, model: 'sonnet', prompt: 'go', permissionMode: 'full', mcp: { url: 'http://127.0.0.1:1/mcp', token: 'bearer' }, mcpTurnToken: 'tok', locked, onText: vi.fn() })
       .then(() => undefined, (error: unknown) => error)
     expect(failure).toMatchObject({ code: PROVIDER_TURN_CAP })
@@ -493,9 +637,9 @@ describe('locked Claude Code: launch options (item 1, 4, 7)', () => {
   it('a bot without a folder runs in an empty folder of Mousse\'s own, never the thread\'s project', async () => {
     const project = temp('claude-locked-project-')
     const service = { standaloneWorkspace: vi.fn(() => '/mousse/standalone/bot-thread'), chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
-    const adapter = new ClaudeSubscriptionAdapter(() => service as never, () => null, { admit: async () => ({ ok: true as const, shellContained: false }) })
-    const authority = createBotAuthority({
-      activationId: 'act-1', role: 'activation',
+    const adapter = new ClaudeSubscriptionAdapter(() => service as never, () => null, { admit: async () => ({ ok: true as const, sandboxEvidence: false }) })
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
+      activationId: 'act-1', role: 'activation', sandbox: sandboxOf(),
       permissions: { tools: [], appTools: [], mcp: [], skills: [], workspace: null },
       waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
       time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
@@ -535,7 +679,7 @@ describe('locked Claude Code: the grant gate (items 5, 7)', () => {
       decisions.canReadInside = await canUse(options, 'Read', { file_path: join(root, 'a.txt') }, 'tu-2')
       decisions.canUnknown = await canUse(options, 'TodoWrite', { todos: [] }, 'tu-3')
     })
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read', 'search'], { root, scratch }), ledger, cwd: scratch, shellContained: false, temps: [], systemPrompt: '' }
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read', 'search'], { root, scratch }), ledger, cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }
     await service.chat({ threadId: 'bot-thread', cwd: scratch, model: 'sonnet', prompt: 'go', mcp: { url: 'http://127.0.0.1:1/mcp', token: 'bearer' }, mcpTurnToken: 'tok', locked, onText: vi.fn() })
     const denied = (value: unknown) => (value as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision === 'deny'
     const asked = (value: unknown) => (value as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision === 'ask'
@@ -558,7 +702,7 @@ describe('locked Claude Code: the grant gate (items 5, 7)', () => {
       await canUse(options, 'Bash', { command: 'rm -rf /' })
       await canUse(options, 'AskUserQuestion', { questions: [{ question: 'ok?' }] })
     })
-    await service.chat({ threadId: 'bot-thread', cwd: scratch, model: 'sonnet', prompt: 'go', locked: { authority: authorityFor(['read'], { root, scratch }), cwd: scratch, shellContained: false, temps: [], systemPrompt: '' }, onText: vi.fn() })
+    await service.chat({ threadId: 'bot-thread', cwd: scratch, model: 'sonnet', prompt: 'go', locked: { authority: authorityFor(['read'], { root, scratch }), cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }, onText: vi.fn() })
     expect(questions).not.toHaveBeenCalled()
   })
 
@@ -579,7 +723,7 @@ describe('locked Claude Code: the grant gate (items 5, 7)', () => {
         return Object.assign((async function* () { yield { type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 's' } })(), { close: vi.fn(), interrupt: vi.fn(async () => {}) }) as unknown as Query
       }
     })
-    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), cwd: scratch, shellContained: false, temps: [], systemPrompt: '' }
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }
     await expect(service.chat({ threadId: 't', cwd: scratch, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })).rejects.toMatchObject({ code: 'policy_unenforceable' })
     // Turn queries carry Mousse's hooks; a model listing does not.
     const turns = () => captured.filter((options) => options.hooks)
@@ -600,8 +744,8 @@ describe('locked Claude Code: who runs bots', () => {
     const service = { standaloneWorkspace: () => scratch, chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
     const integrations = { resolve: vi.fn(async () => ({ mcpServers: { github: {} }, warnings: [] })) }
     const owner = new ClaudeSubscriptionAdapter(() => service as never, () => integrations as never)
-    const bot = createBotAuthority({
-      activationId: 'act-1', role: 'activation',
+    const bot = createBotAuthority({ files: NO_FILE_SCOPE,
+      activationId: 'act-1', role: 'activation', sandbox: sandboxOf(),
       permissions: { tools: ['read'], appTools: [], mcp: [], skills: [], workspace: { roots: [root], access: 'read', scratch, files } },
       waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
       time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
@@ -610,7 +754,7 @@ describe('locked Claude Code: who runs bots', () => {
     await owner.startTurn(turnInput(root), sink(), control(), host({ bot }))
     const input = (service.chat.mock.calls[0] as unknown as [{ cwd: string; permissionMode: string; locked: ClaudeLockedTurn; integrations?: unknown; systemPromptAppend?: string }])[0]
     expect(input.permissionMode).toBe('ask')
-    expect(input.locked).toMatchObject({ ownerEntry: true, cwd: files, shellContained: false, systemPrompt: 'Mousse instructions' })
+    expect(input.locked).toMatchObject({ ownerEntry: true, cwd: files, systemPrompt: 'Mousse instructions' })
     expect(input.locked.authority).toBe(bot)
     expect(input.locked).not.toHaveProperty('onProcess')
     expect(input.cwd).toBe(files)
@@ -618,7 +762,7 @@ describe('locked Claude Code: who runs bots', () => {
     expect(input.integrations).toBeUndefined()
     expect(integrations.resolve).not.toHaveBeenCalled()
     service.chat.mockClear()
-    const locked = new ClaudeSubscriptionAdapter(() => service as never, () => null, { admit: async () => ({ ok: true as const, shellContained: false }) })
+    const locked = new ClaudeSubscriptionAdapter(() => service as never, () => null, { admit: async () => ({ ok: true as const, sandboxEvidence: false }) })
     await expect(locked.startTurn(turnInput(root), sink(), control(), host({}))).rejects.toMatchObject({ code: 'policy_unenforceable' })
     expect(service.chat).not.toHaveBeenCalled()
   })
@@ -636,7 +780,7 @@ describe('locked Claude Code: who runs bots', () => {
     const driver = claudeCodeDriver({ platform: 'linux', managedPolicy: () => false })
     expect(driver.decodeConfig({ home: 'private', profile: 'locked' }, 'claude')).not.toHaveProperty('profile')
     expect(driver.decodeConfig({ home: 'private', profile: 'locked' }, 'claude-bots')).toMatchObject({ profile: 'locked' })
-    // So its caps (Plan mode included) stay the user's.
+    // So its caps stay the user's.
     expect(driver.caps(driver.decodeConfig({ home: 'private', profile: 'locked' }, 'claude'), '2.1.0')).toBe(CLAUDE_CODE_CAPS)
   })
 
@@ -795,7 +939,7 @@ describe('locked Claude Code: who runs bots', () => {
 
 describe('locked Claude Code: its policy reading outside a turn (review r2)', () => {
   const lockedConfig: InstanceConfig = { home: 'private', profile: 'locked' }
-  const botPolicy: RunPolicy = { mode: 'default', origin: 'bot', tools: { allow: ['Read'] }, approvals: 'grants', approve: 'host', authority: { kind: 'bot', digest: 'd' } }
+  const botPolicy: RunPolicy = { origin: 'bot', tools: { allow: ['Read'] }, approvals: 'grants', approve: 'host', authority: { kind: 'bot', digest: 'd' } }
   const evidence = (): ContainmentEvidence[] => [{ driver: 'claude', kind: 'tools', cliVersion: '2.1.0', platform: process.platform, items: [1, 2, 3, 4, 5, 6, 7], recordedAt: '2026-10-27T00:00:00Z' }]
 
   function boundEntry(driver: ReturnType<typeof claudeCodeDriver>, instanceId: string) {
@@ -908,7 +1052,7 @@ describe('locked Claude Code: its policy reading outside a turn (review r2)', ()
     const scratch = temp('claude-locked-scratch-')
     const home = temp('claude-locked-home-')
     // As the driver wires it: the entry's own cache, read by the same rule.
-    const gate = new ClaudeLockedGate({ authority: authorityFor(['read'], { root, scratch }), cwd: scratch, shellContained: false, temps: [], systemPrompt: '', policyAppeared: () => remoteSettingsHoldPolicy(home) }, false)
+    const gate = new ClaudeLockedGate({ authority: authorityFor(['read'], { root, scratch }), cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', policyAppeared: () => remoteSettingsHoldPolicy(home) }, false)
     expect(gate.preToolUse('Read', { file_path: join(root, 'a') }).ok).toBe(true)
     // The CLI saves its sentinel mid-turn: the organisation has no settings, and the turn goes on.
     writeFileSync(join(home, 'remote-settings.json'), '{}')
@@ -925,32 +1069,29 @@ describe('locked Claude Code: its policy reading outside a turn (review r2)', ()
 })
 
 describe('locked Claude Code: shell (item 15)', () => {
-  it('the sandbox is a fact of the platform: unsupported on Windows, missing without bwrap and socat', () => {
-    expect(claudeSandboxFact('win32', () => true)).toBe('unsupported')
-    expect(claudeSandboxFact('darwin', () => false)).toBe('available')
-    expect(claudeSandboxFact('linux', (name) => name === 'bwrap')).toBe('missing')
-    expect(claudeSandboxFact('linux', () => true)).toBe('available')
-  })
-
-  it('on a locked entry, a shell grant without a proven sandbox is neither offered nor allowed', () => {
-    const root = temp('claude-locked-root-')
-    const scratch = temp('claude-locked-scratch-')
-    const authority = authorityFor(['read', 'shell'], { root, scratch })
-    expect(claudeLockedTools({ authority, shellContained: false }, false).tools).toEqual(['Read'])
-    expect(claudeLockedTools({ authority, shellContained: true }, false).tools).toEqual(['Bash', 'Read'])
-  })
-
   it('compiles the sandbox: explicit denials, scratch as the only extra write for a read-only grant, no network, no key', () => {
     // macOS: the home folder closed (Linux closes every top folder but the system's own: botApprovalRuntimes.test.ts).
     const sandbox = claudeLockedSandbox({ workspace: { roots: ['/home/me/site'], access: 'read', scratch: '/p/bots/scratch/a' }, temps: ['/nowhere/tmp', '/nowhere/var/tmp'], home: '/home/me', platform: 'darwin' })
     expect(sandbox).toMatchObject({
       enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], enableWeakerNestedSandbox: false,
-      filesystem: { allowWrite: ['/p/bots/scratch/a'], denyWrite: ['/home/me/site', '/nowhere/tmp', '/nowhere/var/tmp'], denyRead: ['/home/me'], allowRead: ['/home/me/site', '/p/bots/scratch/a'] },
+      filesystem: { allowWrite: ['/p/bots/scratch/a'], denyWrite: ['/home/me/site', '/nowhere/tmp', '/nowhere/var/tmp'], denyRead: ['/home/me', '/Users/Shared'], allowRead: ['/home/me/site', '/p/bots/scratch/a'] },
       network: { allowedDomains: [], strictAllowlist: true, allowLocalBinding: false, allowAllUnixSockets: false }
     })
     expect(sandbox.credentials?.envVars).toEqual(expect.arrayContaining([{ name: 'ANTHROPIC_API_KEY', mode: 'deny' }]))
     const write = claudeLockedSandbox({ workspace: { roots: ['/home/me/site'], access: 'write', scratch: '/s' }, temps: ['/tmp'], home: '/home/me' })
     expect(write.filesystem).toMatchObject({ allowWrite: ['/home/me/site', '/s'], denyWrite: ['/tmp'] })
+  })
+
+  it('with the network open, commands go through Mousse\'s proxy, the list of hosts stays empty and strict, and on macOS Go can check certificates', () => {
+    const workspace = { roots: ['/home/me/site'], access: 'read' as const, scratch: '/p/bots/scratch/a' }
+    for (const platform of ['darwin', 'linux'] as const) {
+      const open = claudeLockedSandbox({ workspace, temps: [], home: '/home/me', platform, tops: () => ['home', 'usr'], exists: () => false, network: { kind: 'open', proxyPort: 4242 } })
+      expect(open.network, platform).toMatchObject({ allowedDomains: [], strictAllowlist: true, allowLocalBinding: false, httpProxyPort: 4242 })
+      expect((open as Record<string, unknown>).enableWeakerNetworkIsolation, platform).toBe(platform === 'darwin' ? true : undefined)
+      const blocked = claudeLockedSandbox({ workspace, temps: [], home: '/home/me', platform, tops: () => ['home', 'usr'], exists: () => false })
+      expect(blocked.network, platform).not.toHaveProperty('httpProxyPort')
+      expect(blocked, platform).not.toHaveProperty('enableWeakerNetworkIsolation')
+    }
   })
 })
 

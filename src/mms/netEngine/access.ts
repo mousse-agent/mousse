@@ -170,7 +170,7 @@ export class EngineAccess {
 
   /** The other computer opened its exchange here (its caller was checked). */
   opened(node: NodeId, connection: EngineConnection, channel: Channel): void {
-    if (this.stopped) return channel.end()
+    if (this.stopped || this.port.peers.serving(node)?.phoneBots) return channel.end()
     const link: AccessLink = { channel, connection }
     this.hosts.get(node)?.channel.end()
     this.hosts.set(node, link)
@@ -263,7 +263,7 @@ export class EngineAccess {
   /** It asks to use this computer: the Allow prompt, for this connection's peer only. */
   private requested(node: NodeId, id: string): void {
     const row = this.port.peers.serving(node)
-    if (!row || row.state !== 'connected' || row.source || row.revoking || !this.able()) return
+    if (!row || row.phoneBots || row.state !== 'connected' || row.source || row.revoking || !this.able()) return
     // It may use this computer already: it is told so, and nothing is asked.
     if (row.ways !== 'out') {
       const link = this.link(node)
@@ -363,7 +363,7 @@ export class EngineAccess {
   private mayGain(node: NodeId): boolean {
     const row = this.port.peers.serving(node)
     return (
-      !!row && row.ways === 'in' && row.state === 'connected' && !row.source && !row.revoking && !row.stoppedUsing
+      !!row && !row.phoneBots && row.ways === 'in' && row.state === 'connected' && !row.source && !row.revoking && !row.stoppedUsing
     )
   }
 
@@ -379,7 +379,7 @@ export class EngineAccess {
 
   /** What a pairing's row offers for its missing direction, if anything. */
   other(row: EnginePeerRow): NetEngineOtherWay | undefined {
-    if (this.stopped || row.source || row.revoking || row.state !== 'connected' || !row.ways) return undefined
+    if (this.stopped || row.phoneBots || row.source || row.revoking || row.state !== 'connected' || !row.ways) return undefined
     if (!this.able()) return undefined
     const node = row.localId
     const blocked = 'Not connected right now.'

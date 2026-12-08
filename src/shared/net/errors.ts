@@ -157,9 +157,16 @@ export function isNetErrorCode(value: unknown): value is NetErrorCode {
  * bare "not permitted". Fixed words only: it is the one detail of an error that crosses the wire.
  * `not_connected`: the other computer has not connected this device (a connection it refuses for that reason is
  * tried again slowly, never given up).
- * `work_off`: the other computer lets this device view threads and chat with bots only ("Work on threads from this
- * device" is off there), so it refuses every call that would start, change or stop work.
+ * `work_off`: the other computer lets this device view threads only ("Work on threads from this device" is off there),
+ * so it refuses every call that would start, change or stop work. Bot calls follow the bot level, not this.
  * `full_control_needed`: only a device with Full control there may update that computer's Mousse.
+ * `bots_off`: the other computer's bot level for this device is Off, so it refuses every bot call.
+ * `bots_full_needed`: the other computer's bot level for this device is Use, so it refuses every call that sets a bot
+ * up or makes one (the bot method's level is Full).
+ * `full_access_needed`: a bot call that would let the bot use threads with full access (Allow on "use your threads",
+ * Allow everything) needs Full access there, which this device does not have: the owner allows it on that computer.
+ * `answer_on_computer`: a bot's ask that only that computer can answer (an automation let alone with a tool; a computer
+ * from before a memory export could be saved from another device refuses that ask so too).
  */
 export const FORBIDDEN_REASONS = [
   'capability',
@@ -168,7 +175,11 @@ export const FORBIDDEN_REASONS = [
   'terminal_off',
   'not_connected',
   'work_off',
-  'full_control_needed'
+  'full_control_needed',
+  'bots_off',
+  'bots_full_needed',
+  'full_access_needed',
+  'answer_on_computer'
 ] as const
 export type ForbiddenReason = (typeof FORBIDDEN_REASONS)[number]
 export const isForbiddenReason = (value: unknown): value is ForbiddenReason =>

@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BotWatchers } from '../../src/mms/bots/watchers'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
+/** Background commands run like the owner's own (the bot's sandbox is off). */
+const OPEN_SANDBOX = { kind: 'open', revision: 1 } as const
+
 let f: BotFixture | undefined
 afterEach(() => { f?.close(); vi.restoreAllMocks() })
 
@@ -26,7 +29,7 @@ describe('wake briefs keep their whole meaning', () => {
     await start(fx, activation.id)
     const set = async (brief: string) => kind === 'wake'
       ? (await fx.bots.tools.wakes!.add(botId, activation.id, { brief, dueAt: new Date(fx.clock.now + 60_000).toISOString() })).wakeId
-      : fx.bots.tools.watchers!.start(botId, activation.id, { command: 'build', brief }).watcherId
+      : fx.bots.tools.watchers!.start(botId, activation.id, { sandbox: OPEN_SANDBOX, command: 'build', brief }).watcherId
     const brief = 'Follow up. '.repeat(200).slice(0, 1_999) + '.'
     await expect(set(brief + '!')).rejects.toThrow('Keep the brief to 2,000 characters')
     expect(fx.store.waitingReminders(botId)).toHaveLength(0)

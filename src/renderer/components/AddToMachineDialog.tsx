@@ -1,12 +1,17 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import type { NodeId } from '../../shared/net'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Project } from '../../shared/types'
-import { ArrowUp, Folder, GitHub } from '../lib/icons'
-import { addPlan, addTargets, cloneDestination, type AddTarget } from '../lib/addToMachine'
+import { checkoutGroupId, checkoutLinkOf } from '../../shared/projectCheckoutLink'
+import { registerProjectCheckout } from '../lib/attachCheckout'
+import { projectOriginOf } from '../../shared/projectGroups'
+import { Folder, GitBranch, GitHub, RefreshCw } from '../lib/icons'
+import { addPlan, addTargets, cloneDestination, HERE, type AddTarget, type DraftProjectPlaces } from '../lib/addToMachine'
+import { computerProjectsOf, retryComputerProjects, type ComputerListsView, type ComputerProjects } from '../lib/computerProjects'
+import { projectsUnread, readingProjects } from './sideCard/deviceMenu'
 import type { Device } from '../lib/netDevices'
 import { remoteReason } from '../lib/remoteComputers'
-import { sourceControlClient, useComputerGitHub, type BrowsedFolders } from '../lib/sourceControl'
-import { qualifyId } from '../../shared/threadRef'
+import { sourceControlClient, useComputerGitHub } from '../lib/sourceControl'
+import { ensureQualified } from '../../shared/threadRef'
+import { CloneFolderField } from './CloneFolderField'
 import { GitHubCode } from './GitHubCode'
 import { shortPath } from './newThreadPickerLogic'
 import { Segmented } from './settings/SettingsRow'
@@ -19,70 +24,109 @@ import './addToMachine.css'
 const PHASE_TEXT = { installing: 'Installing GitHub CLI…', starting: 'Starting sign-in…', code: 'Enter this code on GitHub', finishing: 'Finishing…' } as const
 
 /**
- * Adds a project of this computer to another of the user's computers, from the composer's computer menu: a project
- * there that is already a checkout of it, or a clone of its GitHub repository (on the branch checked out here when
- * GitHub has it) into a folder there picked by browsing, with that computer's GitHub connected from here when it is
- * not. `onAdded` gets that computer's project; closing changes nothing.
+ * Adds a project to another of the user's computers, or to this one, from the composer's computer menu: a project
+ * there that is already a checkout of it, or a clone of its GitHub repository (on the branch checked out where the
+ * project is, when GitHub has it) into a folder there, picked by browsing or typed, with new folders made by the clone,
+ * and that computer's GitHub connected from here when it is not. The project may be this computer's or another's: its
+ * repository is read on the computer that has it. `onAdded` gets the project on the computer it went to (`HERE` for
+ * this one); closing changes nothing.
  */
-export function AddToMachineDialog({ project, projects, devices, withProject, notSharing, onAdded, onClose }: {
-  project: Pick<Project, 'id' | 'name'>
+export function AddToMachineDialog({ project, projects, devices, places, lists, here, notSharing, onAdded, onClose }: {
+  /** The project to add, of this computer or (with `node`) of another. */
+  project: Pick<Project, 'id' | 'name' | 'node' | 'path' | 'sameAs' | 'similarTo'>
   projects: readonly Project[]
   devices: readonly Device[]
-  /** The computers that already have the project. */
-  withProject: ReadonlySet<string>
+  /** Which other computers already have the project (`draftProjectPlaces`). */
+  places: DraftProjectPlaces
+  /** The other computers' project lists (`useComputerProjects`): what is on the computer picked. */
+  lists: ComputerListsView
+  /** This computer's name, when it does not have the project: it is offered first. */
+  here?: string
   notSharing?: ReadonlySet<string>
-  onAdded: (node: NodeId, project: Project) => void
+  onAdded: (node: string, project: Project, source?: Pick<Project, 'id' | 'path' | 'repositoryOrigin'>) => void
   onClose: () => void
 }) {
-  const targets = useMemo(() => addTargets(devices, withProject, notSharing), [devices, withProject, notSharing])
-  const [node, setNode] = useState<NodeId | null>(() => targets.find((target) => !target.reason)?.node ?? null)
+  const targets = useMemo(() => addTargets(devices, places, notSharing, here), [devices, places, notSharing, here])
+  // The computer picked; until one is, the first that can be picked, so one that comes online while the dialog is
+  // open is picked without a click.
+  const [picked, setPicked] = useState<string | null>(null)
+  const node = targets.find((entry) => entry.node === picked && !entry.reason)?.node ?? targets.find((target) => !target.reason)?.node ?? null
   const target = targets.find((entry) => entry.node === node)
   const name = target?.name ?? 'that computer'
-  const [source, setSource] = useState<{ repository?: string; branch?: string } | null>(null)
+  const [source, setSource] = useState<{ value?: Awaited<ReturnType<typeof sourceControlClient.projectSource>>; error?: string } | null>(null)
+  const [reading, setReading] = useState(0)
+  const owner = project.node ? devices.find((device) => device.node === project.node)?.name ?? 'that computer' : 'this computer'
   useEffect(() => {
     let live = true
-    void sourceControlClient.projectSource(project.id).then((found) => { if (live) setSource(found) }, () => { if (live) setSource({}) })
+    setSource(null)
+    // Read where the project is: another computer's project (a qualified id) is read there.
+    void sourceControlClient.projectSource(project.id).then(
+      (value) => { if (live) setSource({ value }) },
+      (failure: unknown) => { if (live) setSource({ error: remoteReason(failure, owner) }) }
+    )
     return () => { live = false }
-  }, [project.id])
-  const plan = node && source ? addPlan({ projects, node, localProjectId: project.id, source }) : null
+  }, [project.id, owner, reading])
+  const from = projects.find((entry) => entry.id === project.id)
+  const link = from ? checkoutLinkOf(from) : undefined
+  const checkoutLink = checkoutGroupId(link?.id) ? link : undefined
+  const [pickedRepository, setPickedRepository] = useState<string>()
+  const repositories = from?.repositories
+  const selectedRepository = pickedRepository && repositories?.includes(pickedRepository) ? pickedRepository : repositories?.[0]
+  const repository = source?.value && selectedRepository && selectedRepository !== source.value.repository
+    ? { ...source.value, repository: selectedRepository, branch: undefined }
+    : source?.value
+  // The projects of the computer picked: this computer's, or that computer's list once it is ready.
+  const there: ComputerProjects | null = node === null ? null
+    : node === HERE ? { kind: 'ready', revision: 0, live: true, projects: projects.filter((entry) => !entry.node) }
+    : computerProjectsOf(lists, node)
+  const plan = node !== null && repository && there?.kind === 'ready' ? addPlan({ there: there.projects, node, from: project, source: repository }) : null
   const [useExisting, setUseExisting] = useState(true)
-  const [folders, setFolders] = useState<Record<string, string>>({})
-  const folder = node ? folders[node] ?? plan?.folder ?? null : null
+  // The clone's own folder on each computer: picked or typed there, else its projects folder and the repository's name.
+  const [destinations, setDestinations] = useState<Record<string, string>>({})
+  const destination = node !== null ? destinations[node] ?? (plan?.folder && plan.clone ? cloneDestination(plan.folder, plan.clone.name) : '') : ''
+  const [folderProblem, setFolderProblem] = useState<string | undefined>()
   const cloning = Boolean(plan?.clone && !(plan.existing && useExisting))
   const { github, error: githubError, connect, cancel } = useComputerGitHub(cloning ? node : null, name)
-  const [browsing, setBrowsing] = useState<{ view: BrowsedFolders | null; error?: string } | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
-
-  const browse = async (path?: string) => {
-    if (!node) return
-    setBrowsing((current) => ({ view: current?.view ?? null }))
-    try {
-      setBrowsing({ view: await sourceControlClient.browse(node, path) })
-    } catch (failure) {
-      // A folder that is gone: start from the places there.
-      if (path) return browse()
-      setBrowsing({ view: null, error: remoteReason(failure, name) })
-    }
-  }
+  const browse = useCallback((path?: string) => sourceControlClient.browse(node ?? HERE, path), [node])
 
   const add = async () => {
-    if (!node || !plan || busy) return
+    if (node === null || !plan || busy) return
     setError('')
     if (plan.existing && useExisting) {
       const existing = projects.find((entry) => entry.id === plan.existing!.id)
-      if (existing) onAdded(node, existing)
+      if (!existing) return
+      if (!from || !checkoutLink) {
+        onAdded(node, existing)
+        return
+      }
+      setBusy(`Adding checkout on ${name}…`)
+      try {
+        onAdded(node, await registerProjectCheckout(from, node, existing.path))
+      } catch (failure) {
+        if ((failure as { code?: unknown } | null)?.code === 'computer_outdated') {
+          onAdded(node, existing)
+          return
+        }
+        setError(remoteReason(failure, name))
+        setBusy(null)
+      }
       return
     }
-    if (!plan.clone || !folder) return
+    if (!plan.clone || !destination || folderProblem) return
     setBusy(`Cloning on ${name}…`)
     try {
       const cloned = await sourceControlClient.clone(node, {
         repository: plan.clone.repository,
-        path: cloneDestination(folder, plan.clone.name),
-        ...(plan.clone.branch ? { branch: plan.clone.branch } : {})
+        path: destination,
+        ...(plan.clone.branch ? { branch: plan.clone.branch } : {}),
+        ...(checkoutLink ? { checkoutLink } : {})
       })
-      onAdded(node, { ...cloned.project, id: qualifyId(node, cloned.project.id), node, sameAs: project.id })
+      const checkout = node === HERE ? cloned.project : { ...cloned.project, id: ensureQualified(node, cloned.project.id), node }
+      const repositoryOrigin = projectOriginOf(source?.value?.repositoryOrigin)
+      if (repositoryOrigin) onAdded(node, checkout, { id: project.id, path: project.path, repositoryOrigin })
+      else onAdded(node, checkout)
     } catch (failure) {
       setError(remoteReason(failure, name))
       setBusy(null)
@@ -90,108 +134,145 @@ export function AddToMachineDialog({ project, projects, devices, withProject, no
   }
 
   const connected = github?.state === 'connected'
-  const ready = Boolean(node && plan && !busy && ((plan.existing && useExisting) || (plan.clone && folder && connected)))
-  const why = !node ? 'Pick a computer' : !plan ? 'Reading the project…' : plan.existing && useExisting ? undefined
-    : !plan.clone ? 'It has no GitHub remote to clone' : !folder ? 'Pick a folder there' : !connected ? `Connect GitHub on ${name} first` : undefined
+  const ready = Boolean(node !== null && plan && !busy && ((plan.existing && useExisting) || (plan.clone && destination && !folderProblem && connected)))
+  const why = node === null ? 'Pick a computer' : source?.error ? source.error
+    : there?.kind === 'failed' ? projectsUnread(name, there.failure) : there && there.kind !== 'ready' ? readingProjects(name)
+    : !plan ? 'Reading the project…' : plan.existing && useExisting ? undefined
+    : !plan.clone ? 'It has no GitHub remote to clone' : folderProblem ?? (!connected ? `Connect GitHub on ${name} first` : undefined)
 
   return (
     <Modal
       open
-      title={`Add ${project.name} to another computer`}
+      title={here === undefined ? `Add ${project.name} to another computer` : `Add ${project.name} to a computer`}
       // Settings' tokens and controls (spacing, rows, buttons), here and in the footer.
       className="settings-scope"
+      keepOnBackdrop
       onClose={onClose}
       closeDisabled={busy !== null}
       footer={
         <button type="button" className="settings-btn primary" disabled={!ready} title={why} onClick={() => void add()}>
           {busy ? <Spinner size={13} /> : null}
-          Add
+          {cloning ? 'Clone' : 'Add'}
         </button>
       }
     >
       <div className="add-machine">
         <div className="add-machine-project">
-          {source?.repository ? <GitHub size={15} strokeWidth={2} aria-hidden="true" /> : <Folder size={15} strokeWidth={2} aria-hidden="true" />}
-          <span className="add-machine-project-name">{source?.repository ?? project.name}</span>
-          {source?.branch && <span className="add-machine-muted" title="The branch checked out here">{source.branch}</span>}
+          {repository?.repository ? <GitHub size={15} strokeWidth={2} aria-hidden="true" /> : <Folder size={15} strokeWidth={2} aria-hidden="true" />}
+          <span className="add-machine-project-name">{repository?.repository ?? project.name}</span>
+          {repository?.branch && (
+            <span className="add-machine-branch" title={`The branch checked out ${project.node ? `on ${owner}` : 'here'}; the clone checks it out too`}>
+              <GitBranch size={13} aria-hidden="true" />
+              {repository.branch}
+            </span>
+          )}
         </div>
 
-        {browsing ? (
-          <FolderBrowser
-            computer={name}
-            state={browsing}
-            onOpen={(path) => void browse(path)}
-            onUse={(path) => {
-              if (node) setFolders((current) => ({ ...current, [node]: path }))
-              setBrowsing(null)
-            }}
-            onBack={() => setBrowsing(null)}
-          />
-        ) : (
-          <div className="settings-group-rows add-machine-rows">
-            <Row title="Computer">
-              {targets.length === 0 ? <span className="add-machine-muted">Every computer has it</span> : (
-                <Select
-                  size="small"
-                  ariaLabel="Computer"
-                  value={node ?? ''}
-                  disabled={busy !== null}
-                  onChange={(next) => { setNode(next as NodeId); setError('') }}
-                  options={targets.map((entry) => ({ value: entry.node, textValue: entry.name, label: <TargetLabel target={entry} />, disabled: Boolean(entry.reason) }))}
-                  renderValue={(option) => (option ? <TargetLabel target={targets.find((entry) => entry.node === option.value)!} /> : 'Pick a computer')}
-                />
+        <div className="settings-group-rows add-machine-rows">
+          <Row title="Computer">
+            {targets.length === 0 ? <span className="add-machine-muted">Every computer has it</span> : (
+              <Select
+                size="small"
+                ariaLabel="Computer"
+                value={node === null ? undefined : pickValue(node)}
+                disabled={busy !== null}
+                onChange={(next) => { setPicked(next === THIS_PICK ? HERE : next); setError('') }}
+                options={targets.map((entry) => ({ value: pickValue(entry.node), textValue: entry.name, label: <TargetLabel target={entry} />, disabled: Boolean(entry.reason) }))}
+                renderValue={(option) => (option ? <TargetLabel target={targets.find((entry) => pickValue(entry.node) === option.value)!} /> : 'Pick a computer')}
+              />
+            )}
+          </Row>
+
+          {node !== null && there && there.kind !== 'ready' && there.kind !== 'failed' && (
+            <Row title="Projects" description={<span className="add-machine-muted"><Spinner size={12} /> {readingProjects(name)}</span>} />
+          )}
+          {node !== null && there?.kind === 'failed' && (
+            <Row title="Projects" description={<span className="settings-status-warn" title={there.code}>{projectsUnread(name, there.failure)}</span>}>
+              {there.failure === 'error' && (
+                <button type="button" className="settings-icon-btn" title="Read again" aria-label="Retry" onClick={() => void retryComputerProjects(node)}>
+                  <RefreshCw size={14} aria-hidden="true" />
+                </button>
               )}
             </Row>
+          )}
 
-            {plan?.existing && plan.clone && (
-              <Row title="From">
-                <Segmented
-                  ariaLabel="From"
-                  value={useExisting ? 'existing' : 'clone'}
-                  onChange={(value) => setUseExisting(value === 'existing')}
-                  options={[
-                    { value: 'existing', label: 'Its checkout there', title: plan.existing.path },
-                    { value: 'clone', label: 'New clone', title: `Clone ${plan.clone.repository}` }
-                  ]}
-                />
+          {plan?.existing && plan.clone && (
+            <Row title="From">
+              <Segmented
+                ariaLabel="From"
+                value={useExisting ? 'existing' : 'clone'}
+                onChange={(value) => setUseExisting(value === 'existing')}
+                options={[
+                  { value: 'existing', label: 'Its checkout there', title: plan.existing.path },
+                  { value: 'clone', label: 'New clone', title: `Clone ${plan.clone.repository}` }
+                ]}
+              />
+            </Row>
+          )}
+          {plan?.existing && (useExisting || !plan.clone) && (
+            <Row title="Checkout" description={shortPath(plan.existing.path)} />
+          )}
+
+          {cloning && plan?.clone && (
+            <>
+              {repositories && repositories.length > 1 && (
+                <Row title="Repository">
+                  <Select size="small" ariaLabel="Repository" value={repository?.repository} disabled={busy !== null}
+                    options={repositories.map((entry) => ({ value: entry, label: entry }))}
+                    onChange={(value) => { setPickedRepository(value); setDestinations({}); setError('') }} />
+                </Row>
+              )}
+              {node !== null && (
+                <div className="settings-item add-machine-folder">
+                  <span className="settings-item-title">Clone into</span>
+                  <CloneFolderField
+                    key={node}
+                    computer={name}
+                    destination={destination}
+                    cloneName={plan.clone.name}
+                    disabled={busy !== null}
+                    browse={browse}
+                    onChange={(next) => { setDestinations((current) => ({ ...current, [node]: next })); setError('') }}
+                    onProblem={setFolderProblem}
+                  />
+                </div>
+              )}
+              <Row title="GitHub">
+                <GitHubState github={github} computer={name} failed={Boolean(githubError)} />
+                {github?.operation
+                  ? !github.operation.stopping && <button type="button" className="settings-btn" onClick={() => void cancel()}>Cancel</button>
+                  : github && !connected && (github.state !== 'missing' || github.install?.automatic) && (
+                    <button type="button" className="settings-btn" title={`Connect GitHub on ${name}`} onClick={() => void connect()}>Connect</button>
+                  )}
               </Row>
-            )}
-            {plan?.existing && (useExisting || !plan.clone) && (
-              <Row title="Checkout" description={shortPath(plan.existing.path)} />
-            )}
-
-            {cloning && plan?.clone && (
-              <>
-                <Row
-                  title="Folder"
-                  description={folder ? <span title={cloneDestination(folder, plan.clone.name)}>{shortPath(cloneDestination(folder, plan.clone.name))}</span> : 'Pick where it goes'}
-                >
-                  <button type="button" className="settings-btn" disabled={busy !== null} onClick={() => void browse(folder ?? undefined)}>Browse</button>
-                </Row>
-                <Row title="GitHub" description={<GitHubState github={github} computer={name} failed={Boolean(githubError)} />}>
-                  {github?.operation
-                    ? !github.operation.stopping && <button type="button" className="settings-btn" onClick={() => void cancel()}>Cancel</button>
-                    : github && !connected && (github.state !== 'missing' || github.install?.automatic) && (
-                      <button type="button" className="settings-btn" title={`Connect GitHub on ${name}`} onClick={() => void connect()}>Connect</button>
-                    )}
-                </Row>
-                {github?.operation?.phase === 'code' && github.operation.code && (
-                  <GitHubCode code={github.operation.code} url={github.operation.url} className="add-machine-code" />
-                )}
-              </>
-            )}
-            {plan && !plan.clone && !plan.existing && (
-              <Row title="Clone" description={<span title="Clones need a GitHub remote">No GitHub remote</span>} />
-            )}
-          </div>
-        )}
+              {github?.operation?.phase === 'code' && github.operation.code && (
+                <GitHubCode code={github.operation.code} url={github.operation.url} className="add-machine-code" />
+              )}
+            </>
+          )}
+          {node !== null && !source && (
+            <Row title="Clone" description={<span className="add-machine-muted"><Spinner size={12} /> Reading the project on {owner}…</span>} />
+          )}
+          {source?.error && (
+            <Row title="Clone" description={<span className="settings-status-warn">{source.error}</span>}>
+              <button type="button" className="settings-btn" onClick={() => setReading((count) => count + 1)}>Retry</button>
+            </Row>
+          )}
+          {plan && !plan.clone && !plan.existing && (
+            <Row title="Clone" description={<span title="Clones need a GitHub remote">No GitHub remote</span>} />
+          )}
+        </div>
 
         {busy && <p className="add-machine-status" role="status"><Spinner size={13} />{busy}</p>}
-        {(error || githubError || browsing?.error) && <p className="chat-error" role="alert">{error || browsing?.error || githubError}</p>}
+        {(error || githubError) && <p className="chat-error" role="alert">{error || githubError}</p>}
       </div>
     </Modal>
   )
 }
+
+/** The Computer menu's value for a target: this computer has no node id, and the menu takes no empty value. */
+const THIS_PICK = 'this-computer'
+const pickValue = (node: string): string => (node === HERE ? THIS_PICK : node)
 
 function Row({ title, description, children }: { title: string; description?: ReactNode; children?: ReactNode }) {
   return (
@@ -231,39 +312,4 @@ function GitHubState({ github, computer, failed }: { github: ReturnType<typeof u
       : <span className="settings-status-warn" title={`Install GitHub CLI on ${computer}`}>Install GitHub CLI there first</span>
   }
   return <span className="settings-status-warn">Not connected</span>
-}
-
-/** The folders of the other computer by name: open one, go up, or use the one shown. */
-function FolderBrowser({ computer, state, onOpen, onUse, onBack }: {
-  computer: string
-  state: { view: BrowsedFolders | null; error?: string }
-  onOpen: (path: string) => void
-  onUse: (path: string) => void
-  onBack: () => void
-}) {
-  const view = state.view
-  return (
-    <div className="add-machine-browser" role="group" aria-label={`Folders on ${computer}`}>
-      <div className="add-machine-browser-head">
-        <span className="add-machine-browser-path" title={view?.path ?? undefined}>{view?.path ? shortPath(view.path) : computer}</span>
-        <button type="button" className="settings-btn" onClick={onBack}>Back</button>
-        <button type="button" className="settings-btn primary" disabled={!view?.path} onClick={() => view?.path && onUse(view.path)}>Use this folder</button>
-      </div>
-      <div className="add-machine-browser-list scrollbar-ultra-thin" role="list">
-        {!view && !state.error && <div className="add-machine-browser-note"><Spinner size={13} /></div>}
-        {!view && state.error && <div className="add-machine-browser-note">Could not read its folders</div>}
-        {view?.parent && (
-          <button type="button" role="listitem" className="add-machine-browser-row" onClick={() => onOpen(view.parent!)}>
-            <ArrowUp size={14} aria-hidden="true" />..
-          </button>
-        )}
-        {view?.folders.map((entry) => (
-          <button key={entry.path} type="button" role="listitem" className="add-machine-browser-row" onClick={() => onOpen(entry.path)}>
-            <Folder size={14} aria-hidden="true" />{entry.name}
-          </button>
-        ))}
-        {view && view.folders.length === 0 && <div className="add-machine-browser-note">No folders here</div>}
-      </div>
-    </div>
-  )
 }

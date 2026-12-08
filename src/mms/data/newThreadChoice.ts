@@ -1,3 +1,4 @@
+import { projectThreadChoices } from '../../shared/projectThreadDefaults'
 import type { ModelOverride } from '../../shared/providerInstances'
 import type { NewThreadChoice, Project, Thread } from '../../shared/types'
 
@@ -65,7 +66,14 @@ export function rememberedChoiceFor(
   usable: (model: ModelOverride) => ModelOverride
 ): NewThreadChoice & { unusableModel?: true } {
   const fromWindow = connection?.clientType === 'gui' && !connection.bridgeCaller
-  const choice = requested && fromWindow ? project?.newThread : undefined
+  const explicit = project?.threadDefaults
+  const choice = requested
+    ? fromWindow
+      ? projectThreadChoices(project)
+      : explicit
+        ? { model: explicit.model ?? undefined, worktreeEnabled: explicit.worktreeEnabled ?? undefined }
+        : undefined
+    : undefined
   if (!choice) return {}
   let model: ModelOverride | undefined
   if (choice.model) {

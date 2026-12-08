@@ -123,7 +123,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
   async openChat(chatId) {
     if (chatId !== get().activeChatId && !await confirmNavigation()) return
     const owner = epoch
-    useAppStore.getState().setThreadsSidebarView('chats')
+    useAppStore.getState().setSidebarMode('chats')
     set({ activeChatId: chatId, activeBotId: null, openingBotId: null, botThread: null, conversation: null, error: null, errorSource: null, loading: true })
     try {
       const conversation = await window.mousse.platformRequest.request<ChatConversation>('chats.get', { chatId })
@@ -132,7 +132,9 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
   },
   async openBot(botId) {
     if (botId !== get().activeBotId && !await confirmNavigation()) return
-    useAppStore.getState().setThreadsSidebarView('chats')
+    useAppStore.getState().setSidebarMode('chats')
+    // Marked unread lasts until the chat is opened here.
+    if (useBotsStore.getState().marks[botId]?.unread) void useBotsStore.getState().setMark(botId, 'unread', false)
     const show = () => {
       if (botId !== get().activeBotId) useBotsStore.setState({ aboutOpen: false, error: null })
       set({ activeBotId: botId, openingBotId: null, botThread: null, activeChatId: null, conversation: null, error: null, errorSource: null, loading: false })
@@ -159,7 +161,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
       const conversation = await window.mousse.platformRequest.request<ChatConversation>('chats.create', input)
       if (owner !== epoch) return
       set({ conversation, activeChatId: conversation.id, activeBotId: null, openingBotId: null, botThread: null, newChatOpen: false, loading: false })
-      useAppStore.getState().setThreadsSidebarView('chats')
+      useAppStore.getState().setSidebarMode('chats')
       await get().refresh()
     } catch (error) { if (owner === epoch && get().activeChatId === from) set({ loading: false, ...actionError(error) }) }
   },
@@ -223,3 +225,12 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
   },
   setDraft(chatId, draft) { set((state) => ({ drafts: { ...state.drafts, [chatId]: draft } })) }
 }))
+
+// A bot of another computer that leaves the list (this device lost access to it) closes its chat here, with the thread
+// of it shown in the pane.
+useBotsStore.subscribe((next, previous) => {
+  if (next.bots === previous.bots) return
+  const { activeBotId } = useChatsStore.getState()
+  if (!activeBotId || next.bots.some((bot) => bot.id === activeBotId)) return
+  if (previous.bots.some((bot) => bot.id === activeBotId && bot.lives)) useChatsStore.setState({ activeBotId: null, botThread: null })
+})

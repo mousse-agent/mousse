@@ -8,10 +8,10 @@ import type { AcpChatInput, AcpTurnUsage } from '../acp/session'
 import type { ClassifiedOption, PermissionPrompter } from '../acp/permissions'
 import { bearerHeader } from '../../run/mcp/attachment'
 import { isNotFound, OpencodeApiError, type OpencodeClient } from './client'
-import { actionKind, mousseServerName, oneShotRules, permissionKind, sessionRules } from './rules'
+import { actionKind, mousseServerName, permissionKind, sessionRules } from './rules'
 
 /**
- * Turns and one-shots on an OpenCode server (`server.ts`), one OpenCode session per thread.
+ * Turns on an OpenCode server (`server.ts`), one OpenCode session per thread.
  *
  * A thread's session is created with the rules of the turn's permission mode (`rules.ts`), resumed while the history
  * Mousse holds for the thread is what the session last answered (the same fingerprint the ACP runtime kept, so a
@@ -35,7 +35,8 @@ export interface OpencodeSessionStore {
   saved(threadId: string): SavedOpencodeSession | undefined
   setSaved(threadId: string, saved: SavedOpencodeSession | undefined): void
   models(): LlmModelOption[]
-  setModels(models: LlmModelOption[]): void
+  /** The models listed, and which of them are OpenCode's own free ones (`isOpencodeFreeModel`). */
+  setModels(models: LlmModelOption[], free: string[]): void
 }
 
 /** The entry's server, as turns use it (`OpencodeServer`, with the managed copy's file check in front). */
@@ -50,8 +51,6 @@ export interface OpencodeSessionsOptions {
   defaultInstanceId: string
   server: OpencodeServerHandle
   store: OpencodeSessionStore
-  /** A folder of its own for one one-shot (removed by the caller afterwards). */
-  scratch(): { path: string; remove(): void }
   /** How long a stop waits for OpenCode to confirm it ended the run (default 10 s). */
   interruptWaitMs?: number
 }
@@ -102,15 +101,26 @@ export function modelsFromListing(data: unknown): LlmModelOption[] {
       ? raw.variants.map((variant) => (isRecord(variant) ? str(variant.id) : undefined)).filter((variant): variant is string => Boolean(variant) && variant !== 'default')
       : []
     const context = isRecord(raw.limit) ? num(raw.limit.context) : 0
+    const input = isRecord(raw.capabilities) ? raw.capabilities.input : undefined
     models.push({
       id: `${providerID}/${id}`,
       label: str(raw.name) ?? id,
       resolvedId: id,
+      ...(Array.isArray(input) && input.includes('image') ? { images: true as const } : {}),
       ...(efforts.length ? { efforts } : {}),
       ...(context ? { contextWindow: context } : {})
     })
   }
   return models
+}
+
+/** The ids (`provider/model`) of OpenCode's own free models in a model listing. */
+export function freeModelsOf(data: unknown): string[] {
+  return (Array.isArray(data) ? data.filter(isRecord) : []).flatMap((raw) => {
+    const providerID = str(raw.providerID)
+    const id = str(raw.id)
+    return providerID && id && isOpencodeFreeModel(raw as unknown as ListedModel, { providerID, id }) ? [`${providerID}/${id}`] : []
+  })
 }
 
 /** Whether a listed OpenCode model is one of OpenCode's own free ones (its Zen provider, at no cost). */
@@ -177,6 +187,28 @@ function toolTitle(name: string, input: Record<string, unknown> | undefined): st
   return detail ? `${name} ${detail.length > 120 ? `${detail.slice(0, 117)}…` : detail}` : name
 }
 
+/** Most results a web search row keeps, as Claude's do. */
+const MAX_SEARCH_RESULTS = 20
+const RESULT_TITLE_CHARS = 300
+const RESULT_URL_CHARS = 2_000
+
+/**
+ * The results OpenCode's own web search found, from its result text: one `## [title](url)` heading a result, the title
+ * being the URL when the page has none (2.0.20 `tool/plugin/websearch.ts`). Undefined when it lists none (its "No search
+ * results found" text included).
+ */
+function webSearchResults(text: string): Array<{ title: string; url: string }> | undefined {
+  const results: Array<{ title: string; url: string }> = []
+  for (const line of text.split('\n')) {
+    const heading = /^## \[(.*)\]\((\S+)\)\s*$/.exec(line)
+    if (!heading || !/^https?:\/\//i.test(heading[2]!) || heading[2]!.length > RESULT_URL_CHARS) continue
+    const title = heading[1]!.trim() || heading[2]!
+    results.push({ title: title.length > RESULT_TITLE_CHARS ? `${title.slice(0, RESULT_TITLE_CHARS - 1)}…` : title, url: heading[2]! })
+    if (results.length === MAX_SEARCH_RESULTS) break
+  }
+  return results.length > 0 ? results : undefined
+}
+
 /** The text of a tool result's content items (`Tool.Content`). */
 function contentText(content: unknown): string | undefined {
   if (!Array.isArray(content)) return undefined
@@ -231,12 +263,14 @@ export class OpencodeSessions {
    */
   async refreshModels(client: OpencodeClient, directory?: string): Promise<LlmModelOption[]> {
     const deadline = Date.now() + MODEL_LIST_WAIT_MS
-    let models = modelsFromListing(await client.data('GET', '/api/model', { ...(directory ? { directory } : {}) }))
+    let raw = await client.data('GET', '/api/model', { ...(directory ? { directory } : {}) })
+    let models = modelsFromListing(raw)
     while (!models.length && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 100))
-      models = modelsFromListing(await client.data('GET', '/api/model', { ...(directory ? { directory } : {}) }))
+      raw = await client.data('GET', '/api/model', { ...(directory ? { directory } : {}) })
+      models = modelsFromListing(raw)
     }
-    this.options.store.setModels(models)
+    this.options.store.setModels(models, freeModelsOf(raw))
     return models
   }
 
@@ -320,7 +354,6 @@ export class OpencodeSessions {
     const { label, store } = this.options
     input.signal?.throwIfAborted()
     if (input.continuation) return ''
-    if (input.mode === 'plan') throw new Error(`Use ${label}'s own plan agent in a chat turn`)
     this.interrupted.delete(input.threadId)
     const release = this.options.server.hold()
     try {
@@ -492,17 +525,29 @@ export class OpencodeSessions {
       }
     }
 
-    const closeTool = (callId: string, status: 'completed' | 'failed' | 'unfinished', summary?: string) => {
+    const closeTool = (callId: string, status: 'completed' | 'failed' | 'unfinished', result?: string) => {
       const tool = openTools.get(callId)
       if (!tool) return
       openTools.delete(callId)
+      const activity = toolActivity(tool.name, tool.input, input.cwd)
+      // The result text is a command's, search's or other call's output, as other runtimes' rows keep it (the transcript
+      // bounds it; a computer use call's is held to its allowlist by the turn's tool mapper). A web search that succeeded
+      // keeps the results it lists; a file change, or a failed search, keeps its result as the row's summary.
+      const results = activity.kind === 'web_search' && status === 'completed' && result ? webSearchResults(result) : undefined
+      const kept = !result
+        ? {}
+        : activity.kind === 'command' || activity.kind === 'search' || activity.kind === 'generic'
+          ? { output: result }
+          : results
+            ? { results }
+            : { summary: result.slice(0, 2_000) }
       input.onTool?.({
         phase: 'complete',
         callId,
         title: toolTitle(tool.name, tool.input),
         toolName: tool.name,
         status,
-        activity: { ...toolActivity(tool.name, tool.input, input.cwd), ...(summary ? { summary: summary.slice(0, 2_000) } : {}) }
+        activity: { ...activity, ...kept }
       })
     }
 
@@ -678,99 +723,6 @@ export class OpencodeSessions {
   /** Whether a turn runs now. */
   busy(): boolean {
     return this.running.size > 0
-  }
-
-  /**
-   * One request with no tools: a session in a scratch folder whose rules deny every tool, so the model is offered none
-   * (`oneShotRules`), one prompt, its text, and the session deleted afterwards. OpenCode retries a failed model request
-   * itself (`session/runner/retry.ts`) with no setting for it, so the first retry it schedules ends the request: a
-   * one-shot makes one model request. A tool call that still shows up is refused.
-   */
-  async oneShot(spec: { model: string; system: string; prompt: string; signal: AbortSignal; onActivity(): void }): Promise<string> {
-    const { label } = this.options
-    spec.signal.throwIfAborted()
-    const scratch = this.options.scratch()
-    const release = this.options.server.hold()
-    let sessionId: string | undefined
-    let client: OpencodeClient | undefined
-    /** The interrupt this request sent, awaited before its session is deleted. */
-    let interrupting: Promise<unknown> | undefined
-    try {
-      client = await this.options.server.client(spec.signal)
-      const listed = this.options.store.models().length ? this.options.store.models() : await this.refreshModels(client).catch(() => [])
-      const ref = parseModel(spec.model, listed)
-      if (!ref) throw harnessAppError({ code: 'model_unavailable', message: `${label} does not list ${spec.model}.` })
-      const raw = await client.data('GET', '/api/model').catch(() => [])
-      const listedModel = (Array.isArray(raw) ? raw.filter(isRecord) : []).find((model) => model.providerID === ref.providerID && model.id === ref.id) as ListedModel | undefined
-      const withRead = isOpencodeFreeModel(listedModel, ref)
-      const created = await client.data('POST', '/api/session', {
-        body: { location: { directory: scratch.path }, model: modelBody(ref), permissions: oneShotRules(withRead), title: 'Mousse one-shot' },
-        signal: spec.signal
-      })
-      sessionId = isRecord(created) ? str(created.id) : undefined
-      if (!sessionId) throw new Error(`${label} did not open a session.`)
-      spec.onActivity()
-      const id = sessionId
-      const live = client
-      let text = ''
-      const blocks = new Map<string, string>()
-      let finish: ((ending: Ending | { kind: 'refused'; error: Error }) => void) | undefined
-      const done = new Promise<Ending | { kind: 'refused'; error: Error }>((resolve) => { finish = resolve })
-      const interrupt = () => {
-        interrupting ??= live.request('POST', `/api/session/${encodeURIComponent(id)}/interrupt`).catch(() => undefined)
-      }
-      const refuse = (error: Error) => {
-        finish?.({ kind: 'refused', error })
-        interrupt()
-      }
-      this.listeners.set(id, (event) => {
-        const type = str(event.type) ?? ''
-        const data = isRecord(event.data) ? event.data : {}
-        spec.onActivity()
-        if (type === 'session.text.delta' || type === 'session.text.ended') {
-          const key = `${str(data.assistantMessageID) ?? ''}:${typeof data.ordinal === 'number' ? data.ordinal : 0}`
-          blocks.set(key, type === 'session.text.ended' && typeof data.text === 'string' ? data.text : (blocks.get(key) ?? '') + (str(data.delta) ?? ''))
-          text = [...blocks.values()].join('\n\n')
-        } else if (type === 'session.tool.input.started' || type === 'session.tool.called') {
-          const name = str(data.name) ?? 'a tool'
-          if (!(withRead && name === 'read')) refuse(harnessAppError({ code: 'policy_unenforceable', message: `${label} tried to use a tool (${name}) in a request that runs none, so Mousse stopped it.` }))
-        } else if (type === 'permission.asked') {
-          // Nothing may run here; an ask OpenCode cannot be told the answer to would wait for good, so the request ends.
-          void live.request('POST', `/api/session/${encodeURIComponent(id)}/permission/${encodeURIComponent(str(data.id) ?? '')}/reply`, { body: { decision: 'reject' } })
-            .catch(() => refuse(harnessAppError({ code: 'policy_unenforceable', message: `${label} asked to use a tool (${str(data.action) ?? 'a tool'}) in a request that runs none, and could not be refused.` })))
-        } else if (type === 'session.retry.scheduled') {
-          refuse(opencodeTurnError(label, data.error))
-        } else if (type === 'session.execution.succeeded') finish?.({ kind: 'succeeded' })
-        else if (type === 'session.execution.failed') finish?.({ kind: 'failed', error: data.error })
-        else if (type === 'session.execution.interrupted') finish?.({ kind: 'interrupted' })
-        else if (type === 'server.ended') finish?.({ kind: 'failed', error: { type: 'provider.transport', message: `${label}'s server ended.` } })
-      })
-      const onAbort = () => {
-        finish?.({ kind: 'interrupted' })
-        interrupt()
-      }
-      spec.signal.addEventListener('abort', onAbort, { once: true })
-      try {
-        const prompt = [spec.system, spec.prompt].filter((part) => part.trim()).join('\n\n')
-        await client.request('POST', `/api/session/${encodeURIComponent(id)}/prompt`, { body: { text: prompt }, signal: spec.signal })
-        const end = await done
-        spec.signal.throwIfAborted()
-        if (end.kind === 'refused') throw end.error
-        if (end.kind === 'failed') throw opencodeTurnError(label, end.error)
-        if (end.kind === 'interrupted') throw harnessAppError({ code: 'cancelled', message: `${label} stopped the request.` })
-        return text.trim()
-      } finally {
-        spec.signal.removeEventListener('abort', onAbort)
-      }
-    } finally {
-      if (sessionId) {
-        this.listeners.delete(sessionId)
-        await interrupting
-        await client?.request('DELETE', `/api/session/${encodeURIComponent(sessionId)}`).catch(() => undefined)
-      }
-      release()
-      scratch.remove()
-    }
   }
 
   /** Mousse's MCP server of a thread is no longer needed (its conversation was dropped). */

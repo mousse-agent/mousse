@@ -22,7 +22,7 @@ const thread = (id: string, name: string, over: Partial<Thread> = {}): Thread =>
 
 type AppPatch = Partial<ReturnType<typeof useAppStore.getState>>
 const appInitial = useAppStore.getInitialState()
-const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'threadsSidebarOpen', 'notifyBotThreads'] as const
+const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'threadsSidebarOpen', 'notifyBotThreads', 'threadFeedGroupByStatus'] as const
 const appOriginal = Object.fromEntries(appKeys.map((key) => [key, appInitial[key]])) as AppPatch
 
 /** Server rendering reads the store's initial state, so patch both it and the live state. */
@@ -94,7 +94,8 @@ describe('the Needs me group', () => {
   })
 
   it('holds a waiting thread in the Threads view, which leaves it out of the list below', () => {
-    setStore({ projects, threads, threadActivity: waiting, threadsSidebarView: 'threads' })
+    // Ungrouped, so the working thread left below is a card rather than folded into the closed Working section.
+    setStore({ projects, threads, threadActivity: waiting, threadsSidebarView: 'threads', threadFeedGroupByStatus: false })
     const html = sidebar()
     expect(titlesIn(html.replace(needsMeSection(html), ''))).toEqual(['Refactor'])
   })
@@ -114,6 +115,24 @@ describe('the Needs me group', () => {
   it('does not let its rows be dragged', () => {
     setStore({ projects, threads, threadActivity: waiting, threadsSidebarView: 'projects' })
     expect(needsMeSection(sidebar())).toContain('draggable="false"')
+  })
+})
+
+describe('a thread whose agent\'s archive was kept because it still runs something', () => {
+  // Its background command keeps it Waiting; that is what the person is asked about.
+  const kept = thread('k', 'Run the suite', { projectId: 'p1', updatedAt: at(7), archiveKept: { at: at(7), blockers: [{ kind: 'command', label: 'npm test' }] } })
+
+  it('needs the person: it is in Needs me, its line says what still runs, and its mark says so on hover', () => {
+    expect(needsMeThreads([...threads, kept], { k: 'waiting' }).map((entry) => entry.id)).toEqual(['k'])
+    setStore({ projects, threads: [...threads, kept], threadActivity: { k: 'waiting', a: 'awaiting_input' }, threadsSidebarView: 'threads' })
+    const group = needsMeSection(sidebar())
+    expect(titlesIn(group)).toEqual(['Run the suite', 'Fix tests'])
+    expect(group).toContain('title="Not archived: npm test is still running"')
+    expect(group).toContain('Not archived · npm test running')
+  })
+
+  it('leaves Needs me once the notice is gone', () => {
+    expect(needsMeThreads([...threads, { ...kept, archiveKept: undefined }], { k: 'waiting' })).toEqual([])
   })
 })
 

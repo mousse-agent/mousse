@@ -101,6 +101,29 @@ describe('network CLI validation', () => {
       params: { node: nodeId, name: 'Desk' }
     })
   })
+  it('maps bridge nickname to a name on this computer only, for a device or self, and --clear back to its own', () => {
+    expect(prepareNetCommand(args('bridge', 'nickname', [nodeId, 'Work desk']))).toEqual({
+      method: 'bridge.nickname',
+      params: { node: nodeId, name: 'Work desk' }
+    })
+    expect(prepareNetCommand(args('bridge', 'nickname', ['self', 'Home PC']))).toEqual({
+      method: 'bridge.nickname',
+      params: { node: 'self', name: 'Home PC' }
+    })
+    expect(prepareNetCommand(args('bridge', 'nickname', [nodeId], [['clear', true]]))).toEqual({
+      method: 'bridge.nickname',
+      params: { node: nodeId, name: null }
+    })
+    expect(prepareNetCommand(args('bridge', 'nicknames'))).toEqual({ method: 'bridge.nicknames', params: {} })
+    for (const bad of [
+      args('bridge', 'nickname', ['desk', 'Work desk']),
+      args('bridge', 'nickname', [nodeId]),
+      args('bridge', 'nickname', [nodeId, 'Work desk'], [['clear', true]]),
+      args('bridge', 'nickname', [nodeId, 'Work', 'desk']),
+      args('bridge', 'nickname', [nodeId], [['clear', 'yes']])
+    ])
+      expect(() => prepareNetCommand(bad)).toThrow()
+  })
   it('maps connect and disconnect to the daemon methods and refuses a missing or bad node', () => {
     expect(prepareNetCommand(args('bridge', 'connect', [nodeId]))).toEqual({
       method: 'bridge.connect',
@@ -170,7 +193,13 @@ describe('network CLI validation', () => {
         method: 'bridge.policy',
         params: { node: nodeId, agentReach: reach }
       })
-    // Work on threads from this device: off leaves it to view threads and chat with bots.
+    // The device's bot level here.
+    for (const bots of ['off', 'use', 'full'])
+      expect(prepareNetCommand(args('bridge', 'limits', [nodeId], [['bots', bots]]))).toEqual({
+        method: 'bridge.policy',
+        params: { node: nodeId, bots }
+      })
+    // Work on threads from this device: off leaves it to view threads.
     for (const [flag, work] of [['off', false], ['on', true]] as const)
       expect(prepareNetCommand(args('bridge', 'limits', [nodeId], [['work', flag]]))).toEqual({
         method: 'bridge.policy',
@@ -195,6 +224,7 @@ describe('network CLI validation', () => {
       args('bridge', 'limits', [nodeId], [['editor', 'maybe']]),
       args('bridge', 'limits', [nodeId], [['agent-reach', 'everything']]),
       args('bridge', 'limits', [nodeId], [['work', 'maybe']]),
+      args('bridge', 'limits', [nodeId], [['bots', 'on']]),
       args('bridge', 'block', [nodeId], [['work', 'off']]),
       args('bridge', 'block', [nodeId], [['agent-reach', 'all']]),
       args('bridge', 'block', [nodeId], [['editor', 'on']]),
@@ -223,13 +253,6 @@ describe('network CLI validation', () => {
       args('bridge', 'editor-server', ['sshd']),
       args('bridge', 'editor-server', ['system', 'mousse'])
     ])
-      expect(() => prepareNetCommand(bad)).toThrow()
-  })
-  it('turns "Share bots with other devices" on and off, or shows it', () => {
-    expect(prepareNetCommand(args('bridge', 'bots', []))).toEqual({ method: 'bridge.shareBots', params: {} })
-    expect(prepareNetCommand(args('bridge', 'bots', ['on']))).toEqual({ method: 'bridge.shareBots', params: { enabled: true } })
-    expect(prepareNetCommand(args('bridge', 'bots', ['off']))).toEqual({ method: 'bridge.shareBots', params: { enabled: false } })
-    for (const bad of [args('bridge', 'bots', ['maybe']), args('bridge', 'bots', ['on', 'off'])])
       expect(() => prepareNetCommand(bad)).toThrow()
   })
   it('turns the setting for other computers working on this one on and off, or shows it', () => {

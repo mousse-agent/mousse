@@ -1,6 +1,7 @@
 import type { ExecutionBinding } from '../../shared/harness/types'
 import type { AgentAccessLevel } from '../../shared/settings'
 import type { PermissionMode } from '../../shared/permissionMode'
+import type { BotLook } from '../../shared/bots/personal/look'
 export type RunStatus =
   | 'queued'
   | 'starting'
@@ -69,19 +70,38 @@ export interface RunOutcome {
   usageLimitKind?: string
   /**
    * `bot_wall`: a personal bot's dispatch ended at a wall (PR 6 §5); the run engine never retries it.
-   * `agent`: another thread's agent stopped the run (`thread_interrupt`); it settles as a user's Stop does (`stoppedByPerson`).
+   * `agent`: another thread's agent stopped the run (`thread_stop`); it settles as a user's Stop does (`stoppedByPerson`).
+   * `launcher`: the thread that launched this one was stopped and the Stop reached this thread with it; nobody stopped
+   * this thread itself. It settles as a user's Stop does. `user` is only a Stop aimed at this thread.
    */
-  interruptedBy?: 'user' | 'agent' | 'daemon_restart' | 'provider' | 'bot_wall'
+  interruptedBy?: 'user' | 'agent' | 'launcher' | 'daemon_restart' | 'provider' | 'bot_wall'
+  /** With `interruptedBy: 'daemon_restart'`: why the daemon went down (a requested restart, a crash, a full disk). */
+  restartCause?: RestartCause
   uncertainReason?: string
   stopRequested?: boolean
-  /** Set with `stopRequested` (or on a paused run a Stop ends) when an agent asked for the Stop; the terminal write then records `interruptedBy: 'agent'`. */
-  stopRequestedBy?: 'agent'
+  /**
+   * Set with `stopRequested` (or on a paused run a Stop ends) when the Stop was not aimed at this thread by a person: an
+   * agent asked for it, or it reached the thread from its launcher. The terminal write then records that as `interruptedBy`.
+   */
+  stopRequestedBy?: 'agent' | 'launcher'
   /**
    * Another thread's agent sent the message this run answers (`thread_send`). Such a run never ends a usage-limit
    * pause by starting, and `agentHops` is how many agent messages in a row led to it.
    */
   sentByAgent?: true
   agentHops?: number
+  /**
+   * The person sent it from another device, verified as this profile's own user in the owner's signed roster (a linked
+   * phone's send through the remote bridge, source `remote`): the run holds `person` (`startedByPerson`) and roots a
+   * browser grant, as a send from the window does.
+   */
+  sentByOwner?: true
+  /**
+   * The chain of agent messages this run belongs to (`AgentChains`): the chain of the agent message that started it, or
+   * of the run it carries on (a wake, a settle notice, a provider's continuation, a resume, a subagent's task). Absent on
+   * a run a person or a schedule started: it starts a chain of its own (`chainIdOf`).
+   */
+  agentChain?: string
   /** SPEC §16.4: the interrupted run this send continues ("Continue" after a restart). */
   continuationOf?: string
   /** Set while the run is `paused`, and kept after the pause ended. */
@@ -179,12 +199,13 @@ export interface ThreadEvent {
 export const LOCAL_ACTION_SOURCES: ReadonlySet<string> = new Set(['undo', 'revert', 'clear', 'compact'])
 
 /**
- * A Stop ended the run, whether a person pressed it or another thread's agent asked for it
- * (`interruptedBy` `user` or `agent`). Everything that treats "the user stopped it" specially (no
- * wake, no integration notice, no redelivery) asks this, so an agent's Stop is never taken for a failure.
+ * A Stop ended the run, whether a person pressed it, another thread's agent asked for it, or it reached the thread
+ * from the thread that launched it (`interruptedBy` `user`, `agent` or `launcher`). Everything that treats "the user
+ * stopped it" specially (no wake, no integration notice, no redelivery) asks this, so such a Stop is never taken for a
+ * failure. Who stopped it is `interruptedBy` itself: only `user` means a person stopped this thread.
  */
 export function stoppedByPerson(outcome: { interruptedBy?: string } | null | undefined): boolean {
-  return outcome?.interruptedBy === 'user' || outcome?.interruptedBy === 'agent'
+  return outcome?.interruptedBy === 'user' || outcome?.interruptedBy === 'agent' || outcome?.interruptedBy === 'launcher'
 }
 
 export const runId = (threadId: string, ordinal: number): string =>
@@ -318,9 +339,30 @@ export interface DaemonEpochRecord {
   pid: number
   startedAt: string
   heartbeatAt: string
-  /** Set on clean shutdown; null after a crash (or while the daemon is live). */
+  /**
+   * Set once a shutdown drained cleanly; null while the daemon is live, after a crash, and after a stop that could not
+   * drain in time (the conservative reading boot recovery's tool safety relies on). Not why it ended: that is `endCause`.
+   */
   endedAt: string | null
+  /**
+   * Why this daemon went down, written as its shutdown starts (so a stop forced past its deadline keeps it): `live` until
+   * then, so a row still `live` at the next boot is a daemon that died without a shutdown (an abrupt exit). Null on a row
+   * from before the column existed.
+   */
+  endCause: DaemonEndCause | 'live' | null
 }
+
+/**
+ * Why a daemon (or a profile's run engine) went down: a stop someone asked for (the app quitting or updating, a stop
+ * request, a signal), a crash (an uncaught failure, or dying with no shutdown at all), or the disk being full.
+ */
+export type DaemonEndCause = 'requested' | 'crash' | 'storage_full'
+
+/**
+ * Why a restart cut a run off (`RunOutcome.restartCause`, with `interruptedBy: 'daemon_restart'`): the daemon's
+ * `DaemonEndCause`, or `unknown` when the daemon before predates the record (or the cause could not be written).
+ */
+export type RestartCause = DaemonEndCause | 'unknown'
 
 export type ToolInvocationStatus = 'started' | 'committed' | 'failed' | 'outcome_unknown'
 
@@ -386,8 +428,6 @@ export interface DelegationRecord {
   result: DelegationResult | null
   createdAt: string
   completedAt: string | null
-  /** The most the child may do (SPEC §15.1); null when the delegation set none. */
-  modeCeiling: ModeCeiling | null
   /**
    * The agent access level the delegation passes to its child (SPEC §15.1): the caller's effective
    * level when it started the task. Null on rows from before version 11, which read as `lineage`.
@@ -417,12 +457,6 @@ export interface BotDelegation {
 export type DelegationWorkspace = 'isolated' | 'shared'
 
 /**
- * What a run's Mousse MCP credential may do (SPEC §15.1): `plan` is read-only planning (no
- * writes, no integration, children stay `plan`); `default` is the thread's ordinary authority.
- */
-export type ModeCeiling = 'plan' | 'default'
-
-/**
  * The agent behind a change to another thread (SPEC §15.1): the thread and run that called the tool
  * and the tool call itself. Recorded in the `agent.action` event on the thread that was changed.
  */
@@ -433,6 +467,8 @@ export interface AgentActor {
   toolCallId: string
   /** How many agent messages in a row led to this one (the sender's own count plus one); set by the thread owner. */
   hops?: number
+  /** The chain of agent messages it belongs to (`AgentChains`); set by the thread owner for a sender on this computer. */
+  chain?: string
   /**
    * Set when the agent is on another of the user's computers (a routed call marked as an agent's): `threadId` and `runId`
    * are then its ids on that computer, and nothing about the sender is looked up here. `node` is the calling computer
@@ -440,7 +476,20 @@ export interface AgentActor {
    * cleaned title, and `mode` the most the sender may do here: the narrowest of the mode it carried and the limit this
    * computer set for that device. `hops` is already the owner's own count (the larger of the carried count and its own).
    */
-  remote?: { node: string; computer: string; title: string; mode: PermissionMode }
+  remote?: {
+    node: string
+    computer: string
+    title: string
+    mode: PermissionMode
+    /** The calling computer's personal bot that sent it (`ROUTED_AGENT_BOT_KEY`), cleaned: shown on its message, never trusted. */
+    bot?: { id: string; name: string; look: BotLook }
+    /**
+     * The sender's chain as this computer names it, `remote:<node>:<hash of the thread and its id>` (`remoteChainId`): set when the
+     * sender takes a held answer, so past the limit its message is held here, not refused (issue #2045). Never a run's
+     * chain here (`chain` stays unset), so it is never sent on as another computer's chain id.
+     */
+    chain?: string
+  }
 }
 
 /** `pr_update` is no longer written (see `isRetiredInboxRow`). */
@@ -523,13 +572,26 @@ export interface AgentNotePayload {
   senderThreadId: string
   senderRunId: string
   senderTitle: string | null
-  /** What the sender may do, for the label: a read-only subagent, a Plan ceiling, or an agent that may change files. */
-  senderAccess: 'read_only' | 'plan' | 'agent'
-  /** Who the sender is to the receiver; `bot` is the owner's personal bot that started the receiving thread. */
-  from: 'parent' | 'ancestor' | 'subagent' | 'sibling' | 'bot'
+  /** What the sender may do, for the label: a read-only subagent, or an agent that may change files. */
+  senderAccess: 'read_only' | 'agent'
+  /**
+   * Who the sender is to the receiver; `bot` is the owner's personal bot that started the receiving thread. `relay`:
+   * Mousse's own quiet note to the sender, such as what became of a message held at its chain's budget.
+   */
+  from: 'parent' | 'ancestor' | 'subagent' | 'sibling' | 'bot' | 'relay'
   text: string
+  /**
+   * For a `relay` note: words that came from elsewhere (another computer's reason a held message did not go), shown after
+   * `text` as quoted data, never as Mousse's own words.
+   */
+  quote?: { from: string; text: string }
   /** `needed` starts a notice turn on an idle thread; `none` waits for the thread's next turn. */
   attention: 'needed' | 'none'
+  /**
+   * A personal bot's note that waits on a thread working for one of its owner's asks: that ask, the work the note was
+   * about. Another ask taking the thread over drops it unread (`thread_send`), so it never reaches work it was not for.
+   */
+  assignment?: string
 }
 
 export function isAgentNoteRow(row: Pick<InboxRecord, 'kind' | 'payload'>): boolean {

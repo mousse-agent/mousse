@@ -18,6 +18,7 @@ import { PI_BOT_MARKER } from '../../src/mms/harness/pi/engine'
 import { piLaunch, type PiLaunch } from '../../src/mms/harness/pi/launch'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import { harness, script, setup } from './piRpcEngineFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const cleanups: Array<() => unknown> = []
 afterEach(async () => {
@@ -40,7 +41,7 @@ const allowed = (name: string) => ALLOWED.some((pattern) => pattern.test(name))
 const PLANTED = { GITHUB_TOKEN: 'ghp-planted', SSH_AUTH_SOCK: '/tmp/agent', USER_SECRET: 'planted-secret', AWS_ACCESS_KEY_ID: 'AKIA-planted' }
 
 function bot(root: string, scratch: string): BotAuthority {
-  return createBotAuthority({
+  return createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-7',
     role: 'activation',
     permissions: { tools: ['read'], appTools: [], mcp: [], skills: [], workspace: { roots: [root], access: 'read', scratch } },
@@ -175,5 +176,22 @@ describe.skipIf(process.platform === 'win32')('Pi bot turns (Pi RPC engine, real
     expect(alive(b.spawned[0])).toBe(true)
     expect(b.reports).toEqual([])
     expect(b.launches[0]).toHaveProperty('USER_SECRET', 'planted-secret')
+  }, 120_000)
+})
+
+describe('a Pi bot turn’s system prompt', () => {
+  it('is the bot’s instructions alone, never Pi’s coding-agent prompt', async () => {
+    const s = await setup(cleanups, { onBotProcess: () => {} })
+    const root = realpathSync(s.project)
+    const scratch = join(root, '..', 'bot-scratch')
+    mkdirSync(scratch, { recursive: true })
+    s.recorder.respond(script([{ text: 'hello' }]))
+    const instructions = `You are Pebble, a personal bot. Your files folder is ${scratch}.`
+    const turn = harness(root, { cwd: scratch }, { bot: bot(root, scratch), bridge: { sessionInstructions: instructions, turnPreamble: '' } as never })
+    expect((await s.engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)).text).toBe('hello')
+    const body = JSON.parse(s.recorder.requests.at(-1)!.body) as { messages: Array<{ role: string; content: unknown }> }
+    const system = body.messages.find((message) => message.role === 'system')
+    expect(system?.content).toBe(instructions)
+    expect(JSON.stringify(body.messages)).not.toMatch(/operating inside pi|Pi documentation/)
   }, 120_000)
 })

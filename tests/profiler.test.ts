@@ -50,17 +50,16 @@ function expectNoPrivateData(text: string, dir: string): void {
 }
 
 describe('profiler settings', () => {
-  it('are off by default: profiler, agent access and the heap summary off; the other tools on', () => {
-    const settings = normalizeProfilerSettings()
-    expect(settings).toMatchObject({ enabled: false, agentAccess: false })
-    for (const name of PROFILER_TOOL_NAMES) expect(settings.tools[name]).toBe(name !== 'profiler_heap_summary')
-    expect(normalizeProfilerSettings({ enabled: 'yes' as never, agentAccess: 1 as never })).toMatchObject({ enabled: false, agentAccess: false })
+  it('are off by default, and an earlier build\'s agent and per-tool switches are dropped', () => {
+    expect(normalizeProfilerSettings()).toEqual({ enabled: false })
+    expect(normalizeProfilerSettings({ enabled: 'yes' as never })).toEqual({ enabled: false })
+    expect(normalizeProfilerSettings({ enabled: true, agentAccess: false, tools: { profiler_overview: false } } as never)).toEqual({ enabled: true })
   })
 
   it('a fresh home is written with the profiler off', () => {
     const dir = home()
     const store = new SettingsStore(MousseConfigStore.load(dir))
-    expect(store.get().experimental.profiler).toMatchObject({ enabled: false, agentAccess: false })
+    expect(store.get().experimental.profiler).toEqual({ enabled: false })
     expect(memoryNoticesEnabled(store.get())).toBe(false)
   })
 
@@ -70,7 +69,7 @@ describe('profiler settings', () => {
       // An earlier build: its notices switch under notifications, no profiler settings.
       writeFileSync(join(dir, 'mousse.conf'), JSON.stringify({ settings: { notifications: { threadCompletionSound: true, allRemoteThreads: false, ...(legacy === undefined ? {} : { memoryNotices: legacy }) } } }))
       const store = new SettingsStore(MousseConfigStore.load(dir))
-      expect(store.get().experimental.profiler).toMatchObject({ enabled: false, agentAccess: false })
+      expect(store.get().experimental.profiler).toEqual({ enabled: false })
       // Nothing shows while the profiler is off.
       expect(memoryNoticesEnabled(store.get())).toBe(false)
       // Turned on later, the notices follow the switch the person left.
@@ -79,18 +78,12 @@ describe('profiler settings', () => {
     }
   })
 
-  it('a tool is allowed only with the profiler, agent access and its own switch on', () => {
-    const base = normalizeProfilerSettings()
-    const on = { ...base, enabled: true, agentAccess: true }
-    expect(profilerToolAllowed(base, 'profiler_overview')).toBe(false)
-    expect(profilerToolAllowed({ ...base, enabled: true }, 'profiler_overview')).toBe(false)
-    expect(profilerToolAllowed({ ...base, agentAccess: true }, 'profiler_overview')).toBe(false)
-    expect(profilerToolAllowed(on, 'profiler_overview')).toBe(true)
-    expect(profilerToolAllowed({ ...on, tools: { ...on.tools, profiler_overview: false } }, 'profiler_overview')).toBe(false)
-    // The heap summary stays off with agent access on, until its own switch is.
-    expect(profilerToolAllowed(on, 'profiler_heap_summary')).toBe(false)
-    expect(profilerToolAllowed({ ...on, tools: { ...on.tools, profiler_heap_summary: true } }, 'profiler_heap_summary')).toBe(true)
-    expect(profilerToolAllowed(on, 'web_search')).toBe(false)
+  it('every profiler tool is allowed while the profiler is on, and none while it is off', () => {
+    for (const name of PROFILER_TOOL_NAMES) {
+      expect(profilerToolAllowed({ enabled: false }, name)).toBe(false)
+      expect(profilerToolAllowed({ enabled: true }, name)).toBe(true)
+    }
+    expect(profilerToolAllowed({ enabled: true }, 'web_search')).toBe(false)
   })
 })
 
@@ -266,7 +259,7 @@ function profilerFixture(dir: string, options: { activeTurns?: number; heap?: ()
   return { monitor, service, now, collect, threads }
 }
 
-const ON: ProfilerSettings = { ...normalizeProfilerSettings(), enabled: true, agentAccess: true }
+const ON: ProfilerSettings = { enabled: true }
 /** The caller's profile, as the orchestrator the tool host names. */
 const OWNER = { profile: 'own' }
 
@@ -298,11 +291,10 @@ function toolsFor(
 }
 
 const turn = {
-  threadId: 'own-1', runId: 'run-1', turnToken: 'tok', mode: 'agent', modeFacts: { readOnly: false, agent: true, build: false }, modeCeiling: 'default',
-  subagent: false, actor: { kind: 'main' }, enabledSkills: [], loadedSkills: [], settingsEnabled: () => true
+  threadId: 'own-1', runId: 'run-1', turnToken: 'tok', mode: 'agent', modeFacts: { readOnly: false, agent: true, build: false },  subagent: false, actor: { kind: 'main' }, enabledSkills: [], loadedSkills: [], settingsEnabled: () => true
 } as unknown as AppToolTurn
 function ctx(signal = new AbortController().signal): ToolCallContext {
-  return { caller: { threadId: 'own-1', runId: 'run-1', provider: 'claude', modeCeiling: 'default', accessLevel: 'manage' }, turn, toolCallId: 'call-1', signal, transport: 'mcp' }
+  return { caller: { threadId: 'own-1', runId: 'run-1', provider: 'claude', accessLevel: 'manage' }, turn, toolCallId: 'call-1', signal, transport: 'mcp' }
 }
 
 async function call(registry: ReturnType<typeof toolsFor>, name: ProfilerToolName, args: Record<string, unknown> = {}, context = ctx()) {
@@ -312,42 +304,36 @@ async function call(registry: ReturnType<typeof toolsFor>, name: ProfilerToolNam
 }
 
 describe('the profiler tools', () => {
-  it('are listed and available only with the profiler, agent access and their own switch on', () => {
+  it('are all listed and available while the profiler is on, and none while it is off', () => {
     const dir = home()
     const { service } = profilerFixture(dir)
     let settings: ProfilerSettings = normalizeProfilerSettings()
     const registry = toolsFor(() => settings, service)
-    const listed = () => registry.listFor({ readOnly: false, modeCeiling: 'default' }).map((tool) => tool.name).filter((name) => name.startsWith('profiler_'))
+    const listed = () => registry.listFor({ readOnly: false }).map((tool) => tool.name).filter((name) => name.startsWith('profiler_'))
     expect(listed()).toEqual([])
     expect(registry.get('profiler_overview')!.available!(turn)).toMatch(/profiler is off/)
     settings = { ...settings, enabled: true }
-    expect(listed()).toEqual([])
-    expect(registry.get('profiler_overview')!.available!(turn)).toMatch(/Agents can read the profiler/)
-    settings = { ...settings, agentAccess: true }
-    const allButHeap = PROFILER_TOOL_NAMES.filter((name) => name !== 'profiler_heap_summary')
-    expect(listed()).toEqual(allButHeap)
-    expect(registry.get('profiler_heap_summary')!.available!(turn)).toMatch(/turned off/)
-    settings = { ...settings, tools: { ...settings.tools, profiler_watch: false, profiler_heap_summary: true } }
-    expect(listed()).toEqual(PROFILER_TOOL_NAMES.filter((name) => name !== 'profiler_watch'))
+    expect(listed()).toEqual([...PROFILER_TOOL_NAMES])
+    for (const name of PROFILER_TOOL_NAMES) expect(registry.get(name)!.available!(turn)).toBe(true)
     // Off again: every tool disappears, and a runtime that cached the list is refused at the call.
     settings = { ...settings, enabled: false }
     expect(listed()).toEqual([])
     expect(registry.get('profiler_overview')!.available!(turn)).toMatch(/profiler is off/)
   })
 
-  it('refuse at the call when a switch went off after listing', async () => {
+  it('refuse at the call when the profiler went off after listing', async () => {
     const dir = home()
     const { service } = profilerFixture(dir)
     let settings = ON
     const registry = toolsFor(() => settings, service)
-    settings = { ...ON, agentAccess: false }
+    settings = { enabled: false }
     const { outcome } = await call(registry, 'profiler_overview')
-    expect(outcome).toMatchObject({ isError: true, text: expect.stringContaining('Agents can read the profiler') })
+    expect(outcome).toMatchObject({ isError: true, text: expect.stringContaining('profiler is off') })
   })
 
   it('are not listed in a service without a profiler', () => {
     const registry = toolsFor(() => ON, null)
-    expect(registry.listFor({ readOnly: false, modeCeiling: 'default' }).filter((tool) => tool.name.startsWith('profiler_'))).toEqual([])
+    expect(registry.listFor({ readOnly: false }).filter((tool) => tool.name.startsWith('profiler_'))).toEqual([])
   })
 
   it('profiler_overview: every process by role, the baseline, trends and breaches, numbers only', async () => {
@@ -581,7 +567,7 @@ describe('the profiler tools', () => {
     expect(outcome).toEqual({ isError: true, text: 'The profiler could not finish profiler_service_breakdown (Error). Call again in a few seconds.' })
     expectNoPrivateData(outcome.text, dir)
     // A heap summary that fails the same way.
-    const settings = { ...ON, tools: { ...ON.tools, profiler_heap_summary: true } }
+    const settings = ON
     const failing = profilerFixture(dir, { heap: async () => { throw new Error(`EPERM: operation not permitted, unlink '${dir}/x'`) } })
     const heap = await call(toolsFor(() => settings, failing.service), 'profiler_heap_summary')
     expect(heap.outcome).toMatchObject({ isError: true, text: expect.stringContaining('could not finish profiler_heap_summary') })
@@ -590,7 +576,7 @@ describe('the profiler tools', () => {
 
   it('profiler_heap_summary releases its one-at-a-time hold after a summary fails', async () => {
     const dir = home()
-    const settings = { ...ON, tools: { ...ON.tools, profiler_heap_summary: true } }
+    const settings = ON
     const heap = vi.fn(async (): Promise<HeapSummary> => ({ nodes: 1, totalMb: 0, byType: [], topRetainers: [], biggestStrings: [] }))
     heap.mockImplementationOnce(async () => { throw new HeapSummaryError('The heap analysis took too long.') })
     const registry = toolsFor(() => settings, profilerFixture(dir, { activeTurns: 1, heap }).service)
@@ -700,7 +686,7 @@ describe('the profiler tools', () => {
     const dir = home()
     const summary: HeapSummary = { nodes: 3, totalMb: 1, byType: [{ type: 'string', count: 1, selfMb: 0.5 }], topRetainers: [{ name: 'Map', count: 1, selfMb: 0.1, retainedMb: 0.6 }], biggestStrings: [{ type: 'string', bytes: 4096, retainedBytes: 4096, content: 'redacted' }] }
     const heap = vi.fn(async () => summary)
-    const settings = { ...ON, tools: { ...ON.tools, profiler_heap_summary: true } }
+    const settings = ON
     // Two turns run: the caller's and another.
     const busy = profilerFixture(dir, { activeTurns: 2, heap })
     const refused = await call(toolsFor(() => settings, busy.service), 'profiler_heap_summary')
@@ -718,7 +704,7 @@ describe('the profiler tools', () => {
     const summary: HeapSummary = { nodes: 1, totalMb: 0, byType: [], topRetainers: [], biggestStrings: [] }
     let finish!: () => void
     const heap = vi.fn(() => new Promise<HeapSummary>((resolve) => { finish = () => resolve(summary) }))
-    const settings = { ...ON, tools: { ...ON.tools, profiler_heap_summary: true } }
+    const settings = ON
     const registry = toolsFor(() => settings, profilerFixture(dir, { activeTurns: 1, heap }).service)
     // Two calls from one turn, in the same moment.
     const first = call(registry, 'profiler_heap_summary')
@@ -737,7 +723,7 @@ describe('the profiler tools', () => {
   it('profiler_heap_summary from a delegated child does not count the turns waiting on it', async () => {
     const dir = home()
     const heap = vi.fn(async (): Promise<HeapSummary> => ({ nodes: 1, totalMb: 0, byType: [], topRetainers: [], biggestStrings: [] }))
-    const settings = { ...ON, tools: { ...ON.tools, profiler_heap_summary: true } }
+    const settings = ON
     // own-1 was delegated by parent-1, itself delegated by root-1: all three have a turn running.
     const chain = { 'own-1': { lineage: { parentThreadId: 'parent-1' } }, 'parent-1': { lineage: { parentThreadId: 'root-1' } }, 'root-1': {} }
     const running = new Set(['own-1', 'parent-1', 'root-1'])

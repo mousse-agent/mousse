@@ -7,6 +7,13 @@ import { laneFor, type Lane } from '../../../shared/net/wire'
 import { decodeMessage, encodeMessage, MAX_MESSAGE_BYTES } from '../sync/codec'
 
 export const MUX_WINDOWS = { control: 256 * 1024, bulk: 1024 * 1024, tunnel: 256 * 1024 } as const
+/**
+ * A lane's queue is full: the message was refused before any of it was sent. `details.queueFull` tells it from a busy
+ * answer of the other side, so a caller can send the same message again once there is room.
+ */
+export function queueFullError(): NetError {
+  return new NetError('rate_limited', 'Mux waiting queue is full.', { details: { queueFull: true } })
+}
 /** Room beyond a lane's waiting limit that only a `tunnel.close` may use (about a hundred bytes each). */
 const URGENT_RESERVE_BYTES = 16 * 1024
 const HEADER = 16,
@@ -111,7 +118,7 @@ export class StreamMux implements Mux {
       state.active &&
       state.waitingBytes + bytes.length > MUX_WINDOWS[lane] + (urgent ? URGENT_RESERVE_BYTES : 0)
     )
-      return Promise.reject(new NetError('rate_limited', 'Mux waiting queue is full.'))
+      return Promise.reject(queueFullError())
     return new Promise((resolve, reject) => {
       const send: Send = { bytes, offset: 0, resolve, reject, signal, stop: options.stop }
       /** Takes the message out before its first byte is written; false once it has started. */

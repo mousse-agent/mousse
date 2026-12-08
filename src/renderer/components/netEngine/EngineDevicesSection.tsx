@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Laptop, Monitor, MonitorSmartphone, Plus, RefreshCw, Smartphone } from '../../lib/icons'
+import { ArrowUp, Laptop, Plus, RefreshCw, Smartphone, Undo2, X } from '../../lib/icons'
 import type {
   NetEngineDevice,
   NetEngineRemoval,
@@ -13,6 +13,7 @@ import type { AccessPresetFields } from '../../../shared/net/accessPresets'
 import { refreshComputers, useComputers } from '../../lib/computers'
 import {
   canWorkOnThreads,
+  connectedHere,
   connectStep,
   heldDevices,
   joinErrorWords,
@@ -25,7 +26,7 @@ import {
   type Device
 } from '../../lib/netDevices'
 import { phonesBlocked } from '../../lib/plusEnrollment'
-import { takePendingDevice } from '../../lib/settingsNavigation'
+import { openSettingsSection, takePendingDevice } from '../../lib/settingsNavigation'
 import { useAppStore } from '../../stores/appStore'
 import { useUpdateStore } from '../../stores/updateStore'
 import { useMousseIdAvailable, useMousseIdStore } from '../../stores/mousseIdStore'
@@ -33,23 +34,28 @@ import { DeviceLimitsDialog } from '../devices/DeviceLimitsDialog'
 import { EditorSshSettings } from '../devices/EditorSshSettings'
 import { UndoSetupDialog, UpdateRemoteDialog } from '../devices/SshRecordDialogs'
 import { RemoteUpdateDialog } from '../devices/RemoteUpdateDialog'
-import { WorkHereRow } from '../devices/WorkHereRow'
+import { saveDeviceNickname } from './DeviceNickname'
 import { errorText } from '../devices/useDaemonCall'
-import { RowMenu, type RowMenuItem } from '../integrations/RowMenu'
+import type { RowMenuItem } from '../integrations/RowMenu'
 import { MousseIdAccount } from '../MousseIdAccount'
-import { AddPhoneDialog, EnrollmentRequestRow, useEnrollmentRequests } from '../MousseIdSection'
+import { EnrollmentRequestRow, useEnrollmentRequests } from '../MousseIdSection'
 import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
-import { AccessPanel } from './AccessPanel'
+import { AccessPanel, showsLevel } from './AccessPanel'
+import { DevicesPane, type PaneEntry, type PaneNeed, type PaneStatus } from './DevicesPane'
 import { AllowPrompt } from './AllowPrompt'
 import { EnginePlusGroup } from './EnginePlusGroup'
-import { LetDeviceInDialog, type LetDeviceInStart } from './LetDeviceInDialog'
+import { ActiveInvites } from './ActiveInvites'
+import { LetDeviceInDialog } from './LetDeviceInDialog'
 import { UseComputerDialog } from './UseComputerDialog'
 import { hasFeatures } from './ways'
+import { computerUpdateWay } from './computerUpdate'
 import { hostLabel, removalText, removalTitle } from './plusRows'
 import {
   askedLine,
+  directionOf,
+  needsUpdateHint,
   engineAddresses,
   engineSideRow,
   engineSides,
@@ -73,16 +79,13 @@ import {
   legacyOn,
   LegacyHeldRow,
   LegacyJoinRow,
-  LegacyShareBotsRow,
   LegacyUnfinishedSshRow,
   LegacyUnlockRow,
   useLegacyNet
 } from './legacyRows'
-import { LegacyAddonRows, legacyAddonsOn, LegacyRelayRows, legacyRelaysSet, LegacyServeRow } from './LegacyRelayRows'
 import { takeOfferedPairLink, useOfferedPairLink } from './PairLinkHost'
 import { useEngineStatus } from './useEngineStatus'
-import { CodeEntry } from './SendLinkParts'
-import { ReachSection } from './ReachSection'
+import { CodeEntry, PhoneBotSetup } from './SendLinkParts'
 import { RoutesPanel } from './RoutesPanel'
 import '../../styles/devices.css'
 import './engine.css'
@@ -102,43 +105,37 @@ function helperLine(status: NetEngineStatus): string | undefined {
 
 const NOT_IN_BUILD = "Networking isn't in this build."
 
+/** Shown once after this computer's lost network key was replaced, until dismissed. */
+/** The "new network key" notice, naming the relays and the Mousse Plus sign-in that went with the old key. */
+export function keyReplacedNotice(lost: { relays?: boolean; plus?: boolean }): string {
+  const again = [
+    'pair your other computers with it again',
+    ...(lost.relays ? ['add your relays again'] : []),
+    ...(lost.plus ? ['sign in to Mousse Plus again'] : [])
+  ]
+  const last = again.pop()!
+  const steps = again.length ? `${again.join(', ')}${again.length > 1 ? ',' : ''} and ${last}` : last
+  return `This computer has a new network key. ${steps.charAt(0).toUpperCase()}${steps.slice(1)}.`
+}
+
 /** "Agigo", "Agigo or Agiro", "Agigo, Agiro or Agira". */
 function orList(names: string[]): string {
   if (names.length < 2) return names[0] ?? ''
   return `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`
 }
 
-type RowView = {
-  key: string
-  node: string
-  side: EngineSide
-  name: string
-  icon: ReactNode
-  line: string
-  detail?: string
-  warn?: boolean
-  /** How it is connected now; the tooltip lists its addresses. */
-  how?: string
-  howDetail?: string
-  access?: string
-  /** "Behind" or "Newer" when its Mousse differs from this computer's; the versions are its tooltip. */
-  tag?: { label: string; detail: string }
-  /** Relay notes after the line. */
-  extra?: ReactNode
-  items: RowMenuItem[]
-  quiet?: boolean
-}
+/** A computer behind: Update (or Check again), and where to update it when not from here. */
+type RowUpdate = { control?: ReactNode; hint?: ReactNode }
 
-/** A row's key: one per direction, so a pairing both ways has a row in each list. */
-const sideKey = (node: string, side: EngineSide): string => `${node}:${side}`
+const PLATFORM_WORDS: Readonly<Record<string, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }
 
 /**
- * Settings → Devices (design §7): one Networking switch and two lists, the computers this one uses and the devices
- * that can use it, then what this computer shares and how other computers reach it. Each direction of a pairing is
- * its own row; a pairing both ways shows in both lists. The old networking's devices (paired before the engine, and
- * phones) sit in the same lists and open the same Access panel.
+ * Settings → Devices (design §7): one Networking switch, the devices on the left and the chosen one on the right
+ * (which way the pairing works, its Mousse, its routes and its access here). What other devices may do here and how
+ * they reach this computer are on This computer (`ThisComputerSection`). A pairing both ways is one device. The old networking's devices (paired before the
+ * engine, and phones) sit in the same list and open the same Access panel.
  */
-export function EngineDevicesSection() {
+export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNode } = {}) {
   const { status, read } = useEngineStatus()
   const legacy = useLegacyNet()
   const v1 = legacy.status
@@ -150,16 +147,12 @@ export function EngineDevicesSection() {
   const [error, setError] = useState('')
   // Which add dialog is open: `in`, Let a device in; `out`, Use another computer.
   const [adding, setAdding] = useState<EngineSide>()
-  // Where Let a device in opens when Reach this computer opened it: the tunnel's setup, or a link over it.
-  const [letInFrom, setLetInFrom] = useState<LetDeviceInStart>()
-  const letIn = (from: LetDeviceInStart) => {
-    setLetInFrom(from)
-    setAdding('in')
-  }
-  const [addingPhone, setAddingPhone] = useState(false)
+  // The device whose detail shows; the first one until one is chosen.
   const [selected, setSelected] = useState<string>()
+  // A device asked for from elsewhere in the app, scrolled into view once its row is there.
   const [picked, setPicked] = useState<string>()
-  const [removing, setRemoving] = useState<{ device: NetEngineDevice; side: EngineSide }>()
+  // `side` ends one direction of a pairing both ways; without one, Remove ends the whole pairing.
+  const [removing, setRemoving] = useState<{ device: NetEngineDevice; side?: EngineSide }>()
   const [revoking, setRevoking] = useState<Device>()
   const [limits, setLimits] = useState<Device>()
   const [granting, setGranting] = useState<Device>()
@@ -171,7 +164,7 @@ export function EngineDevicesSection() {
     name: string
   }>()
   // Updating another computer from here (it takes update requests: its app is running there).
-  const [updating, setUpdating] = useState<{ node: string; name: string; version: string; runs?: string }>()
+  const [updating, setUpdating] = useState<{ node: string; name: string; version: string; runs?: string; rollback?: boolean }>()
   // A computer behind that updates itself but did not say it takes requests may have opened its app since it last
   // said: asked again once while Devices is open, so Update shows for it.
   const asked = useRef(new Set<string>())
@@ -195,6 +188,21 @@ export function EngineDevicesSection() {
       void reloadLegacy().catch(() => undefined)
     })
   }, [nodes, legacy.devices, reloadLegacy, current])
+  // Check again on a computer behind: asking it now, or what it answered (the same, or nothing).
+  const [checks, setChecks] = useState<Record<string, 'checking' | 'same' | 'failed'>>({})
+  const checkAgain = async (node: string) => {
+    setChecks((now) => ({ ...now, [node]: 'checking' }))
+    let answer: 'same' | 'failed' = 'same'
+    try {
+      // `version` keeps what it answers, like `refresh`, but fails when it does not answer now.
+      await window.mousse.platformRequest.request('net.update.there', { node, step: 'version' })
+    } catch {
+      answer = 'failed'
+    }
+    await Promise.allSettled([refreshComputers(), reloadLegacy()])
+    // Once it takes requests, its detail shows Update instead and this answer is not shown.
+    setChecks((now) => ({ ...now, [node]: answer }))
+  }
   const [everywhere, setEverywhere] = useState<NetEngineDevice>()
   // "Let <name> use this computer…": the Allow prompt for a computer this one uses.
   const [letting, setLetting] = useState<NetEngineDevice>()
@@ -212,8 +220,8 @@ export function EngineDevicesSection() {
     const pick = () => {
       const node = takePendingDevice()
       if (node) {
+        setSelected(node)
         setPicked(node)
-        setSelected(sideKey(node, 'in'))
       }
     }
     pick()
@@ -222,11 +230,8 @@ export function EngineDevicesSection() {
   }, [])
   useEffect(() => {
     if (!picked) return
-    // Its Can use row, where its access is; else its other row.
-    ;(
-      document.querySelector(`[data-device-node="${picked}"][data-device-side="in"]`) ??
-      document.querySelector(`[data-device-node="${picked}"]`)
-    )?.scrollIntoView?.({ block: 'center' })
+    // Its row may come with a later read.
+    document.querySelector(`[data-device-node="${picked}"]`)?.scrollIntoView?.({ block: 'center' })
     const timer = window.setTimeout(() => setPicked(undefined), 4000)
     return () => window.clearTimeout(timer)
   }, [picked, status, legacy.devices.length])
@@ -264,6 +269,21 @@ export function EngineDevicesSection() {
     void useMousseIdStore.getState().refresh()
   })
 
+  // A device cut off for its version is disabled: what was open for it (its limits, Works on threads, letting it use
+  // this computer, an update request) closes. Remove and its update stay.
+  const cutOffKey = (status?.devices ?? [])
+    .filter((device) => device.needsUpdate)
+    .map((device) => device.node)
+    .join(' ')
+  useEffect(() => {
+    if (!cutOffKey) return
+    const cut = new Set(cutOffKey.split(' '))
+    setLimits((open) => (open && cut.has(open.node) ? undefined : open))
+    setGranting((open) => (open && cut.has(open.node) ? undefined : open))
+    setLetting((open) => (open && cut.has(open.node) ? undefined : open))
+    setUpdating((open) => (open && cut.has(open.node) ? undefined : open))
+  }, [cutOffKey])
+
   if (!status && !v1) return null
   const notInBuild = !status || status.helper.state === 'not_in_build'
   const switchOn = !!status?.enabled || v1On
@@ -271,7 +291,7 @@ export function EngineDevicesSection() {
   const authority = !!v1?.self?.isAuthority
   const locked = v1?.keystore === 'locked'
   const now = Date.now()
-  const switches = { workOnThreads: v1?.workOnThreads !== false, shareBots: v1?.shareBots !== false }
+  const switches = { workOnThreads: v1?.workOnThreads !== false }
 
   const toggleNetworking = async (next: boolean) => {
     if (next) {
@@ -284,327 +304,229 @@ export function EngineDevicesSection() {
   }
   // Adding turns networking on first; nothing listens until then.
   const addDevice = async (side: EngineSide) => {
-    if (notInBuild) {
-      // Without the helper, Let a device in is Add a phone alone.
-      if (side === 'in') setAddingPhone(true)
-      return
-    }
+    if (notInBuild) return
     if (status && !status.enabled) await action('netEngine.enable', {})
-    setLetInFrom(undefined)
     setAdding(side)
   }
-  const canAddPhone = mousseId && !phoneBlocked
   const canUse = !notInBuild
-  const canLetIn = !notInBuild || canAddPhone
+  const canLetIn = !notInBuild
   // Ending one direction of a pairing both ways needs the helper's local revoke; without it Remove ends both.
   const oneDirection = (device: NetEngineDevice, side: EngineSide): boolean =>
     engineSides(device).length === 2 && (side === 'out' || hasFeatures(status, 'grant-revoke-local'))
 
-  const toggle = (key: string) => setSelected((current) => (current === key ? undefined : key))
-  const accessItem = (node: string): RowMenuItem => {
-    const key = sideKey(node, 'in')
+  /**
+   * A computer that is behind gets its update in its detail: Update when this computer can update it (over SSH, or
+   * through its app's update requests), otherwise one muted line saying where and why, with Check again when its app
+   * may have opened since it last said.
+   */
+  const updateView = (
+    name: string,
+    device: Device | undefined,
+    record?: SshRecordView,
+    canAsk = false,
+    refused = false
+  ): RowUpdate | undefined => {
+    const way = computerUpdateWay(device, { name, current, record, canAsk, refused })
+    if (way?.kind === 'ssh')
+      return {
+        control: (
+          <button
+            type="button"
+            className="settings-btn device-update-btn"
+            disabled={busy}
+            title={`Updates ${name} over SSH, as this computer installed it`}
+            onClick={() => setRecordDialog({ kind: 'update', record: way.record, name })}
+          >
+            <ArrowUp size={14} aria-hidden="true" />
+            Update…
+          </button>
+        )
+      }
+    // Cut off for its version: where to update it; Check again is on its row.
+    if (way?.kind === 'there' && refused)
+      return { hint: <span className="device-update-hint" title={way.detail}>{way.hint}</span> }
+    if (!way || !device) return undefined
+    if (way.kind === 'request')
+      return {
+        control: (
+          <button
+            type="button"
+            className="settings-btn device-update-btn"
+            disabled={busy || !!updating}
+            title={`Installs ${current} on ${name} after a 10-second countdown there`}
+            onClick={() => setUpdating({ node: device.node, name, version: current!, ...(device.version ? { runs: device.version } : {}) })}
+          >
+            <ArrowUp size={14} aria-hidden="true" />
+            Update
+          </button>
+        )
+      }
+    const check = checks[device.node]
     return {
-      label: selected === key ? 'Hide access' : 'Access',
-      action: 'device-access',
-      onSelect: () => toggle(key)
+      hint: (
+        <span className="device-update-hint" title={way.detail}>
+          {check === 'checking'
+            ? `Asking ${name}…`
+            : check === 'failed'
+              ? `${name} didn't answer. ${way.hint}`
+              : check === 'same'
+                ? `${way.hint} Same answer just now.`
+                : way.hint}
+        </span>
+      ),
+      control: !way.check ? undefined : check === 'checking' ? (
+        <DelayedLoader size="small" delayMs={0} label={`Asking ${name}`} />
+      ) : (
+        <button
+          type="button"
+          className="settings-icon-btn"
+          disabled={busy}
+          title={`Check again whether ${name} can be updated from here`}
+          aria-label={`Check again whether ${name} can be updated from here`}
+          onClick={() => void checkAgain(device.node)}
+        >
+          <RefreshCw size={14} />
+        </button>
+      )
     }
   }
 
-  const engineView = (device: NetEngineDevice, side: EngineSide): RowView => {
-    const view = engineSideRow(device, side)
-    const key = sideKey(device.node, side)
-    const node = nodes.find((item) => item.node === device.node)
-    const connected = view.line === 'Connected'
-    const relay = device.relay
-    // Remove on all my hosts goes with the device's use of computers: its Can use row, else its only row.
-    const everywhereItem: RowMenuItem[] =
-      status?.identity && (side === 'in' || !engineSides(device).includes('in'))
-        ? [
-            {
-              label: 'Remove on all my hosts…',
-              danger: true,
-              action: 'engine-remove-everywhere',
-              onSelect: () => setEverywhere(device)
-            }
-          ]
-        : []
-    // An allowed relay route can be taken back from the row (Phase 3 §B.11), before Remove.
-    const relayItems: RowMenuItem[] =
-      side === 'in' || device.state === 'removing'
-        ? []
-        : (relay?.allowed ?? []).map((destination) => ({
-            label: `Stop using relay ${relayText(destination)}`,
-            action: 'engine-relay-disallow',
-            title: `${device.name} is no longer reached through this relay.`,
-            onSelect: () => void action('netEngine.relay.disallow', { node: device.node, destination })
-          }))
-    const items: RowMenuItem[] = view.actions.flatMap((kind): RowMenuItem[] =>
-      kind === 'access'
-        ? [accessItem(device.node)]
-        : kind === 'address'
-          ? [
-              // Its routes show in the open row.
-              {
-                label: selected === key ? 'Hide routes' : 'Routes',
-                action: 'device-routes',
-                onSelect: () => toggle(key)
-              }
-            ]
-          : kind === 'retry'
-            ? [
-                {
-                  label: 'Retry',
-                  action: 'engine-retry',
-                  onSelect: () => void action('netEngine.retry', { node: device.node })
-                }
-              ]
-            : [
-                ...relayItems,
-                ...everywhereItem,
-                {
-                  label: 'Remove…',
-                  danger: true,
-                  action: 'engine-remove',
-                  onSelect: () => setRemoving({ device, side })
-                }
-              ]
-    )
-    if (!view.actions.includes('remove')) items.push(...relayItems)
-    // The missing direction of a pairing made one way comes first.
-    const other = otherWayItem(device, side)
-    if (other)
-      items.unshift({
-        ...other,
-        action: 'engine-other-way',
-        onSelect: () =>
-          side === 'in'
-            ? void action('netEngine.access.ask', { node: device.node })
-            : setLetting(device)
-      })
-    // Its routes stay at hand on a row with a problem, where a fixed address is often the fix.
-    if (side === 'out' && !view.actions.includes('address') && device.state !== 'removing')
-      items.unshift({
-        label: selected === key ? 'Hide routes' : 'Routes',
-        action: 'device-routes',
-        onSelect: () => toggle(key)
-      })
-    // The level holds whatever the old networking says of its connection: one way, this computer never dials it,
-    // and the row's own state already says whether it is connected.
-    const access =
-      side === 'in' && !view.warn && node
-        ? accessShort({ ...node, connection: undefined }, { workOnThreads: true, shareBots: true })
-        : undefined
-    return {
-      key,
-      node: device.node,
-      side,
-      name: device.name,
-      icon: <Laptop size={16} />,
-      line: view.line,
-      detail: view.detail,
-      warn: view.warn,
-      how: connected ? engineWhere(device) : undefined,
-      howDetail: engineAddresses(device),
-      access,
-      tag: node ? versionTag({ ...node, name: device.name }, current) : undefined,
-      extra:
-        side === 'out' ? (
-          <>
-            {relay?.stale && (
-              <>
-                {' · '}
-                <span className="settings-muted" title={RELAY_STALE_DETAIL(device.name)}>
-                  {RELAY_STALE_LINE}
-                </span>
-              </>
-            )}
-            {relay?.limit && (
-              <>
-                {' · '}
-                <span className="settings-muted" title={relayLimitDetail(relay.limit.callersMax)}>
-                  {relayLimitLine(relay.limit.callersMax)}
-                </span>
-              </>
-            )}
-          </>
-        ) : undefined,
-      items
-    }
-  }
-
-  const legacyView = (device: Device, side: EngineSide): RowView => {
-    const record = sshRecordFor(device, legacy.ssh)
-    const state = legacyLine(device, now, { signedOut })
-    const step = connectStep(device)
-    const items: RowMenuItem[] = [
-      ...(side === 'in' && device.policy ? [accessItem(device.node)] : []),
-      ...(side === 'out' && step && 'connect' in step
-        ? [
-            {
-              label: 'Connect',
-              action: 'legacy-connect',
-              onSelect: () => void action('bridge.connect', { node: device.node })
-            }
-          ]
-        : []),
-      ...(side === 'out' && record?.owner === 'managed' && !device.olderThanThis
-        ? [
-            {
-              label: 'Update…',
-              action: 'legacy-update',
-              onSelect: () => setRecordDialog({ kind: 'update', record, name: device.name })
-            }
-          ]
-        : []),
-      ...(side === 'out' && record
-        ? [
-            {
-              label: 'Undo setup…',
-              action: 'legacy-undo',
-              onSelect: () => setRecordDialog({ kind: 'undo', record, name: device.name })
-            }
-          ]
-        : []),
-      ...(authority
-        ? [{ label: 'Remove…', danger: true, action: 'legacy-remove', onSelect: () => setRevoking(device) }]
-        : [])
-    ]
-    return {
-      key: sideKey(device.node, side),
-      node: device.node,
-      side,
-      name: device.name,
-      icon: device.kind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
-      line: state.line,
-      detail: state.detail,
-      warn: state.warn,
-      access: side === 'in' && !state.warn ? accessShort(device, switches) : undefined,
-      tag: versionTag(device, current),
-      items,
-      // Signed out, devices that are not nearby are quiet.
-      quiet: signedOut && device.state !== 'open'
-    }
-  }
-
-  const row = (view: RowView, idTip?: string) => {
-    const open = selected === view.key
+  /** The detail's first section: its platform and Mousse version, and its update when it is behind or cut off. */
+  const versionGroup = (name: string, device: Device | undefined, update: RowUpdate | undefined) => {
+    const tag = device ? versionTag({ ...device, name }, current) : undefined
+    const words = [device?.platform && (PLATFORM_WORDS[device.platform] ?? device.platform), device?.version].filter(Boolean)
+    if (!words.length && !tag && !update) return null
     return (
-      <SettingsRow
-        key={view.key}
-        data-device-node={view.node}
-        data-device-side={view.side}
-        className={[
-          open ? 'engine-row-selected' : '',
-          picked === view.node && (view.side === 'in' || !rowSides.get(view.node)?.has('in')) ? 'devices-row-picked' : ''
-        ]
-          .filter(Boolean)
-          .join(' ') || undefined}
-        disabled={view.quiet}
-        leading={view.icon}
-        title={idTip ? <span title={idTip}>{view.name}</span> : view.name}
-        description={
-          // Can use: level · state · how. Computers I use: state · how.
-          <span className="engine-row-line">
-            {view.access && <>{view.access}{' · '}</>}
-            <span className={view.warn ? 'settings-status-warn' : undefined} title={view.detail}>
-              {view.line}
+      <SettingsGroup className="prov-editor-section">
+        <SettingsRow
+          title="Mousse"
+          description={
+            <span className="engine-row-line">
+              {words.join(' · ')}
+              {tag && (
+                <>
+                  {words.length > 0 && ' · '}
+                  <span className={tag.label === 'Behind' ? 'settings-status-warn' : undefined} title={tag.detail}>
+                    {tag.label}
+                  </span>
+                </>
+              )}
+              {update?.hint}
             </span>
-            {view.how && (
-              <>
-                {' · '}
-                <span title={view.howDetail}>{view.how}</span>
-              </>
-            )}
-            {view.tag && (
-              <>
-                {' · '}
-                <span
-                  className={view.tag.label === 'Behind' ? 'settings-status-warn' : undefined}
-                  title={view.tag.detail}
-                >
-                  {view.tag.label}
-                </span>
-              </>
-            )}
-            {view.extra}
-          </span>
-        }
-        control={
-          view.items.length ? (
-            <RowMenu label={`Actions for ${view.name}`} items={view.items} disabled={busy} />
-          ) : undefined
-        }
-      />
+          }
+          control={update?.control ?? rollbackControl(name, device)}
+        />
+      </SettingsGroup>
     )
   }
 
   /**
-   * Under a computer that is behind: how it gets updated. One this computer installed over SSH is updated from here
-   * over SSH; one this computer uses whose app takes update requests gets Update; any other is updated on itself,
-   * and the tooltip says why and what it runs.
+   * Roll back, for a computer that takes update requests and kept its previous version (a computer without its desktop
+   * app says which in its report). It names the version; nothing older can be asked for.
    */
-  const updateRow = (key: string, name: string, device: Device | undefined, record?: SshRecordView, canAsk = false) => {
-    const tag = device ? versionTag({ ...device, name }, current) : undefined
-    if (tag?.label !== 'Behind') return null
-    const fromHere = record?.owner === 'managed' ? record : undefined
-    const asks = !fromHere && canAsk && !!current && device?.state === 'open' && !!device.update?.requests
+  const rollbackControl = (name: string, device: Device | undefined) => {
+    const kept = device?.update?.requests ? device.update.rollback : undefined
+    if (!device || !kept) return undefined
     return (
-      <SettingsRow
-        key={`${key}-update`}
-        indent
-        title={<span title={tag.detail}>{fromHere || asks ? `Update ${name} from here` : `Update on ${name}`}</span>}
-        control={
-          fromHere ? (
-            <button
-              type="button"
-              className="settings-btn"
-              disabled={busy}
-              onClick={() => setRecordDialog({ kind: 'update', record: fromHere, name })}
-            >
-              Update…
-            </button>
-          ) : asks ? (
-            <button
-              type="button"
-              className="settings-btn"
-              disabled={busy}
-              title={`Installs ${current} on ${name} after a 10-second countdown there`}
-              onClick={() => setUpdating({ node: device!.node, name, version: current!, ...(device!.version ? { runs: device!.version } : {}) })}
-            >
-              Update
-            </button>
-          ) : undefined
-        }
-      />
+      <button
+        type="button"
+        className="settings-btn device-update-btn"
+        disabled={busy || !!updating}
+        title={`Puts back ${kept}, the version ${name} kept from before, after a 10-second countdown there`}
+        onClick={() => setUpdating({ node: device.node, name, version: kept, rollback: true, ...(device.version ? { runs: device.version } : {}) })}
+      >
+        <Undo2 size={14} aria-hidden="true" />
+        Roll back
+      </button>
     )
+  }
+
+  /** "Behind" for a row, with its version line as the tooltip. */
+  const behindNeed = (name: string, device: Device | undefined): PaneNeed[] => {
+    const tag = device ? versionTag({ ...device, name }, current) : undefined
+    return tag?.label === 'Behind' ? [{ word: 'Behind', line: tag.detail }] : []
   }
 
   const block = (node: string) => (blocked: boolean) => void action('bridge.policy', { node, blocked })
 
-  const engineDevices = status?.on ? status.devices : []
-  const engineNodes = new Set(engineDevices.map((device) => device.node))
-  const oldDevices = legacyListed(legacy.devices).filter((device) => !engineNodes.has(device.node))
-  // The old networking pairs computers both ways; a phone only uses this computer.
-  const oldSides = (device: Device): EngineSide[] => (device.kind === 'phone' ? ['in'] : ['out', 'in'])
-  const rowSides = new Map<string, Set<EngineSide>>([
-    ...engineDevices.map((device) => [device.node, new Set(engineSides(device))] as const),
-    ...oldDevices.map((device) => [device.node, new Set(oldSides(device))] as const)
-  ])
+  /** A pairing of the new networking: both its directions are one device. */
+  const engineEntry = (device: NetEngineDevice): PaneEntry => {
+    const sides = engineSides(device)
+    const node = nodes.find((item) => item.node === device.node)
+    const views = sides.map((side) => ({ side, view: engineSideRow(device, side) }))
+    const problem = views.find(({ view }) => view.warn)?.view
+    const first = views[0]!.view
+    const connected = !problem && device.state === 'connected'
+    const statusView: PaneStatus = problem
+      ? { short: problem.line, line: problem.line, detail: problem.detail, tone: 'warn' }
+      : device.state === 'offline'
+        ? { short: 'Offline', line: first.line, detail: first.detail, tone: 'off' }
+        : connected
+          ? { short: 'Connected', line: 'Connected', tone: 'ok' }
+          : { short: first.line, line: first.line, detail: first.detail, tone: 'off' }
+    const removingNow = device.state === 'removing'
+    // Cut off for its version (pair-with-IP design §5): disabled, keeping only Check again, its update and Remove.
+    const cutOff = removingNow ? undefined : device.needsUpdate
+    // Paired with this computer's old key: only Remove is left, and pairing again.
+    const retired = !removingNow && !!device.keyReplaced
+    const quietNow = !!cutOff || retired
+    const relay = quietNow ? undefined : device.relay
 
-  // Computers I use: this computer's direction, with its routes, relay offers and Retry.
-  const engineOutRows = engineDevices.flatMap((device) => {
-    if (!engineSides(device).includes('out')) return []
-    const view = engineView(device, 'out')
-    return [
-      row(view, `Id ${device.shortId}`),
-      updateRow(view.key, device.name, nodes.find((item) => item.node === device.node), undefined, true),
-      device.olderApp && (
+    // The menu: the missing direction first, then Retry, relays, and the ways to remove it.
+    const menu: RowMenuItem[] = []
+    const other = sides.length === 1 && !quietNow ? otherWayItem(device, sides[0]!) : undefined
+    if (other)
+      menu.push({
+        ...other,
+        action: 'engine-other-way',
+        onSelect: () =>
+          sides[0] === 'in' ? void action('netEngine.access.ask', { node: device.node }) : setLetting(device)
+      })
+    if (views.some(({ view }) => view.actions.includes('retry')))
+      menu.push({ label: 'Retry', action: 'engine-retry', onSelect: () => void action('netEngine.retry', { node: device.node }) })
+    const checkAgainNow = () => void action('netEngine.retry', { node: device.node })
+    if (views.some(({ view }) => view.actions.includes('check')))
+      menu.push({
+        label: 'Check again',
+        action: 'engine-check',
+        title: `Connects to ${device.name} now, to see whether it was updated.`,
+        onSelect: checkAgainNow
+      })
+    // An allowed relay route can be taken back (Phase 3 §B.11), before Remove.
+    if (sides.includes('out') && !removingNow)
+      for (const destination of relay?.allowed ?? [])
+        menu.push({
+          label: `Stop using relay ${relayText(destination)}`,
+          action: 'engine-relay-disallow',
+          title: `${device.name} is no longer reached through this relay.`,
+          onSelect: () => void action('netEngine.relay.disallow', { node: device.node, destination })
+        })
+    const removable = views.filter(({ view }) => view.actions.includes('remove')).map(({ side }) => side)
+    if (removable.length && status?.identity && !retired)
+      menu.push({
+        label: 'Remove on all my hosts…',
+        danger: true,
+        action: 'engine-remove-everywhere',
+        onSelect: () => setEverywhere(device)
+      })
+    if (!retired && removable.length === 2 && removable.every((side) => oneDirection(device, side)))
+      for (const side of removable)
+        menu.push({
+          label: side === 'out' ? `Stop using ${device.name}…` : `Stop ${device.name} using this computer…`,
+          danger: true,
+          action: 'engine-remove',
+          onSelect: () => setRemoving({ device, side })
+        })
+    else if (removable.length)
+      menu.push({ label: 'Remove…', danger: true, action: 'engine-remove', onSelect: () => setRemoving({ device }) })
+
+    // Notes that need this owner: an older Mousse, offered routes and relays, an ask for the other direction.
+    const asked = quietNow ? undefined : askedLine(device)
+    const notes = (quietNow ? [] : [
+      device.olderApp && sides.includes('out') && (
         <SettingsRow
-          key={`${device.node}-older`}
-          indent
-          title={
-            <span className="settings-status-warn">{device.name} runs an older Mousse</span>
-          }
+          key="older-out"
+          title={<span className="settings-status-warn">{device.name} runs an older Mousse</span>}
           description={
             <span title={`Its own list keeps waiting for this computer. Update Mousse on ${device.name}, or remove it and connect again with “Also let ${device.name} use this computer” ticked.`}>
               Update it, or connect again with “Also let” ticked.
@@ -612,10 +534,20 @@ export function EngineDevicesSection() {
           }
         />
       ),
+      device.olderApp && device.direction === 'in' && (
+        <SettingsRow
+          key="older-in"
+          title={<span className="settings-status-warn">{device.name} runs an older Mousse</span>}
+          description={
+            <span title={`It asks to be used from here as well, but only this computer decides that. To use ${device.name} from here, add it with Use another computer.`}>
+              To use it from here, add it from this computer.
+            </span>
+          }
+        />
+      ),
       !!device.offered?.length && (
         <SettingsRow
-          key={`${device.node}-offered`}
-          indent
+          key="offered"
           title={`${device.name} offered new ways to reach it`}
           description={
             <span title={`${device.offered.map(routeText).join(', ')}. Not used until you tap Use.`}>
@@ -636,8 +568,7 @@ export function EngineDevicesSection() {
       ),
       ...(device.relay?.offered ?? []).map((destination) => (
         <SettingsRow
-          key={`${device.node}-relay-${destination}`}
-          indent
+          key={`relay-${destination}`}
           title={relayOfferLine(device.name, destination)}
           control={
             <span className="engine-reach-control" data-mousse-decision="">
@@ -646,9 +577,7 @@ export function EngineDevicesSection() {
                 className="settings-btn"
                 disabled={busy}
                 title="Not asked again for this relay."
-                onClick={() =>
-                  void action('netEngine.relay.dismiss', { node: device.node, destination })
-                }
+                onClick={() => void action('netEngine.relay.dismiss', { node: device.node, destination })}
               >
                 Not now
               </button>
@@ -657,9 +586,7 @@ export function EngineDevicesSection() {
                 className="settings-btn"
                 disabled={busy}
                 title="Not dialled until you allow it."
-                onClick={() =>
-                  void action('netEngine.relay.allow', { node: device.node, destination })
-                }
+                onClick={() => void action('netEngine.relay.allow', { node: device.node, destination })}
               >
                 Allow
               </button>
@@ -667,30 +594,9 @@ export function EngineDevicesSection() {
           }
         />
       )),
-      selected === view.key && (
-        <RoutesPanel
-          key={`${device.node}-routes`}
-          device={device}
-          busy={busy}
-          action={action}
-          onChanged={reloadAll}
-        />
-      )
-    ]
-  })
-  // Can use this computer: its direction here, with its level and the Access panel.
-  const engineInRows = engineDevices.flatMap((device) => {
-    if (!engineSides(device).includes('in')) return []
-    const view = engineView(device, 'in')
-    const node = nodes.find((item) => item.node === device.node)
-    const asked = askedLine(device)
-    return [
-      row(view, `Id ${device.shortId}`),
-      !engineSides(device).includes('out') && updateRow(view.key, device.name, node),
       asked && (
         <SettingsRow
-          key={`${device.node}-asked`}
-          indent
+          key="asked"
           leading={asked.waiting ? <DelayedLoader size="small" delayMs={0} label="Waiting" /> : undefined}
           title={<span title={asked.detail}>{asked.line}</span>}
           control={
@@ -705,112 +611,408 @@ export function EngineDevicesSection() {
             </button>
           }
         />
-      ),
-      device.olderApp && device.direction === 'in' && (
-        <SettingsRow
-          key={`${device.node}-older`}
-          indent
-          title={
-            <span className="settings-status-warn">{device.name} runs an older Mousse</span>
-          }
-          description={
-            <span title={`It asks to be used from here as well, but only this computer decides that. To use ${device.name} from here, add it with Use another computer.`}>
-              To use it from here, add it from this computer.
-            </span>
-          }
-        />
-      ),
-      selected === view.key && engineSideRow(device, 'in').actions.includes('access') && (
-        <AccessPanel
-          key={`${device.node}-access`}
-          name={device.name}
-          device={node}
-          how={view.how}
-          busy={busy}
-          onChanged={reloadAll}
-          onLimits={() => node && setLimits(node)}
-          onBlock={block(device.node)}
-          onRemove={() => setRemoving({ device, side: 'in' })}
-        />
       )
-    ]
-  })
-  const oldOutRows = oldDevices
-    .filter((device) => oldSides(device).includes('out'))
-    .flatMap((device) => {
-      const view = legacyView(device, 'out')
-      return [row(view), updateRow(view.key, device.name, device, sshRecordFor(device, legacy.ssh), true)]
-    })
-  const oldInRows = oldDevices.flatMap((device) => [
-    row(legacyView(device, 'in')),
-    selected === sideKey(device.node, 'in') && (
-      <AccessPanel
-        key={`${device.node}-access`}
-        name={device.name}
-        device={device}
-        how={legacyHow(device)}
-        busy={busy}
-        grant={
-          authority &&
-          canWorkOnThreads(device) && (
-            <SettingsRow
-              indent
-              title="Works on threads"
-              description={
-                worksOnThreads(device)
-                  ? 'On · can open and change this computer’s threads'
-                  : 'Off · can’t open or change this computer’s threads'
-              }
-              control={
-                <Switch
-                  checked={worksOnThreads(device)}
-                  label={`Works on threads for ${device.name}`}
-                  disabled={busy}
-                  onChange={(next) =>
-                    next
-                      ? setGranting(device)
-                      : void action('bridge.setCaps', {
-                          node: device.node,
-                          caps: device.caps.filter((cap) => cap !== WORKS_ON_THREADS)
-                        })
-                  }
-                />
-              }
-            />
-          )
-        }
-        onChanged={reloadAll}
-        onLimits={() => setLimits(device)}
-        onBlock={block(device.node)}
-        onRemove={authority ? () => setRevoking(device) : undefined}
-      />
+    ]).filter(Boolean)
+
+    const relayNotes = sides.includes('out') && (relay?.stale || relay?.limit) && (
+      <span className="engine-row-line">
+        {relay?.stale && (
+          <span className="settings-muted" title={RELAY_STALE_DETAIL(device.name)}>
+            {RELAY_STALE_LINE}
+          </span>
+        )}
+        {relay?.stale && relay?.limit && ' · '}
+        {relay?.limit && (
+          <span className="settings-muted" title={relayLimitDetail(relay.limit.callersMax)}>
+            {relayLimitLine(relay.limit.callersMax)}
+          </span>
+        )}
+      </span>
     )
-  ])
+    // The same notes as words for its row, so a device that needs this owner shows it unselected too.
+    // Cut off, its status says Needs update and nothing else is asked of this owner.
+    const needs: PaneNeed[] = quietNow ? [] : [
+      ...(device.offered?.length ? [{ word: 'New route', line: `${device.name} offered new ways to reach it` }] : []),
+      ...(device.relay?.offered ?? []).map((destination) => ({
+        word: 'New relay',
+        line: relayOfferLine(device.name, destination)
+      })),
+      ...(asked && !asked.waiting
+        ? [{ word: device.other?.asked === 'declined' ? 'Said Not now' : 'No answer', line: asked.line }]
+        : []),
+      ...(device.olderApp && (sides.includes('out') || device.direction === 'in')
+        ? [{ word: 'Older Mousse', line: `${device.name} runs an older Mousse` }]
+        : []),
+      ...(device.phoneBotsPending ? [{ word: 'Bot access', line: 'Choose whether this phone can use your bots' }] : []),
+      ...behindNeed(device.name, node)
+    ]
+    const how = connected ? engineWhere(device) : undefined
+    const inView = views.find(({ side }) => side === 'in')?.view
+    const showsAccess = !quietNow && !!inView?.actions.includes('access')
+    // Its update when cut off: which computer to update, with Check again where this computer dials it. No SSH
+    // update: an SSH install record names the old networking's device id, and nothing proves it is this pairing's
+    // computer.
+    const cutOffUpdate = (): RowUpdate | undefined => {
+      if (!cutOff) return undefined
+      const update: RowUpdate | undefined =
+        cutOff.who === 'here'
+          ? { hint: <span className="device-update-hint">{needsUpdateHint(device.name, 'here')}</span> }
+          : updateView(device.name, node, undefined, false, true)
+      const checks = views.some(({ view }) => view.actions.includes('check'))
+      return update?.control || !checks
+        ? update
+        : {
+            ...update,
+            control: (
+              <button
+                type="button"
+                className="settings-icon-btn"
+                disabled={busy}
+                title={`Check again whether ${device.name} was updated`}
+                aria-label={`Check again whether ${device.name} was updated`}
+                onClick={checkAgainNow}
+              >
+                <RefreshCw size={14} />
+              </button>
+            )
+          }
+    }
+    // Its level, where the panel does not show it. The old networking calls a one-way pairing disconnected, as this
+    // computer never dials it; the engine's own state says whether it is connected.
+    const level =
+      inView && !inView.warn && node && !showsLevel(node)
+        ? accessShort({ ...node, connection: undefined }, { workOnThreads: true })
+        : undefined
+    return {
+      node: device.node,
+      name: device.name,
+      ...(device.realName ? { realName: device.realName } : {}),
+      idTip: `Id ${device.shortId}`,
+      icon: device.deviceKind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
+      direction: directionOf(sides),
+      status: statusView,
+      how,
+      howDetail: engineAddresses(device),
+      ...(cutOff ? { quiet: true } : {}),
+      needs,
+      menu,
+      detail: (
+        <>
+          {device.phoneBotsPending && <PhoneBotSetup key={device.node} node={device.node} />}
+          {notes.length > 0 && <SettingsGroup className="prov-editor-section">{notes}</SettingsGroup>}
+          {retired && (
+            <SettingsGroup className="prov-editor-section">
+              <SettingsRow
+                title="Paired with the old network key"
+                description={first.detail}
+                control={
+                  <button type="button" className="settings-btn" disabled={busy} onClick={() => setRemoving({ device })}>
+                    Remove…
+                  </button>
+                }
+              />
+            </SettingsGroup>
+          )}
+          {cutOff
+            ? versionGroup(device.name, node, cutOffUpdate())
+            : retired
+              ? versionGroup(device.name, node, undefined)
+              : versionGroup(device.name, node, updateView(device.name, node, undefined, sides.includes('out')))}
+          {sides.includes('out') && !removingNow && !quietNow && (
+            <SettingsGroup title="Routes" description={relayNotes || undefined} className="prov-editor-section">
+              <RoutesPanel device={device} busy={busy} action={action} onChanged={reloadAll} />
+            </SettingsGroup>
+          )}
+          {showsAccess && (
+            <SettingsGroup title="Access here" description={level} className="prov-editor-section">
+              <AccessPanel
+                name={device.name}
+                device={node}
+                how={how}
+                busy={busy}
+                onChanged={reloadAll}
+                onLimits={() => node && setLimits(node)}
+                onBlock={block(device.node)}
+                onRemove={() => setRemoving({ device, side: sides.length === 2 ? 'in' : undefined })}
+              />
+            </SettingsGroup>
+          )}
+        </>
+      )
+    }
+  }
+
+  /** A device of the old networking: a computer both ways, a phone using this computer. */
+  const legacyEntry = (device: Device): PaneEntry => {
+    const sides: EngineSide[] = device.kind === 'phone' ? ['in'] : ['out', 'in']
+    const record = sshRecordFor(device, legacy.ssh)
+    const state = legacyLine(device, now, { signedOut })
+    const step = connectStep(device)
+    const computer = sides.includes('out')
+    const menu: RowMenuItem[] = [
+      ...(computer && step && 'connect' in step
+        ? [{ label: 'Connect', action: 'legacy-connect', onSelect: () => void action('bridge.connect', { node: device.node }) }]
+        : []),
+      ...(computer && record?.owner === 'managed' && !device.olderThanThis
+        ? [
+            {
+              label: 'Update…',
+              action: 'legacy-update',
+              onSelect: () => setRecordDialog({ kind: 'update', record, name: device.name })
+            }
+          ]
+        : []),
+      ...(computer && record
+        ? [{ label: 'Undo setup…', action: 'legacy-undo', onSelect: () => setRecordDialog({ kind: 'undo', record, name: device.name }) }]
+        : []),
+      ...(authority ? [{ label: 'Remove…', danger: true, action: 'legacy-remove', onSelect: () => setRevoking(device) }] : [])
+    ]
+    const connected = !state.warn && device.state === 'open' && connectedHere(device)
+    const how = legacyHow(device)
+    return {
+      node: device.node,
+      name: device.name,
+      ...(device.realName ? { realName: device.realName } : {}),
+      icon: device.kind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
+      direction: directionOf(sides),
+      status: state.warn
+        ? { short: state.line, line: state.line, detail: state.detail, tone: 'warn' }
+        : connected
+          ? { short: 'Connected', line: 'Connected', detail: state.detail, tone: 'ok' }
+          : { short: state.line, line: state.line, detail: state.detail, tone: 'off' },
+      how: connected ? how : undefined,
+      // Signed out, devices that are not nearby are quiet.
+      quiet: signedOut && device.state !== 'open',
+      needs: computer ? behindNeed(device.name, device) : [],
+      menu,
+      detail: (
+        <>
+          {versionGroup(device.name, device, computer ? updateView(device.name, device, record, true) : undefined)}
+          {device.policy && (
+            <SettingsGroup
+              title="Access here"
+              description={!state.warn && !showsLevel(device) ? accessShort(device, switches) : undefined}
+              className="prov-editor-section"
+            >
+              <AccessPanel
+                name={device.name}
+                device={device}
+                how={how}
+                busy={busy}
+                grant={
+                  authority &&
+                  canWorkOnThreads(device) && (
+                    <SettingsRow
+                      indent
+                      title="Works on threads"
+                      description={
+                        worksOnThreads(device)
+                          ? 'On · can open and change this computer’s threads'
+                          : 'Off · can’t open or change this computer’s threads'
+                      }
+                      control={
+                        <Switch
+                          checked={worksOnThreads(device)}
+                          label={`Works on threads for ${device.name}`}
+                          disabled={busy}
+                          onChange={(next) =>
+                            next
+                              ? setGranting(device)
+                              : void action('bridge.setCaps', {
+                                  node: device.node,
+                                  caps: device.caps.filter((cap) => cap !== WORKS_ON_THREADS)
+                                })
+                          }
+                        />
+                      }
+                    />
+                  )
+                }
+                onChanged={reloadAll}
+                onLimits={() => setLimits(device)}
+                onBlock={block(device.node)}
+                onRemove={authority ? () => setRevoking(device) : undefined}
+              />
+            </SettingsGroup>
+          )}
+        </>
+      )
+    }
+  }
+
+  const engineDevices = status?.on ? status.devices : []
+  const engineNodes = new Set(engineDevices.map((device) => device.node))
+  const oldDevices = legacyListed(legacy.devices).filter((device) => !engineNodes.has(device.node))
+  const entries: PaneEntry[] = [...engineDevices.map(engineEntry), ...oldDevices.map(legacyEntry)]
   const held = heldDevices(legacy.devices).filter(({ device }) => !notNow.includes(device.node))
   const unfinishedJoin = v1 && !v1.self ? v1.unfinishedJoin : undefined
   const unfinishedSsh = legacy.ssh.filter((record) => record.phase !== 'done' && !record.node)
   const removals = status?.on ? removalGroups(status.removals) : []
   const removalAsks = status?.on ? (status.removalAsks ?? []) : []
-  const emptyOut = !engineOutRows.length && !oldOutRows.length && !unfinishedJoin && !unfinishedSsh.length
-  const emptyIn =
-    !engineInRows.length &&
-    !oldInRows.length &&
-    !held.length &&
-    !enrollment.requests.length &&
-    !removals.length &&
-    !removalAsks.length
 
-  // This computer: what it shares with my other devices.
-  const engineWorkHere = status?.workOnThreads !== undefined
-  const workHere = engineWorkHere ? status?.workOnThreads : v1Ready ? v1?.workOnThreads : undefined
-  const shareBots = v1Ready && v1?.shareBots !== undefined
+  // Older devices connect once this computer's passphrase is entered.
   const unlock = !!v1?.self && locked
-  const thisComputer = workHere !== undefined || shareBots || unlock
+  // What waits on this owner and belongs to no device in the list, above it.
+  const notices = [
+    unlock && (
+      <LegacyUnlockRow key="unlock" busy={busy} onUnlock={(passphrase) => void action('net.unlock', { passphrase })} />
+    ),
+    status?.keyReplaced && (
+      <SettingsRow
+        key="key-replaced"
+        title={keyReplacedNotice(status.keyReplaced)}
+        control={
+          <button
+            type="button"
+            className="settings-icon-btn"
+            disabled={busy}
+            title="Dismiss"
+            aria-label="Dismiss"
+            onClick={() => void action('netEngine.keyNotice.dismiss', {})}
+          >
+            <X size={14} />
+          </button>
+        }
+      />
+    ),
+    status?.enabled && status.loginStart === 'ask' && (
+      <SettingsRow
+        key="login-start"
+        title="Start Mousse at login so your other computers can reach this one?"
+        control={
+          <span className="engine-group-actions">
+            <button
+              type="button"
+              className="settings-btn"
+              disabled={busy}
+              onClick={() => void action('netEngine.loginStart', { start: false })}
+            >
+              Not now
+            </button>
+            <button
+              type="button"
+              className="settings-btn primary"
+              disabled={busy}
+              onClick={() => void action('netEngine.loginStart', { start: true })}
+            >
+              Start at login
+            </button>
+          </span>
+        }
+      />
+    ),
+    unfinishedJoin && (
+      <LegacyJoinRow
+        key="join"
+        name={unfinishedJoin.name}
+        locked={locked}
+        busy={busy}
+        onRetry={(passphrase) => void action('net.join.retry', passphrase ? { passphrase } : {})}
+        onGiveUp={() => setGivingUp(true)}
+      />
+    ),
+    ...unfinishedSsh.map((record) => (
+      <LegacyUnfinishedSshRow
+        key={record.id}
+        record={record}
+        busy={busy}
+        onUndo={() => setRecordDialog({ kind: 'undo', record, name: record.endpoint })}
+      />
+    )),
+    ...enrollment.requests.map((request) => (
+      <EnrollmentRequestRow
+        key={request.id}
+        row={request}
+        busy={enrollment.busy}
+        onDecide={(approve) => void enrollment.decide(request.id, approve)}
+      />
+    )),
+    enrollment.error && (
+      <p key="enrollment-error" role="alert" className="chat-error devices-error">
+        {enrollment.error}
+      </p>
+    ),
+    ...held.map(({ device, side }) => (
+      <LegacyHeldRow
+        key={`held-${device.node}`}
+        device={device}
+        side={side}
+        busy={busy}
+        canRemove={authority}
+        onAllow={() => void action('bridge.allow', { node: device.node })}
+        onNotNow={() => setNotNow((list) => [...list, device.node])}
+        onRemove={() => setRevoking(device)}
+      />
+    )),
+    ...removalAsks.map((ask) => (
+      <p key={`${ask.host}-${ask.grant}`} className="settings-muted devices-note engine-ask" role="status">
+        <span>
+          {ask.name} is also on {hostLabel(ask)}. Remove it there?
+        </span>
+        <button
+          type="button"
+          className="settings-btn danger-fill"
+          disabled={busy}
+          onClick={() =>
+            void action('netEngine.removeEverywhere.answer', {
+              identity: ask.identity,
+              host: ask.host,
+              grant: ask.grant,
+              yes: true
+            })
+          }
+        >
+          Remove
+        </button>
+        <button
+          type="button"
+          className="settings-btn"
+          disabled={busy}
+          onClick={() =>
+            void action('netEngine.removeEverywhere.answer', {
+              identity: ask.identity,
+              host: ask.host,
+              grant: ask.grant,
+              yes: false
+            })
+          }
+        >
+          Keep
+        </button>
+      </p>
+    )),
+    ...removals.map(([removed, items]) => {
+      const title = removalTitle(items[0]!.name || removed.slice(0, 8), items)
+      return (
+        <SettingsRow
+          key={removed}
+          data-removal={removed}
+          title={<span className={title.warn ? 'settings-status-warn' : undefined}>{title.line}</span>}
+          description={
+            <span className="engine-row-line">
+              {items.map((item, index) => {
+                const text = removalText(item)
+                return (
+                  <span key={item.id}>
+                    {index > 0 && ' · '}
+                    {hostLabel(item)}:{' '}
+                    <span className={text.warn ? 'settings-status-warn' : undefined}>{text.line}</span>
+                  </span>
+                )
+              })}
+            </span>
+          }
+        />
+      )
+    })
+  ].filter(Boolean)
 
-  // Reach: the old networking's ways in and relays, only where they are on or set today.
-  const oldWays = legacyAddonsOn(legacy) || legacy.records.tailscale?.action === 'serve'
-  const relays = legacyRelaysSet(legacy)
-  const run = (method: PlatformRequestMethod, params: unknown) => action(method, params)
+  // A name for a device, shown on this computer only; every list here reads it again.
+  const rename = async (node: string, name: string | undefined) => {
+    await saveDeviceNickname(node, name)
+    read()
+    await Promise.allSettled([refreshComputers(), reloadLegacy()])
+  }
 
   const otherComputers = oldDevices.filter((device) => device.kind === 'computer').map((device) => device.name)
   const reconnectingNote = lapsed && (
@@ -852,19 +1054,8 @@ export function EngineDevicesSection() {
         lapsed && <SettingsGroup className="devices-group">{reconnectingNote}</SettingsGroup>
       )}
 
-      <SettingsGroup
-        anchor="devices-list"
-        title="Computers I use from here"
-        icon={Laptop}
-        className="devices-group engine-group"
-        description={
-          status?.sharedAccount ? (
-            <span className="settings-status-warn" title={SHARED_ACCOUNT_DETAIL}>
-              {SHARED_ACCOUNT_LINE}
-            </span>
-          ) : undefined
-        }
-        action={
+      <div className="prov-page engine-devices" data-settings-anchor="devices-list">
+        <div className="prov-toolbar">
           <span className="engine-group-actions">
             {canUse && (
               <button
@@ -878,247 +1069,66 @@ export function EngineDevicesSection() {
                 Use another computer
               </button>
             )}
-            {(!notInBuild || switchOn) && (
-              <Switch
-                checked={switchOn}
-                label="Networking"
-                disabled={busy}
-                onChange={(next) => void toggleNetworking(next)}
-              />
+            {canLetIn && (
+              <span data-settings-anchor="let-device-in">
+                <button
+                  type="button"
+                  className="settings-btn"
+                  disabled={busy}
+                  title="A code for your phone or another computer."
+                  onClick={() => void addDevice('in')}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  Let a device in
+                </button>
+              </span>
             )}
           </span>
-        }
-      >
+          {(computerMenu || !notInBuild || switchOn) && (
+            <span className="engine-group-actions engine-toolbar-end">
+              {/* Applying settings for: this device, or another computer's Devices page. */}
+              {computerMenu}
+              {(!notInBuild || switchOn) && (
+                <Switch
+                  checked={switchOn}
+                  label="Networking"
+                  disabled={busy}
+                  onChange={(next) => void toggleNetworking(next)}
+                />
+              )}
+            </span>
+          )}
+        </div>
         {line && (
           <p className="settings-muted devices-note" role="status">
             {line}
           </p>
         )}
-        {status?.enabled && status.loginStart === 'ask' && (
-          <SettingsRow
-            title="Start Mousse at login so your other computers can reach this one?"
-            control={
-              <span className="engine-group-actions">
-                <button
-                  type="button"
-                  className="settings-btn"
-                  disabled={busy}
-                  onClick={() => void action('netEngine.loginStart', { start: false })}
-                >
-                  Not now
-                </button>
-                <button
-                  type="button"
-                  className="settings-btn primary"
-                  disabled={busy}
-                  onClick={() => void action('netEngine.loginStart', { start: true })}
-                >
-                  Start at login
-                </button>
-              </span>
-            }
-          />
+        {status?.sharedAccount && (
+          <p className="devices-note">
+            <span className="settings-status-warn" title={SHARED_ACCOUNT_DETAIL}>
+              {SHARED_ACCOUNT_LINE}
+            </span>
+          </p>
         )}
-        {unfinishedJoin && (
-          <LegacyJoinRow
-            name={unfinishedJoin.name}
-            locked={locked}
-            busy={busy}
-            onRetry={(passphrase) => void action('net.join.retry', passphrase ? { passphrase } : {})}
-            onGiveUp={() => setGivingUp(true)}
-          />
+        {notices.length > 0 && <SettingsGroup className="devices-group engine-group">{notices}</SettingsGroup>}
+        {entries.length > 0 ? (
+          <DevicesPane entries={entries} selected={selected} onSelect={setSelected} busy={busy} onRename={rename} />
+        ) : (
+          switchOn && <p className="settings-muted devices-note">No devices yet.</p>
         )}
-        {engineOutRows}
-        {oldOutRows}
-        {unfinishedSsh.map((record) => (
-          <LegacyUnfinishedSshRow
-            key={record.id}
-            record={record}
-            busy={busy}
-            onUndo={() => setRecordDialog({ kind: 'undo', record, name: record.endpoint })}
-          />
-        ))}
-        {emptyOut && switchOn && <p className="settings-muted devices-note">None yet.</p>}
         {error && (
           <p role="alert" className="chat-error devices-error">
             {error}
           </p>
         )}
-      </SettingsGroup>
+      </div>
 
-      <SettingsGroup
-        anchor="devices-can-use"
-        title="Can use this computer"
-        icon={MonitorSmartphone}
-        className="devices-group engine-group"
-        action={
-          canLetIn ? (
-            // Search's "Add a phone" lands here: Let a device in has the phone.
-            <span className="engine-group-actions" data-settings-anchor="account-phones">
-              <button
-                type="button"
-                className="settings-btn"
-                disabled={busy}
-                title="A code for your phone or another computer."
-                onClick={() => void addDevice('in')}
-              >
-                <Plus size={14} aria-hidden="true" />
-                Let a device in
-              </button>
-            </span>
-          ) : undefined
-        }
-      >
-        {enrollment.requests.map((request) => (
-          <EnrollmentRequestRow
-            key={request.id}
-            row={request}
-            busy={enrollment.busy}
-            onDecide={(approve) => void enrollment.decide(request.id, approve)}
-          />
-        ))}
-        {enrollment.error && (
-          <p role="alert" className="chat-error devices-error">
-            {enrollment.error}
-          </p>
-        )}
-        {held.map(({ device, side }) => (
-          <LegacyHeldRow
-            key={`held-${device.node}`}
-            device={device}
-            side={side}
-            busy={busy}
-            canRemove={authority}
-            onAllow={() => void action('bridge.allow', { node: device.node })}
-            onNotNow={() => setNotNow((list) => [...list, device.node])}
-            onRemove={() => setRevoking(device)}
-          />
-        ))}
-        {engineInRows}
-        {oldInRows}
-        {removalAsks.map((ask) => (
-            <p
-              key={`${ask.host}-${ask.grant}`}
-              className="settings-muted devices-note engine-ask"
-              role="status"
-            >
-              <span>
-                {ask.name} is also on {hostLabel(ask)}. Remove it there?
-              </span>
-              <button
-                type="button"
-                className="settings-btn danger-fill"
-                disabled={busy}
-                onClick={() =>
-                  void action('netEngine.removeEverywhere.answer', {
-                    identity: ask.identity,
-                    host: ask.host,
-                    grant: ask.grant,
-                    yes: true
-                  })
-                }
-              >
-                Remove
-              </button>
-              <button
-                type="button"
-                className="settings-btn"
-                disabled={busy}
-                onClick={() =>
-                  void action('netEngine.removeEverywhere.answer', {
-                    identity: ask.identity,
-                    host: ask.host,
-                    grant: ask.grant,
-                    yes: false
-                  })
-                }
-              >
-                Keep
-              </button>
-            </p>
-          ))}
-        {removals.map(([removed, items]) => {
-            const title = removalTitle(items[0]!.name || removed.slice(0, 8), items)
-            return (
-              <SettingsRow
-                key={removed}
-                data-removal={removed}
-                title={
-                  <span className={title.warn ? 'settings-status-warn' : undefined}>{title.line}</span>
-                }
-                description={
-                  <span className="engine-row-line">
-                    {items.map((item, index) => {
-                      const text = removalText(item)
-                      return (
-                        <span key={item.id}>
-                          {index > 0 && ' · '}
-                          {hostLabel(item)}:{' '}
-                          <span className={text.warn ? 'settings-status-warn' : undefined}>
-                            {text.line}
-                          </span>
-                        </span>
-                      )
-                    })}
-                  </span>
-                }
-              />
-            )
-          })}
-        {emptyIn && switchOn && <p className="settings-muted devices-note">No devices yet.</p>}
-      </SettingsGroup>
-
-      {thisComputer && (
-        <SettingsGroup
-          title="This computer"
-          icon={Monitor}
-          className="devices-group"
-        >
-          {workHere !== undefined && (
-            <WorkHereRow
-              anchor="devices-inbound"
-              on={workHere}
-              busy={busy}
-              onChange={(next) =>
-                void action(engineWorkHere ? 'netEngine.workOnThreads' : 'bridge.workOnThreads', {
-                  enabled: next
-                })
-              }
-            />
-          )}
-          {shareBots && (
-            <LegacyShareBotsRow
-              on={v1?.shareBots !== false}
-              busy={busy}
-              onChange={(next) => void action('bridge.shareBots', { enabled: next })}
-            />
-          )}
-          {unlock && (
-            <LegacyUnlockRow busy={busy} onUnlock={(passphrase) => void action('net.unlock', { passphrase })} />
-          )}
-        </SettingsGroup>
-      )}
+      {/* Invitations stay open after their dialog closes: each with Copy, Revoke and its Allow. */}
+      {status && <ActiveInvites status={status} onChanged={read} />}
 
       {status && (
         <EnginePlusGroup status={status} read={read} />
-      )}
-
-      {status && (
-        <ReachSection
-          status={status}
-          onChanged={read}
-          onSendLink={() => letIn({ kind: 'link', way: 'tunnel' })}
-          onCloudflareSetup={() => letIn({ kind: 'tunnel' })}
-          moreWays={
-            oldWays ? (
-              <>
-                <LegacyAddonRows net={legacy} busy={busy} run={run} />
-                <LegacyServeRow net={legacy} busy={busy} run={run} onError={setError} />
-              </>
-            ) : undefined
-          }
-          trailing={relays ? <LegacyRelayRows net={legacy} busy={busy} run={run} /> : undefined}
-        />
       )}
 
       <SettingsAdvanced>
@@ -1128,31 +1138,15 @@ export function EngineDevicesSection() {
       {adding === 'in' && (
         <LetDeviceInDialog
           status={status}
-          initial={letInFrom}
-          onAddPhone={
-            canAddPhone
-              ? () => {
-                  setAdding(undefined)
-                  setAddingPhone(true)
-                }
-              : undefined
-          }
           onSetUp={() => {
-            // Reach this computer holds the settings each way needs.
+            // Reach this computer, on This computer, holds the settings each way needs.
             setAdding(undefined)
-            window.setTimeout(
-              () =>
-                document
-                  .querySelector('[data-settings-anchor="devices-engine-reach"]')
-                  ?.scrollIntoView?.({ block: 'center' }),
-              0
-            )
+            openSettingsSection('this-computer', 'devices-engine-reach')
           }}
           onClose={() => setAdding(undefined)}
         />
       )}
       {adding === 'out' && <UseComputerDialog status={status} onClose={() => setAdding(undefined)} />}
-      {addingPhone && <AddPhoneDialog onClose={() => setAddingPhone(false)} />}
 
       {linkToEnter && !adding && (
         <UseComputerDialog
@@ -1221,14 +1215,14 @@ export function EngineDevicesSection() {
       {removing && (
         <RemoveDialog
           device={removing.device}
-          side={removing.side}
-          oneDirection={oneDirection(removing.device, removing.side)}
+          side={removing.side ?? engineSides(removing.device)[0]!}
+          oneDirection={!!removing.side && oneDirection(removing.device, removing.side)}
           busy={busy}
           onClose={() => setRemoving(undefined)}
           onRemove={(direction) => {
             const node = removing.device.node
             setRemoving(undefined)
-            if (selected?.startsWith(`${node}:`)) setSelected(undefined)
+            if (!direction && selected === node) setSelected(undefined)
             void action('netEngine.remove', direction ? { node, direction } : { node })
           }}
         />
@@ -1334,6 +1328,7 @@ export function EngineDevicesSection() {
           name={updating.name}
           version={updating.version}
           runs={nodes.find((item) => item.node === updating.node)?.version}
+          rollback={updating.rollback}
           onClose={() => {
             setUpdating(undefined)
             void refreshComputers()

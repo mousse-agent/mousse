@@ -38,12 +38,14 @@ import type {
   ThreadSentFrom,
   ThreadStartedFrom
 } from '../../shared/types'
+import type { ThreadArchiveKept } from '../../shared/archiveBlockers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { visibleThreads } from '../../shared/threadLineage'
 import { normalizeQueuedMessages } from '../queue/ThreadMessageQueue'
 import { loadQueueImages, storeQueueImages, sweepQueueImages } from '../queue/queueImageFiles'
 import type { QueueJournal } from '../queue/queueJournal'
-import { withThreadDataMutationLock } from '../queue/ThreadExecutionLease'
+import { holdThreadDataMutationLock, withThreadDataMutationLock } from '../queue/ThreadExecutionLease'
+import { backgroundSaveAt, finishAllBackgroundSaves, finishBackgroundSaveAt, registerBackgroundSave, unregisterBackgroundSave } from './backgroundSaves'
 import type { ProjectManager } from './ProjectManager'
 import { getMousseHomeDir } from './paths'
 import { atomicWriteJsonSync, fsyncDirectorySync } from './AtomicFs'
@@ -53,7 +55,7 @@ import { ThreadStorageLayout } from './ThreadStorageLayout'
 import { ThreadStorageMigration } from './ThreadStorageMigration'
 import { ThreadTrashService, type LegacyTrashDiagnostic } from './ThreadTrashService'
 import { ResourceLifecycleStore } from '../lifecycle/ResourceLifecycleStore'
-import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
+import { currentLifecycleOperation, type TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 import { pullRequestSummaryFields, summaryOfLink, threadPullRequestsOf, withThreadPullRequest, type GitPullRequestInfo, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import type { ThreadGoal } from '../../shared/threadGoal'
 import { registerThreadLifecycleGate, withThreadLifecyclePath, withThreadLifecyclePaths } from '../queue/ThreadLifecycleAdmission'
@@ -72,8 +74,9 @@ import {
   type FileStamp
 } from './legacyThreadData'
 import { sharedThreadDbClient, WORKER_BACKOFF_CODE } from './threadDb/threadDbClient'
+import { INDEX_FILE } from './threadDb/threadIndex'
 import type { MessageEstimate } from '../orchestrator/contextEstimate'
-import { ThreadDbStore, type ThreadDataChange } from './threadDb/threadDbStore'
+import { ThreadDbStore, type CacheRevision, type SaveStats, type ThreadDataChange } from './threadDb/threadDbStore'
 import { THREAD_DB_FILE } from './threadDb/threadDbEngine'
 import { stampOf as threadDbStampOf } from './threadDb/threadIndex'
 import { publishStagedBlobs } from './threadDb/threadBlobs'
@@ -98,7 +101,9 @@ interface ThreadMeta {
   /** The thread whose agent launched this one with `thread_create`; not a subagent relation. */
   createdByThreadId?: string
   /** See `Thread.startedByBot`. */
-  startedByBot?: { botId: string; name: string }
+  startedByBot?: { botId: string; name: string; node?: string }
+  answeredAs?: Thread['answeredAs']
+  answeredAsJournaled?: true
   /** See `Thread.hidden`. */
   hidden?: true
   startedFrom?: ThreadStartedFrom
@@ -152,6 +157,8 @@ export interface ThreadSearchResult {
   matchType: 'thread' | 'project' | 'message'
   snippet?: string
   messageId?: string
+  /** The thread is archived. */
+  archived?: true
 }
 
 type ScoredSearchResult = ThreadSearchResult & { score: number }
@@ -187,6 +194,23 @@ export interface ThreadDataPatch {
   llmContext?: NativeLlmContext | null
   /** undefined preserves; null explicitly clears durable subagent sessions. */
   mousseAgentSessions?: MousseAgentSessionSnapshot[] | null
+}
+
+/** What `readSessionSnapshot` read for a session, and where: `isSessionSnapshotCurrent` says whether it still holds. */
+export interface SessionSnapshot {
+  threadId: string
+  threadDir: string
+  /** The thread's lifecycle record when it was read (generation, state, place); moving, archiving or deleting changes it. */
+  lifecycle: string | undefined
+  databaseStamp: string
+  revision: CacheRevision
+  data: ThreadData
+  /** A fresh copy of its agents and tasks, for the thread's runtime. */
+  work: { agents: Agent[]; tasks: Task[] }
+}
+
+function lifecycleIdentity(record: TaskLifecycleRecord | undefined): string | undefined {
+  return record && JSON.stringify([record.generation, record.state, record.location])
 }
 
 /** How often a thread in `thread.db` rewrites `meta.json` just to move `updatedAt` (`touchAfterSave`). */
@@ -413,7 +437,7 @@ export class ThreadDataStore extends EventEmitter {
     for (const record of legacy.records) {
       try {
         const managed = this.lifecycleStore.get(record.threadId)
-        // A successful new restore supersedes the retained, immutable legacy index.
+        // A registered lifecycle record supersedes the immutable legacy index, including after restore or purge.
         if (managed?.locations.some((location) => pathsEqual(location, record.trashPath)) && pathsEqual(managed.originalLocation, record.originalPath)) continue
         this.lifecycleStore.adoptTrashedTask({ taskId: record.threadId, originalLocation: record.originalPath, location: record.trashPath })
       } catch (error) { diagnostics.push({ threadId: record.threadId, reason: (error as Error).message }) }
@@ -479,6 +503,8 @@ export class ThreadDataStore extends EventEmitter {
    */
   threadDataUnsaved(id: string, change: ThreadDataChange): boolean {
     const threadDir = this.getThreadDir(id)
+    // A timed save on its way is finished first: what it wrote is saved, and its lock is given back.
+    finishBackgroundSaveAt(threadDir)
     if (!ThreadDbStore.usesDb(threadDir)) return true
     return this.threadDb().unsaved(threadDir, change)
   }
@@ -493,6 +519,7 @@ export class ThreadDataStore extends EventEmitter {
   /** Drops what this process holds in memory of a thread kept in thread.db; the next use reads it again. */
   forgetThreadData(id: string): void {
     const threadDir = this.getThreadDir(id)
+    finishBackgroundSaveAt(threadDir)
     this.loadedDirs.delete(threadDir)
     if (ThreadDbStore.usesDb(threadDir)) this.threadDb().forget(threadDir)
   }
@@ -591,6 +618,14 @@ export class ThreadDataStore extends EventEmitter {
     return { messages: gauge.latest === undefined ? [] : [JSON.parse(gauge.latest) as ChatMessage], llmContext, estimates: gauge.estimates }
   }
 
+  /**
+   * How many times this process saved the thread's database. Read from memory: a caller that read a page off the event
+   * loop compares two counts to learn whether this process changed the thread since, without loading it.
+   */
+  threadDbSaveCount(id: string): number {
+    return this.threadDb().saveCount(this.getThreadDir(id))
+  }
+
   /** The thread database's change sequence and epoch, or undefined for a JSON thread. */
   threadDbPosition(id: string): { seq: number; epoch: number } | undefined {
     const dir = this.getThreadDir(id)
@@ -633,6 +668,14 @@ export class ThreadDataStore extends EventEmitter {
     if (!store) return
     try { store.client.callSync('closeAll') } catch { /* the workers may be gone */ }
     store.forgetAll()
+  }
+
+  /**
+   * Closes the search index after `closeThreadStorage`, once the index has the final notices that call sent. Nothing
+   * in the profile's folder stays open after this.
+   */
+  async closeSearchIndex(): Promise<void> {
+    await this.threadDbStore?.client.closeIndex()
   }
 
   private readonly importState = new Map<string, { running?: Promise<ThreadImportOutcome>; failures: number; retryAt: number }>()
@@ -1344,8 +1387,11 @@ export class ThreadDataStore extends EventEmitter {
       ownerThreadId?: string
       /** Never `ownerThreadId`: a launched thread is neither nested under nor deleted with its creator. */
       createdByThreadId?: string
+      /** See `Thread.startedFrom`: a thread another computer (or its agent) started, written with the thread. */
+      startedFrom?: ThreadStartedFrom
       /** See `Thread.startedByBot`. */
       startedByBot?: { botId: string; name: string }
+      answeredAs?: Thread['answeredAs']
       /** See `Thread.hidden`. */
       hidden?: boolean
       scheduledJobId?: string
@@ -1380,7 +1426,9 @@ export class ThreadDataStore extends EventEmitter {
     if (typeof opts?.worktreeEnabled === 'boolean') meta.worktreeEnabled = opts.worktreeEnabled
     if (opts?.lineage) meta.lineage = structuredClone(opts.lineage)
     if (opts?.createdByThreadId) meta.createdByThreadId = opts.createdByThreadId
+    if (opts?.startedFrom) meta.startedFrom = structuredClone(opts.startedFrom)
     if (opts?.startedByBot) meta.startedByBot = { botId: opts.startedByBot.botId, name: opts.startedByBot.name }
+    if (opts?.answeredAs) meta.answeredAs = structuredClone(opts.answeredAs)
     if (opts?.hidden === true) meta.hidden = true
     if (opts?.modelOverride) meta.modelOverride = structuredClone(opts.modelOverride)
     if (opts?.permissionMode) meta.permissionMode = opts.permissionMode
@@ -1857,7 +1905,7 @@ export class ThreadDataStore extends EventEmitter {
   /** `touch: false` keeps `updatedAt`, for repairs that must not reorder the sidebar. */
   updateThreadMeta(
     id: string,
-    partial: Partial<Pick<Thread, 'name' | 'titleSource' | 'modelOverride' | 'permissionMode' | 'worktreeEnabled' | 'lineage' | 'createdByThreadId' | 'startedFrom' | 'sentFrom' | 'runsOn' | 'native' | 'workspaceBinding' | 'pullRequest' | 'goal' | 'expiresAt' | 'expiryStopsRun'>>,
+    partial: Partial<Pick<Thread, 'name' | 'titleSource' | 'modelOverride' | 'permissionMode' | 'worktreeEnabled' | 'lineage' | 'createdByThreadId' | 'startedFrom' | 'sentFrom' | 'runsOn' | 'native' | 'workspaceBinding' | 'pullRequest' | 'goal' | 'expiresAt' | 'expiryStopsRun' | 'answeredAsJournaled'>>,
     opts: { touch?: boolean; ifRevision?: number; pullRequestInfo?: PullRequestInfo } = {}
   ): Thread {
     const thread = this.getThread(id)
@@ -1920,6 +1968,26 @@ export class ThreadDataStore extends EventEmitter {
       const next: Thread = { ...base }
       if (failure) next.setupFailure = failure
       else delete next.setupFailure
+      return next
+    })
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    this.emit('updated', updated)
+    this.emit('list-changed', { id })
+    return true
+  }
+
+  /**
+   * Keeps or clears why the thread its agent asked to archive stayed open (`Thread.archiveKept`). Not activity:
+   * `updatedAt` stays. Writes and announces the list only when it changed; a missing thread is left alone.
+   */
+  setThreadArchiveKept(id: string, kept: ThreadArchiveKept | undefined): boolean {
+    const thread = this.getThread(id)
+    if (!thread || (!thread.archiveKept && !kept) || JSON.stringify(thread.archiveKept) === JSON.stringify(kept)) return false
+    const updated = this.writeThreadMeta(thread, (base) => {
+      const next: Thread = { ...base }
+      if (kept) next.archiveKept = kept
+      else delete next.archiveKept
       return next
     })
     if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
@@ -2015,7 +2083,10 @@ export class ThreadDataStore extends EventEmitter {
     return updated
   }
 
-  /** Archives (`archived`) or unarchives a thread; an archived thread is unpinned. */
+  /**
+   * Archives (`archived`) or unarchives a thread; an archived thread is unpinned, and an archive its agent asked for that
+   * was kept no longer stands (`Thread.archiveKept`).
+   */
   setThreadArchived(id: string, archived: boolean): Thread {
     const thread = this.getThread(id)
     if (!thread) {
@@ -2028,6 +2099,7 @@ export class ThreadDataStore extends EventEmitter {
       if (archived) {
         next.archivedAt = now
         delete next.pinnedAt
+        delete next.archiveKept
       } else {
         delete next.archivedAt
       }
@@ -2078,6 +2150,21 @@ export class ThreadDataStore extends EventEmitter {
       else delete next.hidden
       return next
     })
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    this.emit('list-changed', { id })
+    return updated
+  }
+
+  /**
+   * Records the bot of another computer that started the thread there (`Thread.startedByBot` with `node`), named by its
+   * first message. `updatedAt` is kept, as for `setThreadHidden`. A thread that already names a bot keeps it.
+   */
+  setRemoteStartedByBot(id: string, bot: { botId: string; name: string; node: string }): Thread {
+    const thread = this.getThread(id)
+    if (!thread) throw new Error(`Thread not found: ${id}`)
+    if (thread.startedByBot) return thread
+    const updated = this.writeThreadMeta(thread, (base) => ({ ...base, startedByBot: { botId: bot.botId, name: bot.name, node: bot.node } }))
     if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
     this.patchListCache(updated)
     this.emit('list-changed', { id })
@@ -2169,7 +2256,8 @@ export class ThreadDataStore extends EventEmitter {
     }
     if (projectId) this.projectListWrite(projectId, () => undefined)
     this.removeFromStandaloneIndex(record.taskId)
-    if (record.location === record.originalLocation) {
+    const restoring = record.chatDelete ? currentLifecycleOperation(record)?.kind === 'restore' : record.location === record.originalLocation
+    if (restoring) {
       const meta = readThreadMeta<ThreadMeta>(join(record.location, 'meta.json'))
       if (meta.id !== record.taskId) throw new Error('Lifecycle thread identity mismatch')
       if (!meta.projectId) this.addToStandaloneIndex(meta)
@@ -2180,21 +2268,20 @@ export class ThreadDataStore extends EventEmitter {
     // A thread in `thread.db` has search rows, kept while this process keeps the index (`startSearchIndexSweep`):
     // dropped while it is in the trash, indexed again when it is back. (A purge needs nothing: its rows went at its
     // trash, or at the next start's reconcile.)
-    if (this.firstSweep && ThreadDbStore.usesDb(record.location)) this.noteIndexChange(record.taskId, record.location, { drop: record.location !== record.originalLocation })
+    if (this.firstSweep && ThreadDbStore.usesDb(record.location)) this.noteIndexChange(record.taskId, record.location, { drop: !restoring })
     // The threads it owns leave or come back with it: windows are sent the whole list, not this one row.
     this.emit('list-changed', { id: record.taskId, wholeList: true })
   }
 
   /** Purge projection uses only stable IDs; it never reads already removed conversation data. */
-  projectPurgedIndex(record: TaskLifecycleRecord): void {
+  async projectPurgedIndex(record: TaskLifecycleRecord): Promise<void> {
+    this.indexDirty.delete(record.taskId)
+    if (this.threadDbStore || existsSync(join(this.homeDir, INDEX_FILE))) {
+      // The durable purge receipt is written only after the index confirms the drop.
+      await this.threadDb().client.callIndex('indexUpdate', this.homeDir, [{ threadId: record.taskId, dir: record.location, drop: true }])
+    }
     this.removeFromStandaloneIndex(record.taskId)
     if (this.getActiveThreadId() === record.taskId) this.setActiveThreadId(null)
-    const legacyIndex = join(this.homeDir, 'trash', 'threads', 'index.json')
-    if (existsSync(legacyIndex)) {
-      const entries = JSON.parse(readFileSync(legacyIndex, 'utf8')) as Array<{ threadId: string }>
-      if (!Array.isArray(entries)) throw new Error('Invalid legacy trash index')
-      atomicWriteJsonSync(legacyIndex, entries.filter((entry) => entry.threadId !== record.taskId))
-    }
     this.invalidateListCache()
     this.emit('list-changed', { id: record.taskId, wholeList: true })
   }
@@ -2225,6 +2312,74 @@ export class ThreadDataStore extends EventEmitter {
   async warmThread(id: string): Promise<void> {
     const threadDir = this.getThreadDir(id)
     if (ThreadDbStore.usesDb(threadDir)) await this.threadDb().warm(threadDir)
+  }
+
+  /**
+   * What a session loads from a thread kept in `thread.db` (its transcript, model context, queue, agents and tasks),
+   * read on the read worker, so a save of another thread the write worker is still writing does not hold it up. The
+   * thread's own saves are waited for first, from when each was made until its lock is given back, and what was
+   * committed since the thread was last read is read too.
+   *
+   * Undefined when the session should load the synchronous way, as before: a thread still on JSON files, one an older
+   * Mousse wrote after its import (that load keeps those writes aside, a write), or one whose place, lifecycle or
+   * cached copy changed while it was read (a move, an archive, a delete, a save, another load).
+   */
+  async readSessionSnapshot(id: string): Promise<SessionSnapshot | undefined> {
+    const threadDir = this.getThreadDir(id)
+    if (!ThreadDbStore.usesDb(threadDir)) return undefined
+    const lifecycle = this.lifecycleStore.get(id)
+    for (let pending = this.backgroundSaves.get(threadDir); pending; ) {
+      await pending
+      const next = this.backgroundSaves.get(threadDir)
+      pending = next === pending ? undefined : next
+    }
+    const db = this.threadDb()
+    const identity = { threadId: id, threadDir, lifecycle: lifecycleIdentity(lifecycle) }
+    let databaseStamp = threadDbStampOf(threadDir, { ignoreEmptyWal: true })
+    let revision = await db.refresh(threadDir)
+    const afterRead = threadDbStampOf(threadDir, { ignoreEmptyWal: true })
+    // Closing a reader can checkpoint the WAL. Recheck on the reader if the files changed during the first read.
+    if (revision && afterRead !== databaseStamp) {
+      if (!this.isSessionSnapshotCurrent({ ...identity, databaseStamp: afterRead, revision })) return undefined
+      databaseStamp = afterRead
+      revision = await db.refresh(threadDir)
+    }
+    if (!revision) return undefined
+    const read = { ...identity, databaseStamp, revision }
+    if (!this.isSessionSnapshotCurrent(read)) return undefined
+    if (!this.downgradeChecked.has(threadDir)) {
+      const recorded = await db.client.call('getInfoValue', threadDir, 'jsonFingerprint')
+      if (!this.isSessionSnapshotCurrent(read)) return undefined
+      // An older build can write these files while the transcript is loading without changing SQLite.
+      if (recorded && !sameFingerprint(legacyFingerprint(threadDir), JSON.parse(recorded) as FileStamp[])) return undefined
+    }
+    const stored = db.loadAt(revision)
+    const state = db.stateAt(revision)
+    if (!stored || !state) return undefined
+    this.downgradeChecked.add(threadDir)
+    this.loadedDirs.set(threadDir, id)
+    return {
+      ...read,
+      data: { ...stored, messageQueue: this.readMessageQueueFile(threadDir, id) },
+      work: { agents: state.agents as Agent[], tasks: state.tasks as Task[] }
+    }
+  }
+
+  /**
+   * Whether a snapshot still describes the thread: it is in the same place with the same lifecycle (not moved, archived,
+   * deleted or replaced), no save of it was made since, and its cached copy is where the snapshot read it.
+   */
+  isSessionSnapshotCurrent(snapshot: Pick<SessionSnapshot, 'threadId' | 'threadDir' | 'lifecycle' | 'databaseStamp' | 'revision'>): boolean {
+    const { threadId, threadDir } = snapshot
+    try {
+      if (!this.getThread(threadId) || this.getThreadDir(threadId) !== threadDir) return false
+      if (lifecycleIdentity(this.lifecycleStore.get(threadId)) !== snapshot.lifecycle) return false
+    } catch {
+      return false
+    }
+    if (backgroundSaveAt(threadDir) || this.backgroundSaves.has(threadDir)) return false
+    return ThreadDbStore.usesDb(threadDir) && threadDbStampOf(threadDir, { ignoreEmptyWal: true }) === snapshot.databaseStamp &&
+      this.threadDb().isCurrent(snapshot.revision)
   }
 
   private loadThreadDataFromDir(threadDir: string, id: string): ThreadData {
@@ -2298,6 +2453,138 @@ export class ThreadDataStore extends EventEmitter {
       this.saveThreadDataUnlocked(id, next)
       return next
     })
+  }
+
+  /** Background saves under way, by thread folder (`mutateThreadDataInBackground`): later ones wait for them. */
+  private readonly backgroundSaves = new Map<string, Promise<void>>()
+
+  /**
+   * `mutateThreadData` for a save nothing waits on (a streaming thread's timed save). The read worker is asked whether
+   * another writer moved the thread; then the thread's data lock is taken, the change worked out from the thread as it
+   * is then and sent to the database worker, and the event loop runs on while the worker commits it with the same
+   * durability (SQLite `synchronous=FULL`). The lock file stays held until the worker answered and memory took the
+   * result. Saves of one thread run in the order they were made.
+   *
+   * The save is registered from the moment it is made (`backgroundSaves.ts`): anything else in this process that takes
+   * a gate or a lock in the thread's folder (a save that waits, a queue change, a journal record, trash, archive and
+   * delete, an idle release, shutdown) first finishes it synchronously, so it runs after it exactly as before. A save
+   * not started yet is then made there, synchronously, as `mutateThreadData`. `skip`: asked when the save starts,
+   * whether it is still owed (a thread deleted or released meanwhile is not). The returned promise settles when the
+   * save is done and rejects with the error the synchronous save would have thrown. A thread still on JSON files is
+   * saved synchronously.
+   */
+  mutateThreadDataInBackground(id: string, mutator: (current: ThreadData) => ThreadDataPatch, options: { skip?: () => boolean } = {}): Promise<void> {
+    const threadDir = this.getThreadDir(id)
+    if (!ThreadDbStore.usesDb(threadDir)) {
+      if (!options.skip?.()) this.mutateThreadData(id, mutator)
+      return Promise.resolve()
+    }
+    let resolve!: () => void
+    let reject!: (error: Error) => void
+    const result = new Promise<void>((res, rej) => { resolve = res; reject = rej })
+    // Waiting, then sent (the worker is writing it), then done; or made synchronously by whoever needed it first.
+    let stage: 'waiting' | 'own' | 'sent' | 'done' = 'waiting'
+    let finishSent: (() => void) | undefined
+    const previous = backgroundSaveAt(threadDir)
+    const settle = (error?: unknown): void => {
+      stage = 'done'
+      unregisterBackgroundSave(threadDir, finish)
+      if (error === undefined) resolve()
+      else reject(error instanceof Error ? error : new Error(String(error)))
+    }
+    // Returns whether the save is done. A save whose own steps are running (they take gates and the lock in its
+    // folder, and find it here) is not; a later save then waits for it rather than going ahead of it.
+    const finish = (): boolean => {
+      if (stage === 'done') return true
+      if (stage === 'own') return false
+      if (previous && !previous()) return false
+      if (stage === 'sent') {
+        finishSent!()
+        return true
+      }
+      stage = 'own'
+      try {
+        if (!options.skip?.()) this.mutateThreadData(id, mutator)
+        settle()
+      } catch (error) {
+        settle(error)
+      }
+      return true
+    }
+    registerBackgroundSave(threadDir, finish)
+    void (async () => {
+      if (previous) await this.backgroundSaves.get(threadDir)
+      // Off the event loop: whether another writer moved the thread, so the save need not ask the busy write worker.
+      await this.threadDb().checkInBackground(threadDir).catch(() => undefined)
+      if (stage !== 'waiting') return
+      previous?.()
+      if (options.skip?.()) return settle()
+      stage = 'own'
+      let sent: Promise<SaveStats>
+      let release: () => void = () => undefined
+      let messagesSaved = false
+      let hasMessages = false
+      try {
+        withThreadLifecyclePath(threadDir, 'write', () => {
+          release = holdThreadDataMutationLock(threadDir)
+          this.checkForDowngradeWrites(threadDir, id)
+          const stored = this.threadDb().loadLazy(threadDir, { checked: true })
+          const queue = this.readMessageQueueFile(threadDir, id)
+          const current = Object.defineProperty(stored, 'messageQueue', { value: queue, enumerable: true }) as ThreadData
+          const patch = mutator(current)
+          const change: ThreadDataChange = {}
+          if (patch.messages !== undefined) change.messages = patch.messages
+          if (patch.agents !== undefined) change.agents = patch.agents
+          if (patch.tasks !== undefined) change.tasks = patch.tasks
+          if (patch.llmContext !== undefined) change.llmContext = patch.llmContext
+          if (patch.mousseAgentSessions !== undefined) change.mousseAgentSessions = patch.mousseAgentSessions
+          messagesSaved = change.messages !== undefined
+          hasMessages = patch.messages ? patch.messages.length > 0 : false
+          sent = this.threadDb().saveInBackground(threadDir, change)
+        })
+      } catch (error) {
+        release()
+        return settle(error)
+      }
+      // Takes the worker's answer (waiting for it when it has not come), does what the synchronous save does after
+      // writing, then gives the lock back, all before anything that waited on this save runs.
+      finishSent = () => {
+        if (stage === 'done') return
+        // Its own steps below take the gate and find the save here; they go on.
+        stage = 'own'
+        let saved: SaveStats | Error | undefined
+        try {
+          saved = this.threadDb().settleBackgroundSave(threadDir)
+          if (!(saved instanceof Error)) {
+            if (messagesSaved) this.noteIndexChange(id, threadDir)
+            // `meta.json` is read and written again: under the thread's lifecycle gate and still under its data lock,
+            // as in the synchronous save, so a rename by another process never lands between the read and the write.
+            // A thread fenced meanwhile (going to the trash) keeps its metadata as it is; the save is on disk.
+            try {
+              withThreadLifecyclePath(threadDir, 'write', () => {
+                this.touchAfterSave(threadDir, messagesSaved ? hasMessages : this.threadDb().messageCount(threadDir) > 0, { throttle: true })
+              })
+            } catch { /* see above */ }
+          }
+        } finally {
+          release()
+        }
+        if (saved instanceof Error) return settle(saved)
+        settle()
+      }
+      stage = 'sent'
+      await sent!.catch(() => undefined)
+      finishSent()
+    })().catch((error: unknown) => { if (stage !== 'done') settle(error) })
+    const tracked = result.catch(() => undefined)
+    this.backgroundSaves.set(threadDir, tracked)
+    void tracked.then(() => { if (this.backgroundSaves.get(threadDir) === tracked) this.backgroundSaves.delete(threadDir) })
+    return result
+  }
+
+  /** Finishes every background save under way, synchronously: before shutdown, or before the database client closes. */
+  finishBackgroundSaves(): void {
+    finishAllBackgroundSaves()
   }
 
   private queueJournal: QueueJournal | undefined
@@ -3063,7 +3350,7 @@ export class ThreadDataStore extends EventEmitter {
       // Skip pure empty drafts; startedAt may be backfilled above via ensureStartedAt.
       if (!thread.startedAt && isDefaultThreadName(thread.name)) continue
       const projectName = thread.projectId ? projectNameById.get(thread.projectId) : undefined
-      const base = { threadId: thread.id, threadName: thread.name, projectId: thread.projectId, projectName }
+      const base = { threadId: thread.id, threadName: thread.name, projectId: thread.projectId, projectName, ...(thread.archivedAt ? { archived: true as const } : {}) }
       if (thread.name.toLowerCase().includes(normalized)) titles.push({ ...base, matchType: 'thread', score: 0 })
       if (projectName && projectName.toLowerCase().includes(normalized)) titles.push({ ...base, matchType: 'project', score: 1 })
       candidates.push(thread)

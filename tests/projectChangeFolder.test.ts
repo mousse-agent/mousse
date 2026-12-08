@@ -9,7 +9,7 @@ const handlers = vi.hoisted(() => new Map<string, Handler>())
 const picked = vi.hoisted(() => ({ path: null as string | null, defaultPath: undefined as string | undefined }))
 
 vi.mock('electron', () => ({
-  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, on: () => undefined },
+  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
   BrowserWindow: { getAllWindows: () => [] },
   Notification: class {},
   app: { getPath: () => '', getVersion: () => '0.0.0', on: () => undefined },
@@ -28,10 +28,12 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
 import type { Project } from '../src/shared/types'
+import { ipcResult } from '../src/shared/ipcFailure'
 
 let root: string
 let home: string
@@ -43,7 +45,7 @@ const request = (method: string, params?: unknown): Promise<unknown> =>
 const inert = (base: object = {}): object => new Proxy(base, { get: (target, key) => key in target ? (target as Record<PropertyKey, unknown>)[key] : () => undefined })
 
 const changeFolder = (projectId: string, defaultPath?: string): Promise<unknown> =>
-  Promise.resolve(handlers.get('projects:changeFolder')!({ sender: { id: 1 } }, projectId, defaultPath))
+  Promise.resolve(handlers.get('projects:changeFolder')!({ sender: { id: 1 } }, projectId, defaultPath)).then(ipcResult)
 const saved = (): Project[] => JSON.parse(readFileSync(join(home, 'projects.json'), 'utf8')) as Project[]
 const folder = (name: string): string => {
   const path = join(root, name)
@@ -52,7 +54,7 @@ const folder = (name: string): string => {
 }
 
 beforeAll(() => {
-  registerGuiIpc({ guiMms: inert({ request, runWithSender: (_sender: unknown, run: () => unknown) => run() }), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, () => null)
+  registerGuiIpc({ guiMms: inert({ request, runWithSender: (_sender: unknown, run: () => unknown) => run() }), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 
 beforeEach(() => {

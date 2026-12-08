@@ -133,6 +133,8 @@ const MODE: Phrase = phrase('Changed the permission mode', 'changed the permissi
 const RULES: Phrase = phrase('Cleared "Always" rules', 'cleared "Always" rules', 'cleared "Always" rules {n} times')
 const PAUSE: Phrase = phrase('Resumed or cancelled a paused turn', 'resumed or cancelled a paused turn', 'resumed or cancelled {n} paused turns')
 const AGENTS: Phrase = phrase('Stopped subagents', 'stopped subagents', 'stopped subagents {n} times')
+/** Continue or Stop on a held chain of agent messages (`threads.chainHold`). */
+const CHAIN_HOLD: Phrase = phrase('Continued or stopped held agent messages', 'continued or stopped held agent messages', 'continued or stopped held agent messages {n} times')
 const TASKS: Phrase = phrase('Changed a task', 'changed a task', 'changed {n} tasks')
 const APPLET: Phrase = phrase('Saved an applet', 'saved an applet', 'saved {n} applets')
 const WORKFLOW: Phrase = phrase('Worked on a workflow run', 'worked on a workflow run', 'worked on workflow runs {n} times')
@@ -146,10 +148,13 @@ const UNDO: Phrase = phrase('Undid a turn', 'undid a turn', 'undid {n} turns')
 const REDO: Phrase = phrase('Redid a turn', 'redid a turn', 'redid {n} turns')
 const REVERT: Phrase = phrase('Reverted code', 'reverted code', 'reverted code {n} times')
 const CONTEXT: Phrase = phrase('Cleared or compacted a thread’s context', 'cleared or compacted a thread’s context', 'cleared or compacted a thread’s context {n} times')
+/** `/goal` and the goal marker's buttons: show, set, continue, stop or clear a thread's goal. */
+const GOAL: Phrase = phrase('Worked on a thread’s goal', 'worked on a thread’s goal', 'worked on thread goals {n} times')
 const HISTORY: Phrase = phrase('Changed the thread’s history', 'changed a thread’s history', 'changed a thread’s history {n} times')
 const WORKSPACE: Phrase = phrase('Restored a workspace', 'restored a workspace', 'restored a workspace {n} times')
 const OPERATION: Phrase = phrase('Handled a Git operation in progress', 'handled a Git operation in progress', 'handled Git operations in progress {n} times')
 const SAVE: Phrase = phrase('Saved a file', 'saved a file', 'saved {n} files')
+const PAGE_FILES: Phrase = phrase('Gave files to a page in a thread’s browser', 'gave files to a page in a thread’s browser', 'gave files to pages in a thread’s browser {n} times')
 const PUBLISH: Phrase = phrase('Published a thread’s changes', 'published a thread’s changes', 'published a thread’s changes {n} times')
 const STAGE: Phrase = phrase('Changed staged files', 'changed staged files', 'changed staged files {n} times')
 const DISCARD: Phrase = phrase('Discarded changes', 'discarded changes', 'discarded changes {n} times')
@@ -166,16 +171,28 @@ const PULL_REQUEST: Phrase = phrase('Worked on a pull request', 'worked on a pul
 const PR_THREAD: Phrase = phrase('Started a thread from a pull request', 'started a thread from a pull request', 'started {n} threads from pull requests')
 const TERMINAL: Phrase = phrase('Opened a terminal', 'opened a terminal', 'opened {n} terminals')
 const TERMINAL_KILL: Phrase = phrase('Closed a terminal', 'closed a terminal', 'closed {n} terminals')
+const BOT_TERMINAL: Phrase = phrase("Opened a terminal in a bot's folder", "opened a terminal in a bot's folder", "opened {n} terminals in bots' folders")
 const CREATE: Phrase = phrase('Created a thread', 'created a thread', 'created {n} threads')
 const PROJECT: Phrase = phrase('Changed a project', 'changed a project', 'changed projects {n} times')
+// Its own words: a new folder also trusts that repository's Git settings, so the owner can find it in the log.
+const PROJECT_FOLDER: Phrase = phrase('Changed a project’s folder', 'changed a project’s folder', 'changed projects’ folders {n} times')
+const TRUST_GIT: Phrase = phrase("Trusted a repository’s Git settings", "trusted a repository’s Git settings", "trusted repositories’ Git settings {n} times")
 const PROJECT_OPEN: Phrase = phrase('Opened a folder as a project', 'opened a folder as a project', 'opened {n} folders as projects')
 const CLONE: Phrase = phrase('Cloned a repository as a project', 'cloned a repository as a project', 'cloned {n} repositories as projects')
 const SOURCE_CONTROL: Phrase = phrase('Connected GitHub', 'connected GitHub', 'connected GitHub {n} times')
 const AUTOMATION: Phrase = phrase('Changed an automation', 'changed an automation', 'changed automations {n} times')
 const AUTOMATION_RUN: Phrase = phrase('Ran an automation', 'ran an automation', 'ran automations {n} times')
+const AUTOMATION_INBOX: Phrase = phrase('Resolved or tuned an automation’s runs', 'resolved or tuned an automation’s runs', 'resolved or tuned automation runs {n} times')
 const PROVIDER: Phrase = phrase('Changed a provider', 'changed a provider', 'changed providers {n} times')
 const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider's key", 'saved provider keys {n} times')
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
+// Settings → Devices of this computer, changed from another of the user's computers with Full control here.
+const DEVICE_ACCESS: Phrase = phrase('Changed what a device may do here', 'changed what a device may do here', 'changed what devices may do here {n} times')
+const DEVICE_BLOCK: Phrase = phrase('Blocked or unblocked a device', 'blocked or unblocked a device', 'blocked or unblocked devices {n} times')
+const DEVICE_REMOVE: Phrase = phrase('Removed a device', 'removed a device', 'removed {n} devices')
+const DEVICE_WORK: Phrase = phrase('Changed whether your other devices may work here', 'changed whether your other devices may work here', 'changed whether your other devices may work here {n} times')
+const SECRET_SHARE: Phrase = phrase('Shared secrets with a thread', 'shared secrets with a thread', 'shared secrets with threads {n} times')
+const SECRET_REVOKE: Phrase = phrase('Revoked shared secrets', 'revoked shared secrets', 'revoked shared secrets {n} times')
 const OTHER: Phrase = phrase('Made a change', 'made a change', 'made {n} other changes')
 
 /** A change that is a notice to the owner, not a thing to count. */
@@ -189,7 +206,8 @@ export const DEVICE_NOTICE_METHODS = [
   'editor.check',
   'editor.ask',
   'editor.ask.allowed',
-  'editor.ask.declined'
+  'editor.ask.declined',
+  'browser.open'
 ] as const
 
 const NOTICE_ROWS: Record<string, string> = {
@@ -202,7 +220,8 @@ const NOTICE_ROWS: Record<string, string> = {
   'editor.check': 'Checked an editor connection',
   'editor.ask': 'Asked to open its editor here',
   'editor.ask.allowed': 'Asked to open its editor here, and you allowed it',
-  'editor.ask.declined': 'Asked to open its editor here, and you said Not now'
+  'editor.ask.declined': 'Asked to open its editor here, and you said Not now',
+  'browser.open': 'Opened a server of this computer in its browser'
 }
 
 const PHRASES: Record<string, Phrase> = {
@@ -226,6 +245,7 @@ const PHRASES: Record<string, Phrase> = {
   'runs.cancelPause': PAUSE,
   'subagents.stopAll': AGENTS,
   'threads.stopBackground': AGENTS,
+  'threads.chainHold': CHAIN_HOLD,
   'agents.stop': AGENTS,
   'tasks.create': TASKS,
   'tasks.update': TASKS,
@@ -241,13 +261,17 @@ const PHRASES: Record<string, Phrase> = {
   'threads.archive': ORGANIZE,
   // Legacy name of `threads.archive`, from an older Mousse.
   'threads.settle': ORGANIZE,
+  // Dismissing the notice of an archive the thread's agent asked for that was kept.
+  'threads.dismissArchiveKept': ORGANIZE,
   'threads.delete': DELETE,
   'threads.regenerateTitle': RENAME,
   'threads.clearContext': CONTEXT,
   'threads.compact': CONTEXT,
   'threads.stopCompaction': CONTEXT,
+  'threads.goal': GOAL,
   'threads.setWorktreeEnabled': THREAD_SETTING,
   'threads.setExpiry': THREAD_SETTING,
+  'threads.setHidden': THREAD_SETTING,
   'thread.fork': FORK,
   'thread.mergeBack': MERGE_BACK,
   'actions.undoLatest': UNDO,
@@ -263,6 +287,8 @@ const PHRASES: Record<string, Phrase> = {
   'operations.abort': OPERATION,
   'operations.recover': OPERATION,
   'files.write': SAVE,
+  'files.save': SAVE,
+  'browser.view.files': PAGE_FILES,
   'publish.start': PUBLISH,
   'git.checkout': BRANCH,
   'git.commit': COMMIT,
@@ -294,10 +320,16 @@ const PHRASES: Record<string, Phrase> = {
   'pullRequests.watch': PULL_REQUEST,
   'pty.create': TERMINAL,
   'pty.kill': TERMINAL_KILL,
+  'pty.bot.create': BOT_TERMINAL,
+  'pty.bot.kill': TERMINAL_KILL,
   'threads.create': CREATE,
   'projects.rename': PROJECT,
   'projects.pin': PROJECT,
   'projects.remove': PROJECT,
+  'projects.setIcon': PROJECT,
+  'projects.setSettings': PROJECT,
+  'projects.setPath': PROJECT_FOLDER,
+  'projects.trustGitSettings': TRUST_GIT,
   'projects.open': PROJECT_OPEN,
   'sourceControl.clone': CLONE,
   'sourceControl.connect': SOURCE_CONTROL,
@@ -308,6 +340,12 @@ const PHRASES: Record<string, Phrase> = {
   'scheduled.resume': AUTOMATION,
   'scheduled.delete': AUTOMATION,
   'scheduled.run': AUTOMATION_RUN,
+  'automations.keep': AUTOMATION,
+  'automations.request.resend': AUTOMATION_RUN,
+  'automations.inbox.resolve': AUTOMATION_INBOX,
+  'automations.inbox.undo': AUTOMATION_INBOX,
+  'automations.inbox.calibrate': AUTOMATION_INBOX,
+  'automations.tuning.remove': AUTOMATION_INBOX,
   'providers.instances.add': PROVIDER,
   'providers.instances.remove': PROVIDER,
   'providers.instances.configure': PROVIDER,
@@ -316,17 +354,23 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.removeInstall': PROVIDER,
   'providers.instances.cancelInstall': PROVIDER,
   'providers.instances.update': PROVIDER,
-  'providers.instances.allowKnownProblem': PROVIDER,
   'providers.instances.refreshModels': PROVIDER,
   'providers.instances.refreshAllModels': PROVIDER,
   'providers.instances.setModelPrefs': PROVIDER,
+  'providers.instances.setModelRoute': PROVIDER,
   'providers.instances.setSecret': PROVIDER_KEY,
   'providers.local.connect': PROVIDER,
   'providers.local.setModel': PROVIDER,
   'providers.local.checkTools': PROVIDER,
   'providers.instances.signIn': PROVIDER_SIGN_IN,
   'providers.instances.respondSignIn': PROVIDER_SIGN_IN,
-  'providers.instances.signOut': PROVIDER_SIGN_IN
+  'providers.instances.signOut': PROVIDER_SIGN_IN,
+  'devices.policy': DEVICE_ACCESS,
+  'devices.block': DEVICE_BLOCK,
+  'devices.remove': DEVICE_REMOVE,
+  'devices.workOnThreads': DEVICE_WORK,
+  'secrets.share': SECRET_SHARE,
+  'secrets.shares.revoke': SECRET_REVOKE
 }
 
 /** Every method the owner audits as a change that has words of its own; the test checks it against the routed table. */
@@ -378,7 +422,8 @@ const EDITOR_REFUSALS: Record<string, string> = {
   host_untrusted: 'its SSH server could not be shown to be the system’s own',
   limit: 'too many editor connections',
   rate_limited: 'too many at once',
-  declined_recently: 'you said Not now a short while ago'
+  declined_recently: 'you said Not now a short while ago',
+  terminal_off: 'terminals are off for the device'
 }
 
 const CODE_WORDS: Record<string, string> = {
@@ -412,6 +457,10 @@ export function formatBytes(bytes: number): string {
 
 /** One row of the list, in plain words. A refusal says why it was refused, and a lost outcome says it may have happened. */
 export function describeActivityEntry(entry: Pick<DeviceActivityEntry, 'method' | 'kind' | 'outcome'>): string {
+  if (entry.kind === 'refused' && entry.method === 'browser.open') {
+    const why = EDITOR_REFUSALS[entry.outcome] ?? entry.outcome.replaceAll('_', ' ')
+    return `Tried to open a server of this computer in its browser (refused: ${why})`
+  }
   // A refused editor connection or ask says so; the same words as an open or an ask that went through would mislead.
   if (entry.kind === 'refused' && (entry.method === 'editor.open' || entry.method === 'editor.ask' || entry.method === 'editor.check')) {
     const why = EDITOR_REFUSALS[entry.outcome] ?? entry.outcome.replaceAll('_', ' ')

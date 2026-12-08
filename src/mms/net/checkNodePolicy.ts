@@ -5,7 +5,7 @@ import { accessPresetOf } from '../../shared/net/accessPresets'
 import type { RpcMethod } from './contracts'
 import type { NodePolicy } from './store/nodePolicy'
 
-/** The refusal of a device this computer lets view threads and chat with bots only. */
+/** The refusal of a device this computer lets view threads only (its bot level is separate). */
 export const workOff = (): NetError =>
   new NetError('forbidden', undefined, { details: { reason: 'work_off' } })
 
@@ -28,7 +28,9 @@ export function checkNodePolicy(
     )
   // Installing an update stops every turn and the service here: only a device the owner gave Full control, and has not
   // blocked, may ask, see a request's status or cancel it. Read on every call, so a change applies at once.
-  if (methodAccess(method.method) === 'update') {
+  // Changing this computer's Settings → Devices from another one is held to Full control the same way.
+  const access = methodAccess(method.method)
+  if (access === 'update' || access === 'devices_full') {
     if (policy.isBlocked(node)) throw new NetError('forbidden', undefined, { details: { reason: 'blocked' } })
     if (accessPresetOf(policy.get(node)) !== 'full')
       throw new NetError('forbidden', undefined, { details: { reason: 'full_control_needed' } })
@@ -40,7 +42,7 @@ export function checkNodePolicy(
     if (method.needsTerminal && !policy.get(node).terminal)
       throw new NetError('forbidden', undefined, { details: { reason: 'terminal_off' } })
   }
-  // "Work on threads from this device" off: the device views threads and chats with bots, and every call
-  // that would start, change or stop work is refused, in every family, a saved result's lookup included.
+  // "Work on threads from this device" off: the device views threads, and every call that would start, change or
+  // stop work is refused, in every family, a saved result's lookup included. Bot calls follow the bot level instead.
   if (needsWork(methodAccess(method.method)) && !policy.get(node).work) throw workOff()
 }

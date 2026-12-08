@@ -11,6 +11,7 @@ import {
   type Rollout,
   type RolloutRow
 } from '../../shared/updateRollout'
+import type { RemoteUpdateStep } from '../../shared/remoteUpdates'
 import { useAppStore } from '../stores/appStore'
 import { profileBound, readWhenIdleAfterBinding } from './readAfterBinding'
 import { ipcErrorLine } from './errorText'
@@ -39,7 +40,7 @@ const request = async <T>(method: (typeof ROLLOUT_METHODS)[keyof typeof ROLLOUT_
 /** The answer of a read or an action; a plan comes only with a read for a version, and is kept until the next one. */
 function receive(answer: { rollout?: unknown; plan?: unknown }, target?: string): void {
   const plan = target ? parseRolloutRows(answer.plan) : null
-  useRolloutStore.setState({ rollout: parseRollout(answer.rollout), ...(plan ? { plan, planFor: target } : {}) })
+  useRolloutStore.setState({ rollout: parseRollout(answer.rollout), error: undefined, ...(plan ? { plan, planFor: target } : {}) })
 }
 
 let reading: Promise<void> | undefined
@@ -97,22 +98,37 @@ export function consentedTurns(rollout: Pick<Rollout, 'rows'>): Record<string, n
   return Object.fromEntries(rollout.rows.filter((row) => row.via !== 'manual').map((row) => [row.node, row.runningTurns ?? 0]))
 }
 
-/** "Update everywhere · 3 computers": this computer when it needs the version, and each other one updated from here. */
-export function everywhereLabel(plan: readonly RolloutRow[]): string {
-  return `Update everywhere · ${computersCount(rolloutTargets(plan).length)}`
-}
-
 /** The row's name: this computer is called so. */
 export const rowName = (row: Pick<RolloutRow, 'node' | 'name'>): string => (row.node === SELF_NODE ? 'This computer' : row.name)
 
-/** A computer's state in a word or two; the reason goes in its tooltip. */
+const STEP_TEXT: Record<RemoteUpdateStep, string> = {
+  checking: 'Checking',
+  downloading: 'Downloading',
+  verifying: 'Verifying',
+  unpacking: 'Unpacking',
+  testing: 'Testing',
+  installing: 'Installing',
+  restarting: 'Restarting'
+}
+
+/** Why a computer failed, shown under it: the reason without the status word it repeats. */
+export function rowReason(row: RolloutRow): string | undefined {
+  if (row.phase !== 'failed' || !row.error || row.error === 'Cancelled') return undefined
+  return row.error
+}
+
+/** A computer's state in a word or two; the version change goes in its tooltip. */
 export function rowStatus(row: RolloutRow): string {
   switch (row.phase) {
     case 'downloading':
+      // A computer that installs itself says what it does; one that does not, or before its download, downloads.
+      if (row.step && row.step !== 'downloading') return STEP_TEXT[row.step]
       return row.percent !== undefined ? `Downloading ${row.percent}%` : 'Downloading'
     case 'ready':
       return 'Ready'
     case 'installing':
+      if (row.step === 'restarting') return 'Restarting'
+      if (row.step === 'installing') return 'Installing'
       return row.node === SELF_NODE ? 'Restarting' : 'Installing'
     case 'updated':
       return 'Updated'
@@ -140,7 +156,7 @@ export function rowTone(row: RolloutRow): RowTone {
 export { canRetryRow, isRowActive }
 
 /** The rollout as one line for the indicator. */
-export function rolloutSummary(rollout: Rollout): { status: 'downloading' | 'installing' | 'failed' | 'done'; label: string } {
+export function rolloutSummary(rollout: Rollout): { status: 'downloading' | 'installing' | 'failed' | 'available' | 'done'; label: string } {
   const targets = rolloutTargets(rollout.rows)
   if (rollout.rows.some(isRowActive)) {
     const installing = rollout.step !== 'preparing' || rollout.rows.some((row) => row.phase === 'installing')
@@ -149,6 +165,20 @@ export function rolloutSummary(rollout: Rollout): { status: 'downloading' | 'ins
   const bad = rollout.rows.filter((row) => row.phase === 'failed' || row.phase === 'unverified').length
   if (bad) return { status: 'failed', label: bad === 1 ? "1 computer didn't update" : `${bad} computers didn't update` }
   const updated = rollout.rows.filter((row) => row.phase === 'updated').length
+  const manual = rollout.rows.filter((row) => row.phase === 'manual').length
+  const offline = rollout.rows.filter((row) => row.phase === 'offline').length
+  const remaining = manual + offline
+  if (remaining > 0) {
+    const rest = manual && !offline ? `${manual} by hand` : offline && !manual ? `${offline} offline` : `${remaining} left`
+    const label = updated > 0
+      ? `${updated} updated · ${rest}`
+      : manual && !offline
+        ? `${computersCount(manual)} to update by hand`
+        : offline && !manual
+          ? `${computersCount(offline)} offline`
+          : `${computersCount(remaining)} left`
+    return { status: 'available', label }
+  }
   return { status: 'done', label: `${computersCount(updated)} updated` }
 }
 

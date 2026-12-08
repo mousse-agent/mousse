@@ -198,7 +198,7 @@ describe('words for the owner', () => {
 
 // -- The resolver, with the same model on two entries ------------------------------------------------------------
 
-const policy: RunPolicy = { mode: 'default', origin: 'bot', approvals: 'grants', tools: { allow: ['read'] }, authority: { kind: 'bot', digest: 'd1' } }
+const policy: RunPolicy = { origin: 'bot', approvals: 'grants', tools: { allow: ['read'] }, authority: { kind: 'bot', digest: 'd1' } }
 const catalog: ModelCatalog = {
   format: 1,
   revision: 2,
@@ -386,8 +386,8 @@ describe('the engine on rows', () => {
     // One pick on all work: the standing level picks the same row's model either way.
     f.bots.setOwnerSlots(botId, { light: MEDIUM, hard: MEDIUM })
     expect(f.bots.tools.setModel(botId, turn.activation.id, 'always', { depth: 'quick' })).toEqual({ changed: false })
-    // A run never switches its model.
-    expect(() => f.bots.tools.setModel(botId, workId, 'now', { pick: TALK })).toThrow(/owner/)
+    // A run switches its own model for the rest of the run.
+    expect(f.bots.tools.setModel(botId, workId, 'now', { pick: TALK })).toMatchObject({ changed: true })
   })
 
   it('use_model puts a pick, with its sign-in, on the rows the owner said; About then saves its own row over it, keeping the change', async () => {

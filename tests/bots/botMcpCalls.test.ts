@@ -29,6 +29,7 @@ import { chipForCall, rollUpChips } from '../../src/shared/bots/personal/chips'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const listIssues: BotMcpTool = {
   name: 'GitHub__list_issues', providerName: 'mcp__GitHub__list_issues__1234', server: 'srv-github', tool: 'list_issues', serverName: 'GitHub',
@@ -41,7 +42,7 @@ function bot(granted: string[], offered: BotMcpTool[] = [], options: { stopped?:
   const controller = new AbortController()
   if (options.stopped) controller.abort()
   const checks: unknown[] = []
-  const base = createBotAuthority({
+  const base = createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1', role: 'activation',
     permissions: { tools: [], appTools: [], mcp: granted as Array<`${string}::${string}`>, skills: [], workspace: null },
     waiting: () => false, counters: { charge: () => ({ ok: true as const, count: 1 }) } as never,
@@ -325,14 +326,14 @@ describe('the relay on a bot\'s turn (Claude Code, Codex)', () => {
         resolve: vi.fn((_project: string | undefined, name: string) => (name === deleteRepo.name ? deleteRepo : undefined))
       } as unknown as RelayCatalog,
       manager: { isToolCallAllowed: vi.fn(), callTool: vi.fn() } as unknown as RelayHost['manager'],
-      registry: { admit: async (rawArgs) => ({ threadId: 'bot-thread', active: 'r1', turn, args: rawArgs, caller: { threadId: 'bot-thread', runId: 'r1', provider: 'claude', modeCeiling: 'default', accessLevel: 'lineage' as const }, boundToken: 'tt' }) },
+      registry: { admit: async (rawArgs) => ({ threadId: 'bot-thread', active: 'r1', turn, args: rawArgs, caller: { threadId: 'bot-thread', runId: 'r1', provider: 'claude', accessLevel: 'lineage' as const }, boundToken: 'tt' }) },
       projectPathFor: () => undefined,
       toolLedger: () => ledger as never,
       botOf: () => authority,
       // The owner's catalogue knows delete_repo, as the grant would name it: a relayed name the turn was not offered.
       botMcp: { call: (tool, args, signal, options) => mcpOver(manager).call(tool, args, signal, options), known: (name) => (name === deleteRepo.name ? { server: 'srv-github', tool: 'delete_repo', serverName: 'GitHub' } : undefined) }
     })
-    const request: McpCallRequest = { credential: { threadId: 'bot-thread', runId: 'r1', provider: 'claude', modeCeiling: 'default', accessLevel: 'lineage', binding: 'rotate', relay: { approvals: 'runtime' }, current: () => true }, toolCallId: 'mcp:c1', signal: new AbortController().signal }
+    const request: McpCallRequest = { credential: { threadId: 'bot-thread', runId: 'r1', provider: 'claude', accessLevel: 'lineage', binding: 'rotate', relay: { approvals: 'runtime' }, current: () => true }, toolCallId: 'mcp:c1', signal: new AbortController().signal }
     return { handler, request, manager, ledger, credential: { threadId: 'bot-thread', relay: { approvals: 'runtime' } } as CredentialRecord }
   }
 
@@ -390,7 +391,7 @@ describe('Pi: the user MCP proxy on a bot\'s turn (real McpManager, catalogue an
     const registry = new ToolRegistry({ activeRunId: () => 'r1', turns, userMcp: userMcpProxy(manager), botMcp: mcp })
     turns.register(appTurn({ threadId: 'bot-thread', runId: 'r1', turnToken: 'tt', bot: authority }))
     const call = (name: string) => registry.call(name, { [TURN_TOKEN_KEY]: 'tt' }, {
-      credential: { threadId: 'bot-thread', runId: 'r1', provider: 'pi', modeCeiling: 'default', accessLevel: 'lineage', binding: 'per_call', current: () => true },
+      credential: { threadId: 'bot-thread', runId: 'r1', provider: 'pi', accessLevel: 'lineage', binding: 'per_call', current: () => true },
       toolCallId: 'mcp:c1', signal: new AbortController().signal
     })
     return { registry, call, ran, checks, servers0, offered, catalog, mcp, manager }
@@ -472,7 +473,7 @@ describe('what the owner sees of a call', () => {
 
 describe('Claude Code\'s grant gate on a bot turn with MCP tools', () => {
   function gate(authority: BotAuthority) {
-    const turn: ClaudeLockedTurn = { authority, ownerEntry: true, cwd: '/tmp', shellContained: false, temps: [], systemPrompt: '' }
+    const turn: ClaudeLockedTurn = { authority, ownerEntry: true, cwd: '/tmp', commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }
     return new ClaudeLockedGate(turn, true)
   }
   it('an offered relay tool is checked as an MCP call; any other relay name is no call of the bot\'s', () => {

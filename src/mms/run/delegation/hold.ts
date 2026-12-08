@@ -10,6 +10,7 @@ import {
   type InboxRecord,
   type RunRecord
 } from '../types'
+import { BOT_WORK_ROW_SQL } from './botWork'
 import { FOLLOW_UP_SOURCES } from './sources'
 
 /**
@@ -144,7 +145,8 @@ function hasInFlightDeliveryEffect(store: RunStore, threadId: string): boolean {
 /** The cheap inputs first; the provider's callback last. Each is a read of the current state. */
 export function childBusyInputs(store: RunStore, threadId: string): ChildBusyInputs {
   const runningOutboundDelegation = Boolean(
-    store.db.statement(`SELECT 1 FROM delegations WHERE parent_thread_id = ? AND status = 'running' LIMIT 1`).get(threadId)
+    // A bot's chat is not busy with its work: that is the bots' (`delegation/botWork.ts`).
+    store.db.statement(`SELECT 1 FROM delegations WHERE parent_thread_id = ? AND status = 'running' AND NOT ${BOT_WORK_ROW_SQL} LIMIT 1`).get(threadId)
   )
   const unconsumedInbox = actionableInbox(store, threadId)
   const inFlightEffects = hasInFlightDeliveryEffect(store, threadId)
@@ -191,15 +193,49 @@ export function isResultRun(run: RunRecord, ownRunId: string): boolean {
   return run.startedAt !== null || run.runId === ownRunId
 }
 
-/** The latest run of the thread whose result `delegation` publishes, or null. */
+/**
+ * The run whose result `delegation` publishes, or null: the latest result run of its own part of the thread, from its
+ * own run up to the next task's run. Fifteen tasks queued into one subagent each publish the answer to their own
+ * message, never the last one's. A task whose runs started subagents of their own keeps the thread's latest result run
+ * (issue #142): the turn that reads their results, after later tasks' runs, is how that task ends. So does a task
+ * whose thread was woken once the next task's run was made (`WAKE_SOURCES`): work it left running (a Claude
+ * background helper, a monitor, a background command) told the subagent it ended, and the turn that answers that
+ * notice, even one Claude folded into the next task's turn, is how the task ends.
+ */
 export function latestResultRun(store: RunStore, delegation: Pick<DelegationRecord, 'childThreadId' | 'childRunId'>): RunRecord | null {
-  return store.listRuns(delegation.childThreadId).find((run) => isResultRun(run, delegation.childRunId)) ?? null
+  const runs = store.listRuns(delegation.childThreadId)
+  const own = runs.find((run) => run.runId === delegation.childRunId)
+  const nextTask = own ? nextTaskOrdinal(store, delegation.childThreadId, own.ordinal) : undefined
+  const part = own && nextTask !== undefined ? runs.filter((run) => run.ordinal >= own.ordinal && run.ordinal < nextTask) : undefined
+  const wokenLater = nextTask !== undefined && runs.some((run) => run.ordinal > nextTask && WAKE_SOURCES.has(run.source))
+  const scope = part && !wokenLater && !startedSubagents(store, delegation.childThreadId, part) ? part : runs
+  return scope.find((run) => isResultRun(run, delegation.childRunId)) ?? null
+}
+
+/** Sources of the runs that answer a notice the subagent was woken for, whether the run happened or was folded into a live turn. */
+const WAKE_SOURCES: ReadonlySet<string> = new Set(['wake', 'provider-continuation'])
+
+/** The ordinal of the first run of `threadId` after `ordinal` that is a task's own run, if any. */
+function nextTaskOrdinal(store: RunStore, threadId: string, ordinal: number): number | undefined {
+  const row = store.db
+    .statement(
+      `SELECT MIN(r.ordinal) AS next FROM delegations d JOIN runs r ON r.run_id = d.child_run_id
+       WHERE d.child_thread_id = ? AND r.thread_id = ? AND r.ordinal > ?`
+    )
+    .get(threadId, threadId, ordinal)
+  return typeof row?.next === 'number' ? row.next : undefined
+}
+
+/** Whether any of `runs` (of `threadId`) delegated a task of its own. */
+function startedSubagents(store: RunStore, threadId: string, runs: readonly RunRecord[]): boolean {
+  const started = store.db.statement('SELECT 1 FROM delegations WHERE parent_thread_id = ? AND parent_run_id = ? LIMIT 1')
+  return runs.some((run) => Boolean(started.get(threadId, run.runId)))
 }
 
 /**
  * A run another thread's agent can wait on: a message an agent sent (`mcp`), or the run that continues
- * one (the resume after a usage-limit pause). Only these keep their final text outside a subagent: a
- * person's own turns, a remote send's and a schedule's, are not retained here.
+ * one (the resume after a usage-limit pause). Outside a subagent, only these and a person's send from another
+ * computer keep their final text (`recordRunResultText`): a person's turns here and a schedule's are not retained.
  */
 function waitableRun(store: RunStore, run: Pick<RunRecord, 'source' | 'outcome'>, depth = 0): boolean {
   if (run.source === 'mcp' || run.outcome?.sentByAgent) return true
@@ -217,20 +253,40 @@ function waitableRun(store: RunStore, run: Pick<RunRecord, 'source' | 'outcome'>
  */
 export function recordRunResultText(store: RunStore, run: RunRecord, text: string | undefined): void {
   if (!text?.trim()) return
+  let max = DELEGATION_RESULT_MAX_CHARS
   if (!waitableRun(store, run)) {
-    if (!RESULT_SOURCES.has(run.source)) return
-    const lineage = store.db
-      .statement(`SELECT 1 FROM thread_lineage WHERE thread_id = ? AND relationship = 'subagent'`)
-      .get(run.threadId)
-    if (!lineage) return
+    const subagent =
+      RESULT_SOURCES.has(run.source) &&
+      store.db.statement(`SELECT 1 FROM thread_lineage WHERE thread_id = ? AND relationship = 'subagent'`).get(run.threadId)
+    if (!subagent) {
+      // A person's message sent from another of the user's computers (`run.sent_from`): that computer may wait for its
+      // reply (`runs.wait`, as the command line's one-shot send does). A shorter copy is kept than a subagent's.
+      if (!sentFromAnotherComputer(store, run)) return
+      max = REMOTE_SEND_RESULT_MAX_CHARS
+    }
   }
   store.appendEvent({
     threadId: run.threadId,
     runId: run.runId,
     type: 'run.result',
     // A bot's subagent keeps its whole text: its work pages through it (`subagent_result` with `from`), never a cut copy.
-    payload: { runId: run.runId, text: botSubagentRun(store, run.runId) ? text : text.slice(0, DELEGATION_RESULT_MAX_CHARS) }
+    payload: { runId: run.runId, text: botSubagentRun(store, run.runId) ? text : text.slice(0, max) }
   })
+}
+
+/**
+ * How much of a remote send's final text is kept: more than another computer reads of it (`runs.wait` answers 4,000
+ * characters), so it can tell the reply was longer.
+ */
+export const REMOTE_SEND_RESULT_MAX_CHARS = 8_000
+
+/** Whether an authenticated routed send from another computer started the run (`run.sent_from`). */
+function sentFromAnotherComputer(store: RunStore, run: Pick<RunRecord, 'threadId' | 'runId'>): boolean {
+  return Boolean(
+    store.db
+      .statement("SELECT 1 FROM thread_events WHERE thread_id = ? AND run_id = ? AND type = 'run.sent_from' LIMIT 1")
+      .get(run.threadId, run.runId)
+  )
 }
 
 /** Whether the run is a bot subagent's turn (its delegation carries a bot). */
@@ -290,9 +346,9 @@ function deliveryFailureResult(row: InboxRecord, run: RunRecord | null): Delegat
 
 /**
  * Publishes the `running` delegations into `childThreadId` once the child is no longer busy, and
- * returns them. Every one publishes together, with the result of the child's latest conversational
- * run (`isResultRun`): its text, else its error, else `NO_FINAL_MESSAGE`, with the outcome of that
- * run. If a notice the child was waiting on could not be delivered (an exhausted row newer than the
+ * returns them. Every one publishes together, each with the result of its own latest conversational
+ * run (`latestResultRun`, `isResultRun`): its text, else its error, else `NO_FINAL_MESSAGE`, with the
+ * outcome of that run. If a notice the child was waiting on could not be delivered (an exhausted row newer than the
  * task), the task publishes `failed` with that error instead, so the parent hears. A cancelled
  * delegation is never published.
  *

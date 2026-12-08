@@ -165,9 +165,10 @@ provisioning profile, signing password, Apple API key, or built mobile package.
 
 ## Known external blockers and deferred gates
 
-- macOS builds are ad-hoc signed, not notarized, and get no in-app updates.
-  Signing and notarizing them needs a Developer ID Application certificate and
-  an App Store Connect API key in the repository secrets.
+- macOS builds are signed with Developer ID, notarized and update themselves
+  only while the repository secrets hold the Developer ID Application
+  certificate and the App Store Connect API key; without them they fall back to
+  ad-hoc signing and get no in-app updates.
 - An iOS native build cannot be verified on Windows/WSL; it requires a macOS
   runner with Xcode.
 - Site publication is deferred by the explicit no-push instruction.

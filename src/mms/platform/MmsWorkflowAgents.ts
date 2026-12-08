@@ -428,10 +428,13 @@ export class MmsWorkflowAgents {
     }
     settings.memory = { scope: 'thread' }
     settings.workspace = { mode: 'thread_worktree', permittedRoots: [] }
+    // What the runtime supports, as a new saved agent has it: scripts in the workspace. The browser stays off (a host
+    // without a browser runtime refuses the whole run); delegation at depth 0 and scripts off the network (the runtime
+    // refuses any other value).
     settings.browser = { mode: 'disabled', allowedDomains: [], traceRetention: 'none' }
     settings.delegation = { allowedChildDefinitionIds: [], maxConcurrentChildren: 0, maxDepth: 0 }
-    settings.script = { enabled: false, interpreters: [], executionMode: 'sandboxed', allowNetwork: false, allowFilesystem: false }
-    settings.approval = { askUser: true, policy: 'inherit', unattendedBehavior: 'pause' }
+    settings.script = { enabled: true, interpreters: [], executionMode: 'workspace', allowNetwork: false, allowFilesystem: true }
+    settings.approval = { askUser: true, policy: 'inherit', unattendedBehavior: 'skip' }
     settings.tools = { mode: 'inherit', allowlist: MOUSSE_BUILTIN_TOOLS.filter((tool) => tool.group !== 'devgui').map((tool) => tool.id) }
     settings.skills = { mode: 'inherit', selections: [] }
     settings.mcp = { mode: 'inherit', servers: [] }

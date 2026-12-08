@@ -2,14 +2,14 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { dirname, join } from 'node:path'
 import type { HarnessCaps } from '../../../../../shared/harness/types'
 import type { LocalModelFacts } from '../../../../../shared/localServers'
-import { hasContainmentEvidence, PI_RPC_EVIDENCE_ITEMS, PI_RPC_NO_SHELL_ITEMS, type ContainmentEvidence } from '../../../compatibility'
+import { hasContainmentEvidence, PI_RPC_EVIDENCE_ITEMS, PI_RPC_NO_SHELL_ITEMS, type ContainmentEvidence } from '../../../containmentEvidence'
 import type { DriverContext, DriverRuntime, LiveProcessHost } from '../../../driver'
 import { PiRpcEngine, type PiEngineCatalog, type PiMousseTool, type PiRpcEngineOptions } from '../../../pi/engine'
 import type { PiRuntimePaths } from '../../../pi/launch'
 import type { PiOAuthSource } from '../../../pi/oauthBroker'
 import { piShellPath } from '../../../pi/settings'
 import { instanceStateDir } from '../../../instances'
-import { piInstanceRuntime, type PiCredentials } from '../instance'
+import { piInstanceRuntime, type PiCredentials, type PiWorkerContext } from '../instance'
 
 /**
  * Pi's agent as its own process (PR 2 §4): every `pi:*` instance, except the retired providers
@@ -47,7 +47,6 @@ export const PI_RPC_CAPS: HarnessCaps = Object.freeze({
   historyInjection: 'prompt',
   mcp: true,
   childPolicy: 'enforced',
-  planMode: true,
   contextUsage: 'reported',
   toolControl: 'approval_only',
   autoPermissionMode: false,
@@ -64,7 +63,7 @@ export interface PiRpcEvidenceInput {
 }
 
 /**
- * What the evidence suite proved on this platform for this exact Pi version (`compatibility.ts`):
+ * What the evidence suite proved on this platform for this exact Pi version (`containmentEvidence.ts`):
  * every item, the contained shell included (`shell`); every item but the contained shell
  * (`no_shell`, a no-shell record); or nothing (`none`).
  */
@@ -161,7 +160,7 @@ export interface PiRpcDriverOptions {
   platform?: NodeJS.Platform
   evidence?: readonly ContainmentEvidence[]
   /** Test seams passed through to the engine. */
-  engine?: Partial<Pick<PiRpcEngineOptions, 'warmMs' | 'readyDeadlineMs' | 'commandDeadlineMs' | 'settings' | 'host' | 'adjustLaunch' | 'onCommand' | 'testEnv'>>
+  engine?: Partial<Pick<PiRpcEngineOptions, 'warmMs' | 'delegateWarmMs' | 'maxIdleSessions' | 'readyDeadlineMs' | 'commandDeadlineMs' | 'settings' | 'host' | 'adjustLaunch' | 'onCommand' | 'testEnv'>>
 }
 
 /** The evidence inputs of a profile's RPC options. */
@@ -175,7 +174,7 @@ export function piRpcEvidenceOf(options: PiRpcDriverOptions): PiRpcEvidenceInput
   return { platform: options.platform ?? process.platform, piVersion, ...(options.evidence ? { evidence: options.evidence } : {}) }
 }
 
-export function createRpcRuntime(context: DriverContext, providerId: string, label: string, credentials: () => PiCredentials | undefined, options: PiRpcDriverOptions): DriverRuntime {
+export function createRpcRuntime(context: DriverContext, providerId: string, label: string, credentials: () => PiCredentials | undefined, options: PiRpcDriverOptions, worker?: PiWorkerContext): DriverRuntime {
   const capabilities = piRpcCaps(piRpcEvidenceOf(options))
   const notice = engineNotice(context, label)
   const engine = new PiRpcEngine({
@@ -234,7 +233,7 @@ export function createRpcRuntime(context: DriverContext, providerId: string, lab
       return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
     }
   })
-  const base = piInstanceRuntime(context.instanceId, providerId, credentials, adapter)
+  const base = piInstanceRuntime(context.instanceId, providerId, credentials, adapter, worker)
   const credential = credentialChanges(engine, () => options.identity?.(providerId), Boolean(options.identity))
   return {
     ...base,

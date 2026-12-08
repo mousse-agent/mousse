@@ -5,6 +5,7 @@ import {
   itemStages, itemThreads, openItems, parseItemRef, parseJournalRef, type BotItem, type BotItemBy, type BotItemState
 } from '../../../shared/bots/personal/items'
 import type { BotJob } from '../../../shared/bots/personal/jobs'
+import { namesPromise, promiseParts, replyPromises } from '../../../shared/bots/personal/promises'
 import { threadLink } from '../../../shared/threadLink'
 import type { BotMemoryStore } from './BotMemoryStore'
 import { guardMemoryText } from './guard'
@@ -15,8 +16,12 @@ import { guardMemoryText } from './guard'
  * (`BotMemoryStore.forget`). No table of their own: an item is small, read whole, and never joined.
  */
 
-/** A chat row an item may point to: something the owner or the bot said in the chat. */
-const SOURCE_KINDS = new Set(['owner_msg', 'bot_msg', 'run_report'])
+/**
+ * A chat row an item may point to: something the owner or the bot said in the chat, or the row of another of the
+ * owner's own bots' message (`BotOwnerBotMark`), where an ask saved from it comes from.
+ */
+const SOURCE_KINDS = new Set(['owner_msg', 'bot_msg', 'ask', 'run_report'])
+const isSourceRow = (row: { kind: string; sourceKey: string }) => SOURCE_KINDS.has(row.kind) || (row.kind === 'notice' && row.sourceKey.startsWith('bm:bm_botmsg_'))
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 const sameText = (a: string, b: string) => oneLine(a).toLowerCase() === oneLine(b).toLowerCase()
@@ -65,7 +70,11 @@ export interface BotItemSave {
   /** The write is a tool result of the chat's own conversation, which so holds it already. */
   inConversation?: boolean
   /** Written by Mousse itself, not by a call of the bot. */
-  by?: Extract<BotItemBy, 'mousse' | 'digest'>
+  by?: Extract<BotItemBy, 'mousse' | 'digest' | 'promise'>
+  /** Set only by owner ask registration (which owns the item identity). */
+  ownerAsk?: string
+  /** A tool saving its own promise does not use an owner message as the source. */
+  ownPromise?: boolean
 }
 
 export type BotItemSaveResult =
@@ -116,7 +125,7 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
   if (input.source !== undefined) {
     source = parseJournalRef(input.source)
     const row = source === undefined ? undefined : store.journalRow(botId, source)
-    if (!row || row.redactedAt || !SOURCE_KINDS.has(row.kind)) return refuse(`${String(input.source)} is not a row of your chat. memory_search finds the message it came from; its ref looks like j123.`)
+    if (!row || row.redactedAt || !isSourceRow(row)) return refuse(`${String(input.source)} is not a row of your chat. memory_search finds the message it came from; its ref looks like j123.`)
   }
   return store.write((): BotItemSaveResult => {
     const all = botItems(store, botId)
@@ -128,16 +137,16 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
     let added = false
     if (input.id === undefined) {
       if (!text) return refuse('A new item needs its text: what was asked or promised, in one line.')
-      const same = all.find((entry) => !BOT_ITEM_CLOSED.has(entry.state) && sameText(entry.text, text))
+      const same = input.ownerAsk ? undefined : all.find((entry) => !BOT_ITEM_CLOSED.has(entry.state) && sameText(entry.text, text))
       if (same) return { item: same, added: false, open: openItems(all).length }
       if (all.length >= MAX_BOT_ITEMS) return refuse('The list is full. Tell your owner.')
       const next = Math.max(store.getState<number>(botId, BOT_ITEM_NEXT_KEY) ?? 0, ...all.map((entry) => Number(entry.id.slice(1)) || 0)) + 1
       const state = input.state ?? 'todo'
-      source ??= defaultSource(store, botId, input)
+      if (!input.ownPromise) source ??= defaultSource(store, botId, input)
       item = {
         id: `i${next}`, text, state, ...(note ? { note } : {}), ...(source !== undefined ? { source } : {}),
         links: links.slice(0, MAX_BOT_ITEM_LINKS), by, createdAt: at, updatedAt: at,
-        ...(BOT_ITEM_CLOSED.has(state) ? { closedAt: at } : {}), rev, ...conversation
+        ...(BOT_ITEM_CLOSED.has(state) ? { closedAt: at } : {}), ...(input.ownerAsk ? { ownerAsk: input.ownerAsk } : {}), rev, ...conversation
       }
       store.setState(botId, BOT_ITEM_NEXT_KEY, next)
       added = true
@@ -201,7 +210,7 @@ export function listBotItems(store: BotMemoryStore, botId: string, input: BotIte
  * With several candidates nothing is guessed: the bot links the thread itself.
  */
 export function linkHandoffs(store: BotMemoryStore, botId: string, activationId: string, jobs: readonly BotJob[]): void {
-  const handed = jobs.filter((job) => job.activationId === activationId && job.askedBy === 'owner' && job.state !== 'gone')
+  const handed = jobs.filter((job) => job.activationId === activationId && job.askedBy === 'owner' && job.state !== 'gone' && !job.ownerAsk)
   if (!handed.length) return
   store.write(() => {
     const source = defaultSource(store, botId, { lane: 'chat', activationId })
@@ -212,7 +221,7 @@ export function linkHandoffs(store: BotMemoryStore, botId: string, activationId:
       const link = threadLink(job.threadId)
       const near = all.filter((item) => item.activationId === activationId || (source !== undefined && item.source === source))
       // An item Mousse added for another thread of this turn is that thread's, not this one's.
-      const candidates = near.filter((item) => !(item.by === 'mousse' && itemThreads(item).length))
+      const candidates = near.filter((item) => !item.ownerAsk && !(item.by === 'mousse' && itemThreads(item).length))
       // Linked by Mousse outside the conversation: who wrote the item stays as it was, and the next turn is told.
       if (candidates.length === 1 && handed.length === 1) saveBotItem(store, botId, { id: candidates[0]!.id, links: [link], lane: 'run' })
       else if (!candidates.length) saveBotItem(store, botId, { text: oneLine(job.title).slice(0, MAX_BOT_ITEM_TEXT_CHARS) || 'Work handed to a thread', state: 'building', links: [link], ...(source !== undefined ? { source } : {}), lane: 'run', by: 'mousse' })
@@ -245,6 +254,66 @@ export function addUntrackedAsks(store: BotMemoryStore, botId: string, threads: 
         break
       }
     }
+  })
+  return added
+}
+
+/** How far the bot's replies were read for promises: the journal seq of the last one read. */
+export const PROMISES_READ_KEY = 'promises_read'
+/** Replies read in one pass; a longer backlog (a daemon that was down) is read on the next. */
+const PROMISE_REPLIES_PER_PASS = 50
+
+/**
+ * After a chat reply is posted (and before a chat turn reads the list): each reply since the last read is read for what it
+ * says the bot will still do (`replyPromises`). A promise no open item names becomes an item marked as from that reply
+ * (`by: 'promise'`, the reply as its source), which the next chat turn is told of with the other changes made outside
+ * its conversation, to reword, merge or drop. No model is called, and nothing is posted, so a check never starts another.
+ * A turn that handed work off speaks of that work: what it handed (`namedBy`, the job's title and request) names a
+ * promise as an item would, so the hand-off's own item (`linkHandoffs`) is not listed twice. An item the reply's own
+ * turn saved is the bot's wording of what it promised, and names it with a word in common. An item closed after the
+ * reply (done, or dropped by the owner) still names it: a late read never reopens it. A pass's items and its read mark
+ * move in one transaction, so a crash re-reads its replies or none of them. A
+ * promise the guard refuses (it reads like a secret or an instruction) or a full list skips is not retried: the mark
+ * moves on, so one bad reply never holds up the ones after it. The first pass starts at `activationId`'s turn (or the
+ * end of the journal), so replies from before this check existed are never read.
+ */
+export function trackReplyPromises(store: BotMemoryStore, botId: string, input: { activationId?: string; namedBy?: (activationId: string) => string[] } = {}): number {
+  let read = store.getState<number>(botId, PROMISES_READ_KEY)
+  if (read === undefined) {
+    const first = input.activationId ? store.db.statement('SELECT MIN(seq) AS seq FROM bot_journal WHERE bot_id = ? AND activation_id = ?').get(botId, input.activationId)?.seq : undefined
+    const start = typeof first === 'number' ? first - 1 : Number(store.db.statement('SELECT MAX(seq) AS seq FROM bot_journal WHERE bot_id = ?').get(botId)?.seq ?? 0)
+    store.write(() => store.setState(botId, PROMISES_READ_KEY, start))
+    read = start
+  }
+  // A dispatch's reply (`bm_<activation>_d<n>`), by its words as posted, also one that carries a permission card (`ask`):
+  // not a question's bubble, a service line, or the cards a journal row carries after the words.
+  const rows = store.db.statement(`SELECT j.seq AS seq, j.at AS at, j.activation_id AS activationId, m.id AS id, m.text AS text FROM bot_journal j JOIN bot_messages m ON m.id = substr(j.source_key, 4)
+    WHERE j.bot_id = ? AND j.seq > ? AND j.kind IN ('bot_msg', 'ask') AND j.who = 'bot' AND j.lane = 'chat' AND j.redacted_at IS NULL AND j.source_key GLOB 'bm:bm_*_d[0-9]*'
+    ORDER BY j.seq LIMIT ?`).all(botId, read, PROMISE_REPLIES_PER_PASS) as Array<{ seq: number; at: string; activationId: string | null; id: string; text: string }>
+  // The glob also takes a question's bubble of a turn whose id has "_d<digit>" in it: only a reply's id ends in one.
+  const replies = rows.filter((row) => /_d\d+$/.test(row.id))
+  const last = rows.length < PROMISE_REPLIES_PER_PASS
+    ? Number(store.db.statement('SELECT MAX(seq) AS seq FROM bot_journal WHERE bot_id = ?').get(botId)?.seq ?? read)
+    : rows[rows.length - 1]!.seq
+  let added = 0
+  store.write(() => {
+    // Read again inside the write: another pass may have read these replies meanwhile.
+    if ((store.getState<number>(botId, PROMISES_READ_KEY) ?? 0) !== read) return
+    for (const reply of replies) {
+      const handed = reply.activationId ? input.namedBy?.(reply.activationId) ?? [] : []
+      for (const promise of replyPromises(reply.text, MAX_BOT_ITEM_TEXT_CHARS)) {
+        // Open items, and those closed since the reply; a closed item's note tracks nothing.
+        const items = botItems(store, botId).filter((item) => !item.closedAt || item.closedAt > reply.at)
+        const ownTurn = (item: BotItem) => !item.closedAt && Boolean(reply.activationId) && item.activationId === reply.activationId
+        // Each piece of work the promise holds needs a name of its own; two items may name its two pieces.
+        const named = (part: string) => items.some((item) => namesPromise(item.closedAt ? item.text : `${item.text} ${item.note ?? ''}`, part, ownTurn(item))) ||
+          handed.some((text) => namesPromise(text, part))
+        if (promiseParts(promise.text).every(named)) continue
+        const result = saveBotItem(store, botId, { text: promise.text, state: promise.started ? 'building' : 'todo', source: reply.seq, lane: 'run', by: 'promise' })
+        if ('item' in result && result.added) added++
+      }
+    }
+    if (last > read!) store.setState(botId, PROMISES_READ_KEY, last)
   })
   return added
 }

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { BOT_ACTIVITY_MIN_INTERVAL_MS, BOT_ACTIVITY_SAME_CALL_MS, createBotActivitySink, type BotActivityEvent } from '../../src/mms/bots/activity/BotActivitySink'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { chipForCall, rollUpChips, type BotChipCall } from '../../src/shared/bots/personal/chips'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const ctx = { home: '/home/me', filesFolder: '/home/me/.mousse/profiles/p1/bots/files/b1', scratch: '/home/me/.mousse/profiles/p1/bots/scratch/a1' }
 const search = (query: string): BotChipCall => ({ tool: 'web_search', input: { query } })
@@ -35,7 +36,7 @@ describe('chipForCall: live chips, worded as attempts', () => {
   })
 
   it('shows none for escalate (its card is the chip); use_model shows the change without naming the model (#673)', () => {
-    expect(chipForCall('escalate', { permission: { tool: 'read' }, reason: 'x' }, ctx)).toBeNull()
+    expect(chipForCall('permission_ask', { permission: { tool: 'read' }, reason: 'x' }, ctx)).toBeNull()
     expect(chipForCall('use_model', { model: 'claude-opus-5-5', scope: 'now' }, ctx)).toEqual({ icon: 'think', text: 'switching models', live: true })
     expect(chipForCall('something_else', {}, ctx)).toBeNull()
   })
@@ -170,7 +171,7 @@ describe('rollUpChips: settled chips', () => {
       { tool: 'set_depth', input: { depth: 'deep', scope: 'now' }, result: { ok: true } },
       { tool: 'set_profile', input: { name: 'Inbox helper' }, result: { ok: true } },
       { tool: 'set_profile', input: { name: 'Inbox buddy' }, result: { ok: true } },
-      { tool: 'escalate', input: {} },
+      { tool: 'permission_ask', input: {} },
       { tool: 'use_model', input: { model: 'claude-opus-5-5' }, result: { ok: true, scope: 'now' } },
       { tool: 'use_model', input: { model: 'claude-opus-5-5', scope: 'always', for: 'work' }, result: { ok: true, scope: 'always', for: 'work' } },
       { tool: 'use_model', input: { model: 'grok' }, result: { ok: false, reason: 'not here' } }
@@ -296,7 +297,7 @@ describe('BotActivitySink', () => {
 
   it('observes an authority: allowed calls become live chips on any runtime', () => {
     const { activity, events } = sink()
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'a1',
       role: 'activation',
       permissions: { tools: ['web_search'], appTools: ['web_fetch'], mcp: [], skills: [], workspace: null },
@@ -314,7 +315,7 @@ describe('BotActivitySink', () => {
 
   it('carries the gate\'s `own` from the authority to the chips: Claude Code\'s saved output, read with no file access, settles to none', () => {
     const { activity } = sink()
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'a1',
       role: 'activation',
       permissions: { tools: ['read'], appTools: [], mcp: [], skills: [], workspace: null },

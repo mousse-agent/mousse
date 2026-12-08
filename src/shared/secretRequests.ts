@@ -58,9 +58,15 @@ export interface SecretEntryView {
   expiresAt?: string
   /** The thread that asked for it. */
   threadId?: string
+  /** Every thread that may use it by name: the one that asked, and any it was given to later (Use saved). */
+  threads?: string[]
   threadTitle?: string
   createdAt?: string
   lastUsedAt?: string
+  /** Given with `/secform`: the form it came from. */
+  shareId?: string
+  /** Deleted after its first use. */
+  singleUse?: boolean
 }
 
 /** What the person answered on a card. */
@@ -72,6 +78,9 @@ export type SecretAnswer =
 /** The daemon methods of this feature. A window of the computer that runs the thread calls them; nothing routes them. */
 export const SECRET_METHODS = [
   'secrets.keepPasted',
+  'secrets.share',
+  'secrets.shares.list',
+  'secrets.shares.revoke',
   'secrets.requests.list',
   'secrets.requests.answer',
   'secrets.requests.useSaved',

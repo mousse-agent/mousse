@@ -8,7 +8,7 @@ import { LocalMmsClient, MmsProtocolError } from '../src/mms/protocol/client'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { BROWSER_ATTACHED_V1_CAPABILITY } from '../src/shared/browser/connectionCommands'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../src/shared/browser/automation'
-import type { BrowserAccessState } from '../src/shared/browser/access'
+import type { BrowserTabRequests } from '../src/shared/browser/tabRequests'
 import {
   BROWSER_VIEWER_CAPABILITY,
   MAX_BROWSER_ATTACHMENTS_PER_CONNECTION,
@@ -182,8 +182,9 @@ describe('browser daemon composition', () => {
     // A thread agent asks the person nothing: a thread without a tab waits for the window to open one.
     const missingTabAbort = new AbortController()
     const missingTab = browser.dispatch({ ...context(h.alice.id, otherThread.id), signal: missingTabAbort.signal }, 'browser_open', {})
-    await vi.waitFor(() => expect(browser.accessStatus().tabRequests).toEqual([{ requestId: expect.any(String), threadId: otherThread.id }]))
-    expect(await alice.request<BrowserAccessState>('browser.access.status')).toMatchObject({ allowed: false, pending: [] })
+    await vi.waitFor(() => expect(browser.tabRequestState().tabRequests).toEqual([{ requestId: expect.any(String), threadId: otherThread.id }]))
+    // The window reads the same list to open the tab.
+    expect(await alice.request<BrowserTabRequests>('browser.tabRequests')).toEqual({ tabRequests: [{ requestId: expect.any(String), threadId: otherThread.id }] })
     missingTabAbort.abort()
     await expect(missingTab).resolves.toMatchObject({
       ok: false,
@@ -321,8 +322,8 @@ describe('browser daemon composition', () => {
     if (!replacementOpen.ok) throw new Error('replacement open failed')
     expect(replacementOpen.value.session!.id).not.toBe(sessionId)
 
-    // The group chats' browser consent is theirs alone: turning it off leaves a thread agent's tab working.
-    await reconnected.request('browser.access.set', { allowed: false })
+    // There is no browser consent to turn off: the old method is gone, and a thread agent's tab keeps working.
+    await expect(reconnected.request('browser.access.set', { allowed: false })).rejects.toBeDefined()
     const stillOpen = await browser.dispatch(context(h.alice.id, thread.id), 'browser_observe', { sessionId: replacementOpen.value.session!.id, includeScreenshot: false })
     expect(stillOpen.ok, stillOpen.ok ? '' : JSON.stringify(stillOpen)).toBe(true)
     expect(reconnectExecutor.calls.some((call) => call.method === 'session.close')).toBe(false)
@@ -340,7 +341,7 @@ describe('browser daemon composition', () => {
     expect(browser.selectedTarget(otherThread.id)).toEqual({ backend: 'electron-attached', uiTabId: 'window1:tab_live' })
     const asking = new AbortController()
     const reopening = browser.dispatch({ ...context(h.alice.id, thread.id), signal: asking.signal }, 'browser_open', {})
-    await vi.waitFor(() => expect(browser.accessStatus().tabRequests).toEqual([{ requestId: expect.any(String), threadId: thread.id }]))
+    await vi.waitFor(() => expect(browser.tabRequestState().tabRequests).toEqual([{ requestId: expect.any(String), threadId: thread.id }]))
     asking.abort()
     await expect(reopening).resolves.toMatchObject({ ok: false, error: { code: 'cancelled' } })
 
@@ -482,9 +483,8 @@ describe('browser daemon composition', () => {
     const execution = context(profileId, 'thread_1').execution
     const first = service.requestAccess(execution)
     const second = service.requestAccess(execution)
-    await vi.waitFor(() => expect(service.accessStatus().tabRequests).toEqual([{ requestId: expect.any(String), threadId: 'thread_1' }]))
-    // Nobody is asked: the group chats' consent stays off and has nothing pending.
-    expect(service.accessStatus()).toMatchObject({ allowed: false, pending: [] })
+    await vi.waitFor(() => expect(service.tabRequestState().tabRequests).toEqual([{ requestId: expect.any(String), threadId: 'thread_1' }]))
+
     const owner = { connectionId: 'conn_1', profileId, profileEpoch: 1 }
     // The window answers the request with a tab of the thread that asked.
     const registration = service.registerAttachment({ registrationId: randomUUID(), registrationEpoch: 1,
@@ -492,14 +492,14 @@ describe('browser daemon composition', () => {
     await expect(first).resolves.toBe('already-allowed')
     await expect(second).resolves.toBe('already-allowed')
     expect(service.selectedTarget('thread_1')).toEqual({ backend: 'electron-attached', uiTabId: 'new_tab' })
-    expect(service.accessStatus().tabRequests).toEqual([])
+    expect(service.tabRequestState().tabRequests).toEqual([])
     service.unregisterAttachment(registration, owner)
     service.revokeConnection(owner.connectionId)
     const waiting = service.requestAccess(execution)
-    await vi.waitFor(() => expect(service.accessStatus().tabRequests).toHaveLength(1))
+    await vi.waitFor(() => expect(service.tabRequestState().tabRequests).toHaveLength(1))
     clock = 30_000
     await expect(waiting).rejects.toMatchObject({ code: 'setup_required' })
-    expect(service.accessStatus().tabRequests).toEqual([])
+    expect(service.tabRequestState().tabRequests).toEqual([])
     await service.dispose()
     await artifacts.dispose()
   })

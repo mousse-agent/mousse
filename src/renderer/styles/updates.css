@@ -16,6 +16,10 @@
 .update-notes a { display: inline-block; margin-top: 2px; font-size: 12px; color: var(--ui-faint, var(--text-secondary)); text-decoration: underline dotted; }
 .update-notes a:hover { color: var(--text-primary); }
 .update-notes-more { margin: 8px 0 0; font-size: 12px; color: var(--ui-faint, var(--text-secondary)); }
+/* The update list's "Show N more" / "Show fewer": quiet text, like the GitHub link. */
+.update-notes-toggle { margin-top: 2px; padding: 0; font-size: 12px; color: var(--ui-faint, var(--text-secondary)); }
+.update-notes-toggle:hover,
+.update-notes-toggle:focus-visible { outline: none; color: var(--text-primary); }
 
 /* Failed update check, download or install in Settings, General. */
 .update-error {
@@ -44,5 +48,35 @@
 .rollout-row[data-tone='ok'] .rollout-row-status { color: var(--success); }
 .rollout-row[data-tone='bad'] .rollout-row-status { color: var(--danger); }
 .rollout-row[data-tone='warn'] .rollout-row-status { color: var(--warning); }
-.rollout-row[data-tone='muted'] { opacity: 0.6; }
 .rollout-error { color: var(--danger); }
+
+/* The restart prompt and Update everywhere's confirmation: one line or a few rows, buttons at the control height. */
+.update-prompt .modal { width: 420px; }
+.update-prompt-line { margin: 0; color: var(--text-secondary); }
+.update-prompt .rollout-rows:last-child { margin-bottom: 0; }
+.update-prompt .rollout-row-status { min-width: 0; }
+.update-everywhere .update-prompt-target {
+  color: var(--text-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.update-everywhere .rollout-rows { gap: var(--space-4, 4px); }
+.update-everywhere .rollout-row {
+  grid-template-columns: minmax(0, 1fr) fit-content(50%);
+  align-items: baseline;
+  padding-block: var(--space-8, 8px);
+}
+.update-everywhere .rollout-row-name { font-size: 13.5px; line-height: 1.45; overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.update-everywhere .rollout-row-status { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px var(--space-8, 8px); line-height: 1.45; }
+.update-everywhere .rollout-row-status [role='timer'] { white-space: nowrap; }
+.update-everywhere .update-prompt-line { font-size: 12.5px; }
+/* The control tokens live on page scopes; a dialog sits outside them, so each falls back to the same value. */
+.update-prompt .modal-footer .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--settings-control-h, 28px);
+  padding: 0 var(--space-12, 12px);
+  border-radius: var(--ui-control-radius);
+  font-size: var(--settings-fs-small, 12.5px);
+}

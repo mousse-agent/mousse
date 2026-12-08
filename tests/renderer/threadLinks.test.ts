@@ -29,6 +29,8 @@ const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
 const { parseThreadLink } = await import('../../src/shared/threadLink')
+const { botThreadReferenceRefusal } = await import('../../src/renderer/lib/threadReference')
+const { MOUSSE_REFERENCE_MIME } = await import('../../src/shared/chatReferences')
 
 const NOW = '2026-11-15T10:00:00.000Z'
 const thread = (id: string, name: string): Thread => ({ id, name, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1' }) as Thread
@@ -85,6 +87,28 @@ describe('a thread link in a bot\'s message', () => {
     act(() => root.render(createElement('div', null, createElement(BotChatView, { bot }), createElement(ToastHost))))
   }
 
+  it('opens the agent thread named above its message or relayed question; the report of the bot’s own work names none', async () => {
+    const source = { ...thread('t-fix', 'Fix the login page'), modelOverride: { llmProvider: 'codex', instanceId: 'codex', model: 'gpt-5', name: 'GPT-5' } } as Thread
+    useAppStore.setState({ threads: [source] })
+    fake.bots = [bot]
+    fake.chats.b1 = [
+      message(1, { id: 'work-report', kind: 'run_report', text: 'No new paid users.', fromThread: { threadId: source.id, title: 'Old title' } }),
+      message(2, { id: `bm_wake_threadmsg_${source.id}_act_1`, text: 'The tests passed.', fromThread: { threadId: source.id, title: 'Old title' } }),
+      message(3, { id: 'question', text: 'Which branch?', question: { questionId: 'q1', choices: [], other: true, status: 'open', thread: { threadId: source.id, title: source.name } } }),
+      message(4, { id: 'reply', text: 'Thanks.' })
+    ]
+    await act(async () => { await useBotsStore.getState().loadChat('b1') })
+    act(() => root.render(createElement(BotChatView, { bot })))
+    // The report shows in full as the bot's reply, with no thread above it; only the question names its thread.
+    expect(host.textContent).toContain('No new paid users.')
+    expect(links().map((link) => link.textContent)).toEqual([source.name])
+    await click(host.querySelector('.bot-exchange-line button[aria-expanded="false"]')!)
+    expect(links().map((link) => link.textContent)).toEqual([source.name, source.name])
+    expect(links()[0]?.querySelector('[data-provider-icon="openai"]')).toBeTruthy()
+    await click(links()[0]!)
+    expect(select).toHaveBeenCalledWith(source.id)
+  })
+
   it('reads as the thread\'s title, and a click opens the thread out of the bot\'s chat', async () => {
     await show('I started mousse://thread/t-fix and [the docs one](mousse://thread/t-docs). Not `mousse://thread/t-fix` in code.')
     expect(links().map((link) => [link.querySelector('.thread-chip-title')!.textContent, link.getAttribute('href')])).toEqual([
@@ -135,7 +159,10 @@ describe('a thread link in a bot\'s message', () => {
   })
 
   it('a deleted thread says so in its link, and a click says it again without opening anything', async () => {
+    // Not listed, and its service no longer has it.
+    installPreload(fake, { threads: { select, get: vi.fn(async () => null) } })
     await show('See <mousse://thread/t-gone>.')
+    await act(async () => {})
     const [link] = links()
     expect(said(link!)).toEqual(['A thread', 'That thread is no longer here.'])
     expect(link!.getAttribute('aria-label')).toBe('Thread, Deleted')
@@ -143,6 +170,223 @@ describe('a thread link in a bot\'s message', () => {
     await click(link!)
     expect(select).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain('That thread is no longer here.')
+  })
+
+  it.each([false, true])('opens a hidden worker with an engine-only profile (early click: %s)', async (earlyClick) => {
+    const self = 'nod_here0000000000000000000000'
+    const worker = thread('t-worker', 'Hidden worker')
+    const get = vi.fn(async (id: string) => id === worker.id ? worker : null)
+    const identity = Promise.withResolvers<unknown>()
+    installPreload(fake, { threads: { select, get }, platformRequest: { request: vi.fn(async (method: string) => {
+      if (method === 'net.status') return identity.promise
+      if (method === 'netEngine.status') return { on: true }
+      return { nodes: [{ node: DESK, name: 'Desk', self: false, state: 'closed' }] }
+    }) } })
+
+    await show(`Worker: mousse://thread/${self}:${worker.id}\n\nOther computer: mousse://thread/${DESK}:${worker.id}`)
+    if (earlyClick) {
+      await click(links()[0]!)
+      expect(get).not.toHaveBeenCalled()
+    }
+    await act(async () => identity.resolve({ enabled: false, self: { node: self }, features: { netBridge: false, netBridgeThreads: true } }))
+    expect(links()[0]!.textContent).toBe(worker.name)
+    if (!earlyClick) await click(links()[0]!)
+    expect(get).toHaveBeenCalledWith(worker.id)
+    expect(select).toHaveBeenCalledWith(worker.id)
+    select.mockClear()
+    await click(links()[1]!)
+    expect(document.body.textContent).toContain('Desk is not connected')
+    expect(select).not.toHaveBeenCalled()
+  })
+
+  describe('from a bot of another computer', () => {
+    const SELF = 'nod_here0000000000000000000000'
+    const mouskey = summary(`${DESK}:b2`, { name: 'Mouskey', lives: { node: DESK, name: 'Desk' } })
+    async function showRemote(chat: ReturnType<typeof message>[]) {
+      const here = { node: SELF, name: 'Laptop', caps: [], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: true, revoked: false, state: 'open' }
+      const request = vi.fn(async (method: string) => method === 'net.status'
+        ? { enabled: true, self: { node: SELF }, keystore: 'unlocked', features: { netBridge: true, netBridgeThreads: true } }
+        : { nodes: [here, { ...here, node: DESK, name: 'Desk', self: false }] })
+      installPreload(fake, { threads: { select }, platformRequest: { request } })
+      useAppStore.setState({ threads: [...useAppStore.getState().threads, { ...thread(`${DESK}:t-plan`, 'Plan the trip'), node: DESK }] })
+      fake.bots = [mouskey]
+      fake.chats[mouskey.id] = chat
+      await act(async () => { await useBotsStore.getState().loadChat(mouskey.id) })
+      act(() => root.render(createElement('div', null, createElement(BotChatView, { bot: mouskey }), createElement(ToastHost))))
+      await act(async () => {})
+    }
+    const titled = () => links().map((link) => [link.querySelector('.thread-chip-title')!.textContent, link.getAttribute('href')])
+
+    it('a plain link in its reply names the thread on its computer, and a click opens it there', async () => {
+      await showRemote([message(1, { text: 'I started mousse://thread/t-plan to check it.' })])
+      expect(titled()).toEqual([['Plan the trip', `mousse://thread/${DESK}:t-plan`]])
+      await click(links()[0]!)
+      expect(select).toHaveBeenCalledWith(`${DESK}:t-plan`)
+    })
+
+    it('a link it already named by a computer keeps it, this computer\'s too; the owner\'s own plain link stays a thread here', async () => {
+      await showRemote([
+        message(1, { author: 'owner', text: 'Look at mousse://thread/t-docs' }),
+        message(2, { text: `Read mousse://thread/${SELF}:t-fix and mousse://thread/${DESK}:t-plan.` })
+      ])
+      expect(titled()).toEqual([
+        ['Write the docs', 'mousse://thread/t-docs'],
+        ['Fix the login page', 'mousse://thread/t-fix'],
+        ['Plan the trip', `mousse://thread/${DESK}:t-plan`]
+      ])
+      await click(links()[1]!)
+      expect(select).toHaveBeenCalledWith('t-fix')
+    })
+
+    it('a plain link to a thread this window lists elsewhere names that thread, here or on a third computer', async () => {
+      const THIRD = 'nod_thrd0000000000000000000000'
+      useAppStore.setState({ threads: [...useAppStore.getState().threads, { ...thread(`${THIRD}:t-mini`, 'Tune the mini'), node: THIRD }] })
+      await showRemote([message(1, { text: 'See mousse://thread/t-fix, mousse://thread/t-mini and mousse://thread/t-plan.' })])
+      expect(titled()).toEqual([
+        ['Fix the login page', 'mousse://thread/t-fix'],
+        ['Tune the mini', `mousse://thread/${THIRD}:t-mini`],
+        ['Plan the trip', `mousse://thread/${DESK}:t-plan`]
+      ])
+      await click(links()[0]!)
+      expect(select).toHaveBeenLastCalledWith('t-fix')
+      await click(links()[1]!)
+      expect(select).toHaveBeenLastCalledWith(`${THIRD}:t-mini`)
+    })
+
+    it('a step\'s Open shows the thread on its computer', async () => {
+      await showRemote([message(1, { text: 'Started it.', chips: [{ icon: 'thread', text: 'messaged thread', thread: 't-plan' }] })])
+      await click(host.querySelector('.bot-worked')!)
+      await click(host.querySelector('.bot-step-open')!)
+      expect(select).toHaveBeenCalledWith(`${DESK}:t-plan`)
+    })
+
+    describe('its composer', () => {
+      const box = () => host.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
+      const dropThread = async (threadId: string, title: string) => {
+        const data = JSON.stringify({ id: `thread:${threadId}`, kind: 'thread', title, threadId })
+        const event = new Event('drop', { bubbles: true, cancelable: true })
+        Object.defineProperty(event, 'dataTransfer', { value: { types: [MOUSSE_REFERENCE_MIME, 'text/plain'], files: [], getData: (type: string) => (type === MOUSSE_REFERENCE_MIME ? data : type === 'text/plain' ? title : '') } })
+        await act(async () => { box().dispatchEvent(event) })
+        await act(async () => {})
+        return event
+      }
+      const sent = () => fake.calls.filter(([name]) => name === 'send').at(-1)?.[2]
+
+      it('takes a dropped sidebar thread as its chip, sent as a link that names this computer', async () => {
+        await showRemote([])
+        const event = await dropThread('t-fix', 'Fix the login page')
+        expect(event.defaultPrevented).toBe(true)
+        expect([...host.querySelectorAll('.composer-thread-chip')].map((chip) => chip.textContent!.replace(/[\s⁠⁨⁩]+/g, ' ').trim())).toEqual(['Fix the login page'])
+        const send = [...host.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.getAttribute('aria-label') === 'Send message')!
+        await click(send)
+        expect(sent()).toBe(`mousse://thread/${SELF}:t-fix`)
+      })
+
+      it('refuses a dropped private thread and says why', async () => {
+        useAppStore.setState({ threads: [...useAppStore.getState().threads, { ...thread('t-secret', 'Secret plans'), localOnly: true } as Thread] })
+        await showRemote([])
+        await dropThread('t-secret', 'Secret plans')
+        expect(box().value).toBe('')
+        expect(host.textContent).toContain('“Secret plans” is private: bots can\'t read private threads.')
+      })
+    })
+  })
+})
+
+describe('a thread link to a thread the window does not list', () => {
+  const render = (content: string) => act(() => root.render(createElement('div', null, createElement(Markdown, { content }), createElement(ToastHost))))
+
+  it('asks its service: a thread it still has reads and opens as a listed one', async () => {
+    const get = vi.fn(async (id: string) => (id === 't-new' ? thread('t-new', 'Check hole punching') : null))
+    installPreload(fake, { threads: { select, get } })
+    render('Started mousse://thread/t-new.')
+    await act(async () => {})
+    const [link] = links()
+    expect(link!.textContent).toBe('Check hole punching')
+    expect(link!.getAttribute('aria-label')).toBe('Open thread Check hole punching')
+    await click(link!)
+    expect(select).toHaveBeenCalledWith('t-new')
+    expect(useAppStore.getState().threads.some((entry) => entry.id === 't-new')).toBe(true)
+  })
+
+  it('one its service cannot read now is neither deleted nor refused, and a click says it can\'t be reached', async () => {
+    installPreload(fake, { threads: { select, get: vi.fn(async () => { throw new Error('offline') }) } })
+    render('Started [the check](mousse://thread/t-far).')
+    await act(async () => {})
+    const [link] = links()
+    expect(link!.getAttribute('aria-label')).toBe('Open thread the check')
+    expect(link!.getAttribute('aria-disabled')).toBeNull()
+    expect(link!.getAttribute('title')).toBe('This thread can’t be reached now. Click to try again.')
+    await click(link!)
+    expect(select).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('This thread can’t be reached now. Try again in a moment.')
+  })
+
+  /** Each `threads.get` waits until the test answers it. */
+  function heldReads() {
+    const reads: Array<{ id: string; answer: (thread: Thread | null) => void }> = []
+    const get = vi.fn((id: string) => new Promise<Thread | null>((resolve) => { reads.push({ id, answer: resolve }) }))
+    return { reads, get }
+  }
+
+  it('a read that answers after the profile changed opens nothing, adds nothing, and names nothing there', async () => {
+    const { reads, get } = heldReads()
+    installPreload(fake, { threads: { select, get } })
+    useAppStore.setState({ profileId: 'home' })
+    render('Started [the check](mousse://thread/t-late).')
+    await act(async () => {})
+    await click(links()[0]!)
+    // The chip's read and the click's share one read in this profile.
+    expect(reads).toHaveLength(1)
+    act(() => useAppStore.setState({ profileId: 'work', threads: [] }))
+    await act(async () => {})
+    // The other profile asks for itself.
+    expect(reads).toHaveLength(2)
+    await act(async () => { reads[0]!.answer(thread('t-late', 'Home profile thread')) })
+    await act(async () => {})
+    expect(select).not.toHaveBeenCalled()
+    expect(useAppStore.getState().threads).toEqual([])
+    expect(links()[0]!.textContent).toBe('the check')
+    expect(links()[0]!.getAttribute('aria-label')).toBe('Open thread the check')
+    await act(async () => { reads[1]!.answer(null) })
+  })
+
+  it('a read that answers after a newer link was clicked, or the window moved on, opens nothing', async () => {
+    const { reads, get } = heldReads()
+    installPreload(fake, { threads: { select, get } })
+    render('[late](mousse://thread/t-late) and [docs](mousse://thread/t-docs)')
+    await act(async () => {})
+    await click(links()[0]!)
+    await click(links()[1]!)
+    expect(select).toHaveBeenCalledWith('t-docs')
+    await act(async () => { reads[0]!.answer(thread('t-late', 'Late thread')) })
+    await act(async () => {})
+    expect(select.mock.calls).toEqual([['t-docs']])
+    // The same click, then another thread shown before the answer.
+    await click(links()[0]!)
+    act(() => useAppStore.setState({ activeThreadId: 't-fix' }))
+    await act(async () => { reads[1]!.answer(thread('t-late', 'Late thread')) })
+    await act(async () => {})
+    expect(select).not.toHaveBeenCalledWith('t-late')
+  })
+})
+
+describe('a live thread link whose thread then fails to open', () => {
+  const render = (content: string) => act(() => root.render(createElement('div', null, createElement(Markdown, { content }), createElement(ToastHost))))
+  const refused = vi.fn(async () => { throw new Error('Desk did not answer') })
+
+  it.each([
+    ['its service could not be asked', async () => { throw new Error('offline') }, 'This thread can’t be reached now. Try again in a moment.'],
+    ['its service says it no longer has it', async () => null, 'That thread is no longer here.']
+  ])('says gone only when its service says so: %s', async (_case, get, said) => {
+    installPreload(fake, { threads: { select: refused, get: vi.fn(get) } })
+    useAppStore.setState({ threads: [{ ...thread(`${DESK}:t-plan`, 'Plan the trip'), node: DESK }] })
+    render(`mousse://thread/${DESK}:t-plan`)
+    await click(links()[0]!)
+    await act(async () => {})
+    expect(refused).toHaveBeenCalledWith(`${DESK}:t-plan`)
+    expect(document.body.textContent).toContain(said)
+    if (said !== 'That thread is no longer here.') expect(document.body.textContent).not.toContain('That thread is no longer here.')
   })
 })
 
@@ -182,6 +426,36 @@ describe('a thread link in a thread\'s reply', () => {
     expect(writeText).toHaveBeenCalledWith('mousse://thread/t-docs')
     expect(document.querySelector('[role="menu"]')).toBeNull()
     expect(select).not.toHaveBeenCalled()
+  })
+
+  it('on a computer with another of the user\'s computers, Copy reference names this computer, and that link is the same thread here', async () => {
+    const SELF = 'nod_here0000000000000000000000'
+    const here = { node: SELF, name: 'Laptop', caps: [], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: true, revoked: false, state: 'open' }
+    const request = vi.fn(async (method: string) => method === 'net.status'
+      ? { enabled: true, self: { node: SELF }, keystore: 'unlocked', features: { netBridge: true, netBridgeThreads: true } }
+      : { nodes: [here, { ...here, node: DESK, name: 'Desk', self: false }] })
+    installPreload(fake, { threads: { select }, platformRequest: { request } })
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const copy = async () => {
+      render('Done, see mousse://thread/t-docs.')
+      act(() => { links()[0]!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
+      await click(document.querySelector('[role="menuitem"]')!)
+      return writeText.mock.calls.at(-1)?.[0]
+    }
+    // A phone is no computer to paste into: the link stays plain.
+    useComputersStore.setState({ devices: [here, { ...here, node: 'nod_phone000000000000000000000', name: 'Phone', kind: 'phone', self: false }] as never })
+    expect(await copy()).toBe('mousse://thread/t-docs')
+    // A computer paired one way (this one never calls it, it reads this one's threads) is one.
+    useComputersStore.setState({ devices: [here, { ...here, node: DESK, name: 'Desk', self: false, computerStatus: { kind: 'not_used' } }] as never })
+    expect(await copy()).toBe(`mousse://thread/${SELF}:t-docs`)
+    // Pasted back here, it reads and opens as the thread here; a private one is still kept out of a bot's chat.
+    render(`Back: mousse://thread/${SELF}:t-docs`)
+    expect(links()[0]!.textContent).toBe('Write the docs')
+    await click(links()[0]!)
+    expect(select).toHaveBeenCalledWith('t-docs')
+    useAppStore.setState({ threads: [...useAppStore.getState().threads, { ...thread('t-secret', 'Payroll'), localOnly: true } as Thread] })
+    expect(botThreadReferenceRefusal(`${SELF}:t-secret`)).toContain('private')
   })
 
   it('Shift+F10 opens the menu from the keyboard, and Escape closes it with focus back on the link', () => {
@@ -246,6 +520,19 @@ describe('a thread link in a thread\'s reply', () => {
       expect(links()[0]!.textContent).toBe('Plan the trip')
       await click(links()[0]!)
       expect(select).toHaveBeenCalledWith(remote)
+    })
+
+    it('naming this computer, as another computer writes it, is the thread here', async () => {
+      const SELF = 'nod_here0000000000000000000000'
+      const here = { ...device('open'), node: SELF, name: 'Laptop', self: true }
+      installPreload(fake, { threads: { select }, platformRequest: { request: vi.fn(async (method: string) => method === 'net.status'
+        ? { enabled: true, self: { node: SELF }, keystore: 'unlocked', features: { netBridge: true, netBridgeThreads: true } }
+        : { nodes: [here, device('open')] }) } })
+      render(`Moved to mousse://thread/${SELF}:t-fix`)
+      await act(async () => {})
+      expect(links()[0]!.textContent).toBe('Fix the login page')
+      await click(links()[0]!)
+      expect(select).toHaveBeenCalledWith('t-fix')
     })
 
     it('says its computer is offline, or not sharing, from what the window already holds', async () => {

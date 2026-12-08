@@ -80,7 +80,7 @@ describe('a secret given through the card', () => {
     }
     const [request, run] = secretTools({ secrets: () => host } as unknown as AppToolHost)
     const ctx = (threadId: string, cwd?: string): ToolCallContext => ({
-      caller: { threadId, runId: 'r', provider: 'pi', modeCeiling: 'default', accessLevel: 'manage' },
+      caller: { threadId, runId: 'r', provider: 'pi', accessLevel: 'manage' },
       turn: { threadId, runId: 'r', modeFacts: { readOnly: false, agent: true, build: false }, ...(cwd ? { projectPath: cwd } : {}) } as never,
       toolCallId: 'c',
       signal: new AbortController().signal,
@@ -259,7 +259,12 @@ describe('a secret given through the card', () => {
     expect((await asked).text).toContain('API_TOKEN')
     expect((await asked).text).not.toContain(VALUE)
 
-    const ran = await runTool({ command: 'printf "%s|" "$API_TOKEN"; cat "$API_TOKEN_FILE"; printf "|%s" "$API_TOKEN_FILE"', secrets: [{ name: 'API_TOKEN' }, { name: 'API_TOKEN', as: 'file' }] }, threadId, home)
+    // The command runs in cmd on Windows, which has no printf, od or base64: there Node prints the same output from the
+    // same variable and file.
+    const node = (script: string): string => `"${process.execPath}" -e "${script}"`
+    const ran = await runTool({ command: process.platform === 'win32'
+      ? node("const v=process.env.API_TOKEN,f=process.env.API_TOKEN_FILE;process.stdout.write(v+'|'+require('fs').readFileSync(f,'utf8')+'|'+f)")
+      : 'printf "%s|" "$API_TOKEN"; cat "$API_TOKEN_FILE"; printf "|%s" "$API_TOKEN_FILE"', secrets: [{ name: 'API_TOKEN' }, { name: 'API_TOKEN', as: 'file' }] }, threadId, home)
     expect(ran.isError).toBeUndefined()
     expect(ran.text).toContain('[secret API_TOKEN hidden]|[secret API_TOKEN hidden]|')
     expect(ran.text).not.toContain(VALUE)
@@ -269,7 +274,9 @@ describe('a secret given through the card', () => {
     expect(vault.list()[0]).toMatchObject({ name: 'API_TOKEN', keep: 'thread', threadId, lastUsedAt: expect.any(String) })
 
     // Forms a command prints without meaning to: hex, and HTTP Basic (base64 of user:password) in a verbose header.
-    const encoded = await runTool({ command: 'printf "%s" "$API_TOKEN" | od -An -tx1 | tr -d " \\n"; echo; printf "> Authorization: Basic %s\\n" "$(printf "me:%s" "$API_TOKEN" | base64)"', secrets: [{ name: 'API_TOKEN' }] }, threadId, home)
+    const encoded = await runTool({ command: process.platform === 'win32'
+      ? node("const v=process.env.API_TOKEN;process.stdout.write(Buffer.from(v).toString('hex')+'\\n> Authorization: Basic '+Buffer.from('me:'+v).toString('base64')+'\\n')")
+      : 'printf "%s" "$API_TOKEN" | od -An -tx1 | tr -d " \\n"; echo; printf "> Authorization: Basic %s\\n" "$(printf "me:%s" "$API_TOKEN" | base64)"', secrets: [{ name: 'API_TOKEN' }] }, threadId, home)
     expect(encoded.text).toContain('[secret API_TOKEN hidden]')
     expect(encoded.text).toContain('> Authorization: Basic [hidden]')
     expect(encoded.text).not.toContain(Buffer.from(VALUE).toString('hex'))

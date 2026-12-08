@@ -81,7 +81,7 @@ async function joinLink(
       true
     )
   )
-  const code = owner.mms.netEngine.status().links?.find((one) => one.invitation === link.invitation)?.code
+  const code = owner.mms.netEngine.pairing().inviteShare(link.invitation).code
   await caller.dispatch('netEngine.join.code', { invitation: link.invitation, code }, true)
   return joined
 }
@@ -98,6 +98,66 @@ describe('pairing one way', () => {
   fabric.network.minor = 2
   fabric.network.features = [...ALL_FEATURES]
   afterAll(() => fabric.close(), 60_000)
+
+  it.each([true, false])('recognizes a phone hello and applies the bot choice %s only once', async (enabled) => {
+    const owner = await computer(fabric, `phone-owner-${enabled}`)
+    const caller = await computer(fabric, `phone-caller-${enabled}`)
+    const bots = owner.mms.personalBots!
+    vi.spyOn(bots, 'enqueueChat').mockResolvedValue(undefined as never)
+    for (const name of ['One', 'Two']) {
+      await bots.service.create({
+        look: { colour: 'teal', accessory: 'cap' },
+        name,
+        description: name,
+        clientRequestId: `phone-bot-${name}`
+      })
+    }
+    const ids = bots.botIds()
+    expect(ids.length).toBeGreaterThanOrEqual(2)
+    const hello = vi.spyOn(EngineClient.prototype, 'hello').mockImplementation(async function (this: EngineClient, name) {
+      const reply = await (this as unknown as { exchange: (...args: unknown[]) => Promise<{ header: Record<string, unknown> }> }).exchange(
+        'mousse.hello',
+        { t: 'hello', proto: 1, name, deviceKind: 'phone', features: ['one-way', 'access-ask'] },
+        [],
+        { deadlineMs: 10_000, until: 'hello', keepOpen: true }
+      )
+      return { name: String(reply.header.name ?? ''), features: [] }
+    })
+    try {
+      const { node: host } = await joinOneWay(owner, caller)
+      await fabric.connect(caller, host)
+      const node = rowFor(owner, caller)!.localId
+      const client = caller.mms.netEngine.client(host)
+      const call = (method: string, params: unknown) => client.rpc(method, params, { id: newId('rpc'), deadlineMs: 10_000 })
+      expect(device(owner, node)).toMatchObject({ direction: 'in', deviceKind: 'phone', phoneBotsPending: true })
+      expect(device(owner, node)?.other).toBeUndefined()
+      expect(owner.mms.peers.computers()?.map((computer) => computer.node)).not.toContain(node)
+      expect((await owner.mms.peers.nodes()).nodes.find((row) => row.node === node)?.kind).toBe('phone')
+      await expect(client.pairback({ routes: [] }, 5_000)).rejects.toMatchObject({ code: 'bad_request' })
+      await expect(call('bridge.bots.open', {})).rejects.toMatchObject({ details: { reason: 'bots_off' } })
+      await owner.dispatch('netEngine.phoneBots.set', { node, yes: enabled }, true)
+      for (const id of ids) {
+        const access = owner.mms.botDeviceAccess.get(id).access
+        expect(access.mode === 'chosen' && access.nodes.includes(node)).toBe(enabled)
+      }
+      if (enabled) {
+        await expect(call('bridge.bot.open', { botId: ids[0] })).resolves.toMatchObject({ kind: 'bot' })
+        owner.mms.botDeviceAccess.set(ids[0]!, { mode: 'this_computer' })
+      }
+      await expect(call('bridge.bot.open', { botId: ids[0] })).rejects.toMatchObject({
+        code: 'stream_unknown',
+        details: { reason: 'bot_unavailable' }
+      })
+      await expect(owner.dispatch('netEngine.phoneBots.set', { node, yes: true }, true)).rejects.toThrow()
+      await fabric.restartEngine(owner)
+      expect(device(owner, node)).toMatchObject({ direction: 'in', deviceKind: 'phone' })
+      expect(device(owner, node)?.phoneBotsPending).toBeUndefined()
+      expect(owner.mms.botDeviceAccess.get(ids[0]!).access).toEqual({ mode: 'this_computer' })
+      expect(sent(owner, 'peer.add')).toEqual([])
+    } finally {
+      hello.mockRestore()
+    }
+  }, 60_000)
 
   it('finishes with no grant back and no pairback: the joiner uses the host, the host cannot use the joiner', async () => {
     const owner = await computer(fabric, 'one-way-owner'),
@@ -175,7 +235,7 @@ describe('pairing one way', () => {
       caller = await computer(fabric, 'split-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
 
-    // On the owner, "Can use this computer": the caller's grant goes; the owner still uses the caller.
+    // On the owner, the caller stops using it: the caller's grant goes; the owner still uses the caller.
     await owner.dispatch('netEngine.remove', { node: callerOnOwner, direction: 'in' }, true)
     expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(false)
     expect(sent(owner, 'grant.revoke_local')).toHaveLength(1)
@@ -185,7 +245,7 @@ describe('pairing one way', () => {
     await fabric.connect(owner, callerOnOwner)
     expect(await accessThere(owner, callerOnOwner)).toMatchObject({ blocked: false })
 
-    // On the caller, "Computers I use from here": its peer record goes; the owner still uses it.
+    // On the caller, it stops using the owner: its peer record goes; the owner still uses it.
     await caller.dispatch('netEngine.remove', { node: ownerOnCaller, direction: 'out' }, true)
     expect(fabric.network.peersOf(caller.endpoint)).not.toContain(owner.endpoint)
     expect(fabric.network.holds(caller.endpoint, owner.endpoint)).toBe(true)
@@ -348,6 +408,33 @@ describe('pairing one way', () => {
     )
   }, 60_000)
 
+  it('gives a computer added over SSH with this computer\'s old key a new row when it joins the Send link', async () => {
+    const owner = await computer(fabric, 'ssh-old-key-owner'),
+      caller = await computer(fabric, 'ssh-old-key-caller')
+    const old = owner.mms.netEngine.pair({
+      endpoint: caller.endpoint,
+      fingerprint: fingerprintOf(caller.endpoint),
+      grant: '',
+      name: caller.name,
+      state: 'connected',
+      source: 'ssh',
+      ssh: { requestId: 'cd'.repeat(16), routeId: 'route-ssh-old-key' }
+    }).localId
+    // This computer's key was replaced since: the row is kept, retired.
+    ;(owner.mms.netEngine as unknown as { started: { peers: { retireForNewKey(at: number): unknown } } }).started.peers.retireForNewKey(1)
+    const link = await owner.dispatch('netEngine.invite', { kind: 'link' }, true)
+    await joinLink(owner, caller, link, false)
+    const rows = () => owner.mms.netEngine.peerRows().filter((row) => row.endpoint === caller.endpoint)
+    const fresh = await eventually(() => {
+      const row = rows().find((item) => item.localId !== old)
+      expect(row?.grant).toBeTruthy()
+      return row!
+    })
+    // Only the way it joined: the old SSH route belongs to the old key.
+    expect(fresh).toMatchObject({ state: 'connected', ways: 'in' })
+    expect(rows().find((item) => item.localId === old)).toMatchObject({ state: 'key_replaced', grant: '' })
+  }, 60_000)
+
   it('answers an older Mousse’s pairback without using it from here', async () => {
     const owner = await computer(fabric, 'older-owner'),
       caller = await computer(fabric, 'older-caller')
@@ -358,7 +445,7 @@ describe('pairing one way', () => {
     ) {
       const reply = await (this as unknown as { exchange: (...args: unknown[]) => Promise<{ header: { name?: unknown } }> }).exchange(
         'mousse.hello',
-        { t: 'hello', proto: 1, name },
+        { t: 'hello', proto: 1, name, deviceKind: 'tablet' },
         [],
         { deadlineMs: 10_000, until: 'hello', keepOpen: true }
       )
@@ -379,6 +466,7 @@ describe('pairing one way', () => {
       expect(sent(owner, 'peer.add')).toEqual([])
       expect(sent(owner, 'dial').filter((message) => message.identity === caller.endpoint)).toEqual([])
       expect(device(owner, onOwner.localId)).toMatchObject({ direction: 'in', olderApp: true })
+      expect(device(owner, onOwner.localId)?.deviceKind).toBeUndefined()
     } finally {
       hello.mockRestore()
     }

@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { GitHubCodeHost } from '../src/mms/git/GitHubCodeHost'
-import { PullRequestWatchError, PullRequestWatchService, WATCH_SIDECAR_FILE, MAX_WATCHED_THREADS } from '../src/mms/git/PullRequestWatchService'
-import type { WatchState } from '../src/mms/git/pullRequestWatch'
+import { PullRequestWatchError, PullRequestWatchService, PR_WATCH_BACKGROUND_PREFIX, WATCH_SIDECAR_FILE } from '../src/mms/git/PullRequestWatchService'
+import { type WatchState } from '../src/mms/git/pullRequestWatch'
+import type { ThreadWakePayload } from '../src/mms/run/types'
 import type { PullRequestWatchMode, ThreadPullRequestLink } from '../src/shared/pullRequests'
 import type { Thread } from '../src/shared/types'
 import { delegationFixture, type DelegationFixture } from './run/delegationFixture'
@@ -57,7 +58,10 @@ function setup(options: { threads?: string[]; maxReadsPerTick?: number; maxReque
   const store = new Map<string, Thread>()
   const unavailable = new Set<string>()
   const notices: Notice[] = []
+  const wakes: Array<{ threadId: string; payload: ThreadWakePayload; key: string }> = []
+  const changed: string[] = []
   const written = new Map<string, Notice>()
+  const writtenWakes = new Set<string>()
   const sink = { failures: 0, before: null as null | (() => void) }
   let projectFolder: string | null = 'J:/fake/project'
   const link = (number = gh.number): ThreadPullRequestLink => ({
@@ -109,6 +113,19 @@ function setup(options: { threads?: string[]; maxReadsPerTick?: number; maxReque
       notices.push(notice)
       return 'delivered'
     },
+    wake: async (threadId, payload, key) => {
+      sink.before?.()
+      if (sink.failures > 0) {
+        sink.failures--
+        throw new Error('could not post wake')
+      }
+      if (writtenWakes.has(key)) return 'already'
+      writtenWakes.add(key)
+      wakes.push({ threadId, payload, key })
+      return 'delivered'
+    },
+    projectFolders: () => (projectFolder ? [projectFolder] : []),
+    onChanged: (threadId) => { changed.push(threadId) },
     clock,
     maxReadsPerTick: options.maxReadsPerTick,
     maxRequestsPerTick: options.maxRequestsPerTick
@@ -123,6 +140,8 @@ function setup(options: { threads?: string[]; maxReadsPerTick?: number; maxReque
     store,
     unavailable,
     notices,
+    wakes,
+    changed,
     sink,
     removeProject: () => { projectFolder = null },
     addThread,
@@ -287,9 +306,9 @@ describe('PullRequestWatchService', () => {
       expect(h.gh.prViews()).toBe(8)
     })
 
-    it('refuses a watch past the cap on watched threads', () => {
+    it('admits 500 watched threads and refuses the next one', () => {
       h = setup({ threads: [] })
-      for (let index = 0; index < MAX_WATCHED_THREADS; index++) {
+      for (let index = 0; index < 500; index++) {
         h.addThread(`w${index}`)
         h.service.setMode(`w${index}`, 'notify')
       }
@@ -780,12 +799,14 @@ describe('PullRequestWatchService', () => {
       await h.tick()
       const ids = h.sidecar().state.deliveredIds
       expect(new Set(ids).size).toBe(ids.length)
-      expect(ids).toHaveLength(650)
+      // 650 created comments plus the later edit of comment 1 that pushed comment 501 across the page boundary.
+      expect(ids).toHaveLength(651)
       expect(ids).toContain('501')
+      expect(ids.some((id) => id.startsWith('1@'))).toBe(true)
       expect(h.notices.filter((notice) => notice.text.includes('comment 501'))).toHaveLength(1)
     })
 
-    it('catches an old comment edited today as nothing and an A/B ordering case once: created 09:01, edited 09:03, seen after 500 created 09:02', async () => {
+    it('reports an old comment edited after the watch started and an A/B ordering case once: created 09:01, edited 09:03, seen after 500 created 09:02', async () => {
       h = setup()
       await h.watch()
       h.gh.lines = [
@@ -797,10 +818,47 @@ describe('PullRequestWatchService', () => {
       await h.tick()
       await h.tick()
       const ids = h.sidecar().state.deliveredIds
-      expect(ids).toHaveLength(501)
-      expect(ids).not.toContain('5000')
-      expect(h.notices.filter((notice) => notice.text.includes('ancient but edited'))).toHaveLength(0)
-      expect(h.notices.filter((notice) => /> @maria on src\/a\.ts:3 — A$/m.test(notice.text))).toHaveLength(1)
+      expect(ids).toHaveLength(502)
+      expect(ids).toContain(`5000@${stamp(T0 + 30_000)}`)
+      expect(h.notices.filter((notice) => notice.text.includes('ancient but edited'))).toHaveLength(1)
+      expect(h.notices.filter((notice) => /> @maria on src\/a\.ts:3 \(edited\) — A$/m.test(notice.text))).toHaveLength(1)
+    })
+
+    it('reports a pre-existing conversation comment edited after the watch started and skips CodeRabbit review-triggered acks', async () => {
+      h = setup()
+      h.gh.conversation = [
+        { id: 'IC_summary', login: 'coderabbitai', association: 'NONE', body: 'Walkthrough in progress', createdAt: stamp(T0 - 60_000) }
+      ]
+      await h.watch()
+      expect(h.notices).toHaveLength(0)
+
+      // CodeRabbit posts a review-triggered ack: ignored.
+      h.gh.conversation.push({
+        id: 'IC_ack',
+        login: 'coderabbitai',
+        association: 'NONE',
+        body: '<!-- This is an auto-generated reply by CodeRabbit -->\n<details><summary>✅ Actions performed</summary>\n\nReview triggered.\n</details>',
+        createdAt: stamp(T0 + 10_000)
+      })
+      h.advance(60_000)
+      await h.tick()
+      expect(h.notices).toHaveLength(0)
+
+      // CodeRabbit edits its pre-existing summary comment with the finished review: reported once with the edit timestamp.
+      const editedAt = stamp(T0 + 90_000)
+      h.gh.conversation[0] = { ...h.gh.conversation[0], body: 'No actionable comments were generated.', editedAt }
+      const updatedEvents: Array<{ remarks?: Array<{ kind: string; author: string; at: number }> }> = []
+      h.service.on('updated', (event) => updatedEvents.push(event))
+      h.advance(120_000)
+      await h.tick()
+      expect(h.notices).toHaveLength(1)
+      expect(h.notices[0].text).toContain('@coderabbitai (edited) — No actionable comments were generated.')
+      expect(updatedEvents[0]?.remarks).toEqual([{ kind: 'comment', author: 'coderabbitai', at: Date.parse(editedAt) }])
+
+      // Unchanged on the next tick: not reported again.
+      h.advance(60_000)
+      await h.tick()
+      expect(h.notices).toHaveLength(1)
     })
   })
 
@@ -925,6 +983,157 @@ describe('PullRequestWatchService', () => {
       expect(h.service.status('t1')).toMatchObject({ state: 'off', mode: 'off' })
       await h.watch('notify')
       expect(h.service.status('t1')).toMatchObject({ state: 'watching', mode: 'notify', host: 'github.com' })
+    })
+  })
+
+  describe('agent continuous PR watch (wake mode)', () => {
+    it('starts from an explicit PR, wakes on comments/edits/conflicts/merge via wake sink, and skips passive notify', async () => {
+      h = setup()
+      h.threads.updateThreadMeta('t1', { pullRequest: undefined })
+      h.gh.conversation = [
+        { id: 'IC_summary', login: 'coderabbitai', association: 'NONE', body: 'In progress', createdAt: stamp(T0 - 60_000) }
+      ]
+      const started = await h.service.startAgentWatch('t1', { repo: 'acme/app', number: 7 })
+      expect(started).toMatchObject({ watching: true, wasWatching: false, number: 7, nameWithOwner: 'acme/app', state: 'open' })
+      expect(h.service.activeAgentWatch('t1')).toMatchObject({ id: `${PR_WATCH_BACKGROUND_PREFIX}t1`, pr: { number: 7 } })
+      expect(h.changed).toContain('t1')
+
+      // Baseline tick wakes nothing.
+      await h.service.tick()
+      expect(h.wakes).toHaveLength(0)
+      expect(h.notices).toHaveLength(0)
+
+      // CodeRabbit edits its pre-existing summary comment + PR becomes conflicting: one wake through `deps.wake`.
+      h.gh.conversation[0] = { ...h.gh.conversation[0], body: 'No actionable findings.', editedAt: stamp(T0 + 30_000) }
+      h.gh.mergeable = 'CONFLICTING'
+      h.gh.mergeStateStatus = 'DIRTY'
+      await h.tick()
+      expect(h.notices).toHaveLength(0)
+      expect(h.wakes).toHaveLength(1)
+      expect(h.wakes[0].payload.kind).toBe('thread_wake')
+      expect(h.wakes[0].payload.text).toContain('merge conflicts')
+      expect(h.wakes[0].payload.text).toContain('No actionable findings.')
+
+      // PR merges: wakes once and stops watching without a duplicate passive notice.
+      h.gh.state = 'MERGED'
+      await h.tick()
+      expect(h.wakes).toHaveLength(2)
+      expect(h.wakes[1].payload.text).toContain('was merged, so Mousse stopped watching it')
+      expect(h.notices).toHaveLength(0)
+      expect(h.service.activeAgentWatch('t1')).toBeNull()
+      expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'merged' } })
+    })
+
+    it('returns watching: false when the target PR is already merged or closed', async () => {
+      h = setup()
+      h.gh.state = 'MERGED'
+      const result = await h.service.startAgentWatch('t1', { repo: 'acme/app', number: 7 })
+      expect(result).toMatchObject({ watching: false, state: 'merged' })
+      expect(h.service.activeAgentWatch('t1')).toBeNull()
+    })
+
+    it('keeps waking on comment-only updates past the old stop', async () => {
+      h = setup()
+      await h.service.startAgentWatch('t1')
+      await h.service.tick()
+      const updatedEvents: Array<{ changes: string[]; remarks?: unknown[] }> = []
+      h.service.on('updated', (event) => updatedEvents.push(event))
+      for (let i = 0; i < 12; i++) {
+        h.gh.conversation.push({ id: `IC_${i}`, login: 'reviewer', association: 'MEMBER', body: `note ${i}`, createdAt: stamp(T0 + (i + 1) * 60_000) })
+        await h.tick()
+      }
+      expect(h.wakes).toHaveLength(12)
+      expect(h.wakes.at(-1)!.payload.text).toContain('note 11')
+      expect(h.service.status('t1')).toMatchObject({ state: 'watching', mode: 'wake' })
+      expect(updatedEvents.filter((event) => event.changes.includes('comment'))).toHaveLength(12)
+    })
+
+    it('stopAgentWatch stops wake mode without disturbing a user notify watch, and replays wake deliveries across restart', async () => {
+      h = setup()
+      await h.watch('notify')
+      expect(h.service.stopAgentWatch('t1')).toEqual({ watching: false, wasWatching: false })
+      expect(h.service.status('t1')).toMatchObject({ mode: 'notify', state: 'watching' })
+
+      await h.service.startAgentWatch('t1')
+      await h.service.tick()
+      h.gh.conversation.push({ id: 'IC_crash', login: 'reviewer', association: 'MEMBER', body: 'after restart', createdAt: stamp(T0 + 30_000) })
+      h.sink.failures = 1
+      await h.tick()
+      expect(h.wakes).toHaveLength(0)
+
+      // Restart replays the pending wake delivery through `deps.wake` (never `deps.notify`).
+      h.restart()
+      await h.service.tick()
+      expect(h.wakes).toHaveLength(1)
+      expect(h.notices).toHaveLength(0)
+      expect(h.wakes[0].payload.text).toContain('after restart')
+
+      expect(h.service.stopAgentWatch('t1')).toMatchObject({ watching: false, wasWatching: true, number: 7 })
+      expect(h.service.activeAgentWatch('t1')).toBeNull()
+    })
+
+    it('ends a wake watch immediately after replaying a terminal merge wake across a restart, with no duplicate wake', async () => {
+      h = setup()
+      await h.service.startAgentWatch('t1')
+      await h.service.tick()
+
+      h.gh.state = 'MERGED'
+      h.sink.failures = 1
+      await h.tick()
+      expect(h.wakes).toHaveLength(0)
+
+      // Restart replays the pending merge wake and ends the watch without polling again or sending a second wake.
+      h.restart()
+      await h.service.tick()
+      expect(h.wakes).toHaveLength(1)
+      expect(h.wakes[0].payload.text).toContain('was merged, so Mousse stopped watching it')
+      expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'merged' } })
+      expect(h.service.activeAgentWatch('t1')).toBeNull()
+
+      const reads = h.gh.prViews()
+      await h.tick()
+      expect(h.wakes).toHaveLength(1)
+      expect(h.gh.prViews()).toBe(reads)
+    })
+
+    it('re-watches a linked PR by its repository when pr is omitted on a thread with no project folder', async () => {
+      h = setup()
+      // Simulate a thread with no project folder of its own, while the profile has the linked PR's project.
+      const savedFolder = 'J:/fake/project'
+      const custom = new PullRequestWatchService({
+        threads: h.threads,
+        codeHost: new GitHubCodeHost(h.gh.runner, h.now),
+        folderFor: () => null,
+        projectFolders: () => [savedFolder],
+        isAvailable: () => true,
+        runStore: () => h.f.store,
+        notify: async () => 'delivered',
+        clock: h.now
+      })
+      const started = await custom.startAgentWatch('t1')
+      expect(started).toMatchObject({ watching: true, number: 7, nameWithOwner: 'acme/app' })
+      expect(custom.activeAgentWatch('t1')).toMatchObject({ pr: { number: 7, nameWithOwner: 'acme/app' } })
+      await custom.stop()
+    })
+
+    it('cancels an in-flight startAgentWatch when Stop or unwatch arrives during target resolution', async () => {
+      h = setup()
+      let release!: () => void
+      h.gh.gate = new Promise<void>((resolve) => { release = resolve })
+      const starting = h.service.startAgentWatch('t1', { repo: 'acme/app', number: 7 })
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      h.service.onStopped(['t1'])
+      release()
+      const result = await starting
+      expect(result.watching).toBe(false)
+      expect(h.service.activeAgentWatch('t1')).toBeNull()
+    })
+
+    it('matches the linked PR host when inferring target with pr omitted', async () => {
+      h = setup()
+      const linked = h.threads.getThread('t1')!.pullRequest!
+      h.threads.updateThreadMeta('t1', { pullRequest: { ...linked, host: 'ghe.example.com' } })
+      await expect(h.service.startAgentWatch('t1')).rejects.toThrow(/not one of the person's projects/)
     })
   })
 })

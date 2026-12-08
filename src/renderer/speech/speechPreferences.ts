@@ -1,11 +1,14 @@
 import { create } from 'zustand'
 import { normalizeVocabulary, type DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { findLocalTtsModel, resolveProviderTtsVoice, type ReadAloudSelection } from '../../shared/readAloud'
+import { SPEECH_SPEEDS } from '../../shared/speechRelay'
 import { setLocalDictationVocabulary } from '../dictation/localEngine'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import { useAppStore } from '../stores/appStore'
 
-/** How read aloud sounds and how dictation records, per profile (Settings, Speech). */
+export { SPEECH_SPEEDS }
+
+/** How read aloud sounds, how dictation records, and remote speech routing, per profile (Settings, Speech). */
 export interface SpeechPreferences {
   /** Read aloud pace; 1 is the model's normal speed. */
   speed: number
@@ -13,15 +16,34 @@ export interface SpeechPreferences {
   voices: Record<string, string>
   /** Dictation runs the microphone through noise suppression before the model hears it. */
   reduceNoise: boolean
+  /** Voice chat and dictation keep the voice of whoever speaks first and turn other people's voices down. */
+  isolateVoice: boolean
   /** Names local dictation should write when it hears them. */
   vocabulary: DictationVocabularyTerm[]
+  /** Whether this computer serves TTS and STT requests from other connected computers and phones. */
+  serveRemoteSpeech: boolean
+  /** Node id of another computer to run Read aloud (TTS) on, or null to run on this computer. */
+  readAloudNode: string | null
+  /** Node id of another computer to run Dictation (STT) on, or null to run on this computer. */
+  dictationNode: string | null
 }
 
-export const SPEECH_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const
-
-export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = { speed: 1, voices: {}, reduceNoise: true, vocabulary: [] }
+export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
+  speed: 1,
+  voices: {},
+  reduceNoise: true,
+  isolateVoice: true,
+  vocabulary: [],
+  serveRemoteSpeech: true,
+  readAloudNode: null,
+  dictationNode: null
+}
 
 const PREFERENCE_NAME = 'speech'
+
+function parseNodeId(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
 
 /** Fills in defaults and drops values Mousse cannot use. */
 export function parseSpeechPreferences(value: unknown): SpeechPreferences {
@@ -34,7 +56,19 @@ export function parseSpeechPreferences(value: unknown): SpeechPreferences {
     }
   }
   const reduceNoise = typeof record.reduceNoise === 'boolean' ? record.reduceNoise : DEFAULT_SPEECH_PREFERENCES.reduceNoise
-  return { speed, voices, reduceNoise, vocabulary: normalizeVocabulary(record.vocabulary) }
+  const isolateVoice = typeof record.isolateVoice === 'boolean' ? record.isolateVoice : DEFAULT_SPEECH_PREFERENCES.isolateVoice
+  const serveRemoteSpeech =
+    typeof record.serveRemoteSpeech === 'boolean' ? record.serveRemoteSpeech : DEFAULT_SPEECH_PREFERENCES.serveRemoteSpeech
+  return {
+    speed,
+    voices,
+    reduceNoise,
+    isolateVoice,
+    vocabulary: normalizeVocabulary(record.vocabulary),
+    serveRemoteSpeech,
+    readAloudNode: parseNodeId(record.readAloudNode),
+    dictationNode: parseNodeId(record.dictationNode)
+  }
 }
 
 export function readAloudVoiceKey(selection: ReadAloudSelection): string {
@@ -74,7 +108,11 @@ interface SpeechPreferencesState {
   setSpeed: (speed: number) => void
   setVoice: (selection: ReadAloudSelection, voice: string) => void
   setReduceNoise: (reduceNoise: boolean) => void
+  setIsolateVoice: (isolateVoice: boolean) => void
   setVocabulary: (vocabulary: readonly DictationVocabularyTerm[]) => void
+  setServeRemoteSpeech: (serveRemoteSpeech: boolean) => void
+  setReadAloudNode: (node: string | null) => void
+  setDictationNode: (node: string | null) => void
 }
 
 export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) => {
@@ -99,9 +137,25 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
     setSpeed: (speed) => update({ speed }),
     setVoice: (selection, voice) => update({ voices: { ...get().preferences.voices, [readAloudVoiceKey(selection)]: voice } }),
     setReduceNoise: (reduceNoise) => update({ reduceNoise }),
-    setVocabulary: (vocabulary) => update({ vocabulary: normalizeVocabulary(vocabulary) })
+    setIsolateVoice: (isolateVoice) => update({ isolateVoice }),
+    setVocabulary: (vocabulary) => update({ vocabulary: normalizeVocabulary(vocabulary) }),
+    setServeRemoteSpeech: (serveRemoteSpeech) => update({ serveRemoteSpeech }),
+    setReadAloudNode: (readAloudNode) => update({ readAloudNode: parseNodeId(readAloudNode) }),
+    setDictationNode: (dictationNode) => update({ dictationNode: parseNodeId(dictationNode) })
   }
 })
+
+// Every window keeps its own copy: take another window's save at once, so turning off the speech
+// service (or any other change) holds in a window that serves speech jobs too.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    const { profileId } = useSpeechPreferences.getState()
+    if (!profileId || event.key !== profilePreferenceKey(profileId, PREFERENCE_NAME)) return
+    const preferences = load(profileId)
+    useSpeechPreferences.setState({ preferences })
+    setLocalDictationVocabulary(preferences.vocabulary)
+  })
+}
 
 /** The current profile's preferences, loaded on first use. */
 export function currentSpeechPreferences(): SpeechPreferences {

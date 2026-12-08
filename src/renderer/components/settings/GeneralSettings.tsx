@@ -2,9 +2,11 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
 import type { UpdateState } from '../../../shared/updates'
 import { subscribeToUpdates, updateActions, useUpdateStore } from '../../stores/updateStore'
-import { InstallConfirm } from '../updates/InstallConfirm'
+import { InstallConfirm, restartToUpdate } from '../updates/InstallConfirm'
 import { UpdateErrorNotice } from '../updates/UpdateErrorNotice'
-import { AlertTriangle, Download, Info, Loader2, RefreshCw, RotateCcw, ShieldCheck } from '../../lib/icons'
+import { AlertTriangle, Check, Copy, Download, Info, Loader2, RefreshCw, RotateCcw, ShieldCheck, User } from '../../lib/icons'
+import { OWNER_NAME_MAX } from '../../../shared/ownerAddress'
+import { ownerNameRefusal, saveOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
 import { normalizeErrorReportSettings } from '../../../shared/bugReports'
 import { FiledReportsList } from '../bugReports/FiledReports'
 import { describePermissionMode, PERMISSION_MODES } from '../../../shared/permissionMode'
@@ -23,10 +25,12 @@ export interface GeneralSettingsProps {
   onUpdate: (partial: MousseSettingsUpdate) => Promise<void>
 }
 
-/** Settings → General: permissions, runs, notifications and the installed version. */
+/** Settings → General: what bots call you, permissions, runs, notifications and the installed version. */
 export function GeneralSettings({ settings, onUpdate }: GeneralSettingsProps) {
   return (
     <section id="general" className="settings-section">
+      <YouGroup />
+
       <SettingsGroup title="Permissions" icon={ShieldCheck}>
         <SettingsRow
           title="Default permission mode"
@@ -53,6 +57,61 @@ export function GeneralSettings({ settings, onUpdate }: GeneralSettingsProps) {
 
       <ErrorReportsGroup settings={settings} onUpdate={onUpdate} />
     </section>
+  )
+}
+
+/**
+ * What bots call you (docs/plans/what-bots-call-you.md): the one name every bot of this profile uses. It saves on Enter
+ * or when the field loses focus; Escape puts back what is saved. Emptying it clears the name, so bots use none, and lets
+ * one bot ask once more. A save that fails says so here and the field shows what is saved. An older service has no such
+ * record: no group.
+ */
+function YouGroup() {
+  const record = useOwnerAddress()
+  const [draft, setDraft] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  if (record === null) return null
+  const saved = record?.name ?? ''
+  const commit = async () => {
+    if (draft === null) return
+    const next = draft.trim()
+    if (next === saved.trim()) { setDraft(null); setError(null); return }
+    try {
+      await saveOwnerName(next || null)
+      setError(null)
+    } catch (failure) {
+      const refused = ownerNameRefusal(failure)
+      setError(refused ? `Not saved: ${refused}.` : "Couldn't save the name. Try again.")
+    } finally {
+      // Saved, the field shows the saved name; not saved, it goes back to what is saved.
+      setDraft(null)
+    }
+  }
+  return (
+    <SettingsGroup title="You" icon={User}>
+      <SettingsRow
+        title="What bots call you"
+        anchor="general-owner-name"
+        description={error ? <span role="alert" className="owner-name-error">{error}</span> : 'Every bot uses only this name.'}
+        control={
+          <input
+            className="settings-input"
+            aria-label="What bots call you"
+            placeholder="Not set"
+            maxLength={OWNER_NAME_MAX}
+            spellCheck={false}
+            disabled={record === undefined}
+            value={draft ?? saved}
+            onChange={(event) => setDraft(event.target.value)}
+            onBlur={() => void commit()}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() }
+              else if (event.key === 'Escape' && draft !== null) { event.preventDefault(); event.stopPropagation(); setDraft(null) }
+            }}
+          />
+        }
+      />
+    </SettingsGroup>
   )
 }
 
@@ -106,12 +165,29 @@ function updateStatus(state: UpdateState): string | undefined {
   }
 }
 
-/** Colours only outcomes: up to date, or an update ready to install. A failure shows in UpdateErrorNotice. */
+/** Colours only an update ready to install; up to date stays quiet. A failure shows in UpdateErrorNotice. */
 function updateStatusClass(state: UpdateState): string | undefined {
   if (state.phase === 'error' || state.error) return undefined
   if (state.notAppliedVersion && state.notAppliedVersion === state.availableVersion) return undefined
-  if (state.phase === 'up-to-date' || state.phase === 'downloaded') return 'settings-status-ok'
+  if (state.phase === 'downloaded') return 'settings-status-ok'
   return undefined
+}
+
+/** Copies the installed version, for a bug report or a message; a check says it was copied. */
+function CopyVersionButton({ version }: { version: string }) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(timer)
+  }, [copied])
+  const label = copied ? 'Copied' : 'Copy version'
+  return (
+    <button type="button" className="settings-title-icon-btn" title={label} aria-label={label}
+      onClick={() => void navigator.clipboard?.writeText(version).then(() => setCopied(true), () => undefined)}>
+      {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+    </button>
+  )
 }
 
 /** The installed version, with the update check and its progress in the same row. */
@@ -141,7 +217,7 @@ function AboutRow() {
       break
     }
     case 'downloaded':
-      control = <button type="button" className="settings-btn" onClick={() => setConfirming(true)}>
+      control = <button type="button" className="settings-btn" onClick={() => void restartToUpdate(() => setConfirming(true))}>
         <RotateCcw size={14} />Restart to update
       </button>
       break
@@ -165,6 +241,7 @@ function AboutRow() {
       <SettingsRow
         title={version ? `Mousse ${version}` : 'Mousse'}
         anchor="general-updates"
+        titleAction={version ? <CopyVersionButton version={version} /> : undefined}
         description={status && <span role="status" className={updateStatusClass(state)}>{status}</span>}
         control={control}
       >

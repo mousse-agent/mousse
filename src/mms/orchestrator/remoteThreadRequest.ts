@@ -1,5 +1,6 @@
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { AgentRemoteThreadRequest } from '../run/mcp/appTools'
+import { computerFailureLine } from '../../shared/bridge/computerErrors'
 
 /**
  * The command kind of the receipt `thread_create` with `computer` writes (issue #1160). It shares the key space of
@@ -19,11 +20,15 @@ export function remoteThreadFingerprint(request: AgentRemoteThreadRequest): stri
     request.model ?? null,
     request.effort ?? null,
     request.firstMessage ?? null,
-    request.firstMessage === undefined ? null : request.mode ?? 'agent',
+    // The first message's mode, always agent now: kept so a key stored before keeps its fingerprint.
+    request.firstMessage === undefined ? null : 'agent',
     // A bot's project here; absent from an agent's launch, so a key stored before it keeps its fingerprint.
     ...(request.fromProjectId !== undefined ? [request.fromProjectId] : []),
     // Asked for only when the agent gave it, so a key stored before it keeps its fingerprint.
-    ...(request.hidden !== undefined ? [{ hidden: request.hidden }] : [])
+    ...(request.hidden !== undefined ? [{ hidden: request.hidden }] : []),
+    // A thread in no project there; absent before it, so a key stored before it keeps its fingerprint.
+    ...(request.noProject ? [{ noProject: true }] : []),
+    ...(request.level || request.slot ? [{ level: request.level, slot: request.slot }] : [])
   ])
 }
 
@@ -37,7 +42,7 @@ export function remoteThreadRefusal(error: unknown, computerName: string): { cod
   switch (code) {
     case 'computer_offline':
     case 'bridge_off':
-      return { code: 'computer_offline', message: message || `${computerName} is offline.` }
+      return { code: 'computer_offline', message: message || `${computerFailureLine('offline', computerName)}.` }
     case 'computer_forbidden':
       return { code: 'computer_not_shared', message: `${computerName} does not share its threads with this computer: ${message}` }
     case 'computer_outdated':

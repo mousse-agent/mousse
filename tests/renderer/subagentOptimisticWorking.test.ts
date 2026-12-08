@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LineageSection } from '../../src/renderer/components/sideCard/LineageSection'
 import { findSubagentEntry, isSubagentStartingOptimistically } from '../../src/renderer/components/subagentStatus'
 import { isNewEmptyThread } from '../../src/renderer/lib/newThread'
+import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { getDefaultSettings } from '../../src/shared/settings'
 import type { SubagentSummary } from '../../src/shared/subagents'
@@ -163,6 +164,8 @@ describe('clicking a starting subagent in Nest', () => {
   }
 
   beforeEach(() => {
+    // Subagent opening here exercises the full-pane OrchestratorChat view; side-panel opening is covered in sideChatsPanel.test.ts.
+    setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: false })
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     window.matchMedia = ((query: string) => ({
       matches: false,
@@ -199,6 +202,7 @@ describe('clicking a starting subagent in Nest', () => {
   afterEach(() => {
     act(() => root.unmount())
     host.remove()
+    setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: true })
     useAppStore.setState(useAppStore.getInitialState())
     vi.unstubAllGlobals()
   })
@@ -322,6 +326,52 @@ describe('clicking a starting subagent in Nest', () => {
     expect(host.querySelector('.chat--empty')).toBeNull()
     expect(host.querySelector('.turn-work-label')?.textContent).toMatch(/^Working/)
     expect(host.querySelector('[data-turn-progress="starting"]')?.textContent).toContain('Starting…')
+  })
+
+  it('keeps the previous turn finished and shows a Starting row when a new run with opensTurn is admitted', async () => {
+    const start = new Date(Date.now() - 125_000).toISOString()
+    const done = new Date(Date.now() - 5_000).toISOString()
+    useAppStore.setState({
+      messages: [
+        { id: 'p-1', role: 'user', content: 'First task', timestamp: start, turnId: 'run:1' } as ChatMessage,
+        { id: 'a-1', role: 'assistant', content: 'Done.', timestamp: done, completedAt: done, turnId: 'run:1' } as ChatMessage
+      ],
+      turnStates: { 'parent-1': { threadId: 'parent-1', turnId: 'run:1', phase: 'completed', updatedAt: done } }
+    })
+
+    await mountWorkspace()
+    expect([...host.querySelectorAll('.turn-work-label')].map((n) => n.textContent?.trim())).toEqual(['Worked for 2m'])
+
+    // Queued run 2 is admitted before its prompt is saved: old turn stays Worked for 2m, Starting row starts fresh.
+    const admittedAt = new Date().toISOString()
+    await act(async () => {
+      useAppStore.getState().setTurnState({
+        threadId: 'parent-1',
+        turnId: 'run:2',
+        phase: 'queued',
+        opensTurn: true,
+        startedAt: admittedAt,
+        updatedAt: admittedAt
+      })
+    })
+    await settle()
+
+    expect(host.querySelector('[data-turn-key="__starting__"]')).not.toBeNull()
+    const beforeSave = [...host.querySelectorAll('.turn-work-label')].map((n) => n.textContent?.trim())
+    expect(beforeSave[0]).toBe('Worked for 2m')
+    expect(beforeSave[1]).toMatch(/^Working · \d+s$/)
+
+    // Once the queued prompt is saved with turnId run:2, the Starting row hands off to the new turn.
+    const savedAt = new Date().toISOString()
+    await act(async () => {
+      useAppStore.getState().addMessage({ id: 'p-2', role: 'user', content: 'merge', timestamp: savedAt, turnId: 'run:2' } as ChatMessage)
+    })
+    await settle()
+
+    expect(host.querySelector('[data-turn-key="__starting__"]')).toBeNull()
+    const afterSave = [...host.querySelectorAll('.turn-work-label')].map((n) => n.textContent?.trim())
+    expect(afterSave[0]).toBe('Worked for 2m')
+    expect(afterSave[1]).toMatch(/^Working · \d+s$/)
   })
 
   it('still shows the empty new-chat screen when opening an ordinary draft thread', async () => {

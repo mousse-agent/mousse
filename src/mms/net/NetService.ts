@@ -8,7 +8,7 @@ import {
   type HostedNetHost,
   type HostedNetModule
 } from './hosted'
-import type { NodeInviteInput, PreparedNodeJoin } from './enrollment/service'
+import type { NodeInviteInput, NodeKind, PreparedNodeJoin } from './enrollment/service'
 import {
   LINK_INVITE_TTL_MS,
   LINK_TTL_MS,
@@ -69,6 +69,7 @@ import type {
   BridgeAccessThere,
   BridgeNodeConnection,
   BridgeNodePolicy,
+  BotLevel,
   EditorProbeResult,
   NetInitInput,
   NetLinkCheck,
@@ -79,10 +80,12 @@ import type {
   NetStatus,
   SshUpdateResult
 } from '../../shared/net/local'
+import { isBotLevel } from '../../shared/net/local'
 import type { PermissionMode } from '../../shared/permissionMode'
-import { routedVersions } from '../../shared/bridge/routed'
+import { isBotStreamKind, routedVersions, type PrivateStreamKind } from '../../shared/bridge/routed'
 import { bridgeRemoteMethodNames } from '../bridge/remote/capabilities'
 import { remoteBotVersions } from '../bridge/remote/RemoteBots'
+import { threadFilesInfo } from '../../shared/bridge/threadFiles'
 import type { AgentReach, NodePolicy } from './store/nodePolicy'
 import type {
   AddonRecordStore,
@@ -170,6 +173,7 @@ import { NET_PROTO_MINOR, WEBRTC_SDP_MAX_BYTES } from '../../shared/net/limits'
 import { mousseVersion } from '../appVersion'
 import type { SelfUpdateReport } from '../../shared/updates'
 import { ensurePresenceTable, PeerPresence, parsePeerInfo, versionStanding, type PeerInfo, type PeerLink } from './presence'
+import { AuthorityNodeKinds, NODE_KINDS_MAX, NODE_KINDS_METHOD, parseNodeKinds, type NodeKindsAnswer } from './nodeKinds'
 import { isReleaseVersion, UPDATE_NET_METHODS, type UpdateNetMethod } from '../../shared/remoteUpdates'
 import type { RemoteUpdates } from '../updates/remoteUpdates'
 import { askUpdate, validateUpdateThere, type UpdateThereParams } from '../updates/askUpdate'
@@ -218,12 +222,6 @@ interface NetConfiguration {
    */
   workOnThreads?: boolean
   /**
-   * "Share bots with other devices": the owner's personal bots of this computer are listed for, and used from, the
-   * user's phones and other computers unless this is turned off (on when absent). Read on every call and every lists
-   * push, so turning it off also ends what an open lists stream shows.
-   */
-  shareBots?: boolean
-  /**
    * "Use this computer's SSH server" for editor connections from other computers: the owner's choice for this
    * computer. Off when absent: Mousse's own SSH endpoint answers. It is written only while it is on, so a profile
    * that never used it stays readable by an earlier version.
@@ -259,6 +257,8 @@ const JOIN_CLOCK_LIMIT_MS = 30_000
  * members keep moving the role (list sync, renewals and routes travel as session messages, not calls).
  */
 const CONTROL_METHOD = /^authority\.transfer\./
+/** `net_local_markers`: "Share bots" was off and only the devices known without the user's list were switched off yet. */
+const BOTS_UNSHARED_PARTIAL = 'bots-unshared.partial'
 /** The refusal of a device of this user's list that is not connected here. */
 const notConnected = () =>
   new NetError('forbidden', undefined, { details: { reason: 'not_connected' } })
@@ -346,25 +346,22 @@ export interface NetRuntime {
   /** The connect links made here (`net_link_offers`). */
   links: LinkOffers
   transfer: AuthorityTransferDelivery
+  /** What the account's authority last told this computer each device is (`net_authority_node_kinds`). */
+  nodeKinds: AuthorityNodeKinds
 }
 /**
  * Display streams that one computer of the user reads and no other (see `bridge/remote/privateStreams.ts`).
  * The network layer asks which stream is one, and ends them when their reader may no longer have them.
  */
 export interface PrivateStreamsControl {
-  access(
-    stream: StreamId
-  ):
-    { reader: NodeId; kind: 'thread' | 'lists' | 'channel' | 'terminal'; open: boolean } | undefined
+  access(stream: StreamId): { reader: NodeId; kind: PrivateStreamKind; open: boolean } | undefined
   /** Stops serving private streams (of one reader, of one kind, or all); returns the ones that were open. */
-  close(filter?: {
-    reader?: NodeId
-    kind?: 'thread' | 'lists' | 'channel' | 'terminal'
-  }): StreamId[]
+  close(filter?: { reader?: NodeId; kind?: PrivateStreamKind }): StreamId[]
   /**
    * Lets go of everything held for computers that may no longer work on threads here: their private
    * streams, the results waiting to be fetched in pages and the values they staged. `granted` says
-   * which computers may; with none, every computer is let go of (the owner switch is off).
+   * which computers may; with none, every computer is let go of (the owner switch is off). Bot streams
+   * stand apart from thread sharing and are kept: their bot level and each bot's Devices decide them.
    */
   release(granted?: (node: NodeId) => boolean): StreamId[]
 }
@@ -428,8 +425,11 @@ export class NetService {
   private webrtcBlockedFor = ''
   private stopped = false
   private disabled = false
+  /** "Share bots" was off and the user's list could not be read yet: `shareBots: false` stays stored (`keepBotsUnshared`). */
+  private botsUnsharedPending = false
   private disabling?: Promise<NetStatus>
   private lastError?: keyof typeof NET_ERRORS
+  private readyTransportIds = new Set<string>()
   private renewal?: { cancel(): void }
   private rosterListener?: () => void
   private policyListener?: () => void
@@ -463,7 +463,6 @@ export class NetService {
   /** The tunnels `mousse-cli net ssh-proxy` holds on this computer's local connections. */
   private localTunnelStore?: LocalEditorTunnels
   private readonly editorFirstOpen = new Set<(node: NodeId) => void>()
-  private readonly shareBotsListeners = new Set<() => void>()
   /** Loopback listeners that exist only while a remote machine joins; never persisted. */
   private readonly enrollmentListeners = new Set<DirectTransport>()
   /**
@@ -562,6 +561,8 @@ export class NetService {
     if (this.state) return this.state
     setAsideKeychainNetwork(this.options.profileDir)
     const db = new NetDatabase({ profileDir: this.options.profileDir, clock: this.clock })
+    let botsUnshared = false
+    this.botsUnsharedPending = false
     try {
       db.transaction(() =>
         db.database.exec(
@@ -591,8 +592,13 @@ export class NetService {
         delete cfg.preparedForJoin
         if (cfg.workOnThreads !== undefined && typeof cfg.workOnThreads !== 'boolean')
           throw new NetError('storage_corrupt')
-        if (cfg.shareBots !== undefined && typeof cfg.shareBots !== 'boolean')
+        // "Share bots with other devices" is gone: a computer that had it off keeps every device out of its bots
+        // through each device's own bot level, Off (`keepBotsUnshared`, below), and the key is dropped.
+        const legacy = cfg as NetConfiguration & { shareBots?: unknown }
+        if (legacy.shareBots !== undefined && typeof legacy.shareBots !== 'boolean')
           throw new NetError('storage_corrupt')
+        botsUnshared = legacy.shareBots === false
+        delete legacy.shareBots
         if (cfg.editorSystemSsh !== undefined && typeof cfg.editorSystemSsh !== 'boolean')
           throw new NetError('storage_corrupt')
         if (
@@ -693,6 +699,7 @@ export class NetService {
         const listed = listedOwnNodes(identity)
         if (listed) connections.migrate(listed)
       }
+      if (botsUnshared) this.keepBotsUnshared(db, identity, policy)
       const rpc = new DurableRpcDispatcher({
           db,
           identity,
@@ -820,6 +827,9 @@ export class NetService {
           // The version of each bot method a device may call here, so it sends only keys this computer knows (a choice
           // of reach for a bot it makes). Absent: an older computer.
           bots: remoteBotVersions(),
+          // The files a message to a thread here may carry (`files` on `orchestrator.send` version 11, videos from version
+          // 12): how many, how large together, and of which types. Absent: an older computer, whose threads take images only.
+          threadFiles: threadFilesInfo(),
           // `bridge.access.mine` is here, so a refusal of it is a refusal, not an older build.
           access: 1,
           // Its channel and whether it updates itself, so another computer can say how to update it. Absent: an
@@ -828,6 +838,30 @@ export class NetService {
         })
       })
       this.registerUpdateMethods(rpc)
+      // What the authority recorded each device is, for the owner's other computers (`AuthorityNodeKinds`). No family:
+      // a device of the account that is not blocked here may read it; another user's device never.
+      rpc.register({
+        method: NODE_KINDS_METHOD,
+        capability: 'read',
+        mutating: false,
+        ephemeral: true,
+        validate: (params) => {
+          if (
+            !params ||
+            typeof params !== 'object' ||
+            Array.isArray(params) ||
+            Object.keys(params).length
+          )
+            throw new NetError('bad_request')
+          return params
+        },
+        authorize: (_params, context) => {
+          const caller = v1Caller(context.caller)
+          if (policy.isBlocked(caller.node) || caller.user !== identity.self()?.user)
+            throw new NetError('forbidden')
+        },
+        handle: async () => this.recordedNodeKinds()
+      })
       // What this computer lets the caller do here, for the caller's Settings, Devices. No family, so a blocked caller
       // is told it is blocked; one not connected here is refused above, like every call that is not control traffic.
       rpc.register({
@@ -865,7 +899,8 @@ export class NetService {
         connections,
         audit: new SqliteBridgeAudit(db, this.clock),
         remoteLists: new SqliteRemoteLists(db, this.clock),
-        rpc
+        rpc,
+        nodeKinds: new AuthorityNodeKinds(db, this.clock)
       }
       // Before the endpoint, an editor connection ended at the system's SSH server. A device that already has the switch
       // on keeps that server, so the upgrade changes neither what it reaches nor how it signs in; every other device
@@ -972,6 +1007,8 @@ export class NetService {
         this.closeRevokedWebRtc()
         // Mousse ID admits relay connections against the roster it last received.
         if (user === identity.self()?.user) this.hosted?.rosterChanged()
+        // A device that joined (or a new authority): what it is was recorded by the authority, so ask it again.
+        if (user === identity.self()?.user) void this.refreshNodeKinds()
       })
       // Once when Net starts: whatever an earlier run of the daemon left running for a device that has no right now.
       void this.tunnels.sweepStrays()
@@ -1001,11 +1038,48 @@ export class NetService {
     return this.runtime()
   }
   private saveConfig(): void {
-    const { db } = this.runtime()
+    this.writeConfig(this.runtime().db)
+  }
+  /**
+   * Once, for a computer that had "Share bots with other devices" off: every device it knows (its user's list, every
+   * device with a record here, every engine pairing) gets its bot level Off, so none reaches a bot it could not reach
+   * before, and the configuration is saved without the old switch in the same transaction, so this never runs again.
+   * A list that cannot be read now is left for the next start, as the connections record does: the devices known
+   * otherwise are set to Off at once, `shareBots: false` stays stored with the `bots-unshared.partial` marker, and each
+   * later start sets to Off the listed devices that still have no row of their own (a device with one has the owner's
+   * choice since, or the level the bot level migration gave its switch), until the list reads.
+   */
+  private keepBotsUnshared(db: NetDatabase, identity: NetIdentityService, policy: SqliteNodePolicy): void {
+    const listed = listedOwnNodes(identity)
+    const partial = !!db.database
+      .prepare('SELECT 1 FROM net_local_markers WHERE name=?')
+      .get(BOTS_UNSHARED_PARTIAL)
+    const nodes = new Set<string>(listed ?? [])
+    if (partial) for (const row of policy.list()) nodes.delete(row.node)
+    else {
+      for (const row of policy.list()) nodes.add(row.node)
+      for (const row of db.database.prepare('SELECT node FROM net_connections').all()) nodes.add(String(row.node))
+      if (db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_engine_peers'").get())
+        for (const row of db.database.prepare('SELECT local_id FROM net_engine_peers').all()) nodes.add(String(row.local_id))
+    }
+    db.transaction(() => {
+      for (const node of nodes) if (isId('node', node)) policy.set(node as NodeId, { bots: 'off' })
+      this.botsUnsharedPending = listed === undefined
+      if (this.botsUnsharedPending)
+        db.database
+          .prepare('INSERT OR IGNORE INTO net_local_markers VALUES(?,?)')
+          .run(BOTS_UNSHARED_PARTIAL, Math.trunc(this.clock.now()))
+      else db.database.prepare('DELETE FROM net_local_markers WHERE name=?').run(BOTS_UNSHARED_PARTIAL)
+      this.writeConfig(db)
+    })
+  }
+  private writeConfig(db: NetDatabase): void {
     // An earlier version rejects any other key in `features` as corrupt storage and then fails to load Net
     // at all. The routing flag is on by default, so it is written only while it is off: a profile that
     // never turned it off can go back to an earlier build.
-    const { features, ...rest } = this.config
+    const { features, ...config } = this.config
+    // Kept while the update that replaced it waits for the user's list (`keepBotsUnshared`); an earlier build reads it.
+    const rest = this.botsUnsharedPending ? { ...config, shareBots: false } : config
     const stored: NetConfiguration = features
       ? {
           ...rest,
@@ -1313,32 +1387,8 @@ export class NetService {
           this.emit()
           return { ok: true }
         }
-        case 'bridge.policy': {
-          const rt = this.requireEnrolled(),
-            node = params.node as NodeId
-          if (node === rt.identity.self()!.node) throw new NetError('bad_request')
-          // Only a device on the roster; a revoked or unknown id has nothing to limit.
-          try {
-            this.currentNode(node)
-          } catch {
-            throw new NetError('bad_request', 'Unknown device.')
-          }
-          const policy = rt.policy.set(node, {
-            ...(params.blocked === undefined ? {} : { blocked: params.blocked as boolean }),
-            ...(params.maxPermissionMode === undefined
-              ? {}
-              : { maxPermissionMode: params.maxPermissionMode as PermissionMode }),
-            ...(params.terminal === undefined ? {} : { terminal: params.terminal as boolean }),
-            ...(params.editor === undefined ? {} : { editor: params.editor as boolean }),
-            ...(params.bots === undefined ? {} : { bots: params.bots as boolean }),
-            ...(params.work === undefined ? {} : { work: params.work as boolean }),
-            ...(params.agentReach === undefined
-              ? {}
-              : { agentReach: params.agentReach as AgentReach })
-          })
-          this.emit()
-          return { policy: policyView(policy) }
-        }
+        case 'bridge.policy':
+          return this.savePolicy(params)
         case 'bridge.connect':
         case 'bridge.disconnect': {
           const rt = this.requireEnrolled(),
@@ -1399,19 +1449,6 @@ export class NetService {
           if (params.enabled !== undefined) this.setWorkOnThreads(params.enabled === true)
           return { enabled: this.config.workOnThreads !== false }
         }
-        case 'bridge.shareBots': {
-          // "Share bots with other devices". Any computer sets it for itself; the bot methods and the lists read it
-          // on every call and push, so turning it off takes effect at once.
-          this.requireEnrolled()
-          if (params.enabled !== undefined) {
-            const was = this.config.shareBots !== false
-            this.config = { ...this.config, shareBots: params.enabled === true }
-            this.saveConfig()
-            if (was !== (params.enabled === true)) for (const listener of [...this.shareBotsListeners]) listener()
-            this.emit()
-          }
-          return { enabled: this.config.shareBots !== false }
-        }
         case 'bridge.editorServer': {
           // "Use this computer's SSH server" for editor connections from other computers. Any computer sets it
           // for itself. It applies to the next tunnel: one that is open keeps the server it was opened to.
@@ -1437,6 +1474,45 @@ export class NetService {
       available: this.tunnels?.endpointAvailable() === true
     }
   }
+  /** `bridge.policy`: what a device of the roster may do here. In the serial queue, as every other network change. */
+  private savePolicy(params: Record<string, unknown>): { policy: BridgeNodePolicy } {
+    const rt = this.requireEnrolled(),
+      node = params.node as NodeId
+    if (node === rt.identity.self()!.node) throw new NetError('bad_request')
+    // Only a device on the roster; a revoked or unknown id has nothing to limit.
+    try {
+      this.currentNode(node)
+    } catch {
+      throw new NetError('bad_request', 'Unknown device.')
+    }
+    const policy = rt.policy.set(node, {
+      ...(params.blocked === undefined ? {} : { blocked: params.blocked as boolean }),
+      ...(params.maxPermissionMode === undefined
+        ? {}
+        : { maxPermissionMode: params.maxPermissionMode as PermissionMode }),
+      ...(params.terminal === undefined ? {} : { terminal: params.terminal as boolean }),
+      ...(params.editor === undefined ? {} : { editor: params.editor as boolean }),
+      ...(params.bots === undefined ? {} : { bots: params.bots as BotLevel }),
+      ...(params.work === undefined ? {} : { work: params.work as boolean }),
+      ...(params.agentReach === undefined
+        ? {}
+        : { agentReach: params.agentReach as AgentReach })
+    })
+    this.emit()
+    return { policy: policyView(policy) }
+  }
+
+  /**
+   * `bridge.policy` for a change another computer asked for (`DevicesHost`): `check` runs when its turn in the serial
+   * queue comes, right before the save, so a local edit queued before it, or a block, is seen.
+   */
+  policyChecked(node: NodeId, change: Record<string, unknown>, check: () => void): Promise<{ policy: BridgeNodePolicy }> {
+    return this.serial(async () => {
+      check()
+      return this.savePolicy({ ...change, node })
+    })
+  }
+
   private serial<T>(work: () => Promise<T>): Promise<T> {
     const result = this.mutation.then(() => {
       this.assertInstanceOpen()
@@ -1612,6 +1688,12 @@ export class NetService {
       },
       hostedListening: () => this.transport?.hasPlusRelayListener() === true,
       directPathChanged: () => this.syncPhoneWebRtc(),
+      hostedRecovered: () => {
+        if (signal.aborted || this.stopped || this.disabled || !this.config.enabled) return
+        void this.refreshAddon(HOSTED_RELAY_TRANSPORT)
+        for (const supervisor of this.supervisors.values()) supervisor.retryIfWaiting()
+        this.emit()
+      },
       relayIdentity: () => this.relayIdentity(),
       issueRendezvousInvite: (input) => this.issueRendezvousInvite(input),
       revokeUnsentInvite: (invite, error) => this.revokeUnsentInvite(invite, error),
@@ -1724,8 +1806,11 @@ export class NetService {
     owns(node: NodeId): boolean
     /** Its paired computers, for the editor aliases. */
     computers(): LiveComputer[]
-    /** The engine's tunnels and the link to `node`; throws `TunnelError('offline')` when it is not connected. */
-    link(node: NodeId): { tunnels: EditorTunnels; link: TunnelLink }
+    /**
+     * The engine's tunnels and the link to `node`, once the computer's status lets a call through (a connecting one is
+     * waited for); a `TunnelError` with the kind's words when it does not.
+     */
+    link(node: NodeId, signal?: AbortSignal): Promise<{ tunnels: EditorTunnels; link: TunnelLink }>
   }
   setEngineEditor(editor: NetService['engineEditor']): void {
     this.engineEditor = editor
@@ -1757,12 +1842,13 @@ export class NetService {
     this.config = { ...this.config, workOnThreads: enabled }
     this.saveConfig()
     if (was && !enabled) {
-      this.endPrivateServing(this.domain?.privateStreams?.release() ?? [])
+      const released = this.domain?.privateStreams?.release() ?? []
+      this.endPrivateServing(released)
       // ...and the editor tunnels, which are shell access on this computer.
       this.tunnels?.reconcile()
       for (const listener of this.workOffListeners) {
         try {
-          listener()
+          listener(released)
         } catch {
           // The engine's own reconcile cannot stop v1's.
         }
@@ -1770,12 +1856,15 @@ export class NetService {
     }
     this.emit()
   }
-  /** Turning "Work on threads" off is heard by the engine too, which ends its editor tunnels. */
-  onWorkOnThreadsOff(listener: () => void): () => void {
+  /**
+   * Turning "Work on threads" off is heard by the engine too, which ends its editor tunnels and, for `released` (the
+   * private streams it closed), what its own connections served of them.
+   */
+  onWorkOnThreadsOff(listener: (released: readonly StreamId[]) => void): () => void {
     this.workOffListeners.add(listener)
     return () => this.workOffListeners.delete(listener)
   }
-  private readonly workOffListeners = new Set<() => void>()
+  private readonly workOffListeners = new Set<(released: readonly StreamId[]) => void>()
   /** "Use this computer's SSH server": the engine's tunnels end at the system's SSH server too, not the endpoint. */
   editorUsesSystemSsh(): boolean {
     return this.config.editorSystemSsh === true
@@ -1871,6 +1960,7 @@ export class NetService {
     this.supervisors.clear()
     this.gateways.clear()
     this.routes = undefined
+    this.readyTransportIds.clear()
     this.localSignedRoutes = undefined
     try {
       await Promise.all([
@@ -2116,9 +2206,20 @@ export class NetService {
       onChanged: () => {
         if (this.stopped || this.disabled || !this.config.enabled || !this.routes) return
         try {
+          const readyIds = new Set(
+            (this.transport?.statuses() ?? [])
+              .filter((row) => row.state === 'ready' && row.routes.length > 0)
+              .map((row) => row.id)
+          )
+          const recovered = [...readyIds].some((id) => !this.readyTransportIds.has(id))
+          this.readyTransportIds = readyIds
           this.localSignedRoutes = undefined
           this.signedRoutes()
           this.syncPhoneWebRtc()
+          if (recovered) {
+            this.refreshPeers()
+            for (const supervisor of this.supervisors.values()) supervisor.retryIfWaiting()
+          }
           this.emit()
         } catch (error) {
           this.lastError = error instanceof NetError ? error.code : 'internal'
@@ -2172,6 +2273,12 @@ export class NetService {
         )
     }
     this.localSignedRoutes = undefined
+    this.readyTransportIds = new Set(
+      transport
+        .statuses()
+        .filter((row) => row.state === 'ready' && row.routes.length > 0)
+        .map((row) => row.id)
+    )
     this.signedRoutes()
     this.syncPhoneWebRtc()
     this.lastError = undefined
@@ -2503,7 +2610,7 @@ export class NetService {
     // A device this computer blocked reads, fetches and writes none of its Bridge streams. A device of this user's
     // list that is not connected here has none of its streams, its Spaces' included (another user's device is
     // governed by its Space membership alone).
-    // A stream whose kind is work (none is today) is not for a device that may only view and chat with bots; the
+    // A stream whose kind is work (none is today) is not for a device that may only view threads; the
     // class is read first, so the record-by-record check costs no query for the kinds every device reads.
     const streamWorkOff = (stream: StreamId, peer: { node: NodeId }): boolean => {
       const kind = store.getStream(stream)?.kind
@@ -2518,10 +2625,12 @@ export class NetService {
         (rt.policy.isBlocked(peer.node) || streamWorkOff(stream, peer)))
     // A private stream is read by its computer only, while the owner's switch for other computers is on
     // (read on every record, so turning it off is also a kill switch) and, for a terminal, the device's
-    // terminal switch is on. The authority checks the reader and "Works on threads".
+    // terminal switch is on. The authority checks the reader and "Works on threads". A bot stream stands
+    // apart from that switch: its bot level and the bot's Devices decide it (`access.open`).
     const privateReadable = (stream: StreamId, peer: { node: NodeId }): boolean => {
       const access = this.domain?.privateStreams?.access(stream)
       if (!access) return true
+      if (isBotStreamKind(access.kind)) return access.open
       if (this.config.workOnThreads === false) return false
       return access.kind !== 'terminal' || rt.policy.get(peer.node).terminal
     }
@@ -2644,6 +2753,8 @@ export class NetService {
           this.lastError = undefined
           this.domain?.onSessionOpened?.(session)
           this.observePeer(session)
+          // A session with the authority: ask it what each device is (it may have recorded some while apart).
+          if (this.state && session.peer.node === this.authorityNodeNow(this.state)) void this.refreshNodeKinds()
           this.emit()
         },
         () => {}
@@ -3126,19 +3237,12 @@ export class NetService {
    * `bridge.access.mine`: what this computer lets `caller` do here now. Each answer is a real call's checks, run through
    * the dispatcher's own authorization (the grant, connected here, the block, "Let my other computers work here", the
    * per-device switches) without running anything, plus the checks a method makes in its handler: an editor
-   * connection's (`deviceRefusal`) and the bots' (Share bots and the device's Bots switch).
+   * connection's (`deviceRefusal`) and the bots' (the device's bot level, which `remoteBotMethods` checks).
    */
   private accessMine(caller: RpcCaller): BridgeAccessMine {
     const rt = this.requireEnrolled(),
       policy = rt.policy.get(caller.node)
-    const passes = (method: string): boolean => {
-      try {
-        rt.rpc.authorizedMethod(method, caller)
-        return true
-      } catch {
-        return false
-      }
-    }
+    const passes = this.gatePasses(caller)
     const threads = passes('routed.threads.list')
     return {
       v: 1,
@@ -3151,9 +3255,38 @@ export class NetService {
         threads &&
         passes('routed.editor.folder') &&
         (isEngineCaller(caller) || this.deviceRefusal(caller.node) === undefined),
-      bots: passes('bots.chat.list') && this.sharesBots() && policy.bots,
+      bots: this.botGrantWith(passes, policy.bots),
       maxPermissionMode: policy.maxPermissionMode,
       agentReach: policy.agentReach
+    }
+  }
+  /**
+   * The bot level the gate here lets `caller` through now: `bridge.access.mine`'s `bots`, and what the bots feed tells
+   * the device that reads it (`BotsFeedSnapshot.grant`), so its window shows what its calls would get. Every call is
+   * still checked as it arrives; this decides nothing.
+   */
+  botGrant(caller: RpcCaller): BotLevel {
+    const rt = this.requireEnrolled()
+    return this.botGrantWith(this.gatePasses(caller), rt.policy.get(caller.node).bots)
+  }
+  /**
+   * Off where no bot call passes (blocked, or no read in the grant), and Full only where a Full call passes too (its
+   * grant has write), else the device's bot level.
+   */
+  private botGrantWith(passes: (method: string) => boolean, level: BotLevel): BotLevel {
+    if (!passes('bots.chat.list')) return 'off'
+    return level === 'full' && !passes('bots.update') ? 'use' : level
+  }
+  /** Whether a call of `method` from `caller` would pass the dispatcher's authorization now, without running it. */
+  private gatePasses(caller: RpcCaller): (method: string) => boolean {
+    const rt = this.requireEnrolled()
+    return (method) => {
+      try {
+        rt.rpc.authorizedMethod(method, caller)
+        return true
+      } catch {
+        return false
+      }
     }
   }
   /** `net.update.there` for a device of the old networking: its version asked again, or one step of updating it. */
@@ -3185,7 +3318,9 @@ export class NetService {
     try {
       const answer = (await session.rpc('bridge.access.mine', {}, { id: newId('rpc'), deadlineMs: 10_000 })) as BridgeAccessMine
       if (answer?.v !== 1) return { state: 'unknown', reason: 'older' }
-      return { state: 'known', access: answer }
+      // An answer without a bot level gives no bot access.
+      const bots: BotLevel = isBotLevel(answer.bots) ? answer.bots : 'off'
+      return { state: 'known', access: { ...answer, bots } }
     } catch (error) {
       if (error instanceof NetError && error.code === 'forbidden') {
         const reason = forbiddenReason(error.details)
@@ -3228,7 +3363,7 @@ export class NetService {
     node: NodeId,
     signal?: AbortSignal
   ): Promise<{ tunnel: ClientTunnel; info: EditorTunnelInfo }> {
-    const { tunnels, editor, link } = await this.editorLink(node)
+    const { tunnels, editor, link } = await this.editorLink(node, signal)
     return this.track(
       (async () => {
         const tunnel = await tunnels.open(link, signal)
@@ -3277,7 +3412,7 @@ export class NetService {
     }
   }
   /** What opening or checking an editor connection to `node` needs: the service, this computer's editor settings, a session. */
-  private async editorLink(node: NodeId): Promise<{
+  private async editorLink(node: NodeId, signal?: AbortSignal): Promise<{
     tunnels: EditorTunnels
     editor: EditorSshConfig | undefined
     link: TunnelLink
@@ -3290,7 +3425,7 @@ export class NetService {
           'unknown_computer',
           'This computer has no editor alias for that computer yet.'
         )
-      return { ...this.engineEditor.link(node), editor }
+      return { ...(await this.engineEditor.link(node, signal)), editor }
     }
     this.assertFeature('netBridge')
     const rt = this.requireEnrolled(),
@@ -4393,7 +4528,6 @@ export class NetService {
         enabled: this.config.enabled,
         features: { ...this.config.features! },
         workOnThreads: this.config.workOnThreads !== false,
-        shareBots: this.config.shareBots !== false,
         editorServer: this.editorServerView(),
         ...(this.disabled ? { restartRequired: true } : {}),
         keystore: rt.keys.state(),
@@ -4433,15 +4567,6 @@ export class NetService {
     ) {
       throw new NetError('disabled')
     }
-  }
-  /** "Share bots with other devices" (on unless this computer turned it off). */
-  sharesBots(): boolean {
-    return this.config.shareBots !== false
-  }
-  /** Called when "Share bots with other devices" turns on or off. */
-  onShareBotsChanged(listener: () => void): () => void {
-    this.shareBotsListeners.add(listener)
-    return () => this.shareBotsListeners.delete(listener)
   }
   featureEnabled(feature: keyof NetFeatureFlags): boolean {
     return (
@@ -4484,6 +4609,7 @@ export class NetService {
     for (const session of this.sessions) session.close()
     this.supervisors.clear()
     this.routes = undefined
+    this.readyTransportIds.clear()
     this.localSignedRoutes = undefined
     const teardown = this.track(Promise.resolve().then(() => this.transport?.teardown()))
     const domainDrain = this.closeDomain()
@@ -4710,7 +4836,7 @@ export class NetService {
         ...(method === 'update.status' ? { ephemeral: true } : {}),
         validate: (params) => validateUpdateParams(method, params),
         handle: async (params, context) => {
-          const p = params as { job?: string; version?: string; rollout?: string; runningTurns?: number }
+          const p = params as { job?: string; version?: string; rollout?: string; runningTurns?: number; rollback?: true }
           const caller = context.caller
           switch (method) {
             case 'update.prepare':
@@ -4724,7 +4850,8 @@ export class NetService {
                   }
                 },
                 p.version!,
-                p.rollout
+                p.rollout,
+                { rollback: p.rollback === true }
               )
             case 'update.status':
               return updates.status(caller.node, p.job!)
@@ -5065,6 +5192,129 @@ export class NetService {
       // Presence never affects a session.
     }
   }
+  /**
+   * What the device that keeps the list now (the signed roster's authority) recorded `node` is: this computer's own
+   * record while it is that device, else what that device last told this one (`AuthorityNodeKinds`). A record kept from
+   * when this computer was the authority, or an answer from an earlier authority, is never read. Undefined when the
+   * current authority's record is not known here.
+   */
+  recordedNodeKind(node: NodeId): NodeKind | undefined {
+    const rt = this.state
+    if (!rt) return undefined
+    try {
+      const self = rt.identity.self()
+      const authority = this.authorityNodeNow(rt)
+      if (!self || !authority) return undefined
+      if (authority === self.node) return rt.enrollment.nodeKind(node)
+      return rt.nodeKinds.kind(node, authority)
+    } catch {
+      return undefined
+    }
+  }
+  /** Whether this computer knows what devices are only from the authority's answers (it does not keep the list). */
+  learnsNodeKinds(): boolean {
+    const rt = this.state
+    const self = rt?.identity.self()
+    return !!rt && !!self && this.authorityNodeNow(rt) !== self.node
+  }
+  /** Hears each new answer from the authority (`refreshNodeKinds`) that changed what this computer knows. */
+  onNodeKindsChanged(listener: () => void): () => void {
+    let off: (() => void) | undefined
+    try {
+      off = this.runtime().nodeKinds.onChange(listener)
+    } catch {
+      // Net is not running: nothing is learned until it is.
+    }
+    return () => off?.()
+  }
+  /**
+   * Asks the account's authority what it recorded each device is and keeps the answer. Nothing to ask on the authority
+   * itself or with no session open with it; false when nothing was learned, an authority from before `net.nodeKinds`
+   * included. One question at a time: a call during one asks once more when it ends (the roster or the authority may
+   * have changed meanwhile), and every caller gets the last answer.
+   */
+  refreshNodeKinds(): Promise<boolean> {
+    if (this.nodeKindsAsk) {
+      this.nodeKindsAgain = true
+      return this.nodeKindsAsk
+    }
+    // Let go of in the same step as the last check of `nodeKindsAgain`, so no call falls between the two unheard.
+    // Assigned before the body below first resumes: the ask always awaits before the `finally` can run.
+    let ask!: Promise<boolean>
+    ask = (async () => {
+      try {
+        let learned: boolean
+        do {
+          this.nodeKindsAgain = false
+          learned = await this.askNodeKinds()
+        } while (this.nodeKindsAgain)
+        return learned
+      } finally {
+        if (this.nodeKindsAsk === ask) this.nodeKindsAsk = undefined
+      }
+    })()
+    this.nodeKindsAsk = ask
+    return ask
+  }
+  private nodeKindsAsk?: Promise<boolean>
+  private nodeKindsAgain = false
+  private async askNodeKinds(): Promise<boolean> {
+    try {
+      const rt = this.requireEnrolled(),
+        self = rt.identity.self()!
+      if (self.isAuthority) return false
+      const authority = this.authorityNodeNow(rt)
+      if (!authority || authority === self.node) return false
+      const session = this.session(authority)
+      if (session.peer.node !== authority || session.peer.user !== self.user) return false
+      const kinds = parseNodeKinds(
+        await session.rpc(NODE_KINDS_METHOD, {}, { id: newId('rpc'), deadlineMs: 10_000 })
+      )
+      // The role may have moved while the answer was on its way: only the device that keeps the list now is believed.
+      if (!kinds || this.state !== rt || this.authorityNodeNow(rt) !== authority) return false
+      rt.nodeKinds.replace(authority, kinds)
+      return true
+    } catch {
+      return false
+    }
+  }
+  /** `net.nodeKinds`, on the authority: every device of the account it recorded a kind for, and itself as a computer. */
+  private recordedNodeKinds(): NodeKindsAnswer {
+    const rt = this.requireEnrolled(),
+      self = rt.identity.self()!
+    if (!self.isAuthority) throw new NetError('forbidden', 'Only the device that keeps the list knows what each device is.')
+    const kinds: NodeKindsAnswer['kinds'] = [{ node: self.node, kind: 'computer' }]
+    for (const node of listedOwnNodes(rt.identity) ?? []) {
+      const kind = rt.enrollment.nodeKind(node)
+      if (kind) kinds.push({ node, kind })
+    }
+    return { v: 1, kinds: kinds.slice(0, NODE_KINDS_MAX) }
+  }
+  /** The device the signed roster names as authority now; undefined when the roster can't be read. */
+  private authorityNodeNow(rt: NetRuntime): NodeId | undefined {
+    try {
+      const self = rt.identity.self()
+      const signed = self && rt.identity.roster(self.user)
+      const root = self && rt.identity.pinnedRootKey(self.user)
+      if (!signed || !root) return undefined
+      return rt.identity.verifySigned<Roster>(signed, root).authorityNode
+    } catch {
+      return undefined
+    }
+  }
+  /**
+   * What `node` is, for a choice the owner just made about it (its bot access from Off to Use or Full): what the
+   * authority recorded, asking it first when this computer does not know yet. Only the authority's record counts: no
+   * other evidence a device can show (its link, a missing routes record or `net.info` answer) proves it is a phone, so
+   * with no record (an authority from before kinds, or one out of reach) it is undefined, which callers take as "not a
+   * phone", and the device gets bots through each bot's About.
+   */
+  async deviceKind(node: NodeId): Promise<NodeKind | undefined> {
+    const known = this.recordedNodeKind(node)
+    if (known) return known
+    await this.refreshNodeKinds()
+    return this.recordedNodeKind(node)
+  }
   /** True once the device has sent a signed routes record: computers always do, phones never. */
   private publishesRoutes(node: NodeId): boolean {
     try {
@@ -5281,12 +5531,13 @@ function validateUpdateParams(method: UpdateNetMethod, params: unknown): unknown
   if (!params || typeof params !== 'object' || Array.isArray(params)) throw new NetError('bad_request')
   const p = params as Record<string, unknown>
   const keys =
-    method === 'update.prepare' ? ['version', 'rollout'] : method === 'update.install' ? ['job', 'runningTurns'] : ['job']
+    method === 'update.prepare' ? ['version', 'rollout', 'rollback'] : method === 'update.install' ? ['job', 'runningTurns'] : ['job']
   if (Object.keys(p).some((key) => !keys.includes(key))) throw new NetError('bad_request')
   if (method === 'update.prepare') {
     if (!isReleaseVersion(p.version)) throw new NetError('bad_request')
     if (p.rollout !== undefined && (typeof p.rollout !== 'string' || !UPDATE_JOB.test(p.rollout)))
       throw new NetError('bad_request')
+    if (p.rollback !== undefined && p.rollback !== true) throw new NetError('bad_request')
     return p
   }
   if (typeof p.job !== 'string' || !UPDATE_JOB.test(p.job)) throw new NetError('bad_request')

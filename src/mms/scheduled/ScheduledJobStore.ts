@@ -41,7 +41,7 @@ import {
 } from '../queue/processLiveness'
 import { createLeaseToken } from '../queue/ThreadExecutionLease'
 import { isPermissionMode, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
-import { agentJobExpiredReason, isExpired } from './agentJobLimits'
+import { isExpired } from './agentJobLimits'
 import { computeNextRun, nextOccurrenceAfter, occurrencesSince } from './computeNextRun'
 import { botJobThreadGuard, schedulePrompt } from './botJobs'
 import { withFileLock } from './fileLock'
@@ -143,11 +143,21 @@ export interface ScheduledRunProbe {
 
 /** Fields of a run record the runner knows once the occurrence has a thread and a run. */
 export type ScheduledRunDetails = Partial<
-  Pick<ScheduledJobRunRecord, 'threadId' | 'runId' | 'queueItemId' | 'selection' | 'mode' | 'permissionMode' | 'workspace' | 'missingPlaceholders' | 'agent' | 'missingKey'>
+  Pick<ScheduledJobRunRecord, 'threadId' | 'runId' | 'queueItemId' | 'selection' | 'permissionMode' | 'workspace' | 'missingPlaceholders' | 'agent' | 'missingKey'>
 >
 
 export function scheduledReceiptId(jobId: string, occurrenceKey: string): string {
   return 'schedule:' + jobId + ':' + occurrenceKey
+}
+
+/**
+ * Whether a `schedule` run's receipt (`scheduledReceiptId`) is a webhook delivery's (`webhookOccurrenceKey`): webhooks
+ * arrive as `schedule` runs too, and only the occurrence tells them apart. A receipt that is not a scheduled one counts
+ * as a webhook's, which only ever grants less.
+ */
+export function scheduledReceiptIsWebhook(clientRequestId: string | null | undefined): boolean {
+  if (!clientRequestId?.startsWith('schedule:')) return true
+  return clientRequestId.includes(':' + WEBHOOK_OCCURRENCE_PREFIX)
 }
 
 /** The occurrence outcome a terminal Run Engine run maps to. */
@@ -235,14 +245,20 @@ export function readTickerHeartbeat(homeDir = getMousseHomeDir()): { heartbeatAt
 }
 
 /** The fields an older build's save drops, kept aside for `restoreDroppedFields`. */
-type KeptJobFields = Pick<ScheduledJob, 'bot' | 'draft' | 'keys' | 'tellMe' | 'agent' | 'cliName'>
+type KeptJobFields = Pick<ScheduledJob, 'bot' | 'draft' | 'keys' | 'tellMe' | 'agent' | 'cliName' | 'heldTo'>
 const KEPT_FIELDS_FILE = 'jobs-kept.json'
 /** What an older build pauses a bot's schedule with: the thread its job names does not exist. */
 const GUARD_PAUSE = 'Its thread was deleted'
+/**
+ * A bot schedule's fields put back on their own, whatever this build changed since: each only says who the job was
+ * added for (an owner's turn, another device) or what it says, and holds its runs no wider than they were.
+ */
+const BOT_FIELDS_PUT_BACK = new Set(['say', 'ownerAsked', 'device'])
 
 function keptFieldsOf(job: ScheduledJob): KeptJobFields {
   return {
     ...(job.bot ? { bot: job.bot } : {}),
+    ...(job.heldTo ? { heldTo: job.heldTo } : {}),
     ...(job.draft ? { draft: job.draft } : {}),
     ...(job.keys?.length ? { keys: job.keys } : {}),
     ...(job.tellMe ? { tellMe: job.tellMe } : {}),
@@ -259,10 +275,18 @@ function keptFieldsOf(job: ScheduledJob): KeptJobFields {
  * The fields that pause a job. A running job keeps its running state and claim: the run in flight must be able to
  * finish. It settles as paused when it ends (`saveJobs`), and no further occurrence is claimed meanwhile.
  */
+/**
+ * A bot's one-time automation that has run (at its time, or earlier with Run now) is spent: Pause and Resume keep it
+ * ended, so its original time never runs it a second time. Run now or a new time starts it again.
+ */
+function spentBotOnce(job: ScheduledJob): boolean {
+  return Boolean(job.bot) && job.schedule.kind === 'once' && job.state === 'completed'
+}
+
 function pauseFields(job: ScheduledJob, reason?: string, resumeAt?: string): Partial<ScheduledJob> {
   return {
     enabled: false,
-    ...(job.state === 'running' ? {} : { state: 'paused' as const }),
+    ...(job.state === 'running' || spentBotOnce(job) ? {} : { state: 'paused' as const }),
     pausedAt: new Date().toISOString(),
     pausedReason: reason,
     // A pause with an end resumes on its own then; a pause without one clears an earlier end.
@@ -273,6 +297,7 @@ function pauseFields(job: ScheduledJob, reason?: string, resumeAt?: string): Par
 /** The fields that resume a job from its schedule. A running job stays running until its claim is finalized. */
 function resumeFields(job: ScheduledJob): Partial<ScheduledJob> {
   if (job.state === 'running') return { enabled: true, pausedAt: undefined, pausedReason: undefined, resumeAt: undefined }
+  if (spentBotOnce(job)) return { enabled: true, pausedAt: undefined, pausedReason: undefined, resumeAt: undefined, nextRunAt: null }
   const nextRunAt = computeNextRun(job.schedule)
   return {
     enabled: true,
@@ -538,7 +563,7 @@ export class ScheduledJobStore {
 
   /**
    * After a profile was opened by an older build that saved the jobs: puts back each job's fields that build dropped
-   * (`bot`, `draft`, `keys`, `tellMe`, `agent`, `cliName`), from the copy this build keeps. A bot's schedule that build
+   * (`bot`, `draft`, `keys`, `tellMe`, `agent`, `cliName`, `heldTo`), from the copy this build keeps. A bot's schedule that build
    * paused because its guard thread does not exist ("Its thread was deleted") runs again. A field is put back only on
    * a job that has none of the kept ones, so an edit this build made is never undone. Returns the ids put back.
    */
@@ -567,11 +592,16 @@ export class ScheduledJobStore {
           droppedStaleSay = true
         }
         if (job.bot && fields.bot && job.bot.botId === fields.bot.botId && job.bot.scheduleId === fields.bot.scheduleId) {
-          const missing = Object.entries(fields.bot).filter(([key]) => (key === 'say' || key === 'ownerAsked') && !(key in job.bot!))
+          const missing = Object.entries(fields.bot).filter(([key]) => BOT_FIELDS_PUT_BACK.has(key) && !(key in job.bot!))
           if (missing.length) {
             Object.assign(job.bot, Object.fromEntries(missing))
             restored.push(job.id)
           }
+        }
+        // The device a bot's turn that made the job was held to only narrows its runs: it comes back on its own too.
+        if (fields.heldTo && !job.heldTo && Object.keys(keptFieldsOf(job)).length) {
+          job.heldTo = { ...fields.heldTo }
+          if (!restored.includes(job.id)) restored.push(job.id)
         }
         if (Object.keys(keptFieldsOf(job)).length) continue
         Object.assign(job, fields)
@@ -622,11 +652,11 @@ export class ScheduledJobStore {
       createThread: input.createThread,
       selection: input.selection,
       ...(input.agent && !isWorkflowPrompt(input.prompt) ? { agent: { definitionId: input.agent.definitionId } } : {}),
-      ...(input.bot ? { bot: { botId: input.bot.botId, scheduleId: input.bot.scheduleId, createdBy: input.bot.createdBy, ...(input.bot.ownerAsked !== undefined ? { ownerAsked: input.bot.ownerAsked } : {}), ...(input.bot.say !== undefined ? { say: input.bot.say } : {}), ...(input.bot.model ? { model: input.bot.model } : {}), ...(input.bot.model && input.bot.pick ? { pick: input.bot.pick } : {}) } } : {}),
-      mode: input.mode,
+      ...(input.bot ? { bot: { botId: input.bot.botId, scheduleId: input.bot.scheduleId, createdBy: input.bot.createdBy, ...(input.bot.ownerAsked !== undefined ? { ownerAsked: input.bot.ownerAsked } : {}), ...(input.bot.say !== undefined ? { say: input.bot.say } : {}), ...(input.bot.model ? { model: input.bot.model } : {}), ...(input.bot.model && input.bot.pick ? { pick: input.bot.pick } : {}), ...(input.bot.device ? { device: { ...input.bot.device } } : {}) } } : {}),
       workspace: input.workspace,
       permissionMode,
       permissionCeiling,
+      ...(input.heldTo ? { heldTo: { ...input.heldTo } } : {}),
       ...(input.tellMe ? { tellMe: input.tellMe } : {}),
       createdBy: input.createdBy,
       accessCap: input.accessCap,
@@ -684,6 +714,12 @@ export class ScheduledJobStore {
         }
         const tooWide = permissionAboveCeiling(updated.permissionMode, updated.permissionCeiling)
         if (tooWide) throw new JobPermissionRefused(tooWide)
+      }
+      // A recurring schedule whose end is moved into the future (or cleared) can run again.
+      if ('expiresAt' in patch && jobs[index].state === 'completed' && jobs[index].schedule.kind !== 'once' && isExpired(jobs[index]) && !isExpired(updated)) {
+        if (updated.enabled) Object.assign(updated, resumeFields(updated))
+        else updated.state = 'paused'
+        updated.lastError = undefined
       }
       // A workflow runs itself: a prompt that becomes a workflow drops the saved agent.
       if (updated.agent && isWorkflowPrompt(updated.prompt)) delete updated.agent
@@ -1064,39 +1100,31 @@ export class ScheduledJobStore {
   }
 
   /**
-   * Gives a job `days` more from now (a person's choice: an agent has no way to call this). A job that ended because its
+   * Gives a job `days` more from now. A job that ended because its
    * time ran out starts running again on its schedule; a finished one-time job stays finished.
    */
-  extendJob(id: string, days: number = this.config.agentJobLimits().lifetimeDays): ScheduledJob | null {
+  extendJob(id: string, days = 7): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
-      const ended = job.state === 'completed' && job.schedule.kind !== 'once' && isExpired(job)
-      const nextRunAt = ended ? computeNextRun(job.schedule, job.lastRunAt) : undefined
-      return this.updateJob(id, {
-        expiresAt,
-        ...(ended ? { state: 'scheduled' as const, nextRunAt: nextRunAt ?? null, lastError: undefined } : {})
-      })
+      return this.updateJob(id, { expiresAt })
     })
   }
 
   /**
-   * Keep (a person's choice): an automation an agent added loses only its end, the lifetime limit. Its access, its
-   * frequency and the agent's right to add more are untouched. One that ended because its time ran out starts again on
+   * Keep clears the end of an automation an agent added. One that ended because its time ran out starts again on
    * its schedule; a finished one-time job stays finished. A job a person made has no end and is refused.
    */
-  keepJob(id: string): ScheduledJob | null {
+  keepJob(id: string, options: { beforeRestart?: (job: ScheduledJob) => void } = {}): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const job = this.getJob(id)
       if (!job) return null
       if (!job.createdBy) throw new Error('Only an automation an agent added has an end to remove.')
-      const ended = job.state === 'completed' && job.schedule.kind !== 'once' && isExpired(job)
-      const nextRunAt = ended ? computeNextRun(job.schedule, job.lastRunAt) : undefined
-      return this.updateJob(id, {
-        expiresAt: undefined,
-        ...(ended ? { state: 'scheduled' as const, nextRunAt: nextRunAt ?? null, lastError: undefined } : {})
-      })
+      // An enabled job whose end has passed runs again once it has none: `beforeRestart` may refuse that, decided on the
+      // job as stored now, under the same lock as the change. Moving an end that has not come is only a date.
+      if (job.enabled && isExpired(job) && !(job.state === 'completed' && job.schedule.kind === 'once')) options.beforeRestart?.(job)
+      return this.updateJob(id, { expiresAt: undefined })
     })
   }
 
@@ -1122,14 +1150,13 @@ export class ScheduledJobStore {
    * Atomically claim due jobs for execution. Each claimed job receives a durable
    * runClaim (pid + process instance + token). Live running claims are never stolen.
    */
-  claimDueJobs(now = new Date(), options: { limit?: number; skipJobIds?: ReadonlySet<string>; downtime?: SchedulerDowntime } = {}): ScheduledJob[] {
+  claimDueJobs(now = new Date(), options: { limit?: number; skipJobIds?: ReadonlySet<string>; downtime?: SchedulerDowntime; onSaved?: () => void } = {}): ScheduledJob[] {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       // Reconcile dead running owners before taking new claims (same lock section).
       this.reconcileStaleRunningJobsUnlocked(now)
 
       const jobs = this.listJobs()
       const due: ScheduledJob[] = []
-      const lifetimeDays = this.config.agentJobLimits().lifetimeDays
       // An occurrence whose run ended (or can never start) is released before its job is considered.
       const released: Array<{ jobId: string; threadId: string; runId: string }> = []
       let dirty = this.reconcilePendingOccurrences(jobs, now.toISOString(), released)
@@ -1152,12 +1179,12 @@ export class ScheduledJobStore {
           job.pendingEvent = undefined
           dirty = true
         }
-        // An idle job an agent created ends once its time is up; it does not start again by itself, so a person keeps it.
+        // An idle job with an end date completes once its time is up.
         if (job.state !== 'running' && !job.runClaim && !job.pendingOccurrence) {
           if (job.expiresAt && job.state !== 'completed' && isExpired(job, now)) {
             job.state = 'completed'
             job.nextRunAt = null
-            job.lastError = job.bot ? 'Ended, as planned.' : agentJobExpiredReason(lifetimeDays)
+            job.lastError = 'Ended, as planned.'
             dirty = true
             continue
           }
@@ -1202,6 +1229,8 @@ export class ScheduledJobStore {
 
       if (dirty) {
         this.saveJobs(jobs)
+        // Something changed with or without a claim (a job ended at its time, a timed pause ended): the caller says so.
+        options.onSaved?.()
       }
       // A released occurrence whose run produced nothing (never started, removed) leaves an empty per-run thread.
       for (const { jobId, threadId, runId } of released) this.notifyOrphanedThread(jobId, { threadId, runId })
@@ -1429,7 +1458,7 @@ export class ScheduledJobStore {
       if (claim.webhookOccurrenceId) job.pendingTrigger = { occurrenceId: claim.webhookOccurrenceId, receivedAt: now }
       // Pull request events go back to waiting, due at once: the rate limit already let them start.
       const events = threadEventsOfOccurrence(claim.occurrenceKey)
-      if (events?.length) job.pendingEvent = { kinds: events, firstAt: claim.claimedAt, dueAt: now }
+      if (events?.length && job.trigger?.threadEvent) job.pendingEvent = { kinds: events, firstAt: claim.claimedAt, dueAt: now }
       job.runClaim = undefined
       job.state = 'scheduled'
       job.waitingBehind = { threadId, since: job.waitingBehind?.threadId === threadId ? job.waitingBehind.since : now }
@@ -1442,7 +1471,9 @@ export class ScheduledJobStore {
   /**
    * A bot's occurrence was handed to the bot, whose run lane runs it, or was skipped (`skipped` says why). The claim
    * ends without a run record (the bot's activations are its runs) and the schedule moves on; occurrences missed while
-   * Mousse was closed collapse into this one, so a backlog never runs.
+   * Mousse was closed collapse into this one, so a backlog never runs. A request URL's delivery never moves the timer and
+   * its log row ends with the hand-over; an on-demand job waits for its next start; a one-time job has run its time (Run
+   * now starts it again).
    */
   finishBotClaim(id: string, claimToken: string, outcome: { skipped?: string; occurrenceAt?: string; checked?: boolean }, now: Date = new Date()): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
@@ -1450,7 +1481,8 @@ export class ScheduledJobStore {
       const job = jobs.find((entry) => entry.id === id)
       const claim = job?.runClaim
       if (!job?.bot || !claim || job.state !== 'running' || claim.token !== claimToken) return null
-      const occurrenceAt = outcome.occurrenceAt ?? claim.occurrenceKey
+      const delivery = webhookIdOfOccurrence(claim.occurrenceKey) !== undefined
+      const occurrenceAt = outcome.occurrenceAt ?? (delivery ? now.toISOString() : claim.occurrenceKey)
       job.runClaim = undefined
       job.botSkip = outcome.skipped ? { at: occurrenceAt, reason: outcome.skipped } : undefined
       if (!outcome.skipped && !outcome.checked) {
@@ -1458,21 +1490,35 @@ export class ScheduledJobStore {
         job.lastStatus = 'ok'
         job.lastError = undefined
       }
-      job.nextRunAt = nextOccurrenceAfter(job.schedule, occurrenceAt, now)
-      job.state = job.nextRunAt ? 'scheduled' : 'error'
-      if (!job.nextRunAt) job.lastError = 'Failed to compute next run'
+      if (delivery) {
+        job.state = 'scheduled'
+      } else if (job.schedule.kind === 'manual' || job.schedule.kind === 'once') {
+        job.nextRunAt = null
+        job.state = stateWithoutNextRun(job)
+      } else {
+        job.nextRunAt = nextOccurrenceAfter(job.schedule, occurrenceAt, now)
+        job.state = job.nextRunAt ? 'scheduled' : 'error'
+        if (!job.nextRunAt) job.lastError = 'Failed to compute next run'
+      }
       job.updatedAt = now.toISOString()
       this.saveJobs(jobs)
+      if (delivery) this.settleWebhookDelivery(job.id, claim.occurrenceKey, outcome.skipped ? { outcome: 'dispatch_failed', error: `Skipped: ${outcome.skipped}` } : { outcome: 'completed' })
       return job
     })
   }
 
-  /** A claim that could not be handled yet (the bots are still starting) goes back as it was: the same occurrence stays due. */
+  /**
+   * A claim that could not be handled yet (the bots are still starting, a page is being fetched, the bot's previous run
+   * of it is still going) goes back as it was: the same occurrence stays due. A request delivery goes back to its
+   * pending slot, so the same delivery is taken again.
+   */
   releaseClaim(id: string, claimToken: string): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const jobs = this.listJobs()
       const job = jobs.find((entry) => entry.id === id)
       if (!job || job.state !== 'running' || job.runClaim?.token !== claimToken || job.runClaim.runId) return null
+      const delivery = job.runClaim.webhookOccurrenceId
+      if (delivery) job.pendingTrigger = { occurrenceId: delivery, receivedAt: new Date().toISOString() }
       job.runClaim = undefined
       job.state = 'scheduled'
       job.updatedAt = new Date().toISOString()
@@ -1682,6 +1728,17 @@ export class ScheduledJobStore {
         job.runClaim = undefined
         job.state = 'scheduled'
         job.nextRunAt = claim.occurrenceKey
+        job.updatedAt = nowIso
+        interrupted.push({ ...job })
+        dirty = true
+        continue
+      }
+      // A bot's request delivery is replayed the same way: the same occurrence id, so the same activation is found.
+      const botDelivery = job.bot ? webhookIdOfOccurrence(claim?.occurrenceKey) : undefined
+      if (botDelivery) {
+        job.runClaim = undefined
+        job.state = 'scheduled'
+        job.pendingTrigger = { occurrenceId: botDelivery, receivedAt: nowIso }
         job.updatedAt = nowIso
         interrupted.push({ ...job })
         dirty = true

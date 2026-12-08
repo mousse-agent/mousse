@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { NetworkChatConversation } from '../../../shared/chatsNetwork'
 import type { SpaceId, StreamId } from '../../../shared/net'
 import type { SpacesLocalResults } from '../../../shared/spaces/local'
 import { useChatsStore } from '../../stores/chatsStore'
+import { Modal } from '../ui/Modal'
 
 export function OpenNetworkChatDialog({ onClose }: { onClose(): void }) {
   const [spaces, setSpaces] = useState<SpacesLocalResults['spaces.list']['spaces']>([]), [channels, setChannels] = useState<SpacesLocalResults['spaces.channels']['channels']>([])
@@ -37,12 +39,48 @@ export function OpenNetworkChatDialog({ onClose }: { onClose(): void }) {
     } catch (cause) { setError(String((cause as Error)?.message ?? cause)) }
     finally { setBusy(false) }
   }
-  return <div className="chat-network-dialog-backdrop"><section className="chat-network-dialog" role="dialog" aria-modal="true" aria-labelledby="network-chat-title">
-    <header><h2 id="network-chat-title">Open a Space conversation</h2><button type="button" disabled={busy} onClick={onClose}>Close</button></header>
-    <label>Paste a Space invitation<textarea value={invite} aria-label="Space invitation to join" onChange={e => setInvite(e.target.value)} /></label><button type="button" disabled={busy || !invite.trim()} onClick={() => void join()}>Join Space</button>
-    <label>Space<select value={space ?? ''} disabled={busy} onChange={e => { setSpace(e.target.value as SpaceId || undefined); setChannel(undefined); setChannels([]); setError('') }}><option value="">Select a joined Space</option>{spaces.map(s => <option key={s.space} value={s.space}>{s.name}{s.offline ? ' · offline' : ''}</option>)}</select></label>
-    <label>Channel<select value={channel ?? ''} disabled={busy || !space} onChange={e => setChannel(e.target.value as StreamId || undefined)}><option value="">Select a channel</option>{channels.map(c => <option key={c.stream} value={c.stream}>{c.name}</option>)}</select></label>
-    <p>This opens the shared conversation. Mentioned bots keep separate execution threads and workspaces.</p>
-    {error && <p role="alert" className="chat-error">{error}</p>}<button type="button" className="chat-primary-button" disabled={busy || !space || !channel} onClick={() => void open()}>{busy ? 'Opening…' : 'Open conversation'}</button>
-  </section></div>
+  const dismiss = () => { if (!busy) onClose() }
+
+  return createPortal(
+    <Modal
+      open
+      title="Open a Space conversation"
+      onClose={dismiss}
+      closeDisabled={busy}
+      className="chat-network-dialog"
+      footer={
+        <button type="button" className="chat-primary-button" disabled={busy || !space || !channel} onClick={() => void open()}>
+          {busy ? 'Opening…' : 'Open conversation'}
+        </button>
+      }
+    >
+      <label>
+        Paste a Space invitation
+        <textarea value={invite} aria-label="Space invitation to join" onChange={e => setInvite(e.target.value)} />
+      </label>
+      <button type="button" className="settings-btn" disabled={busy || !invite.trim()} onClick={() => void join()}>Join Space</button>
+      <label>
+        Space
+        <select value={space ?? ''} disabled={busy} onChange={e => {
+          setSpace(e.target.value as SpaceId || undefined)
+          setChannel(undefined)
+          setChannels([])
+          setError('')
+        }}>
+          <option value="">Select a joined Space</option>
+          {spaces.map(s => <option key={s.space} value={s.space}>{s.name}{s.offline ? ' · offline' : ''}</option>)}
+        </select>
+      </label>
+      <label>
+        Channel
+        <select value={channel ?? ''} disabled={busy || !space} onChange={e => setChannel(e.target.value as StreamId || undefined)}>
+          <option value="">Select a channel</option>
+          {channels.map(c => <option key={c.stream} value={c.stream}>{c.name}</option>)}
+        </select>
+      </label>
+      <p>This opens the shared conversation. Mentioned bots keep separate execution threads and workspaces.</p>
+      {error && <p role="alert" className="chat-error">{error}</p>}
+    </Modal>,
+    document.body
+  )
 }

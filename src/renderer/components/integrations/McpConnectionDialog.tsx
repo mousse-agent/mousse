@@ -17,7 +17,8 @@ const MCP_AUTH_OPTIONS: SelectOption<McpAuthMode>[] = [
 
 interface Props {
   client: IntegrationPlatformClient; profileId: string; projectId?: string; scope: 'global' | 'project'
-  server?: McpServerConfig; onClose: () => void; onSaved: () => void; onConnectionChanged?: () => void
+  /** `added`: the server Add server just made, when it is on; the list checks its connection and starts an OAuth sign-in. */
+  server?: McpServerConfig; onClose: () => void; onSaved: (added?: ManagedMcpRecord) => void; onConnectionChanged?: () => void
 }
 interface Feedback { kind: 'success' | 'failure' | 'info'; title: string; message: string; category?: string }
 
@@ -86,10 +87,12 @@ export function McpConnectionDialog({ client, profileId, projectId, scope, serve
       if (editing) {
         if (!saved) throw new Error('Load the saved server before editing it.')
         await client.updateMcp(updateMcpPayload(draft, identity, saved.installationId, saved.revision))
+        if (boundary.current(ticket)) onSaved()
       } else {
-        await client.createMcp(createMcpPayload(draft, identity, scope))
+        const added = await client.createMcp(createMcpPayload(draft, identity, scope))
+        // A server added on is checked at once (and an OAuth one starts its sign-in); one added off is left alone.
+        if (boundary.current(ticket)) onSaved(draft.enabled ? added : undefined)
       }
-      if (boundary.current(ticket)) onSaved()
     } catch (cause) {
       if (boundary.current(ticket)) setError(errorCode(cause) === 'revision_conflict'
         ? 'This server changed elsewhere. Your edits are retained. Reload the saved server to compare before saving again.'

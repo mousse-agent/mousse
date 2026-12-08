@@ -326,6 +326,20 @@
 
 .inbox-row-chips { display: inline-flex; gap: 4px; flex-shrink: 0; }
 
+/* Another computer's run: the computer that ran it, quiet beside the name. */
+.inbox-row-computer {
+  flex-shrink: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+/* Another computer whose runs are not listed now: one muted line under the runs. */
+.inbox-unavailable { margin: 6px 16px; font-size: 12px; color: var(--text-secondary); }
+
 .inbox-row-time {
   margin-left: auto;
   flex-shrink: 0;
@@ -837,15 +851,6 @@
 }
 
 .inbox-drafts-row { width: 100%; margin-bottom: 2px; }
-
-.inbox-ask-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 4px 6px 10px;
-  border-radius: 8px;
-}
-.inbox-ask-row .inbox-run-icon { color: var(--status-input); }
 
 /* ── The run strip, above the run's thread in the conversation ── */
 .inbox-strip-name {

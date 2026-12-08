@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { ExternalLink, Eye, EyeOff, Lock } from '../../lib/icons'
 import { DEFAULT_SECRET_KEEP, SECRET_KEEPS, secretKeepLabel, secretKeepLine, secretValueProblem, type SecretKeep, type SecretRequestView } from '../../../shared/secretRequests'
+import { errorMessage } from '../../lib/errorText'
 
 export interface SecretRequestCardProps {
   request: SecretRequestView
@@ -47,7 +48,7 @@ export function SecretRequestCard({ request, inline, botName, onSave, onUseSaved
       await work()
       setValue('')
     } catch (failure) {
-      setError(failure instanceof Error && failure.message ? failure.message : 'That did not work. Try again.')
+      setError(errorMessage(failure) || 'That did not work. Try again.')
     } finally {
       setBusy(false)
     }

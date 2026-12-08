@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type HTMLAttributes, type ReactNode, type RefObject } from 'react'
 import type { Thread } from '../../../shared/types'
 
 /** A card's height before it has been measured; the average of the measured ones once there are some. */
@@ -83,15 +83,19 @@ export type ArchivedListProps = {
   keepIds?: readonly string[]
   /** The open thread: its row is scrolled into view when the list opens and when another archived thread opens. */
   revealId?: string
+  /** The list element's class (Archived's by default) and its other attributes and handlers. */
+  className?: string
+  listProps?: Omit<HTMLAttributes<HTMLDivElement>, 'className' | 'onFocus' | 'onBlur'>
 }
 
 /**
  * The Archived list: only the cards in the footer's view (and a few past each edge) are drawn, with a spacer for the
  * rest, so a list of hundreds opens and scrolls as fast as a short one. Heights are measured as cards draw; cards not
  * measured yet count as the average. The row with keyboard focus stays drawn when it scrolls away, so focus is kept.
- * It is mounted only while Archived is open, so a closed list builds nothing.
+ * It is mounted only while Archived is open, so a closed list builds nothing. The Threads tab's cards are drawn the same
+ * way, in the sidebar's scroll under "Needs me".
  */
-export function ArchivedList({ threads, renderRow, scrollRef, keepIds, revealId }: ArchivedListProps) {
+export function ArchivedList({ threads, renderRow, scrollRef, keepIds, revealId, className = 'threads-sidebar-tree threads-sidebar-thread-feed threads-sidebar-archived-list', listProps }: ArchivedListProps) {
   const listRef = useRef<HTMLDivElement>(null)
   // Measured border-box heights by thread, and the element each drawn row is.
   const heights = useRef(new Map<string, number>())
@@ -193,21 +197,48 @@ export function ArchivedList({ threads, renderRow, scrollRef, keepIds, revealId 
   }, [scrollRef, sync])
   useLayoutEffect(sync, [sync, tops])
 
-  // The open thread's row: on screen when the list opens, and when another archived thread opens.
+  // The open thread's row: on screen when the list opens, and when another archived thread opens. It waits while
+  // Archived opens (its rows are capped and cannot scroll then), scrolls to the row's estimated place so it is drawn,
+  // then puts the drawn row's own box in the middle of the view if any of it is cut off.
   const revealIndex = revealId ? threads.findIndex((thread) => thread.id === revealId) : -1
   const revealed = useRef<string | null>(null)
-  useLayoutEffect(() => {
-    if (!revealId || revealIndex < 0 || revealed.current === revealId) return
-    revealed.current = revealId
+  const pending = useRef<{ id: string; index: number } | null>(null)
+  pending.current = revealId && revealIndex >= 0 && revealed.current !== revealId ? { id: revealId, index: revealIndex } : null
+  const reveal = useCallback(() => {
+    const target = pending.current
     const scroller = scrollRef.current
     const list = listRef.current
-    if (!scroller || !list || scroller.clientHeight <= 0) return
-    const top = listOffset(scroller, list) + tops[revealIndex]
-    const bottom = top + tops[revealIndex + 1] - tops[revealIndex] - gap
-    if (top < scroller.scrollTop) scroller.scrollTop = top
-    else if (bottom > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = bottom - scroller.clientHeight
+    if (!target || !scroller || !list || scroller.clientHeight <= 0 || list.closest('.ui-collapse[data-motion]')) return
+    const view = scroller.getBoundingClientRect()
+    const row = heights.current.has(target.id)
+      ? [...list.querySelectorAll<HTMLElement>('[data-thread-id]')].find((item) => item.dataset.threadId === target.id)
+      : undefined
+    if (row) {
+      const box = (row.closest('.threads-sidebar-thread-container') ?? row).getBoundingClientRect()
+      if (box.top < view.top || box.bottom > view.bottom) scroller.scrollTop += box.top + box.height / 2 - (view.top + view.height / 2)
+      revealed.current = target.id
+      pending.current = null
+    } else {
+      const tops = topsRef.current
+      const middle = listOffset(scroller, list) + (tops[target.index] + tops[target.index + 1] - gap) / 2
+      scroller.scrollTop = middle - scroller.clientHeight / 2
+    }
     sync()
-  }, [gap, listOffset, revealId, revealIndex, scrollRef, sync, tops])
+  }, [gap, listOffset, scrollRef, sync])
+  // Again once a drawn row is measured (tops), when the footer changes size, and when Archived finishes opening.
+  useLayoutEffect(reveal, [reveal, revealId, revealIndex, tops])
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current
+    const collapse = listRef.current?.closest('.ui-collapse')
+    const resize = scroller && typeof ResizeObserver === 'function' ? new ResizeObserver(reveal) : null
+    if (scroller) resize?.observe(scroller)
+    const motion = collapse && typeof MutationObserver === 'function' ? new MutationObserver(reveal) : null
+    if (collapse) motion?.observe(collapse, { attributes: true, attributeFilter: ['data-motion'] })
+    return () => {
+      resize?.disconnect()
+      motion?.disconnect()
+    }
+  }, [reveal, scrollRef])
 
   const indexOf = useMemo(() => new Map(threads.map((thread, index) => [thread.id, index])), [threads])
   const kept = [...(keepIds ?? []), ...(focusedId ? [focusedId] : [])].map((id) => indexOf.get(id) ?? -1)
@@ -219,7 +250,7 @@ export function ArchivedList({ threads, renderRow, scrollRef, keepIds, revealId 
   }
 
   return (
-    <div ref={listRef} className="threads-sidebar-tree threads-sidebar-thread-feed threads-sidebar-archived-list" onFocus={onFocus} onBlur={onBlur}>
+    <div {...listProps} ref={listRef} className={className} onFocus={onFocus} onBlur={onBlur}>
       {parts.map((part) => part.kind === 'row'
         ? renderRow(threads[part.index])
         : <div key={`gap:${part.from}`} className="threads-sidebar-archived-spacer" aria-hidden="true" style={{ height: Math.max(0, tops[part.to] - tops[part.from] - gap) }} />)}

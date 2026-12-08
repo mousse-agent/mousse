@@ -34,6 +34,7 @@ Thumbs.db
 Desktop.ini
 
 # IDE / editor
+.agents/skills/
 .claude/
 .idea/
 .vscode/*

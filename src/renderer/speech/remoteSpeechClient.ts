@@ -1,0 +1,564 @@
+import type { LocalModelState } from '../../shared/localModels'
+import {
+  PHONE_SPEECH_AUDIO_MIME,
+  PHONE_SPEECH_MAX_RECORDING_BYTES,
+  PHONE_SPEECH_MAX_TEXT_BYTES,
+  PHONE_SPEECH_METHODS,
+  PHONE_SPEECH_UPLOAD_CHUNK_CHARS,
+  type PhoneSpeechAudioPart,
+  type PhoneSpeechChoice,
+  type PhoneSpeechDownloadProgress,
+  type PhoneSpeechErrorCode,
+  type PhoneSpeechKind,
+  type PhoneSpeechMethod,
+  type PhoneSpeechOptions,
+  type PhoneSpeechPartial,
+  type PhoneSpeechRefusal,
+  type PhoneSpeechSelection,
+  type SpeechConfigureParams,
+  type SpeechRemoteProgressEvent
+} from '../../shared/speechRelay'
+import type { SpeakOptions } from '../readAloud/playback'
+import type { SpeechPiece } from '../readAloud/speechText'
+import { base64ToBytes, bytesToBase64 } from '../speechRelay/audioEncoding'
+import { createLevelMeter } from './audioLevels'
+
+/** Error raised when a remote computer refuses a speech operation (e.g. `no_host`, `no_model`, `unavailable`). */
+export class RemoteSpeechError extends Error {
+  constructor(
+    readonly code: PhoneSpeechErrorCode,
+    message: string
+  ) {
+    super(message)
+    this.name = 'RemoteSpeechError'
+  }
+}
+
+const progressHandlers = new Map<string, (data: unknown) => void>()
+let unsubscribeProgress: (() => void) | null = null
+let requestSeq = 0
+
+function nextRequestId(prefix: string): string {
+  requestSeq += 1
+  const rand = Math.random().toString(36).slice(2, 10)
+  return `${prefix}_${Date.now().toString(36)}_${requestSeq}_${rand}`
+}
+
+function attachProgressListener(): void {
+  if (unsubscribeProgress || progressHandlers.size === 0) return
+  const subscribe = window.mousse?.speech?.onRemoteProgress
+  if (!subscribe) return
+  unsubscribeProgress = subscribe((event: SpeechRemoteProgressEvent) => {
+    const handler = progressHandlers.get(event.requestId)
+    if (handler) handler(event.data)
+  })
+}
+
+function detachProgressListenerIfIdle(): void {
+  if (progressHandlers.size > 0 || !unsubscribeProgress) return
+  unsubscribeProgress()
+  unsubscribeProgress = null
+}
+
+function isRefusal(value: unknown): value is PhoneSpeechRefusal {
+  return (
+    Boolean(value) &&
+    typeof value === 'object' &&
+    (value as { ok?: unknown }).ok === false &&
+    typeof (value as { code?: unknown }).code === 'string' &&
+    typeof (value as { error?: unknown }).error === 'string'
+  )
+}
+
+function unwrapSpeechAnswer<T>(value: unknown, fallbackError: string): T {
+  if (isRefusal(value)) throw new RemoteSpeechError(value.code, value.error)
+  if (!value || typeof value !== 'object') throw new Error(fallbackError)
+  return value as T
+}
+
+/**
+ * Sends one speech RPC (`speech.*`) to another connected computer through this daemon's
+ * `speech.remote.call` bridge, streaming live progress and cancelling cleanly on abort.
+ */
+export async function remoteSpeechCall<T>(
+  node: string,
+  method: PhoneSpeechMethod,
+  params: Record<string, unknown>,
+  options: { signal?: AbortSignal; onProgress?: (data: unknown) => void } = {}
+): Promise<T> {
+  if (options.signal?.aborted) throw new Error('The request was cancelled.')
+  const requestId = nextRequestId('sr')
+  if (options.onProgress) {
+    progressHandlers.set(requestId, options.onProgress)
+    attachProgressListener()
+  }
+  const onAbort = (): void => {
+    void window.mousse.platformRequest
+      .request('speech.remote.cancel', { requestId })
+      .catch(() => undefined)
+  }
+  options.signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    return await window.mousse.platformRequest.request<T>('speech.remote.call', {
+      node,
+      method,
+      params,
+      requestId
+    })
+  } finally {
+    options.signal?.removeEventListener('abort', onAbort)
+    if (options.onProgress) {
+      progressHandlers.delete(requestId)
+      detachProgressListenerIfIdle()
+    }
+  }
+}
+
+export async function fetchRemoteSpeechOptions(
+  node: string,
+  kind: PhoneSpeechKind,
+  signal?: AbortSignal
+): Promise<PhoneSpeechOptions> {
+  const answer = await remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.options, { kind }, { signal })
+  return unwrapSpeechAnswer<PhoneSpeechOptions>(answer, 'Could not read speech settings from the remote computer.')
+}
+
+export async function chooseRemoteSpeechModel(
+  node: string,
+  kind: PhoneSpeechKind,
+  selection: PhoneSpeechChoice
+): Promise<PhoneSpeechSelection> {
+  const answer = await remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.choose, { kind, selection })
+  const ok = unwrapSpeechAnswer<{ ok: true; selection: PhoneSpeechSelection }>(
+    answer,
+    'Could not save model selection on the remote computer.'
+  )
+  return ok.selection
+}
+
+export async function downloadRemoteSpeechModel(
+  node: string,
+  kind: PhoneSpeechKind,
+  modelId: string,
+  options: { signal?: AbortSignal; onStatus?: (state: LocalModelState) => void } = {}
+): Promise<LocalModelState> {
+  const answer = await remoteSpeechCall<unknown>(
+    node,
+    PHONE_SPEECH_METHODS.download,
+    { kind, modelId },
+    {
+      signal: options.signal,
+      onProgress: (data) => {
+        const progress = data as Partial<PhoneSpeechDownloadProgress> | null
+        if (progress?.type === 'status' && progress.state) options.onStatus?.(progress.state)
+      }
+    }
+  )
+  const ok = unwrapSpeechAnswer<{ ok: true; state: LocalModelState }>(
+    answer,
+    'Could not download the model on the remote computer.'
+  )
+  return ok.state
+}
+
+export async function cancelRemoteSpeechDownload(
+  node: string,
+  kind: PhoneSpeechKind,
+  modelId: string
+): Promise<LocalModelState> {
+  const answer = await remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.cancelDownload, { kind, modelId })
+  const ok = unwrapSpeechAnswer<{ ok: true; state: LocalModelState }>(
+    answer,
+    'Could not cancel the download on the remote computer.'
+  )
+  return ok.state
+}
+
+export async function deleteRemoteSpeechModel(
+  node: string,
+  kind: PhoneSpeechKind,
+  modelId: string
+): Promise<{ state: LocalModelState; selection: PhoneSpeechSelection | null }> {
+  const answer = await remoteSpeechCall<unknown>(node, PHONE_SPEECH_METHODS.deleteModel, { kind, modelId })
+  const ok = unwrapSpeechAnswer<{ ok: true; state: LocalModelState; selection: PhoneSpeechSelection | null }>(
+    answer,
+    'Could not delete the model on the remote computer.'
+  )
+  return { state: ok.state, selection: ok.selection }
+}
+
+export async function configureRemoteSpeech(node: string, patch: SpeechConfigureParams): Promise<void> {
+  const answer = await remoteSpeechCall<unknown>(
+    node,
+    PHONE_SPEECH_METHODS.configure,
+    patch as unknown as Record<string, unknown>
+  )
+  unwrapSpeechAnswer<{ ok: true }>(answer, 'Could not update speech settings on the remote computer.')
+}
+
+// ---------------------------------------------------------------------------------------------
+// Remote STT (Dictation)
+// ---------------------------------------------------------------------------------------------
+
+/** Raw byte chunk size whose base64 encoding equals `PHONE_SPEECH_UPLOAD_CHUNK_CHARS` (multiple of 3 bytes). */
+const RAW_UPLOAD_CHUNK_BYTES = Math.floor((PHONE_SPEECH_UPLOAD_CHUNK_CHARS * 3) / 4 / 3) * 3
+
+/** Ensures the MIME type sent to `speech.transcribe` matches `PHONE_SPEECH_AUDIO_MIME`. */
+export function normalizeRemoteAudioMime(mimeType: string | undefined): string {
+  const trimmed = (mimeType ?? '').trim()
+  if (trimmed && PHONE_SPEECH_AUDIO_MIME.test(trimmed)) return trimmed
+  const base = trimmed.split(';')[0]?.trim()
+  if (base && PHONE_SPEECH_AUDIO_MIME.test(base)) return base
+  return 'audio/webm'
+}
+
+/** Uploads a recording in Net-frame-sized chunks and transcribes it on `node`. */
+export async function transcribeOnRemoteComputer(
+  node: string,
+  recording: Blob,
+  options: { onPartial?: (text: string) => void; signal?: AbortSignal } = {}
+): Promise<string> {
+  options.signal?.throwIfAborted()
+  const bytes = new Uint8Array(await recording.arrayBuffer())
+  if (bytes.byteLength === 0) return ''
+  if (bytes.byteLength > PHONE_SPEECH_MAX_RECORDING_BYTES) {
+    throw new Error('The recording is too long to transcribe remotely. Record a shorter message.')
+  }
+  const upload = nextRequestId('rec')
+  const parts = Math.ceil(bytes.byteLength / RAW_UPLOAD_CHUNK_BYTES)
+  for (let index = 0; index < parts; index += 1) {
+    options.signal?.throwIfAborted()
+    const slice = bytes.subarray(index * RAW_UPLOAD_CHUNK_BYTES, (index + 1) * RAW_UPLOAD_CHUNK_BYTES)
+    const uploadResult = await remoteSpeechCall<unknown>(
+      node,
+      PHONE_SPEECH_METHODS.upload,
+      { upload, index, data: bytesToBase64(slice) },
+      { signal: options.signal }
+    )
+    unwrapSpeechAnswer<{ ok: true; bytes: number }>(uploadResult, 'Could not upload the recording.')
+  }
+  const mimeType = normalizeRemoteAudioMime(recording.type)
+  const answer = await remoteSpeechCall<unknown>(
+    node,
+    PHONE_SPEECH_METHODS.transcribe,
+    { upload, parts, mimeType },
+    {
+      signal: options.signal,
+      onProgress: (data) => {
+        const partial = data as Partial<PhoneSpeechPartial> | null
+        if (partial?.type === 'partial' && typeof partial.text === 'string') options.onPartial?.(partial.text)
+      }
+    }
+  )
+  const ok = unwrapSpeechAnswer<{ ok: true; text: string }>(
+    answer,
+    'Dictation failed on the remote computer.'
+  )
+  return ok.text
+}
+
+// ---------------------------------------------------------------------------------------------
+// Remote TTS (Read aloud)
+// ---------------------------------------------------------------------------------------------
+
+export interface AssembledAudioClip {
+  audio: Uint8Array<ArrayBuffer>
+  mimeType: string
+  rate: number
+}
+
+/** Reassembles streamed `PhoneSpeechAudioPart` pieces into ordered, playable audio clips. */
+export class ClipAssembler {
+  private readonly pending = new Map<
+    number,
+    { parts: Map<number, Uint8Array>; lastPart: number | null; mimeType: string; rate: number }
+  >()
+  private nextClip = 0
+
+  push(part: PhoneSpeechAudioPart): AssembledAudioClip[] {
+    let entry = this.pending.get(part.clip)
+    if (!entry) {
+      entry = { parts: new Map(), lastPart: null, mimeType: part.mimeType, rate: part.rate }
+      this.pending.set(part.clip, entry)
+    }
+    entry.parts.set(part.part, base64ToBytes(part.data))
+    if (part.last) entry.lastPart = part.part
+
+    const ready: AssembledAudioClip[] = []
+    while (true) {
+      const current = this.pending.get(this.nextClip)
+      if (!current || current.lastPart === null) break
+      const expected = current.lastPart + 1
+      if (current.parts.size < expected) break
+      let total = 0
+      const ordered: Uint8Array[] = []
+      let complete = true
+      for (let i = 0; i < expected; i += 1) {
+        const chunk = current.parts.get(i)
+        if (!chunk) {
+          complete = false
+          break
+        }
+        ordered.push(chunk)
+        total += chunk.byteLength
+      }
+      if (!complete) break
+      const merged = new Uint8Array(new ArrayBuffer(total))
+      let offset = 0
+      for (const chunk of ordered) {
+        merged.set(chunk, offset)
+        offset += chunk.byteLength
+      }
+      ready.push({ audio: merged, mimeType: current.mimeType, rate: current.rate })
+      this.pending.delete(this.nextClip)
+      this.nextClip += 1
+    }
+    return ready
+  }
+}
+
+const textEncoder = new TextEncoder()
+
+/** Splits text into UTF-8 chunks that each fit inside `PHONE_SPEECH_MAX_TEXT_BYTES`. */
+export function splitRemoteSpeechText(text: string, maxBytes = PHONE_SPEECH_MAX_TEXT_BYTES): string[] {
+  const trimmed = text.trim()
+  if (!trimmed) return []
+  if (textEncoder.encode(trimmed).byteLength <= maxBytes) return [trimmed]
+  const chunks: string[] = []
+  let current = ''
+  const flush = (): void => {
+    if (current.trim()) chunks.push(current.trim())
+    current = ''
+  }
+  for (const paragraph of trimmed.split(/\n{2,}/)) {
+    const piece = paragraph.trim()
+    if (!piece) continue
+    const candidate = current ? `${current}\n\n${piece}` : piece
+    if (textEncoder.encode(candidate).byteLength <= maxBytes) {
+      current = candidate
+      continue
+    }
+    flush()
+    if (textEncoder.encode(piece).byteLength <= maxBytes) {
+      current = piece
+      continue
+    }
+    // Single oversized paragraph: split on words, falling back to characters.
+    for (const word of piece.split(/\s+/)) {
+      const next = current ? `${current} ${word}` : word
+      if (textEncoder.encode(next).byteLength <= maxBytes) {
+        current = next
+      } else {
+        flush()
+        if (textEncoder.encode(word).byteLength <= maxBytes) {
+          current = word
+        } else {
+          let buf = ''
+          for (const char of word) {
+            if (textEncoder.encode(buf + char).byteLength > maxBytes) {
+              if (buf) chunks.push(buf)
+              buf = char
+            } else {
+              buf += char
+            }
+          }
+          current = buf
+        }
+      }
+    }
+  }
+  flush()
+  return chunks
+}
+
+function playAssembledClip(
+  clip: AssembledAudioClip,
+  options: SpeakOptions,
+  output: { context: AudioContext; node: AudioNode },
+  onStart: () => void
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (options.signal.aborted) return resolve()
+    const url = URL.createObjectURL(new Blob([clip.audio], { type: clip.mimeType }))
+    const audio = new Audio(url)
+    audio.preservesPitch = true
+    audio.playbackRate = clip.rate
+    output.context.createMediaElementSource(audio).connect(output.node)
+    let unsubscribe = (): void => undefined
+    const finish = (error?: Error): void => {
+      unsubscribe()
+      options.signal.removeEventListener('abort', onAbort)
+      audio.onended = null
+      audio.onerror = null
+      audio.pause()
+      audio.removeAttribute('src')
+      audio.load()
+      URL.revokeObjectURL(url)
+      if (error) reject(error)
+      else resolve()
+    }
+    const onAbort = (): void => finish()
+    const play = (): void => {
+      audio
+        .play()
+        .then(onStart, (error: unknown) =>
+          finish(error instanceof Error ? error : new Error(String(error)))
+        )
+    }
+    options.signal.addEventListener('abort', onAbort)
+    audio.onended = () => finish()
+    audio.onerror = () => finish(new Error('The audio returned by the remote computer could not be played.'))
+    unsubscribe = options.pause.subscribe((paused) => {
+      if (paused) audio.pause()
+      else play()
+    })
+    if (!options.pause.paused) play()
+  })
+}
+
+/** Synthesizes `markdown` on `node` via `speech.speak` and streams the clips to local speakers. */
+export async function speakOnRemoteComputer(
+  node: string,
+  markdown: string,
+  options: SpeakOptions
+): Promise<void> {
+  const segments = splitRemoteSpeechText(markdown)
+  if (segments.length === 0) return
+
+  let started = false
+  const context = new AudioContext()
+  const meter = createLevelMeter(context)
+  meter.analyser.connect(context.destination)
+  options.onLevels(meter.levels)
+
+  try {
+    for (const segment of segments) {
+      if (options.signal.aborted) return
+      const assembler = new ClipAssembler()
+      const queue: AssembledAudioClip[] = []
+      let done = false
+      let streamError: unknown = null
+      let wake: (() => void) | null = null
+      const notify = (): void => {
+        const fn = wake
+        wake = null
+        fn?.()
+      }
+      const nextClip = (): Promise<AssembledAudioClip | null> => {
+        if (queue.length > 0) return Promise.resolve(queue.shift()!)
+        if (done || options.signal.aborted) return Promise.resolve(null)
+        return new Promise((resolve) => {
+          const onAbort = (): void => {
+            wake = null
+            resolve(null)
+          }
+          options.signal.addEventListener('abort', onAbort, { once: true })
+          wake = () => {
+            options.signal.removeEventListener('abort', onAbort)
+            resolve(queue.length > 0 ? queue.shift()! : null)
+          }
+        })
+      }
+
+      const rpcPromise = remoteSpeechCall<unknown>(
+        node,
+        PHONE_SPEECH_METHODS.speak,
+        { text: segment },
+        {
+          signal: options.signal,
+          onProgress: (data) => {
+            const part = data as Partial<PhoneSpeechAudioPart> | null
+            if (part?.type !== 'audio' || typeof part.data !== 'string') return
+            for (const clip of assembler.push(part as PhoneSpeechAudioPart)) {
+              queue.push(clip)
+              notify()
+            }
+          }
+        }
+      )
+        .then((answer) => {
+          unwrapSpeechAnswer<{ ok: true; clips: number }>(
+            answer,
+            'Read aloud failed on the remote computer.'
+          )
+        })
+        .catch((error: unknown) => {
+          streamError = error
+        })
+        .finally(() => {
+          done = true
+          notify()
+        })
+
+      while (!options.signal.aborted) {
+        const clip = await nextClip()
+        if (!clip) break
+        await options.pause.whenPlaying(options.signal)
+        if (options.signal.aborted) break
+        await playAssembledClip(clip, options, { context, node: meter.analyser }, () => {
+          if (started) return
+          started = true
+          options.onPlaying()
+        })
+      }
+
+      // A stop ends playback now: the cancel goes to the other computer, whose answer may come late or never.
+      if (options.signal.aborted) return
+      await rpcPromise
+      if (streamError) throw streamError
+    }
+  } finally {
+    void context.close().catch(() => undefined)
+  }
+}
+
+/**
+ * Reads a reply that is still streaming in on `node`. What arrives while one part plays is sent as the next part, so
+ * the first words go out at once and later ones do not wait a round trip each.
+ */
+export async function speakPiecesOnRemoteComputer(
+  node: string,
+  pieces: AsyncIterable<SpeechPiece>,
+  options: SpeakOptions
+): Promise<void> {
+  const buffered: string[] = []
+  let ended = false
+  let failure: unknown = null
+  const waiting: { wake: (() => void) | null } = { wake: null }
+  const pump = (async () => {
+    try {
+      for await (const piece of pieces) {
+        buffered.push(piece.text)
+        waiting.wake?.()
+      }
+    } catch (error) {
+      failure = error
+    } finally {
+      ended = true
+      waiting.wake?.()
+    }
+  })()
+
+  const stop = (): void => waiting.wake?.()
+  options.signal.addEventListener('abort', stop, { once: true })
+  let playing = false
+  const onPlaying = (): void => {
+    if (playing) return
+    playing = true
+    options.onPlaying()
+  }
+  while (!options.signal.aborted) {
+    if (buffered.length === 0) {
+      if (ended) break
+      await new Promise<void>((resolve) => { waiting.wake = resolve })
+      waiting.wake = null
+      continue
+    }
+    const text = buffered.splice(0).join(' ').trim()
+    if (text) await speakOnRemoteComputer(node, text, { ...options, onPlaying })
+  }
+  options.signal.removeEventListener('abort', stop)
+  if (options.signal.aborted) return
+  await pump
+  if (failure) throw failure
+}

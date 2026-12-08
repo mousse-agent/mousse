@@ -831,5 +831,106 @@ CREATE INDEX delegations_by_root_activation ON delegations(root_activation_id) W
 -- A run's delegation by its child run: read when any delegated run ends (whether a bot's subagent did).
 CREATE INDEX delegations_child_run ON delegations(child_run_id);
 `
+  },
+  {
+    // Tree instruction revisions: a person's correction to a thread, relayed to its live subagents ("Also tell
+    // subagents"). That feature was removed (docs/plans/tool-api.md §2.5); nothing writes or reads this table now. The
+    // migration stays because profiles already ran it.
+    version: 30,
+    sql: `
+CREATE TABLE tree_revisions(
+  revision_id TEXT PRIMARY KEY,
+  thread_id   TEXT NOT NULL,
+  title       TEXT,
+  run_id      TEXT,
+  text        TEXT NOT NULL,
+  deliveries  TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+) STRICT;
+CREATE INDEX tree_revisions_thread ON tree_revisions(thread_id, created_at);
+`
+  },
+  {
+    // The chain of agent messages (issue #1442): what a person or a schedule started, followed through every agent
+    // message, wake, settle notice and delegation it led to. A run names its chain in outcome.agentChain; one that names
+    // none starts its own ('chain:<runId>'). used counts messages since the budget began (a person's message or Continue
+    // begins a new one); total counts them all. A hold is a message kept at the budget for the person's Continue or Stop
+    // (issue #1443): held, then continued (sent), stopped (dropped) or failed (Continue could not send it).
+    version: 31,
+    sql: `
+CREATE TABLE agent_chains(
+  chain_id          TEXT PRIMARY KEY,
+  root_thread_id    TEXT NOT NULL,
+  root_run_id       TEXT NOT NULL,
+  used              INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0),
+  total             INTEGER NOT NULL DEFAULT 0 CHECK(total >= 0),
+  budget_started_at TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL
+) STRICT;
+CREATE INDEX agent_chains_root ON agent_chains(root_thread_id);
+CREATE TABLE agent_chain_holds(
+  hold_id          TEXT PRIMARY KEY,
+  chain_id         TEXT NOT NULL,
+  request_key      TEXT NOT NULL UNIQUE,
+  kind             TEXT NOT NULL CHECK(kind IN ('work','note')),
+  sender_thread_id TEXT NOT NULL,
+  sender_run_id    TEXT,
+  target_thread_id TEXT NOT NULL,
+  payload          TEXT NOT NULL,
+  status           TEXT NOT NULL CHECK(status IN ('held','continued','stopped','failed')),
+  result           TEXT,
+  created_at       TEXT NOT NULL,
+  settled_at       TEXT
+) STRICT;
+CREATE INDEX agent_chain_holds_chain ON agent_chain_holds(chain_id, status);
+`
+  },
+  {
+    // A message an agent here sent to a thread on another computer that the computer held at its chain's limit (issue
+    // #2045), followed until the person there answers: the sender is told of a Stop or a failed Continue, and a notify
+    // it asked for watches the run Continue started (with the sender's Stop generation when it sent it). Keyed by the
+    // sender's request key and the thread there (its retry finds this row). `settling`: the outcome is decided and
+    // written, its note or watch not yet made; a restart finishes it.
+    version: 32,
+    sql: `
+CREATE TABLE remote_held_sends(
+  request_key      TEXT NOT NULL,
+  node             TEXT NOT NULL,
+  remote_thread_id TEXT NOT NULL,
+  computer         TEXT NOT NULL,
+  hold_id          TEXT NOT NULL,
+  sender_thread_id TEXT NOT NULL,
+  sender_run_id    TEXT NOT NULL,
+  mark             TEXT NOT NULL,
+  notify           INTEGER NOT NULL DEFAULT 0 CHECK(notify IN (0, 1)),
+  stop_generation  INTEGER NOT NULL,
+  preview          TEXT NOT NULL,
+  state            TEXT NOT NULL CHECK(state IN ('held','settling','settled')),
+  outcome          TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL,
+  PRIMARY KEY(request_key, node, remote_thread_id)
+) STRICT;
+CREATE INDEX remote_held_sends_state ON remote_held_sends(state, created_at);
+`
+  },
+  {
+    // A remote subagent held read-only on its computer (`threads.create` `readOnly`): 1 for such a task, 0 for any other
+    // new task, NULL for a task from before this column (one whose `chat_mode` is `plan` was started read-only through
+    // the retired Plan mode, and is never started or continued again).
+    version: 33,
+    sql: `
+ALTER TABLE remote_subagents ADD COLUMN read_only INTEGER CHECK(read_only IS NULL OR read_only IN (0,1));
+`
+  },
+  {
+    // Why a daemon went down (`DaemonEpochRecord.endCause`): `live` from its boot until its shutdown starts, then
+    // `requested`, `crash` or `storage_full`. A row still `live` at the next boot died with no shutdown (an abrupt exit);
+    // NULL is a row from before this column, whose cause is unknown. `ended_at` keeps its meaning (a drained stop).
+    version: 34,
+    sql: `
+ALTER TABLE daemon_epochs ADD COLUMN end_cause TEXT CHECK(end_cause IS NULL OR end_cause IN ('live','requested','crash','storage_full'));
+`
   }
 ]

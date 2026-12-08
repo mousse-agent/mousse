@@ -3,7 +3,10 @@ import type { AppErrorShape } from '../../shared/errors'
 import { useAppStore } from '../stores/appStore'
 import { normalizeTranscriptionError, normalizeVoiceError } from '../utils/voiceErrors'
 import { currentSpeechPreferences } from '../speech/speechPreferences'
+import { transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
+import { claimMicrophone } from '../speech/microphoneClaim'
 import { useDictationStore } from './dictationStore'
+import { cancelFirstDictationModel, firstDictationModel } from './firstModel'
 import { openMicrophone, type Microphone } from './microphone'
 import type { AudioLevels } from '../speech/audioLevels'
 import { startLiveTranscription, type LiveTranscription } from './liveTranscription'
@@ -21,7 +24,8 @@ export interface UseDictationOptions {
 
 /**
  * The composer's microphone button: records with the microphone and turns the recording into text
- * with the dictation model. The first use asks which model to use, then starts recording.
+ * with the dictation model. The first use picks one (a provider's, else the recommended local model,
+ * downloaded first) and records; the model dialog opens only when none can be had.
  */
 export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
@@ -37,8 +41,12 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
   const capturePending = useRef(false)
   const captureMounted = useRef(true)
   const captureMicrophone = useRef<Microphone | null>(null)
+  const transcribeAbortRef = useRef<AbortController | null>(null)
   const onTranscriptRef = useRef(onTranscript)
   const startRef = useRef<() => void>(() => undefined)
+  /** The first use is picking its model (and downloading it); Cancel drops that without opening the dialog. */
+  const choosing = useRef(false)
+  const choiceCancelled = useRef(false)
   onTranscriptRef.current = onTranscript
 
   const [isRecording, setIsRecording] = useState(false)
@@ -48,6 +56,8 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
   const [levels, setLevels] = useState<AudioLevels | null>(null)
   const [error, setError] = useState<AppErrorShape>()
   const [notice, setNotice] = useState<string | null>(null)
+  /** The local model the first use is downloading before it records. */
+  const [downloading, setDownloading] = useState<string | null>(null)
 
   useEffect(() => {
     captureMounted.current = true
@@ -65,6 +75,8 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       }
       liveRef.current?.cancel()
       liveRef.current = null
+      transcribeAbortRef.current?.abort()
+      transcribeAbortRef.current = null
       captureMicrophone.current?.stop()
     }
   }, [])
@@ -108,11 +120,22 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     }
   }
 
-  /** Turns a finished recorder file into text with the selected model. */
-  const transcribeBlob = async (blob: Blob): Promise<string> => {
+  /** Turns a finished recorder file into text with the selected local/provider model or remote service computer. */
+  const transcribeBlob = async (blob: Blob, remoteNode: string | null): Promise<string> => {
+    if (blob.size === 0) return ''
+    if (remoteNode) {
+      transcribeAbortRef.current?.abort()
+      const controller = new AbortController()
+      transcribeAbortRef.current = controller
+      try {
+        return await transcribeOnRemoteComputer(remoteNode, blob, { signal: controller.signal })
+      } finally {
+        if (transcribeAbortRef.current === controller) transcribeAbortRef.current = null
+      }
+    }
     const selection = useDictationStore.getState().selection
     if (!selection) throw new Error('No dictation model is selected. Choose one under Settings, Speech.')
-    return blob.size > 0 ? transcribeRecording(blob, selection) : ''
+    return transcribeRecording(blob, selection)
   }
 
   const begin = async () => {
@@ -122,10 +145,12 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     setRecordingPending(true)
     setError(undefined)
     setNotice(null)
-    // Load the model while the user speaks rather than after they stop.
-    const selection = useDictationStore.getState().selection
-    if (selection?.source === 'local') warmLocalEngine(selection.modelId)
+    const preferences = currentSpeechPreferences()
+    const remoteNode = preferences.dictationNode
+    // Load the model while the user speaks rather than after they stop (only when running locally).
+    const selection = remoteNode ? null : useDictationStore.getState().selection
     let microphone: Microphone | undefined
+    let release: (() => void) | undefined
     const fail = (failure: unknown) => {
       stopRecordingTimer()
       const recorder = mediaRecorderRef.current
@@ -138,6 +163,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       liveRef.current?.cancel()
       liveRef.current = null
       microphone?.stop()
+      release?.()
       captureMicrophone.current = null
       mediaRecorderRef.current = null
       recordingChunksRef.current = []
@@ -149,7 +175,22 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     }
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new DOMException('Unavailable', 'NotSupportedError')
-      microphone = await openMicrophone({ reduceNoise: currentSpeechPreferences().reduceNoise })
+      release = await claimMicrophone('dictation')
+      if (!captureMounted.current || ticket !== captureTicket.current) {
+        release()
+        return
+      }
+      if (selection?.source === 'local') warmLocalEngine(selection.modelId)
+      const { reduceNoise, isolateVoice } = currentSpeechPreferences()
+      const device = await openMicrophone({ reduceNoise, isolateVoice })
+      const releaseClaim = release
+      release = undefined
+      let stopped = false
+      microphone = { ...device, stop: () => {
+        if (stopped) return
+        stopped = true
+        try { device.stop() } finally { releaseClaim() }
+      } }
       if (!captureMounted.current || ticket !== captureTicket.current) {
         microphone.stop()
         return
@@ -195,7 +236,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
         setIsRecording(false)
         setLevels(null)
         const blob = new Blob(recordingChunksRef.current, { type: recorder.mimeType || 'audio/webm' })
-        void transcribe(() => transcribeBlob(blob), ticket)
+        void transcribe(() => transcribeBlob(blob, remoteNode), ticket)
       }
       recorder.start()
       startTimer()
@@ -209,19 +250,49 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     }
   }
 
-  /** Starts recording; with no dictation model chosen yet, asks for one first and then records. */
+  /** No model chosen yet: picks one and records, or opens the model dialog when none can be had. */
+  const chooseAndStart = async () => {
+    choosing.current = true
+    choiceCancelled.current = false
+    let picked: Awaited<ReturnType<typeof firstDictationModel>> = null
+    try {
+      picked = await firstDictationModel((label) => { if (captureMounted.current) setDownloading(label) })
+    } finally {
+      choosing.current = false
+      if (captureMounted.current) setDownloading(null)
+    }
+    if (!captureMounted.current || choiceCancelled.current) return
+    const dictation = useDictationStore.getState()
+    if (!picked) {
+      dictation.openPicker(() => startRef.current())
+      return
+    }
+    dictation.setSelection(picked)
+    startRef.current()
+  }
+
+  /** Starts recording; with no dictation model or service computer chosen yet, picks a model first and then records. */
   const start = () => {
-    if (isRecording || transcribing || disabled || capturePending.current) return
+    if (isRecording || transcribing || disabled || capturePending.current || choosing.current) return
     const dictation = useDictationStore.getState()
     dictation.syncProfile(useAppStore.getState().profileId)
-    if (!useDictationStore.getState().selection) {
+    const remoteNode = currentSpeechPreferences().dictationNode
+    if (!remoteNode && !useDictationStore.getState().selection) {
       setError(undefined)
-      dictation.openPicker(() => startRef.current())
+      void chooseAndStart()
       return
     }
     void begin()
   }
   startRef.current = start
+
+  /** Stops the first use's model download: nothing records and no dialog opens. */
+  const cancelDownload = () => {
+    if (!choosing.current) return
+    choiceCancelled.current = true
+    setDownloading(null)
+    cancelFirstDictationModel()
+  }
 
   const stop = () => {
     const live = liveRef.current
@@ -230,21 +301,25 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       stopRequestedRef.current = performance.now()
       const ticket = captureTicket.current
       const microphone = captureMicrophone.current
-      const { captured, text } = live.finish()
+      // Audio still inside the microphone's processing comes out first, then the recording ends.
+      const finished = (microphone?.drain() ?? Promise.resolve()).then(() => live.finish())
       // The microphone stays open until the audio up to the stop has been captured.
-      void captured.finally(() => {
+      void finished.then(({ captured }) => captured).finally(() => {
         microphone?.stop()
         if (captureMicrophone.current === microphone) captureMicrophone.current = null
       })
       stopRecordingTimer()
       setIsRecording(false)
       setLevels(null)
-      void transcribe(() => text, ticket)
+      void transcribe(() => finished.then(({ text }) => text), ticket)
       return
     }
-    if (mediaRecorderRef.current?.state !== 'recording') return
+    const recorder = mediaRecorderRef.current
+    if (recorder?.state !== 'recording') return
     stopRequestedRef.current = performance.now()
-    mediaRecorderRef.current.stop()
+    void (captureMicrophone.current?.drain() ?? Promise.resolve()).then(() => {
+      if (recorder.state === 'recording') recorder.stop()
+    })
   }
 
   /** Ends the recording and throws it away: no text, no notice. */
@@ -281,6 +356,9 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     error,
     dismissError: () => setError(undefined),
     notice,
+    /** The local model the first use is downloading before it records, and how to stop that. */
+    downloading,
+    cancelDownload,
     start,
     stop,
     cancel

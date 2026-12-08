@@ -50,7 +50,7 @@ const activity = (): DeviceActivity => ({
 const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
   switch (method) {
     case 'netEngine.status': return { enabled: false, on: false, helper: { state: 'off' }, devices: [], approvals: [] }
-    case 'net.status': return { enabled: true, keystore: 'unlocked', protected: true, self: { node: 'nod_self', isAuthority: true }, transports: [], peers: [], routes: [], workOnThreads: true, shareBots: true }
+    case 'net.status': return { enabled: true, keystore: 'unlocked', protected: true, self: { node: 'nod_self', isAuthority: true }, transports: [], peers: [], routes: [], workOnThreads: true }
     case 'net.transport.list': return { manifests: [], records: {}, settings: {} }
     case 'net.ssh.list': return { records: [] }
     case 'bridge.nodes': return {
@@ -74,7 +74,7 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
   request.mockClear()
-  policy = { blocked: false, maxPermissionMode: 'accept_edits', terminal: false, editor: false, bots: true, agentReach: 'launched' }
+  policy = { blocked: false, maxPermissionMode: 'accept_edits', terminal: false, editor: false, bots: 'use', agentReach: 'launched' }
   ;(window as unknown as { mousse: unknown }).mousse = {
     platformRequest: { request },
     app: { getInfo: async () => ({ deviceName: 'Desk' }) },
@@ -86,12 +86,9 @@ afterEach(() => {
   host.remove()
 })
 
-/** Opens a device's Access from its Can use this computer row's menu (Hide access closes it). */
+/** Chooses a device in the list; its detail, with its Access, shows beside the list. */
 const openAccess = async (name: string) => {
-  const actions = document.querySelector<HTMLElement>(`[data-device-side="in"] [aria-label="Actions for ${name}"]`)!
-  await act(async () => actions.click())
-  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((entry) => /^(Hide access|Access)$/.test(entry.textContent?.trim() ?? ''))!
-  await act(async () => item.click())
+  await act(async () => document.querySelector<HTMLElement>(`[data-device-node] button[aria-label="${name}"]`)!.click())
   for (let i = 0; i < 5; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 }
 
@@ -150,11 +147,20 @@ describe('Settings → Devices → Limits: what a device\'s agents may change he
 
   it('marks the actions its agents made in the device\'s activity, and only those', async () => {
     await showDevices()
-    await click(button('Show details'))
+    const details = host.querySelector<HTMLButtonElement>('button[aria-label="Show details"]')!
+    expect(details.title).toBe('Show details')
+    expect(details.closest('.settings-item')?.textContent).toBe('Activity')
+    expect(host.textContent).not.toContain('1 refused')
+    await click(details)
+    expect(details.getAttribute('aria-expanded')).toBe('true')
+    expect(host.textContent).toContain('1 refused')
     const rows = [...host.querySelectorAll('.devices-activity-list li')].map((row) => row.textContent ?? '')
     expect(rows).toHaveLength(2)
     expect(rows[0]).toContain('by an agent')
     expect(rows[0]).toContain('refused: outside what its agents may change here')
     expect(rows[1]).not.toContain('agent')
+    await click(details)
+    expect(details.getAttribute('aria-expanded')).toBe('false')
+    expect(host.textContent).not.toContain('1 refused')
   })
 })

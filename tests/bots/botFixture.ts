@@ -1,3 +1,4 @@
+import { STARTING_SANDBOX } from './sandboxSupport'
 import { tellMeOf, type ScheduledJob } from '../../src/shared/types'
 /**
  * A bot engine over a real `bots.db` and run database, with fakes for the Bot Phase 1 seams
@@ -12,6 +13,7 @@ import { BotEngine, type BotEngineHost } from '../../src/mms/bots/activation/Bot
 import { BotDefinitionStore } from '../../src/mms/bots/definitions/BotDefinitionStore'
 import type { BotActivityCalls, BotDispatchEnd, BotJournalInput, BotModelProblem, BotPickMiss } from '../../src/mms/bots/seams'
 import { BotStore } from '../../src/mms/bots/store/BotStore'
+import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { EffectOutbox } from '../../src/mms/run/EffectOutbox'
@@ -29,6 +31,7 @@ import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
 import { ScheduledJobService } from '../../src/mms/scheduled/ScheduledJobService'
 import { BotScheduleBook } from '../../src/mms/scheduled/botJobs'
 import { AutomationRuns } from '../../src/mms/automations/AutomationRuns'
+import { MAX_BOT_EXCHANGE_MESSAGES } from '../../src/shared/bots/personal/botMessages'
 
 export const T0 = Date.parse('2026-11-07T09:00:00.000Z')
 export const PI: ProviderSelection = { instanceId: 'pi:openrouter', model: 'some/model' }
@@ -44,6 +47,8 @@ export interface BotFixture {
   host: BotEngineHost
   /** The one shared scheduler (a real `ScheduledJobService` over a temporary home), on the fixture's clock. */
   scheduler: ScheduledJobService
+  /** The scheduler's store, for what only it does (a request URL's delivery). */
+  jobStore: ScheduledJobStore
   /** Bots' schedules in the shared store. */
   book: BotScheduleBook
   /** The Automations run log the scheduler records into, as in the app: where a run's `run_report` level is kept. */
@@ -91,7 +96,7 @@ export interface BotFixture {
   close(): void
 }
 
-export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'deviceAccess'> & { realWipe?: boolean } = {}): BotFixture {
+export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings'> & { realWipe?: boolean; realPurge?: boolean } = {}): BotFixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-')))
   const profile = join(base, 'profile')
   mkdirSync(profile, { recursive: true })
@@ -124,7 +129,8 @@ export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'device
     launchedThreads: (creators) => fixture.launched?.(creators) ?? [],
     harness: {
       checkPolicy: () => ({ ok: true }),
-      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])]) })
+      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])]) }),
+      botSandbox: () => STARTING_SANDBOX
     },
     notifyEffects: () => {},
     stopThread: (threadId) => { fixture.stopped.push(threadId) },
@@ -202,7 +208,11 @@ export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'device
       edit: (_botId, id) => { throw Object.assign(new Error(`There is no memory entry ${id}.`), { code: 'not_found' }) },
       export: async () => ({ files: [] }),
       reindex: async () => {},
-      purge: async (botId) => { fixture.purged.push(botId) },
+      purge: async (botId) => {
+        fixture.purged.push(botId)
+        // As the app's memory admin does: the bot's journal, entries and state go.
+        if (options.realPurge) new BotMemoryStore({ db: fixture.store.db }).purge(botId)
+      },
       forgetAll: () => 0,
       wipeHistory: (botId) => options.realWipe ? new BotMemoryStore({ db: fixture.store.db }).wipe(botId, true) : 0,
       reset: () => {}
@@ -229,6 +239,7 @@ export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'device
   scheduler.setRunLedger(automationRuns)
   host.runLevel = (activationId) => automationRuns.levelOfActivation(activationId)
   fixture.scheduler = scheduler
+  fixture.jobStore = jobStore
   fixture.book = book
   fixture.automationRuns = automationRuns
   fixture.host = host
@@ -279,7 +290,10 @@ export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'device
     automationRuns.close()
     store.close()
     runDb.close()
-    rmSync(base, { recursive: true, force: true })
+    // On Windows a stopped background command's shell can still hold its folder a moment after the command ends,
+    // and Node's rmSync throws EPERM without retrying.
+    try { rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }) }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error }
   }
   return fixture
 }
@@ -346,15 +360,40 @@ export async function runDispatch(f: BotFixture, activationId: string, n = 1, op
   return prepared
 }
 
-/** A new bot through `bots.create`, its first chat message answered with `reply`. */
-export async function createBot(f: BotFixture, options: { name?: string; description?: string; reply?: string; access?: BotDeviceAccess; clientRequestId?: string } = {}): Promise<{ botId: string; firstActivation: string }> {
-  const { bot } = await f.bots.service.create({ look: { colour: 'teal', accessory: 'cap' }, ...(options.name ? { name: options.name } : {}), description: options.description ?? 'Check my inbox every morning and tell me what matters.', clientRequestId: options.clientRequestId ?? `create-${Math.random().toString(16).slice(2)}`, ...(options.access ? { access: options.access } : {}) })
+/**
+ * A new bot through `bots.create`, its first chat message answered with `reply`. `commands: false`: a bot without Run
+ * commands (removed in About), for tests that ask for them.
+ */
+export async function createBot(f: BotFixture, options: { name?: string; description?: string; look?: Parameters<BotFixture['bots']['service']['create']>[0]['look']; reply?: string; access?: BotDeviceAccess; clientRequestId?: string; commands?: false } = {}): Promise<{ botId: string; firstActivation: string }> {
+  const { bot } = await f.bots.service.create({ look: options.look ?? { colour: 'teal', accessory: 'cap' },...(options.name ? { name: options.name } : {}), description: options.description ?? 'Check my inbox every morning and tell me what matters.', clientRequestId: options.clientRequestId ?? `create-${Math.random().toString(16).slice(2)}`, ...(options.access ? { access: options.access } : {}) })
   const first = f.store.listActivations(bot.id).find((activation) => activation.lane === 'chat')!
   if (options.reply !== undefined) await runDispatch(f, first.id, 1, { text: options.reply })
+  if (options.commands === false) removeCommands(f, bot.id)
   return { botId: bot.id, firstActivation: first.id }
+}
+
+/** The bot's Run commands taken away, as About's Remove would: for tests that ask for them. */
+export function removeCommands(f: BotFixture, botId: string): void {
+  const entry = f.bots.get(botId)
+  const saved = f.bots.save({ ...entry.draft, permissions: { ...entry.published!.permissions, tools: entry.published!.permissions.tools.filter((tool) => tool !== 'shell') } }, entry.draftHash)
+  f.bots.approve(botId, botManifestDigest(f.bots.publish(botId, saved.draftHash).permissions))
 }
 
 /** The bot's chat as rows. */
 export function chatOf(f: BotFixture, botId: string) {
   return f.bots.service.chatList(botId, { limit: 100 }).messages
+}
+
+/**
+ * Puts the chat turn `activationId`, which another bot's message started, at the end of a long exchange between bots: its
+ * trigger counts it as the `MAX_BOT_EXCHANGE_MESSAGES`th turn in a row that bots' messages started (`fromBot.chain`), so
+ * what it sends a bot next is past the limit, without running that many turns first. The ping-pong test in
+ * tests/bots/botMessages.test.ts runs a real exchange to the limit.
+ */
+export function atExchangeLimit(f: BotFixture, activationId: string): void {
+  const row = f.store.get('SELECT trigger_json FROM bot_activations WHERE id = ?', activationId)
+  const trigger = JSON.parse(String(row?.trigger_json)) as { kind: string; fromBot?: { chain: number } }
+  if (trigger.kind !== 'manual' || !trigger.fromBot) throw new Error('atExchangeLimit needs a turn another bot\'s message started')
+  trigger.fromBot.chain = MAX_BOT_EXCHANGE_MESSAGES
+  f.store.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify(trigger), activationId)
 }

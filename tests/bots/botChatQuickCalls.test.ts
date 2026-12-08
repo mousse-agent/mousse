@@ -124,13 +124,15 @@ describe("the chat's own quick calls", () => {
     expect(['web_search', 'web_fetch', 'secret_fetch'].filter((name) => authority.appTools.has(name))).toEqual(['web_search', 'web_fetch', 'secret_fetch'])
     expect(authority.tools.has('web_search') || authority.tools.has('web_fetch')).toBe(false)
     // Claude Code's WebSearch and WebFetch are not offered to the chat's turn, and Codex's own web search is off.
-    expect(claudeLockedTools({ authority }, true).tools.filter((name) => name.startsWith('Web'))).toEqual([])
+    // Its commands held, as a turn whose sandbox starts reads them: only the web tools are this claim's.
+    const commands = { kind: 'held', network: 'blocked' } as const
+    expect(claudeLockedTools({ authority, commands }, true).tools.filter((name) => name.startsWith('Web'))).toEqual([])
     expect(codexBotWebOff(authority)).toBe(true)
     const { workId } = await f.bots.tools.work.start(botId, talk.activation.id, { title: 'Weather', brief: 'Look up the weather.', key: 'k1' })
     await finish(f, talk.payload, 'completed', { text: 'On it.' })
     const work = await start(f, workId)
     expect(codexBotWebOff(work.prepared.authority)).toBe(false)
-    expect(claudeLockedTools({ authority: work.prepared.authority }, true).tools.filter((name) => name.startsWith('Web'))).toEqual(['WebFetch', 'WebSearch'])
+    expect(claudeLockedTools({ authority: work.prepared.authority, commands }, true).tools.filter((name) => name.startsWith('Web'))).toEqual(['WebFetch', 'WebSearch'])
     // Commands, the browser and the computer stay work's.
     for (const name of ['shell', 'browser', 'computer']) expect(authority.appTools.has(name) || authority.tools.has(name as never)).toBe(false)
   })
@@ -179,14 +181,14 @@ describe('budgets, deadlines and the owner writing', () => {
     expect((await writing).text).toContain('Issue #12 filed.')
   })
 
-  it('at its deadline a call that only reads says work_required; one that may write is uncertain, with work_start the fix', async () => {
+  it('at its deadline a call that only reads says work_required; one that may write is uncertain, with thread_create the fix', async () => {
     const talk = await chat('Read my note and file an issue.', 'm1')
     const call = registryFor(talk)
     hangs = new Set([READ, WRITE])
-    expect(refusalOf(await use(call, READ))?.refused).toMatchObject({ code: 'work_required', fix: 'work_start' })
+    expect(refusalOf(await use(call, READ))?.refused).toMatchObject({ code: 'work_required', fix: 'thread_create' })
     expect(waiting.get(READ)!.signal.aborted).toBe(true)
     const write = refusalOf(await use(call, WRITE))?.refused
-    expect(write).toMatchObject({ code: 'uncertain', fix: 'work_start', retry: 'never' })
+    expect(write).toMatchObject({ code: 'uncertain', fix: 'thread_create', retry: 'never' })
     // The deadline stopped the call; what the server says after it is dropped.
     expect(waiting.get(WRITE)!.signal.aborted).toBe(true)
   })
@@ -208,24 +210,15 @@ describe('budgets, deadlines and the owner writing', () => {
     expect(sent).toHaveLength(before)
   })
 
-  it.each([
-    ['from another device', async () => { await f.bots.service.chatSend({ botId, text: 'From my phone: stop.', clientRequestId: 'p1', from: { limit: 'ask' } }) }],
-    ['while a turn the owner did not start runs', async () => { await f.bots.service.chatSend({ botId, text: 'Actually, wait.', clientRequestId: 'm2' }) }]
-  ] as const)('a message %s that waits for its own turn still stops the running call that only reads', async (_case, write) => {
+  it('a message from another device that waits for its own turn still stops the running call that only reads', async () => {
     f.host.chatCallLimits = { callMs: 5_000, turnMs: 10_000 }
-    const notOwner = _case.startsWith('while')
-    let talk
-    if (notOwner) {
-      const row = f.store.activation((await f.bots.enqueueChat(botId, 'botmsg:b1:m1', 'Another bot asks you to read the note.')).id)!
-      await flush()
-      talk = { activation: row, ...(await start(f, row.id)) }
-    } else talk = await chat('Read my trip note.', 'm1')
+    const talk = await chat('Read my trip note.', 'm1')
     const call = registryFor(talk)
     hangs = new Set([READ, WRITE])
     const reading = use(call, READ)
     const writing = use(call, WRITE)
     await flush()
-    await write()
+    await f.bots.service.chatSend({ botId, text: 'From my phone: stop.', clientRequestId: 'p1', from: { limit: 'ask' } })
     // The message did not join this turn: it was queued as a turn of its own.
     expect(f.store.laneActivations(botId, 'chat', ['queued'])).toHaveLength(1)
     expect(refusalOf(await reading)?.refused).toMatchObject({ code: 'cancelled', message: expect.stringContaining('comes to you after this turn') })
@@ -241,9 +234,9 @@ describe('budgets, deadlines and the owner writing', () => {
     const { workId } = await f.bots.tools.work.start(botId, asking.activation.id, { title: 'Flat hunt', brief: 'Find two flats.', key: 'w1' })
     await finish(f, asking.payload, 'completed', { text: 'On it.' })
     const work = await start(f, workId)
-    const askOwner = botTools(() => ({ host: f.bots.tools })).find((entry) => entry.name === 'ask_owner') as MousseTool
+    const askOwner = botTools(() => ({ host: f.bots.tools })).find((entry) => entry.name === 'question_ask') as MousseTool
     await askOwner.handler({ question: 'Which flat?', choices: ['Flat A', 'Flat B'] }, {
-      caller: { threadId: work.payload.threadId, runId: 'r', provider: 'pi', modeCeiling: 'default', accessLevel: 'lineage' },
+      caller: { threadId: work.payload.threadId, runId: 'r', provider: 'pi', accessLevel: 'lineage' },
       turn: { threadId: work.payload.threadId, bot: work.prepared.authority }, toolCallId: 'ask-1', signal: new AbortController().signal, transport: 'mcp'
     } as unknown as ToolCallContext)
     await finish(f, work.payload, 'completed', { text: 'I asked which flat.' })
@@ -290,7 +283,7 @@ describe('budgets, deadlines and the owner writing', () => {
     expect(refusalOf(await use(call, READ))?.refused).toMatchObject({ code: 'work_required', message: expect.stringContaining("this turn's") })
     const before = sent.length
     const spent = refusalOf(await call('web_fetch', { url: 'https://example.com' }))?.refused
-    expect(spent).toMatchObject({ code: 'work_required', fix: 'work_start', message: expect.stringContaining("didn't run") })
+    expect(spent).toMatchObject({ code: 'work_required', fix: 'thread_create', message: expect.stringContaining("didn't run") })
     expect(sent).toHaveLength(before)
   })
 })

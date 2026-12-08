@@ -1,7 +1,12 @@
+import { checkoutGroupId, checkoutIconPath, repositoryNames } from '../../../shared/projectCheckoutLink'
+import { readProjectThreadDefaults } from '../../../shared/projectThreadDefaults'
 import { normalizePermissionMode } from '../../../shared/permissionMode'
 import type { Project, Thread, ThreadActivityState } from '../../../shared/types'
 import { archivedAtOf } from '../../../shared/archivedAt'
 import type { ListsStatus } from '../remote/MmsListsSource'
+import { parseQualifiedId } from '../../../shared/threadRef'
+import type { ThreadGoal, ThreadGoalState } from '../../../shared/threadGoal'
+import { projectOriginOf } from '../../../shared/projectGroups'
 
 /**
  * Pure parts of the merged lists: how another computer's snapshot becomes rows, where a new row sits
@@ -128,6 +133,29 @@ export interface RowContext {
   offline: boolean
   /** Whether the computer has stopped sharing its threads with this one; its rows are what it last said. */
   notShared?: boolean
+  /** This computer: a remote subagent's thread that runs here is named by its own id. */
+  self?: string
+}
+
+/** A remote subagent stand-in's computer and thread (`Thread.runsOn`), as this computer names that thread. */
+function runsOnRow(raw: unknown, self: string | undefined): Thread['runsOn'] | undefined {
+  if (!isRecord(raw) || typeof raw.node !== 'string' || typeof raw.computerName !== 'string') return undefined
+  const ref = typeof raw.ref === 'string' ? raw.ref : undefined
+  const here = ref ? parseQualifiedId(ref) : undefined
+  return {
+    node: raw.node,
+    computerName: raw.computerName,
+    ...(ref ? { ref: here && here.node === self ? here.id : ref } : {})
+  }
+}
+
+const GOAL_STATES: ReadonlySet<unknown> = new Set<ThreadGoalState>(['working', 'met', 'stuck', 'stopped'])
+
+/** The thread's goal as the other computer keeps it; one in a state this computer does not know is left out. */
+function goalRow(raw: unknown): ThreadGoal | undefined {
+  if (!isRecord(raw) || typeof raw.text !== 'string' || !GOAL_STATES.has(raw.state)) return undefined
+  if (typeof raw.turns !== 'number' || typeof raw.turnLimit !== 'number') return undefined
+  return raw as unknown as ThreadGoal
 }
 
 export { isListedComputer } from '../../../shared/net/listedComputer'
@@ -171,6 +199,21 @@ export function threadRow(
   if (raw.hidden === true) row.hidden = true
   // Its first message is bound by the window that sends it, as on the computer that runs it.
   if (raw.firstSendPending === true) row.firstSendPending = true
+  // Who started it, so the filters, the Started-by bar and its launcher's Started threads read it as there. The
+  // launcher arrives qualified with its computer, as every thread id of the lists does.
+  if (isRecord(raw.startedByBot) && typeof raw.startedByBot.botId === 'string' && typeof raw.startedByBot.name === 'string')
+    row.startedByBot = { botId: raw.startedByBot.botId, name: raw.startedByBot.name }
+  if (isRecord(raw.answeredAs) && typeof raw.answeredAs.botId === 'string' && typeof raw.answeredAs.name === 'string' &&
+    (raw.answeredAs.kind === 'quick_chat' || raw.answeredAs.kind === 'meeting_notes'))
+    row.answeredAs = { botId: raw.answeredAs.botId, name: raw.answeredAs.name, kind: raw.answeredAs.kind }
+  if (typeof raw.createdByThreadId === 'string') row.createdByThreadId = raw.createdByThreadId
+  if (isRecord(raw.native)) row.native = raw.native as unknown as Thread['native']
+  if (raw.automationManager === true) row.automationManager = true
+  const runsOn = runsOnRow(raw.runsOn, context.self)
+  if (runsOn) row.runsOn = runsOn
+  // Its goal: the composer here shows it and its Stop or Continue as on that computer.
+  const goal = goalRow(raw.goal)
+  if (goal) row.goal = goal
   if (context.notShared) row.notShared = true
   else if (context.offline) row.offline = true
   return row
@@ -193,7 +236,19 @@ export function projectRow(
     order,
     node: context.node
   }
+  const repositoryOrigin = projectOriginOf(raw.repositoryOrigin)
+  if (repositoryOrigin !== undefined) row.repositoryOrigin = repositoryOrigin
+  const link = checkoutGroupId(raw.checkoutOf)
+  if (link) row.checkoutOf = link
+  const repositories = repositoryNames(raw.repositories)
+  if (repositories) row.repositories = repositories
+  const iconPath = checkoutIconPath(raw.iconPath)
+  if (raw.iconOff === true) row.iconOff = true
+  else if (iconPath) row.iconPath = iconPath
+  if (isRecord(raw.threadDefaults)) row.threadDefaults = readProjectThreadDefaults(raw.threadDefaults)
+  if (typeof raw.quickActionsVersion === 'number' && Number.isSafeInteger(raw.quickActionsVersion) && raw.quickActionsVersion > 0) row.quickActionsVersion = raw.quickActionsVersion
   if (typeof raw.pinnedAt === 'string') row.pinnedAt = raw.pinnedAt
+  if (raw.folderMissing === true) row.folderMissing = true
   if (sameAs) row.sameAs = sameAs
   else if (similarTo) row.similarTo = similarTo
   if (context.notShared) row.notShared = true

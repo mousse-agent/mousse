@@ -1,4 +1,6 @@
+import type { NodeId } from '../../../shared/net'
 import type { MmsProfileServices } from '../../MmsProfileServices'
+import { remoteChainPrefix } from './remoteAgent'
 
 export interface BlockCleanup {
   /** Queued messages the device sent that had not started, now removed. */
@@ -7,6 +9,8 @@ export interface BlockCleanup {
   rules: number
   /** Turns the device started that were still running, now stopped. */
   turns: number
+  /** Messages its agents sent that waited for a person here (issue #2045), now dropped as Stop would. */
+  held: number
 }
 
 /**
@@ -20,7 +24,7 @@ export async function cleanUpBlockedDevice(
   services: MmsProfileServices,
   node: string
 ): Promise<BlockCleanup> {
-  const done: BlockCleanup = { queued: 0, rules: 0, turns: 0 }
+  const done: BlockCleanup = { queued: 0, rules: 0, turns: 0, held: 0 }
   const warn = (what: string, error: unknown): void =>
     console.warn(`blocking a device could not ${what}`, {
       node,
@@ -56,6 +60,11 @@ export async function cleanUpBlockedDevice(
     } catch (error) {
       warn('stop its turns', error)
     }
+  }
+  try {
+    done.held = services.orchestrator.stopHeldFrom(remoteChainPrefix(node as NodeId))
+  } catch (error) {
+    warn('drop its held messages', error)
   }
   try {
     done.rules = services.orchestrator.clearApprovalRulesMadeBy(node)

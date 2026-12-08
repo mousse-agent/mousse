@@ -1,19 +1,43 @@
 /**
- * A bot's questions to its owner (`ask_owner`, issue #1123): a short question with 2–5 answers to tap, or yes/no, and
+ * A bot's questions to its owner (`question_ask`, issue #1123): a short question with 2–5 answers to tap, or yes/no, and
  * "Other…" for an answer in the owner's own words. Kept in `bots.db` (`bot_questions`, v8), apart from permission asks:
  * a question grants nothing. Browser-safe.
  */
 
 import { cardOf, type BotCard } from './cards'
+import { MAX_BOT_ITEM_TEXT_CHARS } from './items'
 
 /** Where a question stands. `moved_on`: the owner wrote something else first (a chat question); its buttons still answer it. */
 export type BotQuestionStatus = 'open' | 'answered' | 'defaulted' | 'moved_on' | 'withdrawn'
 
-/** One answer to tap: a short label, and a line more on it when the label needs one. */
+/**
+ * One answer to tap: a short label, and a line more on it when the label needs one. A choice may carry one owner action
+ * the tap approves (issue #2541), checked and named in its detail when the question is asked, so the owner sees what the
+ * tap does: `restart`, the bot's jobs it restarts (their ids), `handoff`, one of the bot's saved asks it hands to
+ * another of the owner's bots (`to`, that bot's id once checked), or `start`, one line of new work the tap's turn saves
+ * as the owner's ask (keyed by the tapped answer, so once) and starts. Only the owner's own tap on that choice approves it: a
+ * default, an answer in words, another choice or another question never does. `restartRuns`: filled in by Mousse when
+ * the question is asked, never by the bot: the run each job's thread had then, so a tap on a card its jobs ran on since
+ * restarts nothing.
+ */
 export interface BotQuestionChoice {
   label: string
   detail?: string
+  restart?: string[]
+  restartRuns?: Record<string, string>
+  /** `text`: filled in by Mousse when the question is asked, never by the bot: the ask's words the choice showed. */
+  handoff?: { ask: string; to: string; text?: string }
+  start?: string
 }
+
+/** How many jobs one restart choice may name. */
+export const MAX_RESTART_CHOICE_JOBS = 10
+
+/**
+ * What a restart the owner tapped sends the job's thread, whatever the bot wrote: the tap approved carrying on that
+ * work, never new work, so the message is fixed (and so is its receipt).
+ */
+export const RESTART_CHOICE_MESSAGE = 'Your owner chose to restart this work. Carry on with it from where it stopped.'
 
 /** What a question asks, as the bot wrote it. */
 export interface BotQuestionSpec {
@@ -21,6 +45,8 @@ export interface BotQuestionSpec {
   choices: BotQuestionChoice[]
   /** "Other…" is offered: the owner answers in their own words. */
   other: boolean
+  /** The saved owner ask a chat answer may continue. */
+  ownerAsk?: string
   /** One card for context (a few options as facts, a gallery), shown on the question's bubble above its answers. */
   card?: BotCard
   /**
@@ -28,9 +54,49 @@ export interface BotQuestionSpec {
    * or carries it on in its thread when its turn has ended. Only work keeps it; a chat turn's question never waits.
    */
   wait?: false
+  /**
+   * The question of one of the owner's threads this bubble shows (`question_ask` with `threadRequest`,
+   * docs/plans/owner-answer-relay.md), filled in by Mousse from the thread's request, never by the bot: the question is
+   * the thread's, and each choice is one of its options. The owner's answer to it is the binding the bot relays.
+   */
+  relay?: BotQuestionRelay
 }
 
-/** Whether work keeps working while this question is open (`ask_owner` with `wait: false`). */
+/** The thread question a bot's chat question shows its owner (`BotQuestionSpec.relay`). */
+export interface BotQuestionRelay {
+  threadId: string
+  /** The thread's title when it was asked. */
+  title: string
+  requestId: string
+  questionId: string
+  /** The thread's options, by id: a tapped label stands for the option of that label. */
+  options: Array<{ id: string; label: string }>
+}
+
+/**
+ * A thread question as the bubble asks it: the thread's own words, and its options as choices when they fit as buttons
+ * (one line of at most `MAX_CHOICE_LABEL_CHARS` each, at most `MAX_QUESTION_CHOICES`, each different); otherwise none,
+ * the bubble lists the options as plain text from `relay.options` (`threadOptionsOf`), and the owner answers in their
+ * own words. "Other…" is always offered.
+ */
+export function threadQuestionSpec(relay: BotQuestionRelay & { prompt: string }): BotQuestionSpec {
+  const { prompt, ...kept } = relay
+  const labels = relay.options.map((option) => option.label)
+  const fits = labels.length > 0 && labels.length <= MAX_QUESTION_CHOICES
+    && labels.every((label) => label.length > 0 && label.length <= MAX_CHOICE_LABEL_CHARS && !/\n/.test(label))
+    && new Set(labels.map((label) => label.toLowerCase())).size === labels.length
+  return { question: prompt, choices: fits ? labels.map((label) => ({ label })) : [], other: true, relay: kept }
+}
+
+/**
+ * The thread's option labels a bubble lists as plain text, exactly as the thread wrote them: those of a thread question
+ * whose options are not its buttons. Undefined for any other question.
+ */
+export function threadOptionsOf(spec: Pick<BotQuestionSpec, 'choices' | 'relay'>): string[] | undefined {
+  return spec.relay?.options.length && !spec.choices.length ? spec.relay.options.map((option) => option.label) : undefined
+}
+
+/** Whether work keeps working while this question is open (`question_ask` with `wait: false`). */
 export function keepsWorking(spec: Pick<BotQuestionSpec, 'wait'>): boolean {
   return spec.wait === false
 }
@@ -99,6 +165,16 @@ export interface BotChatQuestion {
   nudge?: true
   /** A later nudge carries the question's answers while it waits: this row (its bubble, or an earlier nudge) shows none. */
   nudged?: true
+  /** The question is one of the owner's threads' (`BotQuestionSpec.relay`): the bubble names that thread. */
+  thread?: {
+    threadId: string
+    title: string
+    /**
+     * The thread's options, each label exactly as the thread wrote it, when they can't be buttons (`threadQuestionSpec`):
+     * drawn as plain text that keeps every space and line break, never as Markdown.
+     */
+    options?: string[]
+  }
 }
 
 export const MAX_QUESTION_CHARS = 600
@@ -107,31 +183,33 @@ export const MAX_QUESTION_CHOICES = 5
 export const MAX_CHOICE_LABEL_CHARS = 40
 export const MAX_CHOICE_DETAIL_CHARS = 120
 
-/** The most questions one `ask_owner` call may ask together (`questions`). */
-export const MAX_QUESTIONS_PER_CALL = 4
+/** The most questions one `question_ask` call may ask together (`questions`). */
+export const MAX_QUESTIONS_PER_CALL = 10
 
 /**
- * What `ask_owner` is refused with when it repeats a question the owner has not answered or written about since:
+ * What `question_ask` is refused with when it repeats a question the owner has not answered or written about since:
  * there is no count of questions, but asking the same thing again is a loop (`questionIdentity`).
  */
 export const QUESTION_DUPLICATE_TEXT = "duplicate_ask: You already asked this and your owner hasn't written since. Don't ask it again; decide yourself and say what you assumed, or wait for them to write."
 
 /**
  * A question's identity for repeat checks: its words (case and spacing ignored, without a trailing question mark) and
- * its answers, sorted. Two calls that ask the same thing with the answers in another order are the same question.
+ * its answers, sorted. Two calls that ask the same thing with the answers in another order are the same question. A
+ * thread's question is also its request's: two threads asking the same words are two questions.
  */
-export function questionIdentity(spec: Pick<BotQuestionSpec, 'question' | 'choices'>): string {
+export function questionIdentity(spec: Pick<BotQuestionSpec, 'question' | 'choices' | 'relay'>): string {
   const words = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase()
-  return JSON.stringify([words(spec.question).replace(/[?？]+$/, '').trim(), spec.choices.map((choice) => words(choice.label)).sort()])
+  const asked = [words(spec.question).replace(/[?？]+$/, '').trim(), spec.choices.map((choice) => words(choice.label) + (choice.restart ? `\u0000${[...choice.restart].sort().join(',')}` : '') + (choice.handoff ? `\u0000${choice.handoff.ask}\u0000${words(choice.handoff.to)}` : '') + (choice.start ? `\u0000${words(choice.start)}` : '')).sort()]
+  return JSON.stringify(spec.relay ? [...asked, spec.relay.threadId, spec.relay.requestId, spec.relay.questionId] : asked)
 }
 
-/** `ask_owner`'s answer once the question is kept: it shows under the reply. */
+/** `question_ask`'s answer once the question is kept: it shows under the reply. */
 export const QUESTION_ASKED_TEXT = "The owner sees it under your reply, with its buttons. Don't repeat it in your reply; end your turn."
 
-/** `ask_owner`'s answer in work: the question is in the chat now, and the work waits for the answer. */
+/** `question_ask`'s answer in work: the question is in the chat now, and the work waits for the answer. */
 export const QUESTION_WORK_ASKED_TEXT = 'Asked: your owner sees it in the chat, with its buttons. Stop here and end your turn now; you carry on in this thread with their answer.'
 
-/** `ask_owner`'s answer in work that asked without waiting: the work goes on, and the answer comes as a note. */
+/** `question_ask`'s answer in work that asked without waiting: the work goes on, and the answer comes as a note. */
 export function questionWorkKeepsWorkingText(questionId: string): string {
   return `Asked (${questionId}): your owner sees it in the chat, with its buttons. Keep working on what doesn't need the answer, and don't do the part that does yet. Their answer reaches you as a note naming this question while you work; if your turn ends first, you carry on in this thread with it.`
 }
@@ -139,10 +217,10 @@ export function questionWorkKeepsWorkingText(questionId: string): string {
 /** What every call of work's turn after it asked is refused with: the turn ends, and the answer continues the work. */
 export const QUESTION_END_TURN_TEXT = 'You asked your owner a question. End your turn now; you continue with their answer.'
 
-/** `ask_owner` after `escalate` in the same turn: a tap there would count as Not now for the permission. */
+/** `question_ask` after `permission_ask` in the same turn: a tap there would count as Not now for the permission. */
 export const QUESTION_AFTER_ASK_TEXT = 'Ask it once the owner has answered your permission ask. Finish your message now.'
 
-/** `ask_owner` where it is never offered (a scheduled run, a consult, a subagent): the question goes in the report. */
+/** `question_ask` where it is never offered (a scheduled run, a consult, a subagent): the question goes in the report. */
 export const QUESTION_NOT_OFFERED_TEXT = "You can't ask your owner from here: carry on, and ask in your report."
 
 /** `question_answer` after the owner forgot what they wrote in that chat turn: nothing of it is passed on. */
@@ -185,7 +263,7 @@ export function waitLabel(ms: number): string {
 }
 
 /**
- * `ask_owner`'s follow-up, or why not, in words the bot can act on: `ifNoAnswer` `nudge` (the default) or `default`,
+ * `question_ask`'s follow-up, or why not, in words the bot can act on: `ifNoAnswer` `nudge` (the default) or `default`,
  * `after` in minutes (15 to 1440; an hour for a nudge and half an hour for a default when left out), and `default`, one
  * of the question's choices, which a default needs. A `default` given alone means `ifNoAnswer: 'default'`.
  */
@@ -270,7 +348,7 @@ export function questionGoneText(title: string): string {
  */
 export function waitingQuestionLine(input: { questionId: string; question: string; choices: string; title: string; default?: string; defaultAt?: string }): string {
   const fallback = input.default && input.defaultAt ? ` If they haven't answered by ${input.defaultAt}, it goes with "${input.default}".` : ''
-  return `"${input.title}" waits for the owner's answer to your question "${quoteOf(input.question, 160)}"${input.choices ? ` (${input.choices})` : ''} [${input.questionId}].${fallback} If the owner answers it in the chat, pass it on with question_answer.`
+  return `"${input.title}" waits for the owner's answer to your question "${quoteOf(input.question, 160)}"${input.choices ? ` (${input.choices})` : ''} [${input.questionId}].${fallback} If the owner answers it in the chat, pass it on with request_answer.`
 }
 
 /** How a question's answers read as text (older apps, notifications, the journal): "Flat A · Flat B · Something else". */
@@ -282,22 +360,24 @@ export function plainChoices(spec: Pick<BotQuestionSpec, 'choices' | 'other'>): 
 const oneLine = (value: string) => value.replace(/\s+/g, ' ').trim()
 
 /**
- * `ask_owner`'s arguments as a question, or why not, in words the bot can act on. `choices` are 2–5 labels (strings, or
+ * `question_ask`'s arguments as a question, or why not, in words the bot can act on. `choices` are 2–5 labels (strings, or
  * `{ label, detail? }`), each label one line of at most 40 characters and each different; `yesNo` is Yes and No. A
  * question needs its answers: an open question with none is the bot's reply, not a question.
  */
 export function questionSpecOf(args: Record<string, unknown>): BotQuestionSpec | { problem: string } {
   const question = typeof args.question === 'string' ? args.question.trim() : ''
-  if (!question) return { problem: 'ask_owner needs the question, standing on its own.' }
+  if (!question) return { problem: 'question_ask needs the question, standing on its own.' }
   if (question.length > MAX_QUESTION_CHARS) return { problem: `Keep the question under ${MAX_QUESTION_CHARS} characters.` }
   if (args.yesNo !== undefined && args.yesNo !== true) return { problem: 'yesNo is true, or left out.' }
   if (args.other !== undefined && typeof args.other !== 'boolean') return { problem: 'other is true or false.' }
   if (args.wait !== undefined && typeof args.wait !== 'boolean') return { problem: 'wait is true or false.' }
   const other = args.other !== false
+  if (args.ask !== undefined && (typeof args.ask !== 'string' || !args.ask.trim())) return { problem: 'ask needs a saved ask ID.' }
+  const ownerAsk = typeof args.ask === 'string' ? args.ask.trim() : undefined
   // One card for context, checked as `show_card` checks it.
   const card = args.card === undefined ? undefined : cardOf(args.card)
   if (card && 'problem' in card) return { problem: `card: ${card.problem}` }
-  const carded = { ...(card ? { card } : {}), ...(args.wait === false ? { wait: false as const } : {}) }
+  const carded = { ...(card ? { card } : {}), ...(ownerAsk ? { ownerAsk } : {}), ...(args.wait === false ? { wait: false as const } : {}) }
   if (args.yesNo === true) {
     if (args.choices !== undefined) return { problem: 'Give choices or yesNo, not both.' }
     return { question, choices: [{ label: 'Yes' }, { label: 'No' }], other, ...carded }
@@ -315,20 +395,47 @@ export function questionSpecOf(args: Record<string, unknown>): BotQuestionSpec |
     const detail = typeof given?.detail === 'string' ? oneLine(given.detail) : ''
     if (detail.length > MAX_CHOICE_DETAIL_CHARS) return { problem: `Keep each choice's detail to ${MAX_CHOICE_DETAIL_CHARS} characters.` }
     if (choices.some((choice) => choice.label.toLowerCase() === label.toLowerCase())) return { problem: 'Give each choice a different label.' }
-    choices.push({ label, ...(detail ? { detail } : {}) })
+    const action = choiceActionOf(given ?? {})
+    if ('problem' in action) return action
+    choices.push({ label, ...(detail ? { detail } : {}), ...action })
   }
   return { question, choices, other, ...carded }
 }
 
-/** One question of an `ask_owner` call, as Mousse keeps it: what it asks, and what happens if the owner doesn't answer. */
+/** A choice's owner action (`BotQuestionChoice.restart`, `handoff`, `start`), or why not. */
+function choiceActionOf(given: Record<string, unknown>): { restart?: string[]; handoff?: { ask: string; to: string }; start?: string } | { problem: string } {
+  if ([given.restart, given.handoff, given.start].filter((action) => action !== undefined).length > 1)
+    return { problem: 'A choice carries one owner action: restart, handoff or start.' }
+  if (given.restart !== undefined) {
+    const ids = Array.isArray(given.restart) ? given.restart.map((id) => typeof id === 'string' ? id.trim() : '') : []
+    if (!ids.length || ids.some((id) => !id) || ids.length > MAX_RESTART_CHOICE_JOBS)
+      return { problem: `A restart choice lists 1 to ${MAX_RESTART_CHOICE_JOBS} job ids (restart: ["job_…"]).` }
+    return { restart: [...new Set(ids)] }
+  }
+  if (given.handoff !== undefined) {
+    const handoff = given.handoff && typeof given.handoff === 'object' && !Array.isArray(given.handoff) ? given.handoff as Record<string, unknown> : {}
+    const ask = typeof handoff.ask === 'string' ? handoff.ask.trim() : ''
+    const to = typeof handoff.to === 'string' ? oneLine(handoff.to) : ''
+    if (!ask || !to) return { problem: 'A handoff choice names your saved ask and the bot it goes to (handoff: { ask: "ask_…", to: "<bot name>" }).' }
+    return { handoff: { ask, to } }
+  }
+  if (given.start !== undefined) {
+    const line = typeof given.start === 'string' ? oneLine(given.start) : ''
+    if (!line || line.length > MAX_BOT_ITEM_TEXT_CHARS) return { problem: `A start choice names one piece of work in one line of at most ${MAX_BOT_ITEM_TEXT_CHARS} characters (start: "…").` }
+    return { start: line }
+  }
+  return {}
+}
+
+/** One question of an `question_ask` call, as Mousse keeps it: what it asks, and what happens if the owner doesn't answer. */
 export interface BotQuestionAsk {
   spec: BotQuestionSpec
-  /** Absent: nothing follows it up (as an earlier build kept it). `ask_owner` always names one. */
+  /** Absent: nothing follows it up (as an earlier build kept it). `question_ask` always names one. */
   follow?: BotQuestionFollow
 }
 
 /**
- * `ask_owner`'s arguments as the questions it asks, or why not: one question (`question` and its answers), or up to
+ * `question_ask`'s arguments as the questions it asks, or why not: one question (`question` and its answers), or up to
  * `MAX_QUESTIONS_PER_CALL` together (`questions`, each with its own answers and follow-up). `wait` is the call's, for
  * every question in it. The same question twice in one call is refused.
  */

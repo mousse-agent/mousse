@@ -1,6 +1,6 @@
 ---
 name: gh-attach-images
-description: Attach local screenshots or videos to a GitHub PR or issue (body or comment) with gh's built-in --attach. Use whenever PR screenshots need posting.
+description: Use whenever posting local screenshots or videos to a GitHub PR or issue body or comment. Uploads via gh --attach instead of committing media files to the repository.
 ---
 
 # Attach images to a GitHub PR or issue

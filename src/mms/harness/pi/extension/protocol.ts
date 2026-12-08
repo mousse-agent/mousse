@@ -1,4 +1,5 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
+import type { BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
 
 /**
  * What Mousse's Pi extension and the Pi RPC engine say to each other over the engine's local
@@ -62,6 +63,11 @@ export interface PiTurnTool {
   parameters: Record<string, unknown>
   /** `delegation` tools register with `executionMode: 'sequential'`. */
   class: 'read' | 'mutation' | 'delegation'
+  /**
+   * A catalogue turn's catalogued tool (docs/plans/local-tool-catalogue.md): registered and active, so a direct call of
+   * it runs, but its declaration is left out of every request (`use_tool`'s `prepareLoadout`).
+   */
+  hidden?: true
 }
 
 /** `/pi/turn`, fetched at `before_agent_start`. */
@@ -73,12 +79,41 @@ export interface PiTurnResponse {
   /** Replaces Pi's system prompt for the turn (an agent definition's, Mousse's tool instructions after it). */
   systemPrompt?: string
   tools: PiTurnTool[]
-  /** Pi's built-in tools active this turn (read-only ones in plan mode and read-only children). */
+  /** Pi's built-in tools active this turn (read-only ones for read-only children). */
   activeBuiltins: string[]
   /** The Mousse MCP server and the thread's bearer; null: no Mousse tools. */
   mcp: { url: string; token: string } | null
   /** Re-register the instance provider when it changed since the factory's catalogue. */
   catalogRevision: number
+  /** A bot's turn: how its `bash` runs (its command sandbox, read for the turn). Absent: not a bot's turn. */
+  commandSandbox?: PiCommandSandbox
+  /**
+   * The thread's tool catalogue is on: `use_tool` hides the catalogued tools' declarations, runs one call at a time, and
+   * a call Pi refuses before the gate is charged (`/pi/charge`) and its text answered by the catalogue.
+   */
+  catalogue?: true
+  /**
+   * A compact bot turn (docs/plans/bot-context.md §15): Pi's file tools are declared slim (`slimBuiltins.ts`), each
+   * still checked and run by Pi's own definition. Absent: Pi's own declarations.
+   */
+  slimBuiltins?: true
+}
+
+/**
+ * How a bot's `bash` runs this turn (docs/plans/bot-sandbox-setting.md, "Mousse's own runner"):
+ * - `open`: the sandbox is off; as the owner's own commands run (the filtered environment still applies);
+ * - `held`: in Mousse's sandbox (`mousseHeldSpawn`) with these folders and network; `computer` names the bot's computer
+ *   for what the bot is told when the sandbox fails to start;
+ * - `unavailable`: no command runs; `refusal` is what the bot is told.
+ */
+export type PiCommandSandbox =
+  | { kind: 'open' }
+  | { kind: 'held'; network: 'blocked' | 'open'; writable: string[]; readOnly: string[]; computer: string; local?: { enter: string[] } }
+  | { kind: 'unavailable'; refusal: string }
+
+/** `/pi/sandbox`: a bot's held command whose sandbox failed to start, before the command ran (`heldStartFailure`). */
+export interface PiSandboxRequest {
+  failed: BotSandboxUnavailable
 }
 
 /** `/pi/gate`, at every `tool_call`. */
@@ -90,10 +125,29 @@ export interface PiGateRequest {
 }
 
 /**
+ * `quiesce`: the call is a delegation (a `use_tool` of one, judged as the tool it names): the tool waits on `/pi/quiesce`
+ * before it runs, as a delegation tool does.
  * `input`: arguments the call must run with instead of its own (a read-only child's path, resolved
  * the way Pi resolves it and checked); the extension applies them before the tool runs.
  */
-export type PiGateResponse = { allow: true; input?: Record<string, unknown> } | { allow: false; reason: string }
+export type PiGateResponse = { allow: true; input?: Record<string, unknown>; quiesce?: true } | { allow: false; reason: string }
+
+/**
+ * `/pi/charge`, on a catalogue turn: a call Pi refused before the gate saw it (an unknown name, arguments that failed
+ * its check or did not parse, a call of a message cut by the output limit), charged once to the run's tool-call limit
+ * from Pi's `tool_execution_end`, which Pi awaits before it prepares the next call of the batch. `error` is Pi's text.
+ */
+export interface PiChargeRequest {
+  attemptToken: string
+  toolCallId: string
+  toolName: string
+  error: string
+}
+
+/** `rewrite`: the text the call's result gets instead of Pi's (the catalogue's answer); absent, Pi's stays. */
+export interface PiChargeResponse {
+  rewrite?: string
+}
 
 /**
  * `/pi/request`, before every model request the guarded wrapper lets through (agent requests,

@@ -50,9 +50,13 @@ export class BrowserBackendRouter implements BrowserBackendPort {
         const result = response.result
         const session = isObject(result) ? result.session : undefined
         const observation = isObject(result) ? result.observation : undefined
+        // An in-app tab is driven by one session: opening it again in the same run reopens that session, under its own
+        // id, on the backend that already holds it. Any other id already routed is a substitution.
+        const known = isObject(session) ? this.routes.get(String(session.id)) : undefined
+        const reopened = known !== undefined && route.backend === 'electron-attached' && known.backend === route.backend && known.port === route.port
         if (!isValidOpenedSession(session, request, route.backend)
           || (observation !== undefined && !isMatchingOpenObservation(observation, session))
-          || this.routes.has(session.id)) {
+          || (known && !reopened)) {
           return this.error(request, 'worker_disconnected', 'Browser backend returned an invalid or duplicate session identity')
         }
         if (this.work.stopping) {
@@ -72,7 +76,7 @@ export class BrowserBackendRouter implements BrowserBackendPort {
           }
           return this.error(request, 'cancelled', 'Browser session opened after shutdown began and was closed')
         }
-        this.routes.set(session.id, route)
+        if (!reopened) this.routes.set(session.id, route)
       } else if (request.method === 'session.close') {
         this.routes.delete(String(request.params.sessionId))
       }

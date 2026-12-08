@@ -1,5 +1,6 @@
 import type { BotLaunchedThread } from '../../shared/bots/personal/chat'
-import { jobLine, type BotJob, type BotJobAsker, type BotJobState, type BotThreadAsk } from '../../shared/bots/personal/jobs'
+import { jobLine, jobStopWords, type BotJob, type BotJobAsker, type BotJobState, type BotJobStopCause, type BotThreadAsk, type JobSetupFailure } from '../../shared/bots/personal/jobs'
+export { jobStopCauseOf } from '../../shared/bots/personal/jobs'
 import { modelFacingReplyText } from '../../shared/applets'
 import type { ChatMessage } from '../../shared/types'
 import type { BotActivationRow } from './store/BotStore'
@@ -18,7 +19,14 @@ export interface JobThreadView {
   result?: string
   /** The thread's own requests waiting for a person (not its subagents'), oldest first, when it waits for one. */
   asks?: BotThreadAsk[]
+  /** Why its last run never started: setting up its worktree failed (`Thread.setupFailure` of that run). */
+  setupFailure?: JobSetupFailure
+  /** With `status` `stopped`: who or what stopped its last run (`jobStopCauseOf`), when that is known. */
+  stoppedBy?: BotJobStopCause
+  /** Once its turn ended: the run it ended with, which a notice of that end is issued for. */
+  runId?: string
 }
+
 
 /**
  * A thread's standing as a job state: it works (its run, a queued message or its subagents go on, or a usage limit
@@ -48,6 +56,19 @@ export function jobStateOf(status: JobThreadView['status']): BotJobState | undef
 export function jobStep(job: Pick<BotJob, 'state'>, next: BotJobState | undefined): { state: BotJobState; notice: boolean } | undefined {
   if (!next || next === job.state) return undefined
   return { state: next, notice: next !== 'running' }
+}
+
+/**
+ * The line a job keeps once its thread ended as `seen` says (`BotJob.line`): why its run never started when its worktree
+ * could not be set up (Mousse's plain reason, never Git's output), else the first line of its answer (`resultLine`), else
+ * why it stopped (`stoppedBy`), so the ledger never leaves "stopped" to be read as the owner's Stop.
+ */
+export function endedLine(seen: Pick<JobThreadView, 'result' | 'setupFailure' | 'stoppedBy'>): string | undefined {
+  if (seen.setupFailure?.reason.trim()) return jobLine(seen.setupFailure.reason)
+  const answer = resultLine(seen.result)
+  if (answer || !seen.stoppedBy) return answer
+  const why = jobStopWords(seen.stoppedBy)
+  return jobLine(`Stopped: ${why}.`)
 }
 
 /** A line that only lays the answer out: a heading, a rule, or a code fence. */

@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowTurnForward, ArrowUp, Check, Layers, Loader2, Mic, Paperclip, Square, X, Zap } from '../lib/icons'
+import { ArrowTurnForward, ArrowUp, AudioWave, Check, Layers, Loader2, Mic, MicOff, Paperclip, Square, X, Zap } from '../lib/icons'
 import type { AudioLevels } from '../speech/audioLevels'
 import { SpeechHistoryWave } from '../speech/SpeechHistoryWave'
-import { showsContextGauge, type ProviderWithStatus } from '../lib/providerSnapshots'
+import { SpeechWave } from '../speech/SpeechWave'
+import { useReadAloudStore } from '../readAloud/readAloudStore'
+import type { VoiceSessionState } from '../voice/VoiceSession'
+import { providerInstanceBadges, showsContextGauge, type ProviderWithStatus } from '../lib/providerSnapshots'
+import { listingKey, listingServes } from '../../shared/providerInstances'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { ContextUsageSnapshot } from '../../shared/types'
 import { modelPickerRunSettings, PermissionChip, runFasterSpeed, runLevelText } from './ComposerEffortPicker'
@@ -93,6 +97,10 @@ export interface ComposerRunProps {
 /** The thread's permission mode and how to change it; it shows beside the model button. */
 export interface ComposerPermissionProps {
   mode: PermissionMode
+  /** The first message is being admitted with the mode selected at Send. */
+  disabled?: boolean
+  /** `mode` was picked and is being applied where the thread runs (another computer): what the chip says meanwhile. */
+  pending?: string
   /** The most the picker offers: a subagent's lineage ceiling, or the limit a thread's computer gives this device. */
   ceiling?: PermissionMode
   /** Why nothing above `ceiling` is offered, when it is not a lineage. */
@@ -103,7 +111,8 @@ export interface ComposerPermissionProps {
 export interface ComposerFooterProps {
   /** The model picker and context ring; without it the footer has neither (a bot's composer). */
   run?: ComposerRunProps
-  onAttachClick: () => void
+  /** Without it there is no Attach button: the chat takes words only. */
+  onAttachClick?: () => void
   loading?: boolean
   /** A run Stop can end, including one waiting on an approval or an answer; defaults to `loading`. */
   stoppable?: boolean
@@ -128,9 +137,16 @@ export interface ComposerFooterProps {
   recordingDuration?: number
   /** Loudness of the recording, for its wave. */
   recordingLevels?: AudioLevels | null
+  /**
+   * Offers Voice chat in the send slot. The caller passes it only while the box is empty; it shows while there is
+   * nothing to send and no run, where the disabled Send would be.
+   */
+  onStartVoiceChat?: () => void
+  /** Voice chat is starting or running: the footer is the voice bar. */
+  voiceBar?: ComposerVoiceBarProps
   /** When true, file attach stays enabled during an active turn (queued sends). */
   allowAttachWhileLoading?: boolean
-  /** The thread's permission mode and how to change it; hidden while a run is active or stoppable, and absent without it or `run`. */
+  /** The thread's permission mode and how to change it; absent without it or `run`. */
   permission?: ComposerPermissionProps
   /**
    * The thread's send mode, while a reply runs and Enter can either queue or steer. Without it there is no mode
@@ -147,8 +163,106 @@ export interface ComposerFooterProps {
   connectingNote?: string | null
 }
 
+/** Voice chat's controls, which take the footer's place while it runs (pill plan 6.4). */
+export interface ComposerVoiceBarProps {
+  state: VoiceSessionState
+  /** Loudness of the microphone, for the wave; null while muted. */
+  levels: AudioLevels | null
+  onMute: (muted: boolean) => void
+  /** Sends what was heard now, without waiting for the pause. */
+  onSendNow: () => void
+  onEnd: () => void
+  /** Stops the spoken reply. The run goes on. */
+  onInterrupt: () => void
+}
+
+const VOICE_STATE_TEXT: Record<VoiceSessionState, string> = {
+  starting: 'Starting…',
+  listening: 'Listening',
+  hearing: 'Listening',
+  thinking: 'Thinking…',
+  speaking: 'Speaking',
+  muted: 'Muted',
+  ended: 'Ended'
+}
+
+/** While the reply is spoken, the read-aloud wave in the accent; otherwise the microphone's wave. */
+function VoiceBarWave({ state, levels }: { state: VoiceSessionState; levels: AudioLevels | null }) {
+  const speakerLevels = useReadAloudStore((store) => (state === 'speaking' ? store.levels : null))
+  return state === 'speaking'
+    ? <SpeechWave levels={speakerLevels} className="composer-voice-speaking-wave" />
+    : <SpeechHistoryWave levels={state === 'muted' ? null : levels} className="composer-recorder-wave" />
+}
+
+/** Wave, Mute, End and Send now. A click on the wave while the reply is spoken stops the voice, never the run. */
+function ComposerVoiceBar({ bar, disabled }: { bar: ComposerVoiceBarProps; disabled: boolean }) {
+  const { state } = bar
+  const muted = state === 'muted'
+  const status = (
+    <>
+      <span className="composer-recorder-label composer-voice-label">{VOICE_STATE_TEXT[state]}</span>
+      <VoiceBarWave state={state} levels={bar.levels} />
+    </>
+  )
+  return (
+    <div className="composer-footer composer-recorder composer-voice-bar" data-voice-state={state}>
+      {state === 'speaking' ? (
+        <button
+          type="button"
+          className="composer-recorder-status composer-voice-status"
+          title="Stop the voice"
+          aria-label="Stop the voice"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={bar.onInterrupt}
+        >
+          {status}
+        </button>
+      ) : (
+        <div className="composer-recorder-status composer-voice-status" role="status" aria-label={`Voice chat: ${VOICE_STATE_TEXT[state]}`}>
+          {status}
+        </div>
+      )}
+      <div className="composer-footer-right">
+        <button
+          type="button"
+          className={`composer-icon-btn composer-voice-mute${muted ? ' active' : ''}`}
+          title={muted ? 'Unmute' : 'Mute'}
+          aria-label="Mute"
+          aria-pressed={muted}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => bar.onMute(!muted)}
+          disabled={disabled || state === 'starting'}
+        >
+          {muted ? <MicOff size={16} strokeWidth={2} /> : <Mic size={16} strokeWidth={2} />}
+        </button>
+        <button
+          type="button"
+          className="composer-icon-btn composer-voice-end"
+          title="End voice chat · Esc"
+          aria-label="End voice chat"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={bar.onEnd}
+        >
+          <X size={16} strokeWidth={2} />
+        </button>
+        <button
+          type="button"
+          className={`composer-action-btn${state === 'hearing' ? ' composer-action-btn-active' : ''}`}
+          title="Send now"
+          aria-label="Send now"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={bar.onSendNow}
+          disabled={disabled || state !== 'hearing'}
+        >
+          <ArrowUp size={16} strokeWidth={2} />
+        </button>
+      </div>
+    </div>
+  )
+}
+
 /** The permission chip and the model button with its picker. */
-function ComposerRunControls({ run, permission }: { run: ComposerRunProps; permission?: ComposerPermissionProps }) {
+function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunProps; permission?: ComposerPermissionProps; nextTurn: boolean }) {
   const {
     providers,
     selectedProviderId,
@@ -178,7 +292,8 @@ function ComposerRunControls({ run, permission }: { run: ComposerRunProps; permi
   }, [modelMenuLeaving])
   const handleMenuScroll = useMenuScrollFade()
   const namedParts = getGroupedModelButtonParts(selectedProviderId, selectedModelId, providers, false, selectedInstanceId)
-  const selectedProvider = providers.find((entry) => entry.id === selectedProviderId)
+  const selectedProvider = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }))
+  const selectedBadge = selectedProvider ? providerInstanceBadges(providers).get(listingKey(selectedProvider)) : undefined
   const providerModels = selectedProvider?.models ?? []
   // A selected instance that needs a step (signed out, not found) says so on the model button.
   const providerAttention = selectedProvider?.status && selectedProvider.status.tone !== 'ready' ? selectedProvider.status : null
@@ -194,8 +309,9 @@ function ComposerRunControls({ run, permission }: { run: ComposerRunProps; permi
   const modelButtonParts = fasterSpeed ? [namedParts[0]!.replace(/\s*\((?:ultra)?fast\)$/i, ''), ...namedParts.slice(1)] : namedParts
   const modelButtonLabel = modelButtonParts.join(' · ')
   const buttonText = [modelButtonLabel, fasterSpeed, levelText].filter(Boolean).join(' ')
-  const buttonLabel = `${modelReadOnly ? 'Assigned model' : 'Model'}: ${buttonText}`
-  const modelButtonTitle = providerAttention ? `${buttonLabel} · ${selectedProvider?.label}: ${providerAttention.headline}` : buttonLabel
+  const buttonLabelBase = `${modelReadOnly ? 'Assigned model' : 'Model'}: ${buttonText}`
+  const buttonLabel = selectedBadge && selectedProvider?.label ? `${buttonLabelBase} · ${selectedProvider.label}` : buttonLabelBase
+  const modelButtonTitle = providerAttention ? `${buttonLabelBase} · ${selectedProvider?.label}: ${providerAttention.headline}` : buttonLabel
   // An assigned model (a subagent's) cannot change: the button only names it. Its permission mode still can, on the chip.
   const pickerDisabled = modelReadOnly
   const closePicker = () => {
@@ -252,7 +368,7 @@ function ComposerRunControls({ run, permission }: { run: ComposerRunProps; permi
 
   return (
     <div className="composer-run-controls">
-      {permissionControl ? <PermissionChip control={permissionControl} /> : null}
+      {permissionControl ? <PermissionChip control={permissionControl} disabled={permission?.disabled} pending={permission?.pending} nextTurn={nextTurn} /> : null}
       <div className="composer-model-picker" ref={modelPickerRef}>
         {!modelReadOnly && (modelMenuOpen || modelMenuLeaving) && (
           <>
@@ -311,7 +427,7 @@ function ComposerRunControls({ run, permission }: { run: ComposerRunProps; permi
           onClick={pickerDisabled ? undefined : handleModelMenuToggle}
         >
           {selectedProviderId ? (
-            <ProviderIcon providerId={selectedProviderId} size={14} />
+            <ProviderIcon providerId={selectedProviderId} size={14} badge={selectedBadge} />
           ) : null}
           <span className="composer-model-btn-label">
             <span className="composer-model-btn-name">{modelButtonParts[0]}</span>
@@ -336,12 +452,12 @@ function ComposerRunControls({ run, permission }: { run: ComposerRunProps; permi
  */
 function ComposerContextRing({ run, runActive }: { run: ComposerRunProps; runActive: boolean }) {
   const ringOn = useContextRingInComposer()
-  const { providers, selectedProviderId, contextUsage, contextCompactionSetting, contextOpen, onContextOpenChange, onCompactNow, compacting = false } = run
+  const { providers, selectedProviderId, selectedInstanceId, contextUsage, contextCompactionSetting, contextOpen, onContextOpenChange, onCompactNow, compacting = false } = run
   const cache = contextUsage.promptCache
   const now = useMinuteClock(Boolean(cache), cache?.lastRequestAt)
   const idleSetting = contextCompactionSetting?.idleCompaction ?? 'suggest'
   const contextBtnRef = useRef<HTMLButtonElement>(null)
-  const selectedProvider = providers.find((entry) => entry.id === selectedProviderId)
+  const selectedProvider = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }))
   // No ring while the context's fill is unknown: a new chat, a provider that reports none, no capacity.
   const contextShown = showsContextGauge(selectedProvider) && contextUsageKnown(contextUsage)
   const compaction = contextCompactionSetting ? contextCompaction(contextCompactionSetting, contextUsage) : undefined
@@ -411,6 +527,8 @@ export function ComposerFooter({
   onCancelRecording,
   recordingDuration = 0,
   recordingLevels = null,
+  onStartVoiceChat,
+  voiceBar,
   allowAttachWhileLoading = false,
   permission,
   sendLabel,
@@ -422,7 +540,6 @@ export function ComposerFooter({
 }: ComposerFooterProps) {
   const bindings = useCommandBindings()
   const platform = useAppStore((state) => state.appInfo?.platform) ?? ''
-  const hidePermissionsWhileRunning = useAppStore((state) => state.hidePermissionsWhileRunning)
   const stopBinding = bindings['run.stop']
   const stopTitle = stopBinding ? `Stop · ${formatBinding(stopBinding, platform)}` : 'Stop'
   const enterKey = formatBinding('Enter', platform)
@@ -444,11 +561,15 @@ export function ComposerFooter({
   // The send slot is Send, Queue, Stop or Stop recording. While a run goes and the box has text, Stop
   // sits left of it, so Queue and Stop are both one click and the slot never moves.
   const stopInSlot = stoppable && !canSend && !sendBlocked
+  // With nothing to send and no run, Voice chat takes the disabled Send's place. Typing brings Send back.
+  const voiceInSlot = Boolean(onStartVoiceChat) && !canSend && !loading && !stoppable && !sendBlocked
   const stopButton = (className: string) => (
     <button type="button" className={className} title={stopTitle} aria-label="Stop run" onClick={onStop} disabled={disabled}>
       <Square size={14} strokeWidth={2} fill="currentColor" />
     </button>
   )
+
+  if (voiceBar) return <ComposerVoiceBar bar={voiceBar} disabled={disabled} />
 
   // While recording, the footer is the recorder: the time and the wave, then Cancel and Done. While the
   // recording turns into text it says so in the same place, so the box above never moves.
@@ -498,13 +619,11 @@ export function ComposerFooter({
 
   // While connecting the controls stay laid out, so the row keeps its height, but are hidden and out of reach.
   const away = connecting ? { inert: true, 'aria-hidden': true } as const : {}
-  // Changing the permission mode does not affect an active run or pending approval: hide the chip until it stops or finishes (Settings → Labs).
-  const permissionShown = hidePermissionsWhileRunning && (loading || stoppable) ? undefined : permission
   return (
     <div className="composer-footer" data-connecting={connecting ? '' : undefined}>
       {connecting && connectingNote ? <span className="composer-connecting-note" role="status">{connectingNote}</span> : null}
       <div className="composer-footer-left" {...away}>
-        {run ? <ComposerRunControls run={run} permission={permissionShown} /> : null}
+        {run ? <ComposerRunControls run={run} permission={permission} nextTurn={Boolean(loading || stoppable)} /> : null}
       </div>
 
       <div className="composer-footer-right" {...away}>
@@ -512,7 +631,7 @@ export function ComposerFooter({
 
         {extraActions}
 
-        <button
+        {onAttachClick && <button
           type="button"
           className="composer-icon-btn"
           title="Attach files"
@@ -521,7 +640,7 @@ export function ComposerFooter({
           disabled={disabled || (loading && !allowAttachWhileLoading)}
         >
           <Paperclip size={16} strokeWidth={2} />
-        </button>
+        </button>}
 
         {/* Offered while a run goes too, so a message to steer or queue can be dictated. */}
         {onStartRecording ? (
@@ -559,6 +678,17 @@ export function ComposerFooter({
 
         {stopInSlot ? (
           stopButton('composer-action-btn composer-action-btn-stop')
+        ) : voiceInSlot ? (
+          <button
+            type="button"
+            className="composer-action-btn composer-voice-btn"
+            title="Voice chat"
+            aria-label="Voice chat"
+            onClick={onStartVoiceChat}
+            disabled={disabled}
+          >
+            <AudioWave size={16} strokeWidth={2} />
+          </button>
         ) : (
           <button
             type="button"

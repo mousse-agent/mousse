@@ -3,6 +3,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto'
 import { appendFile, mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import type { WebContents } from 'electron'
+import { MmsProtocolError } from '../../mms/protocol/client'
 import type { AttachedBrowserCommand } from '../../mms/protocol/connectionCommands'
 import type { TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import type { BrowserWorkerResponse } from '../../shared/browser/types'
@@ -89,8 +90,9 @@ interface WindowHost {
 function invalid(message: string): never {
   throw Object.assign(new Error(message), { code: 'browser_binding_invalid' })
 }
+/** The daemon's identifiers (`MmsBrowserService`): a thread of another computer is `nod_…:<thread id>`. */
 function identifier(value: unknown): string {
-  if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(value)) invalid('Invalid browser identifier')
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9:_-]{1,160}$/.test(value)) invalid('Invalid browser identifier')
   return value
 }
 function sameBinding(a: TrustedProfileBinding | null, b: TrustedProfileBinding): boolean {
@@ -535,6 +537,9 @@ export class AttachedBrowserHost {
         } satisfies BrowserAttachmentUnregisterParams)
         return
       } catch (error) {
+        // Registration may have failed or an earlier cleanup may already have removed it.
+        if (error instanceof MmsProtocolError && error.code === 'session_closed' &&
+            error.message === 'Attached browser registration is not current') return
         if (sameBinding(this.connection.binding(record.sender.id), record.binding)) throw error
       }
     }

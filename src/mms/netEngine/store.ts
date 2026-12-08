@@ -2,6 +2,7 @@ import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId, type StreamId } from '../../shared/net'
 import { parsePrivateKey } from '../bridge/remote/privateStreams'
 import type { NetDatabase } from '../net/store/database'
+import type { AccessPresetFields } from '../../shared/net/accessPresets'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'
 
 /**
@@ -19,6 +20,11 @@ export type EnginePeerState =
   | 'ssh_granted'
   | 'removing'
   | 'removed'
+  /**
+   * This computer's network key was replaced (its old one was lost): the pairing was made with the old key, so it
+   * never serves or dials again and shows "Pair again". The row and what it held stay (`retired`).
+   */
+  | 'key_replaced'
 
 /**
  * An SSH add's journal on a row (§3.4). On A (`ssh_requested` → `ssh_granted` → `connected`): the request it sent
@@ -38,7 +44,7 @@ export interface EngineSshJournal {
   target?: string
   host?: string
   user?: string
-  /** A: the remote shell form (`sh`). */
+  /** A: the remote shell B's SSH server runs commands in (`sh`, `cmd` or `powershell`); none means `sh`. */
   shell?: string
   /** A: the row has been `connected`; after that, `prepare` is never repeated (§3.4 retry safety). */
   everConnected?: boolean
@@ -56,6 +62,8 @@ export interface EnginePeerRow {
   /** The grant the other computer holds here (its `owner` role on this profile). */
   grant: string
   name: string
+  /** A portal-only device, with its one-time bot access choice pending or saved. */
+  phoneBots?: 'pending' | 'saved'
   state: EnginePeerState
   receipt?: string
   pairedAt: number
@@ -63,6 +71,14 @@ export interface EnginePeerRow {
   invitation?: string
   /** The ticket this computer consented to join: kept until `joined`, so a join cut short is repeated with it. */
   ticket?: string
+  /**
+   * Joiner: how the consented ticket came, kept with it so a repeated join sends the same: `link`, pasted, with the
+   * host's short device id the person confirmed; `scan`, from this computer's scanner. Unset on rows from before it
+   * was kept, which only ever joined as scans.
+   */
+  arrival?: 'scan' | 'link'
+  /** Joiner: the host's short device id the person confirmed for a pasted ticket (`arrival: link`). */
+  confirmed?: string
   /** Addresses the owner added for the other computer (Add address), as routes (every §1.3 owner kind but `ssh`). */
   addresses?: string[]
   /** `ssh`: added over SSH (§3.4); 1a's pairback and recovery skip the row (§3.6). */
@@ -99,6 +115,20 @@ export interface EnginePeerRow {
    * says or serves puts that direction back, until this owner asks for it again.
    */
   stoppedUsing?: boolean
+  /**
+   * When this computer's key was replaced: when, the state the row had, and the old key's grant numbers it held. On
+   * a `key_replaced` row, and on a tombstone of the old key.
+   */
+  retired?: EngineRetired
+}
+
+/** What a row held when this computer's key was replaced, kept off the columns the new key's grants are matched on. */
+export interface EngineRetired {
+  reason: 'key_replaced'
+  at: number
+  state: EnginePeerState
+  grant?: string
+  revoking?: string
 }
 
 export type EngineWays = 'in' | 'out'
@@ -132,6 +162,8 @@ export type EnginePeerChange = Partial<
   >
 > & {
   ticket?: string | null
+  arrival?: 'scan' | 'link' | null
+  confirmed?: string | null
   source?: 'ssh' | null
   approved?: string[] | null
   share?: string[] | null
@@ -142,6 +174,7 @@ export type EnginePeerChange = Partial<
   oneWay?: true | null
   revoking?: string | null
   stoppedUsing?: true | null
+  phoneBots?: EnginePeerRow['phoneBots']
 }
 
 const COLUMNS: Record<keyof EnginePeerChange, string> = {
@@ -153,6 +186,8 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   receipt: 'receipt',
   invitation: 'invitation',
   ticket: 'ticket',
+  arrival: 'arrival',
+  confirmed: 'confirmed',
   source: 'source',
   approved: 'approved',
   share: 'share',
@@ -162,7 +197,8 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   ways: 'ways',
   oneWay: 'one_way',
   revoking: 'revoking',
-  stoppedUsing: 'stopped_using'
+  stoppedUsing: 'stopped_using',
+  phoneBots: 'phone_bots'
 }
 
 /** Columns kept as JSON text; an empty list is stored as NULL. */
@@ -177,8 +213,11 @@ function columnValue(key: keyof EnginePeerChange, value: unknown): string | null
 
 /** Columns a table from an earlier slice may lack, added when the store opens. */
 const ADDED_COLUMNS = [
+  'phone_bots',
   'invitation',
   'ticket',
+  'arrival',
+  'confirmed',
   'addresses',
   'source',
   'approved',
@@ -189,17 +228,48 @@ const ADDED_COLUMNS = [
   'ways',
   'one_way',
   'revoking',
-  'stopped_using'
+  'stopped_using',
+  'retired'
 ]
 
 export const isServingState = (state: EnginePeerState): boolean =>
-  state !== 'removing' && state !== 'removed'
+  state !== 'removing' && state !== 'removed' && state !== 'key_replaced'
 
 /** The refusal of a subscribe to a stream another pairing (or v1) already reads. */
 export const streamBoundElsewhere = (): NetError =>
   new NetError('conflict', 'This stream is read through another connection.', {
     details: { reason: 'stream_bound_elsewhere' }
   })
+
+/** The owner's Allow on one Pair with IP request (`EnginePeerStore.directChoice`). */
+export interface EngineDirectChoice {
+  request: string
+  invitation: string
+  identity: string
+  name: string
+  /** The level picked; none when Allow named none (the device takes the level its role was sent for). */
+  access?: AccessPresetFields
+  /** The grant its enrollment made, once enrolled. */
+  grant?: string
+}
+
+function directChoiceOf(row: Record<string, unknown> | undefined): EngineDirectChoice | undefined {
+  if (!row) return undefined
+  let access: AccessPresetFields | undefined
+  try {
+    access = typeof row.access === 'string' ? (JSON.parse(row.access) as AccessPresetFields) : undefined
+  } catch {
+    access = undefined
+  }
+  return {
+    request: String(row.request),
+    invitation: String(row.invitation),
+    identity: String(row.identity),
+    name: String(row.name),
+    ...(access ? { access } : {}),
+    ...(typeof row.grant === 'string' ? { grant: row.grant } : {})
+  }
+}
 
 /**
  * The engine's rows in this profile's `net.db`: one per pairing (`net_engine_peers`) and the binding of each
@@ -210,7 +280,7 @@ export class EnginePeerStore {
   constructor(private readonly db: NetDatabase) {
     db.transaction(() => {
       db.database.exec(
-        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_streams(stream TEXT PRIMARY KEY,peer_local_id TEXT NOT NULL) STRICT; CREATE INDEX IF NOT EXISTS net_engine_streams_peer ON net_engine_streams(peer_local_id)'
+        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,arrival TEXT,confirmed TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_streams(stream TEXT PRIMARY KEY,peer_local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT; CREATE INDEX IF NOT EXISTS net_engine_streams_peer ON net_engine_streams(peer_local_id)'
       )
       // A table from before the journal or address columns gets them.
       const columns = new Set(
@@ -241,7 +311,7 @@ export class EnginePeerStore {
       }
       this.db.database
         .prepare(
-          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
         )
         .run(
           saved.localId,
@@ -254,6 +324,8 @@ export class EnginePeerStore {
           saved.pairedAt,
           saved.invitation ?? null,
           saved.ticket ?? null,
+          saved.arrival ?? null,
+          saved.confirmed ?? null,
           saved.addresses?.length ? JSON.stringify(saved.addresses) : null,
           saved.source ?? null,
           columnValue('approved', saved.approved),
@@ -408,10 +480,16 @@ export class EnginePeerStore {
    * with the access saved for an id that never got a row.
    */
   clearPendingAccess(): void {
+    if (!this.db.database.prepare('SELECT 1 FROM net_engine_pending_access LIMIT 1').get()) return
+    this.db.transaction(() => this.dropPendingAccess())
+  }
+
+  /** `clearPendingAccess`'s work, in the caller's transaction. */
+  private dropPendingAccess(): void {
     const database = this.db.database
     const held = database.prepare('SELECT local_id FROM net_engine_pending_access').all()
     if (!held.length) return
-    this.db.transaction(() => {
+    {
       this.db.charge(1)
       const hasPolicy = !!database
         .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_node_policy'")
@@ -422,7 +500,136 @@ export class EnginePeerStore {
         if (!used && hasPolicy) database.prepare('DELETE FROM net_node_policy WHERE node=?').run(localId)
       }
       database.prepare('DELETE FROM net_engine_pending_access').run()
+    }
+  }
+
+  // ---------------------------------------------------------------- Pair with IP: the owner's answer per request
+
+  /**
+   * The owner's Allow on a Pair with IP request, kept on disk from the moment it is sent until its grant commits or
+   * the request ends: the name and access picked, and the grant once the helper enrolled it. Nothing sweeps it at a
+   * start, so a restart between enrollment and commit keeps it.
+   */
+  directChoice(request: string): EngineDirectChoice | undefined {
+    return directChoiceOf(
+      this.db.database.prepare('SELECT * FROM net_engine_direct_choices WHERE request=?').get(request)
+    )
+  }
+
+  /** The Allow on `invitation` from `identity`, the device the helper enrolled. */
+  directChoiceFor(invitation: string, identity: string): EngineDirectChoice | undefined {
+    return directChoiceOf(
+      this.db.database
+        .prepare('SELECT * FROM net_engine_direct_choices WHERE invitation=? AND identity=?')
+        .get(invitation, identity)
+    )
+  }
+
+  /** The Allow whose enrollment made `grant`, for the device `identity` when the helper names it. */
+  directChoiceByGrant(grant: string, identity?: string): EngineDirectChoice | undefined {
+    return directChoiceOf(
+      identity === undefined
+        ? this.db.database.prepare('SELECT * FROM net_engine_direct_choices WHERE grant=?').get(grant)
+        : this.db.database
+            .prepare('SELECT * FROM net_engine_direct_choices WHERE grant=? AND identity=?')
+            .get(grant, identity)
+    )
+  }
+
+  /** Every Allow kept for `invitation`. */
+  directChoicesOf(invitation: string): EngineDirectChoice[] {
+    return this.db.database
+      .prepare('SELECT * FROM net_engine_direct_choices WHERE invitation=?')
+      .all(invitation)
+      .map(directChoiceOf)
+      .filter((choice): choice is EngineDirectChoice => !!choice)
+  }
+
+  /** Keeps an Allow before it is sent. Throws when one is kept for that request already: the first answer stands. */
+  addDirectChoice(choice: Omit<EngineDirectChoice, 'grant'>): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.db.database
+        .prepare('INSERT INTO net_engine_direct_choices(request,invitation,identity,name,access,grant) VALUES(?,?,?,?,?,NULL)')
+        .run(
+          choice.request,
+          choice.invitation,
+          choice.identity,
+          choice.name,
+          choice.access ? JSON.stringify(choice.access) : null
+        )
     })
+  }
+
+  /** The helper enrolled this Allow's device under `grant` (provisional until its first stream). */
+  setDirectChoiceGrant(request: string, grant: string): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.db.database.prepare('UPDATE net_engine_direct_choices SET grant=? WHERE request=?').run(grant, request)
+    })
+  }
+
+  /** Drops the Allow on `request`. */
+  dropDirectChoice(request: string): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.db.database.prepare('DELETE FROM net_engine_direct_choices WHERE request=?').run(request)
+    })
+  }
+
+  /**
+   * Drops the Allows whose request ended before an enrollment: those on `invitation`, or every one when it is
+   * omitted (the helper that held the requests went away). An Allow whose device was enrolled stays for its commit.
+   */
+  dropUnenrolledDirectChoices(invitation?: string): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      if (invitation === undefined)
+        this.db.database.prepare('DELETE FROM net_engine_direct_choices WHERE grant IS NULL').run()
+      else
+        this.db.database
+          .prepare('DELETE FROM net_engine_direct_choices WHERE grant IS NULL AND invitation=?')
+          .run(invitation)
+    })
+  }
+
+  /**
+   * This computer's key was replaced, in one transaction: nothing of the old key's may match what the new key's
+   * helper does (its grant numbers start again from the first). Every serving row becomes `key_replaced`; a removal
+   * under way finishes here, as the new helper holds nothing of it; a tombstone keeps its row. Each moves the old
+   * grant numbers it held to `retired`. The Pair with IP answers and the levels reserved for invitations go with the
+   * old helper's requests. Answers the ids retired or removed.
+   */
+  retireForNewKey(at: number): NodeId[] {
+    const changed: NodeId[] = []
+    const database = this.db.database
+    this.db.transaction(() => {
+      for (const row of this.all()) {
+        if (row.state === 'key_replaced') continue
+        const removing = row.state === 'removing'
+        if (!isServingState(row.state) && !removing && !row.grant && !row.revoking) continue
+        this.db.charge(removing ? 16 : 1)
+        const kept: EngineRetired = {
+          reason: 'key_replaced',
+          at,
+          state: row.state,
+          ...(row.grant ? { grant: row.grant } : {}),
+          ...(row.revoking ? { revoking: row.revoking } : {})
+        }
+        if (removing) this.dropRows(row.localId)
+        const state = isServingState(row.state) ? 'key_replaced' : 'removed'
+        database
+          .prepare(
+            "UPDATE net_engine_peers SET state=?,grant='',revoking=NULL,ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL,retired=? WHERE local_id=?"
+          )
+          .run(state, JSON.stringify(kept), row.localId)
+        changed.push(row.localId)
+      }
+      this.db.charge(1)
+      database.prepare('DELETE FROM net_engine_direct_choices').run()
+      this.dropPendingAccess()
+    })
+    return changed
   }
 
   /** Every row in `state`, oldest first. */
@@ -447,7 +654,7 @@ export class EnginePeerStore {
       this.db.charge(16)
       this.dropRows(localId)
       this.db.database
-        .prepare("UPDATE net_engine_peers SET state='removed',ticket=NULL,link=NULL WHERE local_id=?")
+        .prepare("UPDATE net_engine_peers SET state='removed',ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL WHERE local_id=?")
         .run(localId)
     })
   }
@@ -559,18 +766,22 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     share = readAddresses(row.share),
     offered = readAddresses(row.offered),
     ssh = readJournal(row.ssh),
-    link = readLink(row.link)
+    link = readLink(row.link),
+    retired = readRetired(row.retired)
   return {
     localId: row.local_id as NodeId,
     endpoint: String(row.endpoint),
     fingerprint: String(row.fingerprint),
     grant: String(row.grant),
     name: String(row.name),
+    ...(row.phone_bots === 'pending' || row.phone_bots === 'saved' ? { phoneBots: row.phone_bots } : {}),
     state: row.state as EnginePeerState,
     ...(receipt === undefined ? {} : { receipt }),
     pairedAt: Number(row.paired_at),
     ...(invitation === undefined ? {} : { invitation }),
     ...(ticket === undefined ? {} : { ticket }),
+    ...(row.arrival === 'scan' || row.arrival === 'link' ? { arrival: row.arrival } : {}),
+    ...(typeof row.confirmed === 'string' ? { confirmed: row.confirmed } : {}),
     ...(addresses.length ? { addresses } : {}),
     ...(row.source === 'ssh' ? { source: 'ssh' as const } : {}),
     ...(approved.length ? { approved } : {}),
@@ -581,7 +792,18 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(row.ways === 'in' || row.ways === 'out' ? { ways: row.ways } : {}),
     ...(row.one_way === 'true' ? { oneWay: true } : {}),
     ...(typeof row.revoking === 'string' ? { revoking: row.revoking } : {}),
-    ...(row.stopped_using === 'true' ? { stoppedUsing: true } : {})
+    ...(row.stopped_using === 'true' ? { stoppedUsing: true } : {}),
+    ...(retired ? { retired } : {})
+  }
+}
+
+function readRetired(value: unknown): EngineRetired | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    const retired = JSON.parse(value) as EngineRetired
+    return retired?.reason === 'key_replaced' ? retired : undefined
+  } catch {
+    return undefined
   }
 }
 

@@ -5,7 +5,9 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { parseQualifiedId } from '../../../../src/shared/threadRef'
+import { localOnlyRefusal } from '../../../../src/shared/bridge/computerErrors'
 import { cleanupAll, linked } from './routerFixture'
+import { TINY_PNG, pngData } from '../../../support/imageData'
 
 let t: Awaited<ReturnType<typeof linked>>
 beforeAll(async () => {
@@ -29,7 +31,7 @@ describe('what a window sends', () => {
     const send = vi
       .spyOn(t.owner.orchestrator, 'send')
       .mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
-    const small = { name: 'a.png', mimeType: 'image/png', data: 'AAAA' }
+    const small = { name: 'a.png', mimeType: 'image/png', data: TINY_PNG }
     await t.dispatch('orchestrator.send', {
       threadId: t.qualified(thread.id),
       content: 'look',
@@ -43,7 +45,7 @@ describe('what a window sends', () => {
       sentFrom: { node: t.callerNode }
     })
     expect(send.mock.calls[0][0]).toBeDefined()
-    const big = { name: 'b.png', mimeType: 'image/png', data: 'B'.repeat(200 * 1024) }
+    const big = { name: 'b.png', mimeType: 'image/png', data: pngData(200 * 1024) }
     await t.dispatch('orchestrator.send', {
       threadId: t.qualified(thread.id),
       content: 'look again',
@@ -55,11 +57,12 @@ describe('what a window sends', () => {
     send.mockRestore()
   }, 120_000)
 
-  it('refuses what a window may not route: a CLI, two computers in one call, and the CLI-only paths', async () => {
+  it('refuses what may not route: a caller that is neither a window nor the command line, two computers in one call, and the paths that stay on the computer', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
-    // The CLI and the agents of the caller never route.
-    for (const clientType of ['cli', 'test', 'bridge'] as const)
+    // Only a window and the command line route (the command line's call: routerReview.test.ts); any other caller, such
+    // as a call that came from another computer, never does.
+    for (const clientType of ['test', 'bridge'] as const)
       expect(
         await t.refused(t.dispatch('threads.rename', { threadId: id, name: 'x' }, t.connection('c', clientType)))
       ).toMatchObject({ code: 'forbidden' })
@@ -71,10 +74,13 @@ describe('what a window sends', () => {
     expect(
       await t.refused(t.dispatch('pullRequests.create', { threadId: id, originThreadId: local.id, title: 't' }))
     ).toMatchObject({ code: 'mixed_computers' })
-    // Permanent delete stays on the computer that runs the thread.
-    expect(await t.refused(t.dispatch('threads.purge', { threadId: id }))).toMatchObject({
-      code: 'not_available_remotely'
-    })
+    // Permanent delete stays on the computer that runs the thread. The refusal is the one a window shows as a message
+    // naming that computer (`localOnlyRefusal`).
+    const purge = await t.refused(t.dispatch('threads.purge', { threadId: id }))
+    expect(purge).toMatchObject({ code: 'not_available_remotely' })
+    const refusal = localOnlyRefusal(purge)
+    expect(refusal).toMatchObject({ node: t.node, method: 'threads.purge' })
+    expect(refusal!.message).toBe(`This happens on ${refusal!.name}, not from here.`)
     // A thread of this computer is not routed to itself.
     expect(
       await t.refused(t.dispatch('threads.rename', { threadId: `${t.callerNode}:${local.id}`, name: 'x' }))

@@ -52,17 +52,32 @@ export const REMOTE_UPDATE_ERRORS: readonly RemoteUpdateError[] = [
   'unknown_job'
 ]
 
+/**
+ * What a computer that installs without its desktop app is doing within a phase (`preparing` and `installing`), so
+ * its progress reads as checking, downloading, verifying, unpacking, testing, installing and restarting. A computer
+ * from before it never says; one that does not know a step ignores it.
+ */
+export type RemoteUpdateStep = 'checking' | 'downloading' | 'verifying' | 'unpacking' | 'testing' | 'installing' | 'restarting'
+export const REMOTE_UPDATE_STEPS: readonly RemoteUpdateStep[] = ['checking', 'downloading', 'verifying', 'unpacking', 'testing', 'installing', 'restarting']
+/** A failure's reason in words, as long as it may be. */
+export const REMOTE_UPDATE_DETAIL_MAX = 240
+
 /** `update.status`: only what changes; the version and platform are in `net.info`. */
 export interface RemoteUpdateStatus {
   job: string
   phase: RemoteUpdatePhase
   /** 0–100 while preparing. */
   percent?: number
+  step?: RemoteUpdateStep
   error?: RemoteUpdateError
+  /** Why it failed, in plain words, beyond `error` (a checksum mismatch, a missing library). */
+  detail?: string
   /** Turns working there now, across every profile of its service. */
   runningTurns: number
   /** When the countdown ends (that computer's clock, ms). */
   installAt?: number
+  /** Time left when the status was sent, even if the two computers' clocks differ. */
+  countdownRemainingMs?: number
 }
 
 /** A request as the computer being updated shows it (its app reads this from its service). */
@@ -73,12 +88,16 @@ export interface RemoteUpdateJob {
   from: string
   phase: RemoteUpdatePhase
   percent?: number
+  step?: RemoteUpdateStep
   error?: RemoteUpdateError
+  detail?: string
   installAt?: number
   /** Turns running when the asking computer confirmed. */
   consentedTurns?: number
   /** Asked by this computer itself (Update everywhere): no countdown toast. */
   local?: true
+  /** Roll back to the version this computer kept from before (it is the only older one it takes). */
+  rollback?: true
 }
 
 /** Daemon methods the desktop app's main process calls on its own service. */
@@ -90,7 +109,9 @@ export const REMOTE_UPDATE_APP_METHODS = {
   /** The countdown ended: may it install now? */
   begin: 'updates.remote.begin',
   /** Cancel from the countdown on this computer. */
-  cancel: 'updates.remote.cancel'
+  cancel: 'updates.remote.cancel',
+  /** The turns running now in every profile of the service: what a restart of this computer stops. */
+  turns: 'updates.remote.turns'
 } as const
 
 /** The service tells its app to read the request again (an installation event; replaying it is harmless). */
@@ -135,6 +156,13 @@ export interface RemoteUpdateLimits {
   rolloutReconnectMs: number
   /** Update everywhere: a "Couldn't verify" computer is asked its version again at most this often while its results show. */
   rolloutRecheckMs: number
+  /** Update everywhere: a finished rollout older than this is dropped on the next read. */
+  rolloutDoneTtlMs: number
+  /**
+   * A computer that installs without its desktop app: how long its new version gets to start and report ready after
+   * the restart before the previous version is put back.
+   */
+  restartMs: number
 }
 
 export const REMOTE_UPDATE_LIMITS: RemoteUpdateLimits = Object.freeze({
@@ -147,7 +175,9 @@ export const REMOTE_UPDATE_LIMITS: RemoteUpdateLimits = Object.freeze({
   lockStaleMs: 10 * 60_000,
   rolloutPrepareMs: 20 * 60_000,
   rolloutReconnectMs: 10 * 60_000,
-  rolloutRecheckMs: 60_000
+  rolloutRecheckMs: 60_000,
+  rolloutDoneTtlMs: 24 * 60 * 60_000,
+  restartMs: 3 * 60_000
 })
 
 const ENV: Record<keyof RemoteUpdateLimits, string> = {
@@ -160,7 +190,9 @@ const ENV: Record<keyof RemoteUpdateLimits, string> = {
   lockStaleMs: 'MOUSSE_NET_UPDATE_LOCK_STALE_MS',
   rolloutPrepareMs: 'MOUSSE_NET_UPDATE_ROLLOUT_PREPARE_MS',
   rolloutReconnectMs: 'MOUSSE_NET_UPDATE_ROLLOUT_RECONNECT_MS',
-  rolloutRecheckMs: 'MOUSSE_NET_UPDATE_ROLLOUT_RECHECK_MS'
+  rolloutRecheckMs: 'MOUSSE_NET_UPDATE_ROLLOUT_RECHECK_MS',
+  rolloutDoneTtlMs: 'MOUSSE_NET_UPDATE_ROLLOUT_DONE_TTL_MS',
+  restartMs: 'MOUSSE_NET_UPDATE_RESTART_MS'
 }
 
 /** The limits, each overridable by its `MOUSSE_NET_UPDATE_*` variable (a positive whole number of ms). */
@@ -194,9 +226,20 @@ export function parseRemoteUpdateStatus(value: unknown): RemoteUpdateStatus | un
     phase: row.phase as RemoteUpdatePhase,
     runningTurns: turns,
     ...(typeof row.percent === 'number' && row.percent >= 0 && row.percent <= 100 ? { percent: Math.floor(row.percent) } : {}),
+    ...(REMOTE_UPDATE_STEPS.includes(row.step as RemoteUpdateStep) ? { step: row.step as RemoteUpdateStep } : {}),
     ...(REMOTE_UPDATE_ERRORS.includes(row.error as RemoteUpdateError) ? { error: row.error as RemoteUpdateError } : {}),
-    ...(Number.isSafeInteger(row.installAt) ? { installAt: row.installAt as number } : {})
+    ...(typeof row.detail === 'string' && cleanDetail(row.detail) ? { detail: cleanDetail(row.detail) } : {}),
+    ...(Number.isSafeInteger(row.installAt) ? { installAt: row.installAt as number } : {}),
+    ...(Number.isSafeInteger(row.countdownRemainingMs) && (row.countdownRemainingMs as number) >= 0
+      ? { countdownRemainingMs: row.countdownRemainingMs as number }
+      : {})
   }
+}
+
+/** A reason on one line, within `REMOTE_UPDATE_DETAIL_MAX`. */
+export function cleanDetail(value: string): string {
+  const line = value.replace(/\s+/g, ' ').trim()
+  return line.length > REMOTE_UPDATE_DETAIL_MAX ? `${line.slice(0, REMOTE_UPDATE_DETAIL_MAX - 1)}…` : line
 }
 
 /** Over: nothing more happens to the request. */

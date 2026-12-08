@@ -325,6 +325,51 @@
   color: var(--text-secondary);
 }
 
+/* The badge with the signed-in email beside it. */
+.prov-status-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+  max-width: 100%;
+}
+
+/* An email scrambled and blurred until clicked (ui/HiddenEmail). */
+.hidden-email {
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.hidden-email:hover {
+  background: var(--ui-hover);
+}
+
+.hidden-email:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.hidden-email-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  filter: blur(4px);
+  user-select: none;
+  transition: filter calc(360ms * var(--ui-motion-scale, 1)) ease;
+}
+
+.hidden-email.is-revealed .hidden-email-text {
+  filter: none;
+  user-select: text;
+}
+
 html[data-theme='high-contrast'] .prov-status-badge {
   outline: 1px solid var(--prov-tone);
 }
@@ -928,6 +973,26 @@ html[data-theme='high-contrast'] .prov-update-chip {
   box-shadow: inset 0 0 0 1px var(--ui-line);
 }
 
+/* The rollback steps for a copy the user installed: the page's own type on a soft fill, no outline. */
+.prov-command.is-plain {
+  box-shadow: none;
+}
+
+.prov-command.is-plain .prov-command-text {
+  font-family: inherit;
+  font-size: var(--settings-fs-small);
+}
+
+/* Roll back: filled, no outline. */
+.settings-btn.prov-fill-btn {
+  border-color: transparent;
+  background: var(--ui-hover);
+}
+
+.settings-btn.prov-fill-btn:hover:not(:disabled) {
+  background: var(--ui-pressed);
+}
+
 .prov-command-hint {
   display: block;
   margin-bottom: var(--space-4);
@@ -982,9 +1047,8 @@ html[data-theme='high-contrast'] .prov-update-chip {
   width: 300px;
 }
 
-/* Inputs and buttons take the select's soft fill, so every control on the page reads as one set. */
-.prov-editor .settings-group-rows .settings-input,
-.prov-editor .settings-btn {
+/* Inputs take the select's soft fill (buttons already have it), so every control on the page reads as one set. */
+.prov-editor .settings-group-rows .settings-input {
   background: color-mix(in srgb, var(--text-primary) 3%, transparent);
 }
 
@@ -1140,7 +1204,6 @@ html[data-theme='high-contrast'] .prov-update-chip {
   border: 0;
   border-radius: var(--ui-card-radius);
   background: var(--settings-surface, var(--ui-hover));
-  box-shadow: var(--settings-surface-edge, none);
   color: var(--text-secondary);
   font: inherit;
   text-align: left;

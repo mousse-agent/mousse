@@ -1,11 +1,11 @@
 ---
 name: mousse-ui
-description: Mousse's UI/UX principles for designing or reviewing any renderer surface (settings pages, dialogs, menus, lists, pickers). Use before building or restyling UI in src/renderer, and when judging whether a screen is "slop".
+description: Use before building, restyling, or reviewing any UI in src/renderer (settings, dialogs, menus, lists, pickers, layouts). Applies Mousse's UI/UX principles and anti-slop checks.
 ---
 
 # Mousse UI
 
-Mousse should feel calm, intentional and quietly lit. Every element earns its place; anything that does not change a decision or carry information is removed. When in doubt, take something away.
+Mousse should feel calm, intentional and quietly lit. Every element earns its place; anything that does not change a decision or carry information is removed. When in doubt, take something away. When implementing UI changes (not only reviewing), follow [work](../work/SKILL.md) alongside this skill.
 
 The concrete tokens and per-rule CSS live in the comment at the top of `src/renderer/styles/settings.css`. This skill is the reasoning behind them; apply it everywhere, not only in Settings.
 
@@ -55,7 +55,7 @@ The concrete tokens and per-rule CSS live in the comment at the top of `src/rend
 - **Same height for every control** (28px), same radius, same text size. Switches are a light 28×16 track.
 - **On/off is always the shared `Switch`** in a row (title left, switch right), never a native checkbox. The only checkbox allowed is an explicit consent in a destructive flow, and it must still be themed. Every control must actually work: verify it toggles and saves.
 - **One dropdown language** for every menu (custom `ui/Select`, the model menu, context menus): themed raised surface, compact rows, neutral hover, checkmark or neutral raised fill for the selected item, never an accent tint, never the OS-drawn native popup.
-- **Buttons** are neutral (`.settings-btn`) by default; common actions are icon buttons (`.settings-icon-btn`, 28px square, tooltip required); destructive actions confirm.
+- **Buttons** are neutral (`.settings-btn`) by default; common actions are icon buttons (`.settings-icon-btn`, 28px square, tooltip required). An action on the owner's own things takes one click; one that can be undone acts at once and offers Undo in a toast. Only irreversible data loss, or something that affects other people, confirms.
 - **Search fields** are soft-filled, borderless, with a leading icon and a clear button.
 - **Data viz:** no bars for unbounded counts (show the number, compact units); a small ring gauge only for a true ratio; never render an indicator for zero or missing data.
 

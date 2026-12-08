@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { outdatedComputerName } from '../../../shared/bridge/computerErrors'
 import { FOLDED_TARGETS, foldedInto, type FoldedTarget } from '../../../shared/harness/move'
 import type { InstanceSnapshot } from '../../../shared/harness/status'
-import type { AddOptionMethod, HarnessDriverKind, InstanceConfigPatch, ProviderAddOption, RegistryAgentView } from '../../../shared/harness/types'
+import type { AddOptionMethod, AddPreview, HarnessDriverKind, InstanceConfigPatch, ProviderAddOption, RegistryAgentView } from '../../../shared/harness/types'
 import { Check } from '../../lib/icons'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { llmProviderOf, operationOutcome } from '../../lib/providerSnapshots'
-import { useProvidersComputer } from '../../lib/providersComputer'
+import { providersApi, useProvidersComputer } from '../../lib/providersComputer'
 import { Modal } from '../ui/Modal'
 import { WizardSteps } from '../ui/WizardSteps'
 import { Segmented, SettingsGroup, SettingsRow } from '../settings/SettingsRow'
@@ -17,16 +18,93 @@ import { RegistryAgentList, RegistryConfirmStep } from './RegistryAgents'
 type ConnectKind = 'subscription' | 'api_key' | 'cloud'
 export type CodexSetup = 'managed' | 'existing'
 
-/** The setup step's two ways to run Codex. */
+/** The Codex setup's two choices, in the order shown; `description` is their tooltip. */
 export const SETUP_INFO: Record<CodexSetup, { label: string; description: string }> = {
-  managed: {
-    label: 'Managed by Mousse (recommended)',
-    description: "Mousse downloads OpenAI's Codex (about 160 MB) and keeps its settings separate from yours."
-  },
   existing: {
-    label: 'Use my Codex CLI',
-    description: 'Your installed `codex`. The first entry shares your terminal sign-in; another one gets a home of its own and signs in from Mousse.'
+    label: 'Use my existing Codex setup',
+    description: 'Your installed Codex, with your config.toml and terminal sign-in.'
+  },
+  managed: {
+    label: 'Set up a separate Codex in Mousse',
+    description: "Mousse downloads OpenAI's Codex (about 160 MB) and keeps its settings and ChatGPT sign-in apart from yours."
   }
+}
+const SETUP_ORDER: readonly CodexSetup[] = ['existing', 'managed']
+
+/**
+ * What an entry of `setup` is added with, but its executable: Add stores it, and the setup choice asks the computer
+ * which settings file an entry with it reads (`providers.instances.addPreview`), so the file it names is the one used.
+ */
+export function setupConfig(choice: Extract<AddChoice, { kind: 'new' }>, setup: CodexSetup, label: string): InstanceConfigPatch {
+  const own = DRIVER_INFO[choice.driver].label
+  if (setup === 'managed') return { displayName: choice.another ? choice.label : own, setup: 'managed' }
+  // Always the user's own home: an entry of this choice reads their config.toml, never a folder of its own. Once
+  // their setup is added, the computer says so (`AddPreview.addedAs`) and the choice is offered as added.
+  return { displayName: choice.another ? label : own, setup: 'existing', home: 'default' }
+}
+
+/**
+ * Which settings file each setup would read on the computer the page shows, as that computer answered:
+ * - `asking`: no answer yet; the row names nothing.
+ * - `named`: the file of each setup the computer named, and the entry that already reads it (`addedAs`).
+ * - `outdated`: that computer is too old to say; the row says to update Mousse there.
+ * - `unknown`: the ask failed otherwise; the row names nothing.
+ * Add works the same in every state.
+ */
+export type SetupFiles =
+  | { kind: 'asking' }
+  | { kind: 'named'; files: Partial<Record<CodexSetup, SetupFile>> }
+  | { kind: 'outdated'; computer: string }
+  | { kind: 'unknown' }
+
+/** The state the computer's answers to the ask of each setup lead to. */
+export function setupFilesFrom(results: readonly PromiseSettledResult<readonly [CodexSetup, AddPreview]>[]): SetupFiles {
+  const files: Partial<Record<CodexSetup, SetupFile>> = {}
+  let computer: string | undefined
+  for (const result of results) {
+    if (result.status === 'rejected') computer ??= outdatedComputerName(result.reason)
+    else {
+      const [setup, { settingsFile, addedAs }] = result.value
+      if (settingsFile) files[setup] = { ...settingsFile, ...(addedAs ? { addedAs: addedAs.displayName } : {}) }
+    }
+  }
+  if (computer) return { kind: 'outdated', computer }
+  return Object.keys(files).length > 0 ? { kind: 'named', files } : { kind: 'unknown' }
+}
+
+function useSetupFiles(choice: Extract<AddChoice, { kind: 'new' }> | undefined, label: string): SetupFiles {
+  const { node } = useProvidersComputer()
+  // Everything the asks depend on: a new key is a new ask, and the answer to an old one is never shown.
+  const key = choice?.setups ? `${node ?? ''}|${choice.key}|${choice.another ? 1 : 0}|${label}` : undefined
+  const [answered, setAnswered] = useState<{ key: string; files: SetupFiles } | null>(null)
+  useEffect(() => {
+    if (!choice?.setups || !key) return
+    let cancelled = false
+    const api = providersApi(node)
+    void Promise.allSettled(
+      choice.setups.map(async (setup) => [setup, await api.instances.addPreview({ driver: choice.driver, config: setupConfig(choice, setup, label) })] as const)
+    ).then((results) => { if (!cancelled) setAnswered({ key, files: setupFilesFrom(results) }) })
+    return () => { cancelled = true }
+    // The key names everything the asks depend on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+  return answered && answered.key === key ? answered.files : { kind: 'asking' }
+}
+
+/**
+ * The settings file a setup reads: `shared` when the user's terminal Codex reads it too, `addedAs` the name of the
+ * entry that already reads it (that setup is added, so the choice is too).
+ */
+export type SetupFile = NonNullable<AddPreview['settingsFile']> & { addedAs?: string }
+
+/** "Reads your config.toml", "Reads its own config.toml", and on another computer "… on Laptop"; the path is its tooltip. */
+function readsLine(file: SetupFile, computer?: string): ReactNode {
+  return <span title={file.path}>{`Reads ${file.shared ? 'your' : 'its own'} config.toml${computer ? ` on ${computer}` : ''}`}</span>
+}
+
+/** "Your Codex setup is added as Codex", the file it reads in the tooltip. */
+function addedLine(file: SetupFile & { addedAs: string }): ReactNode {
+  return <span title={file.path}>{`Your Codex setup is added as ${file.addedAs}`}</span>
 }
 
 /** How a model API connects with one of its Add option's methods. */
@@ -46,10 +124,8 @@ export type AddChoice =
       group: string
       driver: HarnessDriverKind
       existing?: InstanceSnapshot
-      /** The setups it can be added with (`DriverInfo.setups`), the recommended one first. */
+      /** The setups it can be added with (`DriverInfo.setups`); the first is picked when the choice is. */
       setups?: CodexSetup[]
-      /** The user's own CLI is already added: a further entry on it is another account, with a home of its own. */
-      ownSetup?: boolean
       /**
        * A further entry of an agent already added: another account, named `label` ("Antigravity 2"). Adding it starts
        * its sign-in at once; an agent with setups adds it as managed.
@@ -83,7 +159,7 @@ export function onFoldedKey(snapshot: Pick<InstanceSnapshot, 'driver' | 'config'
 export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: readonly ProviderAddOption[]): AddChoice[] {
   const choices: AddChoice[] = []
   for (const [driver, info] of Object.entries(DRIVER_INFO) as Array<[HarnessDriverKind, (typeof DRIVER_INFO)[HarnessDriverKind]]>) {
-    if (info.family !== 'agent') continue
+    if (info.family !== 'agent' || info.replaced) continue
     // Every agent is an entry like any other: offered when there is none yet, or as another account.
     // An entry on a model API's key (`claude:api`) is not the agent's own setup.
     const existing = snapshots.find((snapshot) => snapshot.driver === driver && !onFoldedKey(snapshot))
@@ -91,8 +167,7 @@ export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: r
     const another = Boolean(existing && !info.customCommand)
     const label = info.addLabel ?? (another ? nextInstanceLabel(info.label, snapshots) : info.label)
     if (info.setups) {
-      // The user's own CLI is added once on their home; a further entry is managed, or their CLI as another account with its own home.
-      const ownSetup = snapshots.some((snapshot) => snapshot.driver === driver && snapshot.config?.setup !== 'managed')
+      // The user's own Codex is added once, on their home: the computer says when it is (`AddPreview.addedAs`).
       choices.push({
         kind: 'new',
         key: `new:${driver}`,
@@ -102,7 +177,6 @@ export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: r
         driver,
         existing,
         setups: ['managed', 'existing'],
-        ...(ownSetup ? { ownSetup } : {}),
         ...(another ? { another } : {})
       })
     } else if (!existing || info.multiInstance) {
@@ -160,6 +234,22 @@ function choiceHint(choice: AddChoice): string | undefined {
   return DRIVER_INFO[choice.driver].description
 }
 
+/**
+ * The label of a choice's sign-in path, when it has one: an agent that signs in from Mousse (`signInLabel`), not one
+ * on an API key or a command, and not one Mousse found missing with nothing to install; a model API with a browser
+ * sign-in and no credential saved yet. Undefined: Configure manually is the only path.
+ */
+export function signInPathOf(choice: AddChoice): string | undefined {
+  if (choice.kind === 'api') return choice.methods.includes('oauth') && !choice.option.hasSavedKey ? `Continue with ${choice.option.label}` : undefined
+  if (choice.kind !== 'new' || choice.target) return undefined
+  const info = DRIVER_INFO[choice.driver]
+  if (!info.signInLabel || info.customCommand) return undefined
+  const known = choice.existing
+  const unrunnable = Boolean(known && (known.checkedAt || known.stale) && known.install.state === 'not_installed' && !known.install.canInstall)
+  // A managed Codex is Mousse's own download: it never depends on the person's executable.
+  return unrunnable && !choice.setups ? undefined : info.signInLabel
+}
+
 function matches(query: string, ...fields: Array<string | undefined>): boolean {
   const q = query.trim().toLowerCase()
   return !q || fields.some((field) => field?.toLowerCase().includes(q))
@@ -173,8 +263,11 @@ export interface AddProviderHandlers {
    * (nothing when a credential is saved on this device already); resolves with the entry's id.
    */
   connectApi: (option: ProviderAddOption, method: AddOptionMethod, apiKey: string) => Promise<string>
-  /** Starts the sign-in of an entry just added, in the sign-in dialog. */
-  signIn: (instanceId: string, name: string) => void
+  /**
+   * Starts the sign-in of an entry just added, in the sign-in dialog. `unlessSignedIn`: checks the entry first and
+   * starts nothing when it is signed in already (the person's own setup, signed in from their terminal).
+   */
+  signIn: (instanceId: string, name: string, options?: { unlessSignedIn?: boolean }) => void
   /** Adds the entry of a local server already connected (`pi:<providerId>`) and turns it on; resolves with its id. */
   connectLocal: (providerId: string) => Promise<string>
 }
@@ -200,7 +293,7 @@ export function AddProviderDialog({
   /** The instance that was added or turned on; select it in the list. */
   onFinished: (instanceId: string) => void
 }) {
-  const { api } = useProvidersComputer()
+  const { api, name: computerName } = useProvidersComputer()
   const [query, setQuery] = useState('')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   /**
@@ -242,6 +335,8 @@ export function AddProviderDialog({
   const selected = choices.find((choice) => choice.key === selectedKey) ?? (step > 0 && picked?.key === selectedKey ? picked : null)
   /** The sign-in method of a model API: the one chosen in its step, else its first. */
   const apiMethod = selected?.kind === 'api' ? (selected.methods.find((entry) => entry === method) ?? selected.methods[0]!) : undefined
+  // Asked when the setup step opens: the computer says which config.toml each setup would read.
+  const setupFiles = useSetupFiles(open && step > 0 && selected?.kind === 'new' && selected.setups ? selected : undefined, label)
 
   const choose = (choice: AddChoice) => {
     setSelectedKey(choice.key)
@@ -259,35 +354,66 @@ export function AddProviderDialog({
   }
 
   /**
-   * Adds a further entry of an agent (`another`) under its name and starts its sign-in, with no step in between. An
-   * agent with setups adds it as managed (its own download, started now). It takes the executable the first entry was
-   * set to; when that entry is not installed, the install starts instead and the sign-in waits for it.
+   * The sign-in path: adds the agent with its defaults under its name and starts its sign-in, with no step in between.
+   * An agent with setups adds it as managed (its own download, started now). A further entry (`another`) is another
+   * account with a home of its own, on the executable the first entry was set to. When the agent is not installed, the
+   * install starts instead and the sign-in waits for it. The first entry on the person's own setup signs in only when
+   * it is not signed in already (their terminal may be).
    */
-  const addAnother = (choice: Extract<AddChoice, { kind: 'new' }>) =>
+  const addAndSignIn = (choice: Extract<AddChoice, { kind: 'new' }>) =>
     void run(choice.key, async () => {
       const { instances } = api
-      const name = choice.label
+      const name = choice.another ? choice.label : DRIVER_INFO[choice.driver].label
       const known = choice.existing
       if (choice.setups) {
-        const instanceId = await handlers.add(choice.driver, { displayName: name, setup: 'managed' })
+        const instanceId = await handlers.add(choice.driver, setupConfig(choice, 'managed', name))
         // Mousse signs a managed entry in itself: the sign-in does not wait for the download.
         await instances.install(instanceId)
         finish(instanceId)
         handlers.signIn(instanceId, name)
         return
       }
-      const binaryPath = known?.binary?.source === 'override' ? known.config?.binaryPath : undefined
+      const binaryPath = choice.another && known?.binary?.source === 'override' ? known.config?.binaryPath : undefined
+      const multi = DRIVER_INFO[choice.driver].multiInstance
       const instanceId = await handlers.add(choice.driver, {
         displayName: name,
-        home: 'private',
+        ...(choice.another ? { home: 'private' as const } : multi ? { home: 'default' as const } : {}),
         ...(binaryPath ? { binaryPath } : {})
       })
-      const missing = known?.install.state === 'not_installed'
+      const options = choice.another ? undefined : { unlessSignedIn: true }
+      const missing = choice.another && known?.install.state === 'not_installed'
       const install = missing && known?.install.canInstall ? await instances.install(instanceId) : undefined
       finish(instanceId)
-      if (!missing) handlers.signIn(instanceId, name)
+      if (!missing) handlers.signIn(instanceId, name, options)
       // Not on this computer yet: the sign-in opens once that install completes, never after a failed or cancelled one.
-      else if (install) void operationOutcome(install).then((outcome) => { if (outcome.phase === 'completed') handlers.signIn(instanceId, name) })
+      else if (install) void operationOutcome(install).then((outcome) => { if (outcome.phase === 'completed') handlers.signIn(instanceId, name, options) })
+    })
+
+  /**
+   * Starts the install of an entry just added when its CLI is missing and Mousse can install it. An agent not added
+   * before has not been looked for yet: the new entry is checked first. A failed check installs nothing; the
+   * entry's editor still offers Install.
+   */
+  const installIfMissing = async (choice: Extract<AddChoice, { kind: 'new' }>, instanceId: string) => {
+    const { instances } = api
+    const known = choice.existing
+    if (known && (known.checkedAt || known.stale)) {
+      return known.install.state === 'not_installed' && known.install.canInstall ? instances.install(instanceId) : undefined
+    }
+    const checked = await instances.recheck(instanceId).catch(() => undefined)
+    return checked?.install.state === 'not_installed' && checked.install.canInstall ? instances.install(instanceId) : undefined
+  }
+
+  /** A model API's sign-in path: its browser sign-in at once. When it fails, the Connect step shows why and retries. */
+  const connectAndSignIn = (choice: Extract<AddChoice, { kind: 'api' }>) =>
+    void run(choice.key, async () => {
+      setMethod('oauth')
+      try {
+        finish(await handlers.connectApi(choice.option, 'oauth', ''))
+      } catch (failure) {
+        setStep(last)
+        throw failure
+      }
     })
 
   const signInStep = apiMethod !== undefined && CONNECT_KIND[apiMethod] === 'subscription'
@@ -341,22 +467,26 @@ export function AddProviderDialog({
 
   if (!open) return null
 
-  /** A further entry picked on the first step: Add adds it and starts its sign-in. */
-  const quick = step === 0 && selected?.kind === 'new' && selected.another ? selected : null
+  /** On the first step, a provider that signs in from Mousse offers that as its primary path, beside Configure manually. */
+  const signInPath = step === 0 && selected ? signInPathOf(selected) : null
+  const startSignIn = (choice: AddChoice) => {
+    if (choice.kind === 'new') addAndSignIn(choice)
+    else if (choice.kind === 'api') connectAndSignIn(choice)
+  }
 
   const footer = (
     <>
       <button type="button" className="btn" disabled={busy !== null} onClick={back}>
         {step === 0 ? 'Cancel' : 'Back'}
       </button>
-      {step < last && (!quick || quick.setups) && (
-        <button type="button" className={quick ? 'btn' : 'btn btn-primary'} disabled={!selected || busy !== null} onClick={() => goTo(step + 1)}>
-          {quick ? 'Choose setup' : 'Next'}
+      {step < last && (
+        <button type="button" className={signInPath ? 'btn' : 'btn btn-primary'} disabled={!selected || busy !== null} onClick={() => goTo(step + 1)}>
+          {signInPath ? 'Configure manually' : 'Next'}
         </button>
       )}
-      {quick && (
-        <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => addAnother(quick)}>
-          {busy === quick.key ? 'Adding…' : 'Add'}
+      {signInPath && selected && (
+        <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => startSignIn(selected)}>
+          {busy === selected.key ? 'Signing in…' : signInPath}
         </button>
       )}
     </>
@@ -400,7 +530,7 @@ export function AddProviderDialog({
                         onClick={() => choose(choice)}
                         onDoubleClick={() => {
                           choose(choice)
-                          if (choice.kind === 'new' && choice.another) addAnother(choice)
+                          if (signInPathOf(choice)) startSignIn(choice)
                           else setStep(1)
                         }}
                       >
@@ -484,32 +614,55 @@ export function AddProviderDialog({
           </div>
         )}
 
-        {step === last && selected?.kind === 'new' && selected.setups && (
+        {step === last && selected?.kind === 'new' && selected.setups && (() => {
+          // The user's own Codex setup, when the computer says an entry already reads it: offered as added, never again.
+          const named = setupFiles.kind === 'named' ? setupFiles.files : undefined
+          const existingAdded = named?.existing?.addedAs ? (named.existing as SetupFile & { addedAs: string }) : undefined
+          const shown: CodexSetup = existingAdded && setup === 'existing' ? 'managed' : setup
+          return (
           <div className="prov-wizard-panel">
             <SettingsGroup>
               {selected.setups.length > 1 && (
                 <SettingsRow
-                  title="Setup"
-                  description={SETUP_INFO[setup].description}
+                  title="Codex setup"
+                  description={
+                    setupFiles.kind === 'outdated' ? (
+                      `Update Mousse on ${setupFiles.computer} to see which config.toml each reads.`
+                    ) : named ? (
+                      <>
+                        {existingAdded && addedLine(existingAdded)}
+                        {existingAdded && named[shown] && ' · '}
+                        {named[shown] && readsLine(named[shown]!, computerName)}
+                      </>
+                    ) : undefined
+                  }
                   control={
                     <Segmented
-                      ariaLabel="Setup"
-                      value={setup}
+                      ariaLabel="Codex setup"
+                      value={shown}
                       onChange={(value) => setSetup(value as CodexSetup)}
-                      options={selected.setups.map((value) => ({ value, label: SETUP_INFO[value].label }))}
+                      options={SETUP_ORDER.filter((value) => selected.setups!.includes(value)).map((value) => {
+                        const added = value === 'existing' ? existingAdded : undefined
+                        return {
+                          value,
+                          label: SETUP_INFO[value].label,
+                          ...(added ? { disabled: true } : {}),
+                          title: [added ? `Added as ${added.addedAs}` : SETUP_INFO[value].description, named?.[value] ? `Reads ${named[value]!.path}` : undefined].filter(Boolean).join('\n')
+                        }
+                      })}
                     />
                   }
                 />
               )}
-              {setup === 'managed' ? (
+              {shown === 'managed' ? (
                 <ManagedSetupStep
                   busy={busy === selected.key}
                   disabled={busy !== null}
                   error={error}
                   description={selected.setups.length > 1 ? undefined : SETUP_INFO.managed.description}
                   onAdd={() =>
-                    selected.another ? addAnother(selected) : void run(selected.key, async () => {
-                      const instanceId = await handlers.add(selected.driver, { displayName: DRIVER_INFO[selected.driver].label, setup: 'managed' })
+                    selected.another ? addAndSignIn(selected) : void run(selected.key, async () => {
+                      const instanceId = await handlers.add(selected.driver, setupConfig(selected, 'managed', label))
                       // The download starts at once; it shows in the downloads indicator and the editor.
                       await api.instances.install(instanceId)
                       finish(instanceId)
@@ -525,24 +678,16 @@ export function AddProviderDialog({
                   error={error}
                   onAdd={(binaryPath) =>
                     void run(selected.key, async () => {
-                      // Another account on the user's CLI gets a home of its own, and is signed in from Mousse.
-                      const another = selected.ownSetup === true
-                      const name = another ? label : DRIVER_INFO[selected.driver].label
-                      const instanceId = await handlers.add(selected.driver, {
-                        displayName: name,
-                        setup: 'existing',
-                        home: another ? 'private' : 'default',
-                        ...(binaryPath ? { binaryPath } : {})
-                      })
+                      const instanceId = await handlers.add(selected.driver, { ...setupConfig(selected, 'existing', label), ...(binaryPath ? { binaryPath } : {}) })
                       finish(instanceId)
-                      if (another) handlers.signIn(instanceId, name)
                     })
                   }
                 />
               )}
             </SettingsGroup>
           </div>
-        )}
+          )
+        })()}
 
         {step === last && selected?.kind === 'new' && !selected.setups && !DRIVER_INFO[selected.driver].customCommand && (
           <div className="prov-wizard-panel">
@@ -570,14 +715,19 @@ export function AddProviderDialog({
                       // On the key, always in a home of its own (the gateway holds it to that too).
                       config.home = 'private'
                       config.loginMethod = target.loginMethod
-                      finish(await handlers.add(selected.driver, config, target.slug))
-                      return
+                    } else if (DRIVER_INFO[selected.driver].multiInstance) {
+                      // A second instance of an agent is another account, so it gets its own home.
+                      config.home = selected.existing ? 'private' : 'default'
                     }
-                    // A second instance of an agent is another account, so it gets its own home.
-                    if (DRIVER_INFO[selected.driver].multiInstance) config.home = selected.existing ? 'private' : 'default'
-                    const instanceId = await handlers.add(selected.driver, config)
+                    const instanceId = target ? await handlers.add(selected.driver, config, target.slug) : await handlers.add(selected.driver, config)
+                    // A missing CLI Mousse can install starts installing at once; a chosen executable is used as is.
+                    const install = binaryPath ? undefined : await installIfMissing(selected, instanceId)
                     finish(instanceId)
-                    if (selected.another) handlers.signIn(instanceId, config.displayName ?? selected.label)
+                    if (!selected.another || target) return
+                    const displayName = config.displayName ?? selected.label
+                    // A further entry signs in once its install completes, never after a failed or cancelled one.
+                    if (!install) handlers.signIn(instanceId, displayName)
+                    else void operationOutcome(install).then((outcome) => { if (outcome.phase === 'completed') handlers.signIn(instanceId, displayName) })
                   })
                 }
               />
@@ -622,7 +772,7 @@ export function AddProviderDialog({
 /**
  * The Add step of an agent: "Ready to add" when Mousse found the CLI, with a different executable
  * on request. When it was not found, the executable is required, unless Mousse can install the
- * agent: Install is then offered in its editor once added.
+ * agent: it then installs it right after adding.
  */
 export function AgentConnectStep({
   choice,
@@ -633,7 +783,7 @@ export function AgentConnectStep({
   onAdd
 }: {
   choice: Extract<AddChoice, { kind: 'new' }>
-  /** The CLI's name when the entry's label names something else ("ChatGPT subscription" runs Codex). */
+  /** The CLI's name when the entry's label names something else ("Claude Code (API key)" runs Claude Code). */
   cliLabel?: string
   busy: boolean
   disabled: boolean
@@ -675,7 +825,7 @@ export function AgentConnectStep({
             ) : detected ? (
               `Mousse found ${label}${version ? ` ${version}` : ''} on this computer.`
             ) : installsLater ? (
-              'Not on this computer yet. Install it after adding.'
+              'Not on this computer yet. Mousse installs it after adding.'
             ) : (
               DRIVER_INFO[choice.driver].addHint ?? `Mousse uses the ${label} it finds on this computer.`
             )
@@ -820,7 +970,7 @@ export function CustomCommandStep({
               value={command}
               autoFocus
               disabled={disabled}
-              placeholder="grok"
+              placeholder="goose"
               aria-label="Command"
               aria-invalid={error ? true : undefined}
               aria-required

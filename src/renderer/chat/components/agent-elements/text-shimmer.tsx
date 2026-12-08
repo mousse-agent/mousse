@@ -16,7 +16,7 @@ function TextShimmerComponent({
   children,
   as: Component = "p",
   className,
-  duration = 2,
+  duration = 2.1,
   spread = 100,
   delay = 0,
 }: TextShimmerProps) {

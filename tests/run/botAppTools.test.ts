@@ -6,13 +6,15 @@
 import { describe, expect, it } from 'vitest'
 import { createBotActivitySink } from '../../src/mms/bots/activity/BotActivitySink'
 import type { BotModelChange, BotToolHost } from '../../src/mms/bots/seams'
+import type { BotProfileFacts } from '../../src/mms/bots/profile'
+import { watcherMatchProblem } from '../../src/mms/bots/watchers'
 import { createAppToolRegistry } from '../../src/mms/run/mcp/appTools'
 import { botTools, USE_MODEL_REFUSED, workNoteAnswer, type BotAppToolDeps } from '../../src/mms/run/mcp/appTools/bots'
-import { SILENT_REPLY } from '../../src/shared/bots/personal/wakes'
+import { SILENT_REPLY, WATCH_REQUEST_REPLAYED } from '../../src/shared/bots/personal/wakes'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import type { BotLane, BotModelSlots, BotSchedule } from '../../src/shared/bots/personal/definition'
-import { MAX_BOT_SCHEDULES } from '../../src/shared/bots/personal/definition'
+import { BOT_FILE_TOOLS } from '../../src/shared/bots/personal/manifest'
 import type { BotModelOption } from '../../src/shared/bots/personal/methods'
 import { BOT_ITEM_TOOLS } from '../../src/shared/bots/personal/items'
 import { BOT_MEMORY_TOOLS } from '../../src/shared/bots/personal/memory'
@@ -32,11 +34,11 @@ const ON_SUB = { instanceId: 'claude', model: 'claude-opus-4-6', credential: 'su
 const ON_KEY = { instanceId: 'pi:key', model: 'claude-opus-4-6', credential: 'api_key' }
 const ROWS_ON_SUB: BotModelSlots = { talk: ON_SUB, light: ON_SUB, medium: ON_SUB, hard: ON_SUB } as BotModelSlots
 
-function fakeBots(lane: BotLane = 'chat', options: { owner?: string; changes?: boolean; rows?: BotModelSlots; choices?: BotModelOption[]; work?: Partial<BotToolHost['work']>; cards?: boolean } = {}) {
+function fakeBots(lane: BotLane = 'chat', options: { owner?: string; changes?: boolean; rows?: BotModelSlots; choices?: BotModelOption[]; work?: Partial<BotToolHost['work']>; cards?: boolean; profile?: BotProfileFacts } = {}) {
   const schedules: Array<{ scheduleId: string; when: BotSchedule['when']; prompt: string; label: string; from?: string }> = []
   const wakes: Array<{ from: string; input: Parameters<NonNullable<BotToolHost['wakes']>['add']>[2] }> = []
   const watched: Array<{ from: string; input: Parameters<NonNullable<BotToolHost['watchers']>['start']>[2] }> = []
-  const profiles: Array<{ name?: string; description?: string }> = []
+  const profiles: Array<{ name?: string; description?: string; look?: Record<string, string> }> = []
   const models: Array<{ scope: 'now' | 'always'; choice: BotModelChange }> = []
   const works: Array<{ title: string; brief: string; key: string; level?: string }> = []
   const host = {
@@ -61,13 +63,18 @@ function fakeBots(lane: BotLane = 'chat', options: { owner?: string; changes?: b
     setProfile: (_botId, p) => {
       profiles.push(p)
     },
+    ...(options.profile ? { profile: () => options.profile! } : {}),
     setModel: (_botId, _activationId, scope, choice) => {
       models.push({ scope, choice })
       return { changed: options.changes ?? true }
     },
     watchers: {
       start: (_botId, from, input) => {
-        if (input.match === '(a+)+') throw new Error('match may not repeat a group that repeats itself, such as (a+)+.')
+        const problem = input.match ? watcherMatchProblem(input.match) : undefined
+        if (problem) throw new Error(problem)
+        // A retry under the key of a call already made starts nothing (the engine's receipt).
+        const first = watched.findIndex((entry) => entry.input.requestKey === input.requestKey)
+        if (input.requestKey && first >= 0) return { watcherId: `rem_w${first + 1}`, until: '2026-11-08T10:00:00.000Z', replayed: true }
         watched.push({ from, input })
         return { watcherId: `rem_w${watched.length}`, until: '2026-11-08T10:00:00.000Z' }
       },
@@ -103,15 +110,15 @@ function fakeBots(lane: BotLane = 'chat', options: { owner?: string; changes?: b
   const deps: BotAppToolDeps = { host, activity, models: { pickable: async () => options.choices ?? CHOICES } }
   const tools = new Map(botTools(() => deps).map((tool) => [tool.name, tool]))
   const ctx = (threadId = 'home', activationId = 'a1', appTools: readonly string[] = []): ToolCallContext => ({
-    caller: { threadId, runId: 'r1', provider: 'pi', modeCeiling: 'default', accessLevel: 'lineage' },
-    turn: { threadId, bot: { role: 'activation', activationId, appTools: new Set(appTools) } as unknown as BotAuthority } as ToolCallContext['turn'],
+    caller: { threadId, runId: 'r1', provider: 'pi', accessLevel: 'lineage' },
+    turn: { threadId, bot: { role: 'activation', activationId, appTools: new Set(appTools), tools: new Set(lane === 'run' ? ['shell'] : []), check: () => ({ ok: true }), sandbox: { policy: { kind: 'open', revision: 1 }, computer: 'this computer', runner: async () => ({ kind: 'open', revision: 1 }) } } as unknown as BotAuthority } as ToolCallContext['turn'],
     toolCallId: 'call-1',
     signal: new AbortController().signal,
     transport: 'mcp'
   })
   const call = async (name: string, args: Record<string, unknown>, context = ctx()) => {
     const outcome = await (tools.get(name) as MousseTool).handler(args, context)
-    return { ...outcome, value: outcome.isError ? undefined : JSON.parse(outcome.text) }
+    return { ...outcome, value: outcome.isError || !/^[[{]/.test(outcome.text) ? undefined : JSON.parse(outcome.text) }
   }
   return { schedules, profiles, models, works, wakes, watched, activity, call, ctx }
 }
@@ -141,12 +148,12 @@ describe('schedule tools', () => {
     expect(bots.activity.drain('d1')).toEqual([])
   })
 
-  it('refuses a schedule past the ceiling, an interval under a minute, and a bad time', async () => {
+  it('adds a schedule past the former ceiling and still validates the time', async () => {
     const bots = fakeBots()
-    for (let n = 0; n < MAX_BOT_SCHEDULES; n += 1) expect((await bots.call('bot_schedule_add', { when: { kind: 'interval', minutes: 30 + n }, prompt: `task ${n}` })).isError).toBeFalsy()
+    for (let n = 0; n < 1000; n += 1) expect((await bots.call('bot_schedule_add', { when: { kind: 'interval', minutes: 30 + n }, prompt: `task ${n}` })).isError).toBeFalsy()
     const past = await bots.call('bot_schedule_add', { when: { kind: 'interval', minutes: 60 }, prompt: 'one more' })
-    expect(past).toMatchObject({ isError: true, text: expect.stringContaining(`${MAX_BOT_SCHEDULES} schedules`) })
-    expect(bots.schedules).toHaveLength(MAX_BOT_SCHEDULES)
+    expect(past.isError).toBeFalsy()
+    expect(bots.schedules).toHaveLength(1001)
     const fresh = fakeBots()
     expect(await fresh.call('bot_schedule_add', { when: { kind: 'interval', minutes: 0 }, prompt: 'x' })).toMatchObject({ isError: true, text: expect.stringContaining('at least 1') })
     expect(await fresh.call('bot_schedule_add', { when: { kind: 'cron', expr: '0 9 * *' }, prompt: 'x' })).toMatchObject({ isError: true })
@@ -201,11 +208,17 @@ describe('set_depth and use_model', () => {
     expect(bots.models).toEqual([{ scope: 'now', choice: { depth: 'deep' } }])
   })
 
-  it('a run never switches its model, for now or for good', async () => {
+  it('a run picks its own model for the rest of the run, among the offered ones; the rows for good stay the owner\'s', async () => {
     const bots = fakeBots('run')
-    for (const scope of ['now', 'always'])
-      expect(await bots.call('use_model', { model: 'Opus', scope })).toMatchObject({ isError: true, text: expect.stringContaining('Only the owner') })
-    expect(bots.models).toEqual([])
+    expect((await bots.call('use_model', { model: 'GPT-5 mini', scope: 'now' })).value).toEqual({ ok: true, scope: 'now' })
+    expect(bots.models).toEqual([{ scope: 'now', choice: { pick: { instanceId: 'pi:openai', model: 'gpt-5-mini', credential: 'api_key' } } }])
+    // The same model on two entries: its entry decides.
+    expect(await bots.call('use_model', { model: 'Opus 4.6', scope: 'now' })).toMatchObject({ isError: true, text: expect.stringContaining('with its entry') })
+    expect((await bots.call('use_model', { model: 'Anthropic API Claude Opus 4.6', scope: 'now' })).value).toEqual({ ok: true, scope: 'now' })
+    expect(bots.models.at(-1)).toEqual({ scope: 'now', choice: { pick: { instanceId: 'pi:key', model: 'claude-opus-4-6', credential: 'api_key' } } })
+    expect(await bots.call('use_model', { model: 'Gemini', scope: 'now' })).toMatchObject({ isError: true, text: expect.stringContaining('No model offered here') })
+    expect(await bots.call('use_model', { model: 'GPT-5 mini', scope: 'always' })).toMatchObject({ isError: true, text: expect.stringContaining('Only the owner') })
+    expect(bots.models).toHaveLength(2)
   })
 
   it('use_model takes the model the owner named in full, on the entry each row is on, for the rows they said, with a chip (#673)', async () => {
@@ -308,6 +321,12 @@ describe('work_start levels (#673)', () => {
     expect(await bots.call('work_start', { title: 'Odd', brief: 'Something.', level: 'max' })).toMatchObject({ isError: true, text: 'level is light, medium or hard.' })
     expect(bots.works.map((work) => work.level)).toEqual(['light', undefined])
   })
+
+  it('gives a piece of work its id as runId, and as workId for a bot that still calls work_note and work_stop by it', async () => {
+    const bots = fakeBots('chat', { work: { list: () => SSD_SEARCH } })
+    expect((await bots.call('work_start', { title: 'Research', brief: 'Compare three vacuums.' })).value).toMatchObject({ runId: 'w1', workId: 'w1' })
+    expect((await bots.call('work_list', {})).value).toMatchObject({ now: [{ runId: 'w1', workId: 'w1', title: 'SSD search' }] })
+  })
 })
 
 /** The SSD search, running, as `work_list` lists it. */
@@ -316,8 +335,8 @@ const SSD_SEARCH = { now: [{ workId: 'w1', title: 'SSD search', status: 'running
 describe('the bot speaks of its work as its own', () => {
   it('a note to running work: the answer says what the bot now does there, and the chip reads "noted" with the job on hover', async () => {
     const bots = fakeBots('chat', { work: { list: () => SSD_SEARCH, reach: () => 'now' } })
-    bots.activity.onAllowed({ botId: 'b1', activationId: 'a1', dispatchId: 'd1' }, { tool: 'work_note', input: { workId: 'w1', note: 'Use the browser tab that is already open.' } })
-    const noted = await bots.call('work_note', { workId: 'w1', note: 'Use the browser tab that is already open.' })
+    bots.activity.onAllowed({ botId: 'b1', activationId: 'a1', dispatchId: 'd1' }, { tool: 'work_note', input: { runId: 'w1', content: 'Use the browser tab that is already open.' } })
+    const noted = await bots.call('work_note', { runId: 'w1', content: 'Use the browser tab that is already open.' })
     expect(noted.value).toMatchObject({ result: 'noted', reaches: 'now' })
     expect(noted.value.note).toContain('"SSD search"')
     expect(noted.value.note).toContain('"Use the browser tab that is already open."')
@@ -327,8 +346,8 @@ describe('the bot speaks of its work as its own', () => {
 
   it('a note that came after the job ended: the answer says it was already finished and offers to do it again, with no chip', async () => {
     const bots = fakeBots('chat', { work: { list: () => ({ now: [], recent: [{ workId: 'w1', title: 'SSD search', status: 'done' as const, endedAt: '2026-11-13T10:05:00.000Z' }] }), note: () => 'ended' as const } })
-    bots.activity.onAllowed({ botId: 'b1', activationId: 'a1', dispatchId: 'd1' }, { tool: 'work_note', input: { workId: 'w1', note: 'Use the open tab.' } })
-    const late = await bots.call('work_note', { workId: 'w1', note: 'Use the open tab.' })
+    bots.activity.onAllowed({ botId: 'b1', activationId: 'a1', dispatchId: 'd1' }, { tool: 'work_note', input: { runId: 'w1', content: 'Use the open tab.' } })
+    const late = await bots.call('work_note', { runId: 'w1', content: 'Use the open tab.' })
     expect(late.value).toMatchObject({ result: 'ended', note: expect.stringContaining('already finished "SSD search"') })
     expect(late.value.note).toContain('offer to do it again')
     expect(late.value).not.toHaveProperty('reaches')
@@ -338,7 +357,7 @@ describe('the bot speaks of its work as its own', () => {
   it('a note passed on from a turn the owner did not start: no promise to the owner, and silence unless they need to know now', async () => {
     const asked: string[] = []
     const bots = fakeBots('chat', { work: { list: () => SSD_SEARCH, reach: () => 'now', fromOwner: (_botId, from) => { asked.push(from); return false } } })
-    const noted = await bots.call('work_note', { workId: 'w1', note: 'Prices changed since you started.' })
+    const noted = await bots.call('work_note', { runId: 'w1', content: 'Prices changed since you started.' })
     // Asked about the turn the tool runs in.
     expect(asked).toEqual(['a1'])
     expect(noted.value).toMatchObject({ result: 'noted', reaches: 'now' })
@@ -356,7 +375,7 @@ describe('the bot speaks of its work as its own', () => {
     // The owner's own turn: the bot still says, as itself, what it does from now on.
     for (const fromOwner of [() => true, undefined]) {
       const owner = fakeBots('chat', { work: { list: () => SSD_SEARCH, reach: () => 'now', ...(fromOwner ? { fromOwner } : {}) } })
-      const answer = (await owner.call('work_note', { workId: 'w1', note: 'Use the open tab.' })).value.note
+      const answer = (await owner.call('work_note', { runId: 'w1', content: 'Use the open tab.' })).value.note
       expect(answer).toContain('I\'ll … from here on')
       expect(answer).not.toContain(SILENT_REPLY)
     }
@@ -365,7 +384,7 @@ describe('the bot speaks of its work as its own', () => {
   it('a note passed on from a turn the owner did not start, to work that ended or cannot take it: never the owner\'s words, never a rerun offer', async () => {
     // The race: a wake passes an update on just as the work finishes.
     const ended = fakeBots('chat', { work: { list: () => ({ now: [], recent: [{ workId: 'w1', title: 'SSD search', status: 'done' as const, endedAt: '2026-11-13T10:05:00.000Z' }] }), note: () => 'ended' as const, fromOwner: () => false } })
-    const late = await ended.call('work_note', { workId: 'w1', note: 'Prices changed since you started.' })
+    const late = await ended.call('work_note', { runId: 'w1', content: 'Prices changed since you started.' })
     expect(late.value).toMatchObject({ result: 'ended' })
     expect(late.value.note).toContain('"SSD search" had already finished')
     expect(late.value.note).toContain(SILENT_REPLY)
@@ -373,7 +392,7 @@ describe('the bot speaks of its work as its own', () => {
     // Every other refusal: the same, and a question's is never passed on as the owner's answer.
     for (const outcome of ['held', 'approval', 'question', 'waiting'] as const) {
       const bots = fakeBots('chat', { work: { list: () => SSD_SEARCH, note: () => outcome, fromOwner: () => false } })
-      const answer = (await bots.call('work_note', { workId: 'w1', note: 'Prices changed since you started.' })).value.note
+      const answer = (await bots.call('work_note', { runId: 'w1', content: 'Prices changed since you started.' })).value.note
       expect(answer, outcome).toContain(SILENT_REPLY)
       expect(answer, outcome).toMatch(/don't tell them they did/)
       expect(answer, outcome).not.toMatch(/Tell (the owner|them) (so|their)|offer to stop it|pass them on with question_answer/)
@@ -382,8 +401,8 @@ describe('the bot speaks of its work as its own', () => {
 
   it('stopping a job: the chip names it, as "started" does', async () => {
     const bots = fakeBots('chat', { work: { list: () => SSD_SEARCH } })
-    bots.activity.onAllowed({ botId: 'b1', activationId: 'a1', dispatchId: 'd1' }, { tool: 'work_stop', input: { workId: 'w1' } })
-    expect((await bots.call('work_stop', { workId: 'w1' })).value).toMatchObject({ result: 'stopped', note: expect.stringContaining('You stopped "SSD search"') })
+    bots.activity.onAllowed({ botId: 'b1', activationId: 'a1', dispatchId: 'd1' }, { tool: 'work_stop', input: { runId: 'w1' } })
+    expect((await bots.call('work_stop', { runId: 'w1' })).value).toMatchObject({ result: 'stopped', note: expect.stringContaining('You stopped "SSD search"') })
     expect(bots.activity.drain('d1')).toEqual([{ icon: 'think', text: 'stopped', highlight: 'SSD search' }])
   })
 })
@@ -399,15 +418,65 @@ describe('set_profile', () => {
     expect(await bots.call('set_profile', {})).toMatchObject({ isError: true })
     expect(await fakeBots('run').call('set_profile', { name: 'Taken over' })).toMatchObject({ isError: true })
   })
+
+  it('changes only the look fields given, from the lists the face draws, in the chat only', async () => {
+    const bots = fakeBots()
+    expect((await bots.call('set_profile', { look: { colour: 'blue', accessory: 'headphones' } })).value).toEqual({ ok: true })
+    expect(bots.profiles).toEqual([{ look: { colour: 'blue', accessory: 'headphones' } }])
+    for (const look of [{ colour: 'plaid' }, { hat: 'cap' }, {}, 'blue', { kind: 7 }]) {
+      expect(await bots.call('set_profile', { look })).toMatchObject({ isError: true })
+    }
+    expect(bots.profiles).toHaveLength(1)
+    expect(await fakeBots('run').call('set_profile', { look: { colour: 'blue' } })).toMatchObject({ isError: true })
+  })
 })
 
-describe('ask_owner (#1123)', () => {
+describe('get_profile', () => {
+  const FACTS: BotProfileFacts = {
+    name: 'Inbox helper',
+    description: 'Sorts the inbox.',
+    look: { colour: 'blue', accessory: 'headphones' },
+    facePicture: { path: '/bots/b1/files/face.png', current: true },
+    filesFolder: '/bots/b1/files',
+    rows: ROWS_ON_SUB,
+    depth: 'normal',
+    image: null,
+    custom: [],
+    devices: { here: 'Studio Mac', access: 'this_computer', reach: [] },
+    secrets: [{ name: 'GITHUB_TOKEN', label: 'GitHub' }],
+    allowed: { web: true, shell: false, browser: false, threads: false, mcp: [], automation: [] } as unknown as BotProfileFacts['allowed']
+  }
+
+  it('reads the bot its own profile in plain sections, models by the names its owner sees, in every lane', async () => {
+    for (const lane of ['chat', 'run'] as const) {
+      const { text, isError } = await fakeBots(lane, { profile: FACTS }).call('get_profile', {})
+      expect(isError).toBeFalsy()
+      for (const title of ['Who you are', 'How you run', 'What you can reach', 'What you may do']) expect(text).toContain(`${title}\n- `)
+      expect(text).toContain('Look: a blue mouse with headphones and black pill eyes (')
+      expect(text).toContain('/bots/b1/files/face.png')
+      expect(text).toContain('Talking (this chat): Opus 4.6 on Claude Code')
+      expect(text).toContain('GITHUB_TOKEN (GitHub)')
+      expect(text).toContain('Allowed: search the web and read pages')
+    }
+  })
+
+  it('says so when no face picture is saved yet or it shows an older look, and errors where the host has no profile', async () => {
+    const { facePicture: _, ...none } = FACTS
+    expect((await fakeBots('chat', { profile: none }).call('get_profile', {})).text).toContain('Face picture: none saved yet')
+    const stale = (await fakeBots('chat', { profile: { ...FACTS, facePicture: { path: '/bots/b1/files/face.png', current: false } } }).call('get_profile', {})).text
+    expect(stale).toContain("Face picture: /bots/b1/files/face.png doesn't show your look now")
+    expect(stale).not.toContain('Use it where your owner wants your picture')
+    expect(await fakeBots().call('get_profile', {})).toMatchObject({ isError: true })
+  })
+})
+
+describe('question_ask (#1123)', () => {
   /** The bot's tools with a question host that keeps what it is asked. */
   function asking(lane: BotLane) {
     const bots = fakeBots(lane)
     const asked: unknown[] = []
     const deps = { host: { ...{} as BotToolHost, activationOf: (threadId: string) => (threadId === 'home' ? { botId: 'b1', activationId: 'a1', lane, memoryLane: lane } : undefined), questions: { ask: (_botId: string, _activationId: string, asks: ReadonlyArray<{ spec: unknown }>) => { asked.push(...asks.map((ask) => ask.spec)); return { asked: true, text: 'Shown under your reply.', questionIds: asks.map((_, n) => `q_${n}`) } } } } as BotToolHost }
-    const tool = botTools(() => deps).find((entry) => entry.name === 'ask_owner')!
+    const tool = botTools(() => deps).find((entry) => entry.name === 'question_ask')!
     return { asked, call: (args: Record<string, unknown>) => tool.handler(args, bots.ctx()) }
   }
 
@@ -441,7 +510,7 @@ describe('ask_owner (#1123)', () => {
 describe('registration', () => {
   it('lists the bot tools in the bots family, and WP6\'s memory tools beside them', () => {
     const { families } = createAppToolRegistry({ host: fakeAppToolHost().host, bots: () => undefined })
-    expect(families.bots).toEqual(['escalate', 'consult', 'bot_schedule_add', 'schedule_done', 'bot_schedule_remove', 'bot_schedule_list', 'mcp_servers', 'set_profile', 'set_depth', 'work_start', 'work_models', 'work_list', 'work_stop', 'work_note', 'remind', 'work_wait', 'wake', 'watch_start', 'watch_list', 'watch_stop', 'reminder_list', 'reminder_cancel', 'make_image', 'ask_owner', 'question_withdraw', 'show_card', 'bot_list', 'bot_send', 'question_answer', 'use_model', 'subagent_start', 'subagent_send', 'subagent_wait', 'subagent_result', 'subagent_stop', 'tool_catalogue', 'use_tool'])
+    expect(families.bots).toEqual(['permission_ask', 'consult', 'bot_schedule_add', 'schedule_done', 'bot_schedule_remove', 'bot_schedule_list', 'mcp_servers', 'set_profile', 'save_owner_name', 'view_chat_attachment', 'get_profile', 'set_depth', 'work_start', 'work_list', 'work_stop', 'work_note', 'remind', 'work_wait', 'wake', 'watch_start', 'watch_list', 'watch_stop', 'reminder_list', 'reminder_cancel', 'make_image', 'show_card', 'bot_list', 'bot_send', 'bot_offer', 'use_model', 'subagent_start', 'subagent_send', 'subagent_wait', 'subagent_result', 'subagent_stop', 'tool_catalogue', 'use_tool', ...BOT_FILE_TOOLS])
     // With `botMemory`, WP6's memory tools and the open items' tools follow them in the same family.
     const withMemory = createAppToolRegistry({ host: fakeAppToolHost().host, botMemory: { activationOf: () => undefined } })
     expect(withMemory.families.bots.slice(0, families.bots.length)).toEqual(families.bots)
@@ -455,6 +524,11 @@ describe('registration', () => {
 })
 
 describe('wake', () => {
+  it.each(['turn', 'settled', 'archived'] as const)('passes the thread %s condition to the engine', async (on) => {
+    const bots = fakeBots()
+    await bots.call('wake', { brief: 'Report.', thread: 't1', on }, bots.ctx('home', 'a1', ['thread_list', 'thread_read', 'thread_wait']))
+    expect(bots.wakes[0]?.input.event).toEqual({ kind: 'thread', threadId: 't1', on })
+  })
   it.each(['checks', 'review'] as const)('passes the PR %s condition to the engine', async (on) => {
     const bots = fakeBots()
     await bots.call('wake', { brief: 'Report.', pr: 'acme/app#12', on })
@@ -477,7 +551,7 @@ describe('wake', () => {
     expect(bots.wakes.map((entry) => ({ from: entry.from, event: entry.input.event, hours: entry.input.hours }))).toEqual([
       { from: 'a1', event: undefined, hours: undefined },
       { from: 'a1', event: { kind: 'pr', repo: 'acme/app', number: 12 }, hours: 48 },
-      { from: 'a1', event: { kind: 'thread', threadId: 't1' }, hours: undefined }
+      { from: 'a1', event: { kind: 'thread', threadId: 't1', on: 'settled' }, hours: undefined }
     ])
     expect(bots.activity.drain('d1').map((chip) => chip.highlight)).toEqual([expect.any(String), 'when acme/app#12 merges', 'when "Fix login" finishes'])
   })
@@ -506,7 +580,12 @@ describe('background commands', () => {
     const bots = fakeBots()
     const started = await bots.call('watch_start', { command: 'gh run watch 123', brief: 'Tell them if the nightly passed.', title: 'Nightly', match: 'completed', minutes: 90 })
     expect(started.value).toMatchObject({ watcherId: 'rem_w1', stopsBy: expect.any(String) })
-    expect(bots.watched).toEqual([{ from: 'a1', input: { command: 'gh run watch 123', brief: 'Tell them if the nightly passed.', title: 'Nightly', match: 'completed', minutes: 90 } }])
+    // With the call's key (its clientRequestId), so the engine never starts it twice for one call.
+    expect(bots.watched).toEqual([{ from: 'a1', input: { sandbox: { kind: 'open', revision: 1 }, command: 'gh run watch 123', brief: 'Tell them if the nightly passed.', title: 'Nightly', match: 'completed', minutes: 90, requestKey: 'call-1' } }])
+    // The same call again: the first command, said to be the first, and nothing new.
+    const again = await bots.call('watch_start', { command: 'gh run watch 123', brief: 'Tell them if the nightly passed.', title: 'Nightly', match: 'completed', minutes: 90 })
+    expect(again.value).toMatchObject({ watcherId: 'rem_w1', replayed: true, note: WATCH_REQUEST_REPLAYED })
+    expect(bots.watched).toHaveLength(1)
     expect((await bots.call('watch_list', {})).value).toEqual([expect.objectContaining({ id: 'rem_w1', command: 'gh run watch 123', stopsBy: expect.any(String) })])
     expect((await bots.call('watch_stop', { watcherId: 'rem_w1' })).value).toEqual({ stopped: true })
     expect(await bots.call('watch_stop', { watcherId: 'rem_w9' })).toMatchObject({ isError: true, text: expect.stringContaining('watch_list') })
@@ -527,7 +606,7 @@ describe('background commands', () => {
   it.each([
     ['no command', { brief: 'x' }, 'command'],
     ['no brief', { command: 'make' }, 'brief'],
-    ['a match the engine refuses', { command: 'make', brief: 'x', match: '(a+)+' }, 'repeats itself']
+    ['a match the engine refuses', { command: 'make', brief: 'x', match: 'x(?=y)' }, 'not a regular expression supported by RE2']
   ])('watch_start refuses %s', async (_name, args, words) => {
     const bots = fakeBots()
     expect(await bots.call('watch_start', args)).toMatchObject({ isError: true, text: expect.stringContaining(words) })
@@ -540,6 +619,20 @@ describe('background commands', () => {
     expect(await bots.call('watch_start', { command: 'make', brief: 'x' })).not.toMatchObject({ isError: true })
     expect(bots.watched.map((entry) => entry.input.command)).toEqual(['make'])
     expect(await bots.call('watch_stop', { watcherId: 'rem_w1' })).toMatchObject({ isError: true, text: expect.stringContaining('Only your chat') })
+  })
+
+  it("held, it joins the bot's own sandbox network; one that can't start leaves it a network of its own", async () => {
+    const bots = fakeBots()
+    const held = { kind: 'held' as const, revision: 2, network: { kind: 'blocked' as const } }
+    const withNetwork = (localNetwork: () => Promise<{ enter: string[] } | undefined>, toolCallId: string) => {
+      const context = bots.ctx()
+      const bot = context.turn!.bot!
+      return { ...context, toolCallId, turn: { ...context.turn!, bot: { ...bot, sandbox: { ...bot.sandbox, runner: async () => held, localNetwork } } as unknown as BotAuthority } }
+    }
+    await bots.call('watch_start', { command: 'npm run dev', brief: 'x' }, withNetwork(async () => ({ enter: ['/usr/bin/nsenter', '--'] }), 'call-joined'))
+    expect(bots.watched.at(-1)!.input).toMatchObject({ sandbox: held, local: { enter: ['/usr/bin/nsenter', '--'] } })
+    await bots.call('watch_start', { command: 'npm run dev', brief: 'x' }, withNetwork(async () => { throw new Error('no relay') }, 'call-own'))
+    expect(bots.watched.at(-1)!.input).not.toHaveProperty('local')
   })
 })
 
@@ -569,7 +662,7 @@ it('page-check schedules reject say and invalid URLs before saving, and keep the
 
 it('accepts the exact flattened let-alone request Codex sent in the live trial', async () => {
   const tools = botTools()
-  const tool = tools.find(t => t.name === 'escalate')!
+  const tool = tools.find(t => t.name === 'permission_ask')!
   let permission: unknown
   const ctx = fakeBots().ctx()
   ctx.turn.bot!.escalate = request => { permission = request.permission; return 'Asked' }
@@ -578,7 +671,7 @@ it('accepts the exact flattened let-alone request Codex sent in the live trial',
   expect(permission).toEqual({ ask: 'let_alone', scheduleId: 's-67020d90', serverId: 'trial-drive.9be4eb770a', tool: 'upload_file' })
 })
 it.each([true, false])('the escalate definition describes the wrapped ask only with asks first on: %s', on => {
-  const tool = botTools().find(t => t.name === 'escalate')!
+  const tool = botTools().find(t => t.name === 'permission_ask')!
   const ctx = fakeBots().ctx()
   if (on) ctx.turn.bot!.holdMcp = () => ({ text: 'Held' })
   const definition = tool.definition!(ctx.turn)

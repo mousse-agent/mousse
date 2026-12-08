@@ -8,6 +8,14 @@ import type { Thread, ThreadRowPayload, TurnState, TurnStateSnapshot } from '../
 
 export type BroadcastFn = (channel: string, data: unknown) => void
 
+/** Where the older part of a long transcript begins, when a replacement carries one. */
+function earlierOf(value: unknown): { before: string; count: number } | undefined {
+  const earlier = value as { before?: unknown; count?: unknown } | null | undefined
+  return earlier && typeof earlier.before === 'string' && typeof earlier.count === 'number'
+    ? { before: earlier.before, count: earlier.count }
+    : undefined
+}
+
 /**
  * A thread list as the `threads:updated` channel carries it: `{ threads, version }` when the service versioned the
  * snapshot (a push or a `threads.list` reply), so the window can drop one older than a list it already holds;
@@ -66,8 +74,9 @@ export function bridgeProtocolEvent(
   const threadId = event.threadId
   const isSelected =
     threadId != null && (threadId === activeId || (threadId === '__unbound__' && activeId == null))
+  const isShown = isSelected || (threadId != null && presentation.showsSideThread(threadId))
   const forwardTranscript =
-    threadId != null && (isSelected || !shouldForwardBackgroundTranscript || shouldForwardBackgroundTranscript(threadId))
+    threadId != null && (isShown || !shouldForwardBackgroundTranscript || shouldForwardBackgroundTranscript(threadId))
 
   switch (event.type) {
     case 'stats.lineEdits.updated': {
@@ -83,6 +92,9 @@ export function bridgeProtocolEvent(
       const projects =
         (event.data as { projects?: unknown } | null)?.projects ?? event.data
       broadcast('projects:updated', projects)
+      // Where this computer is with each other computer's project list, after the rows it describes.
+      const computers = (event.data as { computers?: unknown } | null)?.computers
+      if (Array.isArray(computers)) broadcast('projects:computers', computers)
       return true
     }
     case 'threads.updated': {
@@ -106,6 +118,11 @@ export function bridgeProtocolEvent(
       if (threadId != null && event.data && typeof event.data === 'object') broadcast('threads:backgroundWork', event.data)
       return true
     }
+    case 'thread.freshness': {
+      // A thread of another computer shows a copy that may be out of date (or is current again): its bar says so.
+      if (threadId != null && event.data && typeof event.data === 'object') broadcast('threads:freshness', event.data)
+      return true
+    }
     case 'subagents.updated': {
       const parentThreadId = (event.data as { parentThreadId?: string } | null)?.parentThreadId
       if (parentThreadId) broadcast('subagents:updated', { parentThreadId })
@@ -126,11 +143,18 @@ export function bridgeProtocolEvent(
       return true
     }
     case 'thread.messages': {
-      const snapshot = event.data as { messages?: unknown; replace?: boolean } | null
+      const snapshot = event.data as { messages?: unknown; replace?: boolean; partial?: boolean; earlier?: unknown } | null
       const messages = snapshot?.messages
       // Background replacements (undo) still reach the renderer so it can retire cached transcripts.
       if (threadId != null && (forwardTranscript || snapshot?.replace === true)) {
-        broadcast('orchestrator:thread-messages', { threadId, messages, ...(snapshot?.replace === true ? { replace: true } : {}) })
+        const earlier = snapshot?.replace === true ? earlierOf(snapshot.earlier) : undefined
+        broadcast('orchestrator:thread-messages', {
+          threadId,
+          messages,
+          ...(snapshot?.replace === true ? { replace: true } : {}),
+          ...(snapshot?.partial === true ? { partial: true } : {}),
+          ...(earlier ? { earlier } : {})
+        })
       }
       return true
     }
@@ -148,8 +172,8 @@ export function bridgeProtocolEvent(
       return true
     }
     case 'questions.pending': {
-      // Pending questions are interactive and must never leak into another selected thread.
-      if (isSelected) {
+      // Only a window showing the asking thread receives its interactive requests.
+      if (isShown) {
         const approval = (event.data as { approval?: unknown })?.approval
         broadcast('orchestrator:questionsPending', {
           requestId: (event.data as { requestId?: string })?.requestId,
@@ -219,6 +243,16 @@ export function bridgeProtocolEvent(
         const profileId = (event.data as { profileId?: unknown }).profileId
         broadcast('netEngine:changed', { profileId: typeof profileId === 'string' ? profileId : undefined })
       }
+      // One computer's status changed: windows take it as it is, without reading the list again.
+      if (kind === 'computer-status') {
+        const { profileId, node, status } = event.data as { profileId?: unknown; node?: unknown; status?: unknown }
+        if (typeof node === 'string')
+          broadcast('netEngine:computerStatus', {
+            profileId: typeof profileId === 'string' ? profileId : undefined,
+            node,
+            ...(status && typeof status === 'object' ? { status } : {})
+          })
+      }
       // Update everywhere of a profile changed: windows read its rollout again.
       if (kind === 'update-rollout') {
         const profileId = (event.data as { profileId?: unknown }).profileId
@@ -242,6 +276,11 @@ export function bridgeProtocolEvent(
       if (threadId != null) broadcast('secrets:requestsChanged', { threadId })
       return true
     }
+    case 'secrets.shares.changed': {
+      // Only the thread id: a window reads the thread's shared secrets (`/secform`) itself.
+      if (threadId != null) broadcast('secrets:sharesChanged', { threadId })
+      return true
+    }
     case 'computerUse.setupRequest.changed': {
       // Only the thread id: a window reads the thread's setup card itself.
       if (threadId != null) broadcast('computerUse:setupRequestChanged', { threadId })
@@ -253,6 +292,12 @@ export function bridgeProtocolEvent(
     }
     case 'pullRequests.updated': {
       broadcast('pullRequests:updated', event.data)
+      return true
+    }
+    // A thread's history (or the workspace its Undo needs) changed: its prompts read their Undo and Edit state again.
+    case 'actions.updated':
+    case 'workspace.updated': {
+      if (threadId != null) broadcast('actions:updated', { threadId })
       return true
     }
     // Another view changed what the next commit takes: the Changes tab reads it again.
@@ -270,6 +315,15 @@ export function bridgeProtocolEvent(
         'scheduled:status',
         (event.data as { status?: unknown })?.status ?? event.data
       )
+      return true
+    }
+    // Storage cleanup could not finish a delete and put the thread back in Archived: the windows say why.
+    case 'threads.deleteReturned': {
+      broadcast('threads:deleteReturned', event.data)
+      return true
+    }
+    case 'meetings.activeChanged': {
+      broadcast('meetings:activeChanged', undefined)
       return true
     }
     case 'settings.changed': {
@@ -317,6 +371,16 @@ export function bridgeProtocolEvent(
     }
     case 'bots.activity': {
       broadcast('bots:activity', event.data)
+      return true
+    }
+    // A bot of another computer writing its reply, while a window shows its chat.
+    case 'bots.reply': {
+      broadcast('bots:reply', event.data)
+      return true
+    }
+    // The usage of the provider a bot of another computer talks on, while a window shows its chat.
+    case 'bots.usage': {
+      broadcast('bots:usage', event.data)
       return true
     }
     case 'activity':
@@ -389,9 +453,9 @@ export function bridgeProtocolEvent(
     case 'questions.cleared': {
       // A pending question resolved without this GUI answering it (answered
       // elsewhere, dismissed, timed out, or default-rejected by a preempting
-      // send). Tell the selected thread's composer to drop the stale prompt —
+      // send). Tell the shown thread's composer to drop the stale prompt —
       // otherwise the modal/inline approval lingers after the daemon moved on.
-      if (isSelected) {
+      if (isShown) {
         broadcast('orchestrator:questionsCleared', {
           requestId: (event.data as { requestId?: string })?.requestId,
           threadId
@@ -438,6 +502,6 @@ export function broadcastThreadSnapshot(
     ...(snapshot.earlier ? { earlier: snapshot.earlier } : {})
   })
   if (snapshot.connectionFailed) {
-    broadcast('orchestrator:connection-failed', undefined)
+    broadcast('orchestrator:connection-failed', { threadId })
   }
 }

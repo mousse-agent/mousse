@@ -13,7 +13,6 @@ import type { Options, Query } from '@anthropic-ai/claude-agent-sdk'
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { answerPermission, APPROVALS_REFUSED_MESSAGE, classifyGenericOption, QUESTIONS_REFUSED_MESSAGE, questionsPrompter, refusingPrompter, writeWorkspaceFile, type AcpRequestScope, type PermissionPrompter } from '../../src/mms/harness/acp/permissions'
-import { answerXaiQuestions } from '../../src/mms/harness/acp/xai'
 import type { TurnSpec } from '../../src/mms/harness/gateway'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
@@ -80,7 +79,7 @@ describe('the gateway mints the bridge from the binding\'s approvals', () => {
         sink: sink(),
         control: { drainSteer: () => undefined, heartbeat: noop },
         host: host(),
-        ...(options.app === false ? {} : { app: { turnToken: 'tt', modeCeiling: 'default' as const, mcpEligible: false, instructions: () => ({ sessionInstructions: '', turnPreamble: '' }) } })
+        ...(options.app === false ? {} : { app: { turnToken: 'tt', mcpEligible: false, instructions: () => ({ sessionInstructions: '', turnPreamble: '' }) } })
       }
       await harness.startTurn(spec).result
       return { binding, bridge: hosts.at(-1)!.bridge! }
@@ -141,17 +140,6 @@ describe('ACP file writes and Grok questions under `never`', () => {
     await writeWorkspaceFile(questions, scope, { sessionId: 's', path: join(cwd, 'a.txt'), content: 'x' }, 'Antigravity')
     expect(asked).toHaveBeenCalledOnce()
     expect(existsSync(join(cwd, 'a.txt'))).toBe(true)
-  })
-
-  it('Grok ask_user_question is cancelled without asking under `never`, and asked under `ask`', async () => {
-    const questions = new UserQuestionService()
-    const asked = vi.spyOn(questions, 'requestAnswers').mockResolvedValue({ q0: 'option-0' })
-    const params = { questions: [{ question: 'Which file?', options: [{ label: 'a.ts' }] }] }
-    const base = { threadId: 'thread-1', cwd: '/work', aborted: () => false, throwIfAborted: noop }
-    expect(await answerXaiQuestions(questions, { ...base, approvals: 'never' }, params)).toEqual({ outcome: 'cancelled' })
-    expect(asked).not.toHaveBeenCalled()
-    expect(await answerXaiQuestions(questions, base, params)).toEqual({ outcome: 'accepted', answers: { 'Which file?': ['a.ts'] } })
-    expect(asked).toHaveBeenCalledOnce()
   })
 })
 
@@ -295,9 +283,10 @@ describe('Mousse tools that wait for the user', () => {
     fx = delegationFixture()
     const run = await fx.runningRun('thread-1')
     const fixture = fakeAppToolHost()
-    const approve = vi.fn(async () => true)
-    const quickActions = new QuickActionTools(approve, () => {})
-    const { registry: tools, turns, request } = appToolRegistry(fx.engine, { ...fixture.host, quickActions })
+    // create_quick_action is an edit: under Ask it asks through the approval card, like any edit.
+    const approve = vi.fn(async () => ({ permission: 'allow' }))
+    const quickActions = new QuickActionTools(() => {})
+    const { registry: tools, turns, request } = appToolRegistry(fx.engine, { ...fixture.host, quickActions, permissionModeFor: () => 'ask', askApproval: approve })
     const call = (name: string, args: Record<string, unknown>, approvals?: 'never') => {
       turns.register(appTurn({ threadId: 'thread-1', runId: run.runId, ...(approvals ? { approvals } : {}) }))
       return tools.call(name, args, request({ threadId: 'thread-1', runId: run.runId }))
@@ -309,17 +298,17 @@ describe('Mousse tools that wait for the user', () => {
 
   it('are refused before they ask under `never`', async () => {
     const r = await registry()
-    expect(await r.call('ask_user', question, 'never')).toEqual(refused('needs_person', QUESTIONS_REFUSED_MESSAGE))
+    expect(await r.call('question_ask', question, 'never')).toEqual(refused('needs_person', QUESTIONS_REFUSED_MESSAGE))
     expect(await r.call('create_quick_action', action, 'never')).toEqual(refused('needs_person', APPROVALS_REFUSED_MESSAGE))
     expect(r.askUser).not.toHaveBeenCalled()
     expect(r.approve).not.toHaveBeenCalled()
     // A tool that does not wait for the user still runs.
-    expect((await r.call('create_task', { description: 'fine' }, 'never')).isError).toBe(false)
+    expect((await r.call('task_create', { description: 'fine' }, 'never')).isError).toBe(false)
   })
 
   it('still ask under `ask`', async () => {
     const r = await registry()
-    expect(await r.call('ask_user', question)).toMatchObject({ isError: false })
+    expect(await r.call('question_ask', question)).toMatchObject({ isError: false })
     expect(await r.call('create_quick_action', action)).toMatchObject({ isError: false })
     expect(r.askUser).toHaveBeenCalledOnce()
     expect(r.approve).toHaveBeenCalledOnce()
@@ -377,12 +366,13 @@ describe('an ACP session carries the turn prompter\'s approvals to client file w
 describe('Mousse tools that wait for the user are not usable under `never`', () => {
   it('the registry holds them only when the run may ask', () => {
     const fixture = fakeAppToolHost()
-    const quickActions = new QuickActionTools(async () => true, () => {})
+    const quickActions = new QuickActionTools(() => {})
     const { registry: tools } = createAppToolRegistry({ host: { ...fixture.host, quickActions } })
     const offered = (approvals?: 'never') => tools.usableNow({ ...appTurn({ threadId: 'thread-1', runId: 'run-1', ...(approvals ? { approvals } : {}) }), turnToken: '' } as AppToolTurn)
-    expect(offered()).toEqual(expect.arrayContaining(['ask_user', 'create_quick_action']))
-    expect(offered('never')).not.toContain('ask_user')
-    expect(offered('never')).not.toContain('create_quick_action')
-    expect(offered('never')).toContain('create_task')
+    expect(offered()).toEqual(expect.arrayContaining(['question_ask', 'create_quick_action']))
+    expect(offered('never')).not.toContain('question_ask')
+    // An edit that asks first only when the mode does not allow edits stays usable; its call is refused if it would ask.
+    expect(offered('never')).toContain('create_quick_action')
+    expect(offered('never')).toContain('task_create')
   })
 })

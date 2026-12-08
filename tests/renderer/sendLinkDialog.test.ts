@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
- * Send link and Enter link (design 1b §5): in Let a device in, the host's link with its code and tries left, the
- * end after three wrong codes; in Use another computer, the joiner's paste, the consent with the destinations,
+ * Enter link (design 1b §5): in Use another computer, a sent link (kind 2) made before Let a device in stopped making
+ * them still works: the joiner's paste, the consent with the destinations,
  * "Also let" unticked and "Also share" under it, the six code boxes and the swapped-link text; the "Pairing didn't
  * finish" row; and a `mousse://` link that opened Mousse, with the profile choice when more than one profile has
  * networking on. The daemon is stubbed at `platformRequest`.
@@ -9,7 +9,6 @@
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -202,12 +201,30 @@ async function dialog(d: ReturnType<typeof daemon>, side: 'in' | 'out') {
   }
 }
 
+/** The "Also let <name> use this computer" switch. */
 const ALSO_LET = () =>
-  [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((box) =>
-    box.closest('label')?.textContent?.startsWith('Also let ')
+  [...document.querySelectorAll<HTMLElement>('[role="switch"]')].find((item) =>
+    document.getElementById(item.getAttribute('aria-labelledby') ?? '')?.textContent?.startsWith('Also let ')
   )
 
 describe('Let a device in while networking starts', () => {
+  it.each([true, false])('offers bot access after the QR pairing identifies a phone and saves %s', async (enabled) => {
+    const d = daemon()
+    const update = await dialog(d, 'in')
+    const approval = { request: 'one', invitation: 'inv1', name: 'Phone', device: '1234' }
+    await update({ approvals: [approval] })
+    await click(button('Allow'))
+    const joined: NetEngineDevice = { node: 'joined', name: 'Phone', shortId: '1234', state: 'connected', direction: 'in', online: false }
+    await update({ approvals: [], devices: [joined] })
+    expect(button('Use my bots on this phone')).toBeUndefined()
+    await update({ devices: [{ ...joined, deviceKind: 'phone', phoneBotsPending: true, phoneInvitation: 'inv1' }] })
+    const toggle = button('Use my bots on this phone')
+    expect(toggle?.getAttribute('aria-checked')).toBe('true')
+    if (!enabled) await click(toggle)
+    await click(button('Save'))
+    expect(d.called('netEngine.phoneBots.set')).toEqual([{ node: 'joined', yes: enabled }])
+  })
+
   it('waits with how far it is, no error, and shows the code once the helper runs', async () => {
     const d = daemon({ on: false, helper: { state: 'starting', step: 'launch' } })
     const update = await dialog(d, 'in')
@@ -220,53 +237,7 @@ describe('Let a device in while networking starts', () => {
 
     await update({ on: true, helper: { state: 'running' } })
     expect(d.called('netEngine.invite')).toEqual([{}])
-    expect(document.querySelector('[aria-label="Pairing QR code"]')).toBeTruthy()
-  })
-})
-
-describe('Send link (§5.1)', () => {
-  it('asks what the device may do first, then shows the link with Copy, the code apart from it, the tries left, and the end after three wrong codes', async () => {
-    const d = daemon()
-    const update = await dialog(d, 'in')
-    await click(button('Send a link with a code instead'))
-    // No Allow follows a link: the level is picked before the link exists, Work on threads first.
-    expect(text()).toContain('What can it do here?')
-    const radio = (label: string) =>
-      [...document.querySelectorAll<HTMLElement>('[role="radiogroup"][aria-label="Access"] [role="radio"]')].find(
-        (row) => row.querySelector('.engine-choice-label')?.textContent === label
-      )
-    expect(radio('Work on threads')?.getAttribute('aria-checked')).toBe('true')
-    expect(button('Customize')).toBeTruthy()
-    expect(d.called('netEngine.invite')).toEqual([{}])
-    await click(radio('View and chat'))
-    expect(button('Make link')?.classList.contains('ui-btn-primary')).toBe(true)
-    await click(button('Make link'))
-    // The dialog's own code first, then the link with its level.
-    const view = { kind: 'link', access: accessPreset('view').fields }
-    expect(d.called('netEngine.invite')).toEqual([{}, view])
     expect(field('Link').value).toBe(LINK)
-    expect(button('Copy link')).toBeTruthy()
-    expect(text()).toContain('123 456')
-    expect(text()).toContain('3 tries left')
-    expect(text()).toContain('Send the link in a chat. Read the code to them another way.')
-
-    // A wrong code: a new code and one try fewer.
-    await update({ links: [{ invitation: 'inv2', code: '654321', attemptsLeft: 2 }] })
-    expect(text()).toContain('654 321')
-    expect(text()).toContain('2 tries left')
-
-    await update({
-      links: [{ invitation: 'inv2', code: '654321', attemptsLeft: 0, ended: 'attempts_exhausted' }]
-    })
-    expect(text()).toContain('Three wrong codes. This link no longer works.')
-    await click(button('New link'))
-    expect(d.called('netEngine.invite')).toEqual([{}, view, view])
-  })
-
-  it('is offered only when the helper speaks Send link', async () => {
-    await dialog(daemon({ sendLink: undefined }), 'in')
-    expect(document.querySelector('[aria-label="Pairing QR code"]')).toBeTruthy()
-    expect(button('Send a link with a code instead')).toBeUndefined()
   })
 })
 
@@ -281,7 +252,7 @@ describe('Scan or paste a sent link (§5.3)', () => {
     await submit(field('Pairing link'))
     expect(text()).toContain('Use the computer in this link from here?')
     expect(text()).toContain('192.168.1.20:7443 (Same network), 100.101.7.2:7443 (Tailscale)')
-    expect(ALSO_LET()!.checked).toBe(false)
+    expect(ALSO_LET()!.getAttribute('aria-checked')).toBe('false')
     // One way: nothing of this computer's is offered to share.
     expect(text()).not.toContain('Internet 203.0.113.7:7443')
     await click(ALSO_LET())

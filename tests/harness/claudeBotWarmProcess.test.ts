@@ -15,6 +15,7 @@ import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionServ
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import type { NeutralTool } from '../../src/shared/harness/tools'
 import { FakeClaudeCli, resultFrame } from '../run/fakeClaudeCli'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const dirs: string[] = []
 const temp = (prefix: string) => {
@@ -51,7 +52,7 @@ function fixture(runAuth: () => Promise<string> = async () => JSON.stringify({ l
   /** A chat turn of the bot: `warm` is what `BotEngine.authorityFor` sets for the chat's own turns. */
   const lockedTurn = (options: { warm?: string; tools?: NeutralTool[]; systemPrompt?: string; commandsRefused?: string } = {}): ClaudeLockedTurn => {
     const controller = new AbortController()
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1',
       role: 'activation',
       permissions: { tools: options.tools ?? ['read'], appTools: [], mcp: [], skills: [], workspace: { roots: [root], access: 'write', scratch } },
@@ -65,11 +66,10 @@ function fixture(runAuth: () => Promise<string> = async () => JSON.stringify({ l
       authority: { ...authority, ...(warm ? { warm } : {}) },
       ownerEntry: true,
       cwd: root,
-      shellContained: false,
-      shellOpen: true,
+      // A refused command: the sandbox can't start here, so the gate refuses it.
+      commands: options.commandsRefused ? { kind: 'unavailable', refusal: options.commandsRefused } : { kind: 'open' },
       temps: [],
       systemPrompt: options.systemPrompt ?? 'You are a bot.',
-      ...(options.commandsRefused ? { commandsRefused: options.commandsRefused } : {}),
       ledger: { start: () => 'row', commit: () => undefined, failed: () => undefined }
     }
   }

@@ -97,6 +97,19 @@ const subItem = (label: string) => [...document.querySelectorAll<HTMLElement>('[
 const subTicked = (label: string) => subItem(label)?.getAttribute('aria-checked')
 
 describe('the sidebar filter', () => {
+  it('keeps the selected project visible when its checkout joins another project row', () => {
+    const here = projects[0]!
+    const there = { ...here, id: 'nod_mac:there', node: 'nod_mac', name: 'mousse on Mac' }
+    const remote = thread('nod_mac:t9', 'Remote work', { node: there.node, projectId: there.id })
+    show('threads', [threads[0]!, remote], [here, there])
+    act(() => useThreadFilterStore.getState().setProject(there.id))
+    expect(listed()).toEqual([remote.id])
+
+    act(() => useAppStore.setState({ projects: [here, { ...there, sameAs: here.id }] }))
+    expect(listed()).toEqual(expect.arrayContaining([threads[0]!.id, remote.id]))
+    expect(chips()).toEqual([here.name])
+  })
+
   it('typing narrows by title, project or bot; a suggested project becomes a chip below the field', () => {
     show()
     expect(listed()).toEqual(['t1', 't2'])
@@ -117,22 +130,27 @@ describe('the sidebar filter', () => {
     expect(listed()).toEqual(['t1', 't2'])
   })
 
-  it('typing also lists the threads whose messages hold it, as the service finds them', async () => {
-    const search = vi.fn(async (query: string) => ({
-      results: query === 'flaky retry'
-        ? [{ threadId: 't2', threadName: 'Appointment reminders', matchType: 'message', messageId: 'm1', snippet: 'a flaky retry' }]
-        : []
-    }))
+  it('typing also lists the threads whose messages hold it, on this computer and the others', async () => {
+    const remote = thread('mac:r1', 'Deploy notes', { node: 'mac' })
+    const hit = (threadId: string) => ({ threadId, threadName: '', matchType: 'message', messageId: 'm1', snippet: 'a flaky retry' })
+    // The other computers answer later than this one.
+    let answerOthers: (() => void) | undefined
+    const search = vi.fn(async (query: string, _limit: number, options: { others?: boolean }) => {
+      if (query !== 'flaky retry') return { results: [] }
+      if (options.others) await new Promise<void>((done) => { answerOthers = done })
+      return { results: [hit(options.others ? 'mac:r1' : 't2')] }
+    })
     ;(window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse.threads = { search }
-    show()
+    show('threads', [...threads, remote])
     type('flaky retry')
-    // Nothing has the words in its title; the message match arrives once typing pauses.
+    // Nothing has the words in its title; this computer's match arrives once typing pauses, without waiting for the others.
     expect(listed()).toEqual([])
     await act(async () => { await new Promise((done) => setTimeout(done, 400)) })
-    expect(search).toHaveBeenLastCalledWith('flaky retry', expect.any(Number), { perThread: true })
     expect(listed()).toEqual(['t2'])
+    await act(async () => { answerOthers?.() })
+    expect(listed().sort()).toEqual(['mac:r1', 't2'])
     type('')
-    expect(listed()).toEqual(['t1', 't2'])
+    expect(listed().sort()).toEqual(['mac:r1', 't1', 't2'])
   })
 
   it('Show lists bot threads, hidden ones too, and its chip puts My threads back', async () => {
@@ -213,7 +231,7 @@ describe('the sidebar filter', () => {
   it('a bot\'s See all opens the Threads tab on its threads; Archived opened there keeps the filter', async () => {
     show('projects')
     useThreadFilterStore.getState().toggleComputer('mac')
-    await act(async () => { await showBotThreads('b1') })
+    act(() => { showBotThreads('b1') })
     expect(useAppStore.getState().threadsSidebarView).toBe('threads')
     expect(chips()).toEqual(['alpha'])
     expect(listed().sort()).toEqual(['a1', 'a2'])

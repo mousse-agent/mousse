@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { heartbeatToleranceMs, MAX_STEER_SETTLE_MS, steerDelivery, steerReleaseWindow, steerStrategy, stopStrategy, type SteerTurnFacts } from '../../src/mms/run/CommandPolicy'
 import { ANTIGRAVITY_CAPABILITIES } from '../../src/mms/harness/acp/presets/antigravity'
 import { GENERIC_ACP_CAPS } from '../../src/mms/harness/acp/presets/generic'
-import { GROK_CAPS } from '../../src/mms/harness/acp/presets/grok'
 import { CODEX_CAPS } from '../../src/mms/harness/drivers/codex'
 import { CURSOR_CAPS } from '../../src/mms/harness/drivers/cursor'
 import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
@@ -140,12 +139,10 @@ describe('steerDelivery (docs/design/steer-and-interruptions.md §2.2)', () => {
 })
 
 describe('steerReleaseWindow (§2.3.2, §6 pass rule)', () => {
-  it('each start provider uses its own measured window: Codex 232 ms, Grok 100 ms, best effort unless the instance asks for strict', () => {
+  it('each start provider uses its own measured window (Codex 232 ms), best effort unless the instance asks for strict', () => {
     expect(steerReleaseWindow(CODEX_CAPS, undefined)).toEqual({ strict: false, settleMs: 232 })
     expect(steerReleaseWindow(CODEX_CAPS, 'best_effort')).toEqual({ strict: false, settleMs: 232 })
     expect(steerReleaseWindow(CODEX_CAPS, 'strict')).toEqual({ strict: true, settleMs: 232 })
-    expect(steerReleaseWindow(GROK_CAPS, undefined)).toEqual({ strict: false, settleMs: 100 })
-    expect(steerReleaseWindow(GROK_CAPS, 'strict')).toEqual({ strict: true, settleMs: 100 })
   })
 
   it('a start provider whose gap was never measured is strict whatever the setting, with the window at the 1 s cap', () => {

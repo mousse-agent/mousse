@@ -46,8 +46,17 @@ import {
 } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { fixture, resources } from '../hub/fixture'
+import { remoteBotMethods } from '../../../../src/mms/bridge/remote/RemoteBots'
+import { botFixture, createBot, type BotFixture } from '../../../bots/botFixture'
 
 export const COMPUTER: NodeCapability[] = ['read', 'chat', 'write', 'settings']
+
+/** A throwaway folder for values sent a part at a time, removed with the fixture. */
+function stagingFolder(): string {
+  const path = mkdtempSync(join(tmpdir(), 'routed-staging-'))
+  resources.push(() => rmSync(path, { recursive: true, force: true }))
+  return path
+}
 
 /** A throwaway Git repository with one commit, removed with the fixture. */
 export function repo(): string {
@@ -143,6 +152,13 @@ export interface RoutedOwnerOptions {
         isSubscribed?: (stream: StreamId, holder?: string) => boolean
       }
   clock?: Clock
+  /**
+   * Offers the owner's personal bots to the other computer (`remoteBotMethods`), one bot made, with a message's files
+   * held in `staging` (`sends`). `reaches` says whether the other computer reaches that bot now (default yes).
+   */
+  bots?: { reaches?: () => boolean }
+  /** The threads' browsers the `browser.view.*` rows reach (`RemoteThreadBrowsers`). */
+  threadBrowsers?: ConstructorParameters<typeof OwnerRoutes>[0]['threadBrowsers']
   /** What the owner's terminals are told about the devices: whether one is connected, its name, a first terminal. */
   terminals?: {
     connected?: (node: NodeId) => boolean
@@ -163,6 +179,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
   const policy = new SqliteNodePolicy(f.targetDb, systemClock)
   const audit = new SqliteBridgeAudit(f.targetDb, systemClock)
   if (options.maxMode) policy.set(f.callerNode, { maxPermissionMode: options.maxMode })
+  const folder = options.staging ? stagingFolder() : undefined
   const staging = options.staging
     ? new RoutedStaging({
         db: f.targetDb,
@@ -170,7 +187,8 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
         store: f.targetStore,
         clock,
         limits: options.staging,
-        readInput: (ref, context) => f.targetArtifacts.input(ref, context, 'routed.stage')
+        readInput: (ref, context) => f.targetArtifacts.input(ref, context, 'routed.stage'),
+        folder: folder!
       })
     : undefined
   // The display adapter the owner's private streams run on, as the Bridge service builds it.
@@ -191,6 +209,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
       // As the Bridge service: a private stream's key goes to its own sources, any other id is a thread's.
       source: {
         snapshot: (key) => (isPrivateKey(key) ? sources.snapshot(key) : shared.snapshot(key)),
+        warm: (key) => (isPrivateKey(key) ? sources.warm(key) : shared.warm(key)),
         onThread: (key, listener, onError) =>
           isPrivateKey(key)
             ? sources.onThread(key, listener, onError)
@@ -209,6 +228,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
     audit,
     clock,
     track: (work) => work,
+    ...(options.threadBrowsers ? { threadBrowsers: options.threadBrowsers } : {}),
     ...(options.terminals
       ? {
           connected: options.terminals.connected,
@@ -234,6 +254,19 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
       : {})
   })
   routes.register()
+  let bots: { f: BotFixture; botId: string } | undefined
+  if (options.bots) {
+    const owned = botFixture()
+    resources.push(() => owned.close())
+    const reaches = options.bots.reaches ?? (() => true)
+    for (const method of remoteBotMethods({
+      bots: () => owned.bots.service,
+      ...(staging ? { sends: staging } : {}),
+      reach: { level: () => 'use', canReach: () => reaches() }
+    }))
+      f.targetRpc.register(method)
+    bots = { f: owned, botId: (await createBot(owned, { name: 'Penny', reply: 'Hello.' })).botId }
+  }
   await f.connect()
 
   const raw = async (
@@ -326,6 +359,8 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
     policy,
     audit,
     staging,
+    /** Where `staging` keeps values sent a part at a time, for a second `RoutedStaging` that stands for a restart. */
+    stagingFolder: folder,
     adapter,
     raw,
     call,
@@ -334,6 +369,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
     thread,
     stage,
     upload,
-    fetchPage
+    fetchPage,
+    bots
   }
 }

@@ -172,7 +172,7 @@ function botRows(message: ChatMessage, ref: BotThreadRef, maskArguments = false,
 /**
  * The refs of `BotStore.captureThreads()` rows: a run's thread is its activation's; a home or
  * context thread serves many activations, so its new rows belong to the latest dispatch that ran
- * there (a consult inside a chat is the chat's). Without one, the home thread is the chat and a
+ * there (a consult inside a chat is the chat's). Without one, the home and notices threads are the chat and a
  * context thread a run.
  */
 export function botThreadsForCatchUp(threads: ReadonlyArray<{ threadId: string; botId: string; role: string; activationId: string | null; lastActivation?: { id: string; lane: BotLane } | null }>): BotThreadRef[] {
@@ -180,7 +180,7 @@ export function botThreadsForCatchUp(threads: ReadonlyArray<{ threadId: string; 
     if (thread.role === 'activation' && thread.activationId) return { botId: thread.botId, threadId: thread.threadId, lane: 'run', activationId: thread.activationId }
     const last = thread.lastActivation
     if (last) return { botId: thread.botId, threadId: thread.threadId, lane: last.lane, activationId: last.id }
-    return { botId: thread.botId, threadId: thread.threadId, lane: thread.role === 'home' ? 'chat' : 'run', activationId: thread.activationId }
+    return { botId: thread.botId, threadId: thread.threadId, lane: thread.role === 'home' || thread.role === 'notices' ? 'chat' : 'run', activationId: thread.activationId }
   })
 }
 

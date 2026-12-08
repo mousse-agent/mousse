@@ -19,10 +19,12 @@ export async function runAgents(args: ParsedArgs): Promise<void> {
   try {
     switch (subcommand) {
       case 'list': {
-        const threads = await client.request<{ threads: { id: string; archivedAt?: string }[] }>(
-          'threads.list'
-        )
-        const openThreads = threads.threads.filter((thread) => !thread.archivedAt)
+        // A named thread needs no thread list (a large read with many threads).
+        const openThreads = globals.sessionId
+          ? []
+          : (await client.request<{ threads: { id: string; archivedAt?: string }[] }>('threads.list')).threads.filter(
+              (thread) => !thread.archivedAt
+            )
         const threadId = globals.sessionId ?? (openThreads.length === 1 ? openThreads[0].id : undefined)
         if (!threadId) {
           if (openThreads.length > 1) exitWithError('agents list requires --session when multiple threads are open.', globals.mode)

@@ -3,11 +3,11 @@ import { create } from 'zustand'
 import { describeStatus, type InstanceSnapshot, type ProviderSnapshotsEvent, type StatusDescription } from '../../shared/harness/status'
 import type { HarnessCaps, HarnessDriverKind, ProviderOperationEvent, ProviderOperationStarted, ProviderScope, SignInPrompt } from '../../shared/harness/types'
 import type { PermissionLimits } from '../../shared/permissionMode'
-import { legacyProviderForInstance } from '../../shared/providerInstances'
+import { legacyProviderForInstance, listingKey } from '../../shared/providerInstances'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 import { useAppStore } from '../stores/appStore'
 import { ipcErrorLine } from './errorText'
-import { syncInstanceIcons } from './providerIcons'
+import { providerIconKey, syncInstanceIcons } from './providerIcons'
 import { isApiInstance } from '../components/providers/providerView'
 import { onRemoteOperationStarted, providersApi, readRemoteProviderEvents, startedRemotely } from './providersComputer'
 
@@ -126,19 +126,30 @@ export const REMOTE_EVENTS_ACTIVE_MS = 1_000
 /** How long an event of an operation whose start has not answered yet waits for it. */
 const REMOTE_EARLY_MS = 10_000
 
-/** Events of operations on another computer that arrived before the call that started them answered, by id. */
-const earlyRemote = new Map<string, { node: string; at: number; events: ProviderOperationEvent[] }>()
+/** Events of operations on another computer that arrived before the call that started them answered, by id, with their entry numbers. */
+const earlyRemote = new Map<string, { node: string; at: number; events: Array<{ seq: number; event: ProviderOperationEvent }> }>()
 
 /**
  * Keeps Settings → Providers of another computer current while it is on screen: asks that computer with
  * `providers.events` what happened to the operations this window started there and whether its entries changed.
  * An operation this window did not start is never applied, so nothing of an earlier page comes back. Ends with the
- * returned function, or when the window binds another profile.
+ * returned function, or when the window binds another profile. `onFirstRead` is called once the first read is answered
+ * (or failed): an operation started from then on is followed from its first event.
  */
-export function followRemoteProviders(node: string): () => void {
+export function followRemoteProviders(node: string, onFirstRead?: () => void): () => void {
   const binding = currentProfileBinding()
   let stopped = false
   let cursor: number | undefined
+  /**
+   * What this window applied of the operations it started there, by operation (the last entry number): sent with the
+   * next read so that computer forgets them. Other windows of this computer read the same entries; only this one
+   * acknowledges its own operations, so a read of theirs never takes a prompt or outcome from this one.
+   */
+  const applied = new Map<string, number>()
+  const apply = (event: ProviderOperationEvent, seq: number) => {
+    applyOperationEvent(event, node)
+    applied.set(event.operationId, Math.max(seq, applied.get(event.operationId) ?? 0))
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
   let reload: ReturnType<typeof setTimeout> | undefined
   const running = () => {
@@ -156,8 +167,11 @@ export function followRemoteProviders(node: string): () => void {
     if (stopped) return
     if (!isCurrentProfileBinding(binding)) return stop()
     try {
-      const reply = await readRemoteProviderEvents(node, cursor)
+      const ack = Object.fromEntries(applied)
+      const reply = await readRemoteProviderEvents(node, cursor, ack)
       if (stopped || !isCurrentProfileBinding(binding)) return
+      // Acknowledged: forgotten there. A reply that never arrived acknowledges nothing, and the next read sends it again.
+      for (const [operationId, seq] of Object.entries(ack)) if (applied.get(operationId) === seq) applied.delete(operationId)
       cursor = reply.cursor
       for (const entry of reply.events) {
         if (entry.kind === 'changed') {
@@ -165,12 +179,16 @@ export function followRemoteProviders(node: string): () => void {
             reload = undefined
             if (!stopped) void loadProviderSnapshots(DEVICE_SCOPE, node)
           }, LISTING_RELOAD_DELAY_MS)
-        } else if (startedRemotely(node, entry.event.operationId)) applyOperationEvent(entry.event, node)
-        else holdEarly(node, entry.event)
+        } else if (startedRemotely(node, entry.event.operationId)) apply(entry.event, entry.seq)
+        else holdEarly(node, entry.event, entry.seq)
       }
     } catch {
       // That computer does not answer now: the next round asks again.
     }
+    // The first read is where following starts: an operation started after it is followed from its first event.
+    const first = onFirstRead
+    onFirstRead = undefined
+    first?.()
     schedule(running() ? REMOTE_EVENTS_ACTIVE_MS : REMOTE_EVENTS_IDLE_MS)
   }
   // An operation that just started here: its early events apply, and the next round comes soon.
@@ -178,7 +196,7 @@ export function followRemoteProviders(node: string): () => void {
     if (startedNode !== node || stopped) return
     const held = earlyRemote.get(operationId)
     earlyRemote.delete(operationId)
-    if (held && held.node === node) for (const event of held.events) applyOperationEvent(event, node)
+    if (held && held.node === node) for (const { seq, event } of held.events) apply(event, seq)
     if (cursor !== undefined) schedule(REMOTE_EVENTS_ACTIVE_MS)
   })
   const stop = () => {
@@ -192,11 +210,11 @@ export function followRemoteProviders(node: string): () => void {
   return stop
 }
 
-function holdEarly(node: string, event: ProviderOperationEvent): void {
+function holdEarly(node: string, event: ProviderOperationEvent, seq: number): void {
   const now = Date.now()
   for (const [id, held] of earlyRemote) if (held.at + REMOTE_EARLY_MS <= now) earlyRemote.delete(id)
   const held = earlyRemote.get(event.operationId) ?? { node, at: now, events: [] }
-  held.events.push(event)
+  held.events.push({ seq, event })
   earlyRemote.set(event.operationId, held)
 }
 
@@ -590,20 +608,21 @@ export interface ProviderSnapshotsView {
 
 /**
  * The snapshots of `scope`, or with `node` that computer's own list, loaded on first use and kept current by pushed
- * changes (another computer's by its notices).
+ * changes (another computer's by its notices). With `load` false nothing is read: a list already read is returned.
  */
-export function useProviderSnapshots(scope: ProviderScope, node?: string): ProviderSnapshotsView {
+export function useProviderSnapshots(scope: ProviderScope, node?: string, load = true): ProviderSnapshotsView {
   const profileId = useAppStore((state) => state.profileId)
   const key = keyOf(scope, node)
   const state = useProviderSnapshotsStore((store) => (store.profileId === profileId ? store.scopes[key] : undefined))
   const projectId = scope.kind === 'project' ? scope.projectId : undefined
   const reload = useCallback(() => loadProviderSnapshots(node ? DEVICE_SCOPE : projectScope(projectId), node), [projectId, node])
   useEffect(() => {
+    if (!load) return
     ensureProfile(profileId)
     ensureListening()
     const current = useProviderSnapshotsStore.getState().scopes[key]
     if (!current?.snapshots && !current?.loading) void reload()
-  }, [profileId, key, reload])
+  }, [profileId, key, reload, load])
   return { snapshots: state?.snapshots, error: state?.error, loading: state?.loading ?? true, reload }
 }
 
@@ -803,7 +822,7 @@ export function pickerIdFor(selection: { instanceId?: string; llmProvider: strin
     const byInstance = providers.find((provider) => provider.instanceId === selection.instanceId)
     if (byInstance) return byInstance.id
   }
-  return selection.llmProvider
+  return selection.llmProvider || selection.instanceId || ''
 }
 
 /** A model the composer can start on, in the shape `threads.setModel` takes. */
@@ -876,6 +895,17 @@ export function composerSelection<T extends PickerSelection>(input: {
   return auto ?? (input.profileDefault.model ? input.profileDefault : undefined)
 }
 
+/** Another computer's thread model, or the default its own picker offers. */
+export function remoteComposerSelection<T extends PickerSelection>(
+  threadModel: T | undefined,
+  remoteDefault: { instanceId?: string; llmProvider?: string; model: string; effort?: string } | null | undefined,
+  providers: readonly PickerProvider[]
+): T | (PickerSelection & { effort?: string }) | undefined {
+  if (threadModel) return threadModel
+  const known = remoteDefault && { ...remoteDefault, llmProvider: remoteDefault.llmProvider ?? '' }
+  return known && pickerOffers(known, providers) ? known : fallbackModel(providers)
+}
+
 /** Model ids hidden or starred per instance, from device snapshots (prefs are not per project). */
 export function modelPrefsByInstance(snapshots: readonly InstanceSnapshot[] | undefined): Map<string, { hidden: Set<string>; favorites: Set<string> }> {
   const prefs = new Map<string, { hidden: Set<string>; favorites: Set<string> }>()
@@ -918,4 +948,71 @@ export function instanceBadges(entries: ReadonlyArray<{ key: string; iconKey: st
     if (badge) badges.set(entry.key, badge)
   }
   return badges
+}
+
+/**
+ * Instance badges for a picker's provider list, keyed by `listingKey`: matches `ModelFamilyMenu`
+ * so the closed model button shows the same badge as the open menu's rail and rows.
+ */
+export function providerInstanceBadges(
+  providers: ReadonlyArray<{ id: string; instanceId?: string; label: string; models?: readonly unknown[] }>
+): Map<string, string> {
+  const unique = new Map<string, { key: string; iconKey: string; label: string }>()
+  for (const provider of providers) {
+    if (provider.models && provider.models.length === 0) continue
+    const key = listingKey(provider)
+    if (!unique.has(key)) unique.set(key, { key, iconKey: providerIconKey(provider.id), label: provider.label })
+  }
+  return instanceBadges([...unique.values()])
+}
+
+/** Label and optional logo-corner badge for an instance, as sidebar rows and hover cards show it. */
+export interface SnapshotInstanceInfo {
+  label: string
+  badge?: string
+}
+
+const snapshotInstanceInfoMade = new WeakMap<readonly InstanceSnapshot[], Map<string, SnapshotInstanceInfo>>()
+
+function isPickerVisibleSnapshot(snapshot: InstanceSnapshot): boolean {
+  if (!snapshot.enabled.effective || snapshot.config?.profile === 'locked') return false
+  const hasVisibleModels = snapshot.models.entries.some((model) => !model.hidden)
+  if (!hasVisibleModels) return false
+  if (snapshot.builtIn && !isApiInstance(snapshot) && snapshot.auth.state === 'signed_out') return false
+  return true
+}
+
+/**
+ * Instance badges and display names computed from snapshots in picker order: active picker entries
+ * come first so their badges match `ModelFamilyMenu`, followed by other non-locked entries so older
+ * threads on a disabled second account still keep their badge. Indexed by `instanceId` and, for
+ * built-in instances, also by their picker/legacy provider id.
+ */
+export function snapshotInstanceInfo(snapshots: readonly InstanceSnapshot[] | undefined): Map<string, SnapshotInstanceInfo> {
+  if (!snapshots || snapshots.length === 0) return new Map()
+  const cached = snapshotInstanceInfoMade.get(snapshots)
+  if (cached) return cached
+  const sorted = sortInstances(snapshots).filter((snapshot) => snapshot.config?.profile !== 'locked')
+  const active = sorted.filter(isPickerVisibleSnapshot)
+  const rest = sorted.filter((snapshot) => !isPickerVisibleSnapshot(snapshot))
+  const ordered = [...active, ...rest]
+  const badges = instanceBadges(
+    ordered.map((snapshot) => ({
+      key: snapshot.instanceId,
+      iconKey: providerIconKey(pickerIdOf(snapshot)),
+      label: snapshot.displayName
+    }))
+  )
+  const info = new Map<string, SnapshotInstanceInfo>()
+  for (const snapshot of ordered) {
+    const badge = badges.get(snapshot.instanceId)
+    const entry: SnapshotInstanceInfo = badge ? { label: snapshot.displayName, badge } : { label: snapshot.displayName }
+    info.set(snapshot.instanceId, entry)
+    if (snapshot.builtIn) {
+      const legacyId = pickerIdOf(snapshot)
+      if (!info.has(legacyId)) info.set(legacyId, entry)
+    }
+  }
+  snapshotInstanceInfoMade.set(snapshots, info)
+  return info
 }

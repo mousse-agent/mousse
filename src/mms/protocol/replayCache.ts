@@ -8,7 +8,7 @@ import { SHARED_READ_METHODS } from './client'
 import type { ProtocolResponse } from './types'
 
 /** Local reads that are neither routed reads nor shared by the client, but only return state. */
-const LOCAL_READ_METHODS = ['health'] as const
+const LOCAL_READ_METHODS = ['health', 'meetings.audio.read', 'meetings.get', 'meetings.list'] as const
 
 /**
  * Methods whose answer is not kept for a repeated id. Everything else is kept, so a new method that

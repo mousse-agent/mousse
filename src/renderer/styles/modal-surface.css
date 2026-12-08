@@ -1,0 +1,78 @@
+/* The modal surface: the one look for every modal, taken from the search palette. Raised material with the
+   specular top light (the shared ring in specular.css), the top glint and sheen, the menu drop shadow, over the
+   dialogs' dim and blur (--ui-dialog-*). It opens with a quick fade and a slight rise and closes with a shorter
+   fade; both follow Animation speed and reduced motion (--ui-motion-scale).
+
+   Use: `.ui-modal-overlay` on the full-window layer (`.is-closing` on it plays the close) and `.ui-modal-surface` on
+   the panel; ui/Modal sets both. Each dialog keeps only its own place and size (where the overlay puts it, its width,
+   whether it scrolls) and its inner padding, never a fill, border, radius or shadow of its own. The rules start at
+   `html` so a dialog's own stylesheet, loaded later with its screen, can't win over them. */
+
+html .ui-modal-overlay {
+  background: var(--ui-dialog-dim);
+  backdrop-filter: var(--ui-dialog-blur);
+  -webkit-backdrop-filter: var(--ui-dialog-blur);
+  animation: ui-modal-dim-in calc(140ms * var(--ui-motion-scale)) ease-out both;
+}
+
+html .ui-modal-surface {
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 16px;
+  /* A sheen falling from the top, and a hairline glint on the upper edge that fades out before the corners;
+     padding-box keeps that line inside the border. */
+  background-color: var(--ui-raised);
+  background-image:
+    linear-gradient(90deg, transparent, var(--ui-glint), transparent),
+    var(--ui-sheen);
+  background-size: 46% 1px, 100% 100%;
+  background-repeat: no-repeat;
+  background-position: 50% 0, center top;
+  background-origin: padding-box;
+  background-clip: padding-box;
+  box-shadow: var(--ui-specular), var(--ui-menu-drop);
+  color: var(--text-primary);
+  transform-origin: 50% 0;
+  animation: ui-modal-in calc(140ms * var(--ui-motion-scale)) cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+/* Mousse Dark: one near-black surface with the shared accent tint (--ui-lift, polish.css), its light stretched over
+   the whole panel so a header never reads as a lighter band. */
+html[data-theme='blacksphere-plus'] .ui-modal-surface {
+  background-color: color-mix(in srgb, var(--ui-lift) 5.5%, var(--surface-base));
+  --ui-glint: color-mix(in srgb, var(--ui-lift) 32%, transparent);
+  --ui-sheen: radial-gradient(150% 130% at 50% -25%, color-mix(in srgb, var(--ui-lift) 6%, transparent) 0%, color-mix(in srgb, var(--ui-lift) 2%, transparent) 55%, transparent 100%);
+}
+
+/* The close fades one layer, the overlay, and the panel fades with it; the panel itself only settles back in scale.
+   The blur drops as the close starts: a full-window backdrop-filter under a changing opacity is drawn again on every
+   frame, which left the fade one or two frames. The curve is an ease-out (as in collapse.css): an ease-in held the
+   panel almost unchanged until its last frames. */
+html .ui-modal-overlay.is-closing {
+  pointer-events: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  animation: ui-modal-dim-out calc(120ms * var(--ui-motion-scale)) cubic-bezier(0.5, 1, 0.89, 1) both;
+}
+
+html .ui-modal-overlay.is-closing .ui-modal-surface {
+  animation: ui-modal-out calc(120ms * var(--ui-motion-scale)) cubic-bezier(0.5, 1, 0.89, 1) both;
+}
+
+@keyframes ui-modal-dim-in {
+  from { opacity: 0; }
+}
+
+@keyframes ui-modal-dim-out {
+  to { opacity: 0; }
+}
+
+@keyframes ui-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+@keyframes ui-modal-out {
+  to { transform: scale(0.985); }
+}

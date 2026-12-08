@@ -233,8 +233,8 @@ export class TurnFrames {
     return this.text.length === this.segmentStart
   }
 
-  observe(message: SDKMessage): void {
-    this.metrics.observe(message)
+  observe(message: SDKMessage, measure = true): void {
+    if (measure) this.metrics.observe(message)
     observeRateLimit(message, this.rateLimits)
     this.sessionId = message.session_id || this.sessionId
     // The message being written ended (an aborted result, after a steer's cut) or the next one starts. A result that ends

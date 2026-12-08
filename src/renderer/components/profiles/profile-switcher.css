@@ -77,7 +77,7 @@
   padding: 6px;
   border: 1px solid var(--border);
   border-radius: var(--ui-menu-radius);
-  background: var(--surface-soft);
+  background: var(--ui-raised);
   box-shadow: var(--ui-specular), var(--ui-menu-drop);
   color: var(--text-primary);
   font-size: 13px;
@@ -172,7 +172,7 @@
   padding: 4px;
   border: 1px solid var(--border);
   border-radius: var(--ui-menu-radius);
-  background: var(--surface-soft);
+  background: var(--ui-raised);
   box-shadow: var(--ui-specular), var(--ui-menu-drop);
   color: var(--text-primary);
   font-size: 13px;

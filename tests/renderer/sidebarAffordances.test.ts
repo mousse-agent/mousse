@@ -16,6 +16,7 @@ import type { GitHeadsRequest, GitHeadsResult, Project, Thread } from '../../src
 const actions = vi.hoisted(() => ({
   selectThread: vi.fn(async () => undefined),
   createAndSelectThread: vi.fn(async () => undefined),
+  createAndSelectNoProjectThread: vi.fn(async () => undefined),
   createAndSelectProjectThread: vi.fn(async () => undefined),
 }))
 vi.mock('../../src/renderer/lib/threadActions', () => actions)
@@ -30,6 +31,8 @@ vi.mock('../../src/renderer/components/chats/ChatsSidebar', () => ({ ChatsSideba
 const { ThreadsSidebar } = await import('../../src/renderer/components/ThreadsSidebar')
 const { ToastHost, dismissToast } = await import('../../src/renderer/components/ui/Toast')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { useThreadFilterStore } = await import('../../src/renderer/stores/threadFilterStore')
+const { useSidebarOpenStore } = await import('../../src/renderer/lib/sidebarOpen')
 const { useSidebarShowMoreStore } = await import('../../src/renderer/lib/sidebarShowMore')
 const { hasMoreBelow, revealDelta } = await import('../../src/renderer/lib/sidebarScroll')
 const { startRenderCounts, stopRenderCounts } = await import('../../src/renderer/chat/components/agent-elements/render-counts')
@@ -61,7 +64,7 @@ function preload(): unknown {
   })
 }
 
-const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'sidebarMode', 'composerDrafts'] as const
+const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'sidebarMode', 'composerDrafts', 'composerWorkspaceDrafts'] as const
 const appInitial = useAppStore.getInitialState()
 const appOriginal = Object.fromEntries(appKeys.map((key) => [key, appInitial[key]]))
 
@@ -76,12 +79,14 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  useSidebarOpenStore.setState({ groups: new Set(), archived: false })
   act(() => root.unmount())
   host.remove()
   act(() => dismissToast())
   document.body.innerHTML = ''
   useAppStore.setState(appOriginal)
   Object.assign(appInitial, appOriginal)
+  useThreadFilterStore.setState(useThreadFilterStore.getInitialState(), true)
   // Show more outlives a sidebar mount; one test's expanded project must not open the next test's.
   useSidebarShowMoreStore.setState({ groups: new Set() })
   vi.clearAllMocks()
@@ -127,13 +132,15 @@ describe('starting work', () => {
     expect(host.querySelector('[role="tree"]')).toBeNull()
   })
 
-  it('gives each project one "New thread" button and moves the pull request start into its menu', () => {
+  it('gives each project one "New thread" button and offers the pull request start under Git', () => {
     show([thread('a', 'Fix tests')])
     click(byLabel('New thread in Mousse')!)
     expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith('p1')
     expect(byLabel('New thread from a pull request')).toBeNull()
 
     click(byLabel('More actions for Mousse')!)
+    expect(menuItem('New thread from a pull request')).toBeUndefined()
+    click(menuItem('Git'))
     click(menuItem('New thread from a pull request'))
     expect(document.querySelector('[data-testid="pr-dialog"]')?.textContent).toBe('Mousse')
   })
@@ -143,7 +150,8 @@ describe('starting work', () => {
     const group = host.querySelector('.threads-sidebar-other-threads')!
     expect(group.querySelector('[aria-haspopup="menu"]')).toBeNull()
     click(group.querySelector('.threads-sidebar-project-row button[aria-label="New thread"]')!)
-    expect(actions.createAndSelectThread).toHaveBeenCalledTimes(1)
+    expect(actions.createAndSelectNoProjectThread).toHaveBeenCalledTimes(1)
+    expect(actions.createAndSelectThread).not.toHaveBeenCalled()
     expect(actions.createAndSelectProjectThread).not.toHaveBeenCalled()
   })
 
@@ -152,6 +160,40 @@ describe('starting work', () => {
     click(byLabel('More actions for Mousse')!)
     click(menuItem('New thread'))
     expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith('p1')
+  })
+})
+
+describe('a project whose folder is gone', () => {
+  const missing = (over: Partial<Project> = {}): Project => ({ ...project('p1', 'Mousse'), folderMissing: true, ...over })
+  const group = () => projectRow().closest<HTMLElement>('.threads-sidebar-project')!
+
+  it('says so in its tooltip, dims the group, and keeps its threads and New thread', () => {
+    show([thread('a', 'Fix tests')], { projects: [missing()] })
+    expect(projectRow().title).toBe('Folder not found · Mousse · /p/Mousse')
+    expect(projectRow().getAttribute('aria-description')).toMatch(/^Folder not found · /)
+    expect(group().hasAttribute('data-folder-missing')).toBe(true)
+    click(projectRow())
+    expect(row('a')).not.toBeNull()
+    click(byLabel('New thread in Mousse')!)
+    expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith('p1')
+  })
+
+  it('marks its threads in the list view too', async () => {
+    show([thread('a', 'Fix tests'), thread('b', 'Loose', { projectId: undefined })], { projects: [missing()], view: 'threads' })
+    const card = (id: string) => row(id).querySelector<HTMLElement>('.threads-sidebar-card-meta')!
+    expect(card('a').querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Folder not found')
+    expect(card('a').querySelector<HTMLElement>('.threads-sidebar-card-project')!.title).toBe('Folder not found · Mousse')
+    expect(card('b').querySelector('[aria-label="Folder not found"]')).toBeNull()
+  })
+
+  it('is not marked while one computer of the group still has the folder', () => {
+    const here = project('p1', 'Mousse')
+    const there = missing({ id: 'n1:p1', node: 'n1', sameAs: 'p1' })
+    show([thread('a', 'Fix tests')], { projects: [here, there] })
+    // One group, holding both computers' checkouts.
+    expect(host.querySelectorAll('.threads-sidebar-project:not(.threads-sidebar-other-threads)')).toHaveLength(1)
+    expect(projectRow().title).not.toMatch(/Folder not found/)
+    expect(group().hasAttribute('data-folder-missing')).toBe(false)
   })
 })
 
@@ -250,8 +292,8 @@ describe('the footer', () => {
     expect(host.querySelector<HTMLElement>('.threads-sidebar-footer')!.style.getPropertyValue('--threads-sidebar-archived-head')).toMatch(/px$/)
   })
 
-  // Scrolling, kept focus and the last row's menu need layout: archived-list-electron.test.ts.
-  it('builds no archived card while Archived is closed, and opens hundreds with only the first cards drawn', async () => {
+  // Visible-row windowing, scrolling, kept focus and the last row's menu need layout: archived-list-electron.test.ts.
+  it('builds no archived card while Archived is closed, and Delete all archived still acts on the whole list', async () => {
     const archived = Array.from({ length: 300 }, (_, index) => thread(`old-${index}`, `Old ${index}`, { archivedAt: at }))
     const counts = startRenderCounts()
     try {
@@ -259,16 +301,51 @@ describe('the footer', () => {
       // Another sidebar update while closed builds none either.
       act(() => useAppStore.setState({ threadActivity: {} }))
       expect(Object.keys(counts).filter((name) => name.startsWith('SidebarRow:old-'))).toEqual([])
+      expect(host.querySelectorAll('.threads-sidebar-archived-list [data-thread-id]')).toHaveLength(0)
       expect(host.querySelector('.threads-sidebar-archived-count')?.textContent).toBe('300')
+      // The menu of a mounted row still acts on all 300 archived threads, not only the visible slice.
       click(host.querySelector('.threads-sidebar-section-archived .threads-sidebar-heading-toggle')!)
-      const drawn = host.querySelectorAll('.threads-sidebar-archived-list [data-thread-id]')
-      expect(drawn.length).toBeGreaterThan(0)
-      expect(drawn.length).toBeLessThanOrEqual(ARCHIVED_FIRST_ROWS)
-      // The menu of a drawn row still acts on the whole list.
       click(byLabel('More actions for Old 0')!)
       click(menuItem('Delete all archived…'))
       await flush()
       expect(document.querySelector('[role="dialog"], [role="alertdialog"]')?.textContent).toContain('Delete 300 archived threads?')
+    } finally {
+      stopRenderCounts()
+    }
+  })
+})
+
+describe('a long list', () => {
+  it('draws only the first cards of the Threads tab, and the open thread\'s wherever it is', () => {
+    const threads = many(80)
+    show(threads, { view: 'threads', active: 't80' })
+    const cards = host.querySelectorAll('.threads-sidebar-feed-list [data-thread-id]')
+    expect(cards.length).toBeLessThanOrEqual(ARCHIVED_FIRST_ROWS + 1)
+    expect(host.querySelector('.threads-sidebar-feed-list [data-thread-id="t80"]')).not.toBeNull()
+  })
+
+  it('redraws only the changed thread\'s row when the whole list is read or pushed again', () => {
+    show(many(40), { view: 'threads', active: 't1' })
+    const counts = startRenderCounts()
+    try {
+      // The service's list comes as new objects for every thread; only t10 changed.
+      const again = useAppStore.getState().threads.map((entry) => (entry.id === 't10' ? { ...entry, name: 'Renamed' } : structuredClone(entry)))
+      act(() => useAppStore.getState().setThreads(again))
+      expect(Object.keys(counts).filter((name) => name.startsWith('SidebarRow:')).sort()).toEqual(['SidebarRow:t10'])
+      expect(row('t10').textContent).toContain('Renamed')
+    } finally {
+      stopRenderCounts()
+    }
+  })
+
+  it('redraws only the rows whose thread is opened or left when another thread opens', () => {
+    show(many(40), { view: 'threads', active: 't1' })
+    const counts = startRenderCounts()
+    try {
+      // t10 sorts second (by id) in both lists, so opening it reveals nothing new.
+      act(() => useAppStore.setState({ activeThreadId: 't10' }))
+      const redrawn = new Set(Object.keys(counts).filter((name) => name.startsWith('SidebarRow:')))
+      expect([...redrawn].sort()).toEqual(['SidebarRow:t1', 'SidebarRow:t10'])
     } finally {
       stopRenderCounts()
     }
@@ -373,36 +450,21 @@ describe('the open thread', () => {
 })
 
 describe('row marks', () => {
-  it("names every card's branch: its own worktree's, with the branch icon, else its project folder's; none without Git", async () => {
-    const status = vi.fn()
+  it('a card never names its branch, so one with nothing else for its lower line has none', async () => {
     const heads = vi.fn(async (_request: GitHeadsRequest): Promise<GitHeadsResult> => ({
-      projects: { repo: { repo: true, branch: 'main' }, plain: { repo: false, branch: null } },
-      threads: {
-        own: { own: true, branch: 'mousse/fix-parser', generation: 0, lifecycle: 'ready' },
-        unmade: { project: true }
-      }
+      projects: { repo: { repo: true, branch: 'main' } },
+      threads: { own: { own: true, branch: 'mousse/fix-parser', generation: 0, lifecycle: 'ready' } }
     }))
-    Object.assign((window as unknown as { mousse: Record<string, unknown> }).mousse, { git: { heads, status } })
+    Object.assign((window as unknown as { mousse: Record<string, unknown> }).mousse, { git: { heads, status: vi.fn() } })
     const settle = () => act(async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0)) })
-    const card = (id: string) => host.querySelector(`.threads-sidebar-card[data-thread-id="${id}"] .threads-sidebar-card-sub`)
     show([
       thread('own', 'Fix parser', { projectId: 'repo', worktreeEnabled: true }),
-      thread('folder', 'Docs', { projectId: 'repo', worktreeEnabled: false }),
-      thread('unmade', 'New', { projectId: 'repo' })
+      thread('folder', 'Docs', { projectId: 'repo', worktreeEnabled: false })
     ], { view: 'threads', active: 'own', projects: [project('repo', 'Repo')] })
     await settle()
-    expect(card('own')?.textContent).toBe('mousse/fix-parser')
-    expect(card('own')?.querySelector('.threads-sidebar-branch-icon')).not.toBeNull()
-    expect(card('folder')?.textContent).toBe('main')
-    expect(card('folder')?.querySelector('.threads-sidebar-branch-icon')).toBeNull()
-    expect(card('unmade')?.textContent).toBe('main')
-    expect(heads).toHaveBeenCalledWith({ projectIds: ['repo'], threadIds: expect.arrayContaining(['own', 'unmade']) })
-    expect(status).not.toHaveBeenCalled()
-
-    show([thread('plain', 'Notes', { projectId: 'plain' })], { view: 'threads', active: 'plain', projects: [project('plain', 'Plain')] })
-    await settle()
-    // Nothing to name: the card has no lower line.
-    expect(card('plain')).toBeNull()
+    expect(host.querySelector('.threads-sidebar-card[data-thread-id="own"]')).not.toBeNull()
+    expect(host.querySelector('.threads-sidebar-card .threads-sidebar-card-sub')).toBeNull()
+    expect(host.querySelector('.threads-sidebar-card')?.textContent).not.toContain('mousse/fix-parser')
   })
 
   it('gives a title a tooltip only when it does not fit', () => {
@@ -461,6 +523,20 @@ describe('unsent drafts', () => {
     expect(draftMark('a')).toBeNull()
   })
 
+  it('marks a started thread\'s draft by redrawing its mark only, not the sidebar or its rows', () => {
+    show(many(40), { active: 't1' })
+    const counts = startRenderCounts()
+    try {
+      // t10 sorts second (by id), so it is one of the 5 rows shown.
+      draft({ t10: 'x' })
+      expect(draftMark('t10')).not.toBeNull()
+      expect(counts.ThreadsSidebar ?? 0).toBe(0)
+      expect(Object.keys(counts).filter((name) => name.startsWith('SidebarRow:'))).toEqual([])
+    } finally {
+      stopRenderCounts()
+    }
+  })
+
   it('lists a new chat in its project once it has a draft, titled by the draft, below pinned threads; a click opens it', () => {
     show([thread('a', 'Fix tests', { pinnedAt: at }), thread('b', 'Release notes'), chat], { active: 'b' })
     expect(rowOf('n')).toBeNull()
@@ -475,7 +551,42 @@ describe('unsent drafts', () => {
     expect(rowOf('n')).toBeNull()
   })
 
-  it('gives a new chat nothing to rename, pin, archive, drag or open a menu on', () => {
+  it('moves an unsent draft to the project picked in its composer and back when the project is cleared', () => {
+    show([{ ...chat, projectId: undefined }], { active: chat.id })
+    for (const group of [projectRow(), projectRow('No project')]) {
+      if (group.getAttribute('aria-expanded') === 'false') click(group)
+    }
+    draft({ n: 'A draft question' })
+    const groupOfDraft = () => rowOf('n')?.closest('[role="group"]')?.id
+    expect(groupOfDraft()).toBe(projectRow('No project').getAttribute('aria-owns'))
+
+    act(() => useAppStore.getState().setComposerWorkspaceDraft(chat.id, { projectId: 'p1', worktreeEnabled: true }))
+    expect(groupOfDraft()).toBe(projectRow().getAttribute('aria-owns'))
+    expect(rowOf('n')?.textContent).toContain('A draft question')
+
+    act(() => useThreadFilterStore.getState().setProject('p1'))
+    expect(groupOfDraft()).toBe(projectRow().getAttribute('aria-owns'))
+    act(() => useAppStore.getState().setComposerWorkspaceDraft(chat.id, { worktreeEnabled: false }))
+    expect(rowOf('n')).toBeNull()
+    act(() => useThreadFilterStore.getState().setProject(null))
+    expect(groupOfDraft()).toBe(projectRow('No project').getAttribute('aria-owns'))
+  })
+
+  it('uses the saved draft workspace on a Threads card, including a project on another computer', () => {
+    const node = 'nod_studio'
+    const remote = { ...project(`${node}:p2`, 'Studio project'), node }
+    useAppStore.setState({
+      composerDrafts: { n: 'A draft question' },
+      composerWorkspaceDrafts: { n: { projectId: remote.id, node, worktreeEnabled: false } }
+    })
+    show([chat], { view: 'threads', projects: [project('p1', 'Mousse'), remote] })
+    expect(row('n').textContent).toContain('Studio project')
+
+    act(() => useAppStore.getState().setComposerWorkspaceDraft(chat.id, { worktreeEnabled: false }))
+    expect(row('n').textContent).toContain('No project')
+  })
+
+  it('gives a new chat nothing to rename, pin, archive or drag; its menu only discards the draft', () => {
     show([thread('a', 'Fix tests'), chat], { active: 'a' })
     draft({ n: 'a question' })
     const item = rowOf('n')!
@@ -485,14 +596,35 @@ describe('unsent drafts', () => {
     act(() => { item.querySelector('.threads-sidebar-thread-name')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
     expect(host.querySelector('input:not(.thread-filter-field)')).toBeNull()
     act(() => { item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    expect(items.map((entry) => entry.textContent)).toEqual(['Discard draft'])
+    click(items[0])
+    expect(rowOf('n')).toBeNull()
     expect(document.querySelector('[role="menuitem"]')).toBeNull()
+    expect(useAppStore.getState().composerDrafts.n).toBeUndefined()
   })
 
-  it('keeps new chats out of the Threads tab', () => {
-    show([thread('a', 'Fix tests'), chat], { view: 'threads' })
+  it('opens the draft menu from the keyboard too', () => {
+    show([thread('a', 'Fix tests'), chat], { active: 'a' })
     draft({ n: 'a question' })
+    key(rowOf('n')!, { key: 'ContextMenu' })
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((entry) => entry.textContent)).toEqual(['Discard draft'])
+  })
+
+  it('lists a new chat in the Threads tab too, below pinned threads and titled by the draft; Discard draft removes it', () => {
+    show([thread('a', 'Fix tests', { pinnedAt: at }), thread('b', 'Release notes'), chat], { view: 'threads' })
     expect(host.querySelector('[data-thread-id="n"]')).toBeNull()
-    expect(host.querySelector('[data-thread-id="a"]')).not.toBeNull()
+    draft({ n: 'Why does the\nrefund   fail?' })
+    const cards = [...host.querySelectorAll<HTMLElement>('button[data-thread-id]')]
+    expect(cards.map((item) => item.dataset.threadId)).toEqual(['a', 'n', 'b'])
+    const card = host.querySelector<HTMLElement>('button[data-thread-id="n"]')!
+    expect(card.textContent).toContain('Why does the refund fail?')
+    expect(card.querySelector('[role="img"][aria-label="Unsent draft"]')).not.toBeNull()
+    click(card)
+    expect(actions.selectThread).toHaveBeenCalledWith('n')
+    act(() => { card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    click(document.querySelector<HTMLElement>('[role="menuitem"]')!)
+    expect(host.querySelector('[data-thread-id="n"]')).toBeNull()
   })
 })
 
@@ -536,7 +668,8 @@ describe('the Projects tree', () => {
 
   it('shows the rest of a project when Down goes past its first 5 threads', () => {
     show(many(7), { active: 't1' })
-    expect(row('t6').closest('[inert]')).not.toBeNull()
+    // Folded rows are not drawn until they show.
+    expect(row('t6')).toBeNull()
     row('t5').focus()
     key(row('t5'), { key: 'ArrowDown' })
     expect(host.querySelector('.threads-sidebar-thread-list')!.classList.contains('expanded')).toBe(true)
@@ -569,11 +702,11 @@ describe('the Projects tree', () => {
     expect(document.querySelector('.ui-toast [data-action="undo"]')).toBeNull()
   })
 
-  it('asks before removing a project on Delete', () => {
+  it('removes a project on Delete, with no dialog', () => {
     show([thread('a', 'Fix tests')])
     projectRow().focus()
     key(projectRow(), { key: 'Delete' })
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Mousse leaves the sidebar.')
-    expect(projectsApi.remove).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(projectsApi.remove).toHaveBeenCalledWith('p1')
   })
 })

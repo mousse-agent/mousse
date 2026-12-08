@@ -1,3 +1,5 @@
+import { types } from 'node:util'
+
 /**
  * A skeleton is a copy of a value as `JSON.stringify` would write it: objects and arrays are copied, while
  * strings are shared with the original (JavaScript strings are immutable). The thread store keeps one per
@@ -11,16 +13,6 @@
 
 export type Skeleton = null | boolean | number | string | Skeleton[] | { [key: string]: Skeleton }
 
-/** True when `value` has the internal slot `valueOf` of `proto` reads (a boxed primitive of that type). */
-function boxed(value: object, proto: { valueOf: () => unknown }): boolean {
-  try {
-    proto.valueOf.call(value)
-    return true
-  } catch {
-    return false
-  }
-}
-
 /**
  * What `JSON.stringify` serializes in place of `value` found under `key` (SerializeJSONProperty): `toJSON` read once
  * and called with the key (also on functions and BigInts), then boxed primitives unwrapped as the spec does.
@@ -30,12 +22,14 @@ function serialized(value: unknown, key: string): unknown {
     const toJSON = (value as { toJSON?: unknown }).toJSON
     if (typeof toJSON === 'function') value = toJSON.call(value, key)
   }
-  if (value !== null && typeof value === 'object') {
+  // Boxed primitives are told by their internal slot, as JSON does, without the exception a `valueOf` probe throws
+  // for every other object: a long thread's save walks hundreds of thousands of objects.
+  if (value !== null && typeof value === 'object' && types.isBoxedPrimitive(value)) {
     // ToNumber, as JSON does: unary plus throws on a BigInt where Number() would convert it.
-    if (boxed(value, Number.prototype)) return +(value as unknown as number)
-    if (boxed(value, String.prototype)) return String(value)
-    if (boxed(value, Boolean.prototype)) return Boolean.prototype.valueOf.call(value)
-    if (boxed(value, BigInt.prototype)) throw new TypeError('Do not know how to serialize a BigInt')
+    if (types.isNumberObject(value)) return +(value as unknown as number)
+    if (types.isStringObject(value)) return String(value)
+    if (types.isBooleanObject(value)) return Boolean.prototype.valueOf.call(value)
+    if (types.isBigIntObject(value)) throw new TypeError('Do not know how to serialize a BigInt')
   }
   return value
 }
@@ -45,7 +39,7 @@ function dropped(value: unknown): boolean {
 }
 
 /** Sets an own property, also for the key `__proto__`. */
-function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+export function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
   if (key === '__proto__') Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
   else target[key] = value
 }

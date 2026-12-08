@@ -2,11 +2,13 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -16,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build, version as esbuildVersion, type BuildOptions } from 'esbuild'
-import { getCliBuildOptions } from '../../scripts/build-cli.mjs'
+import { getCliBuildOptions, getCliBundleOptions, getLanFrontWorkerBuildOptions } from '../../scripts/build-cli.mjs'
 import { getBrowserWorkerBuildOptions } from '../../scripts/build-browser-worker.mjs'
 import { buildPackagedNativeReader } from '../../scripts/build-net-native-reader.mjs'
 
@@ -81,24 +83,54 @@ function sourceTreeDigest(): string {
   return hash.digest('hex')
 }
 
-let cacheRootPath: string | undefined
-function cacheRoot(): string {
-  if (cacheRootPath) return cacheRootPath
-  const root = join(realpathSync(tmpdir()), 'mousse-test-builds')
-  mkdirSync(root, { recursive: true })
-  // Bundles keep runtime dependencies external, so they resolve from the real installation.
-  const modules = join(root, 'node_modules')
-  if (!existsSync(modules)) {
+/**
+ * Points the link `modules` at `target`. A link left pointing elsewhere, or at an installation since removed (a
+ * dangling link, which `existsSync` reports as missing), is replaced: bundles beside it would not find their imports.
+ */
+function linkModules(modules: string, target: string): void {
+  let current: string | undefined
+  try {
+    current = realpathSync(modules)
+  } catch {
+    current = undefined
+  }
+  if (current === target) return
+  const type = process.platform === 'win32' ? 'junction' : 'dir'
+  if (process.platform === 'win32') {
+    // A junction cannot be renamed over another: remove the stale one (`rmdirSync` never follows it), then link.
+    if (lstatSync(modules, { throwIfNoEntry: false })) rmdirSync(modules)
     try {
-      symlinkSync(realpathSync(join(projectRoot, 'node_modules')), modules, process.platform === 'win32' ? 'junction' : 'dir')
+      symlinkSync(target, modules, type)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
     }
+    return
   }
+  // Another worker may be linking at once: each makes its own link and renames it into place.
+  const fresh = `${modules}.${process.pid}`
+  rmSync(fresh, { force: true })
+  symlinkSync(target, fresh, type)
+  renameSync(fresh, modules)
+}
+
+let cacheRootPath: string | undefined
+function cacheRoot(): string {
+  if (cacheRootPath) return cacheRootPath
+  // One folder per checkout: its bundles resolve that checkout's own installation, never another's.
+  const root = join(realpathSync(tmpdir()), 'mousse-test-builds', sha256(projectRoot).slice(0, 16))
+  mkdirSync(root, { recursive: true })
+  // Bundles keep runtime dependencies external, so they resolve from the real installation.
+  linkModules(join(root, 'node_modules'), realpathSync(join(projectRoot, 'node_modules')))
   const manifest = join(root, 'package.json')
   if (!existsSync(manifest)) writeFileSync(manifest, JSON.stringify({ type: 'module' }) + '\n')
   cacheRootPath = root
   return root
+}
+
+/** The shipped LAN worker, for network tests whose daemon runs from source. */
+export async function lanFrontWorkerBuild(): Promise<string> {
+  const { outfile, entryPoints, ...options } = getLanFrontWorkerBuildOptions(projectRoot)
+  return sharedBuild({ ...(options as BuildOptions), entryPoints, outfile: basename(outfile) })
 }
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
@@ -198,11 +230,9 @@ export async function productBuild(options: { nativeReader?: boolean } = {}): Pr
       rmSync(temporary, { recursive: true, force: true })
       mkdirSync(join(temporary, 'out'), { recursive: true })
       try {
-        const cliOptions = getCliBuildOptions(projectRoot) as BuildOptions
         await build({
-          ...cliOptions,
+          ...(getCliBundleOptions(projectRoot, join(temporary, 'out', 'cli')) as BuildOptions),
           absWorkingDir: projectRoot,
-          outfile: join(temporary, 'out', 'cli', 'index.js'),
           sourcemap: false,
           logLevel: 'silent'
         })
@@ -211,6 +241,10 @@ export async function productBuild(options: { nativeReader?: boolean } = {}): Pr
           absWorkingDir: projectRoot,
           outfile: join(temporary, 'out', 'browser-worker', 'index.mjs'),
           sourcemap: false,
+          logLevel: 'silent'
+        })
+        await build({
+          ...(getLanFrontWorkerBuildOptions(projectRoot, join(temporary, 'out', 'cli')) as BuildOptions),
           logLevel: 'silent'
         })
         if (options.nativeReader) buildPackagedNativeReader(join(temporary, 'out'))
@@ -266,6 +300,10 @@ export async function appBuild(): Promise<string> {
           child.once('exit', (code) => done({ code, output }))
         })
         if (result.code !== 0) throw new Error(`electron-vite build failed (${result.code}):\n${result.output}`)
+        await build({
+          ...(getLanFrontWorkerBuildOptions(projectRoot, join(temporary, 'main')) as BuildOptions),
+          logLevel: 'silent'
+        })
         writeFileSync(join(temporary, 'manifest.json'), JSON.stringify({ key, builtAt: new Date().toISOString() }))
         publish(temporary, directory)
       } catch (error) {

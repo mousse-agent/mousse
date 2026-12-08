@@ -9,32 +9,32 @@ import { ANTIGRAVITY_INSTANCE_ID } from '../../../../../shared/providerInstances
 import type { UserQuestionService } from '../../../../orchestrator/UserQuestionService'
 import { atomicWriteJsonSync } from '../../../../data/AtomicFs'
 import { harnessAppError } from '../../../../../shared/harness/types'
+import { accountEmail } from '../../../../../shared/harness/status'
 import { compareVersions, type LiveProcessHost, type OneShotSpec, type RuntimeUsage } from '../../../driver'
 import { agyStandalonePaths, cliNames, findOnPath } from '../../../env'
 import { isAuthRequired } from '../../auth'
 import { initializeAgent } from '../../capabilities'
 import { closeAcpConnection, type AcpConnectionFactory } from '../../connection'
 import { hasAvailableModelList, mergeModelOptions, modelOptions, thoughtConfigOption } from '../../models'
-import { ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_AUTH_METHOD, ANTIGRAVITY_LABEL, ANTIGRAVITY_QUIRKS, antigravityConnectionFactory, antigravityGeminiHome, readAgyAcpFlags, forwardAntigravityCallback, privateSignInEnv, scrubbedAntigravityEnv, type AntigravityRuntimeChoice } from '../antigravity'
+import { ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_AUTH_METHOD, ANTIGRAVITY_LABEL, ANTIGRAVITY_QUIRKS, antigravityConnectionFactory, antigravityGeminiHome, antigravityLoginLauncher, readAgyAcpFlags, forwardAntigravityCallback, privateSignInEnv, scrubbedAntigravityEnv, terminalLoginAnswer, terminalLoginState, type AntigravityLaunchOptions, type AntigravityLoginLauncher, type AntigravityLoginRun, type AntigravityRuntimeChoice } from '../antigravity'
 import { keepOption } from '../../permissions'
 import { AcpSessions, type AcpChatInput, type AcpProcess, type SavedAcpSession } from '../../session'
-import { quotaNotice } from '../../stopReason'
 import type { LoginSession } from '../../../../providers/LoginSession'
 import { settingsMirror, type MirrorField, type VendorMirror } from '../../../vendorMirror'
 import { requireExecutable, sharedCliVersions, storedCliArgs, storedCliEnv, withUserEnv, type CliVersionCache, type StoredCliConfig } from '../../../cliConfig'
 import { directLaunch } from '../../../resolveWindowsShim'
 import { ANTIGRAVITY_RELEASE, antigravityInstallState, cancelAntigravityInstall, installedAntigravityBinary, manualAntigravityRuntime, onAntigravityInstallEvent, runSharedAntigravityInstall, type AntigravityInstallProgress } from './installation'
-import { activeNativeRuntime, installNativeAntigravity, readVendorFeed, type NativeRuntime, type NativeVerifier } from './nativeInstall'
+import { activeNativeRuntime, declinedNativeVersion, installNativeAntigravity, keptNativeRuntime, readVendorFeed, restoreNativeAntigravity, type NativeRuntime, type NativeVerifier } from './nativeInstall'
 import { NATIVE_FEED_BASE, NATIVE_MIN_VERSION, WITHDRAWN_NATIVE_VERSIONS, nativeReleaseRefusal, nativeTarget, parseVendorFeed, type NativeRelease, type NativeTarget } from './nativeRelease'
-import { beginOneShot, finishOneShot, leftInScratch, oneShotPaths, recordOneShot, sweepOneShotLeftovers } from './oneShotGuards'
+import { ANTIGRAVITY_LEFTOVER_RULES, sessionLeftovers, settingsLeftover } from './oneShotGuards'
+import { addLeftover, releasePlace, reservePlace, spawnInPlace, type Place, type PlaceProcess } from '../../../oneShot/places'
+import type { OneShotTransport } from '../../../oneShot/route'
 import { AgyUsageTurnError, agyUsageRefusal, parseAgyUsage, runAgy, type AgyRunner } from './usage'
 
 /** The 1.1.1 ACP server's version, as Mousse reports it. */
 const LEGACY_VERSION = ANTIGRAVITY_RELEASE.replace(/^agy_acp_server_/, '')
 /** Google's update feed is read at most this often (the pace of other agents' version checks). */
 const FEED_TTL_MS = 6 * 60 * 60_000
-/** How long after an entry's first one-shot the folders an ended Mousse left are swept (`sweepOneShotLeftovers`). */
-const ONE_SHOT_SWEEP_DELAY_MS = 60_000
 /** How long a lookup of the user's own `agy` is reused: it is asked for on every status read. */
 const USER_AGY_TTL_MS = 15_000
 
@@ -77,6 +77,9 @@ type ProfileSettings = {
  * Said when a home of its own, never signed in, opens a session anyway: this `agy` read a sign-in kept outside the
  * home (the computer's keyring), so the entry would run as another entry's account.
  */
+/** The file in `agy`'s app data that holds a home's Google sign-in when it is kept in a file. */
+export const ANTIGRAVITY_TOKEN_FILE = 'antigravity-oauth-token'
+
 export const SHARED_SIGN_IN_MESSAGE = 'This agy keeps one Google sign-in for the whole computer, so this entry cannot have an account of its own. Update agy, then sign in again.'
 /** The folders of a home that link to the user's own `~/.gemini` skills: unlinked, never followed, when the home is deleted. */
 const SKILL_LINKS = [['config', 'skills'], ['antigravity-cli', 'skills']]
@@ -93,6 +96,19 @@ export interface AntigravityEntry {
   home: string
 }
 const NOT_INSTALLED_MESSAGE = 'Install Antigravity first, then sign in'
+/**
+ * What a failed `agy acp --login` says, in Mousse's words: agy's own line may hold the code it was given (decoded, or as
+ * the address it came in), so none of it leaves this computer. The reasons Mousse knows are named.
+ */
+export function terminalLoginFailure(reason: string): string {
+  if (/invalid_grant|malformed auth code|invalid authorization code|authorization code/i.test(reason)) return 'Google did not accept that code. Start the sign-in again and paste the new code.'
+  if (/invalid state|state parameter/i.test(reason)) return 'That address belongs to another sign-in. Start the sign-in again.'
+  if (/cancel|denied/i.test(reason)) return 'Google sign-in was cancelled or access was denied. Try again.'
+  return 'Antigravity could not finish the sign-in. Try again.'
+}
+
+/** How long `agy acp --login` waits for its code before Mousse ends it. */
+const ANTIGRAVITY_TERMINAL_LOGIN_TIMEOUT_MS = 10 * 60_000
 const SIGN_IN_REQUIRED_MESSAGE = 'Sign in to Antigravity in Settings before chatting'
 
 export interface AntigravityServiceOptions {
@@ -105,11 +121,14 @@ export interface AntigravityServiceOptions {
   connectIn?: (geminiRoot: string) => AcpConnectionFactory
   /** Test seam: opens agent connections instead of starting the agent (the ACP process boundary). */
   connect?: AcpConnectionFactory
+  /** Test seam: starts `agy acp --login` on the agent folders under `geminiRoot` (the process boundary of that sign-in). */
+  loginIn?: (geminiRoot: string) => AntigravityLoginLauncher
   /**
    * The manual agent path, extra args and variables: the instance config's (the gateway's).
    * Without it the verified install runs with none.
    */
   launch?: () => StoredCliConfig
+  telemetryArgs?: () => readonly string[] | undefined
   /** Saves launch settings through the gateway's `configure` (an install drops a manual path). */
   saveLaunch?: (patch: CliProviderConfigPatch) => Promise<void>
   /**
@@ -161,6 +180,8 @@ export class AntigravityProviderService {
   private feedReading?: Promise<NativeRelease | undefined>
   /** The user's own `agy` as last looked up, and when. */
   private userAgyFound?: { path: string | undefined; at: number }
+  /** The user's `agy` kept while its own update replaces the file (`holdExecutable`). */
+  private heldAgy?: { path: string | undefined }
   /** Versions of the user's `agy`, by executable fingerprint: one too old is passed over. */
   private readonly userAgyVersions = new Map<string, string | null>()
   /** The gateway's lookup of the user's `agy` (its login-shell PATH too), set by the driver. */
@@ -227,7 +248,8 @@ export class AntigravityProviderService {
       },
       launchGeneration: () => this.launchGeneration,
       signInGeneration: () => this.signInGeneration,
-      markSignedOut: () => this.markSignedOut(),
+      // The bot's restricted launch can fail independently of the entry's regular sign-in.
+      markSignedOut: (process) => { if (!process.bot) this.markSignedOut() },
       signInRequiredMessage: SIGN_IN_REQUIRED_MESSAGE
     })
     // An install is shared by every profile of the installation; each tells its own clients.
@@ -245,14 +267,41 @@ export class AntigravityProviderService {
   private connectionsIn(privateHome: string | undefined): AcpConnectionFactory {
     if (privateHome && this.options.connectIn) return this.options.connectIn(privateHome)
     if (!privateHome && this.options.connectIn) return this.options.connectIn(this.profileDir)
-    return antigravityConnectionFactory({
+    return antigravityConnectionFactory(this.launchOptions(privateHome))
+  }
+
+  /** `agy acp --login` on this entry's folders (its own home, else the profile's), as its agent processes run. */
+  private loginLauncher(): AntigravityLoginLauncher {
+    const privateHome = this.options.entry?.home
+    if (this.options.loginIn) return this.options.loginIn(privateHome ?? this.profileDir)
+    return antigravityLoginLauncher(this.launchOptions(privateHome))
+  }
+
+  private launchOptions(privateHome: string | undefined): AntigravityLaunchOptions {
+    return {
       profileDir: this.profileDir,
       profileHome: this.profileHome,
       ...(privateHome ? { privateHome } : {}),
       runtime: () => this.runtime(),
       args: () => storedCliArgs(this.launchSettings()),
-      env: (base) => withUserEnv(base, storedCliEnv(this.launchSettings()))
-    })
+      telemetryArgs: this.options.telemetryArgs,
+      env: (base) => withUserEnv(base, storedCliEnv(this.launchSettings())),
+      spawnOneShot: (cwd, launch) => this.spawnOneShot(cwd, launch)
+    }
+  }
+
+  /** The places of the single requests running now, by their `work` folder (`oneShotTransport`). */
+  private readonly oneShotPlaces = new Map<string, { place: Place; proc?: PlaceProcess; launching(executable: string): void }>()
+
+  /** Starts a single request's agent in its place: its tree is recorded before it runs (`spawnInPlace`). */
+  private spawnOneShot(cwd: string, launch: { command: string; args: string[]; env: NodeJS.ProcessEnv }) {
+    const held = this.oneShotPlaces.get(cwd)
+    if (!held) throw new Error('An Antigravity single request runs only in a place of its own.')
+    // The program as it resolves now must be the one admitted (`OneShotEvents.launching`), or nothing starts.
+    held.launching(launch.command)
+    const proc = spawnInPlace(held.place, { ...launch, purpose: 'antigravity-one_shot', instanceId: this.instanceId, cwd })
+    held.proc = proc
+    return proc.child
   }
 
   private save(): void {
@@ -284,8 +333,7 @@ export class AntigravityProviderService {
    * user's own `agy`, which updates itself; Mousse's own `agy`. An earlier 1.1.1 install runs only
    * until Mousse's `agy` is installed (Update, or on its own once idle).
    */
-  private runtime(): AntigravityRuntimeChoice | undefined {
-    const manual = this.launchSettings().binaryPath
+  private runtime(manual = this.launchSettings().binaryPath ?? null): AntigravityRuntimeChoice | undefined {
     if (manual) {
       try { return { ...manualAntigravityRuntime(manual), source: 'manual' } } catch { return undefined }
     }
@@ -304,6 +352,11 @@ export class AntigravityProviderService {
     return this.runtime()?.kind ?? 'native'
   }
 
+  supportsTelemetry(binaryPath?: string | null): boolean {
+    // A new install uses agy. The older standalone ACP server has no switch.
+    return this.runtime(binaryPath)?.kind !== 'legacy'
+  }
+
   private sessionsRuntime(): AntigravityRuntimeChoice['kind'] { return this.settings.sessionsRuntime ?? 'legacy' }
 
   /**
@@ -311,6 +364,7 @@ export class AntigravityProviderService {
    * up at most every `USER_AGY_TTL_MS`; its version is read once per executable, in the background.
    */
   private userAgy(): string | undefined {
+    if (this.heldAgy) return this.heldAgy.path
     const now = Date.now()
     if (!this.userAgyFound || now - this.userAgyFound.at > USER_AGY_TTL_MS) {
       // Under test only a lookup the test hands in runs: never this computer's own agy.
@@ -340,6 +394,23 @@ export class AntigravityProviderService {
     }
     const version = this.userAgyVersions.get(key)
     return version && compareVersions(version, NATIVE_MIN_VERSION) < 0 ? undefined : path
+  }
+
+  /**
+   * `agy update` is replacing the user's `agy` (`held`), or has ended. In between the file is missing
+   * for a moment: the `agy` found before keeps running, instead of an older install of Mousse's (and
+   * its sign-in) or Mousse's own download. Afterwards it is looked up again, and idle processes
+   * restart on the new one.
+   */
+  holdExecutable(held: boolean): void {
+    if (held) {
+      this.heldAgy ??= { path: this.userAgy() }
+      return
+    }
+    if (!this.heldAgy) return
+    this.heldAgy = undefined
+    this.userAgyFound = undefined
+    this.runtimeChanged()
   }
 
   /** Looks the user's `agy` up the way the gateway does, so both name the same executable. */
@@ -450,10 +521,25 @@ export class AntigravityProviderService {
         }
       })().catch(() => undefined)
       await this.acp.initialize(process)
+      let active = process
       let newSession = native ? await this.openSignedIn(process, cwd) : undefined
       if (newSession && await this.sharesSignIn(cwd)) {
         this.isolationError = SHARED_SIGN_IN_MESSAGE
         throw new Error(SHARED_SIGN_IN_MESSAGE)
+      }
+      // From another computer: `agy`'s own sign-in opens a browser here, on a link that returns to this computer and
+      // that Mousse never sees (seen on agy 1.5.20: `xdg-open` with a `localhost` callback). Its terminal sign-in shows a
+      // link whose page hands out a code, which the person pastes where they are; the agent is then checked afresh.
+      if (!newSession && native && session.remote) {
+        this.acp.close(process)
+        await this.terminalLogin(session, live)
+        session.emitEvent({ sessionId: session.sessionId, type: 'progress', message: 'Checking the sign-in…' })
+        active = this.acp.launch('sign_in')
+        const checking = active
+        live.addEventListener('abort', () => this.acp.close(checking), { once: true })
+        await this.acp.initialize(active)
+        newSession = await this.openSignedIn(active, cwd)
+        if (!newSession) throw new Error('Antigravity finished its sign-in, but its agent still asks for one. Try again.')
       }
       if (!newSession) {
         if (native) session.emitEvent({ sessionId: session.sessionId, type: 'progress', message: 'Starting Google sign-in…' })
@@ -461,7 +547,7 @@ export class AntigravityProviderService {
         newSession = await process.connection.agent.request(methods.agent.session.new, { cwd, mcpServers: [] })
       }
       session.abort.signal.throwIfAborted()
-      const models = await this.listedModels(process, newSession, live)
+      const models = await this.listedModels(active, newSession, live)
       session.abort.signal.throwIfAborted()
       if (!this.recordSignIn(models)) throw new Error('Google agent did not confirm account model access')
       return { success: true, sessionId: session.sessionId }
@@ -469,6 +555,87 @@ export class AntigravityProviderService {
       const cancelled = session.abort.signal.aborted
       return { success: false, sessionId: session.sessionId, error: cancelled ? 'Login cancelled' : error instanceof Error ? error.message : String(error) }
     } finally { ended.abort() }
+  }
+
+  /**
+   * `agy acp --login` for a sign-in started on another computer: its Google link goes to the page there, the code
+   * Google's page then shows is pasted there and typed in here. Resolves once it exits successfully; rejects with its
+   * reason otherwise. An `agy` without it is refused with what to do, never sent to its browser sign-in on this computer.
+   */
+  private async terminalLogin(session: LoginSession, signal: AbortSignal): Promise<void> {
+    const runtime = this.runtime()
+    const supported = this.options.loginIn !== undefined || (runtime !== undefined && (await readAgyAcpFlags(runtime.binary)).login)
+    signal.throwIfAborted()
+    if (!supported) throw new Error('This version of Antigravity can sign in only in a browser on the computer it runs on. Update Antigravity there, or sign in on that computer.')
+    session.emitEvent({ sessionId: session.sessionId, type: 'progress', message: 'Starting Google sign-in…' })
+    await new Promise<void>((resolve, reject) => {
+      // Withdraws the paste field once the sign-in ends, however it ends.
+      const answering = new AbortController()
+      const asking = AbortSignal.any([signal, answering.signal])
+      let state: string | undefined
+      let reason: string | undefined
+      let run: AntigravityLoginRun | undefined
+      let settled = false
+      const settle = (error?: Error) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        answering.abort()
+        signal.removeEventListener('abort', cancel)
+        if (error) reject(error)
+        else resolve()
+      }
+      const cancel = () => {
+        run?.stop()
+        settle(new Error('Login cancelled'))
+      }
+      const timer = setTimeout(() => {
+        run?.stop()
+        settle(new Error('Sign-in timed out. Start it again.'))
+      }, ANTIGRAVITY_TERMINAL_LOGIN_TIMEOUT_MS)
+      timer.unref?.()
+      signal.addEventListener('abort', cancel, { once: true })
+      const ask = async (link: string, expected: string) => {
+        const interaction = session.createAuthCallbacks()
+        let instructions = 'Sign in with Google in your browser. Google then shows a code: paste it here.'
+        while (!asking.aborted) {
+          interaction.notify({ type: 'auth_url', url: link, instructions })
+          let value: string
+          try {
+            value = await interaction.prompt({ type: 'manual_code', message: 'Paste the code Google shows, or the address of the page you land on', signal: asking })
+          } catch { return }
+          try {
+            const answer = terminalLoginAnswer(value, expected)
+            run?.answer(answer)
+            session.emitEvent({ sessionId: session.sessionId, type: 'progress', message: 'Checking the code…' })
+            return
+          } catch (error) {
+            instructions = error instanceof Error ? error.message : String(error)
+          }
+        }
+      }
+      try {
+        run = this.loginLauncher()({
+          line: (text) => {
+            const trimmed = text.trim()
+            if (/^(couldn't log in|error)\b/i.test(trimmed)) reason = trimmed
+            const link = /https:\/\/\S+/.exec(trimmed)?.[0]
+            const found = link && !state ? terminalLoginState(link) : undefined
+            if (!link || !found || settled) return
+            state = found
+            void ask(link, found)
+          },
+          exit: (code) => {
+            if (signal.aborted) return settle(new Error('Login cancelled'))
+            if (code === 0) return settle()
+            if (reason) return settle(new Error(terminalLoginFailure(reason)))
+            settle(new Error(state ? `Antigravity did not sign in (exit code ${code ?? 'unknown'}). Try again.` : 'Antigravity stopped before it showed a Google sign-in link. Try again.'))
+          }
+        })
+      } catch (error) {
+        settle(error instanceof Error ? error : new Error(String(error)))
+      }
+    })
   }
 
   /**
@@ -616,66 +783,69 @@ export class AntigravityProviderService {
   async chat(input: AcpChatInput): Promise<string> {
     input.signal?.throwIfAborted()
     if (!this.configured()) throw new Error('Antigravity is not signed in')
+    // An added entry's bot launch reads which flags this `agy` takes, once per executable (`antigravityPrivateBotArgs`).
+    const runtime = this.runtime()
+    if (input.botAuthority && this.options.entry && runtime?.kind === 'native' && !this.options.connect && !this.options.connectIn) {
+      await readAgyAcpFlags(runtime.binary)
+      input.signal?.throwIfAborted()
+    }
     return this.acp.chat(input)
   }
 
   /**
-   * One request with no tools (`DriverRuntime.oneShot`): a chat title, a pull request draft or a commit message, on a
-   * best-effort guard. Its own agent process and session in a new empty folder (`AcpSessions.oneShot`), on `agy`'s
-   * one-shot launch (`antigravityConnectionFactory`), whose empty home keeps the entry's hooks and MCP servers out.
-   * Once the process has ended, anything but empty folders left in that folder fails the request. The request's files
-   * (`oneShotGuards`), on `agy` its session's too, are removed only once its process has ended, however late.
+   * `acp:antigravity` (`acpOneShot` with this preset's launch): the runner's request on a fresh agent process and
+   * session in a place of its own (`oneShot/places.ts`), its record first, then its folder. The session's workspace and
+   * the process's folder are the place's `work`; on `agy` its `--gemini-dir` is the place's empty `home` and it reads
+   * settings of its own (`antigravityConnectionFactory`, #1936). Every permission, file, terminal, question or unknown
+   * request and every tool reported ends the request (`AcpSessions.oneShot`), and so does a quota notice sent as the
+   * answer. The settings folder and the session's files are the place's typed leftovers
+   * (`ANTIGRAVITY_LEFTOVER_RULES`). Once the tree has gone, with proof, anything written in `work` fails the request and
+   * the place is removed with its leftovers; without proof all of it is left to the places sweep.
    */
-  async oneShot(spec: OneShotSpec, signal: AbortSignal): Promise<{ text: string }> {
-    signal.throwIfAborted()
-    if (!this.configured()) throw harnessAppError({ code: 'signed_out', message: SIGN_IN_REQUIRED_MESSAGE })
-    const geminiHome = antigravityGeminiHome(this.geminiRoot)
-    const runtime = this.runtime()
-    const native = runtime?.kind === 'native'
-    // Its own launch reads which flags this `agy` takes, once per executable (`antigravityOneShotArgs`).
-    if (native && !this.options.connect && !this.options.connectIn) await readAgyAcpFlags(runtime.binary)
-    signal.throwIfAborted()
-    this.scheduleOneShotSweep()
-    const paths = oneShotPaths(this.profileDir, geminiHome, randomUUID())
-    try {
-      beginOneShot(paths, native ? { native: true } : {})
-    } catch (error) {
-      finishOneShot(paths)
-      throw error
+  oneShotTransport(spec: Pick<OneShotSpec, 'model'>): OneShotTransport {
+    return {
+      send: async (wire, events, signal) => {
+        signal.throwIfAborted()
+        if (!this.configured()) throw harnessAppError({ code: 'signed_out', message: SIGN_IN_REQUIRED_MESSAGE })
+        const runtime = this.runtime()
+        const native = runtime?.kind === 'native'
+        // Its own launch reads which flags this `agy` takes, once per executable (`antigravityOneShotArgs`).
+        if (native && !this.options.connect && !this.options.connectIn) await readAgyAcpFlags(runtime.binary)
+        signal.throwIfAborted()
+        const place = reservePlace(this.profileHome, { route: 'acp:antigravity', instanceId: this.instanceId })
+        const work = join(place.dir, 'work')
+        const appData = join(antigravityGeminiHome(this.geminiRoot), ANTIGRAVITY_APP_DATA_DIR)
+        const held: { place: Place; proc?: PlaceProcess; launching(executable: string): void } = { place, launching: (executable) => events.launching(executable) }
+        let text = ''
+        let failure: unknown
+        try {
+          mkdirSync(work, { recursive: true, mode: 0o700 })
+          // Recorded before `agy` can write it: its settings folder, named after the place.
+          if (native) addLeftover(place, settingsLeftover(appData, place.id))
+          this.oneShotPlaces.set(work, held)
+          text = await this.acp.oneShot({
+            cwd: work, model: spec.model, system: wire.system, prompt: wire.prompt, ...(wire.images?.length ? { images: wire.images } : {}), signal,
+            onActivity: () => events.activity(),
+            onText: (chunk) => events.text(chunk),
+            beforePrompt: () => events.sending(),
+            // The session's files are this place's once its saved conversation names the place.
+            ...(native ? { onSession: (sessionId: string) => { for (const leftover of sessionLeftovers(appData, sessionId)) addLeftover(place, leftover) } } : {}),
+            // An added entry's sign-in is a file kept in its app data, which its single-request launch keeps; not seen on a real one.
+            ...(this.options.entry ? { signInUnverified: true } : {})
+          })
+        } catch (error) {
+          failure = error
+        } finally {
+          this.oneShotPlaces.delete(work)
+        }
+        const released = await releasePlace(place, held.proc, ANTIGRAVITY_LEFTOVER_RULES, { written: 'work' })
+        if (failure) throw failure
+        if (!released.reaped) throw harnessAppError({ code: 'protocol', message: 'The Antigravity process did not end after its request.' })
+        if (released.written)
+          throw harnessAppError({ code: 'one_shot_tool_refused', reason: 'tool_detected', message: `Antigravity left ${released.written} in the empty folder of a request that runs no tools, so Mousse did not use its answer.` })
+        return text
+      }
     }
-    let ended = false
-    let left: string | undefined
-    const text = await this.acp.oneShot({
-      cwd: paths.cwd, model: spec.model, system: spec.system, prompt: spec.prompt, signal,
-      onActivity: () => spec.onActivity(),
-      onStarted: (pid) => { if (pid) recordOneShot(paths, { pid }) },
-      onSession: (sessionId) => recordOneShot(paths, { sessionId }),
-      // Once the process has ended, however late: what it left in its folder now stays, and its files may go.
-      onEnded: () => {
-        ended = true
-        left = leftInScratch(paths.cwd)
-        finishOneShot(paths)
-      },
-      // An added entry's sign-in is a file kept in its app data, which its one-shot launch keeps; not seen on a real one.
-      ...(this.options.entry ? { signInUnverified: true } : {})
-    })
-    if (!ended) throw harnessAppError({ code: 'protocol', message: 'The Antigravity process did not end after its request.' })
-    if (left) throw harnessAppError({ code: 'one_shot_tool_refused', message: `Antigravity left ${left} in the empty folder of a request that runs no tools, so Mousse did not use its answer.` })
-    // `agy` answers a model whose quota is used up with a notice as the reply ("⚠ Individual quota reached. …"): never an answer.
-    const notice = quotaNotice(text)
-    if (notice) throw harnessAppError({ code: 'rate_limited', scope: 'model', message: `Antigravity's quota for this model is used up: ${notice}` })
-    return { text }
-  }
-
-  /** The sweep of one-shot files an ended Mousse left (`sweepOneShotLeftovers`): once, a minute after the first one-shot. */
-  private oneShotSweep?: ReturnType<typeof setTimeout>
-  private scheduleOneShotSweep(): void {
-    if (this.oneShotSweep || this.stopped) return
-    this.oneShotSweep = setTimeout(() => {
-      if (this.stopped) return
-      try { sweepOneShotLeftovers(this.profileDir, antigravityGeminiHome(this.geminiRoot)) } catch { /* the next sweep */ }
-    }, ONE_SHOT_SWEEP_DELAY_MS)
-    this.oneShotSweep.unref?.()
   }
 
   /** Explicit model-picker refresh; never run this from background health checks. */
@@ -746,6 +916,22 @@ export class AntigravityProviderService {
   /** Whether the profile completed a sign-in on the runtime that runs now, which the agent has not since refused. */
   signedIn(): boolean {
     return Boolean(this.runtimeKind() === 'native' ? this.settings.nativeSignedIn : this.settings.signedIn)
+  }
+
+  /**
+   * The signed-in Google account's email, as `agy` records it beside the token of an added entry, whose sign-in is a
+   * file in its own app data (`privateSignInEnv`; `id_token_email`, seen in agy 1.5.26). Only that field is kept. The
+   * first entry signs in from this computer's keyring, so a file in its home may be an older sign-in: none is read.
+   */
+  accountEmail(): string | undefined {
+    if (!this.options.entry || this.runtimeKind() !== 'native') return undefined
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(join(antigravityGeminiHome(this.geminiRoot), ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_TOKEN_FILE), 'utf8'))
+      const email = parsed && typeof parsed === 'object' ? (parsed as { id_token_email?: unknown }).id_token_email : undefined
+      return typeof email === 'string' ? accountEmail(email) : undefined
+    } catch {
+      return undefined
+    }
   }
 
   /** Models of the last sign-in or refresh. */
@@ -957,6 +1143,31 @@ export class AntigravityProviderService {
     }
   }
 
+  /** The release before the one Mousse's own install runs, kept on disk for Roll back, while that install is what runs. */
+  keptVersion(): string | undefined {
+    if (!this.managedRuntime()) return undefined
+    return keptNativeRuntime(this.installationHome, this.nativeTarget(), this.withdrawn())?.version
+  }
+
+  /** Roll back Mousse's own install to the release it kept (`restoreNativeAntigravity`); the agent starts again on it. */
+  async restore(onProgress?: AntigravityInstallProgress): Promise<void> {
+    if (this.stopped) throw new Error('Antigravity provider is stopped')
+    if (this.installing) throw new Error('Antigravity is already being installed')
+    const target = this.nativeTarget()
+    if (!target || !this.managedRuntime()) throw new Error('Mousse no longer has the earlier Antigravity on disk.')
+    const abort = new AbortController()
+    this.installing = abort
+    try {
+      const verify = this.options.native?.verify
+      await runSharedAntigravityInstall(this.installationHome, abort.signal, onProgress, (signal, progress) =>
+        restoreNativeAntigravity(this.installationHome, { target, withdrawn: this.withdrawn(), signal, progress: (message) => progress(message), ...(verify ? { verify } : {}) }))
+      this.relaunchAfterSettingsChange()
+    } finally {
+      if (this.installing === abort) this.installing = undefined
+      this.notifyChanged()
+    }
+  }
+
   /** Stops the install running in this installation, whichever profile started it; false when none is running. */
   cancelInstall(): boolean {
     return cancelAntigravityInstall(this.installationHome)
@@ -1018,7 +1229,9 @@ export class AntigravityProviderService {
 
   /** Installs the feed's release on its own when Mousse's install runs, is older, and nothing is running. */
   private updateWhenIdle(): void {
-    if (this.stopped || this.installing || this.acp.busy() || !this.updateAvailable()) return
+    if (this.stopped || this.heldAgy || this.installing || this.acp.busy() || !this.updateAvailable()) return
+    // The version Roll back left waits for Update.
+    if (this.feed?.value?.version === declinedNativeVersion(this.installationHome)) return
     void this.install().catch(() => undefined)
   }
 
@@ -1059,7 +1272,6 @@ export class AntigravityProviderService {
   closeAll(): void { this.acp.closeAll() }
   stop(): void {
     this.stopped = true
-    if (this.oneShotSweep) clearTimeout(this.oneShotSweep)
     this.installing?.abort()
     this.unsubscribeInstall()
     for (const session of this.loginSessions) session.abort.abort()

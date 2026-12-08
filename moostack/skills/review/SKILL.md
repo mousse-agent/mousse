@@ -1,6 +1,6 @@
 ---
 name: review
-description: Review a PR, a diff or a plan, or get one reviewed, in one pass. Use when asked to review, before merging tier 3 to 5 work, and when answering review findings. Says who reviews at each tier, what counts as a finding, and when the loop stops.
+description: Use when reviewing a PR, diff, or plan, requesting a review, before merging tier 3–5 work, or answering review findings. Sets who reviews at each tier, proof rules, one-pass flow, and when to stop.
 ---
 
 # Review
@@ -15,7 +15,7 @@ One pass, then merge. A review catches a wrong intended case before it ships; it
 | 3 | The author reads the full diff after the tests pass, as if someone else wrote it. |
 | 4 and 5 | One reviewer that did not write the code: a subagent with fresh context, or a teammate. |
 
-One reviewer, not a panel. Two reviewers only as a [council](../council/SKILL.md), which the human agrees to first.
+One reviewer, not a panel. More than one only as a [council](../council/SKILL.md), which the human agrees to first.
 
 ## Asking for a review
 
@@ -25,7 +25,7 @@ One reviewer, not a panel. Two reviewers only as a [council](../council/SKILL.md
 
 ## Reviewing
 
-Read only: no edits, commits, pushes, GitHub comments or subagents unless asked. Read the diff and the code around it on the latest remote default branch, as `AGENTS.md` says.
+Read only: no edits, commits, pushes, GitHub comments or subagents unless asked. For a PR or diff review, read the requested PR revision and check findings against the latest remote default branch (stating how far behind it is); for default-branch audits, read the latest remote default branch, as `AGENTS.md` says.
 
 Look for: the intended case being wrong, a caller the change breaks, a broken rule from the plan, a claim in the PR the code does not keep, and a test that would still pass with the fix removed ([test-the-claim](../test-the-claim/SKILL.md)). Also flag code, tests and guards the goal does not need. Skip style unless it hides a bug.
 

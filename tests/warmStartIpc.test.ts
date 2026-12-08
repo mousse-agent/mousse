@@ -13,7 +13,7 @@ const handlers = vi.hoisted(() => new Map<string, (event: unknown, ...args: unkn
 const listeners = vi.hoisted(() => new Map<string, (event: unknown) => void>())
 
 vi.mock('electron', () => ({
-  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, on: (channel: string, listener: (event: unknown) => void) => { listeners.set(channel, listener) } },
+  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: (channel: string, listener: (event: unknown) => void) => { listeners.set(channel, listener) } },
   BrowserWindow: { getAllWindows: () => [], fromWebContents: (sender: unknown) => sender === event.sender ? window : null },
   Notification: class {},
   app: { getPath: () => '', getVersion: () => '0.0.0', on: () => undefined },
@@ -27,6 +27,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { WarmStartCache } from '../src/main/warmStartCache'
 
@@ -82,7 +83,7 @@ beforeAll(async () => {
   await writeFile(file, JSON.stringify({ version: 1, lastProfileId: 'prf_a', profiles: [['prf_a', { threads: [thread('last-shown')], activeThreadId: 'last-shown' }]] }), 'utf8')
   cache = new WarmStartCache(file)
   await cache.load()
-  registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert({ get: () => ({ provider: { llmProvider: 'claude-subscription' } }) }), browserView: inert(), repoRoot: '', warmStart: cache } as unknown as GuiIpcServices, () => window as never)
+  registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert({ get: () => ({ provider: { llmProvider: 'claude-subscription' } }) }), browserView: inert(), repoRoot: '', warmStart: cache } as unknown as GuiIpcServices, new WindowRoles(window as never))
 })
 afterAll(async () => { await rm(dir, { recursive: true, force: true }) })
 
@@ -107,7 +108,7 @@ describe('the warm start through the window handlers', () => {
     const next = new WarmStartCache(file)
     await next.load()
     handlers.clear()
-    registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert({ get: () => ({}) }), browserView: inert(), repoRoot: '', warmStart: next } as unknown as GuiIpcServices, () => window as never)
+    registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert({ get: () => ({}) }), browserView: inert(), repoRoot: '', warmStart: next } as unknown as GuiIpcServices, new WindowRoles(window as never))
     requests.length = 0
     expect(await readSync()).toEqual({
       profileId: 'prf_a',

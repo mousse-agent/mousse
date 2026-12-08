@@ -15,12 +15,15 @@ import { PhoneSpeechHost } from './speechRelay/PhoneSpeechHost'
 import { EnrollmentRequestHost } from './components/EnrollmentRequestPrompt'
 import { EditorAskHost } from './components/EditorAskPrompt'
 import { AccessAskHost } from './components/netEngine/AccessAskHost'
+import { InviteAskOpener } from './components/netEngine/ActiveInvites'
 import { OnboardingHost } from './components/onboarding/Onboarding'
 import { startFaceFrameStore, warmFaceRendererAfterPaint } from './components/bots/face/faceRenderer'
+import { startFacePictures } from './components/bots/face/startFacePictures'
 import './styles/global.css'
 import './styles/compact-shell.css'
 import './styles/sentence-case.css'
 import './styles/polish.css'
+import './styles/modal-surface.css'
 import './styles/ambient-glow.css'
 import './styles/wallpaper.css'
 import './styles/geist-fonts.css'
@@ -76,6 +79,8 @@ function Root() {
       {profileReady && <EditorAskHost />}
       {/* A computer this one uses asks to use this one too: the Allow prompt, wherever the window is (Settings too). */}
       {profileReady && <AccessAskHost />}
+      {/* A clicked notification about a device asking in (main shows them): Active invites at that request. */}
+      {profileReady && <InviteAskOpener />}
       {profileReady && <OnboardingHost />}
       <AppTooltip />
     </>
@@ -94,3 +99,5 @@ createAppRoot(document.getElementById('root')!).render(
 // Start compiling the bot face shader once the first frame is painted (seconds on Direct3D 11), so
 // faces are live by the time one shows.
 warmFaceRendererAfterPaint()
+// Each bot's face picture (face.png in its files folder) is drawn here, in idle time once the faces draw live.
+startFacePictures()

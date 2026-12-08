@@ -551,7 +551,7 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       ['orchestrator.abort with the active runId', (s) => s.protocol('orchestrator.abort', { threadId: s.parentId, runId: s.parentRunId })],
       ['abortRun', (s) => s.d.orch.abortRun(s.parentRunId, 'stop-1', s.parentId)],
       ['deleting the thread (markThreadDeleted)', async (s) => s.d.orch.markThreadDeleted(s.parentId)],
-      ['archiving the thread (threads.archive)', (s) => s.protocol('threads.archive', { threadId: s.parentId, archived: true })]
+      ['Stop and archive (threads.archive with force)', (s) => s.protocol('threads.archive', { threadId: s.parentId, archived: true, force: true })]
     ]
 
     it.each(entries)('%s stops the parent and its running subagent, cancels the task, and raises both generations', async (_name, stop) => {
@@ -569,6 +569,18 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       expect(s.adapter.providerStops.sort()).toEqual([s.parentId, s.childThreadId].sort())
       await s.d.engine.outbox.listForThread(s.parentId)
       expect(s.reconciler.runOnce().wakes.wakes).toEqual([])
+    })
+
+    it('the person\'s Archive without force stops nothing: it is refused (thread_busy) with the running turn and subagent it would stop', async () => {
+      const s = await scene()
+      const refused = await s.protocol('threads.archive', { threadId: s.parentId, archived: true }).then(() => undefined, (error: unknown) => error)
+      expect(refused).toMatchObject({ code: 'thread_busy', message: 'Not archived: a turn is still running, and 1 more' })
+      const blockers = (refused as { details: { blockers: Array<{ kind: string; label: string }> } }).details.blockers
+      expect(blockers.map((blocker) => blocker.kind)).toEqual(['turn', 'subagent'])
+      expect(s.d.store.getThread(s.parentId)?.archivedAt).toBeUndefined()
+      expect(s.run(s.parentRunId).status).toBe('running')
+      expect(s.run(s.delegation.childRunId).status).toBe('running')
+      expect(s.generation(s.parentId)).toBe(0)
     })
 
     it('a subagent\'s own Stop (the row\'s Stop) stops it alone and tells the parent', async () => {
@@ -640,15 +652,58 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       expect(s.run(agentRun.runId).outcome).toMatchObject({ stopRequested: true, stopRequestedBy: 'agent' })
     })
 
-    it('the launched threads a person\'s Stop reaches stay the person\'s', async () => {
+    // A person stopped the launcher, not the thread it launched: that thread's run ends as its launcher's
+    // (`interruptedBy: 'launcher'`), never as `user`, so nothing reading it later says the owner stopped it.
+    it('the launched threads a person\'s Stop reaches end as their launcher\'s, not the person\'s', async () => {
       const s = await scene()
       const launched = s.d.store.createThread('Launched', undefined, undefined, { started: true, createdByThreadId: s.parentId })
       const agentRun = s.d.engine.store.createRun({ threadId: launched.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: 1 } })
       s.d.engine.markStarting(agentRun.runId)
       s.d.engine.markRunning(agentRun.runId)
       await s.d.orch.stopThread(s.parentId, 'user')
-      expect(s.run(agentRun.runId).outcome).toMatchObject({ stopRequested: true })
-      expect(s.run(agentRun.runId).outcome?.stopRequestedBy).toBeUndefined()
+      // Its end is written as a Stop's (`user`) by whatever ends it; the terminal write keeps the launcher as the cause.
+      await waitFor(() => s.terminal(agentRun.runId), 'the launched thread to stop')
+      expect(s.run(agentRun.runId)).toMatchObject({ status: 'interrupted', outcome: { stopRequested: true, interruptedBy: 'launcher' } })
+      await waitFor(() => s.terminal(s.parentRunId), 'the parent to stop')
+      expect(s.run(s.parentRunId).outcome).toMatchObject({ interruptedBy: 'user' })
+    })
+
+    // A bot's chat turn: its chat thread launched every job the bot ever handed off, and only that turn's own stop with it.
+    it('a Stop that names its launched threads (onlyLaunched) leaves the others running', async () => {
+      const s = await scene()
+      const start = (title: string) => {
+        const thread = s.d.store.createThread(title, undefined, undefined, { started: true, createdByThreadId: s.parentId })
+        const run = s.d.engine.store.createRun({ threadId: thread.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: 1 } })
+        s.d.engine.markStarting(run.runId)
+        s.d.engine.markRunning(run.runId)
+        return { thread, run }
+      }
+      const earlier = start('Earlier job')
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      const since = new Date().toISOString()
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      const own = start('This turn\'s job')
+      // Launched since the turn began, its job not recorded yet (its first message is still being sent).
+      const launching = start('A launch still in flight')
+      await s.d.orch.stopThread(s.parentId, 'user', { onlyLaunched: [own.thread.id], launchedSince: since })
+      expect(s.run(own.run.runId).outcome).toMatchObject({ stopRequested: true, stopRequestedBy: 'launcher' })
+      expect(s.run(launching.run.runId).outcome).toMatchObject({ stopRequested: true, stopRequestedBy: 'launcher' })
+      expect(s.run(earlier.run.runId).status).toBe('running')
+      expect(s.run(earlier.run.runId).outcome?.stopRequested).toBeFalsy()
+      await s.d.orch.stopThread(s.parentId, 'user', { clientRequestId: 'second', onlyLaunched: [] })
+      expect(s.run(earlier.run.runId).outcome?.stopRequested).toBeFalsy()
+    })
+
+    it('archiving the launcher stops its subagent but not a thread it handed work to', async () => {
+      const s = await scene()
+      const launched = s.d.store.createThread('Launched', undefined, undefined, { started: true, createdByThreadId: s.parentId })
+      const agentRun = s.d.engine.store.createRun({ threadId: launched.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: 1 } })
+      s.d.engine.markStarting(agentRun.runId)
+      s.d.engine.markRunning(agentRun.runId)
+      await s.d.orch.archiveThread(s.parentId, true, { waitForStop: true })
+      await waitFor(() => s.terminal(s.delegation.childRunId), 'the subagent to stop')
+      expect(s.run(agentRun.runId).status).toBe('running')
+      expect(s.run(agentRun.runId).outcome?.stopRequested).toBeFalsy()
     })
   })
 
@@ -800,12 +855,12 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       const prompt = s.adapter.turns.filter((turn) => turn.threadId === s.parentId).at(-1)!.prompt
       expect(prompt).toContain('Subagent "Worker"')
       expect(prompt).toContain('Which database should I use?')
-      expect(prompt).toContain(`answer_subagent`)
+      expect(prompt).toContain('request_answer')
       expect(prompt).toContain(requestId)
       // The transcript keeps it as a notice about the subagent, so the app does not show that text as the person's message.
       const stored = s.d.orch.getMessages(s.parentId).find((message) => message.role === 'user' && message.content === prompt)
       expect(stored?.subagentNotice).toMatchObject([{ event: 'question', childThreadId: s.childThreadId, title: 'Worker', requestId }])
-      // The wake read it; the parent answers with answer_subagent.
+      // The wake read it; the parent answers with answer_subagent (an old name of request_answer, still callable).
       expect(s.d.engine.inbox.get(row.inboxId)!.status).toBe('acknowledged')
       expect(await (s.d.orch as any).answerSubagent(s.parentId, wake, { subagent: 'Worker', requestId, answers: { db: 'sqlite' } })).toMatchObject({ answered: true })
       await expect(answer).resolves.toEqual({ db: 'sqlite' })

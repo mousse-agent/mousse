@@ -1,21 +1,22 @@
 import { isAbsolute, resolve } from 'node:path'
-import type { BotAuthority, BotCheck, NormalisedCall } from '../../../../shared/bots/personal/authority'
+import type { BotAuthority, BotCheck, BotCommandSandbox, NormalisedCall } from '../../../../shared/bots/personal/authority'
+import { botSandboxRefusal } from '../../../../shared/bots/personal/sandbox'
 import { checkMessage } from '../../../../shared/bots/personal/walls'
 import type { NativeToolTable } from '../../../../shared/harness/tools'
+import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME } from '../../../../shared/harness/mcpNames'
 
 /**
- * A bot's turn on Codex (Bot Phase 1): Codex runs in its asking mode (`untrusted` approvals, no
- * network), and every approval it raises is answered by the bot's authority, the same check (and
- * the same walls and asks) as Pi's gate. Nobody is asked. Its sandbox is read-only, or, for a bot
- * with "run commands", Mousse's permission profile on Linux and macOS (`codexTurnPolicy`, `codexBotSandbox`);
- * Windows keeps the `workspaceWrite` command sandbox.
+ * A bot's turn on Codex (Bot Phase 1): Codex runs in its asking mode (`untrusted` approvals), and every approval it
+ * raises is answered by the bot's authority, the same check (and the same walls and asks) as Pi's gate. Nobody is asked.
+ * What its commands run with follows the owner's sandbox setting (`codexTurnPolicy`, `codexBotSandbox`): in Mousse's
+ * permission profile on Linux and macOS or the `workspaceWrite` sandbox on Windows while held, without a sandbox while
+ * the owner turned it off, and no command tool at all without "run commands" or while the sandbox can't start.
  *
- * What Codex runs without asking is not checked here: its web search, and the read-only commands
- * it trusts in a read-only sandbox (a bot without "run commands" has no command tool at all;
- * under the bot's profile every command asks). Its sandbox keeps those inside it. Shell commands
- * it asks about are `shell` calls, allowed whenever the bot holds "run commands"; file changes are
- * `write` (a new file) or `edit` calls, each on its own path. A retry outside the sandbox is never
- * allowed.
+ * What Codex runs without asking is not checked here: its web search, and the read-only commands it trusts (a bot
+ * without "run commands" has no command tool at all; under the bot's profile every command asks). Shell commands it
+ * asks about are `shell` calls, allowed whenever the bot holds "run commands"; file changes are `write` (a new file) or
+ * `edit` calls, each on its own path, whatever the sandbox. A retry outside the sandbox is never allowed while it holds
+ * the bot's commands.
  */
 
 /**
@@ -40,17 +41,25 @@ export type CodexBotDecision = { decision: 'accept' } | { decision: 'decline'; r
 const decided = (check: BotCheck): CodexBotDecision => (check.ok ? { decision: 'accept' } : { decision: 'decline', reason: checkMessage(check) })
 
 /**
- * Why a bot's command never runs outside Codex's sandbox.
+ * Why a bot's command never runs outside Codex's sandbox while it holds the bot's commands.
  */
-export const CODEX_BOT_UNSANDBOXED_REFUSAL = 'This bot\'s commands run only in its sandbox. Try another way.'
+export const CODEX_BOT_UNSANDBOXED_REFUSAL = "This bot's commands run only in its sandbox. Try another way."
 
 /**
- * A command Codex asks to run (`item/commandExecution/requestApproval`): a `shell` call in its
- * folder. Codex asks again to run a command that failed in its sandbox without it ("retry without
- * sandbox"): that is declined, whatever the bot holds.
+ * A command Codex asks to run (`item/commandExecution/requestApproval`): a `shell` call in its folder, checked against
+ * the bot's grant whatever the sandbox. While the sandbox can't start, no command runs, and the bot is told what to say
+ * to its owner (`botSandboxRefusal`). With the sandbox on, an approval that carries a reason is declined, whatever the
+ * bot holds, and so is one that asks for more than the sandbox gives (`additionalPermissions`): Codex gives a reason
+ * only to run a command outside its sandbox (a retry, "command failed; retry without
+ * sandbox?", or the model's `require_escalated` with its justification) or for a network prompt, as a plain command
+ * under `untrusted` carries none and the owner's Codex rules, which would add one, make the sandbox unavailable
+ * (Codex 0.162.1 core/src/tools/approvals.rs, `retry_reason`, then the rule's reason, then the justification). With
+ * the sandbox off nothing changes. What Codex runs outside the sandbox without asking is stopped by the profile (`CODEX_BOT_DENIED`).
  */
-export function codexBotCommand(bot: Pick<BotAuthority, 'check'>, request: { command: string | undefined; cwd: string; reason?: string | null }): CodexBotDecision {
-  if (request.reason && /without (the )?sandbox/i.test(request.reason)) return { decision: 'decline', reason: CODEX_BOT_UNSANDBOXED_REFUSAL }
+export function codexBotCommand(bot: Pick<BotAuthority, 'check'> & { sandbox?: Pick<BotCommandSandbox, 'policy' | 'computer'> }, request: { command: string | undefined; cwd: string; reason?: string | null; additionalPermissions?: unknown }): CodexBotDecision {
+  const policy = bot.sandbox?.policy
+  if (policy?.kind === 'unavailable') return { decision: 'decline', reason: botSandboxRefusal(policy, bot.sandbox!.computer) }
+  if (policy?.kind !== 'open' && (request.reason?.trim() || request.additionalPermissions != null)) return { decision: 'decline', reason: CODEX_BOT_UNSANDBOXED_REFUSAL }
   const call: NormalisedCall = { kind: 'builtin', tool: 'shell', nativeName: 'shell', args: { ...(request.command !== undefined ? { command: request.command } : {}), cwd: request.cwd } }
   return decided(bot.check(call))
 }
@@ -89,13 +98,12 @@ export function codexBotFileChange(bot: Pick<BotAuthority, 'check'>, request: { 
 export const CODEX_BOT_USER_MCP_UNREADABLE = 'Mousse could not read your Codex MCP servers to switch them off for this bot, so it does not run on Codex now.'
 
 /**
- * The thread config of a bot turn that switches off every MCP server of the user's own Codex setup
- * (`readCodexUserSetup`): their tools would run under Codex's rules, never the bot's. Reserved names
- * are disabled too; an attached-name collision is refused before building this config. Undefined
- * when the setup could not be read or names a server that cannot be addressed in a config key:
- * the turn is then refused.
+ * The thread config that switches off every MCP server of the user's own Codex setup (`readCodexUserSetup`) for one
+ * thread: a bot's turn and a read-only subagent's, whose tools would otherwise run under Codex's rules, never Mousse's.
+ * Reserved names are disabled too; an attached-name collision is refused before building this config. Undefined when
+ * the setup could not be read or names a server that cannot be addressed in a config key: the turn is then refused.
  */
-export function codexBotMcpOverrides(servers: readonly string[] | null): Record<string, boolean> | undefined {
+export function codexUserMcpOff(servers: readonly string[] | null): Record<string, boolean> | undefined {
   if (servers === null) return undefined
   const overrides: Record<string, boolean> = {}
   for (const name of servers) {
@@ -103,4 +111,19 @@ export function codexBotMcpOverrides(servers: readonly string[] | null): Record<
     overrides[`mcp_servers.${name}.enabled`] = false
   }
   return overrides
+}
+
+/**
+ * The user's MCP servers switched off for a read-only Codex subagent's thread, as for a bot's (`codexUserMcpOff`).
+ * Undefined when they can't be: the setup could not be read, a name can't be written as a config key, or one of the
+ * user's servers has the name of Mousse's own server, whose keys would merge into the one Mousse adds to the thread.
+ */
+export function readOnlyCodexMcpOff(servers: readonly string[] | null): Record<string, boolean> | undefined {
+  if (servers?.some((name) => name === MOUSSE_MCP_SERVER_NAME || name === MOUSSE_RELAY_SERVER_NAME)) return undefined
+  return codexUserMcpOff(servers)
+}
+
+/** What a read-only Codex subagent's caller is told when the user's MCP servers are off for it (`readOnlyCodexMcpOff`). */
+export function readOnlyCodexMcpNotice(servers: readonly string[]): string {
+  return `Your Codex MCP servers (${servers.join(', ')}) are off for this read-only subagent: Mousse can't stop one of their tools from writing. It has the read-only tools only.`
 }

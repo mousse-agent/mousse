@@ -335,6 +335,6 @@ describe('the Claude adapter', () => {
     // A turn Claude started, one recorded before, or no thread to bind the branch to: a portable handoff.
     expect(await adapter.forkSession({ ...ref, nativeTurnId: undefined }, 2, { threadId: 'fork' })).toBeNull()
     expect(await adapter.forkSession(ref, 2)).toBeNull()
-    expect(await new ClaudeSubscriptionAdapter(() => service, () => null, { admit: async () => ({ ok: true, shellContained: false }) }).forkSession(ref, 2, { threadId: 'fork' })).toBeNull()
+    expect(await new ClaudeSubscriptionAdapter(() => service, () => null, { admit: async () => ({ ok: true, sandboxEvidence: false }) }).forkSession(ref, 2, { threadId: 'fork' })).toBeNull()
   })
 })

@@ -3,7 +3,7 @@ import { act, createElement, memo } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PromptUndoProvider, sameHistory, usePromptThreadId } from '../../src/renderer/components/PromptUndoControls'
-import type { ThreadActionHistory } from '../../src/renderer/utils/threadActionHistory'
+import type { PromptHistory } from '../../src/shared/promptHistory'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -43,9 +43,8 @@ describe('typing in the composer', () => {
   })
 })
 
-describe('the undo history read every few seconds', () => {
-  const read = (generation: number) =>
-    ({ actions: [], receipts: [], journalGeneration: generation, undoTarget: null }) as unknown as ThreadActionHistory
+describe('a new read of the prompts\' history', () => {
+  const read = (generation: number): PromptHistory => ({ view: 'prompts', journalGeneration: generation, editableTurnIds: [] })
 
   it('counts as unchanged when it says the same thing, so the prompts keep their state', () => {
     expect(sameHistory(read(7), read(7))).toBe(true)

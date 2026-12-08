@@ -66,10 +66,12 @@ export function CompactStatus({ status }: { status: StatusDescription }) {
 }
 
 /** The editor's Setup → Status: the headline in a badge of the tone's colour, the detail under it. */
-export function StatusLine({ status, title }: { status: StatusDescription; title?: string }) {
+/** The status badge, with the signed-in account (ccount) beside it, and its detail under it. */
+export function StatusLine({ status, title, account }: { status: StatusDescription; title?: string; account?: ReactNode }) {
+  const badge = <span className="prov-status-badge">{status.headline}</span>
   return (
     <span className={`prov-status-text is-${status.tone}`} title={title} aria-live="polite">
-      <span className="prov-status-badge">{status.headline}</span>
+      {account ? <span className="prov-status-head">{badge}{account}</span> : badge}
       {statusDetail(status) && <span className="prov-status-detail">{statusDetail(status)}</span>}
     </span>
   )
@@ -101,7 +103,7 @@ export function RefreshButton({ label, busy, disabled, onClick }: { label: strin
   )
 }
 
-export { ConfirmRemoveButton as RemoveButton } from '../settings/IconButtons'
+export { RemoveButton } from '../settings/IconButtons'
 
 /** Opens the native file picker; `onPick` gets the chosen absolute path (nothing when cancelled). */
 export function BrowseButton({
@@ -137,8 +139,11 @@ export function BrowseButton({
   )
 }
 
-/** A command to run in a terminal, with a copy button: the advisory update, a terminal sign-in. */
-export function CommandBox({ command, label = 'Copy command', onCopy }: { command: string; label?: string; onCopy?: () => void }) {
+/**
+ * A command to run in a terminal, with a copy button: the advisory update, a terminal sign-in. `plain` sets it in the
+ * page's own type on a soft fill, with no outline.
+ */
+export function CommandBox({ command, label = 'Copy command', onCopy, plain }: { command: string; label?: string; onCopy?: () => void; plain?: boolean }) {
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return
@@ -146,10 +151,16 @@ export function CommandBox({ command, label = 'Copy command', onCopy }: { comman
     return () => clearTimeout(timer)
   }, [copied])
   return (
-    <span className="prov-command">
-      <code className="prov-command-text" title={command}>
-        {command}
-      </code>
+    <span className={plain ? 'prov-command is-plain' : 'prov-command'}>
+      {plain ? (
+        <span className="prov-command-text" title={command}>
+          {command}
+        </span>
+      ) : (
+        <code className="prov-command-text" title={command}>
+          {command}
+        </code>
+      )}
       <button
         type="button"
         className="settings-icon-btn prov-micro"
@@ -177,7 +188,8 @@ export function ProviderListRow({
   enabled,
   selected,
   onSelect,
-  onToggle
+  onToggle,
+  locked
 }: {
   iconId: string
   name: string
@@ -190,6 +202,8 @@ export function ProviderListRow({
   selected: boolean
   onSelect: () => void
   onToggle: (enabled: boolean) => Promise<void>
+  /** It stays off: Mousse no longer runs this kind of provider. */
+  locked?: boolean
 }) {
   const [busy, setBusy] = useState(false)
   const run = (action: () => Promise<void>) => {
@@ -227,7 +241,7 @@ export function ProviderListRow({
         </span>
       </div>
       <span className="prov-item-controls">
-        <Switch checked={enabled} label={`Enable ${name}`} disabled={busy} onChange={(next) => run(() => onToggle(next))} />
+        <Switch checked={enabled} label={`Enable ${name}`} disabled={busy || locked} onChange={(next) => run(() => onToggle(next))} />
       </span>
     </div>
   )

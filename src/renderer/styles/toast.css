@@ -12,8 +12,8 @@
   right: 12px;
   bottom: 12px;
   z-index: var(--z-floating, 50000);
-  /* A narrow column on a 12px gutter from the window's bottom-right corner. */
-  width: min(272px, calc(100vw - 24px));
+  /* A 336px column on a 12px gutter from the window's bottom-right corner. */
+  width: min(336px, calc(100vw - 24px));
   /* `bottom` rises above bottom UI a pane registers, such as the Changes tab's footer (useToastObstruction). */
   transition: height 0.4s var(--toast-ease), bottom var(--ui-dur-slow, 0.2s) var(--toast-ease);
 }
@@ -89,10 +89,12 @@ html[data-theme='light'] .ui-toaster {
   --toast-edge: color-mix(in srgb, var(--text-primary) 4%, transparent);
   position: relative;
   display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 50px;
-  padding: 7px 8px 7px 14px;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 9px 10px 9px 14px;
   overflow: hidden;
   /* A faint edge only: the specular light draws the top, "lit, not outlined". */
   border: 1px solid var(--toast-edge);
@@ -151,35 +153,46 @@ html[data-theme='light'] .ui-toaster {
   padding-bottom: 7px;
 }
 
-/* --success is vivid so it reads at dot size; across a whole card it shouts. The toast keeps its
-   hue and lightness at part of its chroma: still green, calm against the theme. Light themes keep
-   more (below), or the faint light wash turns grey and reads as a neutral toast. */
-.ui-toast-success { --tone: oklch(from var(--success) l calc(c * var(--toast-success-chroma, 0.5)) h); }
-.ui-toast-attention { --tone: var(--status-input, var(--accent)); }
-.ui-toast-paused { --tone: var(--warning); }
-.ui-toast-error { --tone: var(--danger); }
+/* Status colours are vivid enough to read at dot size; across a toast card they shout.
+   Keep each tone's hue at reduced chroma with a whisper wash so the card stays calm. */
+.ui-toast-success { --tone: oklch(from var(--success) l calc(c * var(--toast-chroma, 0.45)) h); }
+.ui-toast-attention { --tone: oklch(from var(--status-input, var(--accent)) l calc(c * var(--toast-chroma, 0.48)) h); }
+.ui-toast-paused { --tone: oklch(from var(--warning) l calc(c * var(--toast-chroma, 0.48)) h); }
+.ui-toast-error { --tone: oklch(from var(--danger) l calc(c * var(--toast-chroma, 0.48)) h); }
 
 .ui-toast-success,
 .ui-toast-attention,
 .ui-toast-paused,
 .ui-toast-error {
-  --toast-wash: color-mix(in srgb, var(--tone) var(--toast-wash-amount, 10%), transparent);
-  --toast-edge: color-mix(in srgb, var(--tone) var(--toast-edge-amount, 22%), transparent);
+  --toast-wash: color-mix(in srgb, var(--tone) var(--toast-wash-amount, 3.5%), transparent);
+  --toast-edge: color-mix(in srgb, var(--tone) var(--toast-edge-amount, 16%), color-mix(in srgb, var(--text-primary) 5%, transparent));
 }
 
-/* Light surfaces show a tint more strongly: a lighter wash, a slightly firmer edge. */
+/* Light surfaces need slightly firmer chroma and edge to stay clear without turning muddy. */
 html[data-theme='light'] .ui-toaster {
-  --toast-wash-amount: 7%;
-  --toast-edge-amount: 28%;
-  --toast-success-chroma: 0.7;
+  --toast-wash-amount: 3.5%;
+  --toast-edge-amount: 22%;
+  --toast-chroma: 0.62;
 }
 
 @media (prefers-color-scheme: light) {
   html[data-theme='system'] .ui-toaster {
-    --toast-wash-amount: 7%;
-    --toast-edge-amount: 28%;
-    --toast-success-chroma: 0.7;
+    --toast-wash-amount: 3.5%;
+    --toast-edge-amount: 22%;
+    --toast-chroma: 0.62;
   }
+}
+
+.ui-toast-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ui-toast-two-line .ui-toast-top,
+.ui-toast-card.is-open .ui-toast-top {
+  align-items: flex-start;
 }
 
 .ui-toast-body {
@@ -275,23 +288,6 @@ html[data-theme='light'] .ui-toaster {
   background-color: color-mix(in srgb, var(--toast-surface) 100%, var(--text-primary) 5%);
 }
 
-.ui-toast-card.is-open {
-  align-items: flex-start;
-}
-
-/* Where the centred row put each part, so opening only grows the text. */
-.ui-toast-card.is-open .ui-toast-body {
-  margin-top: max(0px, calc((34px - var(--toast-text-h)) / 2));
-}
-
-.ui-toast-card.is-open .ui-toast-actions {
-  margin-top: 4px;
-}
-
-.ui-toast-card.is-open .ui-toast-corner {
-  margin-top: 5px;
-}
-
 .ui-toast-card.is-open .ui-toast-text {
   height: auto;
   max-height: 168px;
@@ -309,11 +305,25 @@ html[data-theme='light'] .ui-toaster {
   overflow-wrap: anywhere;
 }
 
+.ui-toast-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ui-toast-footer-left {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
 .ui-toast-tools {
   display: flex;
   align-items: center;
   gap: 4px;
-  margin: 4px 0 -2px -5px;
+  margin-left: -4px;
   animation: ui-toast-reveal var(--ui-dur-slow, 0.2s) ease both;
 }
 
@@ -355,8 +365,77 @@ html[data-theme='light'] .ui-toaster {
 
 .ui-toast-actions {
   display: inline-flex;
+  align-items: center;
   flex-shrink: 0;
+  gap: 4px;
+}
+
+/*
+ * A toast with a list (`items`): the title with the time in its corner, one line per item (a 12px icon, then the
+ * text in the secondary colour), then the actions on a row of their own, at the right.
+ */
+.ui-toast-listed {
+  flex-direction: column;
+  align-items: stretch;
   gap: 2px;
+  padding-top: 8px;
+  padding-bottom: 6px;
+}
+
+.ui-toast-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ui-toast-head .ui-toast-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.ui-toast-listed > .ui-toast-message {
+  color: var(--text-secondary);
+}
+
+.ui-toast-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ui-toast-list-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.ui-toast-list-item > svg {
+  flex-shrink: 0;
+  color: var(--ui-faint, var(--text-secondary));
+}
+
+.ui-toast-list-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Lines up with the text of the lines above it, past their icon. */
+.ui-toast-list-more {
+  padding-left: 18px;
+  color: var(--ui-faint, var(--text-secondary));
+}
+
+.ui-toast-listed > .ui-toast-actions {
+  align-self: flex-end;
+  margin-top: 2px;
 }
 
 .ui-toast-action {
@@ -365,15 +444,30 @@ html[data-theme='light'] .ui-toaster {
   border: 0;
   border-radius: 7px;
   background: none;
-  color: var(--accent);
+  color: var(--text-secondary);
   font: inherit;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .ui-toast-action:hover:not(:disabled) {
-  background: rgba(var(--accent-rgb), 0.13);
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.ui-toast-action-primary {
+  padding: 0 10px;
+  border: 1px solid var(--ui-line);
+  background: var(--ui-hover);
+  color: var(--text-primary);
+  font-weight: 550;
+}
+
+.ui-toast-action-primary:hover:not(:disabled) {
+  background: var(--ui-pressed);
+  border-color: var(--ui-line-strong);
 }
 
 .ui-toast-action:disabled {

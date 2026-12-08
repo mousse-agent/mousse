@@ -22,15 +22,23 @@ export const AGENT_REACH_CHOICES: ReadonlyArray<{ value: AgentReach; label: stri
  * which threads here its agents may change. A service from before that setting sends no `agentReach`, and the
  * choice is left out.
  */
-export function DeviceLimitsDialog({ node, name, policy, onClose, onDone }: {
+export function DeviceLimitsDialog({ node, name, policy, onClose, onDone, place, onSave }: {
   node: NodeId
   name: string
   policy: BridgeNodePolicy
   onClose: () => void
   /** Reload devices after a change. */
   onDone: () => void
+  /** Another computer's page: its name, where "this computer" is said. */
+  place?: string
+  /**
+   * Another computer's page: sends the changed fields there instead of `bridge.policy` here. The dialog closes at once;
+   * the page shows the change saving until that computer answers.
+   */
+  onSave?: (change: Partial<BridgeNodePolicy>) => void
 }) {
   const { busy, error, call } = useDaemonCall()
+  const here = place ?? 'this computer'
   const [mode, setMode] = useState<PermissionMode>(policy.maxPermissionMode)
   const [terminal, setTerminal] = useState(policy.terminal)
   const [editor, setEditor] = useState(policy.editor)
@@ -38,27 +46,32 @@ export function DeviceLimitsDialog({ node, name, policy, onClose, onDone }: {
   const [work, setWork] = useState<boolean | undefined>(policy.work)
   const changed = mode !== policy.maxPermissionMode || terminal !== policy.terminal || editor !== policy.editor || reach !== policy.agentReach || work !== policy.work
   const save = async () => {
-    const answer = await call('bridge.policy', {
-      node,
+    const change = {
       ...(work !== policy.work ? { work } : {}),
       ...(mode !== policy.maxPermissionMode ? { maxPermissionMode: mode } : {}),
       ...(terminal !== policy.terminal ? { terminal } : {}),
       ...(editor !== policy.editor ? { editor } : {}),
       ...(reach !== policy.agentReach ? { agentReach: reach } : {})
-    })
+    }
+    if (onSave) {
+      onSave(change)
+      onClose()
+      return
+    }
+    const answer = await call('bridge.policy', { node, ...change })
     if (answer) { onDone(); onClose() }
   }
   return (
     <Modal
       open
-      title={`Limits for ${name} on this computer`}
+      title={`Limits for ${name} on ${here}`}
       onClose={onClose}
       footer={<button type="button" className={`${btn} primary`} disabled={busy || !changed} onClick={() => void save()}>Save</button>}
     >
       <div className="devices-dialog" data-mousse-guarded="">
-        <p className="settings-muted">These apply here only. {name} keeps its own limits for what this computer may do there.</p>
+        <p className="settings-muted">{place ? `These apply on ${place} only.` : `These apply here only. ${name} keeps its own limits for what this computer may do there.`}</p>
         {work !== undefined && <div className="devices-field">
-          <span title={`Off, ${name} reads threads and chats with bots here, and can't start, send to, change or stop threads, see files or Git, or make or change bots.`}>Work on threads from this device</span>
+          <span title={`Off, ${name} reads threads here, and can't start, send to, change or stop threads, or see files or Git. Its bot level is separate.`}>Work on threads from this device</span>
           <Switch checked={work} label={`Work on threads from ${name}`} disabled={busy} onChange={setWork} />
         </div>}
         <label className="devices-field">
@@ -67,7 +80,7 @@ export function DeviceLimitsDialog({ node, name, policy, onClose, onDone }: {
             {PERMISSION_MODES.map((value) => <option key={value} value={value}>{describePermissionMode(value)}</option>)}
           </select>
         </label>
-        <p className="settings-muted">Subagents that {name}&rsquo;s agents start on this computer run no higher than this either.</p>
+        <p className="settings-muted">Subagents that {name}&rsquo;s agents start on {here} run no higher than this either.</p>
         {reach !== undefined && <>
           <label className="devices-field">
             <span>Agents on {name} may change</span>
@@ -76,7 +89,7 @@ export function DeviceLimitsDialog({ node, name, policy, onClose, onDone }: {
             </select>
           </label>
           <p className="settings-muted">
-            What {name}&rsquo;s agents may start, message, steer and stop on this computer. They read threads here as {name} does.
+            What {name}&rsquo;s agents may start, message, steer and stop on {here}. They read threads {place ? 'there' : 'here'} as {name} does.
             This is a rule for a computer that works as it should, not a barrier: for one you do not trust, block it or lower its highest permission mode.
           </p>
         </>}
@@ -89,7 +102,7 @@ export function DeviceLimitsDialog({ node, name, policy, onClose, onDone }: {
           <Switch checked={editor} label={`Editor connections from ${name}`} disabled={busy} onChange={setEditor} />
         </div>
         <p className="settings-muted">
-          An editor connection is shell access: {name} signs in to this computer's own SSH server, as you, for as long as the editor stays connected. It ends at once when you block {name}, turn this off or turn Mousse Net off. This computer needs an SSH server running.
+          An editor connection is shell access: {name} signs in to {here}&rsquo;s own SSH server, as you, for as long as the editor stays connected. It ends at once when you block {name}, turn this off or turn Mousse Net off. {place ? `${place} needs` : 'This computer needs'} an SSH server running.
         </p>
         {error && <p role="alert" className="chat-error">{error}</p>}
       </div>

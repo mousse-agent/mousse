@@ -17,6 +17,7 @@ import {
   type AttemptStatus,
   type ProviderRef,
   type ReceiptRecord,
+  type RestartCause,
   type RunOutcome,
   type RunRecord,
   type RunStatus,
@@ -35,6 +36,11 @@ const TERMINAL_PLACEHOLDERS = TERMINAL_LIST.map(() => '?').join(',')
  * Every mutation is transactional: it joins the caller's `db.transaction` or opens its own.
  */
 export class RunStore {
+  /**
+   * Why a restart cut off the runs ended with `interruptedBy: 'daemon_restart'` now (`writeTerminalRun` records it on
+   * each): the previous daemon's cause from boot, and this daemon's own once its shutdown starts. Unset before boot.
+   */
+  restartCause: RestartCause | undefined
   private readonly eventListeners = new Set<(event: ThreadEvent) => void>()
   /** Threads whose waiting tasks `settleHold` still has to look at, and whether it is looking now. */
   private readonly settleQueue = new Set<string>()
@@ -412,6 +418,22 @@ export class RunStore {
          ORDER BY thread_id, ordinal`
       )
       .all(...TERMINAL_LIST)
+      .map(toRun)
+  }
+
+  /**
+   * The runs of `threadIds` that have not ended, as `listNonTerminalRuns` lists them (by thread, then ordinal), read
+   * through the thread index: a lookup over a few threads never reads every run of the profile.
+   */
+  listNonTerminalRunsOf(threadIds: Iterable<string>): RunRecord[] {
+    const ids = [...new Set(threadIds)]
+    if (!ids.length) return []
+    return this.db
+      .statement(
+        `SELECT * FROM runs WHERE thread_id IN (SELECT value FROM json_each(?)) AND status NOT IN (${TERMINAL_PLACEHOLDERS})
+         ORDER BY thread_id, ordinal`
+      )
+      .all(JSON.stringify(ids), ...TERMINAL_LIST)
       .map(toRun)
   }
 

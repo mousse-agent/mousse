@@ -1,6 +1,19 @@
 import { existsSync } from 'fs'
+import { homedir } from 'os'
 import { basename, dirname, join } from 'path'
+import { fileURLToPath } from 'url'
 import { HEADLESS_DISPLAY_SWITCHES } from '../shared/headlessSwitches'
+import { managedLauncherFor } from '../mms/updates/selfInstall/linuxLayout'
+
+/**
+ * The runnable CLI script for code in `moduleUrl`: the `index.js` beside it. The CLI bundle is split into chunks next
+ * to `index.js`, and a chunk run on its own does nothing. Outside the bundle (sources), the module itself.
+ */
+export function cliEntryScript(moduleUrl: string): string {
+  const here = fileURLToPath(moduleUrl)
+  const entry = join(dirname(here), 'index.js')
+  return existsSync(entry) ? entry : here
+}
 
 /** True when this process should run headless mousse-cli (not the GUI). */
 export function detectCliMode(argv: string[] = process.argv): boolean {
@@ -64,6 +77,11 @@ export function resolveCliPathForInstall(
   scriptPath?: string,
   host: { execPath?: string; platform?: NodeJS.Platform } = {}
 ): string {
+  // A versioned Linux install starts through its launcher, which an update switches; the program itself is one version.
+  if ((host.platform ?? process.platform) === 'linux' && process.env.MOUSSE_VERSION) {
+    const managed = managedLauncherFor(host.execPath ?? process.execPath, process.env.MOUSSE_VERSION, homedir())
+    if (managed) return managed
+  }
   const launcher = resolvePackagedCliLauncher()
   if (launcher) return launcher
   // A macOS app keeps its launcher in Contents/Resources, beside Contents/MacOS/Mousse: without it the entry would
@@ -81,6 +99,21 @@ export function resolveCliPathForInstall(
 }
 
 /**
+ * The program the service runs as on Windows: `Mousse.exe` beside `mousse-cli.exe` when this is the console copy, else
+ * `execPath` itself. The service owns every socket the LAN reaches (`netEngine/helper/front.ts`), and Windows Defender
+ * Firewall keeps its rule per program path: one program, whether the app, the CLI or the login entry started it, means
+ * one ask on the first LAN opt-in and one rule that every later start and update keeps.
+ */
+export function windowsServiceExe(
+  execPath: string,
+  exists: (path: string) => boolean = existsSync
+): string {
+  if (basename(execPath).toLowerCase() !== 'mousse-cli.exe') return execPath
+  const app = join(dirname(execPath), 'Mousse.exe')
+  return exists(app) ? app : execPath
+}
+
+/**
  * How to re-invoke mousse-cli as a child process (service start, etc.).
  */
 export function resolveCliInvocation(scriptPath?: string): {
@@ -94,7 +127,8 @@ export function resolveCliInvocation(scriptPath?: string): {
     const defaultApp = Boolean((process as NodeJS.Process & { defaultApp?: boolean }).defaultApp)
     const appEntry = defaultApp ? process.argv[1] : undefined
     return {
-      command: process.execPath,
+      command:
+        process.platform === 'win32' ? windowsServiceExe(process.execPath) : process.execPath,
       // A daemon started from a display-less CLI has no display either.
       argsPrefix: appEntry
         ? [appEntry, '--cli', ...headlessSwitchesIn()]

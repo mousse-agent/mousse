@@ -125,3 +125,18 @@ it('counts the seconds while the agent starts, and stops once Google\'s link sho
     vi.useRealTimers()
   }
 })
+
+it('a link nothing listens for (the code page of Antigravity) shows its paste field at once, under the actions of the link', async () => {
+  act(() => applyOperationEvent({
+    operationId: 'op-link',
+    instanceId: 'antigravity',
+    kind: 'sign_in',
+    phase: 'prompt',
+    prompt: { promptId: 'op-link:3', type: 'auth_url', url: 'https://accounts.google.com/o/oauth2/auth?state=s', usesCallbackServer: false, acceptsRedirectPaste: true, pasteMessage: 'Paste the code Google shows, or the address of the page you land on' }
+  }))
+  act(() => root.render(createElement(SignInDialog, { operationId: 'op-link', name: 'Antigravity', onClose: () => {} })))
+  const button = (label: string) => [...document.body.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)
+  expect(document.body.querySelector('#provider-signin-redirect')).not.toBeNull()
+  expect(button("Browser didn't return here?")).toBeUndefined()
+  expect(button('Copy link')).toBeTruthy()
+})

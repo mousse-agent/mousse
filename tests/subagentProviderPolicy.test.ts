@@ -17,11 +17,13 @@ import type { ClaudeTurnIntegrations } from '../src/mms/harness/vendors/claude/i
 import { ClaudeSubscriptionProviderService, type ClaudeSubscriptionChatInput } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { CLAUDE_TURN_EXTRA_ARGS } from '../src/mms/harness/vendors/claude/turnFrames'
 import type { CodexLaunch, CodexProcess } from '../src/mms/harness/vendors/codex/CodexAppServerClient'
-import { codexBotSandbox, codexTurnPolicy } from '../src/mms/harness/vendors/codex/childPolicy'
+import { CODEX_BOT_PROFILE, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexTurnPolicy } from '../src/mms/harness/vendors/codex/childPolicy'
 import { CODEX_MODEL_PROVIDER, CodexProviderService, type CodexChatInput } from '../src/mms/harness/vendors/codex/CodexProviderService'
 import { CodexAdapter } from '../src/mms/harness/drivers/codex/adapter'
 import { codexFixtureAccessToken } from '../src/mms/run/testkit/codexAppServerReplay'
 import type { ChildTurnPolicy } from '../src/mms/harness/adapter'
+import type { BotSandboxPolicy } from '../src/shared/bots/personal/sandbox'
+import type { NeutralTool } from '../src/shared/harness/tools'
 
 const SHARED: ChildTurnPolicy = { readOnly: true }
 const ISOLATED: ChildTurnPolicy = { readOnly: false }
@@ -35,6 +37,13 @@ describe('policy table: permission decisions', () => {
   const WRITERS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell', 'BashOutput']
   const EXTERNAL = ['mcp__userserver__lookup', 'mcp__oauthserver__post']
   const NATIVE_SUBAGENT = ['Agent', 'Task']
+  // The hook judges a call by its arguments (an old name is the variant they name), so each tool is called as a model
+  // calls it: the subagent tools name a subagent.
+  const ARGS: Record<string, Record<string, unknown>> = {
+    mcp__mousse__continue_subagent: { subagent: 'API reviewer', prompt: 'Round two' },
+    mcp__mousse__task_status: { subagent: 'API reviewer' },
+    mcp__mousse__task_cancel: { subagent: 'API reviewer' }
+  }
 
   it.each([
     ['not a subagent', undefined, [...READ_ONLY_BUILTINS, ...MOUSSE_READS, ...MOUSSE_WRITES, ...WRITERS, ...EXTERNAL, ...NATIVE_SUBAGENT], []],
@@ -42,42 +51,92 @@ describe('policy table: permission decisions', () => {
     // A subagent may start subagents, so Claude's own subagent tool stays available; its calls pass the same hook.
     ['shared child', SHARED, [...READ_ONLY_BUILTINS, ...MOUSSE_READS, ...NATIVE_SUBAGENT], [...MOUSSE_WRITES, ...WRITERS, ...EXTERNAL]]
   ])('Claude tools for a %s', (_name, child, allowed, denied) => {
-    for (const tool of allowed) expect(claudeChildToolDenial(child, tool), tool).toBeUndefined()
-    for (const tool of denied) expect(claudeChildToolDenial(child, tool), tool).toEqual(expect.any(String))
+    for (const tool of allowed) expect(claudeChildToolDenial(child, tool, ARGS[tool]), tool).toBeUndefined()
+    for (const tool of denied) expect(claudeChildToolDenial(child, tool, ARGS[tool]), tool).toEqual(expect.any(String))
   })
 
   const READ_ONLY = { approvalPolicy: 'on-request', sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false } }
   const SUPERVISED = { approvalPolicy: 'untrusted', sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false } }
   const FULL = { approvalPolicy: 'never', sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } }
   it.each([
-    ['agent turn asking', 'default', undefined, 'ask', SUPERVISED],
-    ['agent turn accepting edits', 'default', undefined, 'accept_edits', SUPERVISED],
-    ['agent turn with full access', 'default', undefined, 'full', FULL],
-    // A plan turn and a read-only child stay read-only whatever the permission mode says.
-    ['plan turn', 'plan', undefined, 'full', READ_ONLY],
-    ['isolated child asking', 'default', ISOLATED, 'ask', SUPERVISED],
-    ['isolated child with full access', 'default', ISOLATED, 'full', FULL],
-    ['shared child', 'default', SHARED, 'full', READ_ONLY],
-    ['shared child in plan mode', 'plan', SHARED, 'ask', READ_ONLY]
-  ] as const)('Codex sandbox and approvals for a %s', (_name, mode, child, permissionMode, expected) => {
-    expect(codexTurnPolicy(mode, child, permissionMode)).toEqual(expected)
+    ['agent turn asking', undefined, 'ask', SUPERVISED],
+    ['agent turn accepting edits', undefined, 'accept_edits', SUPERVISED],
+    ['agent turn with full access', undefined, 'full', FULL],
+    // A read-only child stays read-only whatever the permission mode says.
+    ['isolated child asking', ISOLATED, 'ask', SUPERVISED],
+    ['isolated child with full access', ISOLATED, 'full', FULL],
+    ['shared child', SHARED, 'full', READ_ONLY],
+    ['shared child asking', SHARED, 'ask', READ_ONLY]
+  ] as const)('Codex sandbox and approvals for a %s', (_name, child, permissionMode, expected) => {
+    expect(codexTurnPolicy(child, permissionMode)).toEqual(expected)
   })
 
-  it('a bot turn asks (untrusted): read-only without "run commands", workspace-write over its own folders with it', () => {
-    expect(codexTurnPolicy('default', undefined, 'ask', { shell: false, writableRoots: [] })).toEqual(SUPERVISED)
-    expect(codexTurnPolicy('default', undefined, 'ask', { shell: true, writableRoots: ['/p/files/b1', '/home/me/site'] })).toEqual({
-      approvalPolicy: 'untrusted',
-      sandbox: 'workspace-write',
-      sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/p/files/b1', '/home/me/site'], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true }
+  // A bot's turn always asks (untrusted), so every command Codex doesn't trust and every patch reaches its authority. What
+  // its commands run with: the grant ("run commands") times the sandbox policy read on its computer, times the platform.
+  const workspace = { roots: ['/home/me/site', '/home/me/ref'], access: 'read' as const, writeRoots: ['/home/me/site', '/p/files/b1'], scratch: '/p/scratch/a', files: '/p/files/b1' }
+  const writableRoots = ['/home/me/site', '/p/files/b1', '/p/scratch/a']
+  const SHELL = new Set(['read', 'shell'] as const)
+  const READ = new Set(['read'] as const)
+  const held = (network: 'direct' | 'blocked') => ({ policy: { kind: 'held' as const, revision: 3, network: { kind: network } } })
+  const open = { policy: { kind: 'open' as const, revision: 4 } }
+  const unavailable = { policy: { kind: 'unavailable' as const, revision: 5, reason: 'start_failed' as const, provider: 'Codex', repair: 'none' as const } }
+  const workspaceWrite = (networkAccess: boolean) => ({
+    approvalPolicy: 'untrusted',
+    sandbox: 'workspace-write',
+    sandboxPolicy: { type: 'workspaceWrite', writableRoots, networkAccess, excludeTmpdirEnvVar: true, excludeSlashTmp: true }
+  })
+  const PROFILE = { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE }
+  const OPEN = { approvalPolicy: 'untrusted', sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } }
+  it.each([
+    ['held, network blocked, Linux', SHELL, held('blocked'), 'linux', PROFILE, { [`permissions.${CODEX_BOT_PROFILE}`]: { network: { enabled: false } } }],
+    ['held, network direct, macOS', SHELL, held('direct'), 'darwin', PROFILE, { [`permissions.${CODEX_BOT_PROFILE}`]: { network: { enabled: true } } }],
+    ['held, network blocked, Windows', SHELL, held('blocked'), 'win32', workspaceWrite(false), { 'sandbox_workspace_write.network_access': false, 'sandbox_workspace_write.writable_roots': writableRoots }],
+    ['held, network direct, Windows', SHELL, held('direct'), 'win32', workspaceWrite(true), { 'sandbox_workspace_write.network_access': true }],
+    ['off (open), Linux', SHELL, open, 'linux', OPEN, {}],
+    ['off (open), Windows', SHELL, open, 'win32', OPEN, {}],
+    ['unavailable', SHELL, unavailable, 'linux', SUPERVISED, { 'features.shell_tool': false, 'features.unified_exec': false }],
+    ['no sandbox given', SHELL, undefined, 'linux', SUPERVISED, { 'features.shell_tool': false, 'features.unified_exec': false }],
+    ['without "run commands", held', READ, held('direct'), 'linux', SUPERVISED, { 'features.shell_tool': false, 'features.unified_exec': false }],
+    ['without "run commands", off', READ, open, 'win32', SUPERVISED, { 'features.shell_tool': false, 'features.unified_exec': false }]
+  ] as const)('a bot turn with commands %s', (_name, tools, sandbox, platform, policy, config) => {
+    const codex = codexBotSandbox({ tools, workspace, ...(sandbox ? { sandbox } : {}) }, { platform, codexPackage: '/opt/codex' })
+    expect(codexTurnPolicy(undefined, 'ask', codex)).toEqual(policy)
+    expect(codexBotSandboxConfig(codex)).toMatchObject(config)
+    // Command tools are off exactly when the bot has no commands here.
+    expect('features.shell_tool' in codexBotSandboxConfig(codex)).toBe(policy === SUPERVISED)
+  })
+
+  it("a held bot on Linux and macOS reads the system's programs, its read-only folders and Codex's package, and writes only its own folders", () => {
+    expect(codexBotSandboxConfig(codexBotSandbox({ tools: SHELL, workspace, sandbox: held('blocked') }, { platform: 'linux', codexPackage: '/opt/codex' }))[`permissions.${CODEX_BOT_PROFILE}`]).toEqual({
+      filesystem: { ':minimal': 'read', ':root': 'deny', '/home/me/ref': 'read', '/opt/codex': 'read', ...Object.fromEntries(writableRoots.map((root) => [root, 'write'])) },
+      network: { enabled: false }
     })
-    // A bot's grant decides it: the folders it may write, its files folder and scratch, only with shell. On Linux and
-    // macOS under Mousse's profile; on Windows in the `workspaceWrite` sandbox, as before.
-    const workspace = { roots: ['/home/me/site', '/home/me/ref'], access: 'read' as const, writeRoots: ['/home/me/site', '/p/files/b1'], scratch: '/p/scratch/a', files: '/p/files/b1' }
-    const writableRoots = ['/home/me/site', '/p/files/b1', '/p/scratch/a']
-    expect(codexBotSandbox({ tools: new Set(['read', 'shell']), workspace }, { platform: 'linux' })).toEqual({ shell: true, writableRoots, profile: { base: ':minimal', readable: ['/home/me/ref'], closed: [] } })
-    expect(codexBotSandbox({ tools: new Set(['read', 'shell']), workspace }, { platform: 'win32' })).toEqual({ shell: true, writableRoots })
-    expect(codexBotSandbox({ tools: new Set(['read']), workspace }, { platform: 'win32' })).toEqual({ shell: false, writableRoots: [] })
-    expect(codexBotSandbox({})).toEqual({ shell: false, writableRoots: [] })
+  })
+
+  it("on macOS a held bot also reads Homebrew's folders where they are, so its programs (gh, git) start, and the shared temporary folders are denied; never elsewhere", () => {
+    const filesystem = (platform: NodeJS.Platform, present: readonly string[]) =>
+      (codexBotSandboxConfig(codexBotSandbox({ tools: SHELL, workspace, sandbox: held('blocked') }, { platform, codexPackage: '/opt/codex', exists: (path) => present.includes(path) }))[`permissions.${CODEX_BOT_PROFILE}`] as { filesystem: Record<string, string> }).filesystem
+    expect(filesystem('darwin', ['/opt/homebrew'])).toMatchObject({ '/opt/homebrew': 'read', ':root': 'deny', '/private/tmp': 'deny', '/private/var/tmp': 'deny' })
+    expect(filesystem('darwin', ['/opt/homebrew'])).not.toHaveProperty(['/usr/local'])
+    expect(filesystem('darwin', ['/opt/homebrew', '/usr/local'])).toMatchObject({ '/opt/homebrew': 'read', '/usr/local': 'read' })
+    expect(filesystem('linux', ['/opt/homebrew', '/usr/local'])).not.toHaveProperty(['/opt/homebrew'])
+    // Linux mounts no /tmp at all; only macOS's profile lets commands write the shared temporary folders unless denied.
+    expect(filesystem('linux', [])).not.toHaveProperty(['/private/tmp'])
+  })
+
+  it("a loaded thread's key changes with what the commands run with, the network and the owner's setting revision", () => {
+    const key = (tools: ReadonlySet<NeutralTool>, policy: BotSandboxPolicy) => codexBotSandboxKey(codexBotSandbox({ tools, workspace, sandbox: { policy } }, { platform: 'win32' }))
+    const keys = [
+      key(SHELL, held('blocked').policy),
+      key(SHELL, held('direct').policy),
+      key(SHELL, { ...held('blocked').policy, revision: 9 }),
+      key(SHELL, open.policy),
+      key(SHELL, { ...open.policy, revision: 6 }),
+      key(SHELL, unavailable.policy),
+      key(READ, open.policy)
+    ]
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(key(SHELL, held('blocked').policy)).toBe(keys[0])
   })
 })
 
@@ -176,7 +235,6 @@ describe('Claude Subscription children', () => {
     await service.chat(input({ child: SHARED, history: 'history' }))
     expect(options[1].resume).toBe('vendor-session')
     for (const turn of options) {
-      // Not plan mode: that would inject the planning and ExitPlanMode flow into a research task.
       expect(turn.permissionMode).toBe('default')
       expect(turn).not.toHaveProperty('allowDangerouslySkipPermissions')
       untouched(turn)
@@ -187,19 +245,14 @@ describe('Claude Subscription children', () => {
     expect(seen).toEqual([{ hook, canUse }, { hook, canUse }])
   })
 
-  it('the hook answers "ask" for a shared child exactly as for a plan turn, so the user\'s own allow rules cannot skip canUseTool', async () => {
-    const plan = fixture()
-    await plan.service.chat(plan.input({ mode: 'plan' }))
+  it('the hook answers "ask" for a shared child, so the user\'s own allow rules cannot skip canUseTool', async () => {
     const shared = fixture()
     await shared.service.chat(shared.input({ child: SHARED }))
-    const [planSeen, sharedSeen] = seen
+    const [sharedSeen] = seen
     // Every tool the read-only allowlist lets through is routed to canUseTool by an "ask" decision;
     // without it, an allow rule in the user's settings.json would approve the call before the
-    // callback ran. The same decision for both kinds of turn.
-    for (const tool of ['Read', 'mcp__mousse__thread_read']) {
-      expect(planSeen.hook[tool], tool).toBe('ask')
-      expect(sharedSeen.hook[tool], tool).toBe('ask')
-    }
+    // callback ran.
+    for (const tool of ['Read', 'mcp__mousse__thread_read']) expect(sharedSeen.hook[tool], tool).toBe('ask')
     expect(sharedSeen.canUse.Read).toBe('allow')
     expect(shared.options[0].canUseTool).toBeTypeOf('function')
     // A tool outside the allowlist is denied by the hook itself, which also beats an allow rule.
@@ -382,8 +435,25 @@ describe('Codex children', () => {
     const turns = s.requests('turn/start')
     expect(turns).toHaveLength(3)
     for (const turn of turns) expect(turn.params).toMatchObject({ approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false } })
-    // The startup sign-in check reads the store. Shared children need no separate MCP setup read.
-    expect(s.requests('config/read').some((message) => message.params?.includeLayers)).toBe(false)
+    // Each turn's thread reads the user's MCP servers, to switch them off (there are none here).
+    expect(s.requests('config/read').filter((message) => message.params?.includeLayers)).toHaveLength(3)
+  })
+
+  it('a shared child runs with the user\'s own MCP servers off, and refuses to run when they can\'t be switched off', async () => {
+    const s = server({ mcpServers: { ext: { enabled: true }, other: {} } })
+    await chat(create(s), { child: SHARED })
+    expect(s.requests('thread/start')[0].params!.config).toMatchObject({ ...mousseOnly, 'mcp_servers.ext.enabled': false, 'mcp_servers.other.enabled': false })
+
+    // A server named like Mousse's own would merge into the one Mousse adds: the turn does not run.
+    const named = server({ mcpServers: { mousse: { enabled: true } } })
+    await expect(chat(create(named), { child: SHARED })).rejects.toMatchObject({ code: 'policy_unenforceable' })
+    expect(named.requests('thread/start')).toEqual([])
+    const unreadable = server({ configFails: true })
+    await expect(chat(create(unreadable), { child: SHARED })).rejects.toMatchObject({ code: 'policy_unenforceable' })
+    // An isolated child keeps them.
+    const isolated = server({ mcpServers: { ext: { enabled: true } } })
+    await chat(create(isolated), { child: ISOLATED })
+    expect(isolated.requests('thread/start')[0].params!.config).not.toHaveProperty('mcp_servers.ext.enabled')
   })
 
   it('an isolated child and a thread that is not a subagent run under the thread\'s permission mode', async () => {
@@ -473,34 +543,37 @@ describe('Codex children', () => {
     const preflight = (s: ReturnType<typeof server>, kind: 'read-only' | 'general-purpose') =>
       new CodexAdapter(() => create(s)).childPreflight({ readOnly: kind === 'read-only', cwd: home })
     const SHARED_REFUSED = 'shared_unsupported_for_provider'
+    /** A refusal's code, `notice` for a start that goes ahead with a note, or null. */
+    const outcome = (answer: Awaited<ReturnType<typeof preflight>>) => answer === null ? null : 'notice' in answer ? 'notice' : answer.code
 
     it.each([
       ['no MCP servers', {}, 'read-only', null],
       ['no MCP servers', {}, 'general-purpose', null],
       ['a disabled server only', { mcpServers: { old: { enabled: false } } }, 'read-only', null],
-      ['a user MCP server', { mcpServers: { ext: { enabled: true } } }, 'read-only', SHARED_REFUSED],
-      ['a user MCP server whose enabled flag is unset', { mcpServers: { ext: {} } }, 'read-only', SHARED_REFUSED],
-      ['a Mousse-managed server named mousse counts as external', { mcpServers: { mousse: { enabled: true } } }, 'read-only', SHARED_REFUSED],
+      ['a user MCP server: switched off for it', { mcpServers: { ext: { enabled: true } } }, 'read-only', 'notice'],
+      ['a user MCP server whose enabled flag is unset', { mcpServers: { ext: {} } }, 'read-only', 'notice'],
+      ['a server named like Mousse\'s own can\'t be switched off apart from it', { mcpServers: { mousse: { enabled: true } } }, 'read-only', SHARED_REFUSED],
       ['a user MCP server, general-purpose child', { mcpServers: { ext: { enabled: true } } }, 'general-purpose', null],
-      ['a server only in an applied config layer (project)', { layers: [{ disabledReason: null, config: { mcp_servers: { projsrv: {} } } }] }, 'read-only', SHARED_REFUSED],
+      ['a server only in an applied config layer (project)', { layers: [{ disabledReason: null, config: { mcp_servers: { projsrv: {} } } }] }, 'read-only', 'notice'],
       ['a server in a layer Codex switched off (untrusted project)', { layers: [{ disabledReason: 'trust this project', config: { mcp_servers: { projsrv: {} } } }] }, 'read-only', null],
       ['an unreadable config, read-only child', { configFails: true }, 'read-only', SHARED_REFUSED],
       ['an unreadable config, general-purpose child', { configFails: true }, 'general-purpose', null]
-    ] as const)('%s (%s child)', async (_name, setup, kind, code) => {
+    ] as const)('%s (%s child)', async (_name, setup, kind, expected) => {
       const s = server(setup)
-      expect((await preflight(s, kind))?.code ?? null).toBe(code)
+      expect(outcome(await preflight(s, kind))).toBe(expected)
       // It only reads the user's setup, and it never looks at Codex's own subagent flags.
       expect(s.messages.map((message) => message.method).filter((method) => /write|set|batch|experimentalFeature/i.test(method ?? ''))).toEqual([])
     })
 
     it("leaves Codex's native subagents alone: no refusal whatever the config", async () => {
-      for (const kind of ['read-only', 'general-purpose'] as const) expect((await preflight(server(), kind))?.code ?? null).toBeNull()
+      for (const kind of ['read-only', 'general-purpose'] as const) expect(await preflight(server(), kind)).toBeNull()
     })
 
-    it('names the servers and says to leave readOnly out', async () => {
-      const refusal = await preflight(server({ mcpServers: { ext: {}, other: {} } }), 'read-only')
-      expect(refusal?.message).toContain('ext, other')
-      expect(refusal?.message).toContain('Leave readOnly out')
+    it('names the servers that are off for it, and a refusal says to leave readOnly out', async () => {
+      const notice = await preflight(server({ mcpServers: { ext: {}, other: {} } }), 'read-only')
+      expect(notice && 'notice' in notice ? notice.notice : '').toMatch(/ext, other.*read-only tools only/)
+      const refusal = await preflight(server({ mcpServers: { mousse: {} } }), 'read-only')
+      expect(refusal && 'code' in refusal ? refusal.message : '').toContain('Leave readOnly out')
     })
   })
 
@@ -606,6 +679,34 @@ describe('Codex children', () => {
       await expect(running).rejects.toThrow('Stopped')
       // The parent's turn was already complete; only the helper is interrupted.
       await vi.waitFor(() => expect(interrupts(s)).toEqual([`${HELPER}/h-turn-1`]))
+    })
+
+    it('stops only native helpers on a model switch, including a helper whose turn id arrives late', async () => {
+      const events: Parameters<NonNullable<CodexChatInput['onTool']>>[0][] = []
+      const s = server({ onTurnStart: (send) => send(spawned('subAgentActivity')), onInterrupt: interruptReply })
+      const service = create(s)
+      const running = chat(service, { child: SHARED, onTool: (event) => events.push(event) })
+      await vi.waitFor(() => expect(events.some((event) => event.activity?.kind === 'subagent')).toBe(true))
+      await service.stopThreadHelpers('child')
+      s.emit(helperTurn)
+      await vi.waitFor(() => expect(interrupts(s)).toEqual([`${HELPER}/h-turn-1`]))
+      s.emit(completed(PARENT, 'turn-1'))
+      await expect(running).resolves.toMatchObject({ codexThreadId: PARENT })
+      expect(events).toContainEqual(expect.objectContaining({ phase: 'complete', activity: expect.objectContaining({ status: 'interrupted' }) }))
+    })
+
+    it('does not arm a late helper interrupt when a different thread switches models', async () => {
+      const events: Parameters<NonNullable<CodexChatInput['onTool']>>[0][] = []
+      const s = server({ onTurnStart: (send) => send(spawned('subAgentActivity')), onInterrupt: interruptReply })
+      const service = create(s)
+      const running = chat(service, { child: SHARED, onTool: (event) => events.push(event) })
+      await vi.waitFor(() => expect(events.some((event) => event.activity?.kind === 'subagent')).toBe(true))
+      await service.stopThreadHelpers('other-chat')
+      s.emit(helperTurn)
+      s.emit(completed(HELPER, 'h-turn-1'))
+      s.emit(completed(PARENT, 'turn-1'))
+      await expect(running).resolves.toMatchObject({ codexThreadId: PARENT })
+      expect(interrupts(s)).toEqual([])
     })
 
     it("a helper's approval is asked in the hosting thread, about the helper's own item, and names the helper", async () => {
@@ -1525,6 +1626,30 @@ describe('Codex children', () => {
     })
 
     describe('Stop, failure and the caps', () => {
+      it('stops tracked and listed helpers on a model change without interrupting their parent or another thread', async () => {
+        const { w, s } = tree({
+          open: () => true,
+          roots: [PARENT, 'unrelated'],
+          script: (world, _send, server) => {
+            server.emit(spawnItem('tracked'))
+            begin(world, server, 'tracked', PARENT)
+            world.add('listed', 'tracked', 'active')
+            world.add('other-helper', 'unrelated', 'active')
+          }
+        })
+        const service = createFast(s)
+        const running = chat(service, { child: SHARED })
+        running.catch(noop)
+        await vi.waitFor(() => expect(w.status('listed')).toBe('active'))
+        await service.stopThreadHelpers('child')
+        await vi.waitFor(() => expect(w.status('listed')).toBe('idle'))
+        expect(interruptsOf(s).sort()).toEqual(['listed/', 'tracked/tracked-turn'])
+        expect(w.status(PARENT)).toBe('active')
+        expect(w.status('other-helper')).toBe('active')
+        end(w, s, PARENT)
+        await expect(running).resolves.toMatchObject({ codexThreadId: PARENT })
+      })
+
       it('Stop while the parent runs rejects at once, interrupts the parent by id, then catches a helper that shows up after the parent went idle', async () => {
         const stop = new AbortController()
         const w = world()

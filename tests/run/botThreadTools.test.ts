@@ -7,6 +7,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import Ajv from 'ajv'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { botManifestDigest, compileBotThread } from '../../src/mms/bots/grants/compile'
@@ -17,8 +18,11 @@ import { BOT_THREADS_NOT_OWNER_TEXT } from '../../src/shared/bots/personal/walls
 import { botCatalogueGroup, botCoreTool } from '../../src/shared/bots/personal/catalogue'
 import type { BotAuthority, NormalisedCall } from '../../src/shared/bots/personal/authority'
 import type { ChatMessage, Thread } from '../../src/shared/types'
+import { botWorkInto, projectBotWork } from '../../src/mms/run/delegation/botWork'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
+import { listedTool } from '../../src/mms/run/mcp/MousseMcpServer'
 
 const NOW = '2026-11-13T10:00:00.000Z'
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({ id, name: `Thread ${id}`, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1', ...patch }) as Thread
@@ -55,7 +59,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
    * owner started), `read` (another bot's message), or none (a consult). `disabled` is the
    * owner's switch as the engine reads it at each call (`BotEngine.permissionOff`).
    */
-  const world = async (options: { person?: boolean; granted?: boolean; threads?: 'read' | 'all'; disabled?: (call: NormalisedCall) => string | undefined; messages?: ChatMessage[]; role?: 'activation' | 'context'; catalogue?: 'search' | 'use_tool'; stillHolds?: () => string | undefined; wakes?: { add: (...args: unknown[]) => Promise<unknown> }; jobs?: { open: (...args: unknown[]) => { jobId: string } } } = {}) => {
+  const world = async (options: { granted?: boolean; threads?: 'read' | 'all'; disabled?: (call: NormalisedCall) => string | undefined; messages?: ChatMessage[]; role?: 'activation' | 'context'; catalogue?: 'search' | 'use_tool'; stillHolds?: () => string | undefined; wakes?: { add: (...args: unknown[]) => Promise<unknown> }; jobs?: { open: (...args: unknown[]) => { jobId: string } }; port?: false } = {}) => {
     fx = delegationFixture()
     base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-threads-')))
     const profile = join(base, 'profile')
@@ -69,7 +73,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
       botTools: { escalate: true, consult: false, memory: true, ...(options.threads ? { threads: options.threads } : {}), ...(options.catalogue ? { catalogue: options.catalogue } : {}) }
     })
     if (!compiled.ok) throw new Error(compiled.error.message)
-    const created = createBotAuthority({
+    const created = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false, ...(options.disabled ? { disabled: options.disabled } : {}),
       counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
     })
@@ -92,8 +96,6 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     const onAppResult = vi.fn()
     const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'chat' }), ...(options.wakes ? { wakes: options.wakes } : {}), ...(options.jobs ? { jobs: options.jobs } : {}) }, activity: { onAppResult, onAllowed: vi.fn(), drain: () => [] } } as unknown as BotAppToolDeps
     const fake = fakeAppToolHost({
-      // An ordinary thread's run holds `person` when the test says a person started it.
-      personHeld: () => options.person === true,
       threadMeta: (id) => threads.get(id),
       listThreads: () => [...threads.values()],
       listProjects: () => [{ id: 'p1', name: 'Web app' }, { id: 'p2', name: 'Other' }],
@@ -120,7 +122,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
         mask: (text) => text
       })
     })
-    const { registry, turns, request } = appToolRegistry(fx.engine, fake.host, { bots: () => deps })
+    const { registry, turns, request } = appToolRegistry(fx.engine, fake.host, options.port === false ? {} : { bots: () => deps })
     turns.register(appTurn({ threadId: 'home', runId: homeRun.runId, bot: authority }))
     const call = (name: string, args: Record<string, unknown>) => registry.call(name, args, request({ threadId: 'home', runId: homeRun.runId }))
     const text = async (name: string, args: Record<string, unknown>) => {
@@ -158,27 +160,32 @@ describe('a bot\'s thread tools ("use your threads")', () => {
   it.each(listings)('the thread tools listed to %s', async (_name, options, shown) => {
     const { registry, runId } = await world(options)
     const thread = (names: string[]) => names.filter(isBotThreadTool).sort()
+    // The chat's own work tools are variants of four thread tools (S7d4a): listed with or without the permission, never
+    // to a consult.
+    const work = options.role === 'context' ? [] : ['thread_create', 'thread_list', 'thread_send', 'thread_stop']
     // Of the tools this registry has (the git tools need a host that reads repositories).
-    const expected = shown.filter((name) => registry.get(name)).sort()
-    expect(thread(registry.listForThread('home', 'default', runId).map((tool) => tool.name))).toEqual(expected)
+    // Answering a thread's approvals (\`approval_respond\`) is a kind of \`request_answer\`: listed with it.
+    const expected = [...new Set([...shown.filter((name) => registry.get(name)?.name === name), ...work])].sort()
+    expect(thread(registry.listForThread('home', runId).map((tool) => tool.name))).toEqual(expected)
     expect(thread(registry.listForTurn('home', runId).map((tool) => tool.name))).toEqual(expected)
-    // With no turn of its own running, none; and never what no bot can hold.
-    expect(thread(registry.listForThread('home', 'default').map((tool) => tool.name))).toEqual([])
-    expect(registry.listForThread('home', 'default', runId).map((tool) => tool.name).filter((name) => name === 'delegate_task' || name === 'continue_subagent')).toEqual([])
-    // An ordinary thread lists it as an agent's: its own thread when the turn ends, or another by id.
-    const own = registry.listForThread('mine', 'default').find((tool) => tool.name === 'thread_archive')
-    expect(Object.keys((own?.inputSchema as { properties: object }).properties).sort()).toEqual(['archived', 'clientRequestId', 'threadId'])
+    expect(registry.listForThread('home', runId).some((tool) => tool.name === 'request_answer')).toBe(shown.includes('approval_respond'))
+    // With no turn of its own running, only its work's; and never what no bot can hold.
+    expect(thread(registry.listForThread('home').map((tool) => tool.name))).toEqual(work)
+    expect(registry.listForThread('home', runId).map((tool) => tool.name).filter((name) => name === 'delegate_task' || name === 'continue_subagent')).toEqual([])
+    // An ordinary thread lists it as an agent's: its own thread when the turn ends, or another by id or address.
+    const own = registry.listForThread('mine').find((tool) => tool.name === 'thread_archive')
+    expect(Object.keys((own?.inputSchema as { properties: object }).properties).sort()).toEqual(['archived', 'clientRequestId', 'thread', 'threadId'])
   })
 
   // Who the bot may reach, by each tool that names a thread: whether read, send, wait, stop and archive go ahead. Every thread the
   // list and search hide is refused by id, in the same words; an archived thread is read, waited on and stopped, and
-  // takes no new message. A thread in any project, or in none, is reached. Archive follows the Stop. A subagent below a
+  // a message to it is sent (the service unarchives it). A thread in any project, or in none, is reached. Archive follows the Stop. A subagent below a
   // thread the bot reaches is read and waited on, as an agent reads one (#1365), and never acted on: its parent manages it.
   const reach: Array<[string, string, { read: boolean; send: boolean; wait: boolean; stop: boolean; archive: boolean }]> = [
     ['an ordinary thread', 'mine', { read: true, send: true, wait: true, stop: true, archive: true }],
     ['a thread in another project', 'elsewhere', { read: true, send: true, wait: true, stop: true, archive: true }],
     ['a thread with no project', 'no-project', { read: true, send: true, wait: true, stop: true, archive: true }],
-    ['an archived thread', 'archived', { read: true, send: false, wait: true, stop: true, archive: true }],
+    ['an archived thread', 'archived', { read: true, send: true, wait: true, stop: true, archive: true }],
     ['its own chat thread', 'home', { read: false, send: false, wait: false, stop: false, archive: false }],
     ['another bot\'s thread', 'other-bot', { read: false, send: false, wait: false, stop: false, archive: false }],
     ['a private thread', 'private', { read: false, send: false, wait: false, stop: false, archive: false }],
@@ -282,9 +289,9 @@ describe('a bot\'s thread tools ("use your threads")', () => {
 
   it('a Stop of a running turn leaves a line naming the bot, and every start and message is a chip with what it sent', async () => {
     const { text, host, onAppResult } = await world({ threads: 'all' })
-    expect((await text('thread_interrupt', { threadId: 'mine', runId: 'run-x' })).error).toBe(false)
+    expect((await text('thread_stop', { threadId: 'mine', runId: 'run-x' })).error).toBe(false)
     expect(host.showAgentAction).toHaveBeenCalledWith({ threadId: 'mine' }, expect.objectContaining({ threadId: 'home' }), 'stopped the turn that was running', { notice: true })
-    expect(onAppResult).toHaveBeenCalledWith(expect.anything(), 'thread_interrupt', { threadId: 'mine', title: 'Fix the login page' })
+    expect(onAppResult).toHaveBeenCalledWith(expect.anything(), 'thread_stop', { threadId: 'mine', title: 'Fix the login page' })
     expect((await text('thread_send', { threadId: 'mine', content: '\n  Please also check the signup page.\nThen the footer.' })).error).toBe(false)
     expect(onAppResult).toHaveBeenCalledWith(expect.anything(), 'thread_send', { threadId: 'mine', title: 'Fix the login page', sent: 'Please also check the signup page.' })
     expect((await text('thread_create', { projectId: 'p1', title: 'Fix login', firstMessage: 'Look at the login page.\nThen the form.' })).error).toBe(false)
@@ -334,32 +341,26 @@ describe('a bot\'s thread tools ("use your threads")', () => {
   })
 
   // What a bot's thread_send does by the thread's state and what it asks for: it joins a running turn unless it asks to
-  // queue or for a plan turn; a running turn that can't take it (ended, not started, looser mode) gets a turn instead;
-  // a question waiting on the owner refuses it.
-  const joins: Array<[string, { running: boolean; args?: Record<string, unknown>; steer?: Record<string, unknown> }, 'steer' | 'send' | 'refused', string?]> = [
+  // queue; a running turn that can't take it (ended, not started, looser mode) gets a turn instead;
+  // a question waiting on the owner makes it wait in the queue behind it.
+  const joins: Array<[string, { running: boolean; args?: Record<string, unknown>; steer?: Record<string, unknown> }, 'steer' | 'send', string?]> = [
     ['a working thread: it joins the running turn', { running: true }, 'steer'],
     ['a working thread, queue: true: it waits behind the turn', { running: true, args: { queue: true } }, 'send'],
-    ['a working thread, mode plan: it waits for a plan turn', { running: true, args: { mode: 'plan' } }, 'send'],
     ['an idle thread: it starts a turn', { running: false }, 'send'],
     ['the run ended meanwhile: it starts a turn', { running: true, steer: { status: 'ignored', reason: 'not_active', activeRunId: null, runStatus: 'completed' } }, 'send', 'run_not_active'],
     ['the run has not started its turn: it waits behind it', { running: true, steer: { status: 'rejected', reason: 'steer_target_not_ready' } }, 'send', 'steer_target_not_ready'],
     ['the run is looser than the bot\'s turn: it waits behind it', { running: true, steer: { status: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } }, 'send', 'ceiling_exceeded'],
-    ['a question waits on the owner: refused', { running: true, steer: { status: 'rejected', reason: 'questions_pending' } }, 'refused', 'questions_pending']
+    ['a question waits on the owner: it waits behind it', { running: true, steer: { status: 'rejected', reason: 'questions_pending' } }, 'send', 'questions_pending']
   ]
   it.each(joins)('a bot\'s message to %s', async (_name, input, outcome, conflict) => {
     const { text, host } = await world({ threads: 'all' })
     const run = input.running ? await fx!.runningRun('mine') : undefined
     host.steerRun = vi.fn(async (_threadId, runId) => (input.steer ?? { status: 'accepted', runId, sequence: 2, replayed: false }) as never)
     const result = await text('thread_send', { threadId: 'mine', content: 'Use staging instead.', ...input.args })
-    if (outcome === 'refused') {
-      expect(result).toMatchObject({ error: true, text: expect.stringContaining('waiting for the user to answer') })
-      expect(host.sendToThread).not.toHaveBeenCalled()
-      return
-    }
     expect(result.error).toBe(false)
     const body = JSON.parse(result.text)
     if (outcome === 'steer') {
-      expect(host.steerRun).toHaveBeenCalledWith('mine', run!.runId, 'Use staging instead.', expect.objectContaining({ tool: 'thread_send' }))
+      expect(host.steerRun).toHaveBeenCalledWith('mine', run!.runId, 'Use staging instead.', expect.objectContaining({ clientRequestId: expect.stringMatching(/^thread_send:/) }))
       expect(host.sendToThread).not.toHaveBeenCalled()
       expect(body).toMatchObject({ delivery: 'presented', runId: run!.runId })
       return
@@ -424,13 +425,16 @@ describe('a bot\'s thread tools ("use your threads")', () => {
 
   it('a bot reads its own description of thread_create and thread_send, with no in-a-row limit; an ordinary thread reads the agents\' one', async () => {
     const { registry, runId } = await world({ threads: 'all' })
-    const described = (threadId: string, name: string) => registry.listForThread(threadId, 'default', runId).find((tool) => tool.name === name)?.description ?? ''
+    const described = (threadId: string, name: string) => registry.listForThread(threadId, runId).find((tool) => tool.name === name)?.description ?? ''
     for (const name of ['thread_create', 'thread_send']) {
       expect(described('home', name)).toMatch(/no count per turn, per run or per day/)
-      expect(described('home', name)).not.toMatch(/agent messages in a row without a person/)
-      expect(described('mine', name)).toMatch(/agent messages in a row without a person/)
+      expect(described('home', name)).not.toMatch(/agent messages that follow(ed)? one person's message/)
+      expect(described('mine', name)).toMatch(/agent messages that follow(ed)? one person's message/)
     }
-    expect(described('home', 'thread_create')).toMatch(/no limit on how many work at once/)
+    const create = described('home', 'thread_create')
+    expect(create).toMatch(/no limit on how many work at once/)
+    expect(create).toContain('Use hidden: false only if your owner explicitly asks to see, follow or chat in that thread.')
+    expect(create).toContain('"not a background job"')
   })
 
   it('a wait that ends once its turn no longer holds "use your threads" returns the refusal and nothing of the thread', async () => {
@@ -470,6 +474,229 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(host.createThread).not.toHaveBeenCalled()
   })
 
+  // A plain id pasted from another computer: listed by one computer, by two, and a link that names this computer while
+  // another lists the same id; a bot with and without "use your threads".
+  it.each([false, true])('a pasted thread link of another computer, granted %s: the other computers\' lists are read, and named, only for a bot that may read threads', async (granted) => {
+    const self = 'nod_00000000000000000000000000'
+    const laptop = 'nod_11111111111111111111111111'
+    const mac = 'nod_22222222222222222222222222'
+    const { call, host } = await world({ granted, threads: 'all' })
+    const homes = vi.fn((id: string) =>
+      id === 'far-1' ? [{ threadId: `${laptop}:far-1`, computer: 'Laptop' }, { threadId: `${mac}:far-1`, computer: 'Mac mini' }]
+        : [{ threadId: `${laptop}:${id}`, computer: 'Laptop' }])
+    const reach = vi.fn(() => ({ ok: false as const, code: 'computer_offline', message: 'Laptop is offline.', computer: 'Laptop' }))
+    ;(host as { remoteThreads?: unknown }).remoteThreads = { self: () => self, paired: () => true, homeId: (id: string) => id, homes, reach }
+    const two = await call('thread_read', { threadId: 'far-1' })
+    const one = await call('thread_read', { threadId: 'mousse://thread/far-2' })
+    const ownName = await call('thread_read', { threadId: `mousse://thread/${self}:far-2` })
+    if (!granted) {
+      // The grant refuses each call as it refuses any other: no list is read, and no computer or id there is named.
+      for (const out of [two, one, ownName]) {
+        expect(refusalOf(out)?.refused.code).not.toBe('invalid_arguments')
+        expect(out.text).not.toMatch(/Laptop|Mac mini|nod_1|nod_2/)
+      }
+      expect(homes).not.toHaveBeenCalled()
+      expect(reach).not.toHaveBeenCalled()
+      return
+    }
+    expect(refusalOf(two)?.refused.code).toBe('invalid_arguments')
+    expect(refusalOf(two)?.details.candidates).toEqual([{ threadId: `${laptop}:far-1`, computer: 'Laptop' }, { threadId: `${mac}:far-1`, computer: 'Mac mini' }])
+    // One computer lists it: read there, as its qualified id is.
+    expect(reach).toHaveBeenCalledWith('home', `${laptop}:far-2`)
+    expect(refusalOf(one)?.details).toMatchObject({ code: 'computer_offline', computer: 'Laptop' })
+    // A link that names this computer is a thread here or nothing, whatever another computer lists.
+    expect(refusalOf(ownName)?.refused.code).toBe('scope_denied')
+    expect(ownName.text).not.toContain('Laptop')
+    expect(reach).toHaveBeenCalledTimes(1)
+  })
+
+  // #2202: a thread on another computer, with and without "use your threads": read there through the same reach as
+  // thread_read, and never asked for without the grant.
+  it.each([false, true])('terminal_read of a thread on another computer, granted %s, is read there through the bot\'s reach', async (granted) => {
+    const laptop = 'nod_11111111111111111111111111'
+    const id = `${laptop}:far-1`
+    const { call, host } = await world({ granted, threads: 'all' })
+    const target = { ok: true as const, node: laptop, remoteThreadId: 'far-1', computer: 'Laptop', threadId: id }
+    const reach = vi.fn(() => target)
+    const terminals = vi.fn(async () => ({ read: { threadId: id, terminals: [{ terminalId: 'pty-1' }], output: { text: 'npm ERR! build failed' } } }))
+    ;(host as { remoteThreads?: unknown }).remoteThreads = { self: () => 'nod_00000000000000000000000000', paired: () => true, homeId: (threadId: string) => threadId, homes: () => [], reach, terminals }
+    const out = await call('terminal_read', { threadId: id, lines: 20 })
+    if (!granted) {
+      expect(out.isError).toBe(true)
+      expect(reach).not.toHaveBeenCalled()
+      expect(terminals).not.toHaveBeenCalled()
+      return
+    }
+    expect(out.isError, out.text).toBeFalsy()
+    expect(JSON.parse(out.text)).toMatchObject({ threadId: id, computer: 'Laptop', output: { text: 'npm ERR! build failed' } })
+    expect(reach).toHaveBeenCalledWith('home', id)
+    expect(terminals).toHaveBeenCalledWith(target, { lines: 20 })
+  })
+
+  it.each([false, true])('thread_fork of a thread on another computer, granted %s, forks it there through the bot\'s reach', async (granted) => {
+    const laptop = 'nod_11111111111111111111111111'
+    const id = `${laptop}:far-1`
+    const { call, host } = await world({ granted, threads: 'all' })
+    const target = { ok: true as const, node: laptop, remoteThreadId: 'far-1', computer: 'Laptop', threadId: id }
+    const reach = vi.fn(() => target)
+    const fork = vi.fn(async () => ({ status: 'done' as const, threadId: `${laptop}:fork-1`, computer: 'Laptop', replayed: false }))
+    ;(host as { remoteThreads?: unknown }).remoteThreads = { self: () => 'nod_00000000000000000000000000', paired: () => true, homeId: (threadId: string) => threadId, homes: () => [], reach, fork }
+    const out = await call('thread_fork', { sourceThreadId: id, title: 'Another way' })
+    if (!granted) {
+      expect(out.isError).toBe(true)
+      expect(reach).not.toHaveBeenCalled()
+      expect(fork).not.toHaveBeenCalled()
+      return
+    }
+    expect(out.isError, out.text).toBeFalsy()
+    expect(JSON.parse(out.text)).toMatchObject({ threadId: `${laptop}:fork-1`, computer: 'Laptop' })
+    expect(reach).toHaveBeenCalledWith('home', id)
+    expect(fork).toHaveBeenCalledWith(target, { atRunOrdinal: 'latest_stable', title: 'Another way' }, expect.objectContaining({ clientRequestId: expect.stringMatching(/^thread_fork:home:/) }))
+  })
+
+  it('a bot\'s thread_create kind subagent is its own work, through its own tool (S7d4a), never an agent\'s subagent', async () => {
+    const { text, host, registry, runId } = await world({ threads: 'all' })
+    // Listed once, with what its kind "subagent" does here and that kind's arguments.
+    const listed = registry.listForThread('home', runId).find((tool) => tool.name === 'thread_create')!
+    expect(listed.description).toMatch(/With kind "subagent": /)
+    expect(Object.keys((listed.inputSchema as { properties: object }).properties)).toEqual(expect.arrayContaining(['kind', 'title', 'brief', 'projectId']))
+    // Each kind's own calls fit it: a thread (kind named or not) and work on a model from model_list.
+    const fits = new Ajv({ strict: false }).compile(listed.inputSchema)
+    for (const args of [{ kind: 'thread', projectId: 'p1', title: 'Quick check', firstMessage: 'Check.', model: 'opus' }, { projectId: 'p1', title: 'Quick check' }, { kind: 'subagent', title: 'Reader', brief: 'Read the logs', model: { instanceId: 'claude', model: 'opus' } }])
+      expect(fits(args), JSON.stringify(fits.errors)).toBe(true)
+    // This chat turn's grant holds no work_start: the bot's own tool refuses it, in the form it is listed, and nothing falls back to a subagent.
+    const refused = await text('thread_create', { kind: 'subagent', title: 'Reader', brief: 'Read the logs' })
+    expect(refused.error).toBe(true)
+    expect(refused.text).toMatch(/thread_create with kind "subagent"/)
+    expect(host.createThread).not.toHaveBeenCalled()
+    // Its kind thread keeps hidden (#2003): a bot\'s thread is its own.
+    expect(JSON.parse((await text('thread_create', { kind: 'thread', projectId: 'p1', title: 'Quick check', firstMessage: 'Check.', hidden: true })).text)).toMatchObject({ threadId: 'new-1' })
+    expect(host.createThread).toHaveBeenLastCalledWith(expect.objectContaining({ hidden: true }), expect.anything())
+  })
+
+  // What Claude Code (tool search) and Codex or Pi (the core set through use_tool) are sent for the two thread tools, as
+  // tools/list gives them, before and after the owner allows "use your threads": the work's kind alone, then a thread by
+  // project ID or null; never a scope a bot can't use; and no thread tool loaded ahead of its lookup on Claude Code.
+  it.each(['search', 'use_tool'] as const)('on %s, thread_create and thread_list as tools/list gives them before and after "use your threads"', async (catalogue) => {
+    const wire = async (granted: boolean) => {
+      const { registry, runId } = await world({ granted, threads: 'all', catalogue })
+      const listed = new Map(registry.listForThread('home', runId).map((tool) => [tool.name, listedTool(tool)]))
+      fx?.dispose()
+      fx = undefined
+      return listed
+    }
+    type Wire = { description: string; inputSchema: { properties: Record<string, { enum?: unknown[]; type?: unknown; description?: string }> }; _meta?: unknown }
+    const before = await wire(false)
+    const after = await wire(true)
+    const [createBefore, listBefore, createAfter, listAfter] = [before.get('thread_create'), before.get('thread_list'), after.get('thread_create'), after.get('thread_list')] as Wire[]
+    // Before: only its own work, which takes a brief and no project.
+    expect(createBefore.inputSchema.properties.kind?.enum).toEqual(['subagent'])
+    expect(createBefore.inputSchema.properties).toHaveProperty('brief')
+    expect(createBefore.inputSchema.properties).not.toHaveProperty('projectId')
+    expect(createBefore.description).toMatch(/^With kind "subagent": Your own work beside the chat, not a thread your owner opens/)
+    expect(listBefore.inputSchema.properties.scope?.enum).toEqual(['bot_work'])
+    // After: a thread too, started with message in a project by ID or in No project, and the saved ask from asks_save.
+    expect(createAfter.inputSchema.properties.kind?.enum).toEqual(['thread', 'subagent'])
+    expect(createAfter.inputSchema.properties.kind?.description).toMatch(/started with message/)
+    expect(createAfter.inputSchema.properties.projectId?.type).toEqual(['string', 'null'])
+    expect(createAfter.inputSchema.properties.projectId?.description).toMatch(/project ID from thread_list.*null for No project/)
+    expect(createAfter.inputSchema.properties.ask?.description).toMatch(/asks_save/)
+    expect(createAfter.description).toMatch(/in No project \(projectId null\)/)
+    expect(createAfter.description).toMatch(/unless your owner asks for a thread: then start one, with projectId null/)
+    // thread_list: all and the bot's own work, never a thread's family; its projects carry the IDs thread_create takes.
+    expect(listAfter.inputSchema.properties.scope?.enum).toEqual(['all', 'bot_work'])
+    expect(listAfter.description).not.toMatch(/family/)
+    expect(listAfter.description).toMatch(/projects lists every project with its ID.*limit 1/)
+    // Both stay where a lookup finds them: never loaded ahead on Claude Code.
+    for (const tool of [createBefore, listBefore, createAfter, listAfter]) expect(tool._meta).toBeUndefined()
+  })
+
+  // Where a local thread starts, as the tool reads the call before it asks the host: a project by its ID or null for No
+  // project, never a guess; a worktree only in a project. A call that names no kind (an older caller) still works.
+  const places: Array<[string, Record<string, unknown>, { projectId: string | null } | RegExp]> = [
+    ['a project by its ID, kind thread', { kind: 'thread', projectId: 'p1' }, { projectId: 'p1' }],
+    ['a project by its ID, no kind (an older call)', { projectId: 'p1' }, { projectId: 'p1' }],
+    ['No project', { kind: 'thread', projectId: null }, { projectId: null }],
+    ['no projectId', { kind: 'thread' }, /Give projectId: a project's ID from thread_list.*or null to start the thread in No project/],
+    ['an empty projectId', { kind: 'thread', projectId: ' ' }, /Give projectId/],
+    ['a projectId that is no string', { kind: 'thread', projectId: 7 }, /Give projectId/],
+    ['No project with a worktree', { kind: 'thread', projectId: null, workspace: 'new_worktree' }, /new_worktree" needs a project/]
+  ]
+  it.each(places)('a bot\'s and an agent\'s thread_create in %s', async (_name, place, expected) => {
+    const { text, host, request, turns, registry } = await world({ threads: 'all' })
+    const agentRun = await fx!.runningRun('mine')
+    turns.register(appTurn({ threadId: 'mine', runId: agentRun.runId }))
+    const asAgent = async (args: Record<string, unknown>) => {
+      try {
+        const outcome = await registry.call('thread_create', args, request({ threadId: 'mine', runId: agentRun.runId }))
+        return { error: outcome.isError === true, text: refusalOf(outcome)?.message ?? outcome.text }
+      } catch (error) {
+        return { error: true, text: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    for (const call of [(args: Record<string, unknown>) => text('thread_create', args), asAgent]) {
+      vi.mocked(host.createThread!).mockClear()
+      const outcome = await call({ ...place, title: 'Tidy notes', firstMessage: 'Tidy my notes.' })
+      if (expected instanceof RegExp) {
+        expect(outcome).toMatchObject({ error: true, text: expect.stringMatching(expected) })
+        expect(host.createThread).not.toHaveBeenCalled()
+        continue
+      }
+      expect(outcome.error, outcome.text).toBe(false)
+      expect(host.createThread).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(host.createThread!).mock.lastCall![0]).toMatchObject(expected)
+    }
+  })
+
+  it('a thread started in No project says so: the bot\'s result and note, and the creator\'s note of an agent', async () => {
+    const { text, host, request, turns, registry } = await world({ threads: 'all' })
+    vi.mocked(host.createThread!).mockImplementation(async (input) => ({ threadId: 'new-np', projectId: null, title: input.title ?? 'New Thread', workspace: 'project', runsIn: 'own_folder', model: null, permissionMode: 'full', replayed: false }))
+    const made = JSON.parse((await text('thread_create', { projectId: null, title: 'Tidy notes', firstMessage: 'Tidy my notes.' })).text)
+    expect(made).toMatchObject({ threadId: 'new-np', link: 'mousse://thread/new-np', project: null, runsIn: 'own_folder', note: expect.stringContaining('It is in No project: it works in a folder of its own.') })
+    const agentRun = await fx!.runningRun('mine')
+    turns.register(appTurn({ threadId: 'mine', runId: agentRun.runId }))
+    await registry.call('thread_create', { kind: 'thread', projectId: null, title: 'Tidy notes', firstMessage: 'Tidy my notes.' }, request({ threadId: 'mine', runId: agentRun.runId }))
+    expect(host.noteOnThread).toHaveBeenLastCalledWith('mine', expect.stringMatching(/^Created thread «Tidy notes» \(new-np\) in No project: .*, a folder of its own.$/), expect.objectContaining({ threadId: 'new-np' }))
+  })
+
+  it('a bot\'s thread_list takes all, with every project and its ID, and is told bot_work, never family, for another scope', async () => {
+    const { text } = await world({ threads: 'all' })
+    expect(await text('thread_list', { scope: 'family' })).toMatchObject({ error: true, text: expect.stringMatching(/bot_work/) })
+    const listed = await text('thread_list', { limit: 1 })
+    expect(JSON.parse(listed.text.split('\n').slice(1, -1).join('\n')).projects).toEqual([{ id: 'p1', name: 'Web app' }, { id: 'p2', name: 'Other' }])
+  })
+
+
+  it("a bot's work_stop, or thread_stop with a runId, runs only through the bot port: without it, refused, and no run stops; an agent has no work_stop", async () => {
+    const { text, host } = await world({ threads: 'all', port: false })
+    for (const [name, args] of [['work_stop', { runId: 'w1' }], ['work_stop', { workId: 'w1' }], ['thread_stop', { runId: 'w1' }]] as const) {
+      const refused = await text(name, args)
+      expect(refused, name).toEqual({ error: true, text: 'Only a bot can use this.' })
+    }
+    // Naming an ordinary thread, by id or address, with its run: the bot's own tool takes no thread, and the thread's
+    // Stop never runs in its place.
+    for (const args of [{ threadId: 'mine', runId: 'run-mine' }, { thread: 'mine', runId: 'run-mine' }]) {
+      const refused = await text('work_stop', args)
+      expect(refused, JSON.stringify(args)).toEqual({ error: true, text: "work_stop is your own work's tool and takes no thread. To reach a thread, call thread_stop." })
+    }
+    expect(host.stopRun).not.toHaveBeenCalled()
+    // An agent's thread: the bot's old name is no tool of its own.
+    const mine = await fx!.runningRun('mine')
+    const { registry: agents, turns, request } = appToolRegistry(fx!.engine, fakeAppToolHost({ threadMeta: (id) => thread(id) }).host, {})
+    turns.register(appTurn({ threadId: 'mine', runId: mine.runId }))
+    const agent = await agents.call('work_stop', { runId: 'w1' }, request({ threadId: 'mine', runId: mine.runId }))
+    expect(refusalOf(agent)).toMatchObject({ code: 'unknown_tool', message: "work_stop is a personal bot's tool; you have no tool by that name." })
+    expect(agents.resolveCall('work_stop', { runId: 'w1' }, { threadId: 'mine', runId: mine.runId })).toMatchObject({ refused: { isError: true } })
+  })
+
+  it('a catalogue turn (Codex, Pi) without "use your threads" lists its work\'s core tools by their thread names, and its catalogue shows the work\'s Stop as the bot uses it', async () => {
+    const { registry, runId, turns } = await world({ granted: false, threads: 'all', catalogue: 'use_tool' })
+    expect(registry.listForThread('home', runId).map((tool) => tool.name).filter(isBotThreadTool).sort()).toEqual(['thread_create', 'thread_list', 'thread_send'])
+    const [stop] = registry.catalogued('home', turns.get(runId)!, ['thread_stop'])
+    expect(stop.description).toMatch(/^With runId alone \(a piece of your work\): /)
+    expect((stop.inputSchema as { properties: Record<string, unknown>; required?: string[] }).properties).toHaveProperty('runId')
+  })
+
   it('a chat turn no person started reads threads but never starts, messages or stops one', async () => {
     const { text, host } = await world({ threads: 'read' })
     expect((await text('thread_list', {})).error).toBe(false)
@@ -482,7 +709,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(host.setThreadHidden).not.toHaveBeenCalled()
   })
 
-  it('a thread it starts is created as it asks, hidden or not, and says so to the bot and in its chip; thread_hide hides or shows one later; an ordinary agent asks the host the same way', async () => {
+  it('a thread it starts is created as it asks, hidden or not, and says so to the bot and in its chip; thread_update hidden hides or shows one later; an ordinary agent asks the host the same way', async () => {
     const { text, host, onAppResult, runId, threads } = await world({ threads: 'all' })
     // The service makes a bot's thread hidden unless asked not to; the tool reads it back as it is.
     vi.mocked(host.createThread!).mockImplementationOnce(async (request) => {
@@ -504,13 +731,13 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect((await text('thread_create', { projectId: 'p1', title: 'X', firstMessage: 'Y', hidden: 'yes' })).text).toMatch(/hidden must be true or false/)
 
     // Later: hidden, then shown again, each with a line in the thread and a chip; already so, neither.
-    expect(JSON.parse((await text('thread_hide', { threadId: 'mine' })).text)).toMatchObject({ threadId: 'mine', hidden: true, changed: true })
+    expect(JSON.parse((await text('thread_update', { threadId: 'mine', hidden: true })).text)).toMatchObject({ threadId: 'mine', hidden: true, changed: true })
     expect(host.setThreadHidden).toHaveBeenLastCalledWith('mine', true, { actor: expect.objectContaining({ threadId: 'home', runId }) })
     expect(host.showAgentAction).toHaveBeenCalledWith({ threadId: 'mine' }, expect.objectContaining({ threadId: 'home' }), 'hid this thread from the sidebar')
-    expect(onAppResult).toHaveBeenCalledWith(expect.anything(), 'thread_hide', { threadId: 'mine', title: 'Fix the login page', hidden: true })
-    expect(JSON.parse((await text('thread_hide', { threadId: 'mine', hidden: false })).text)).toMatchObject({ hidden: false, changed: true })
+    expect(onAppResult).toHaveBeenCalledWith(expect.anything(), 'thread_update', { threadId: 'mine', title: 'Fix the login page', hidden: true })
+    expect(JSON.parse((await text('thread_update', { threadId: 'mine', hidden: false })).text)).toMatchObject({ hidden: false, changed: true })
     expect(host.setThreadHidden).toHaveBeenLastCalledWith('mine', false, expect.anything())
-    expect(onAppResult).toHaveBeenCalledWith(expect.anything(), 'thread_hide', { threadId: 'mine', title: 'Fix the login page', hidden: false })
+    expect(onAppResult).toHaveBeenCalledWith(expect.anything(), 'thread_update', { threadId: 'mine', title: 'Fix the login page', hidden: false })
     // thread_update hidden does the same.
     expect(JSON.parse((await text('thread_update', { threadId: 'mine', hidden: true })).text)).toMatchObject({ threadId: 'mine', hidden: true, changed: true })
     expect(host.setThreadHidden).toHaveBeenLastCalledWith('mine', true, { actor: expect.objectContaining({ threadId: 'home', runId }) })
@@ -518,7 +745,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     vi.mocked(host.showAgentAction!).mockClear()
     onAppResult.mockClear()
     vi.mocked(host.setThreadHidden!).mockReturnValueOnce({ hidden: false, changed: false })
-    expect(JSON.parse((await text('thread_hide', { threadId: 'mine', hidden: false })).text)).toMatchObject({ changed: false })
+    expect(JSON.parse((await text('thread_update', { threadId: 'mine', hidden: false })).text)).toMatchObject({ changed: false })
     expect(host.showAgentAction).not.toHaveBeenCalled()
     expect(onAppResult).not.toHaveBeenCalled()
 
@@ -545,7 +772,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     // A thread held to the device the owner wrote from: the bot is told the mode it really runs in.
     vi.mocked(host.createThread!).mockResolvedValueOnce({ threadId: 'new-2', projectId: 'p1', title: 'On the phone', workspace: 'project', runsIn: 'project_folder', model: null, permissionMode: 'ask', replayed: false })
     const held = JSON.parse((await text('thread_create', { projectId: 'p1', title: 'On the phone', firstMessage: 'Look.' })).text) as { note: string }
-    expect(held.note).toMatch(/^It runs in Ask, as the device your owner wrote from allows/)
+    expect(held.note).toMatch(/^It runs in Ask/)
     expect(held.note).not.toMatch(/full access/)
     expect(host.createThread).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1', title: 'Fix login', instanceId: 'claude', model: 'opus', firstMessage: 'Look at the login page.' }), expect.anything())
     // No note in the bot's own thread; the new thread says who started it.
@@ -557,10 +784,18 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(host.createThread).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: 'p2' }), expect.anything())
   })
 
-  it('the owner\'s switch turned off refuses the next call of a turn that started with it, and the thread_list models only show to a turn that may start one', async () => {
+  it('the owner\'s switch turned off refuses the next call of a turn that started with it, and the thread_list models show only when asked, to a turn that may start one', async () => {
     let off = false
-    const { text, host } = await world({ threads: 'all', disabled: (call) => (off && call.kind === 'app' && call.tool.startsWith('thread_') ? SWITCHED_OFF_TEXT : undefined) })
-    expect(JSON.parse((await text('thread_list', {})).text.split('\n').slice(1, -1).join('\n'))).toMatchObject({ models: [{ instanceId: 'claude', model: 'opus' }] })
+    const { text, host, registry, runId } = await world({ threads: 'all', disabled: (call) => (off && call.kind === 'app' && call.tool.startsWith('thread_') ? SWITCHED_OFF_TEXT : undefined) })
+    // The bot's thread_list offers the field; an ordinary thread's, which never lists models, does not.
+    const schemaOf = (threadId: string, run?: string) => Object.keys((registry.listForThread(threadId, run).find((tool) => tool.name === 'thread_list')?.inputSchema as { properties: object }).properties)
+    expect(schemaOf('home', runId)).toContain('includeModels')
+    expect(schemaOf('mine')).not.toContain('includeModels')
+    const listed =async (args: Record<string, unknown>, call = text) => JSON.parse((await call('thread_list', args)).text.split('\n').slice(1, -1).join('\n'))
+    expect(await listed({ includeModels: true })).toMatchObject({ models: [{ instanceId: 'claude', model: 'opus' }] })
+    // A plain list leaves the models out: on a profile with many entries they are about a hundred rows.
+    expect((await listed({})).models).toBeUndefined()
+    expect((await listed({ status: 'idle' })).models).toBeUndefined()
     off = true
     for (const [name, args] of [['thread_list', {}], ['thread_read', { threadId: 'mine' }], ['thread_create', { projectId: 'p1', title: 'X', firstMessage: 'Y' }], ['thread_send', { threadId: 'mine', content: 'Hi' }]] as const) {
       const refused = await text(name, args)
@@ -572,7 +807,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     fx?.dispose()
     fx = undefined
     const reading = await world({ threads: 'read' })
-    expect(JSON.parse((await reading.text('thread_list', {})).text.split('\n').slice(1, -1).join('\n')).models).toBeUndefined()
+    expect((await listed({ includeModels: true }, reading.text)).models).toBeUndefined()
   })
 
   it('an archive and an unarchive each leave a line naming the bot and a chip with the thread; a working thread is refused with "stop it first"', async () => {
@@ -594,22 +829,13 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(JSON.parse((await text('thread_archive', { threadId: 'mine' })).text)).toMatchObject({ changed: false })
     // Still working: refused, with what to do.
     vi.mocked(host.setThreadArchived!).mockResolvedValueOnce({ status: 'rejected', reason: 'thread_running' })
-    expect(await text('thread_archive', { threadId: 'mine' })).toEqual({ error: true, text: expect.stringContaining('is still working, so it was not archived. If your owner wants it archived anyway, stop it first with thread_interrupt') })
+    expect(await text('thread_archive', { threadId: 'mine' })).toEqual({ error: true, text: expect.stringContaining('is still working, so it was not archived. If your owner wants it archived anyway, stop it first with thread_stop') })
     expect(host.showAgentAction).not.toHaveBeenCalled()
     expect(onAppResult).not.toHaveBeenCalled()
-    // An ordinary thread's agent archives another thread only in a turn the person started: here none did.
-    fx?.dispose()
-    fx = undefined
-    const fresh = await world({ threads: 'all' })
-    const plain = await fx!.runningRun('mine')
-    fresh.turns.register(appTurn({ threadId: 'mine', runId: plain.runId }))
-    const asAgent = await fresh.registry.call('thread_archive', { threadId: 'archived' }, fresh.request({ threadId: 'mine', runId: plain.runId }))
-    expect(refusalOf(asAgent)?.refused).toMatchObject({ code: 'lacks_capability', lacks: 'person' })
-    expect(fresh.host.setThreadArchived).not.toHaveBeenCalled()
   })
 
-  it('thread_archive follows one rule: a turn the person started archives another thread now, and its line names the agent', async () => {
-    const fresh = await world({ threads: 'all', person: true })
+  it('thread_archive follows one rule: any agent\'s turn archives another thread now, whoever started it, and its line names the agent', async () => {
+    const fresh = await world({ threads: 'all' })
     const plain = await fx!.runningRun('mine')
     fresh.turns.register(appTurn({ threadId: 'mine', runId: plain.runId }))
     const asAgent = (args: Record<string, unknown>) => fresh.registry.call('thread_archive', args, fresh.request({ threadId: 'mine', runId: plain.runId }))
@@ -618,7 +844,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(fresh.host.showAgentAction).toHaveBeenCalledWith({ threadId: 'archived' }, expect.objectContaining({ threadId: 'mine' }), 'unarchived this thread')
     // Still working: refused, with what to do.
     vi.mocked(fresh.host.setThreadArchived!).mockResolvedValueOnce({ status: 'rejected', reason: 'thread_running' })
-    expect(refusalOf(await asAgent({ threadId: 'archived' }))?.refused).toMatchObject({ code: 'conflict', message: expect.stringContaining('stop it first with thread_interrupt') })
+    expect(refusalOf(await asAgent({ threadId: 'archived' }))?.refused).toMatchObject({ code: 'conflict', message: expect.stringContaining('stop it first with thread_stop') })
   })
 
   it('what it reads is framed as data from the thread, short by default, and the transcript and run events with an agent\'s caps', async () => {
@@ -664,10 +890,10 @@ describe('a bot\'s thread tools ("use your threads")', () => {
   // the rest through use_tool, which runs the tool it names through every check a direct call passes.
   it('on Codex and Pi, the thread lists only the core set, the same on every call, and use_tool runs a catalogued tool as a direct call would', async () => {
     const { registry, runId, text } = await world({ threads: 'all', catalogue: 'use_tool' })
-    const names = registry.listForThread('home', 'default', runId).map((tool) => tool.name)
+    const names = registry.listForThread('home', runId).map((tool) => tool.name)
     expect(names).toEqual(expect.arrayContaining(['thread_list', 'thread_read', 'thread_send', 'tool_catalogue', 'use_tool']))
     expect(names.filter((name) => !botCoreTool(name))).toEqual([])
-    expect(registry.listForThread('home', 'default', runId).map((tool) => tool.name)).toEqual(names)
+    expect(registry.listForThread('home', runId).map((tool) => tool.name)).toEqual(names)
     const direct = await text('thread_search', { query: 'login' })
     expect(direct).toMatchObject({ error: false, text: expect.stringContaining('Fix the login page') })
     expect(await text('use_tool', { tool: 'thread_search', arguments: { query: 'login' } })).toEqual(direct)
@@ -682,6 +908,9 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     }
     // A thread it may not reach, refused in the same words.
     expect(await text('use_tool', { tool: 'thread_read', arguments: { threadId: 'private' } })).toEqual(await text('thread_read', { threadId: 'private' }))
+    // The calls the registry shapes once they run (the family's pages, the delegations view), the same wrapped as direct.
+    expect(await text('use_tool', { tool: 'thread_list', arguments: { scope: 'family' } })).toEqual(await text('thread_list', { scope: 'family' }))
+    expect(await text('use_tool', { tool: 'thread_read', arguments: { view: 'delegations' } })).toEqual(await text('thread_read', { view: 'delegations' }))
     // What no bot holds, use_tool itself, and a name that is no tool.
     for (const tool of ['delegate_task', 'use_tool', 'no_such_tool']) expect((await text('use_tool', { tool, arguments: {} })).error, tool).toBe(true)
     expect((await text('use_tool', { tool: 'thread_list', arguments: 'all' })).error).toBe(true)
@@ -689,9 +918,18 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(host.setThreadHidden).not.toHaveBeenCalled()
   })
 
+  it('through use_tool, the clientRequestId inside its arguments is the retry key, as for a direct call over MCP', async () => {
+    const { text, host } = await world({ threads: 'all', catalogue: 'use_tool' })
+    const create = (key: string) => text('use_tool', { tool: 'thread_create', arguments: { projectId: 'p1', title: 'Fix login', firstMessage: 'Look.', clientRequestId: key } })
+    for (const key of ['k1', 'k1', 'k2']) expect((await create(key)).error, key).toBe(false)
+    const keys = vi.mocked(host.createThread!).mock.calls.map((made) => made[1].clientRequestId)
+    // The two calls under k1 are one request to the service, keyed as Mousse's MCP server keys a direct call (`mcp:<key>`).
+    expect(keys).toEqual(['thread_create:home:act-1:mcp:k1', 'thread_create:home:act-1:mcp:k1', 'thread_create:home:act-1:mcp:k2'])
+  })
+
   it('on Claude Code, use_tool is not listed and does nothing; tool_catalogue says how to load a group', async () => {
     const { registry, runId, text } = await world({ threads: 'read', catalogue: 'search' })
-    const names = registry.listForThread('home', 'default', runId).map((tool) => tool.name)
+    const names = registry.listForThread('home', runId).map((tool) => tool.name)
     expect(names).toContain('tool_catalogue')
     expect(names).toContain('thread_search')
     expect(names).not.toContain('use_tool')
@@ -701,7 +939,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(entry).toContain(botCatalogueGroup('threads')!.guidance)
     expect(entry).toMatch(/ToolSearch \("select:[^"]*mcp__mousse__thread_search/)
     // A read-only turn is told which of the group's tools it does not hold.
-    expect(entry).toMatch(/Not yours on this turn: .*thread_steer/)
+    expect(entry).toMatch(/Not yours on this turn: .*thread_update/)
   })
 
   it('on Codex and Pi, tool_catalogue gives each held tool with its arguments; with no group or an unknown one, the list of groups', async () => {
@@ -725,5 +963,74 @@ describe('a bot\'s thread tools ("use your threads")', () => {
       for (const id of ['private', 'other-bot']) expect(await text('thread_read', { threadId: id, view }), `${id} ${view}`).toMatchObject({ error: true, text: expect.stringContaining('is not available to you') })
       expect((await text('thread_read', { threadId: 'subagent', view })).error, `subagent ${view}`).toBe(false)
     }
+  })
+})
+
+describe('a bot\'s chat reaching its work\'s row in the thread tree (thread_stop as thread_interrupt, thread_send)', () => {
+  let fx: DelegationFixture | undefined
+  afterEach(() => {
+    fx?.dispose()
+    fx = undefined
+  })
+
+  it('a Stop and a message go to the bots through the bot port, never to the work\'s runs or its thread\'s inbox', async () => {
+    fx = delegationFixture()
+    const engine = fx.engine
+    const homeRun = await fx.runningRun('home')
+    const workRun = await fx.runningRun('work')
+    projectBotWork(engine.store, { activationId: 'act-9', homeThreadId: 'home', threadId: 'work', status: 'running', createdAt: NOW, endedAt: null })
+    const port = { authorizeSubagent: () => ({ ok: true as const }), reserveSubagent: () => {}, onSubagentSettled: () => true, stopBotWork: vi.fn(async () => 'stopped' as const), noteBotWork: vi.fn(() => 'noted') }
+    engine.setBotPort(port)
+    const grant = { ...botStarterManifest(), appTools: [...botStarterManifest().appTools, BOT_THREADS_PERMISSION] }
+    const compiled = compileBotThread({
+      grant, digest: botManifestDigest(grant), thread: {}, scratch: fx.profileHome, profileHome: fx.profileHome,
+      nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 },
+      botTools: { escalate: true, consult: false, memory: true, threads: 'all' }
+    })
+    if (!compiled.ok) throw new Error(compiled.error.message)
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
+      activationId: 'chat-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
+      counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
+    })
+    const threads = new Map<string, Thread>([['home', thread('home', { botOwned: true } as Partial<Thread>)], ['work', thread('work', { botOwned: true } as Partial<Thread>)]])
+    const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'chat-1', lane: 'chat' }) }, activity: { onAppResult: vi.fn(), onAllowed: vi.fn(), drain: () => [] } } as unknown as BotAppToolDeps
+    const fake = fakeAppToolHost({
+      threadMeta: (id) => threads.get(id),
+      listThreads: () => [...threads.values()],
+      botRole: (id) => (id === 'home' || id === 'work' ? 'activation' : undefined),
+      sendToThread: vi.fn(async () => ({ runId: 'run-x', sequence: 1, queued: false, replayed: false })),
+      stopRun: vi.fn(async (_threadId, runId) => ({ status: 'accepted' as const, runId, sequence: 1, replayed: false })),
+      showAgentAction: vi.fn(),
+      noteOnThread: vi.fn()
+    })
+    const { registry, turns, request } = appToolRegistry(engine, fake.host, { bots: () => deps })
+    turns.register(appTurn({ threadId: 'home', runId: homeRun.runId, bot: authority }))
+    const call = (name: string, args: Record<string, unknown>) => registry.call(name, args, request({ threadId: 'home', runId: homeRun.runId }))
+
+    const stopped = await call('thread_interrupt', { threadId: 'work', runId: workRun.runId })
+    expect(stopped.isError, stopped.text).toBeFalsy()
+    expect(port.stopBotWork).toHaveBeenCalledWith('act-9')
+    expect(fake.host.stopRun).not.toHaveBeenCalled()
+    expect(engine.getRun(workRun.runId)!.status).toBe('running')
+    for (const intent of [undefined, 'note']) {
+      const sent = await call('thread_send', { threadId: 'work', content: 'Only cordless ones.', ...(intent ? { intent } : {}) })
+      expect(sent.isError, intent).toBeFalsy()
+    }
+    // The old thread_steer is a note.
+    const steered = await call('thread_steer', { threadId: 'work', runId: workRun.runId, text: 'And quiet.' })
+    expect(steered.isError, steered.text).toBeFalsy()
+    // Credited to the bot turn that sent it, once per request. A note is the bot's own, never the owner's words, even on a
+    // turn the owner started: only a message (work) may carry what the owner asked.
+    const sentFrom = { from: authority.activationId, requestKey: expect.stringMatching(/^thread_send:home:/) }
+    expect(port.noteBotWork.mock.calls).toEqual([
+      ['act-9', 'Only cordless ones.', sentFrom],
+      ['act-9', 'Only cordless ones.', { ...sentFrom, own: true }],
+      ['act-9', 'And quiet.', { ...sentFrom, own: true }]
+    ])
+    expect(fake.host.sendToThread).not.toHaveBeenCalled()
+    expect(fake.host.noteOnThread).not.toHaveBeenCalled()
+    expect(engine.store.db.statement("SELECT COUNT(*) AS n FROM inbox WHERE thread_id = 'work'").get()!.n).toBe(0)
+    // The projection is the bots' alone: nothing here changed it.
+    expect(botWorkInto(engine.store, 'work')!.status).toBe('running')
   })
 })

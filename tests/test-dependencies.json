@@ -86,7 +86,8 @@
         "tests/subagentCardView.test.ts",
         "tests/subagentComposerBanner.test.ts",
         "tests/themeSelectors.test.ts",
-        "tests/titleBarThreadLabel.test.ts"
+        "tests/titleBarThreadLabel.test.ts",
+        "tests/voiceTurnDetector.test.ts"
       ]
     },
     {
@@ -99,6 +100,7 @@
       "when": ["examples/**"],
       "run": ["tests/platformWorkflowCompiler.test.ts", "tests/platformWorkflowRegistry.test.ts", "tests/platformWorkflowRuntime.test.ts"]
     },
+    { "name": "turn detector PCM is read from disk", "when": ["tests/voiceTurnDetector/speech.s16le"], "run": ["tests/voiceTurnDetector.test.ts"] },
     {
       "name": "the warm start column fixture is bundled at run time, so the import graph cannot see it",
       "when": ["tests/fixtures/warm-start-column/**"],
@@ -123,6 +125,11 @@
       "name": "team workflow scripts have their own node:test files",
       "when": ["scripts/team-status.mjs", "scripts/team-cleanup.mjs", "scripts/team-*.test.mjs"],
       "run": ["tests/teamWorkflowScripts.test.ts"]
+    },
+    {
+      "name": "the opt-in Docker cross-device harness runs by hand; its fake gh is checked against the app's parsers",
+      "when": ["scripts/xdev-e2e.mjs", "scripts/xdev-e2e/**"],
+      "run": ["tests/xdevE2eFakes.test.ts"]
     }
   ]
 }

@@ -7,7 +7,7 @@ import { DelayedLoader } from '../../src/renderer/components/ui/DelayedLoader'
 import { ALL_COMPUTERS, THIS_COMPUTER, usageRows, usageSelection, type ComputerUsage } from '../../src/renderer/lib/subscriptionUsage'
 import { formatCountdown, nextResetGain, resetsLabel, resetsTooltip, resetTooltip, resetTypeLabel, summarizeAccounts, totalResets } from '../../src/renderer/lib/subscriptionUsage'
 import { activeAccountsLabel } from '../../src/renderer/components/UsageAccountsView'
-import { formatResetLine, orderUsageWindows, remainingNow, remainingPercent, shortUsageNote, usageLevel, usageReadAtLabel, usageReadingTime, usageRunningLow } from '../../src/renderer/lib/subscriptionUsage'
+import { formatResetLine, orderUsageWindows, planCreditsLabel, remainingNow, remainingPercent, shortUsageNote, usageLevel, usageReadAtLabel, usageReadingTime, usageRunningLow } from '../../src/renderer/lib/subscriptionUsage'
 
 const NOW = Date.parse('2026-11-05T12:00:00Z')
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, ' ').trim()
@@ -56,16 +56,27 @@ describe('a usage window', () => {
     expect(formatCountdown(6 * 1440 + 23 * 60 + 59)).toBe('6d 23h')
   })
 
-  it('says when it resets as a countdown, with the exact time in the tooltip', () => {
+  it("says when it resets as a countdown with the exact time: today's clock, the weekday later in the week, the date a week out", () => {
     const now = new Date(2026, 10, 9, 12, 20).getTime()
     const thursday = new Date(2026, 10, 12, 16, 40)
     const day = thursday.toLocaleDateString([], { weekday: 'short' })
-    expect(formatResetLine(thursday.toISOString(), now)).toBe('Resets in 3d 4h')
+    expect(formatResetLine(thursday.toISOString(), now)).toBe(`Resets in 3d 4h · ${day} 16:40`)
     expect(resetTooltip(thursday.toISOString(), now)).toBe(`Resets ${day} 16:40 · in 3d 4h`)
-    expect(formatResetLine(new Date(now + 72 * 60_000).toISOString(), now)).toBe('Resets in 1h 12m')
-    expect(formatResetLine(new Date(now - 60_000).toISOString(), now)).toBe('Resets soon')
+    expect(formatResetLine(new Date(now + 72 * 60_000).toISOString(), now)).toBe('Resets in 1h 12m · 13:32')
+    // Within its last minute it is no countdown, still an exact time.
+    expect(formatResetLine(new Date(now + 30_000).toISOString(), now)).toBe('Resets at 12:20')
+    const weekOut = new Date(2026, 10, 16, 9, 17)
+    expect(formatResetLine(weekOut.toISOString(), now)).toBe(`Resets in 6d 20h · ${weekOut.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })} 09:17`)
     expect(formatResetLine(undefined, now)).toBeUndefined()
     expect(formatResetLine('not a date', now)).toBeUndefined()
+  })
+
+  it("names a plan's credits as a count: the balance, unlimited, or that it has some", () => {
+    expect(planCreditsLabel({ balance: 44_836 })).toBe(`${(44_836).toLocaleString()} credits`)
+    expect(planCreditsLabel({ balance: 1 })).toBe('1 credit')
+    expect(planCreditsLabel({ unlimited: true })).toBe('Unlimited credits')
+    expect(planCreditsLabel({})).toBe('Credits available')
+    expect(planCreditsLabel(undefined)).toBeUndefined()
   })
 
   it('lists the shortest window first, whatever order the provider sent', () => {
@@ -87,7 +98,7 @@ describe('the Usage page', () => {
     expect(page).toContain('5-hour limit 62% left')
     expect(page).toContain('Weekly limit 12% left')
     expect(page).toContain('Sonnet Unknown')
-    expect(page).toContain('Resets in 2h 5m')
+    expect(page).toContain('Resets in 2h 5m · ')
     expect([...html.matchAll(/role="meter"[^>]*aria-valuenow="(\d+)"/g)].map((match) => match[1])).toEqual(['62', '12'])
     // The fill is what is left, each bar and share at its level.
     expect([...html.matchAll(/aria-valuenow="(\d+)" data-usage-level="([a-z-]+)"><span class="usage-bar-fill" style="width:(\d+)%/g)].map((match) => [match[3], match[2]])).toEqual([['62', 'plenty'], ['12', 'low']])
@@ -103,11 +114,11 @@ describe('the Usage page', () => {
   })
 
   it('shows each provider as one group, with its own usage page behind an icon', () => {
-    const html = view({ usage: response([claude, { id: 'codex', label: 'Codex', status: 'unavailable', windows: [], message: "ChatGPT shows this plan's usage on its own page.", manageUrl: 'https://chatgpt.com/settings/usage' }]) })
+    const html = view({ usage: response([claude, { id: 'codex', label: 'Codex', status: 'unavailable', windows: [], message: 'For current limits, open ChatGPT Usage.', manageUrl: 'https://chatgpt.com/settings/usage' }]) })
     expect(html.match(/class="settings-group[^"]*usage-provider/g)).toHaveLength(2)
     expect(html).toContain('aria-label="Open Codex usage page"')
     expect(html).not.toContain('aria-label="Open Claude usage page"')
-    expect(text(html)).toContain("ChatGPT shows this plan's usage on its own page.")
+    expect(text(html)).toContain('For current limits, open ChatGPT Usage.')
   })
 
   it('shows only the delayed loader before the first reading, with no words', () => {

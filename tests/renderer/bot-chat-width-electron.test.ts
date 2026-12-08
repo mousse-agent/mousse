@@ -8,7 +8,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import { build, type Plugin } from 'esbuild'
 import electron from 'electron'
@@ -17,12 +17,13 @@ import { build as viteBuild } from 'vite'
 
 /** The composer's microphone loads noise-suppression audio files this test never plays: its module is left out, as in the jsdom chat tests. */
 const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
-  builder.onResolve({ filter: /^\.\/microphone$/ }, ({ importer }) => (/[\\/]dictation[\\/]/.test(importer) ? { path: 'microphone', namespace: 'no-microphone' } : undefined))
+  // Reached from dictation itself and from voice chat (`../dictation/microphone`).
+  builder.onResolve({ filter: /^\.\.?\/.*microphone(\.ts)?$/ }, ({ path, importer }) => (/[\\/]src[\\/]renderer[\\/]dictation[\\/]microphone(\.ts)?$/.test(join(dirname(importer), path)) ? { path: 'microphone', namespace: 'no-microphone' } : undefined))
   builder.onLoad({ filter: /.*/, namespace: 'no-microphone' }, () => ({ contents: 'export function openMicrophone() { throw new Error("no microphone in this test") }', loader: 'js' }))
 } }
 
 type Measured = { width: number; scrollWidth: number; clientWidth: number; open?: boolean; over?: number }
-type AppletWidth = { reply: number; applet: number; bubble: number }
+type AppletWidth = { reply: number; applet: number; bubble: number; tableReply: number; table: number }
 type Hits = { total: number; overLater: number; misses: string[] }
 type Evidence = {
   hidden: Measured; hover: Record<string, Measured>; afterHover: Measured
@@ -38,7 +39,7 @@ it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by poin
   try {
     // The tools' buttons are styled with Tailwind classes: compile them as the renderer build does.
     await viteBuild({ configFile: false, logLevel: 'silent', root: resolve('src/renderer'), plugins: [tailwindcss()], build: { outDir: join(directory, 'css'), emptyOutDir: true, cssCodeSplit: false, assetsInlineLimit: Number.MAX_SAFE_INTEGER, lib: { entry: resolve('tests/fixtures/bot-chat-width/styles.ts'), formats: ['es'], fileName: 'styles' } } })
-    await build({ entryPoints: [resolve('tests/fixtures/bot-chat-width/entry.tsx')], outfile: join(directory, 'entry.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.svg': 'dataurl', '.png': 'dataurl', '.webp': 'dataurl', '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' }, plugins: [NO_MICROPHONE], define: { 'process.env.NODE_ENV': '"development"' } })
+    await build({ entryPoints: [resolve('tests/fixtures/bot-chat-width/entry.tsx')], outfile: join(directory, 'entry.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.svg': 'dataurl', '.png': 'dataurl', '.jpg': 'dataurl', '.webp': 'dataurl', '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' }, plugins: [NO_MICROPHONE], define: { 'process.env.NODE_ENV': '"development"' } })
     await build({ entryPoints: [resolve('tests/fixtures/bot-chat-width/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_BOT_CHAT_WIDTH_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
@@ -89,12 +90,14 @@ it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by poin
       expect(hits.misses, `${where}: ${all}`).toEqual([])
     }
 
-    // An applet takes the whole reply width, narrow or roomy; a bubble that fills its width keeps the gutter on its right.
+    // An applet takes the whole reply width, narrow or roomy; a text bubble that fills its width keeps the gutter on its right.
     for (const [where, widths] of [['narrow', evidence.appletNarrow], ['roomy', evidence.appletRoomy]] as const) {
       expect(widths.applet, `applet, ${where}: ${all}`).toBeGreaterThanOrEqual(widths.reply - 1)
       expect(widths.bubble, `bubble, ${where}: ${all}`).toBeLessThanOrEqual(widths.reply * 0.86 + 1)
     }
     expect(evidence.appletRoomy.applet, all).toBeGreaterThan(evidence.appletNarrow.applet)
+    // A reply with a wide table takes the whole width, so the table shows more columns before it scrolls sideways.
+    expect(evidence.appletNarrow.table, `table, narrow: ${all}`).toBeGreaterThanOrEqual(evidence.appletNarrow.tableReply - 1)
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM')

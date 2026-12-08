@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
+  BOT_STREAM_EVENT_TYPES,
   BRIDGE_ROUTED_EVENT_TYPES,
   NetError,
   isId,
@@ -19,6 +20,7 @@ import type {
   StreamId,
   Signed
 } from '../../../shared/net'
+import { ROUTED_METHODS } from '../../../shared/bridge/routed'
 import type {
   BridgeEntityRef,
   BridgeMethod,
@@ -92,9 +94,10 @@ export interface HubAttachOptions {
   open?: () => Promise<{ descriptor: StreamDescriptor; head: { epoch: number; seq: number } }>
   /**
    * Which room a private attachment counts against: threads in view, the channel for Git progress, a terminal's
-   * output, or the lists of a computer (one each).
+   * output, the lists of a computer (one each), or the bot streams (each computer's bots feed and the bot chats open
+   * here), so a bot's chat never waits for room behind thread traffic.
    */
-  room?: 'thread' | 'channel' | 'terminal' | 'lists'
+  room?: 'thread' | 'channel' | 'terminal' | 'lists' | 'bots'
 }
 interface Attachment {
   ref: BridgeEntityRef
@@ -139,6 +142,23 @@ export interface BridgeHubOptions {
    */
   engine?: {
     isEngine(node: NodeId): boolean
+    /**
+     * The client a request to `node` goes through, given only when the computer's status lets a call through
+     * (`RoutedClient.reach`): it waits while the connection is coming up and refuses an offline, outdated or refusing
+     * computer with that kind (`computer_*`), so the Hub has no online check of its own. Without it the directory's
+     * client is taken as it is (`client`).
+     */
+    reach?(node: NodeId, signal?: AbortSignal): Promise<BridgeClient>
+    /**
+     * What an error from a call to `node` means for the person (`RoutedClient.explain`): the same `computer_*` kind
+     * a routed call gets. Without it the Net error is thrown as it is.
+     */
+    explain?(error: unknown, node: NodeId, method: string): unknown
+    /**
+     * The routed rows `node` serves, by version (`RoutedClient.versionsOrRefusal`): read before a call sends a key its
+     * row gained after version 1. Without it no such key is sent.
+     */
+    versions?(node: NodeId): Promise<Record<string, number> | undefined>
     bind(stream: StreamId, node: NodeId): void
     verifyStream(stream: StreamId): void
     /**
@@ -192,9 +212,12 @@ function dropStagedData(request: { method: string; params: unknown }): void {
   if (request.method === 'attachments.stage' && request.params && typeof request.params === 'object')
     request.params = { ...(request.params as object), data: '' } as typeof request.params
 }
-/** A private attachment also takes the records only a private stream has (Git progress, terminal output). */
+/**
+ * A private attachment also takes the records only a private stream has (Git progress, terminal output); a bot stream
+ * (the bots feed, one bot's chat) takes the bot records instead.
+ */
 const projectionTypes = (options?: HubAttachOptions): readonly string[] =>
-  options?.open ? BRIDGE_ROUTED_EVENT_TYPES : []
+  options?.open ? (options.room === 'bots' ? BOT_STREAM_EVENT_TYPES : BRIDGE_ROUTED_EVENT_TYPES) : []
 /** Lets other work run between two steps of background work. */
 const pause = (ms: number): Promise<void> =>
   new Promise<void>((resolve) => (ms > 0 ? setTimeout(resolve, ms) : setImmediate(resolve)))
@@ -387,22 +410,50 @@ export class BridgeHub {
    * The client a request to an engine pairing is sent through, held to the same capability of this profile as a
    * v1 request; v1's session and delegation checks do not apply to an engine id.
    */
-  private engineClient(target: NodeId, method: BridgeMethod): BridgeClient {
+  private async engineClient(target: NodeId, method: BridgeMethod, signal?: AbortSignal): Promise<BridgeClient> {
     this.guard()
     this.self(HUB_METHODS[method].capability)
+    const reach = this.options.engine?.reach
+    if (reach) {
+      const client = await reach(target, signal)
+      this.guard()
+      return client
+    }
     const client = this.options.client?.(target)
     if (!client || client.state() !== 'open') return fail('peer_offline')
     return client
   }
+  /**
+   * Whether a reply that came back may still be taken: this profile still holds the method's capability and, for a
+   * v1 device, its session and delegation still check out. An engine pairing's link is not asked again: the reply
+   * came on it.
+   */
+  private held(target: NodeId, method: BridgeMethod): void {
+    if (!this.isEngine(target)) {
+      this.session(target, method)
+      return
+    }
+    this.guard()
+    this.self(HUB_METHODS[method].capability)
+  }
+  /**
+   * An error a request to an engine pairing failed with on its way (its link lost, no answer in time, an outcome
+   * nobody knows), as the person is told it (`engine.explain`). Any other, and this computer's own checks, as it is.
+   */
+  private explained(error: unknown, target: NodeId, method: BridgeMethod): unknown {
+    const explain = this.options.engine?.explain
+    return explain && this.isEngine(target) ? explain(error, target, method) : error
+  }
   /** Where a request goes: an engine pairing's client and the routed twin, or the checked v1 session. */
-  private link(
+  private async link(
     target: NodeId,
-    method: BridgeMethod
-  ): { client: BridgeClient; method: string; params(params: unknown): unknown } {
+    method: BridgeMethod,
+    signal?: AbortSignal
+  ): Promise<{ client: BridgeClient; method: string; params(params: unknown): unknown }> {
     if (!this.isEngine(target))
       return { client: this.session(target, method), method, params: (params) => params }
     const twin = engineTwin(method)
-    return { client: this.engineClient(target, method), ...twin }
+    return { client: await this.engineClient(target, method, signal), ...twin }
   }
   /** The target of a new request: an engine pairing that answers `method`, or a v1 device of the roster. */
   private checkTarget(target: NodeId, method: BridgeMethod): void {
@@ -413,13 +464,9 @@ export class BridgeHub {
    * The client a private attachment reads through. An engine pairing's comes from the directory and is not held
    * to v1's delegation checks; any other is the checked v1 session.
    */
-  private attachClient(target: NodeId): BridgeClient {
+  private attachClient(target: NodeId): Promise<BridgeClient> | BridgeClient {
     if (!this.isEngine(target)) return this.session(target, 'bridge.thread.open')
-    this.guard()
-    this.self(HUB_METHODS['bridge.thread.open'].capability)
-    const client = this.options.client?.(target)
-    if (!client || client.state() !== 'open') return fail('peer_offline')
-    return client
+    return this.engineClient(target, 'bridge.thread.open')
   }
   private original(id: RpcId): RpcId {
     return (this.options.db.database
@@ -719,8 +766,8 @@ export class BridgeHub {
     queryOnly: boolean,
     signal: AbortSignal
   ): Promise<unknown> {
-    const link = this.link(request.target, request.method)
     if (request.state === 'failed') return fail(request.error ?? 'internal')
+    const link = await this.link(request.target, request.method, signal)
     if (request.state === 'completed')
       return this.resolve(request.wireResult, link.client, request, signal)
     const first = request.state === 'prepared' && !queryOnly
@@ -731,7 +778,8 @@ export class BridgeHub {
         this.save(request)
         this.options.db.checkpoint('bridge.hub.attempt.beforeCommit')
       })
-    let terminalCommitted = false
+    let terminalCommitted = false,
+      onLink = true
     try {
       const value = first
         ? await link.client.rpc(link.method, link.params(request.params), {
@@ -744,8 +792,9 @@ export class BridgeHub {
             deadlineMs: Math.min(request.deadlineMs, 30000),
             signal
           })
+      onLink = false
       if (canonicalJson(value).length > 64 * 1024) return fail('too_large')
-      this.link(request.target, request.method)
+      this.held(request.target, request.method)
       this.options.db.transaction(() => {
         request.state = 'completed'
         request.wireResult = value
@@ -772,7 +821,7 @@ export class BridgeHub {
           request.updatedAt = this.clock.now()
           this.save(request)
         })
-      throw error
+      throw onLink ? this.explained(error, request.target, request.method) : error
     }
   }
   private async resolve(
@@ -830,7 +879,7 @@ export class BridgeHub {
     request: Request,
     signal?: AbortSignal
   ): Promise<unknown> {
-    const link = this.link(request.target, request.method)
+    const link = { method: engineTwin(request.method).method }
     let result = value
     if ((value as { kind?: unknown } | null)?.kind === 'bridge.artifact.result.v1') {
       const resolve = this.options.engine?.resolveResult
@@ -838,7 +887,7 @@ export class BridgeHub {
       result = await resolve(value, client, request.target, request.id, link.method, signal)
     }
     if (request.method !== 'bridge.dispatch') result = await routedResult(result, client, signal)
-    this.link(request.target, request.method)
+    this.held(request.target, request.method)
     if (signal?.aborted) return fail('cancelled')
     if (canonicalJson(result, MAX_DISPLAY_JSON_NODES).length > 25 * 1024 * 1024) return fail('too_large')
     if (request.method !== 'bridge.dispatch') return result
@@ -876,7 +925,10 @@ export class BridgeHub {
       this.save(request)
     })
     this.active.get(request.id)?.controller.abort()
-    await this.link(request.target, request.method).client.rpcCancel(request.id)
+    const link = await this.link(request.target, request.method)
+    await link.client.rpcCancel(request.id).catch((error: unknown) => {
+      throw this.explained(error, request.target, request.method)
+    })
   }
   async call<M extends BridgeMethod>(
     target: NodeId,
@@ -939,15 +991,19 @@ export class BridgeHub {
       abort = () => controller.abort()
     signal?.addEventListener('abort', abort, { once: true })
     const promise = (async () => {
-      const link = this.link(target, method)
-      const value = await link.client.rpc(link.method, link.params(validated), {
-        id,
-        ...(request.idem ? { idem: request.idem } : {}),
-        deadlineMs,
-        signal: controller.signal
-      })
+      const link = await this.link(target, method, controller.signal)
+      const value = await link.client
+        .rpc(link.method, link.params(validated), {
+          id,
+          ...(request.idem ? { idem: request.idem } : {}),
+          deadlineMs,
+          signal: controller.signal
+        })
+        .catch((error: unknown) => {
+          throw this.explained(error, target, method)
+        })
       if (canonicalJson(value).length > 64 * 1024) return fail('too_large')
-      this.link(target, method)
+      this.held(target, method)
       return this.resolve(value, link.client, request, controller.signal)
     })().finally(() => {
       signal?.removeEventListener('abort', abort)
@@ -1028,12 +1084,33 @@ export class BridgeHub {
   ): Promise<unknown> {
     return this.call(target, 'projects.match', identity, options)
   }
-  composerOptions(
+  /**
+   * What the target's composer offers one of its threads (`threadId`), or a new chat drafted in one of its projects
+   * (`projectId`, with that project's skills). A computer from before `projectId` is asked without it, and offers that
+   * new chat its personal skills only.
+   */
+  async composerOptions(
     target: NodeId,
-    threadId?: string,
+    scope: { threadId?: string; projectId?: string } = {},
     options: BridgeHubRequestOptions = {}
   ): Promise<unknown> {
-    return this.call(target, 'composer.options', threadId ? { threadId } : {}, options)
+    const { threadId, projectId } = scope
+    const params = threadId
+      ? { threadId }
+      : projectId && (await this.ownerTakes(target, 'composer.options', 'projectId'))
+        ? { projectId }
+        : {}
+    return this.call(target, 'composer.options', params, options)
+  }
+  /**
+   * Whether `target` takes `key` of a routed row: an engine pairing whose version of the row has it. A v1 device, and a
+   * computer whose versions cannot be read, are sent the row's version 1 keys only.
+   */
+  private async ownerTakes(target: NodeId, method: BridgeMethod, key: string): Promise<boolean> {
+    const read = this.options.engine?.versions
+    if (!read || !this.isEngine(target)) return false
+    const versions = await read(target).catch(() => undefined)
+    return (versions?.[method] ?? 0) >= (ROUTED_METHODS[method]?.since?.[key] ?? 1)
   }
   setModel(
     ref: BridgeEntityRef,
@@ -1128,7 +1205,7 @@ export class BridgeHub {
       listener: DisplayListener = { update, error, ...(delta ? { delta } : {}), ...(catchUp ? { catchUp } : {}) },
       existing = this.attachments.get(key)
     if (existing) {
-      this.attachClient(ref.nodeId)
+      await this.attachClient(ref.nodeId)
       existing.listeners.add(listener)
       notifyCatchUp(listener, false)
       try {
@@ -1148,10 +1225,10 @@ export class BridgeHub {
     if (this.attaching.has(key)) return fail('conflict')
     this.detach(ref, options)
     // Streams that read the shared display, the threads this computer reads, its Git progress, its terminals'
-    // output and the lists of other computers each have a room of their own, so none crowds out the others.
+    // output, the lists of other computers and their bots each have a room of their own, so none crowds out the others.
     const roomOf = (other?: HubAttachOptions): string =>
       other?.open
-        ? other.room === 'channel' || other.room === 'terminal' || other.room === 'lists'
+        ? other.room === 'channel' || other.room === 'terminal' || other.room === 'lists' || other.room === 'bots'
           ? other.room
           : 'thread'
         : 'shared'
@@ -1177,7 +1254,7 @@ export class BridgeHub {
           })) as BridgeThreadOpenResult)
       const opened = raw as BridgeThreadOpenResult,
         engine = this.isEngine(ref.nodeId),
-        session = this.attachClient(ref.nodeId)
+        session = await this.attachClient(ref.nodeId)
       this.guard()
       if (
         !opened ||
@@ -1235,6 +1312,8 @@ export class BridgeHub {
         await this.rebuildCopy(attachment)
         if (attachment.stopped) return fail('cancelled')
         attachment.subscription = session.subscribe(descriptor.id, {
+          // A bot stream rides on the bot label, in places of its own: it never waits behind thread streams.
+          ...(options?.room === 'bots' ? { lane: 'bot' as const } : {}),
           onRecord: (record) => this.enqueue(attachment, record),
           // After the records queued before it have been displayed.
           onCaughtUp: () => {
@@ -1381,7 +1460,7 @@ export class BridgeHub {
       room: 'thread',
       open: async () =>
         (await openPrivateThread(
-          this.engineClient(ref.nodeId, 'bridge.thread.open'),
+          await this.attachClient(ref.nodeId),
           ref.entityId
         )) as { descriptor: StreamDescriptor; head: { epoch: number; seq: number } }
     }

@@ -2,13 +2,15 @@ import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
+  cleanDetail,
   isFinishedPhase,
   remoteUpdateLimits,
   type RemoteUpdateError,
   type RemoteUpdateJob,
   type RemoteUpdateLimits,
   type RemoteUpdatePhase,
-  type RemoteUpdateStatus
+  type RemoteUpdateStatus,
+  type RemoteUpdateStep
 } from '../../shared/remoteUpdates'
 
 /** The computer asking, as the Net method saw it. */
@@ -30,9 +32,9 @@ interface Job extends RemoteUpdateJob {
 
 /** What the app's main process may report while it prepares a request. */
 export type AppProgress =
-  | { phase: 'preparing'; percent?: number }
+  | { phase: 'preparing'; percent?: number; step?: RemoteUpdateStep }
   | { phase: 'ready' }
-  | { phase: 'failed'; error: RemoteUpdateError }
+  | { phase: 'failed'; error: RemoteUpdateError; detail?: string }
 
 export type BeginAnswer =
   /** Install now. */
@@ -44,12 +46,15 @@ export type BeginAnswer =
 
 /**
  * Update requests from the user's other computers, for one Mousse home (#476). The service keeps the request; the
- * desktop app, which alone can install, takes requests only while it holds a registration on its own connection
- * (`attach`), so a computer whose app is not running says it does not take them, and a request fails if the app goes.
- * One request at a time. Running turns are counted across every profile of the service.
+ * desktop app takes requests only while it holds a registration on its own connection (`attach`), so a computer whose
+ * app is not running says it does not take them, and a request fails if the app goes. A service that can install
+ * itself (a Linux install with no desktop app, `selfInstall/`) registers as the fallback: it takes requests whenever
+ * no app is registered. One request at a time. Running turns are counted across every profile of the service.
  */
 export class RemoteUpdates {
   private app: string | null = null
+  private fallback: string | null = null
+  private readonly listeners = new Set<() => void>()
   private job: Job | null = null
   private readonly now: () => number
   private readonly limits: RemoteUpdateLimits
@@ -77,12 +82,37 @@ export class RemoteUpdates {
     return this.current()
   }
 
-  /** The app stopped taking requests: one under way fails, so it never installs without the app's countdown. */
+  /** This service installs requests itself while no desktop app is registered (`selfInstall/`). */
+  attachFallback(connection: string): void {
+    this.fallback = connection
+    if (this.app === null) {
+      this.app = connection
+      this.changed()
+    }
+  }
+
+  /** Whether `connection` installs the requests now. */
+  installs(connection: string): boolean {
+    return this.app === connection
+  }
+
+  /** Called on every change of the request (and of who installs it). */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  /**
+   * The app stopped taking requests: one under way fails, so it never installs without the app's countdown. The
+   * service's own installer, when there is one, takes the next request.
+   */
   detach(connection: string): void {
+    if (connection === this.fallback) this.fallback = null
     if (this.app !== connection) return
-    this.app = null
+    this.app = this.fallback
     const job = this.live()
-    if (job && job.phase !== 'installing') this.finish(job, 'failed', 'not_accepting')
+    if (job && job.phase !== 'installing' && !isFinishedPhase(job.phase)) this.finish(job, 'failed', 'not_accepting')
+    else this.changed()
   }
 
   /** The request, as the app shows it; null when there is none or it is over. */
@@ -94,10 +124,19 @@ export class RemoteUpdates {
   progress(connection: string, id: string, report: AppProgress): RemoteUpdateJob | null {
     const job = this.live()
     if (this.app !== connection || !job || job.id !== id || job.phase !== 'preparing' && job.phase !== 'ready') return this.current()
-    if (report.phase === 'failed') this.finish(job, 'failed', report.error)
-    else if (report.phase === 'ready') this.set(job, { phase: 'ready', percent: 100 })
-    else if (report.percent !== undefined && report.percent !== job.percent) job.percent = report.percent
+    if (report.phase === 'failed') this.finish(job, 'failed', report.error, report.detail)
+    else if (report.phase === 'ready') this.set(job, { phase: 'ready', percent: 100, step: undefined })
+    else {
+      if (report.percent !== undefined && report.percent !== job.percent) job.percent = report.percent
+      if (report.step !== undefined && report.step !== job.step) this.set(job, { step: report.step })
+    }
     return this.current()
+  }
+
+  /** What the installer does now while the request is `installing` (installing, then restarting). */
+  installStep(connection: string, id: string, step: RemoteUpdateStep): void {
+    const job = this.live()
+    if (this.app === connection && job?.id === id && job.phase === 'installing' && job.step !== step) this.set(job, { step })
   }
 
   /**
@@ -121,23 +160,59 @@ export class RemoteUpdates {
     return { go: true }
   }
 
-  /** Cancel on this computer (the countdown's Cancel), or the app could not install. */
-  cancelHere(id: string, error: RemoteUpdateError = 'cancelled'): void {
+  /** The computer that asked for request `id`, while it is the request. */
+  requester(id: string): string | undefined {
+    const job = this.job
+    return job?.id === id ? job.node : undefined
+  }
+
+  /**
+   * After a restart: a request this service's own installer took, whose restart failed and put the previous version
+   * back (the journal kept its id and the computer that asked). The asking computer then reads the reason with
+   * `update.status` of the same request, as if the service had never stopped. Only into an empty hub, and only while
+   * the request would still be alive.
+   */
+  restoreFailed(input: { id: string; node: string; version: string; detail: string; at: number; rollback?: boolean }): boolean {
+    if (this.job || this.now() > input.at + this.limits.requestTtlMs) return false
+    this.job = {
+      id: input.id,
+      version: input.version,
+      from: '',
+      node: input.node,
+      ...(input.rollback ? { rollback: true as const } : {}),
+      phase: 'failed',
+      error: 'install_failed',
+      ...(cleanDetail(input.detail) ? { detail: cleanDetail(input.detail) } : {}),
+      expiresAt: input.at + this.limits.requestTtlMs,
+      stillAllowed: () => false
+    }
+    this.changed()
+    return true
+  }
+
+  /** Cancel on this computer (the countdown's Cancel), or the app could not install (`detail` says why). */
+  cancelHere(id: string, error: RemoteUpdateError = 'cancelled', detail?: string): void {
     const job = this.live()
-    if (job?.id === id && !isFinishedPhase(job.phase)) this.finish(job, error === 'cancelled' ? 'cancelled' : 'failed', error)
+    if (job?.id === id && !isFinishedPhase(job.phase)) this.finish(job, error === 'cancelled' ? 'cancelled' : 'failed', error, detail)
   }
 
   // ------------------------------------------------------------------ the asking computer (`update.*`)
 
-  /** `update.prepare`: answers at once; the app downloads, and `update.status` shows how far. */
-  prepare(from: UpdateRequester, version: string, rollout?: string): RemoteUpdateStatus {
+  /**
+   * `update.prepare`: answers at once; the app downloads, and `update.status` shows how far. `rollback` asks for the
+   * version this computer kept from before; only this service's own installer takes that (a desktop app has none).
+   */
+  prepare(from: UpdateRequester, version: string, rollout?: string, options: { rollback?: boolean } = {}): RemoteUpdateStatus {
+    const rollback = options.rollback === true
     const running = this.live()
     if (running && !isFinishedPhase(running.phase)) {
       // The same ask again (a retry) gets the same request.
-      if (running.node === from.node && running.version === version && running.rollout === rollout) return this.status(from.node, running.id)
+      if (running.node === from.node && running.version === version && running.rollout === rollout && !!running.rollback === rollback)
+        return this.status(from.node, running.id)
       return this.refusal('busy')
     }
     if (!this.accepts()) return this.refusal('not_accepting')
+    if (rollback && this.app !== this.fallback) return this.refusal('version_unavailable')
     const job: Job = {
       id: this.newId(),
       version,
@@ -145,12 +220,13 @@ export class RemoteUpdates {
       node: from.node,
       ...(rollout ? { rollout } : {}),
       ...(from.local ? { local: true as const } : {}),
+      ...(rollback ? { rollback: true as const } : {}),
       phase: 'preparing',
       expiresAt: this.now() + this.limits.requestTtlMs,
       stillAllowed: from.stillAllowed
     }
     this.job = job
-    this.notify()
+    this.changed()
     return this.status(from.node, job.id)
   }
 
@@ -163,8 +239,13 @@ export class RemoteUpdates {
       phase: job.phase,
       runningTurns: this.turns(),
       ...(job.percent !== undefined && job.phase === 'preparing' ? { percent: job.percent } : {}),
+      ...(job.step ? { step: job.step } : {}),
       ...(job.error ? { error: job.error } : {}),
-      ...(job.installAt !== undefined ? { installAt: job.installAt } : {})
+      ...(job.detail ? { detail: job.detail } : {}),
+      ...(job.installAt !== undefined ? { installAt: job.installAt } : {}),
+      ...(job.phase === 'countdown' && job.installAt !== undefined
+        ? { countdownRemainingMs: Math.max(0, job.installAt - this.now()) }
+        : {})
     }
   }
 
@@ -207,6 +288,11 @@ export class RemoteUpdates {
     }
   }
 
+  /** The turns running now in every profile of the service. */
+  runningTurns(): number {
+    return this.turns()
+  }
+
   private turns(): number {
     try {
       return Math.max(0, this.activeTurns())
@@ -219,13 +305,26 @@ export class RemoteUpdates {
     return { job, phase: 'failed', error, runningTurns: this.turns() }
   }
 
-  private finish(job: Job, phase: Extract<RemoteUpdatePhase, 'failed' | 'cancelled'>, error: RemoteUpdateError): void {
-    this.set(job, { phase, error })
+  private finish(job: Job, phase: Extract<RemoteUpdatePhase, 'failed' | 'cancelled'>, error: RemoteUpdateError, detail?: string): void {
+    const reason = detail ? cleanDetail(detail) : ''
+    this.set(job, { phase, error, step: undefined, ...(reason ? { detail: reason } : {}) })
   }
 
   private set(job: Job, patch: Partial<Job>): void {
     Object.assign(job, patch)
+    for (const key of Object.keys(patch) as Array<keyof Job>) if (patch[key] === undefined) delete job[key]
+    this.changed()
+  }
+
+  private changed(): void {
     this.notify()
+    for (const listener of [...this.listeners]) {
+      try {
+        listener()
+      } catch (error) {
+        console.warn('An update listener failed:', error instanceof Error ? error.message : String(error))
+      }
+    }
   }
 
   private view(job: Job): RemoteUpdateJob {
@@ -235,10 +334,13 @@ export class RemoteUpdates {
       from: job.from,
       phase: job.phase,
       ...(job.percent !== undefined ? { percent: job.percent } : {}),
+      ...(job.step ? { step: job.step } : {}),
       ...(job.error ? { error: job.error } : {}),
+      ...(job.detail ? { detail: job.detail } : {}),
       ...(job.installAt !== undefined ? { installAt: job.installAt } : {}),
       ...(job.consentedTurns !== undefined ? { consentedTurns: job.consentedTurns } : {}),
-      ...(job.local ? { local: true as const } : {})
+      ...(job.local ? { local: true as const } : {}),
+      ...(job.rollback ? { rollback: true as const } : {})
     }
   }
 }

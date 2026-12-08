@@ -7,13 +7,19 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AT, fakeBots, installPreload, summary, type FakeBots } from './fakeBotsClient'
+import { AT, FAKE_MOUSSE_TEXT, fakeBots, installPreload, summary, type FakeBots } from './fakeBotsClient'
+import { useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
+import { useComputerProjectsStore } from '../../src/renderer/lib/computerProjects'
+import { useAppStore } from '../../src/renderer/stores/appStore'
+import { model, snapshot } from '../providerSnapshotFixture'
+import type { BotSandboxView } from '../../src/shared/bots/personal/sandbox'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const { BotAboutPanel, nextRunText, reminderWhenText } = await import('../../src/renderer/components/bots/BotAboutPanel')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { BotDialogs } = await import('../../src/renderer/components/bots/BotDialogs')
+const { useBotSandbox } = await import('../../src/renderer/stores/botSandboxStore')
 
 let root: Root
 let host: HTMLElement
@@ -28,12 +34,9 @@ const section = (title: string) => [...host.querySelectorAll('.bot-about-fold')]
 const rows = (title: string) => [...section(title)?.querySelectorAll('.settings-item-title') ?? []].map((element) => element.firstChild?.textContent ?? '')
 /** Runs on: each line's label. */
 const setupRows = () => [...section('Runs on')?.querySelectorAll('.bot-about-line, .bot-about-row') ?? []].map((element) => element.querySelector('span')?.textContent)
-/** Remove asks first, as everywhere in Settings: the first click only arms it. */
-async function remove(label: string, confirm = 'Confirm remove') {
-  const before = fake.calls.length
+/** Remove acts on the first click. */
+async function remove(label: string) {
   await click(button(label))
-  expect(fake.calls.length).toBe(before)
-  await click(button(confirm))
 }
 const ALL_OPEN = ['context', 'prompt', 'permissions', 'automations', 'reminders', 'setup']
 async function show(current = bot) {
@@ -214,23 +217,6 @@ describe('About this bot', () => {
       expect(labels()).toEqual(['Talk', 'Work'])
     })
 
-    it('a row picked on a Codex not checked for bots says so once, with the versions in its tooltip, before any work is sent', async () => {
-      const note = { text: 'Bots\' work won\'t run on this version of Codex: it hasn\'t been checked for bots yet.', title: 'Codex 0.999.0 is installed here. Checked for bots: 0.162.1.' }
-      const onKey = { instanceId: 'pi:key', model: 'opus' }
-      // The entry with the note is offered, but no row is on it: nothing to say.
-      withRows({ talk: { instanceId: 'claude', model: 'opus' }, light: null, medium: null, hard: null }, { notes: { 'pi:key': note } })
-      await show()
-      expect(host.querySelector('[data-testid="bot-model-note"]')).toBeNull()
-      // Talk and Work both on it: one line.
-      served = { talk: onKey, light: onKey, medium: onKey, hard: onKey }
-      await pick('Work', 'Opus', 'Anthropic API')
-      await act(async () => {})
-      const shown = host.querySelectorAll<HTMLElement>('[data-testid="bot-model-note"]')
-      expect(shown).toHaveLength(1)
-      expect(shown[0]!.textContent).toBe(note.text)
-      expect(shown[0]!.title).toBe(note.title)
-    })
-
     it('a pick not offered now says so; a refused save goes back with the service\'s words', async () => {
       withRows({ talk: { instanceId: 'pi:gone', model: 'opus' }, light: null, medium: null, hard: null })
       await show()
@@ -240,6 +226,38 @@ describe('About this bot', () => {
       expect(host.querySelector('[role="alert"]')?.textContent).toBe('The model you picked is not available now. Pick another one.')
       // Back to what it was: no pick, so it runs on Talk's model (which is not available now either).
       expect(picker('Work')?.getAttribute('aria-label')).toBe("Inbox helper's Work model: Same as Talk")
+    })
+
+    it('a bot of another computer offers that computer\'s models as it lists them, saves there, and follows that computer\'s model changes', async () => {
+      // This computer's own Claude Code entry (same id) hides Haiku; the laptop's offers it.
+      useProviderSnapshotsStore.setState({
+        profileId: useAppStore.getState().profileId,
+        scopes: { device: { loading: false, snapshots: [snapshot({ models: { entries: [model('opus'), model('haiku', { hidden: true })], source: 'live' } })] } }
+      })
+      useComputerProjectsStore.setState({ lists: { n_laptop: { node: 'n_laptop', kind: 'ready', revision: 1, live: true, models: 'rev-1' } } })
+      const remote = summary('n_laptop:b1', { name: 'Inbox helper', lives: { node: 'n_laptop', name: 'Laptop', level: 'full' } })
+      withRows(EMPTY)
+      try {
+        await show(remote)
+        await pick('Work', 'Haiku', 'Claude Code')
+        const haiku = { instanceId: 'claude', model: 'haiku' }
+        expect(fake.calls).toContainEqual(['setSlots', 'n_laptop:b1', { slots: { light: haiku, medium: haiku, hard: haiku } }])
+        await click(document.body)
+        // The laptop adds an entry: its model-list revision moves, and Runs on reads its models again.
+        const reads = vi.mocked(fake.client.model).mock.calls.length
+        vi.mocked(fake.client.model).mockImplementation(async () => ({
+          model: null, slots: EMPTY, models: [], computer: 'this_computer', computers: [],
+          providers: [...PROVIDERS, { id: 'openai', instanceId: 'openai', label: 'OpenAI', models: [{ id: 'gpt-6', label: 'GPT 6' }] }]
+        }) as never)
+        await act(async () => useComputerProjectsStore.setState({ lists: { n_laptop: { node: 'n_laptop', kind: 'ready', revision: 2, live: true, models: 'rev-2' } } }))
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+        expect(vi.mocked(fake.client.model).mock.calls.length).toBe(reads + 1)
+        await click(picker('Talk'))
+        expect([...document.querySelectorAll('[role="tab"]')].map((tab) => tab.getAttribute('aria-label'))).toContain('OpenAI')
+      } finally {
+        useProviderSnapshotsStore.setState({ profileId: null, scopes: {} })
+        useComputerProjectsStore.setState({ lists: {} })
+      }
     })
   })
 
@@ -434,7 +452,7 @@ describe('About this bot', () => {
       'Follows up when acme/app#12 merges'
     ])
     expect(reminders()[3]!.querySelector('.settings-item-desc [title]')!.getAttribute('title')).toBe(`Gives up: ${reminderWhenText(at)}`)
-    await remove('Cancel reminder: Call mum.', 'Confirm cancel')
+    await remove('Cancel reminder: Call mum.')
     expect(fake.calls).toContainEqual(['cancelReminder', 'b1', 'rem_1'])
     expect(reminders().map((row) => row.querySelector('.bot-about-clamp')!.textContent)).toEqual(['Check the weather.', 'Look at the logs again.', 'Tell them it shipped.'])
   })
@@ -489,6 +507,18 @@ describe('About this bot', () => {
     await click(button('Delete bot'))
     expect(useBotsStore.getState().dialog).toEqual({ kind: 'delete', botId: 'b1' })
     expect(fake.calls.some(([name]) => name === 'remove')).toBe(false)
+  })
+
+  it('says a built-in bot is built in and offers no Delete; an ordinary bot is unchanged', async () => {
+    const facts = () => [...host.querySelectorAll('.bot-about-facts dt, .bot-about-facts dd')].map((element) => element.textContent)
+    await show()
+    expect(facts()).not.toContain('Built in')
+    expect(button('Delete bot')).toBeDefined()
+    await show({ ...bot, name: 'Mousse', builtIn: 'mousse' })
+    expect(facts().slice(0, 2)).toEqual(['Type', 'Built in'])
+    expect(button('Delete bot')).toBeUndefined()
+    await click(button('Pause'))
+    expect(fake.calls).toContainEqual(['pause', 'b1'])
   })
 
   it('closes', async () => {
@@ -634,4 +664,266 @@ it('shows the asks-first coverage as visible permission text', async () => {
   const permission = button('Remove use your Trial mail tools')!.closest('.bot-about-permission')!
   expect(permission.textContent).toContain('Asks first')
   expect(permission.textContent).toContain(coverage)
+})
+
+describe("the bot's system instructions in About", () => {
+  /** About as the chat mounts it: the bot as the store holds it now, so a change the service reports shows. */
+  const Host = () => {
+    const current = useBotsStore((s) => s.bots.find((entry) => entry.id === 'b1'))
+    return current ? createElement(BotAboutPanel, { bot: current }) : null
+  }
+  /** The store as the app runs it: active for the profile, so the service's change events reach it. */
+  async function mount(current = bot) {
+    fake.bots = [current]
+    fake.details.b1 = { ...fake.details.b1!, summary: current }
+    await act(async () => useBotsStore.getState().activate('p1'))
+    // A bot of another computer is listed by its computer, not this one's list: the store holds it as given.
+    if (current.lives) useBotsStore.setState({ bots: [current] })
+    await act(async () => root.render(createElement(Host)))
+    await act(async () => {})
+  }
+  const line = () => [...host.querySelectorAll<HTMLButtonElement>('.bot-sysinstr-entry')][0]
+  const field = () => document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Inbox helper\'s system instructions"]')
+  const dialogButton = (label: string) => [...document.body.querySelectorAll<HTMLButtonElement>('.modal button')].find((element) => element.textContent === label)
+  const type = async (value: string) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(field(), value)
+      field()!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  const waitClosed = () => vi.waitFor(() => expect(field()).toBeNull())
+
+  it("opens Mousse's text from the service, saves an edit, shows Edited, and Reset puts Mousse's text back", async () => {
+    await mount()
+    expect(line()?.textContent).toBe('System instructions')
+    await click(line())
+    expect(field()!.value).toBe(FAKE_MOUSSE_TEXT)
+    expect(dialogButton('Reset to default')!.disabled).toBe(true)
+    // Nothing changed yet: nothing to save; only whitespace is not saved either.
+    expect(dialogButton('Save')!.disabled).toBe(true)
+    await type('   \n')
+    expect(dialogButton('Save')!.disabled).toBe(true)
+    await type(`${FAKE_MOUSSE_TEXT}\n- Always answer in French.`)
+    await click(dialogButton('Save'))
+    expect(fake.calls.filter(([name]) => name === 'setSystemInstructions')).toEqual([['setSystemInstructions', 'b1', `${FAKE_MOUSSE_TEXT}\n- Always answer in French.`]])
+    await waitClosed()
+    // The service reports the bot changed: the line says Edited.
+    await act(async () => fake.emit.changed('b1'))
+    await vi.waitFor(() => expect(line()?.textContent).toBe('System instructionsEdited'))
+
+    await click(line())
+    expect(field()!.value).toBe(`${FAKE_MOUSSE_TEXT}\n- Always answer in French.`)
+    await click(dialogButton('Reset to default'))
+    expect(field()!.value).toBe(FAKE_MOUSSE_TEXT)
+    expect(fake.calls.at(-1)).toEqual(['setSystemInstructions', 'b1', null])
+    expect(dialogButton('Reset to default')!.disabled).toBe(true)
+  })
+
+  // A bot of another computer that can't be set up from here gets About to read (`BotAboutRead`): nothing to open.
+  it("is not offered for a bot whose computer can't be reached, whose About says why and asks that computer nothing", async () => {
+    await mount({ ...bot, lives: { node: 'n_studio', name: 'Studio Mac', offline: true as const } })
+    expect(line()).toBeFalsy()
+    expect(host.querySelector('aside.bot-about')?.textContent).toContain('Studio Mac is offline')
+    expect(fake.calls.some(([name]) => name === 'systemInstructions')).toBe(false)
+  })
+})
+
+describe('the command sandbox in About', () => {
+  afterEach(() => useBotSandbox.setState(useBotSandbox.getInitialState(), true))
+
+  const held = (network: BotSandboxView['setting']['network']['kind'], revision = 1, over: Partial<BotSandboxView> = {}): BotSandboxView => ({
+    setting: { sandbox: 'on', network: { kind: network }, revision }, computer: 'Desk', provider: 'Claude Code',
+    policy: { kind: 'held', revision, network: { kind: network === 'open' ? 'public' : network } }, ...over
+  })
+  const off = (revision = 1): BotSandboxView => ({ setting: { sandbox: 'off', network: { kind: 'public' }, revision }, computer: 'Desk', provider: 'Claude Code', policy: { kind: 'open', revision } })
+  const unavailable = (over: Partial<Extract<BotSandboxView['policy'], { kind: 'unavailable' }>>): BotSandboxView => ({
+    setting: { sandbox: 'on', network: { kind: 'blocked' }, revision: 3 }, computer: 'Ubuntu box', provider: 'Claude Code',
+    policy: { kind: 'unavailable', revision: 3, reason: 'missing_packages', provider: 'Claude Code', missing: ['socat'], repair: 'install', ...over }
+  })
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-labelledby], [role="dialog"][aria-label="Sandbox"]')
+  const inDialog = (label: string) => [...dialog()!.querySelectorAll<HTMLButtonElement>('button')].find((element) => element.getAttribute('aria-label') === label || element.textContent === label)
+  const sandboxSwitch = () => dialog()!.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Limit commands"]')!
+  const choice = (name: string) => [...dialog()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((element) => element.textContent === name)!
+  const picked = (testId: string) => dialog()!.querySelector(`[data-testid="${testId}"] [role="radio"][aria-checked="true"]`)?.textContent ?? null
+  /** The summary as a person reads it: each row's name and what it says. */
+  const summary = () => [...dialog()!.querySelectorAll('[data-testid="bot-sandbox-reach"] .settings-item')].map((item) => `${item.querySelector('.settings-item-title')!.textContent}: ${item.querySelector('.bot-sandbox-value')!.textContent}`)
+  const state = () => host.querySelector('[data-testid="bot-sandbox"] .bot-sandbox-open')!.textContent
+  const sets = () => fake.calls.filter(([name]) => name === 'setSandbox')
+  const open = async () => click(host.querySelector('[data-testid="bot-sandbox"] .bot-sandbox-open')!)
+  async function again(current = bot) {
+    act(() => root.unmount())
+    root = createRoot(host)
+    useBotSandbox.setState(useBotSandbox.getInitialState(), true)
+    await show(current)
+  }
+
+  it('is one Sandbox row under Run commands, with its state; Full commands moves into its dialog', async () => {
+    fake.details.b1!.permissions.splice(1, 0, { id: 'sh', enabled: true, title: 'run commands', note: '', grantedAt: AT }, { id: 'full', enabled: false, title: 'run full commands', note: '', grantedAt: AT })
+    fake.sandboxes.b1 = off()
+    await show()
+    expect(rows('Can use')).toEqual(['Use files on this computer', 'Run commands', 'Sandbox', 'Use the pdf skill'])
+    expect(state()).toBe('Off')
+    fake.sandboxes.b1 = held('public')
+    await again()
+    expect(state()).toBe('On · Public web')
+  })
+
+  it('the dialog names the computer and saves each change there; the network keeps its choice while the sandbox is off', async () => {
+    fake.sandboxes.b1 = off()
+    await show()
+    await open()
+    expect(dialog()!.textContent).toContain('On Desk')
+    expect(picked('bot-sandbox-network')).toBe('Public web')
+    expect(choice('Direct').disabled).toBe(true)
+
+    await click(sandboxSwitch())
+    expect(sets()).toEqual([['setSandbox', 'b1', { sandbox: 'on', expectedRevision: 1 }]])
+    expect(state()).toBe('On · Public web')
+    await click(choice('Direct'))
+    expect(sets().at(-1)).toEqual(['setSandbox', 'b1', { network: { kind: 'direct' }, expectedRevision: 2 }])
+    expect(state()).toBe('On · Direct')
+
+    await click(sandboxSwitch())
+    expect(sets().at(-1)).toEqual(['setSandbox', 'b1', { sandbox: 'off', expectedRevision: 3 }])
+    expect(picked('bot-sandbox-network')).toBe('Direct')
+    expect(summary()).toEqual(['Commands: Like your own threads'])
+  })
+
+  it('a network saved before the split shows no choice picked, and the summary says what each launcher gives', async () => {
+    fake.sandboxes.b1 = held('open', 1, {
+      runner: { kind: 'held', revision: 1, network: { kind: 'direct' } },
+      reach: { work: { reads: 1, servers: false }, runner: { reads: 0, servers: true } }
+    })
+    await show()
+    expect(state()).toBe('On · Network on')
+    await open()
+    expect(picked('bot-sandbox-network')).toBeNull()
+    expect(summary()).toEqual([
+      'Files: Claude Code: Changes its folders, reads all but your home folder\nBackground commands: Its folders only',
+      'Network: Claude Code: Public web\nBackground commands: Direct'
+    ])
+    expect(dialog()!.querySelector('[data-testid="bot-sandbox-servers"] .bot-sandbox-value')!.textContent).toBe('Claude Code: Inside only\nBackground commands: Reachable on this computer')
+  })
+
+  it('lists what the owner kept allowing from a card, each with what it lets through, and removes one under the revision it shows', async () => {
+    const outside = { id: 'sa-1', access: 'outside', reason: 'unsupported_os', at: AT } as const
+    const direct = { id: 'sa-2', access: 'direct', reason: 'network_mode', network: 'public', at: AT } as const
+    fake.sandboxes.b1 = held('public', 4, { setting: { sandbox: 'on', network: { kind: 'public' }, revision: 4, allowances: [outside, direct] } })
+    await show()
+    // The sandbox stays on: the row says so, not Off.
+    expect(state()).toBe('On · Public web')
+    await open()
+    const allowed = () => [...dialog()!.querySelectorAll('[data-testid="bot-sandbox-allowance"]')].map((item) => `${item.querySelector('.settings-item-title')!.textContent}: ${item.querySelector('.bot-sandbox-value')!.textContent}`)
+    expect(allowed()).toEqual(['Background commands: Outside the sandbox', "Background commands: This computer's network"])
+    await click(inDialog('Stop allowing: Outside the sandbox')!)
+    expect(sets().at(-1)).toEqual(['setSandbox', 'b1', { removeAllowance: 'sa-1', expectedRevision: 4 }])
+    expect(allowed()).toEqual(["Background commands: This computer's network"])
+  })
+
+  it('Local servers: where the sandbox keeps them apart, Inside only or Ask to open saves there; an open one shows and is closed from its row', async () => {
+    fake.sandboxes.b1 = held('blocked', 4, { servers: { hold: 'inside', forwards: [{ id: 'fw1', port: 3000, hostPort: 51234, browser: true, revision: 4 }], apart: 'Claude Code' } })
+    await show()
+    await open()
+    expect(picked('bot-sandbox-servers')).toBe('Inside only')
+    await click(choice('Ask to open'))
+    expect(sets().at(-1)).toEqual(['setSandbox', 'b1', { servers: 'ask', expectedRevision: 4 }])
+    expect(picked('bot-sandbox-servers')).toBe('Ask to open')
+    const forward = dialog()!.querySelector<HTMLElement>('[data-testid="bot-sandbox-forward"]')!
+    expect(forward.textContent).toContain('Port 3000')
+    expect(forward.textContent).toContain('Your browser · 51234')
+    await click(inDialog('Close port 3000'))
+    expect(fake.calls.filter(([name]) => name === 'sandboxForward')).toEqual([['sandboxForward', 'b1', { close: 'fw1' }, 5]])
+    expect(dialog()!.querySelector('[data-testid="bot-sandbox-forward"]')).toBeNull()
+  })
+
+  it.each([
+    ['host', 'Reachable on this computer'],
+    ['each', 'Inside each command'],
+    ['none', "Can't listen"]
+  ] as const)("Local servers where the choice can't be held here (%s): what holds instead, no choice", async (hold, text) => {
+    fake.sandboxes.b1 = held('blocked', 2, { servers: { hold, forwards: [] } })
+    await show()
+    await open()
+    expect(picked('bot-sandbox-servers')).toBeNull()
+    expect(dialog()!.querySelector('[data-testid="bot-sandbox-servers"] .bot-sandbox-value')!.textContent).toBe(text)
+  })
+
+  it("can't start: the summary says so, with Repair and Turn off this limit; without a fix, Turn off this limit alone", async () => {
+    fake.sandboxes.b1 = unavailable({})
+    await show()
+    expect(state()).toBe("On · Can't start")
+    await open()
+    expect(summary()).toEqual(["Commands: Can't start"])
+    expect(inDialog('Repair')).toBeTruthy()
+    await click(inDialog('Turn off this limit'))
+    expect(sets()).toEqual([['setSandbox', 'b1', { sandbox: 'off' }]])
+    expect(inDialog('Turn off this limit')).toBeUndefined()
+    expect(state()).toBe('Off')
+
+    fake.sandboxes.b1 = unavailable({ reason: 'wsl1', missing: undefined, repair: 'none' })
+    await again()
+    await open()
+    expect(inDialog('Turn off this limit')).toBeTruthy()
+    expect(inDialog('Repair')).toBeUndefined()
+  })
+
+  it("Repair with no install command from the bot's computer opens nothing, then checks again instead", async () => {
+    fake.sandboxes.b1 = unavailable({})
+    await show()
+    await open()
+    await click(inDialog('Repair'))
+    expect(fake.calls).toContainEqual(['sandboxInstall', 'b1'])
+    await click(inDialog('Repair'))
+    expect(fake.calls).toContainEqual(['sandbox', 'b1', true])
+    expect(fake.calls.filter(([name]) => name === 'sandboxInstall')).toHaveLength(1)
+  })
+
+  it('Approvals switches Full commands: Auto asks before destructive commands, Full does not', async () => {
+    fake.details.b1!.permissions.push({ id: 'full', enabled: false, title: 'run full commands', note: '', grantedAt: AT })
+    fake.sandboxes.b1 = off()
+    await show()
+    await open()
+    expect(picked('bot-sandbox-approvals')).toBe('Auto')
+    await click(choice('Full'))
+    expect(fake.calls).toContainEqual(['setPermission', 'b1', 'full', true])
+    // Its row in About could take it away; the dialog still can.
+    await click(inDialog('Remove Full commands'))
+    expect(fake.calls).toContainEqual(['revokePermission', 'b1', 'full'])
+  })
+
+  it("lists the secrets the bot may use with each one's rule: one given in its chat, and a saved one given to it there", async () => {
+    const home = { ...bot, homeThreadId: 'home-b1' }
+    fake.details.b1 = { ...fake.details.b1!, summary: home }
+    ;(window.mousse as unknown as { platformRequest: unknown }).platformRequest = { request: async () => ({ secrets: [
+      { name: 'GITHUB_TOKEN', keep: 'saved', threadId: 'home-b1', binding: { service: 'GitHub', host: 'api.github.com', readOnly: true } },
+      { name: 'NPM_TOKEN', keep: 'saved', threadId: 'other', threads: ['other', 'home-b1'] },
+      { name: 'SOMEONE_ELSES', keep: 'saved', threadId: 'other' }
+    ] }) }
+    fake.sandboxes.b1 = off()
+    await show(home)
+    await open()
+    const secrets = [...dialog()!.querySelectorAll('[data-testid="bot-sandbox-secret"]')].map((item) => `${item.querySelector('.settings-item-title')!.textContent}: ${item.querySelector('.bot-sandbox-value')!.textContent}`)
+    expect(secrets).toEqual(['GITHUB_TOKEN: Only GitHub, read only', 'NPM_TOKEN: One command at a time'])
+  })
+
+  it('a change another window made meanwhile is shown as it is now, not as an error', async () => {
+    fake.sandboxes.b1 = held('blocked')
+    await show()
+    await open()
+    fake.sandboxes.b1 = off(2)
+    await click(choice('Public web'))
+    await act(async () => {})
+    expect(sandboxSwitch().getAttribute('aria-checked')).toBe('false')
+    expect(dialog()!.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it("is not offered for a bot this window can't set up, whose About says why", async () => {
+    const there = { ...bot, id: 'n_studio:b1', lives: { node: 'n_studio', name: 'Studio Mac', level: 'use' as const } }
+    fake.sandboxes[there.id] = unavailable({})
+    fake.details[there.id] = { ...fake.details.b1!, summary: there }
+    await show(there)
+    expect(host.querySelector('[data-testid="bot-sandbox"]')).toBeNull()
+    expect(host.querySelector('aside.bot-about')?.textContent).toContain('Needs Full bot access on Studio Mac')
+  })
 })

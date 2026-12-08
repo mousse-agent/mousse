@@ -44,7 +44,7 @@ export function isGuardedCall(call: CuaCall): call is Extract<CuaCall, { kind: '
 
 /**
  * The Mousse tool a call's name names, in any runtime's spelling (`mousseServerToolOf`: `mcp__mousse__x`,
- * Antigravity's `mcp_mousse_x`, `mousse.x`, `x (mousse MCP Server)`...) or as a bare snake-case name (Pi, Cursor
+ * Antigravity's `mcp_mousse_x`, OpenCode's `mousse_<12 hex>_x`, `mousse.x`, `x (mousse MCP Server)`...) or as a bare snake-case name (Pi, Cursor
  * without a server); undefined for a relayed tool or any other name.
  */
 export function mousseToolOfName(name: unknown): string | undefined {
@@ -70,14 +70,32 @@ export function normalizeUseToolTarget(tool: unknown): string | undefined {
 }
 
 /**
+ * A `use_tool` call's `arguments` as the tool it names takes them: absent is `{}`, and a JSON string is parsed (a
+ * runtime announces a call with its raw arguments, before any parsing). `invalid`: a string that is not JSON (a blank
+ * one included: it is not "no arguments", which is leaving them out), or anything that is not an object. The one reader
+ * of them, for the registry, the rows and the computer use guard alike.
+ */
+export function useToolArguments(given: unknown): { value: Record<string, unknown> } | { invalid: 'json' | 'type' } {
+  if (given === undefined || given === null) return { value: {} }
+  let parsed = given
+  if (typeof given === 'string') {
+    try {
+      parsed = JSON.parse(given)
+    } catch {
+      return { invalid: 'json' }
+    }
+  }
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? { value: parsed as Record<string, unknown> } : { invalid: 'type' }
+}
+
+/**
  * The tool a `use_tool` call's arguments name, or undefined when the registry would refuse them: `tool` missing, not a
- * string or empty, or `arguments` given but not an object.
+ * string or empty, or `arguments` given but neither an object nor a JSON string of one (`useToolArguments`).
  */
 export function useToolTargetOf(args: unknown): string | undefined {
   const call = record(args)
   if (!call) return undefined
-  const given = call.arguments ?? {}
-  if (typeof given !== 'object' || given === null || Array.isArray(given)) return undefined
+  if ('invalid' in useToolArguments(call.arguments)) return undefined
   return normalizeUseToolTarget(call.tool)
 }
 
@@ -185,8 +203,10 @@ export function guardedInput(call: CuaCall, input: unknown): Record<string, unkn
   switch (call.kind) {
     case 'cua':
       return sanitizeCuaInput(call.tool, input)
-    case 'use_tool_cua':
-      return { tool: call.tool, arguments: sanitizeCuaInput(call.tool, record(input)?.arguments) }
+    case 'use_tool_cua': {
+      const given = useToolArguments(record(input)?.arguments)
+      return { tool: call.tool, arguments: sanitizeCuaInput(call.tool, 'value' in given ? given.value : undefined) }
+    }
     case 'use_tool_pending':
       return undefined
     default:

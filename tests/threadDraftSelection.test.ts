@@ -64,4 +64,10 @@ describe('empty threads on another computer', () => {
     expect(findUnstartedThread([remote({ projectId: 'nod_a:p' }), local({ projectId: 'p' })], 'nod_a:p')).toBeUndefined()
     expect(findUnstartedThread([remote({ projectId: 'nod_a:p' })], 'p')).toBeUndefined()
   })
+
+  it('made here by that computer while its person types the first message, are not the new chat of this one', () => {
+    const typedThere = local({ id: 'typed', projectId: 'p', startedFrom: { node: 'nod_a' }, updatedAt: '2026-01-03T00:00:00Z' })
+    expect(findUnstartedThread([typedThere], 'p')).toBeUndefined()
+    expect(findUnstartedThread([typedThere, local({ projectId: 'p' })], 'p')?.id).toBe('l')
+  })
 })

@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import jsQR from 'jsqr'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import type { NetEngineStatus } from '../../../shared/netEngine/local'
-import { CircleAlert, CircleCheck } from '../../lib/icons'
+import { ArrowLeft, CircleAlert, CircleCheck } from '../../lib/icons'
 import { qrSvgPath } from '../../lib/plusQr'
 import { DelayedLoader } from '../ui/DelayedLoader'
+import { Switch } from '../settings/SettingsRow'
 
 /** An expiry in seconds (the helper's) or milliseconds, as milliseconds. */
 export const toMs = (at: number): number => (at < 1e12 ? at * 1000 : at)
@@ -26,14 +26,95 @@ export function useNow(until: number | undefined): number {
   return now
 }
 
-/** A pasted link: Continue reads it; text that is not a Mousse link says so. */
-export function PasteField({
-  onText,
-  placeholder = 'Paste its link'
+/** Gets or makes the invitation for one key (`link:lan`, `ip:tailnet`); `fresh` always makes a new one. */
+export type TakeInvite = (<T extends { invitation: string }>(
+  key: string,
+  make: () => Promise<T>,
+  fresh?: boolean
+) => Promise<T>) & {
+  /** The invitation last made for `key` ended (listed once, no longer): the panel offers a new one. */
+  ended?: (key: string) => boolean
+}
+
+/**
+ * The invitations a dialog shows, kept above its tabs: a panel that goes away and comes back (another tab, another
+ * way and back) gets the same one, even while it is still being made, until it ended. Ended means the daemon listed
+ * it among the open invitations once and no longer does (used, expired or revoked). Nothing is ended here: an
+ * invitation outlives the dialog, and Active invites lists it.
+ */
+export function useInviteKeeper(open: readonly { invitation: string }[] | undefined): TakeInvite {
+  const kept = useRef({
+    runs: new Map<string, Promise<{ invitation: string }>>(),
+    made: new Map<string, string>(),
+    seen: new Set<string>(),
+    listed: new Set<string>()
+  })
+  const listed = new Set((open ?? []).map((item) => item.invitation))
+  for (const invitation of listed) kept.current.seen.add(invitation)
+  kept.current.listed = listed
+  const endedFor = useCallback((key: string) => {
+    const state = kept.current
+    const invitation = state.made.get(key)
+    return !!invitation && state.seen.has(invitation) && !state.listed.has(invitation)
+  }, [])
+  const take = useCallback(<T extends { invitation: string }>(key: string, make: () => Promise<T>, fresh = false) => {
+    const state = kept.current
+    const held = state.runs.get(key) as Promise<T> | undefined
+    const ended = endedFor(key)
+    if (held && !fresh && !ended) return held
+    const run = make()
+    state.runs.set(key, run)
+    state.made.delete(key)
+    run.then(
+      (value) => {
+        if (state.runs.get(key) === run) state.made.set(key, value.invitation)
+      },
+      () => {
+        if (state.runs.get(key) === run) state.runs.delete(key)
+      }
+    )
+    return run
+  }, [endedFor])
+  // A panel that comes back to one that ended says so, rather than making another unasked.
+  return useMemo(() => Object.assign(take, { ended: endedFor }), [take, endedFor])
+}
+
+/** "Also let <name> use this computer": off, this computer only uses the other one. */
+export function AlsoLet({
+  name,
+  checked,
+  disabled,
+  onChange
 }: {
-  onText: (text: string) => boolean
-  placeholder?: string
+  name: string
+  checked: boolean
+  disabled?: boolean
+  onChange: (next: boolean) => void
 }) {
+  const labelId = useId()
+  return (
+    <div className="engine-switch-row" title="Without it, this computer only uses it.">
+      <span id={labelId}>Also let {name} use this computer</span>
+      <Switch checked={checked} disabled={disabled} labelledBy={labelId} onChange={onChange} />
+    </div>
+  )
+}
+
+/** Back, at the start of a dialog's title row. */
+export function BackButton({ onBack }: { onBack: () => void }) {
+  return (
+    <button type="button" className="settings-icon-btn engine-back" aria-label="Back" title="Back" onClick={onBack}>
+      <ArrowLeft size={16} aria-hidden="true" />
+    </button>
+  )
+}
+
+/**
+ * The other computer's link under its label, then what to do on the other computer and Continue at the bottom.
+ * Text that is not a Mousse link says so.
+ */
+export function LinkForm({ onText, hint }: { onText: (text: string) => boolean; hint?: ReactNode }) {
+  const fieldId = useId()
   const [pasted, setPasted] = useState('')
   const [notLink, setNotLink] = useState(false)
   const paste = (event: FormEvent) => {
@@ -41,28 +122,33 @@ export function PasteField({
     setNotLink(!onText(pasted))
   }
   return (
-    <>
-      <form className="engine-paste" onSubmit={paste}>
-        <input
-          className="settings-input"
-          value={pasted}
-          placeholder={placeholder}
-          aria-label="Pairing link"
-          onChange={(event) => {
-            setPasted(event.target.value)
-            setNotLink(false)
-          }}
-        />
-        <button type="submit" className="settings-btn ui-btn-primary" disabled={!pasted.trim()}>
-          Continue
-        </button>
-      </form>
+    <form className="engine-pair-form" onSubmit={paste}>
+      <label className="engine-field-label" htmlFor={fieldId}>
+        Link
+      </label>
+      <input
+        id={fieldId}
+        className="settings-input"
+        value={pasted}
+        placeholder="Paste its link"
+        aria-label="Pairing link"
+        onChange={(event) => {
+          setPasted(event.target.value)
+          setNotLink(false)
+        }}
+      />
       {notLink && (
         <p role="alert" className="chat-error">
           This isn’t a link from Mousse.
         </p>
       )}
-    </>
+      <div className="engine-pair-foot">
+        {hint && <span className="engine-hint">{hint}</span>}
+        <button type="submit" className="settings-btn ui-btn-primary" disabled={!pasted.trim()}>
+          Continue
+        </button>
+      </div>
+    </form>
   )
 }
 
@@ -209,12 +295,15 @@ export function Scanner({
     let stream: MediaStream | undefined
     let timer: ReturnType<typeof setInterval> | undefined
     let stopped = false
-    void camera().then((opened) => {
+    // The decoder is only needed while scanning, so it stays out of the startup bundle.
+    const decoder = import('jsqr').then((module) => module.default)
+    void Promise.all([camera(), decoder.catch(() => undefined)]).then(([opened, jsQR]) => {
       if (stopped) {
         opened?.getTracks().forEach((track) => track.stop())
         return
       }
-      if (!opened || !video.current) {
+      if (!opened || !jsQR || !video.current) {
+        opened?.getTracks().forEach((track) => track.stop())
         setState('none')
         return
       }
@@ -251,7 +340,6 @@ export function Scanner({
       ) : (
         <video ref={video} className="engine-scan-video" muted playsInline aria-label="Camera" />
       )}
-      <PasteField onText={onText} placeholder="Or paste the link" />
     </div>
   )
 }

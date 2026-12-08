@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import { prepareBrowserCommand, executeBrowserCommand, BROWSER_HELP } from '../src/cli/commands/browser'
+import { prepareBrowserCommand, executeBrowserCommand } from '../src/cli/commands/browser'
+import { BROWSER_HELP } from '../src/cli/help'
 import type { ParsedArgs } from '../src/cli/parseArgs'
 import {
   BROWSER_SETUP_IN_APP_NOTE,

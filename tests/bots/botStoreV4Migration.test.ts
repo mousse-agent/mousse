@@ -5,6 +5,7 @@
  * once at open: their schedules move to `bot_schedules`, the grant digest still holds, and a draft
  * that was never published is published with the starter grant, approved on first chat.
  */
+import { STARTING_SANDBOX } from './sandboxSupport'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -87,7 +88,7 @@ function engineFor(opened: BotStore, definitions = new BotDefinitionStore(opened
     definitions,
     threads: { ensureExecutionThread: (key) => ({ id: `thread:${key}` }) },
     runs: () => null,
-    harness: { checkPolicy: () => ({ ok: true }), nativeToolNames: (_instanceId, tools) => ({ ok: true, names: [...tools] }) },
+    harness: { checkPolicy: () => ({ ok: true }), nativeToolNames: (_instanceId, tools) => ({ ok: true, names: [...tools] }), botSandbox: () => STARTING_SANDBOX },
     notifyEffects: () => {}
   })
 }

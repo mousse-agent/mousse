@@ -2,8 +2,8 @@ import { AUTOMATIONS_CAPABILITY, type AutomationIndex, type ManagerTurn } from '
 import { isId } from '../../shared/net'
 import { isKeyName, MAX_KEY_VALUE_BYTES } from '../../shared/automationKeys'
 import type { ScheduledJob } from '../../shared/types'
+import type { PermissionMode } from '../../shared/permissionMode'
 import type { AutomationInbox, InboxCounts, TuningNote } from '../../shared/automationInbox'
-import type { AgentJobAsk } from './AgentJobAsks'
 import type { DraftWho } from './AutomationDrafts'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 
@@ -14,12 +14,16 @@ export interface AutomationsDomain {
    * (over Bridge) gets only what it may see; anyone else (the CLI) gets this computer's.
    */
   index(viewer: 'window' | 'computer' | 'local', signal?: AbortSignal): AutomationIndex | Promise<AutomationIndex>
-  /** Allow or Not now on an agent's first-creation ask. */
-  answerAsk(askId: string, answer: 'allow' | 'not_now'): AgentJobAsk
-  /** Keep on an agent-added automation: removes only its end. */
-  keep(jobId: string): ScheduledJob | null
-  /** Resend: runs a request automation again with the payload one of its deliveries stored. */
-  resend(jobId: string, occurrenceId: string): { occurrenceId: string }
+  /**
+   * Keep on an agent-added automation: removes only its end. `limit` is the device limit of another computer that asked;
+   * a job that would run again (its end had passed) may not run wider than it.
+   */
+  keep(jobId: string, limit?: PermissionMode): ScheduledJob | null
+  /**
+   * Resend: runs a request automation again with the payload one of its deliveries stored. `limit` is the device limit
+   * of another computer that asked (its routed call); the run may not be wider than it.
+   */
+  resend(jobId: string, occurrenceId: string, limit?: PermissionMode): { occurrenceId: string }
   /** Saved keys: their names in the profile's secret store (never values), and storing one typed into a masked field. */
   keys: { list(): string[]; set(name: string, value: string): void }
   /** Drafts: Turn on (the person's creation), Discard, a blank one to set up by hand, and an answered question. */
@@ -37,14 +41,20 @@ export interface AutomationsDomain {
   managerThread(projectId?: string): { id: string }
   /** How a turn of the manager's thread stands, by its run id; another thread's run reads as unknown. */
   managerTurn(runId: string): ManagerTurn
-  /** The inbox: runs, the Needs you queue, Tuning notes and this month's usage. */
+  /**
+   * The inbox: runs, the Needs you queue, Tuning notes and this month's usage, for who asks (as `index`): a window of
+   * this computer gets the other computers' runs too; another computer gets only the runs it may see.
+   */
   inbox: {
-    list(): AutomationInbox
-    counts(): InboxCounts
+    list(viewer: 'window' | 'computer' | 'local', signal?: AbortSignal): AutomationInbox | Promise<AutomationInbox>
+    counts(viewer: 'window' | 'computer' | 'local', signal?: AbortSignal): InboxCounts | Promise<InboxCounts>
     /** Resolve: every open item of the run. Opening a run never does this. */
     resolve(runId: string): number
-    /** Undo the person's last Resolve; the run it reopened. */
-    undo(): string | undefined
+    /**
+     * Undo the person's last Resolve; the run it reopened. `runId`: only when the last Resolve is that run's (the one the
+     * page offered). `forComputer`: only a Resolve of a run that computer may see.
+     */
+    undo(runId?: string, forComputer?: boolean): string | undefined
     /** Too noisy / Should have told me: a Tuning note, or taken back when given again. */
     calibrate(runId: string, kind: TuningNote['kind']): TuningNote | undefined
     removeTuning(noteId: string): boolean
@@ -52,9 +62,9 @@ export interface AutomationsDomain {
 }
 
 /**
- * The Automations page's methods: `automations.list` (jobs, bot schedules, pull request watches and agents' asks in one
- * list; the page refreshes it when the scheduler or a bot changes, and every 15 seconds while it is open),
- * `automations.asks.answer` and `automations.keep`.
+ * The Automations page's methods: `automations.list` (jobs, bot schedules and pull request watches in one list; the
+ * page refreshes it when the scheduler or a bot changes, and every 15 seconds while it is open), `automations.keep` and
+ * `automations.request.resend`. Another computer calls these three on the computer that owns the automation (routed).
  */
 export function registerAutomationMethods(
   domains: DomainHandlerRegistry,
@@ -76,25 +86,6 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.asks.answer',
-    scope: 'profile',
-    capability: AUTOMATIONS_CAPABILITY,
-    validate: (params) => {
-      const p = domainObject(params ?? {}, ['profileId', 'askId', 'answer'])
-      if (typeof p.askId !== 'string' || !/^[0-9a-f-]{36}$/i.test(p.askId)) throw new DomainRpcError('invalid_params', 'An ask id is required')
-      if (p.answer !== 'allow' && p.answer !== 'not_now') throw new DomainRpcError('invalid_params', 'The answer is allow or not_now')
-      return p
-    },
-    async handle(_context, params, binding) {
-      try {
-        return { ask: (await bound(binding)).answerAsk(params.askId as string, params.answer as 'allow' | 'not_now') }
-      } catch (error) {
-        if (error instanceof DomainRpcError) throw error
-        throw new DomainRpcError('ask_refused', error instanceof Error ? error.message : String(error))
-      }
-    }
-  })
-  domains.register({
     method: 'automations.request.resend',
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
@@ -104,9 +95,11 @@ export function registerAutomationMethods(
       if (typeof p.occurrenceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(p.occurrenceId)) throw new DomainRpcError('invalid_params', 'A delivery id is required')
       return p
     },
-    async handle(_context, params, binding) {
+    async handle(context, params, binding) {
+      // Another computer asks the owner to resend (`automations.request.resend` is routed); the stored body stays here.
+      const limit = context.connection?.bridgeCaller?.maxPermissionMode
       try {
-        return (await bound(binding)).resend(params.jobId as string, params.occurrenceId as string)
+        return (await bound(binding)).resend(params.jobId as string, params.occurrenceId as string, limit)
       } catch (error) {
         if (error instanceof DomainRpcError) throw error
         throw new DomainRpcError('resend_refused', error instanceof Error ? error.message : String(error))
@@ -287,18 +280,25 @@ export function registerAutomationMethods(
     if (typeof p.runId !== 'string' || !/^run_[0-9a-f-]{36}$/i.test(p.runId)) throw new DomainRpcError('invalid_params', 'A run id is required')
     return p
   }
-  /** The queue and the notes are changed by the person in a window (or the CLI), never from another computer. */
-  const notBridge = (client: string | undefined) => {
-    if (client === 'bridge') throw new DomainRpcError('forbidden', 'Runs are resolved on the computer that ran them.')
+  /** Who reads: a window of this computer, another computer (a routed call), or anyone else (the CLI). */
+  const viewerOf = (connection: { clientType?: string } | undefined) =>
+    connection?.clientType === 'gui' ? 'window' : connection?.clientType === 'bridge' ? 'computer' : 'local'
+  /**
+   * The queue and the notes are changed by the person: in a window or the CLI here, or from another of their computers
+   * by a routed call, which the owner answers only for runs and notes that computer may see (`OwnerRoutes`). No other
+   * Bridge client changes them.
+   */
+  const notBridge = (connection: { clientType?: string; bridgeCaller?: unknown } | undefined) => {
+    if (connection?.clientType === 'bridge' && !connection.bridgeCaller) throw new DomainRpcError('forbidden', 'Runs are resolved on the computer that ran them.')
   }
   domains.register({
     method: 'automations.inbox.list',
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
-    async handle(_context, _params, binding) {
+    async handle(context, _params, binding) {
       try {
-        return (await bound(binding)).inbox.list()
+        return await (await bound(binding)).inbox.list(viewerOf(context.connection), context.connection?.lifetime)
       } catch (error) {
         if (error instanceof DomainRpcError) throw error
         throw new DomainRpcError('inbox_unavailable', error instanceof Error ? error.message : String(error))
@@ -310,8 +310,8 @@ export function registerAutomationMethods(
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
-    async handle(_context, _params, binding) {
-      return (await bound(binding)).inbox.counts()
+    async handle(context, _params, binding) {
+      return (await bound(binding)).inbox.counts(viewerOf(context.connection), context.connection?.lifetime)
     }
   })
   domains.register({
@@ -320,7 +320,7 @@ export function registerAutomationMethods(
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => runIdOf(params),
     async handle(context, params, binding) {
-      notBridge(context.connection?.clientType)
+      notBridge(context.connection)
       return { resolved: (await bound(binding)).inbox.resolve(params.runId as string) }
     }
   })
@@ -328,10 +328,16 @@ export function registerAutomationMethods(
     method: 'automations.inbox.undo',
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
-    validate: (params) => domainObject(params ?? {}, ['profileId']),
-    async handle(context, _params, binding) {
-      notBridge(context.connection?.clientType)
-      const runId = (await bound(binding)).inbox.undo()
+    validate: (params) => {
+      const p = domainObject(params ?? {}, ['profileId', 'runId'])
+      if (p.runId !== undefined) runIdOf(params)
+      return p
+    },
+    async handle(context, params, binding) {
+      notBridge(context.connection)
+      // The Resolve the page offered, when it names it; from another computer, only one of a run it may see.
+      const offered = typeof params.runId === 'string' ? params.runId : undefined
+      const runId = (await bound(binding)).inbox.undo(offered, Boolean(context.connection?.bridgeCaller))
       return runId ? { runId } : {}
     }
   })
@@ -345,7 +351,7 @@ export function registerAutomationMethods(
       return p
     },
     async handle(context, params, binding) {
-      notBridge(context.connection?.clientType)
+      notBridge(context.connection)
       try {
         const note = (await bound(binding)).inbox.calibrate(params.runId as string, params.kind as TuningNote['kind'])
         return note ? { note } : {}
@@ -365,7 +371,7 @@ export function registerAutomationMethods(
       return p
     },
     async handle(context, params, binding) {
-      notBridge(context.connection?.clientType)
+      notBridge(context.connection)
       return { removed: (await bound(binding)).inbox.removeTuning(params.noteId as string) }
     }
   })
@@ -378,9 +384,10 @@ export function registerAutomationMethods(
       if (typeof p.jobId !== 'string' || !p.jobId || p.jobId.length > 256) throw new DomainRpcError('invalid_params', 'A job id is required')
       return p
     },
-    async handle(_context, params, binding) {
+    async handle(context, params, binding) {
+      const limit = context.connection?.bridgeCaller?.maxPermissionMode
       try {
-        const job = (await bound(binding)).keep(params.jobId as string)
+        const job = (await bound(binding)).keep(params.jobId as string, limit)
         if (!job) throw new DomainRpcError('job_not_found', 'This automation is gone.')
         return { job }
       } catch (error) {

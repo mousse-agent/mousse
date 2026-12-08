@@ -115,8 +115,8 @@ function priorityOrder(items: readonly HandoffItem[]): number[] {
 
 /**
  * Picks history within `budget` tokens: whole items in priority order first; then, for the items
- * that did not fit, their compacted text when that fits. The current message (`current: true`) is
- * always included whole and counts against the budget.
+ * that did not fit, their compacted text when that fits. History is delivered as text, so only the
+ * current message (`current: true`) includes attachment costs. It is always included whole.
  */
 export function selectHistory(items: readonly HandoffItem[], budget: number): HistorySelection {
   const chosen = new Map<number, SelectedHandoffItem>()
@@ -128,7 +128,7 @@ export function selectHistory(items: readonly HandoffItem[], budget: number): Hi
   })
   const order = priorityOrder(items)
   for (const index of order) {
-    const cost = itemTokens(items[index])
+    const cost = textTokens(items[index].text)
     if (cost > remaining) continue
     chosen.set(index, { ...items[index], index, compacted: false })
     remaining -= cost
@@ -138,7 +138,7 @@ export function selectHistory(items: readonly HandoffItem[], budget: number): Hi
     const item = items[index]
     const text = compactText(item.text)
     if (text === item.text) continue
-    const cost = itemTokens({ text, attachments: item.attachments })
+    const cost = textTokens(text)
     if (cost > remaining) continue
     chosen.set(index, { ...item, text, index, compacted: true })
     remaining -= cost

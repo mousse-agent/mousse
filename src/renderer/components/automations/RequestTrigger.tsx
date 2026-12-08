@@ -206,8 +206,11 @@ export function deliveryText(delivery: Pick<AutomationDelivery, 'outcome' | 'det
   }
 }
 
-/** The delivery log in detail: every request and what became of it, with Resend on one that ran. */
-export function DeliveryLog({ deliveries, when, onResend }: { deliveries: AutomationDelivery[]; when: (iso: string) => string; onResend: (occurrenceId: string) => void }) {
+/**
+ * The delivery log in detail: every request and what became of it, with Resend on one that ran. `resendBlocked` says why
+ * Resend cannot be used from here (the computer that runs it needs a Mousse update); Resend is then shown off.
+ */
+export function DeliveryLog({ deliveries, when, onResend, resendBlocked }: { deliveries: AutomationDelivery[]; when: (iso: string) => string; onResend: (occurrenceId: string) => void; resendBlocked?: string }) {
   return (
     <section className="automation-runs" aria-label="Requests" data-testid="automation-deliveries">
       <h3 className="automation-runs-head">Requests</h3>
@@ -221,7 +224,7 @@ export function DeliveryLog({ deliveries, when, onResend }: { deliveries: Automa
                 <span className="automation-run-when">{when(delivery.at)}</span>
                 <span className="automation-run-text" title={`${delivery.bytes} bytes`}>{text.detail}</span>
                 {delivery.resendable && delivery.occurrenceId ? (
-                  <button type="button" className="scheduled-link-btn" data-testid="automation-resend" title="Run it again with this request's stored body" onClick={() => onResend(delivery.occurrenceId!)}>Resend</button>
+                  <button type="button" className="scheduled-link-btn" data-testid="automation-resend" disabled={Boolean(resendBlocked)} title={resendBlocked ?? "Run it again with this request's stored body"} onClick={() => onResend(delivery.occurrenceId!)}>Resend</button>
                 ) : null}
               </li>
             )

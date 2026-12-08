@@ -1,10 +1,14 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { flushSync } from "react-dom";
+import { Fragment, memo, useCallback, useContext, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { UIMessage } from "ai";
-import { FIND_REVEAL_EVENT } from "./find/reveal";
+import { useRevealFoldOnFind, useTallEnoughToFold } from "./message-fold";
 import { cn } from "./utils/cn";
 import { FileAttachment } from "./input/file-attachment";
 import { ImageLightbox } from "./image-lightbox";
+import { MessageVideoModal, MessageVideoTile, promptVideos, type MessageVideoSource } from "./message-video";
+import { isRemoteAttachment } from "./remote-attachments";
+import { AttachedFileViewer } from "../../../components/handedFiles/HandedFileViewer";
+import { fileNameOf } from "../../../components/bots/imageSources";
+import { TranscriptThread } from "./thread-images";
 import { useImageGallery } from "./image-gallery";
 import { userMessageImages, userMessageImageTiles } from "./image-sources";
 import { imageDragItem, startDragOut } from "../../../lib/fileDragOut";
@@ -12,19 +16,24 @@ import { ChatReferencePill, REFERENCE_ICONS, openChatReference, referenceTitle }
 import { findSentChips, sentChipName, type SentChipSpan } from "../../../../shared/inlineAttachments";
 import { parseChatReference, type ChatReference } from "../../../../shared/chatReferences";
 import { openFileInPanel, openLinkedThread, routeLink } from "../../../utils/chatLinks";
+import { viewKindForPath } from "../../../utils/fileEditor";
 import { parseThreadLink, threadLink } from "../../../../shared/threadLink";
+import { parseQualifiedId } from "../../../../shared/threadRef";
 import { LinkLabel, threadLinkLabel } from "./link-label-view";
 import { ThreadChip } from "../../../components/ThreadChip";
+import { BotTag } from "../../../components/bots/BotTag";
+import { parseBotLink } from "../../../../shared/botLink";
 import { promptSegments } from "./prompt-links";
 import { WithSentQuotes } from "../../../components/QuotePill";
 import { Bot, File as FileIcon, IconPhoto } from "../../../lib/icons";
 import { useAppStore } from "../../../stores/appStore";
+import { botIdHere, threadIdHere, useSelfNode } from "../../../lib/computers";
 import { useBotsStore } from "../../../stores/botsStore";
 import { useChatsStore } from "../../../stores/chatsStore";
 import { BotFace } from "../../../components/bots/face/BotFace";
 import type { AgentOrigin } from "../../../../shared/types";
 import type { BotSummary } from "../../../../shared/bots/personal/chat";
-import { BOT_COLOUR_HEX, normalizeBotLook } from "../../../../shared/bots/personal/look";
+import { BOT_COLOUR_HEX, normalizeBotLook, type BotLook } from "../../../../shared/bots/personal/look";
 
 export type UserMessageProps = {
   message: UIMessage;
@@ -102,11 +111,24 @@ export function agentOriginOfMessage(message: UIMessage): AgentOrigin | undefine
 }
 
 /**
- * The owner's bot behind a message: the one the origin names (`AgentOrigin.bot`), else, for a message stored before it
- * named one, the bot whose chat thread sent it. A sender on another computer names no thread here, so no bot.
+ * The computer the bot behind an agent's message lives on: the sender's (`from.node`), else that of the sending thread
+ * (`threadId`, qualified when the message is read from a thread of another computer). Undefined for a thread of this one.
  */
-function botOfOrigin<T extends { id: string; homeThreadId?: string }>(origin: AgentOrigin, bots: readonly T[]): T | undefined {
-  if (origin.bot) return bots.find((bot) => bot.id === origin.bot!.id);
+function originBotNode(origin: AgentOrigin): string | undefined {
+  return origin.from?.node ?? parseQualifiedId(origin.threadId)?.node;
+}
+
+/**
+ * The owner's bot behind a message, among the bots this window lists: the one the origin names (`AgentOrigin.bot`, by
+ * its id on the computer it lives on, which the Bots list names `<node>:<botId>` for another computer), else, for a
+ * message stored before it named one, the bot whose chat thread sent it. A bot not listed (deleted, or on a computer this
+ * one cannot reach) is none.
+ */
+function botOfOrigin<T extends { id: string; homeThreadId?: string }>(origin: AgentOrigin, bots: readonly T[], self: string | undefined): T | undefined {
+  if (origin.bot) {
+    const id = botIdHere(originBotNode(origin), origin.bot.id, self);
+    return bots.find((bot) => bot.id === id);
+  }
   return origin.threadId ? bots.find((bot) => bot.homeThreadId === origin.threadId) : undefined;
 }
 
@@ -115,9 +137,11 @@ function botOfOrigin<T extends { id: string; homeThreadId?: string }>(origin: Ag
  * sender that was deleted shows the title it had when it sent, with nothing to open.
  */
 function AgentSenderHeader({ origin }: { origin: AgentOrigin }) {
-  // A sender on another computer (`origin.from`) names a thread there, never one of this computer's: its title is shown
-  // as it was sent, with nothing to open here.
-  const localId = origin.from ? undefined : origin.threadId;
+  // A sender on another computer (`origin.from`) names its thread by its id there: this computer's own thread when the
+  // sender is here (a message in a thread of another computer), else that computer's row. Either opens when listed here;
+  // anything else shows its title as it was sent, with nothing to open.
+  const self = useSelfNode(Boolean(origin.from));
+  const localId = origin.from ? threadIdHere(origin.from.node, origin.from.thread, self) : origin.threadId;
   const live = useAppStore((state) => (localId ? state.threads.find((thread) => thread.id === localId)?.name : undefined));
   const title = live || origin.from?.title || origin.title;
   return (
@@ -145,15 +169,51 @@ function AgentSenderHeader({ origin }: { origin: AgentOrigin }) {
 }
 
 /**
- * The header inside a bot's bubble: its face, drawn still, its name, and "open", which opens its chat. A bot this window
- * does not list (deleted, or on another computer) shows the name it had when it sent, with nothing to open.
+ * Who a message's header names. `listed`: a bot this window lists, which this device can open, shown as it is now.
+ * `saved`: a bot it does not list (deleted, or on a computer this one cannot reach), shown by the name and face saved
+ * with its message, with nothing to open. `agent`: any other agent.
  */
-function BotSenderHeader({ origin, bot }: { origin: AgentOrigin; bot: BotSummary | undefined }) {
-  const name = bot?.name ?? origin.bot?.name ?? "Bot";
+type MessageSender =
+  | { kind: "listed"; bot: BotSummary }
+  | { kind: "saved"; name: string; look?: BotLook }
+  | { kind: "agent" };
+
+function messageSender(origin: AgentOrigin, bot: BotSummary | undefined): MessageSender {
+  if (bot) return { kind: "listed", bot };
+  if (origin.bot) return { kind: "saved", name: origin.bot.name, ...(origin.bot.look ? { look: normalizeBotLook(origin.bot.look) } : {}) };
+  return { kind: "agent" };
+}
+
+/** The face a bot sender shows: the listed bot's now, else the one saved with its message; none for an agent. */
+function senderLook(sender: MessageSender): BotLook | undefined {
+  return sender.kind === "listed" ? sender.bot.look : sender.kind === "saved" ? sender.look : undefined;
+}
+
+/**
+ * Who sent an agent's message (`MessageSender`); undefined for anyone else's. A window that has not read its bots yet
+ * reads them (once), so a bot's message shows its face and opens its chat.
+ */
+function useMessageSender(origin: AgentOrigin | undefined): MessageSender | undefined {
+  // A bot of a sender on another computer is that computer's, unless that computer is this one.
+  const self = useSelfNode(Boolean(origin?.bot && origin.from));
+  const bot = useBotsStore((state) => (origin ? botOfOrigin(origin, state.bots, self) : undefined));
+  const unread = useBotsStore((state) => !state.loaded);
+  const read = Boolean(origin) && !bot && unread;
+  useEffect(() => {
+    if (read) void useBotsStore.getState().refresh();
+  }, [read]);
+  return origin ? messageSender(origin, bot) : undefined;
+}
+
+/** The header inside a bot's bubble: its face, drawn still, its name, and, for a bot this window lists, "open" for its chat. */
+function BotSenderHeader({ sender }: { sender: Exclude<MessageSender, { kind: "agent" }> }) {
+  const bot = sender.kind === "listed" ? sender.bot : undefined;
+  const name = sender.kind === "listed" ? sender.bot.name : sender.name;
+  const look = senderLook(sender);
   return (
     <div className="chat-agent-sender chat-bot-sender" data-find-ignore>
-      {bot ? (
-        <BotFace look={bot.look} state="idle" size={18} view="head" still className="chat-bot-sender-face" />
+      {look ? (
+        <BotFace look={look} state="idle" size={18} view="head" still className="chat-bot-sender-face" />
       ) : (
         <Bot size={13} strokeWidth={2} aria-hidden="true" />
       )}
@@ -175,41 +235,8 @@ function BotSenderHeader({ origin, bot }: { origin: AgentOrigin; bot: BotSummary
 }
 
 /** The sender's header: a bot's name and face (`BotSenderHeader`), or "Agent · <sending thread>" (`AgentSenderHeader`). */
-function SenderHeader({ origin }: { origin: AgentOrigin }) {
-  const bot = useBotsStore((state) => botOfOrigin(origin, state.bots));
-  const loaded = useBotsStore((state) => state.loaded);
-  // In a window that has not read the bots yet, they are read (once): a bot's message shows its face and opens its chat.
-  useEffect(() => {
-    if (!bot && !loaded) void useBotsStore.getState().refresh();
-  }, [bot, loaded]);
-  return bot || origin.bot ? <BotSenderHeader origin={origin} bot={bot} /> : <AgentSenderHeader origin={origin} />;
-}
-
-/**
- * True when the element's text is at least twice the fold height, so folding it hides enough to matter.
- *
- * Measured in the resize observer's callback only, never while React commits: reading a size during a
- * commit lays out the transcript half-way through a move of the turn window (the previous window's
- * spacers still in place), and the browser clamps the scroll position to that layout, undoing a jump
- * such as Find's to the last turn. The observer reports every element once it is observed, before the
- * frame is painted, and the fold is applied in that same frame.
- */
-function useTallEnoughToFold(ref: RefObject<HTMLElement | null>, text: string, foldHeight = PROMPT_FOLD_HEIGHT): boolean {
-  const [tall, setTall] = useState(false);
-  const tallRef = useRef(false);
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      const next = element.scrollHeight >= foldHeight * 2;
-      if (next === tallRef.current) return;
-      tallRef.current = next;
-      flushSync(() => setTall(next));
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [ref, text, foldHeight]);
-  return tall;
+function SenderHeader({ origin, sender }: { origin: AgentOrigin; sender: MessageSender }) {
+  return sender.kind === "agent" ? <AgentSenderHeader origin={origin} /> : <BotSenderHeader sender={sender} />;
 }
 
 /** What a chip in the sent text points at: its icon, the tooltip (where it is), and what a click opens. */
@@ -226,6 +253,7 @@ function sentChipResolver(
   files: Array<{ filename: string; path?: string }>,
   references: ChatReference[],
   openImage: (index: number) => void,
+  openFile: (path: string) => void,
 ): SentChipResolver {
   const same = (a: string | undefined, b: string) => a !== undefined && sentChipName(a) === b;
   return (chip) => {
@@ -236,7 +264,7 @@ function sentChipResolver(
         : images.findIndex((image) => same(image.name, chip.name));
       if (chip.kind === "image" && imageIndex >= 0) return { icon: "image", title: images[imageIndex]!.name ?? chip.name, open: () => openImage(imageIndex) };
       const file = files.find((entry) => same(entry.filename, chip.name));
-      if (file) return { icon: "file", title: file.path ?? file.filename, open: file.path ? () => openFileInPanel({ path: file.path! }) : undefined };
+      if (file) return { icon: "file", title: file.path ?? file.filename, open: file.path ? () => openFile(file.path!) : undefined };
       if (imageIndex >= 0) return { icon: "image", title: images[imageIndex]!.name ?? chip.name, open: () => openImage(imageIndex) };
     }
     const kind = chip.kind === "image" ? null : chip.kind;
@@ -292,6 +320,8 @@ function PromptText({ text, chips }: { text: string; chips?: SentChipResolver })
         if (segment.kind === "text") return <Fragment key={i}>{withSentChips(segment.text, chips, String(i))}</Fragment>;
         const threadId = parseThreadLink(segment.href);
         if (threadId) return <ThreadChip key={i} threadId={threadId} label={threadLinkLabel(segment.href, segment.text)} />;
+        const botId = parseBotLink(segment.href);
+        if (botId) return <BotTag key={i} botId={botId}>{segment.text}</BotTag>;
         return (
           <a
             key={i}
@@ -317,25 +347,25 @@ export const UserMessage = memo(function UserMessage({
   enableImagePreview = true,
 }: UserMessageProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [videoPath, setVideoPath] = useState<string | null>(null);
+  const [attachedPath, setAttachedPath] = useState<string | null>(null);
+  const transcriptThreadId = useContext(TranscriptThread);
+  const threadId = useAppStore((state) => transcriptThreadId ?? state.activeThreadId);
   const gallery = useImageGallery();
   const [expanded, setExpanded] = useState(false);
   const textRef = useRef<HTMLParagraphElement>(null);
   const textParts = message.parts?.filter(isTextPart) ?? [];
   const text = textParts.map((p) => p.text).join("");
   const agent = agentOriginOfMessage(message);
+  const sender = useMessageSender(agent);
   // A bot's message is filled with a soft tint of its own colour (global.css: .chat-user-bubble.is-bot).
-  const botLook = useBotsStore((state) => (agent ? botOfOrigin(agent, state.bots)?.look : undefined));
+  const botLook = sender ? senderLook(sender) : undefined;
   const botColour = botLook ? BOT_COLOUR_HEX[normalizeBotLook(botLook).colour] : undefined;
   const foldable = useTallEnoughToFold(textRef, text, agent ? AGENT_FOLD_HEIGHT : PROMPT_FOLD_HEIGHT);
   const folded = foldable && !expanded;
   // Find landing on a match in the folded part opens the prompt, so the match is not hidden under the fold.
-  useEffect(() => {
-    const element = textRef.current;
-    if (!element || !folded) return;
-    const open = () => setExpanded(true);
-    element.addEventListener(FIND_REVEAL_EVENT, open);
-    return () => element.removeEventListener(FIND_REVEAL_EVENT, open);
-  }, [folded]);
+  const revealOnFind = useCallback(() => setExpanded(true), []);
+  useRevealFoldOnFind(textRef, folded, revealOnFind);
 
   const images = userMessageImageTiles(message);
   const files: Array<{ filename: string; size?: number; isImage?: boolean; path?: string }> = [];
@@ -348,6 +378,12 @@ export const UserMessage = memo(function UserMessage({
     const file = getFileFromPart(part);
     if (file) files.push(file);
   }
+  const videos = new Map<string, MessageVideoSource>(promptVideos(text).map((video) => [video.path, video]));
+  for (const { path, filename } of files) {
+    if (path && viewKindForPath(path) === "video") videos.set(path, { path, filename });
+  }
+  const otherFiles = files.filter(({ path }) => !path || !videos.has(path));
+  const selectedVideo = videoPath ? videos.get(videoPath) : undefined;
 
   if (!text && images.length === 0 && files.length === 0 && references.length === 0) return null;
 
@@ -358,7 +394,18 @@ export const UserMessage = memo(function UserMessage({
   const lightboxImages = userMessageImages(message);
   // In a conversation its one preview steps through all of the conversation's images; alone, through this prompt's.
   const openImage = (i: number) => (gallery ? gallery.open(lightboxImages[i]!) : setLightboxIndex(i));
-  const chipResolver = sentChipResolver(images, files, references, openImage);
+  const openFile = (path: string) => {
+    if (videos.has(path)) setVideoPath(path);
+    // A file in the attachment folder of another computer's thread is outside its Files there: copied here and opened.
+    else if (isRemoteAttachment(threadId, path)) setAttachedPath(path);
+    else openFileInPanel({ path, threadId: threadId ?? undefined });
+  };
+  const chipResolver = sentChipResolver(images, files, references, openImage, openFile);
+  const dragFile = (event: React.DragEvent, path: string, name: string) => {
+    const started = startDragOut(event, { name, threadId, item: { kind: "attachment", path, name } });
+    // A thread on another computer: the chip has nothing to drag.
+    if (!started) event.preventDefault();
+  };
 
   return (
     <div className={cn("flex flex-col items-end gap-1", className)}>
@@ -371,7 +418,7 @@ export const UserMessage = memo(function UserMessage({
         )}
         style={botColour ? ({ "--from-colour": botColour } as CSSProperties) : undefined}
       >
-      {agent && <SenderHeader origin={agent} />}
+      {agent && sender && <SenderHeader origin={agent} sender={sender} />}
       {images.length > 0 && <div className="chat-user-image-carousel" role="region" aria-label="Attached images" tabIndex={0}>
         {images.map(({ url, name }, i) => {
           const label = name ?? `Image ${i + 1}`;
@@ -416,14 +463,50 @@ export const UserMessage = memo(function UserMessage({
           initialIndex={lightboxIndex ?? 0}
         />
       )}
+      {videos.size > 0 && (
+        <div className="chat-user-image-carousel" role="region" aria-label="Attached videos">
+          {[...videos.values()].map((video) => {
+            const attached = files.some(({ path }) => path === video.path);
+            const opened = selectedVideo?.path === video.path;
+            const thumbnailScope = opened ? "file" : agent ? undefined : "workspace";
+            return (
+              <MessageVideoTile
+                key={JSON.stringify([threadId, video.path])}
+                video={video}
+                threadId={threadId}
+                thumbnailScope={thumbnailScope}
+                onOpen={() => setVideoPath(video.path)}
+                onDragStart={attached ? (event) => dragFile(event, video.path, video.filename) : undefined}
+              />
+            );
+          })}
+        </div>
+      )}
+      {selectedVideo && (
+        <MessageVideoModal
+          key={JSON.stringify([threadId, selectedVideo.path])}
+          video={selectedVideo}
+          threadId={threadId}
+          onClose={() => setVideoPath(null)}
+        />
+      )}
+      {attachedPath && threadId && (
+        <AttachedFileViewer
+          key={JSON.stringify([threadId, attachedPath])}
+          threadId={threadId}
+          path={attachedPath}
+          name={files.find(({ path }) => path === attachedPath)?.filename ?? fileNameOf(attachedPath)}
+          onClose={() => setAttachedPath(null)}
+        />
+      )}
       {references.length > 0 && (
         <div className="flex flex-wrap justify-end gap-2">
           {references.map((reference) => <ChatReferencePill key={reference.id} reference={reference} />)}
         </div>
       )}
-      {files.length > 0 && (
+      {otherFiles.length > 0 && (
         <div className="flex flex-col items-end gap-2">
-          {files.map((file, i) => (
+          {otherFiles.map((file, i) => (
             <FileAttachment
               key={`${file.filename}-${i}`}
               id={`${file.filename}-${i}`}
@@ -431,16 +514,8 @@ export const UserMessage = memo(function UserMessage({
               size={file.size}
               isImage={file.isImage}
               title={file.path}
-              onOpen={file.path ? () => openFileInPanel({ path: file.path! }) : undefined}
-              onDragStart={file.path ? (event) => {
-                const started = startDragOut(event, {
-                  name: file.filename,
-                  threadId: useAppStore.getState().activeThreadId,
-                  item: { kind: "attachment", path: file.path!, name: file.filename },
-                });
-                // A thread on another computer: the chip has nothing to drag.
-                if (!started) event.preventDefault();
-              } : undefined}
+              onOpen={file.path ? () => openFile(file.path!) : undefined}
+              onDragStart={file.path ? (event) => dragFile(event, file.path!, file.filename) : undefined}
             />
           ))}
         </div>

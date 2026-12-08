@@ -186,7 +186,7 @@ const sleep = (ms: number): Promise<void> =>
 
 // ------------------------------------------------------------------------------------ the byte stream
 
-interface PipeIo {
+export interface PipeIo {
   id: string
   /** The end of the connection on this computer: the SSH server's socket, or the caller's stream. */
   local: Duplex
@@ -203,7 +203,7 @@ interface PipeIo {
  * holds a bounded amount and a fast sender is paused (the local stream is paused, which is how a TCP
  * connection or a pipe is slowed). The bytes of a direction end with a `tunnel.data` that says `end`.
  */
-class TunnelPipe {
+export class TunnelPipe {
   /** What this side may still send. */
   private credit = TUNNEL_WINDOW_BYTES
   /** Bytes sent, and bytes the other side granted back: the grant can never be more than what was sent. */
@@ -589,6 +589,12 @@ export class EditorTunnels implements SessionTunnelPort {
     try {
       switch (message.t) {
         case 'tunnel.open':
+          // A browser connection (`loopback`) is not an editor's: the engine hands those to `LoopbackTunnels`, and v1
+          // carries none.
+          if (message.kind === 'loopback') {
+            this.tell(link, { t: 'tunnel.close', tunnel: message.tunnel, reason: 'protocol' })
+            return
+          }
           void this.hostOpen(link, message).catch(() => {
             // An open that failed in a way not listed is simply not answered; the caller times out.
           })
@@ -596,7 +602,9 @@ export class EditorTunnels implements SessionTunnelPort {
         case 'tunnel.opened': {
           const entry = this.tunnels.get(message.tunnel)
           if (entry?.role === 'client' && entry.link === link && entry.opening) {
-            if (entry.check) this.answerCheck(entry, message.hostKeys)
+            // An SSH server's answer always vouches for its host keys: one without them is not an editor tunnel's.
+            if (!message.hostKeys?.length) this.finish(entry, 'protocol', true)
+            else if (entry.check) this.answerCheck(entry, message.hostKeys)
             else this.activate(entry, message.hostKeys)
           }
           return

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { commandHelp, ROOT_HELP } from '../src/cli/help'
+import { APPROVALS_HELP, commandHelp, ROOT_HELP } from '../src/cli/help'
 import { parseArgs } from '../src/cli/parseArgs'
 import {
   answerApproval,
@@ -10,7 +10,7 @@ import {
   type AnswerResult,
   type PendingApproval
 } from '../src/cli/interactive/approvals'
-import { APPROVALS_HELP, runApprovals } from '../src/cli/commands/approvals'
+import { runApprovals } from '../src/cli/commands/approvals'
 import { openMms } from '../src/cli/mmsContext'
 
 vi.mock('../src/cli/mmsContext', () => ({ openMms: vi.fn(), closeMmsContext: vi.fn(async () => undefined) }))
@@ -200,7 +200,7 @@ describe('interactive /approve and /deny', () => {
   it('approves the one request waiting on the thread, once, by the decision its option declares', async () => {
     const daemon = fakeDaemon([request('req-1')])
     await expect(handleApprovalCommand('/approve', daemon.client, 'thread-1234567890')).resolves.toBe('Answered: allow')
-    expect(daemon.calls.at(-1)!.params).toEqual({ requestId: 'req-1', answers: { permission: 'allow' } })
+    expect(daemon.calls.at(-1)!.params).toEqual({ requestId: 'req-1', threadId: 'thread-1234567890', answers: { permission: 'allow' } })
   })
 
   it('with several waiting, answers only the one named by its id, never "the latest"', async () => {
@@ -216,18 +216,18 @@ describe('interactive /approve and /deny', () => {
     await expect(handleApprovalCommand('/approve req-2', daemon.client, 'thread-1234567890')).resolves.toBe('Answered: allow')
     expect([...daemon.settled.keys()]).toEqual(['req-2'])
     await expect(handleApprovalCommand('/deny req-1 use pnpm', daemon.client, 'thread-1234567890')).resolves.toBe('Answered: reject')
-    expect(daemon.calls.at(-1)!.params).toEqual({ requestId: 'req-1', answers: { permission: 'reject', feedback: 'use pnpm' } })
+    expect(daemon.calls.at(-1)!.params).toEqual({ requestId: 'req-1', threadId: 'thread-1234567890', answers: { permission: 'reject', feedback: 'use pnpm' } })
   })
 
   it('/approve always allows the request for the thread by the option that declares it, and plain /approve still allows once', async () => {
     const daemon = fakeDaemon([alwaysRequest('req-1')])
     await expect(handleApprovalCommand('/approve always', daemon.client, 'thread-1234567890')).resolves.toBe('Answered: allow_always')
-    expect(daemon.calls.at(-1)!.params).toEqual({ requestId: 'req-1', answers: { permission: 'allow_always' } })
+    expect(daemon.calls.at(-1)!.params).toEqual({ requestId: 'req-1', threadId: 'thread-1234567890', answers: { permission: 'allow_always' } })
     expect(daemon.settled.get('req-1')).toMatchObject({ decision: 'allow' })
 
     const plain = fakeDaemon([alwaysRequest('req-2')])
     await expect(handleApprovalCommand('/approve', plain.client, 'thread-1234567890')).resolves.toBe('Answered: allow')
-    expect(plain.calls.at(-1)!.params).toEqual({ requestId: 'req-2', answers: { permission: 'allow' } })
+    expect(plain.calls.at(-1)!.params).toEqual({ requestId: 'req-2', threadId: 'thread-1234567890', answers: { permission: 'allow' } })
   })
 
   it('/approve always names its request like /approve does, and never answers "the latest"', async () => {
@@ -247,7 +247,7 @@ describe('interactive /approve and /deny', () => {
     // "always" is not a way to deny.
     const denying = fakeDaemon([alwaysRequest('req-2')])
     await expect(handleApprovalCommand('/deny always', denying.client, 'thread-1234567890')).resolves.toBe('Answered: reject')
-    expect(denying.calls.at(-1)!.params).toEqual({ requestId: 'req-2', answers: { permission: 'reject', feedback: 'always' } })
+    expect(denying.calls.at(-1)!.params).toEqual({ requestId: 'req-2', threadId: 'thread-1234567890', answers: { permission: 'reject', feedback: 'always' } })
   })
 
   it('a prefix that fits more than one request is refused', async () => {
@@ -259,7 +259,7 @@ describe('interactive /approve and /deny', () => {
   it('denies with a reason for the agent', async () => {
     const daemon = fakeDaemon([request('req-1')])
     await expect(handleApprovalCommand('/deny use pnpm instead', daemon.client, 'thread-1234567890')).resolves.toBe('Answered: reject')
-    expect(daemon.calls.at(-1)!.params).toEqual({ requestId: 'req-1', answers: { permission: 'reject', feedback: 'use pnpm instead' } })
+    expect(daemon.calls.at(-1)!.params).toEqual({ requestId: 'req-1', threadId: 'thread-1234567890', answers: { permission: 'reject', feedback: 'use pnpm instead' } })
   })
 
   it('does not approve with an option that is no "allow once", and finds a reject by name when none is declared', async () => {

@@ -45,6 +45,7 @@ import { NET_LOCAL_CAPABILITY } from '../../../src/shared/net/local'
 import { qualifyId } from '../../../src/shared/threadRef'
 import { fakeShells, type Spawned } from '../../net/bridge/routed/terminalFixture'
 import { FakeNetwork, type FakeHelper } from '../fakeHelper'
+import { lanFrontWorkerBuild } from '../../support/build'
 import { tapPipe, type Crossed, type Tap } from './tap'
 
 export type { Crossed } from './tap'
@@ -431,6 +432,15 @@ export class Fabric {
             kill: () => fake.kill()
           }
         }
+      }
+    }
+    if (REAL_HELPER || this.network.features.includes('front')) {
+      const script = await lanFrontWorkerBuild()
+      mms.netEngine.frontWorkerScript = script
+      const configure = mms.netEngineLauncher
+      mms.netEngineLauncher = (engine) => {
+        engine.frontWorkerScript = script
+        configure?.(engine)
       }
     }
     mms.netEngine.displayName = `${name} computer`
@@ -933,8 +943,25 @@ export class Fabric {
   }
 
   /**
-   * The helper of `computer` exits (unless it already did) and its engine service starts a new one; nothing
-   * reconnects until someone dials.
+   * `computer` goes out of reach and stays out until `back`: its networking stops (as when it sleeps or quits), so
+   * nothing of it connects again on its own. A helper restart is no way to be away: the restarted helper reconnects at
+   * once, and the other computer calls back.
+   */
+  async away(computer: Computer): Promise<void> {
+    await computer.mms.netEngine.stop()
+  }
+
+  /** `computer`'s networking starts again after `away`; connecting is left to the check (`connect`). */
+  async back(computer: Computer): Promise<void> {
+    const before = computer.engine
+    await computer.mms.netEngine.enable()
+    await computer.mms.netEngine.startHelper()
+    computer.engine = await running(computer.mms, before)
+  }
+
+  /**
+   * The helper of `computer` exits (unless it already did) and its engine service starts a new one, which reconnects
+   * to its computers on its own.
    */
   async restartHelper(computer: Computer): Promise<void> {
     const before = computer.engine

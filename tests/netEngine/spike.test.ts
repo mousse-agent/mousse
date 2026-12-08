@@ -40,9 +40,10 @@ import { fakeLink, type CrossedMessage } from './fakeLink'
 import { mousseVersion } from '../../src/mms/appVersion'
 import { remoteUpdatesFor } from '../../src/mms/updates/remoteUpdates'
 import { accessPreset } from '../../src/shared/net/accessPresets'
-import { NO_DESKTOP_APP_REASON, selfUpdateReportPath } from '../../src/mms/updates/selfUpdateReport'
-import { channelForVersion } from '../../src/shared/updates'
+import { selfUpdateReportPath } from '../../src/mms/updates/selfUpdateReport'
+import { channelForVersion, NO_DESKTOP_APP_REASON } from '../../src/shared/updates'
 import { bridgeProtocolEvent } from '../../src/main/mms/protocolEventBridge'
+import { PresentationState } from '../../src/main/mms/PresentationState'
 
 const DAY = 24 * 60 * 60_000
 const eventually = (check: () => unknown, timeout = 15_000) => vi.waitFor(check, { timeout })
@@ -355,15 +356,122 @@ describe('Bridge over an engine session, v1 off', () => {
       expect(kinds(from)).toContain('caller mousse.rpc call routed.page')
     }, 60_000)
 
-    it('stages a large write (bridge.artifacts.open, blob.put and append, then routed.stage)', async () => {
+    it('sends a large write with its message (routed.send.open, its bytes on mousse.put, then routed.orchestrator.send)', async () => {
+      const thread = owner.threads.createThread('Sent with')
+      const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+      try {
+        const from = crossed.length
+        const content = 'v'.repeat(100 * 1024)
+        await dispatch('orchestrator.send', { threadId: q(thread.id), content, requestId: 'sent-with-1' })
+        expect(JSON.stringify(send.mock.calls)).toContain(content)
+        expect(send).toHaveBeenCalledTimes(1)
+        const steps = kinds(from)
+        // No separate upload step: neither the parts nor the whole upload of the older paths.
+        for (const older of ['routed.stage.open', 'routed.stage.part', 'routed.stage', 'bridge.artifacts.open'])
+          expect(steps).not.toContain(`caller mousse.rpc call ${older}`)
+        const order = [
+          'caller mousse.rpc call routed.send.open',
+          'caller mousse.put stage.put',
+          'caller mousse.put commit',
+          'owner mousse.put stored',
+          'caller mousse.rpc call routed.orchestrator.send'
+        ].map((line) => steps.indexOf(line))
+        expect(order.every((at) => at >= 0)).toBe(true)
+        expect([...order].sort((a, b) => a - b)).toEqual(order)
+        // The bytes went on the bulk lane, never as routed calls.
+        expect(steps.filter((line) => line === 'caller mousse.put bytes').length).toBeGreaterThan(0)
+      } finally {
+        send.mockRestore()
+      }
+    }, 60_000)
+
+    it('stages a large write a part at a time to an owner from before routed.send.open (routed.stage.open and routed.stage.part, then routed.orchestrator.send)', async () => {
       const thread = owner.threads.createThread('Staged')
       const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+      // The owner as the caller sees one from before `routed.send.open`.
+      const client = caller.bridge.router.client
+      const offered = client.versions.bind(client)
+      const older = vi.spyOn(client, 'versions').mockImplementation(async (...args) => {
+        const versions = await offered(...args)
+        if (!versions) return versions
+        const { 'send.open': _send, ...rest } = versions
+        return rest
+      })
       try {
         const from = crossed.length
         const content = 'y'.repeat(100 * 1024)
         await dispatch('orchestrator.send', { threadId: q(thread.id), content, requestId: 'staged-1' })
         expect(JSON.stringify(send.mock.calls)).toContain(content)
         const steps = kinds(from).filter((line) => line.startsWith('caller'))
+        expect(steps).not.toContain('caller mousse.rpc call bridge.artifacts.open')
+        expect(steps).not.toContain('caller mousse.rpc call routed.send.open')
+        const opened = steps.indexOf('caller mousse.rpc call routed.stage.open')
+        const firstPart = steps.indexOf('caller mousse.rpc call routed.stage.part')
+        const sent = steps.indexOf('caller mousse.rpc call routed.orchestrator.send')
+        expect(opened).toBeGreaterThanOrEqual(0)
+        expect(firstPart).toBeGreaterThan(opened)
+        expect(steps.lastIndexOf('caller mousse.rpc call routed.stage.part')).toBeLessThan(sent)
+      } finally {
+        older.mockRestore()
+        send.mockRestore()
+      }
+    }, 60_000)
+
+    it('takes a message and its values as one send (routed.send.open, the bytes on mousse.put, then the call naming them)', async () => {
+      const thread = owner.threads.createThread('One send')
+      const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+      try {
+        const session = await caller.bridge.router.client.reach(ownerOnCaller)
+        const bytes = Buffer.from(JSON.stringify('u'.repeat(300 * 1024)))
+        const blob = `blb_${createHash('sha256').update(bytes).digest('hex')}`
+        const manifest = { send: `snd_${'5'.repeat(32)}`, method: 'orchestrator.send', items: [{ size: bytes.length, blob }] }
+        const open = async () =>
+          (await session.rpc(routedNetMethod('send.open'), manifest, { id: newId('rpc'), idem: `open-${newId('rpc')}`, deadlineMs: 20_000 })) as {
+            ok: boolean
+            result: { state: string; items: Array<{ stage: string; received: number }> }
+          }
+        const opened = await open()
+        expect(opened).toMatchObject({ ok: true, result: { state: 'receiving', items: [{ received: 0 }] } })
+        const { stage } = opened.result.items[0]!
+        const from = crossed.length
+        const held: number[] = []
+        await expect(session.putStaged!(stage, 0, bytes, { onHeld: (received) => held.push(received) })).resolves.toBe(bytes.length)
+        expect(held.at(-1)).toBe(bytes.length)
+        expect(kinds(from).filter((line) => line.includes('mousse.rpc'))).toEqual([])
+        expect((await open()).result.state).toBe('complete')
+        const reply = await session.rpc(
+          routedNetMethod('orchestrator.send'),
+          { threadId: thread.id, stagedValues: { content: stage } },
+          { id: newId('rpc'), idem: 'one-send-1', deadlineMs: 20_000 }
+        )
+        expect(reply).toMatchObject({ ok: true })
+        expect(send).toHaveBeenCalledTimes(1)
+        expect((await open()).result.state).toBe('accepted')
+      } finally {
+        send.mockRestore()
+      }
+    }, 60_000)
+
+    it('stages a large write whole to an owner from before parts (bridge.artifacts.open, blob.put and append, then routed.stage)', async () => {
+      const thread = owner.threads.createThread('Staged whole')
+      const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+      // The owner as the caller sees one from before parts: no `routed.send.open`, `routed.stage.open` nor `routed.stage.part`.
+      const client = caller.bridge.router.client
+      const offered = client.versions.bind(client)
+      const older = vi.spyOn(client, 'versions').mockImplementation(async (...args) => {
+        const versions = await offered(...args)
+        if (!versions) return versions
+        const { 'send.open': _send, 'stage.open': _open, 'stage.part': _parts, ...rest } = versions
+        return rest
+      })
+      try {
+        const from = crossed.length
+        const content = 'w'.repeat(100 * 1024)
+        await dispatch('orchestrator.send', { threadId: q(thread.id), content, requestId: 'staged-whole' })
+        expect(JSON.stringify(send.mock.calls)).toContain(content)
+        const steps = kinds(from).filter((line) => line.startsWith('caller'))
+        expect(steps).not.toContain('caller mousse.rpc call routed.stage.open')
+        expect(steps).not.toContain('caller mousse.rpc call routed.stage.part')
         const order = [
           'caller mousse.rpc call bridge.artifacts.open',
           'caller mousse.put blob.put',
@@ -375,6 +483,7 @@ describe('Bridge over an engine session, v1 off', () => {
         expect(order.every((at) => at >= 0)).toBe(true)
         expect([...order].sort((a, b) => a - b)).toEqual(order)
       } finally {
+        older.mockRestore()
         send.mockRestore()
       }
     }, 60_000)
@@ -545,6 +654,9 @@ describe('Bridge over an engine session, v1 off', () => {
     // id for the owner never crosses.
     expect(list).toEqual([
       'caller mousse.blob get stream = stream',
+      // The bots feed and a bot's chat, on streams of their own beside thread sharing: the same stream fields as `mousse.sub`.
+      'caller mousse.botsub subscribe after.stream = stream',
+      'caller mousse.botsub subscribe stream = stream',
       // The staged record's envelope names the caller's own author; the owner ignores it (§3.3).
       'caller mousse.put append <part> = callerSelf',
       'caller mousse.put append stream = stream',
@@ -552,6 +664,9 @@ describe('Bridge over an engine session, v1 off', () => {
       'caller mousse.rpc call routed.stage params.input.stream = stream',
       'caller mousse.sub subscribe after.stream = stream',
       'caller mousse.sub subscribe stream = stream',
+      'owner mousse.botrpc result result.descriptor.authority = ownerSelf',
+      'owner mousse.botrpc result result.descriptor.id = stream',
+      'owner mousse.botsub records <part> = ownerSelf',
       'owner mousse.rpc result result.artifact.caller = callerOnOwner',
       'owner mousse.rpc result result.artifact.stream = stream',
       'owner mousse.rpc result result.authority = ownerSelf',
@@ -711,7 +826,7 @@ describe('Bridge over an engine session, v1 off', () => {
     // Each change reached the windows of this profile, which read the rollout again.
     const notice = events.find((event) => event.type === 'ui.notify' && event.data?.kind === 'update-rollout')
     const sent: unknown[] = []
-    bridgeProtocolEvent(notice as never, (channel, data) => sent.push([channel, data]), { getActiveThreadId: () => null } as never)
+    bridgeProtocolEvent(notice as never, (channel, data) => sent.push([channel, data]), new PresentationState())
     expect(sent).toEqual([['updates:rollout-changed', { profileId: caller.profileId }]])
   }, 90_000)
 })

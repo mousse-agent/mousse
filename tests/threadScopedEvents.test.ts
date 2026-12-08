@@ -208,6 +208,35 @@ describe('thread-scoped orchestrator conversation events', () => {
     expect(legacySyncs).toHaveLength(0)
   })
 
+  it("ends a turn in a long thread by sending only the turn's rows, to merge, never the whole transcript", async () => {
+    const thread = store.createThread('Long thread')
+    const earlier: ChatMessage[] = Array.from({ length: 300 }, (_, index) => ({
+      id: `old-${index}`,
+      role: index % 2 ? 'assistant' : 'user',
+      content: `earlier ${index}`,
+      timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString()
+    }))
+    store.saveThreadData(thread.id, { messages: earlier, agents: [], tasks: [] })
+    orch.setHarness(testHarness({ adapters: [piAdapter(() => 'the answer')], profileHome: home }))
+    const syncs: Array<{ threadId: string; messages: ChatMessage[]; partial?: boolean; replace?: boolean }> = []
+    orch.on('thread-messages', (payload) => syncs.push(payload))
+
+    await orch.runRemoteTurn(thread.id, 'one more question', store)
+
+    // The lists sent once the answer was written: the turn's end.
+    const turnEnd = syncs.filter((sync) => sync.threadId === thread.id && sync.messages.some((message) => message.content === 'the answer'))
+    expect(turnEnd).toHaveLength(1)
+    expect(turnEnd[0]).toMatchObject({ partial: true })
+    expect(turnEnd[0].replace).toBeUndefined()
+    const sent = turnEnd[0].messages
+    expect(sent.some((message) => message.id.startsWith('old-'))).toBe(false)
+    expect(sent.some((message) => message.role === 'user' && message.content === 'one more question')).toBe(true)
+    expect(sent.some((message) => message.role === 'assistant' && message.content === 'the answer')).toBe(true)
+    // Every row the turn added is in it, so one lost on the way still shows.
+    const added = orch.getMessages(thread.id).filter((message) => !message.id.startsWith('old-'))
+    expect(sent.map((message) => message.id)).toEqual(added.map((message) => message.id))
+  })
+
   it('runs remote turns with live events', async () => {
     const selected = store.createThread('Selected thread')
     const thread = store.createThread('Remote thread')

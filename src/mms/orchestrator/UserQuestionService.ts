@@ -2,7 +2,7 @@
  * Daemon-owned pending user questions (not Electron-local).
  * Requests are keyed by requestId and scoped to threadId for snapshot/resubscribe.
  *
- * Two kinds live here, side by side. A plain question (`ask_user`, a plan question, a quick action)
+ * Two kinds live here, side by side. A plain question (`question_ask`, a plan question, a quick action)
  * is process memory only: it dies with the daemon. A provider's, the Pi agent's or a Mousse tool's
  * approval request (an `ApprovalTag`) is saved in the Run Engine database once the profile binds
  * `ThreadApprovals`: it survives a reconnect and a daemon restart, and any client can answer it
@@ -13,7 +13,7 @@
  * `signal`, or the runtime's own dismissal when it stops). Only a deadline the caller passes
  * (`timeoutMs`) ends it unanswered.
  *
- * A third kind is a question an agent asked without waiting (`ask_user` with `wait: false`, `open`): saved in the Run
+ * A third kind is a question an agent asked without waiting (`question_ask` with `wait: false`, `open`): saved in the Run
  * Engine database once the profile binds `OpenQuestions`. Nothing waits on it: its answer reaches the agent through the
  * thread's inbox. It is shown and answered like any question, but it never makes the thread wait for the user, so the
  * `listPendingForThread` family leaves it out and a new message does not close it.
@@ -28,12 +28,12 @@ import type { PendingApprovalInfo, PendingUserQuestions, UserQuestionAnswers, Us
 import {
   canAnswerApproval,
   type Answerer,
-  type ApprovalRefusal,
-  type LineageLookup
+  type ApprovalRefusal
 } from '../run/approvalRights'
 import { approvalFingerprint } from '../run/approvalFingerprint'
 import type { OpenQuestionCloseReason, OpenQuestionRecord, OpenQuestions } from '../run/OpenQuestions'
 import { describeQuestionAnswers } from './questionAnswers'
+import type { OwnerRelaySource } from '../../shared/ownerRelay'
 import {
   answersFor,
   type AnsweredBy,
@@ -140,7 +140,20 @@ interface PendingRequest {
   timer?: ReturnType<typeof setTimeout>
   /** Told the images sent with the answer, before the answers resolve (`requestAnswers`' `onAttachments`). */
   onAttachments?: (attachments: UserQuestionAttachments) => void
+  /**
+   * Told where a relayed answer came from, before the answers resolve (`requestAnswers`' `onOwnerRelay`). Only a request
+   * that has it takes an owner's relayed answer (`settleOwnerRelay`): its asker can tell the agent whose words they are.
+   */
+  onOwnerRelay?: (sources: Record<string, OwnerRelaySource>) => void
 }
+
+/** An owner's answer a bot relays to one question (`settleOwnerRelay`): their saved words, or the option they tapped. */
+export type OwnerRelayAnswer =
+  | { questionId: string; kind: 'typed'; text: string }
+  | { questionId: string; kind: 'option'; optionId: string }
+
+/** Why a relayed answer was not settled: the request is gone, takes no relay, or does not have that question or option. */
+export type OwnerRelayRefusal = 'unknown' | 'not_relayable' | 'unknown_question' | 'unknown_option'
 
 /** A saved request that was settled while its provider callback still waits for the answer. */
 interface SettledWaiter {
@@ -187,19 +200,10 @@ export class UserQuestionService extends EventEmitter {
   private pending = new Map<string, PendingRequest>()
   private settledWaiters = new Map<string, SettledWaiter>()
   private stopped = false
-  private lineage: LineageLookup = () => null
   private binding: ApprovalBinding | null = null
   private openStore: OpenQuestions | null = null
   /** True after this process started; plain questions never survive process death. */
   readonly survivesDaemonRestart = false
-
-  /**
-   * Where `canAnswerApproval` finds a thread's parent. Without a source no agent may answer an
-   * approval: only the user can.
-   */
-  setLineageSource(lookup: LineageLookup): void {
-    this.lineage = lookup
-  }
 
   /**
    * Saves approval requests in `binding.store` from now on. `null` returns to plain in-memory
@@ -303,16 +307,23 @@ export class UserQuestionService extends EventEmitter {
   /**
    * A request waits until it is answered or dismissed: there is no default deadline, for a person's turn or an
    * unattended one (a workflow, a bot, a scheduled job, a definition run). `options.timeoutMs` is the caller's own
-   * deadline (the Mousse MCP `ask_user` waits up to an hour, since its client gives up). An aborted `options.signal`
+   * deadline (the Mousse MCP `question_ask` waits up to an hour, since its client gives up). An aborted `options.signal`
    * dismisses the request (its caller's run ended).
    * `options.approval` marks a provider's approval request (see `ApprovalTag`).
    * `options.onAttachments` is told the images a plain question's answer carries, by question id, before the answers
-   * resolve: for a caller that can hand images to its agent (`ask_user`). Their paths are in the answers either way.
+   * resolve: for a caller that can hand images to its agent (`question_ask`). Their paths are in the answers either way.
    */
   requestAnswers(
     questions: PendingUserQuestions['questions'],
     threadId = '__unbound__',
-    options: { timeoutMs?: number; signal?: AbortSignal; approval?: ApprovalTag; onAttachments?: (attachments: UserQuestionAttachments) => void } = {}
+    options: {
+      timeoutMs?: number
+      signal?: AbortSignal
+      approval?: ApprovalTag
+      onAttachments?: (attachments: UserQuestionAttachments) => void
+      /** The asker takes an owner's answer relayed by their bot, and is told its source (`settleOwnerRelay`). Never an approval's. */
+      onOwnerRelay?: (sources: Record<string, OwnerRelaySource>) => void
+    } = {}
   ): Promise<UserQuestionAnswers> {
     if (this.stopped) return Promise.reject(Object.assign(new Error('Profile questions are stopped'), { code: 'profile_draining' }))
     if (options.signal?.aborted) return Promise.reject(new Error('User did not answer before the run ended.'))
@@ -423,7 +434,8 @@ export class UserQuestionService extends EventEmitter {
         resolve,
         reject,
         ...(timer ? { timer } : {}),
-        ...(options.onAttachments && !shown.approval ? { onAttachments: options.onAttachments } : {})
+        ...(options.onAttachments && !shown.approval ? { onAttachments: options.onAttachments } : {}),
+        ...(options.onOwnerRelay && !options.approval ? { onOwnerRelay: options.onOwnerRelay } : {})
       })
       // One `pending` event per request: a client that resubscribes reads the snapshot, not a replay.
       this.emit('pending', record ? this.viewOf(record) : ({ requestId, threadId, questions: shown.questions, ...this.helperOf(requestId) } satisfies PendingUserQuestions & { threadId: string }))
@@ -455,8 +467,7 @@ export class UserQuestionService extends EventEmitter {
       const rights = canAnswerApproval(
         { threadId: pending.threadId, action: pending.approval.action, permissionKey: pending.approval.permissionKey, reason: pending.approval.reason },
         answeredBy,
-        meaning,
-        this.lineage
+        meaning
       )
       if (!rights.ok) return { ok: false, reason: rights.code }
     }
@@ -500,6 +511,45 @@ export class UserQuestionService extends EventEmitter {
     if (outcome.record.answerPath === 'live' && !binding.effectDelivery()) this.deliver(requestId)
     if (outcome.continuationDue && options.continuation !== false) binding.continuationDue(outcome.continuationDue, answeredBy)
     return { ok: true, decision: outcome.decision }
+  }
+
+  /**
+   * The question an owner's relayed answer may settle, or null: a plain question its asker waits on in this process, asked
+   * by an origin that takes a relay (`onOwnerRelay`), with exactly one question. Read from the request itself, never from
+   * the public view (`getRequest` cannot tell an approval whose save failed from a question).
+   */
+  ownerRelayable(requestId: string): { threadId: string; question: PendingUserQuestions['questions'][number] } | null {
+    const pending = this.pending.get(requestId)
+    if (!pending || pending.durable || pending.approval || !pending.onOwnerRelay || pending.questions.length !== 1) return null
+    return { threadId: pending.threadId, question: pending.questions[0]! }
+  }
+
+  /**
+   * Settles a plain question with an owner's answer their bot relays (docs/plans/owner-answer-relay.md): their exact
+   * words, or the option they tapped, and where it came from, which the asker is told beside the answers. Only a request
+   * `ownerRelayable` allows; an approval, a saved request, a question asked without waiting and a multi-question request
+   * are refused. Synchronous: of this and any other answer, the first one wins.
+   */
+  settleOwnerRelay(requestId: string, threadId: string, answer: OwnerRelayAnswer, source: OwnerRelaySource): { ok: true } | { ok: false; reason: OwnerRelayRefusal } {
+    const pending = this.pending.get(requestId)
+    if (!pending || pending.threadId !== threadId) return { ok: false, reason: this.openRecord(requestId) ? 'not_relayable' : 'unknown' }
+    const relayable = this.ownerRelayable(requestId)
+    if (!relayable) return { ok: false, reason: 'not_relayable' }
+    if (relayable.question.id !== answer.questionId) return { ok: false, reason: 'unknown_question' }
+    let value: string
+    if (answer.kind === 'option') {
+      if (!relayable.question.options.some((option) => option.id === answer.optionId)) return { ok: false, reason: 'unknown_option' }
+      value = answer.optionId
+    } else {
+      if (!answer.text) return { ok: false, reason: 'unknown_question' }
+      value = answer.text
+    }
+    if (pending.timer) clearTimeout(pending.timer)
+    this.pending.delete(requestId)
+    try { pending.onOwnerRelay?.({ [answer.questionId]: source }) } catch { /* the answers still arrive */ }
+    pending.resolve({ [answer.questionId]: value })
+    this.emit('cleared', { requestId, threadId: pending.threadId })
+    return { ok: true }
   }
 
   /** `settle` for callers that only need to know whether the request was settled. */
@@ -611,8 +661,7 @@ export class UserQuestionService extends EventEmitter {
       const rights = canAnswerApproval(
         { threadId: pending.threadId, action: pending.approval.action, permissionKey: pending.approval.permissionKey, reason: pending.approval.reason },
         answeredBy,
-        { decision: 'reject' },
-        this.lineage
+        { decision: 'reject' }
       )
       if (!rights.ok) return false
     }
@@ -809,7 +858,7 @@ export class UserQuestionService extends EventEmitter {
 
   /**
    * Auto-reject every pending question for a thread with its default answer.
-   * Used when a new chat message preempts a turn blocked on ask_user / plan
+   * Used when a new chat message preempts a turn blocked on question_ask / plan
    * ask / quick-action approval: the fresh message must not strand behind an
    * unanswered prompt. Falls back to dismiss when a question has no
    * reject-like option (dismissal also unblocks the tool loop as rejection).

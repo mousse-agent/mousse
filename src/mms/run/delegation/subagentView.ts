@@ -10,6 +10,7 @@ import type { Delegations } from '../Delegations'
 import type { Inbox } from '../Inbox'
 import type { RunStore } from '../RunStore'
 import { stoppedByPerson, TERMINAL_RUN_STATUSES, type DelegationRecord, type RunRecord, type RunStatus } from '../types'
+import { botWorkActivationOf, listBotWork } from './botWork'
 import { childBusyInputs, isChildBusy, type ChildBusyInputs } from './hold'
 import type { RemoteSubagentOverlay } from './remoteSubagents'
 
@@ -26,6 +27,8 @@ export interface SubagentViewSources {
    * stand-ins that stay `queued`, so what it does comes from there.
    */
   remote?: (threadId: string) => RemoteSubagentOverlay | undefined
+  /** The thread's agent has a wake-up still to come (`ThreadWakes.has`). */
+  hasWake?: (threadId: string) => boolean
 }
 
 /**
@@ -63,7 +66,8 @@ export function taskOutcome(delegation: DelegationRecord, childRun: RunRecord | 
   const interruptedBy = childRun?.outcome?.interruptedBy
   if (delegation.result) return outcomeOfRun(delegation.result.runStatus, interruptedBy)
   if (delegation.status === 'running') {
-    if (!childRun) return 'interrupted'
+    // A bot's work has no run of its own: it goes on until the bots end its projection.
+    if (!childRun) return botWorkActivationOf(delegation) ? 'running' : 'interrupted'
     const outcome = outcomeOfRun(childRun.status, interruptedBy)
     return outcome !== 'running' && busy ? 'waiting_for_subagents' : outcome
   }
@@ -130,6 +134,11 @@ function buildView(sources: SubagentViewSources, parentThreadId: string, visited
     if (tasks.length === 0) continue
     summaries.push(summarize(sources, lineage.threadId, thread.name, tasks, visited))
   }
+  // A bot's chat lists its work, with the work's own subagents below it (`delegation/botWork.ts`).
+  for (const work of listBotWork(sources.store, parentThreadId)) {
+    const thread = sources.thread(work.childThreadId)
+    if (thread) summaries.push(summarize(sources, work.childThreadId, thread.name, [work], visited))
+  }
   return summaries
 }
 
@@ -173,7 +182,7 @@ function summarize(
   const first = delegations[0]
   const latest = delegations[delegations.length - 1]
   const latestTask = tasks[tasks.length - 1]
-  const state: SubagentState =
+  let state: SubagentState =
     activity !== 'idle'
       ? activity
       : latestTask.outcome === 'running'
@@ -181,6 +190,9 @@ function summarize(
         : latestTask.outcome === 'waiting_for_subagents'
           ? 'waiting'
           : latestTask.outcome
+  // An idle child whose task finished but that set a wake-up still has work coming: it waits, not finished.
+  const wakeSet = activity === 'idle' && state === 'done' && sources.hasWake?.(childThreadId) === true
+  if (wakeSet) state = 'waiting'
   const waiting = state === 'waiting' || tasks.some((task) => task.outcome === 'waiting_for_subagents')
   const stamps = [latest.completedAt ?? latest.createdAt, ...runs.slice(0, 1).map((run) => run.completedAt ?? run.startedAt ?? run.requestedAt)]
   return {
@@ -197,6 +209,7 @@ function summarize(
     createdAt: first.createdAt,
     updatedAt: stamps.reduce((a, b) => (a > b ? a : b)),
     waitingOn: waiting ? waitingOn(sources, childThreadId, visited) : [],
+    ...(wakeSet ? { wakeSet: true as const } : {}),
     tasks,
     ...(remote
       ? {

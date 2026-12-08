@@ -1,4 +1,5 @@
 import { registerUpdateRolloutMethods } from './updates/registerRollout'
+import type { DaemonEndCause } from './run/types'
 import { registerChatMethods } from './chats/registerMethods'
 import { registerChatNetworkMethods } from './chats/network/registerMethods'
 import { registerChatResourceMethods } from './chats/resources/registerMethods'
@@ -39,6 +40,7 @@ import { registerComputerUseMethods } from './computerUse/registerMethods'
 import { registerSourceControlMethods } from './sourceControl/registerMethods'
 import { GitHubAccount } from './git/GitHubAccount'
 import { registerSecretMethods } from './secrets/registerMethods'
+import { secretShareNote } from './secrets/secretShareNote'
 import { registerBugReportMethods } from './bugReports/registerMethods'
 import { registerWorkflowDefinitionMethods } from './workflows/registerDefinitionMethods'
 import { registerWorkflowRunMethods } from './workflows/registerRunMethods'
@@ -54,8 +56,10 @@ import { createManagedBrowserInstaller } from './browser/install'
 import { bundledBrowserWorkerModule } from './browser/workerModulePath'
 import { registerBrowserSetupMethods, type BrowserSetupDomainRegistration } from './browser/registerBrowserSetupMethods'
 import { registerSpeechHostMethods } from './speech/registerSpeechHostMethods'
-import { registerNetEngineMethods, registerNetEngineSshServe } from './netEngine/registerMethods'
+import { registerSpeechRemoteMethods } from './speech/registerSpeechRemoteMethods'
+import { registerNetEngineBrowserProxy, registerNetEngineMethods, registerNetEngineSshServe } from './netEngine/registerMethods'
 import { SshRemote } from './netEngine/ssh/remote'
+import { refuseAboveDeviceLimit } from './scheduled/deviceLimit'
 
 export type { MmsOptions } from './MmsOptions'
 
@@ -259,6 +263,12 @@ export class MousseMainService extends MmsProfileServices {
     }
   }
 
+  /** Why the daemon is going down, for this profile and every other open one, before anything drains. */
+  override noteStopCause(cause: DaemonEndCause): void {
+    super.noteStopCause(cause)
+    this.profileHost?.noteStopCause(cause)
+  }
+
   override stop(options: { timeoutMs?: number } = {}): Promise<void> {
     this.beginShutdown()
     this.browserSetup.beginShutdown()
@@ -305,16 +315,18 @@ export class MousseMainService extends MmsProfileServices {
       async profileId => (await profile(profileId)).net,
       async profileId => {
         const services = await profile(profileId)
-        return { peers: services.peers, engine: { isEngine: (node) => services.netEngine.isEngine(node), setPolicy: (node, change) => services.netEngine.setPolicy(node, change), updateThere: (params) => services.netEngine.updateThere(params) } }
+        return { peers: services.peers, nicknames: services.deviceNicknames, engine: { isEngine: (node) => services.netEngine.isEngine(node), setPolicy: (node, change) => services.netEngine.setPolicy(node, change), updateThere: (params) => services.netEngine.updateThere(params) } }
       }
     )
     registerEditorTunnelMethods(this.domains, async profileId => (await profile(profileId)).net)
     registerNetEngineMethods(this.domains, async profileId => (await profile(profileId)).netEngine)
+    registerNetEngineBrowserProxy(this.domains, async profileId => (await profile(profileId)).netEngine)
     registerUpdateRolloutMethods(this.domains, async profileId => (await profile(profileId)).updateRollouts())
     registerNetEngineSshServe(this.domains, () => this.sshRemote())
     registerBridgeMethods(this.domains, async profileId => (await profile(profileId)).bridge)
     this.domainCleanupSubscriptions.push(
-      registerSpeechHostMethods(this.domains, async profileId => (await profile(profileId)).speechRelay)
+      registerSpeechHostMethods(this.domains, async profileId => (await profile(profileId)).speechRelay),
+      registerSpeechRemoteMethods(this.domains, async profileId => (await profile(profileId)).peers)
     )
     registerSpaceMethods(this.domains, async profileId => (await profile(profileId)).spaces.local)
     registerSpaceArchiveMethods(this.domains, async profileId => (await profile(profileId)).archives)
@@ -344,6 +356,7 @@ export class MousseMainService extends MmsProfileServices {
           if (!engine.botIds().includes(botId)) throw new BotDefinitionError('bot_not_found', 'This bot is gone.')
         },
         store: services.botDeviceAccess,
+        offers: services.botOfferAccess,
         devices: async () => services.botReach?.devices(),
         changed: (botId) => engine.reachChanged(botId)
       }
@@ -365,9 +378,11 @@ export class MousseMainService extends MmsProfileServices {
       const services = await profile(profileId)
       return {
         index: (viewer, signal) => viewer === 'window' ? services.automationIndexForWindow(signal) : viewer === 'computer' ? services.automationIndexForComputer() : services.automationIndex(),
-        answerAsk: (askId, answer) => services.answerAgentJobAsk(askId, answer),
-        keep: (jobId) => services.scheduled.keepJob(jobId),
-        resend: (jobId, occurrenceId) => services.scheduled.resendWebhook(jobId, occurrenceId),
+        keep: (jobId, limit) => services.scheduled.keepJob(jobId, { beforeRestart: (job) => refuseAboveDeviceLimit(services, limit, job) }),
+        resend: (jobId, occurrenceId, limit) => {
+          refuseAboveDeviceLimit(services, limit, services.scheduled.getJob(jobId))
+          return services.scheduled.resendWebhook(jobId, occurrenceId)
+        },
         keys: services.automationKeys,
         drafts: {
           turnOn: (draftId) => services.automationDrafts.turnOn(draftId),
@@ -380,10 +395,10 @@ export class MousseMainService extends MmsProfileServices {
         managerThread: (projectId) => services.automationManagerThread(projectId),
         managerTurn: (runId) => services.automationManagerTurn(runId),
         inbox: {
-          list: () => services.automationInbox(),
-          counts: () => services.automationInboxCounts(),
+          list: (viewer, signal) => viewer === 'window' ? services.automationInboxForWindow(signal) : viewer === 'computer' ? services.automationInboxForComputer() : services.automationInbox(),
+          counts: (viewer, signal) => viewer === 'window' ? services.automationInboxCountsForWindow(signal) : viewer === 'computer' ? services.automationInboxCountsForComputer() : services.automationInboxCounts(),
           resolve: (runId) => services.automationRuns?.resolve(runId) ?? 0,
-          undo: () => services.automationRuns?.undo(),
+          undo: (runId, forComputer) => services.automationRuns?.undo({ ...(runId ? { runId } : {}), ...(forComputer ? { only: (run: string) => services.inboxRunShared(run) } : {}) }),
           calibrate: (runId, kind) => {
             if (!services.automationRuns) throw new Error('The automations inbox is not available in this profile.')
             return services.automationRuns.calibrate(runId, kind)
@@ -405,6 +420,26 @@ export class MousseMainService extends MmsProfileServices {
           if (!services.personalBots) throw new Error('Bots are not available.')
           return services.personalBots.service.secretHome(botId)
         } },
+        shares: services.secretShares ? {
+          share: (input) => {
+            const { usableIn, ...share } = services.secretShares!.share(input)
+            const text = secretShareNote(share)
+            const bot = share.botId ? services.personalBots?.service : undefined
+            // A bot's chat keeps a quiet line the bot reads next turn, drawn as the chip there.
+            // The values are kept already: a line that could not be written must not read as a failed save (a retry would share twice).
+            if (share.botId && bot) {
+              try { bot.postSecretShare(share.botId, share.shareId, text) }
+              catch (error) { console.warn('the bot could not be told the names of shared secrets', { shareId: share.shareId, error: error instanceof Error ? error.message : String(error) }) }
+            }
+            // An agent thread shows the chip, and its agent (when it may use them) gets the names with its next turn.
+            if (share.threadId !== usableIn || !share.botId) {
+              services.orchestrator.recordSecretShare(share.threadId, share, share.botId ? undefined : { threadId: usableIn, text })
+            }
+            return share
+          },
+          list: (threadId) => services.secretShares!.list(threadId),
+          revoke: (threadId, shareId) => services.secretShares!.revoke(threadId, shareId)
+        } : undefined,
         list: () => services.secretVault.list(),
         delete: (name) => services.secretVault.delete(name)
       }

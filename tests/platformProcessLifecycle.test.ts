@@ -26,6 +26,7 @@ import {
   waitUntilPidGone
 } from './fixtures/agent-platform/process-lifecycle/ownedTemp'
 import { spawnOwnedShell } from './fixtures/agent-platform/process-lifecycle/ownedShell'
+import { OwnedProcessUnavailableError } from '../src/mms/terminals/darwinProcess'
 
 const originalMousseHome = process.env.MOUSSE_HOME
 const tempRoots: string[] = []
@@ -414,6 +415,32 @@ describe('PtyManager real process lifecycle', () => {
   }, 45_000)
 })
 
+describe.runIf(process.platform === 'win32')('Windows terminal close', () => {
+  it('closes an idle PowerShell terminal well before the forced-stop point of a 15 s stop', async () => {
+    const root = trackRoot(makeLifecycleTempRoot())
+    const manager = trackRunner(new PtyManager())
+    const ptyId = manager.create('agent-idle', root, undefined, { threadId: 'thread-idle' })
+    let output = ''
+    manager.on('data', (event: { ptyId: string; data: string }) => { if (event.ptyId === ptyId) output += event.data })
+    // The typed line echoes back as written; only the shell running it prints the joined word.
+    manager.write(ptyId, "Write-Output ('shell-' + 'ready')\r")
+    const readyBy = Date.now() + 20_000
+    while (!output.includes('shell-ready')) {
+      if (Date.now() > readyBy) throw new Error(`PowerShell never ran a command; output: ${output.slice(-400)}`)
+      await waitMs(50)
+    }
+
+    const startedAt = Date.now()
+    await manager.killAndWait(ptyId)
+    const closeMs = Date.now() - startedAt
+
+    expect(manager.isAlive(ptyId)).toBe(false)
+    expect(manager.getActiveCount()).toBe(0)
+    // A stop forces at half its 15 s limit; the shell must be gone well before then.
+    expect(closeMs).toBeLessThan(5_000)
+  }, 40_000)
+})
+
 describe('PtyManager injected timeout', () => {
   it('does not treat a kill signal as exit when the transport never closes', async () => {
     const handle = new WorkerHandle('pty-injected', 'agent-pty', 'pty')
@@ -491,6 +518,54 @@ describe('individual terminal termination', () => {
     expect(controller.snapshotRemaining()).toEqual([expect.objectContaining({ id: 'other', alive: true, signaled: false })])
     expect(() => controller.assertAdmits('create')).not.toThrow()
     other.recordExit(0, null); other.recordClose()
+  })
+
+  it('fails a terminal close at once when the process addon cannot be used, and keeps the shell owned', async () => {
+    const handle = new WorkerHandle('no-addon', 'agent-a', 'pty')
+    let usable = false
+    const locals: boolean[] = []
+    const manager = trackRunner(new PtyManager({ treeSignaler: {
+      capture() {
+        if (!usable) throw new OwnedProcessUnavailableError('Darwin owned-process artifact verification failed')
+        return { isAlive: () => handle.alive, signal: () => { handle.recordExit(null, 'SIGTERM'); handle.recordClose() } }
+      },
+      signal() { throw new Error('not used: capture is available') }
+    } }))
+    const ptyId = manager.adoptTransportForTests({ handle, pid: 66_666, signal: (force) => { locals.push(force) } })
+    const startedAt = Date.now()
+    await expect(manager.killAndWait(ptyId)).rejects.toMatchObject({
+      code: 'stop_unavailable', message: expect.stringContaining('artifact verification failed')
+    })
+    expect(Date.now() - startedAt).toBeLessThan(1_000)
+    // Nothing was signaled and the shell is still owned, so a later close can retry.
+    expect(locals).toEqual([])
+    expect(handle.alive).toBe(true)
+    expect(manager.getActiveCount()).toBe(1)
+    usable = true
+    await manager.killAndWait(ptyId)
+    expect(manager.getActiveCount()).toBe(0)
+  })
+
+  // A graceful signal that is delivered but ends nothing (Windows taskkill without /F on a console shell).
+  it.each([
+    ['closing one terminal', (c: ProcessLifecycleController) => c.stopWorker('shell', { timeoutMs: 10_000 })],
+    ['shutting down', (c: ProcessLifecycleController) => c.shutdown({ timeoutMs: 10_000 })]
+  ])('forces a worker its delivered graceful signal did not end once the close time passes: %s', async (_name, stop) => {
+    const handle = new WorkerHandle('shell', 'agent-a', 'pty')
+    const signals: OwnedTreeSignal[] = []
+    const controller = new ProcessLifecycleController('pty', {
+      gracefulCloseMs: 50,
+      async signal(_pid, mode) {
+        signals.push(mode)
+        if (mode === 'kill') setTimeout(() => { handle.recordExit(1, null); handle.recordClose() }, 10)
+      }
+    })
+    controller.track({ id: 'shell', agentId: 'agent-a', kind: 'pty', pid: 4_242, handle, signaled: false })
+    const startedAt = Date.now()
+    await stop(controller)
+    expect(Date.now() - startedAt).toBeLessThan(2_000)
+    expect(signals).toEqual(['term', 'kill'])
+    expect(controller.getActiveCount()).toBe(0)
   })
 
   it('retains ownership when individual forced termination has no exit proof', async () => {

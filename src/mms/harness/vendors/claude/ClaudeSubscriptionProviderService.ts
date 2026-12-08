@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { trackChildProcess, untrackChildProcess } from '../../../diagnostics/liveCounts'
+import { turnBoundaryMark, turnBoundaryPromptSent } from '../../../diagnostics/turnBoundary'
 import { turnTimingEnd, turnTimingFirstText, turnTimingMark } from '../../../diagnostics/turnTiming'
 import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -22,11 +23,14 @@ import { promptCacheHourOn, type CredentialKind, type PromptCacheHour } from '..
 import type { ChatImageAttachment } from '../../../../shared/types'
 import { providerTakesImage } from '../../../../shared/imageLimits'
 import { normalizePermissionMode, permissionModeAllows, type PermissionLimits, type PermissionMode as ThreadPermissionMode } from '../../../../shared/permissionMode'
-import { applyEffortToModelId, parseThinkingSuffixFromModelId, supportedEffortOf } from '../../../../shared/modelVariants'
-import { ONE_SHOT_SPARE_IDLE_MS, ONE_SHOT_SPARE_SYSTEM, OneShotInput, oneShotLaunchKey, oneShotSpareMessage, oneShotUsesSpare, type OneShotSpare } from './oneShotSpare'
+import { applyEffortToModelId, lowestReasoningLevel, parseThinkingSuffixFromModelId, supportedEffortOf } from '../../../../shared/modelVariants'
+import { ONE_SHOT_SINGLE_REQUEST_ENV, ONE_SHOT_SPARE_IDLE_MS, ONE_SHOT_SPARE_SYSTEM, OneShotInput, oneShotLaunchKey, oneShotSpareMessage, oneShotUsesSpare, type OneShotSpare } from './oneShotSpare'
+import { releasePlace, reservePlace, spawnInPlace, type PlaceProcess } from '../../oneShot/places'
+import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../oneShot/route'
 import { AppError } from '../../../../shared/errors'
-import { PROVIDER_TURN_CAP } from '../../../../shared/harness/types'
+import { PROVIDER_TURN_CAP, harnessAppError } from '../../../../shared/harness/types'
 import type { ProviderToolEvent } from '../../../../shared/agentActivity'
+import type { ProviderBackgroundTask } from '../../../../shared/backgroundWork'
 import { CLAUDE_INSTANCE_ID } from '../../../../shared/providerInstances'
 import { catalogModelsOnRoute, MODEL_CATALOG_FORMAT, type ModelCatalog, type ModelCatalogEntry, type ModelCatalogRoute } from '../../../../shared/modelCatalog'
 import { bundledModelCatalog, catalogForThisMousse } from '../../../models/modelCatalog'
@@ -40,7 +44,7 @@ import { TURN_TOKEN_KEY } from '../../../run/mcp/appTools/registry'
 import type { LoginSession } from '../../../providers/LoginSession'
 import { settingsMirror, type MirrorField, type VendorMirror } from '../../vendorMirror'
 import { lockedEnv, withEnforced } from '../../env'
-import { CLAUDE_BOT_FILE_DATA_NOTE, CLAUDE_FILE_TEXT_TOOLS, CLAUDE_LOCKED_REMOVED_OPTIONS, CLAUDE_PLAN_TOOLS, claudeBotTemp, claudeCommandsRefusal, holdClaudeBotTemp, ClaudeLockedGate, claudeLockedOptions, claudeLockedSettingsFile, claudeOwnStorage, claudeLockedSpawn, type ClaudeLockedTurn } from '../../claude/locked'
+import { CLAUDE_BOT_FILE_DATA_NOTE, CLAUDE_FILE_TEXT_TOOLS, CLAUDE_LOCKED_REMOVED_OPTIONS, CLAUDE_PLAN_TOOLS, claudeBotTemp, claudeCommandEnvFile, claudeHeldCommandEnvFile, claudeCommandsRefusal, holdClaudeBotTemp, ClaudeLockedGate, claudeLockedOptions, claudeLockedSettingsFile, claudeOwnStorage, claudeLockedSpawn, type ClaudeLockedTurn } from '../../claude/locked'
 import {
   claudeExtraArgs,
   cliFingerprint,
@@ -55,7 +59,7 @@ import {
   type StoredCliConfig
 } from '../../cliConfig'
 import { resolveWindowsShim } from '../../resolveWindowsShim'
-import { claudeAccountSubject, claudeAutoModeDisabled, claudeBypassDisabled, claudeChoosesCacheTtl, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
+import { claudeAccountSubject, claudeAutoModeDisabled, claudeBypassDisabled, claudeCacheTtlChoice, claudeChoosesCacheTtl, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
 import {
   ClaudeMetricsCollector,
   ClaudeNativeEditCounter,
@@ -66,17 +70,18 @@ import { parseClaudeSubscriptionUsage } from './usage'
 import { checkProxyKey, listedProxySeats, localProxyOrigin, previewLocalProxyClaudeAccounts, PROXY_KEY_VARIABLES, readLocalProxyClaudeAccount, readLocalProxyClaudeUsage, readLocalProxySeats, type ProxyUsage, type ProxyUsageOptions } from './localProxyUsage'
 import { UsageProxyKeyStore } from '../../../providers/usageProxyKeys'
 import { claudeMcpToolBlocked, claudeProxiedMcpServer, type ClaudeTurnIntegrations } from './integrations'
+import { claudeHelperFolders, withFoldersOnPath } from '../../../bots/sandbox/linuxHelpers'
 import {
   CLAUDE_MCP_POLICY_CODE, claudeInputMcpEnv, claudeLiteralServers, claudeMcpLeftOut, claudeMcpLeftOutText, claudeMcpPolicyForbidsAdded, claudeMcpPolicyText, claudeMcpRegistrationMs, claudeMcpStrings,
   CLAUDE_MCP_START_FOLDER, claudeStartupMcpOptions, sweepClaudeMcpStartFolders, ClaudeStderrTail, dropMousseServers, promptAfter, registerClaudeMcpServers, registerUserServersLater, withoutLiteralDollar,
   type ClaudeMcpLeftOut, type ClaudeMcpServers, type ClaudeStartupChannel
 } from './mcpRegistration'
 import { claudeActionOf, claudeChildToolDenial, claudePermissionKey } from './childPolicy'
-import { CancelInProgress, claudeQueryProcess, DEFAULT_LIVE_TIMINGS, LiveSession, noteClaudeQuerySpawn, type ClaudeProcess, type LiveRun, type LiveTimings } from './liveSession'
+import { CancelInProgress, claudeQueryProcess, DEFAULT_LIVE_TIMINGS, lifecycleOf, LiveSession, mainTurnModelOutput, noteClaudeQuerySpawn, type ClaudeProcess, type LiveRun, type LiveTimings } from './liveSession'
 import { spawnProviderProcess, windowsProviderTree, type WindowsProviderTree } from '../../windowsProviderProcess'
 import { reapProcessTree, type SpawnedRoot } from '../../stopProcesses'
-import { spawnWindowsJobProcess, type WindowsJobProcess } from '../../windowsJobProcess'
 import { CLAUDE_TURN_EXTRA_ARGS, TurnFrames } from './turnFrames'
+import { OneShotTurnOutput } from './oneShotTurn'
 import { providerApiError, providerReportedError, providerStatusError, readUsageLimit } from '../../../orchestrator/providerErrors'
 import type { ProviderRetries } from '../../../../shared/providerRetry'
 import { USAGE_LIMIT_HOLD_MS, usageLimitFromResult, usageLimitFromWindows, type RejectedWindows } from './usageLimit'
@@ -266,7 +271,6 @@ export type ClaudeSubscriptionChatInput = {
   onSession?: (session: { sessionId: string; promptId?: string }) => void
   images?: ChatImageAttachment[]
   signal?: AbortSignal
-  mode?: 'plan' | 'default'
   /**
    * The thread's permission mode for this turn (`ask`, `accept_edits`, `auto`, `full`); absent reads as
    * the default (`accept_edits`). Enforced through Claude Code's own permission mode, the PreToolUse
@@ -358,6 +362,8 @@ export type ClaudeSubscriptionChatInput = {
 export interface ClaudeLiveHost {
   /** The thread's background work (agents, shells) started or ended, including an idle-cap expiry. */
   backgroundWork?(threadId: string, active: boolean): void
+  /** The background tasks Claude names (its roster) changed; only for display, `backgroundWork` says whether they hold the thread. */
+  backgroundTasks?(threadId: string, tasks: ProviderBackgroundTask[]): void
   /**
    * Claude started a turn of its own because background tasks finished. The host runs it as a run of
    * the thread, which calls `chat({ continuation: true, continuationId: info.id })`.
@@ -374,7 +380,7 @@ type TurnContext = {
   controller: AbortController
   integrations: ClaudeTurnIntegrations | undefined
   editCounter: ClaudeNativeEditCounter
-  planTurn: boolean
+  /** A read-only child: every call goes through the hook and canUseTool's read-only allowlist. */
   restricted: boolean
   /** The thread's permission mode this turn runs in (already lowered when Claude Code refuses to bypass). */
   permissionMode: ThreadPermissionMode
@@ -382,6 +388,8 @@ type TurnContext = {
   locked?: ClaudeLockedGate
 }
 type Dependencies = {
+  /** The entry this service runs (default the built-in `claude`): a single request's place is recorded under it. */
+  instanceId?: string
   /**
    * Mousse's model catalog as read, before version limits (default `bundledModelCatalog()`); this
    * service gates it for the running Mousse. Tests use made-up models.
@@ -525,10 +533,20 @@ export function claudeCredentialKind(status: { authMethod?: string; apiProvider?
       return 'unknown'
   }
 }
+/**
+ * Why a `claude auth status` gave no sign-in, read from how its process ended and never from its output: `timeout`
+ * (no answer in `CLAUDE_AUTH_STATUS_TIMEOUT_MS`), `spawn` (it did not start), `exit` (it ended without a status),
+ * `unreadable` (it printed no status Mousse can read), `changed` (the account changed while it ran).
+ */
+export type AuthCheckFailure = 'timeout' | 'spawn' | 'exit' | 'unreadable' | 'changed'
 export type AuthProbe =
   | { kind: 'signed_in'; account?: ClaudeAccount }
   | { kind: 'signed_out'; message: string }
-  | { kind: 'error'; message: string }
+  | { kind: 'error'; message: string; failure?: AuthCheckFailure }
+
+/** Failed checks that say nothing about the account: the command gave no answer. A sign-in that changed while it ran is not one. */
+const UNANSWERED_CHECKS: ReadonlySet<AuthCheckFailure | undefined> = new Set(['timeout', 'spawn', 'exit', 'unreadable'])
+const unanswered = (result: AuthProbe): result is Extract<AuthProbe, { kind: 'error' }> => result.kind === 'error' && UNANSWERED_CHECKS.has(result.failure)
 
 function signInIdentity(result: AuthProbe | undefined): string | undefined {
   if (result?.kind !== 'signed_in') return undefined
@@ -538,6 +556,12 @@ function signInIdentity(result: AuthProbe | undefined): string | undefined {
 
 /** How long a live `claude auth status` result stands before it is checked again. */
 export const CLAUDE_AUTH_STATUS_TTL_MS = 5 * 60_000
+/** How long a failed `claude auth status` stands before it is checked again: a failure is retried sooner than a result. */
+export const CLAUDE_AUTH_STATUS_RETRY_MS = 30_000
+/** How long `claude auth status` may run before Mousse ends it. */
+const CLAUDE_AUTH_STATUS_TIMEOUT_MS = 15_000
+/** How old a sign-in reading a turn started for itself may be when the turn takes it (`turnSignIn`). */
+const TURN_SIGN_IN_FRESH_MS = 30_000
 
 /** Each thread permission mode as the Claude Code permission mode a turn runs in. */
 export const CLAUDE_PERMISSION_MODES: Readonly<Record<ThreadPermissionMode, PermissionMode>> = Object.freeze({
@@ -962,34 +986,66 @@ function binaryOnPath(): string | undefined {
   }
   return undefined
 }
-function runAuth(
+/** Runs a `claude auth` command; ended after `timeoutMs` (tests shorten it). */
+export function runClaudeAuthCommand(
   binary: string,
   args: string[],
   env: NodeJS.ProcessEnv,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  timeoutMs = CLAUDE_AUTH_STATUS_TIMEOUT_MS
 ): Promise<string> {
   return new Promise((resolveResult, reject) =>
     execFile(
       binary,
       args,
-      { env, signal, timeout: 15_000, maxBuffer: 64 * 1024 },
+      { env, signal, timeout: timeoutMs, maxBuffer: 64 * 1024 },
       (error, stdout) => {
         if (error)
           reject(
-            // `claude auth status` exits non-zero when signed out but still prints its JSON.
+            // `claude auth status` exits non-zero when signed out but still prints its JSON. How the process ended
+            // (`authCheckFailure`) is kept, never its error output.
             Object.assign(
               new Error(
                 signal?.aborted
                   ? 'Claude sign-in cancelled'
                   : 'Claude Code authentication command failed. Install or update the official Claude Code CLI.'
               ),
-              { stdout: typeof stdout === 'string' ? stdout : undefined }
+              {
+                stdout: typeof stdout === 'string' ? stdout : undefined,
+                exit: { killed: error.killed === true, signal: error.signal ?? undefined, code: error.code ?? undefined }
+              }
             )
           )
         else resolveResult(stdout)
       }
     )
   )
+}
+/**
+ * Why `claude auth status` gave no output to read, from how its process ended (`runClaudeAuthCommand`'s `exit`): only the kind,
+ * an exit code, a signal name or a system error code, never what it printed.
+ */
+export function authCheckFailure(error: unknown): Extract<AuthProbe, { kind: 'error' }> {
+  const exit = (error as { exit?: { killed?: unknown; signal?: unknown; code?: unknown } } | undefined)?.exit
+  if (exit?.killed === true)
+    return { kind: 'error', failure: 'timeout', message: `Claude Code did not answer its sign-in check within ${CLAUDE_AUTH_STATUS_TIMEOUT_MS / 1000} seconds.` }
+  if (typeof exit?.code === 'number')
+    return { kind: 'error', failure: 'exit', message: `Claude Code's sign-in check exited with code ${exit.code} without reporting a status.` }
+  if (typeof exit?.signal === 'string' && /^SIG[A-Z0-9]+$/.test(exit.signal))
+    return { kind: 'error', failure: 'exit', message: `Claude Code's sign-in check was ended by ${exit.signal} before reporting a status.` }
+  if (exit?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+    return { kind: 'error', failure: 'unreadable', message: 'Claude Code printed more than a sign-in status, so Mousse did not read it. Update the Claude Code CLI and recheck.' }
+  const code = typeof exit?.code === 'string' && /^E[A-Z0-9_]+$/.test(exit.code) ? ` (${exit.code})` : ''
+  return { kind: 'error', failure: 'spawn', message: `Mousse could not start Claude Code to check its sign-in${code}. Check the Claude Code CLI, then recheck.` }
+}
+/**
+ * Whether a failed `claude auth status` ran to an ordinary exit with a code, so its output may still say it is signed
+ * out. One that was ended (its timeout, a signal) or never ran is named by how it ended (`authCheckFailure`), whatever
+ * it printed first. A runner that keeps only the output (tests) counts as an ordinary exit.
+ */
+function ordinaryExit(error: unknown): boolean {
+  const exit = (error as { exit?: { killed?: unknown; signal?: unknown; code?: unknown } } | undefined)?.exit
+  return exit === undefined || (exit.killed !== true && !exit.signal && typeof exit.code === 'number')
 }
 const historyKey = (history: string) => createHash('sha256').update(history).digest('hex')
 /**
@@ -1075,8 +1131,19 @@ export class ClaudeSubscriptionProviderService {
   private readonly loginSessions = new Set<LoginSession>()
   private readonly controllers = new Set<AbortController>()
   private readonly activeThreads = new Set<string>()
-  /** Last live `claude auth status` check. */
-  private cliProbe?: { at: number; result: AuthProbe }
+  /**
+   * The last live `claude auth status` reading: when it started and ended, and the account subject it was taken under
+   * (`accountSubject`), when one is known.
+   */
+  private cliProbe?: { at: number; startedAt: number; result: AuthProbe; subject?: string; launch: string; held?: true }
+  /**
+   * The last check that read the account signed in and named it (an identity and a subject), with the sign-in epoch
+   * and the launch read when it started (`authLaunchKey`). A later check that gives no answer keeps this account's live sessions only while
+   * nothing that names the account moved since (`holdsVerified`); it never admits a turn.
+   */
+  private verified?: { identity: string; subject: string; epoch: number; launch: string; account?: ClaudeAccount }
+  /** Each thread's sign-in reading started as its turn's setup began (`warm`), for that turn to take (`turnSignIn`). */
+  private readonly warmReadings = new Map<string, { since: number; reading: Promise<unknown> }>()
   private signInRead = 0
   private signInObserved = 0
   private signInEpoch = 0
@@ -1087,7 +1154,7 @@ export class ClaudeSubscriptionProviderService {
   private policyStored = false
 
   constructor(
-    profileHome: string,
+    private readonly profileHome: string,
     private readonly questions: UserQuestionService,
     private readonly dependencies: Dependencies = {}
   ) {
@@ -1149,7 +1216,7 @@ export class ClaudeSubscriptionProviderService {
   private runClaude(args: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> {
     const launch = this.launchTarget()
     if (!launch) return Promise.reject(new Error('Claude Code CLI not found. Install the official Claude Code CLI, then recheck.'))
-    return (this.dependencies.runAuth ?? runAuth)(launch.command, [...launch.args, ...args], env, signal)
+    return (this.dependencies.runAuth ?? runClaudeAuthCommand)(launch.command, [...launch.args, ...args], env, signal)
   }
   private environment(): NodeJS.ProcessEnv {
     return this.finalEnv(withUserEnv(claudeSubscriptionEnvironment(this.dependencies.baseEnv?.()), storedCliEnv(this.launchSettings())))
@@ -1344,18 +1411,22 @@ export class ClaudeSubscriptionProviderService {
     }
   }
   /**
-   * One request with no tools (`DriverRuntime.oneShot`): a chat title, a pull request draft or a
-   * commit message on the chosen model (`oneShotOptions`): one turn, no tools, no saved session (it
-   * never shows in the user's `claude --resume`), and nothing of the user's setup that could run a
-   * command. It never retries.
+   * `claude:cli`: the runner's request (a thread title, a branch name, a pull request draft, a commit message, a bot's
+   * name or digest) as one turn with no tools on the chosen model (`oneShotOptions`): no tool offered, no saved session
+   * (it never shows in the user's `claude --resume`), nothing of the user's setup that could run a command, and one
+   * request on the wire (`CLAUDE_CODE_MAX_RETRIES=0`, no non-streaming fallback). Each process runs in a place of its own
+   * (`oneShot/places.ts`), its folder the place's `work`. Reads the sign-in as last checked: it never waits for a check.
    *
    * A title or branch name (`oneShotUsesSpare`) runs on a process started ahead when one is waiting with the same launch
    * (`oneShotSpare.ts`), with its instructions in its message. Only New Thread or Send can leave a spare behind.
    * Both belong to the account and launch they were started under (`oneShotGeneration`): after a sign-out, a reconnect or
-   * a stop, the request ends and nothing is started for it again. A process started ahead that ended before it said
-   * anything, under the same account, is not a request: the request then starts its own.
+   * a stop, the request ends and nothing is started for it again. The handoff fence: a spare that ended before it took
+   * the prompt was never asked, so the request starts its own; once it has taken the prompt, nothing sends it again.
    */
-  async oneShot(spec: OneShotSpec, signal: AbortSignal): Promise<{ text: string }> {
+  oneShotTransport(spec: Pick<OneShotSpec, 'model' | 'effort' | 'task' | 'namingOrigin'>): OneShotTransport {
+    return { send: async (wire, events, signal) => (await this.oneShotRequest(spec, wire, events, signal)).text }
+  }
+  private async oneShotRequest(spec: Pick<OneShotSpec, 'model' | 'effort' | 'task' | 'namingOrigin'>, wire: OneShotWireRequest, events: OneShotEvents, signal: AbortSignal): Promise<{ text: string }> {
     signal.throwIfAborted()
     const generation = this.oneShotGeneration
     const requireCurrent = (): void => {
@@ -1364,23 +1435,26 @@ export class ClaudeSubscriptionProviderService {
         throw new Error('Claude Code was signed out or stopped before it answered.')
       }
     }
-    if (this.checkDue()) await this.status()
     requireCurrent()
-    if (!this.configured()) {
+    if (!this.signedInAsChecked()) {
       this.dropOneShotSpare()
-      throw new AppError({ code: 'claude_subscription_sign_in_required', message: this.signInRequiredMessage(), errorInfo: { category: 'unavailable', retryable: false } })
+      // A last check that gave no answer is no sign-out: the request is refused all the same, saying why.
+      const last = this.cliProbe?.result
+      if (last && unanswered(last) && !this.signedOut())
+        throw harnessAppError({ code: 'service_unavailable', message: `${last.message} Mousse could not confirm the sign-in, so the request was not sent.`, instanceId: this.oneShotInstanceId() })
+      throw harnessAppError({ code: 'signed_out', message: this.signInRequiredMessage(), instanceId: this.oneShotInstanceId() })
     }
     const { model, effort } = this.oneShotModel(spec)
     const spared = oneShotUsesSpare(spec.task)
     const controller = new AbortController()
-    const options: Options = { ...this.oneShotOptions(controller), model, ...(effort ? { effort } : {}), systemPrompt: spared ? ONE_SHOT_SPARE_SYSTEM : spec.system }
-    if (!spared) return this.runOneShot(spec.prompt, options, controller, spec, signal)
+    const options: Options = { ...this.oneShotOptions(controller), model, ...(effort ? { effort } : {}), systemPrompt: spared ? ONE_SHOT_SPARE_SYSTEM : wire.system }
+    if (!spared) return this.runOneShot(oneShotContent(wire.prompt, wire.images), options, controller, events, signal)
     // The terminal can switch accounts between status checks without changing any launch setting.
     const account = this.accountSubject()
     if (!account) {
       this.latestOneShotKey = undefined
       this.dropOneShotSpare()
-      return this.runOneShot(spec.prompt, { ...options, systemPrompt: spec.system }, controller, spec, signal)
+      return this.runOneShot(oneShotContent(wire.prompt, wire.images), { ...options, systemPrompt: wire.system }, controller, events, signal)
     }
     const requireSameAccount = (): void => {
       requireCurrent()
@@ -1388,18 +1462,22 @@ export class ClaudeSubscriptionProviderService {
         throw new Error('The Claude Code sign-in changed before it answered.')
       }
     }
-    const message = oneShotSpareMessage(spec.system, spec.prompt)
+    const message = oneShotContent(oneShotSpareMessage(wire.system, wire.prompt), wire.images)
     const key = oneShotLaunchKey(options, account)
     this.latestOneShotKey = key
     const spare = this.takeOneShotSpare(key)
-    let answer = spare ? await this.answerOnSpare(spare, message, spec, signal, requireSameAccount) : undefined
+    let answer = spare ? await this.answerOnSpare(spare, message, events, signal, requireSameAccount) : undefined
     if (!answer) {
       if (spare) requireSameAccount()
-      answer = await this.runOneShot(message, options, controller, spec, signal)
+      answer = await this.runOneShot(message, options, controller, events, signal)
     }
     requireSameAccount()
     if (this.latestOneShotKey === key && (spec.namingOrigin === 'new_thread' || spec.namingOrigin === 'send')) this.startOneShotSpare(key, generation, options)
     return answer
+  }
+  /** The entry single requests are recorded under (a place's record). */
+  private oneShotInstanceId(): string {
+    return this.dependencies.instanceId ?? CLAUDE_INSTANCE_ID
   }
   /**
    * The model and reasoning level a one-shot runs on, at the standard speed. A level the model does not offer runs at the
@@ -1414,15 +1492,24 @@ export class ClaudeSubscriptionProviderService {
     let level = spec.effort ?? supportedEffortOf(model, listed, CLAUDE_EFFORTS)
     if (!level && !suffix && oneShotUsesSpare(spec.task)) {
       const offered = (listed.find((entry) => entry.id === baseId) ?? listed.find((entry) => entry.id === model))?.efforts
-      if (offered?.includes('low')) level = 'low'
+      level = lowestReasoningLevel(offered)
     }
     const effort = level && CLAUDE_EFFORTS.has(level) ? level as Options['effort'] : undefined
     return { model: baseId, ...(effort ? { effort } : {}) }
   }
-  /** One request on a process of its own, started now, with `prompt` as its input. */
-  private async runOneShot(prompt: string, options: Options, controller: AbortController, spec: OneShotSpec, signal: AbortSignal): Promise<{ text: string }> {
+  /** One request on a process of its own, started now, with `prompt` (text or multimodal blocks) as its input. */
+  private async runOneShot(prompt: SDKUserMessage['message']['content'], options: Options, controller: AbortController, events: OneShotEvents, signal: AbortSignal): Promise<{ text: string }> {
     signal.throwIfAborted()
-    const { query, close } = this.openOneShot(prompt, options, controller, oneShotUsesSpare(spec.task))
+    // The entry is still the one admitted (the program its check read, its sign-in); the prompt is the process's input,
+    // so it leaves as the process starts. The launch path is not compared: an npm install's script is not the program
+    // its check read.
+    events.sending()
+    let input: OneShotInput | undefined
+    if (Array.isArray(prompt)) {
+      input = new OneShotInput()
+      input.push(prompt)
+    }
+    const { query, close } = this.openOneShot(input ?? (prompt as string), options, controller, input ? () => input.end() : undefined)
     const abort = (): void => close(signal.reason)
     if (signal.aborted) abort()
     else signal.addEventListener('abort', abort, { once: true })
@@ -1430,7 +1517,7 @@ export class ClaudeSubscriptionProviderService {
       const started = await query
       signal.throwIfAborted()
       controller.signal.throwIfAborted()
-      const answer = await this.readOneShot(started, spec, controller.signal)
+      const answer = await this.readOneShot(started, events, controller.signal)
       signal.throwIfAborted()
       controller.signal.throwIfAborted()
       return answer
@@ -1439,14 +1526,25 @@ export class ClaudeSubscriptionProviderService {
       signal.removeEventListener('abort', abort)
     }
   }
-  /** The answer a one-shot's query gives: its result's text, or its failure. */
-  private async readOneShot(query: Query, spec: OneShotSpec, signal: AbortSignal, heard?: () => void): Promise<{ text: string }> {
+  /** The answer a one-shot's query gives: its result's text, or its failure. Its text streams to the runner's cap. */
+  private async readOneShot(query: Query, events: OneShotEvents, signal: AbortSignal, heard?: () => void): Promise<{ text: string }> {
     // A loop's implicit iterator return may close the SDK transport before its process tree is inventoried.
     const messages = query[Symbol.asyncIterator]()
     for (let next = await messages.next(); !next.done; next = await messages.next()) {
       const message = next.value
       heard?.()
-      spec.onActivity()
+      events.activity()
+      if (message.type === 'stream_event') {
+        const event = message.event as { type?: string; delta?: { type?: string; text?: string } }
+        if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) events.text(event.delta.text)
+        continue
+      }
+      // No tool is offered; one the model asks for anyway ends the request.
+      if (message.type === 'assistant') {
+        const used = (message.message.content as Array<{ type?: string; name?: string }>).find((block) => block.type === 'tool_use')
+        if (used) events.tool(used.name ?? 'a tool')
+        continue
+      }
       if (message.type !== 'result') continue
       const failure = resultFailure(message)
       if (failure) throw failure
@@ -1456,11 +1554,12 @@ export class ClaudeSubscriptionProviderService {
     throw new Error('Claude Code ended without an answer.')
   }
   /**
-   * The request on a process started ahead. Undefined when the process ended (or could not start) before it said
-   * anything: the request has not been made, and the caller decides whether it may start its own. The process is closed
-   * afterwards either way.
+   * The request on a process started ahead. Undefined when the process ended (or could not start) before it took the
+   * prompt: the request has not been made, and the caller decides whether it may start its own. Once it has taken the
+   * prompt (`OneShotInput.taken`) it may have sent it, so its failure is the request's (the handoff fence). The process
+   * is closed afterwards either way.
    */
-  private async answerOnSpare(spare: OneShotSpare, message: string, spec: OneShotSpec, signal: AbortSignal, requireSameAccount: () => void): Promise<{ text: string } | undefined> {
+  private async answerOnSpare(spare: OneShotSpare, message: SDKUserMessage['message']['content'], events: OneShotEvents, signal: AbortSignal, requireSameAccount: () => void): Promise<{ text: string } | undefined> {
     const abort = (): void => spare.close(signal.reason)
     if (signal.aborted) abort()
     else signal.addEventListener('abort', abort, { once: true })
@@ -1469,10 +1568,11 @@ export class ClaudeSubscriptionProviderService {
       const query = await spare.query
       if (spare.controller.signal.aborted || signal.aborted) return undefined
       requireSameAccount()
+      events.sending()
       spare.input.push(message)
-      return await this.readOneShot(query, spec, spare.controller.signal, () => { heard = true })
+      return await this.readOneShot(query, events, spare.controller.signal, () => { heard = true })
     } catch (error) {
-      if (heard || signal.aborted) throw error
+      if (heard || signal.aborted || spare.input.taken) throw error
       return undefined
     } finally {
       signal.removeEventListener('abort', abort)
@@ -1507,8 +1607,11 @@ export class ClaudeSubscriptionProviderService {
     this.dropOneShotSpare()
     const controller = new AbortController()
     const input = new OneShotInput()
-    const { query, close } = this.openOneShot(input, { ...options, abortController: controller }, controller, true, () => input.end())
-    const spare: OneShotSpare = { key, generation, input, controller, query, close, timer: setTimeout(() => this.dropOneShotSpare(spare), ONE_SHOT_SPARE_IDLE_MS) }
+    const { query, close } = this.openOneShot(input, { ...options, abortController: controller }, controller, () => input.end())
+    const spare: OneShotSpare = {
+      key, generation, input, controller, query, close,
+      timer: setTimeout(() => this.dropOneShotSpare(spare), ONE_SHOT_SPARE_IDLE_MS)
+    }
     spare.timer.unref?.()
     // One that could not start is dropped; a request that took it meanwhile starts its own.
     query.catch(() => this.dropOneShotSpare(spare))
@@ -1520,59 +1623,47 @@ export class ClaudeSubscriptionProviderService {
     spare.close()
   }
   /**
-   * Owns pending and running one-shots. Register cleanup as soon as a query is closed or aborted, so logout
-   * and shutdown wait even when the SDK has not returned the query yet.
+   * A single request's Claude Code process, in a place of its own (`oneShot/places.ts`): its record first, then its
+   * folder, whose `work` is the process's working folder; the process tree is recorded before it runs
+   * (`spawnInPlace`). Closing ends the query, proves the tree has gone and removes the place; without proof the place is
+   * left to the sweep. Registered at once, so sign-out and shutdown wait for it even before the SDK returned the query.
    */
-  private openOneShot(prompt: string | OneShotInput, options: Options, controller: AbortController, naming: boolean, end?: () => void): { query: Promise<Query>; close: (reason?: unknown) => void } {
-    let job: WindowsJobProcess | undefined
+  private openOneShot(prompt: string | OneShotInput, options: Options, controller: AbortController, end?: () => void): { query: Promise<Query>; close: (reason?: unknown) => void } {
+    const place = reservePlace(this.profileHome, { route: 'claude:cli', instanceId: this.oneShotInstanceId() })
+    const work = join(place.dir, 'work')
+    let proc: PlaceProcess | undefined
     let closing = false
-    if (naming && process.platform === 'win32') {
-      const stderr = options.stderr
-      options = { ...options, spawnClaudeCodeProcess: (target) => {
-        if (closing || job) throw new Error('The Windows naming process is already started or closed')
-        job = spawnWindowsJobProcess(target)
-        const child = job.child
-        child.on('message', (pid) => {
-          if (typeof pid === 'number') trackChildProcess({ pid, once: (_event, listener) => child.once('exit', listener) }, 'claude')
-        })
-        child.stderr.setEncoding('utf8').on('data', (data: string) => stderr?.(data))
-        return child
-      } }
+    const stderr = options.stderr
+    const given: Options = { ...options, cwd: work, spawnClaudeCodeProcess: (target) => {
+      if (closing || proc) throw new Error('The single request\'s Claude Code process is already started or closed')
+      proc = spawnInPlace(place, { command: target.command, args: target.args, env: target.env as NodeJS.ProcessEnv, purpose: 'claude-one_shot', instanceId: this.oneShotInstanceId(), cwd: work })
+      proc.child.stderr.setEncoding('utf8').on('data', (data: string) => stderr?.(data))
+      return proc.child
+    } }
+    let query: Promise<Query>
+    try {
+      mkdirSync(work, { mode: 0o700 })
+      query = this.createQuery(prompt, given)
+    } catch (error) {
+      void releasePlace(place, undefined)
+      throw error
     }
-    const query = this.createQuery(prompt, options)
-    const report = (error: unknown): void => console.warn('[claude-subscription] a one-shot process could not be ended', { error: error instanceof Error ? error.message : String(error) })
+    const report = (error: unknown): void => console.warn('[claude-subscription] a single request\'s process could not be ended', { error: error instanceof Error ? error.message : String(error) })
     const close = (reason?: unknown): void => {
       if (!this.oneShotClosers.delete(close)) return
       closing = true
-      const abort = (): void => { controller.abort(reason); end?.() }
-      let stopped: Promise<void>
-      if (job) {
-        // The job is ours even if the query has not returned, or its process already exited. Its stop never uses stdin.
-        stopped = job.stop()
-        abort()
-        void query.then((started) => started.close()).catch(report)
-      } else {
-        stopped = query.then((started) => this.reapOneShot(started, abort), abort).catch(report)
-      }
-      const reaping = stopped.finally(() => this.oneShotReaping.delete(reaping))
-      void reaping.catch(report)
+      controller.abort(reason)
+      end?.()
+      const stopped = (async () => {
+        try { (await query).close() } catch { /* never started, or already closed */ }
+        const released = await releasePlace(place, proc)
+        if (!released.reaped) console.warn('[claude-subscription] a single request\'s process did not end; its place is left to the sweep', { id: place.id })
+      })()
+      const reaping = stopped.catch(report).finally(() => this.oneShotReaping.delete(reaping))
       this.oneShotReaping.add(reaping)
     }
     this.oneShotClosers.add(close)
     return { query, close }
-  }
-  /** Inventories the tree before SDK shutdown can close its root. */
-  private async reapOneShot(query: Query, abort: () => void): Promise<void> {
-    const target = claudeQueryProcess(query)
-    const close = (): void => {
-      try { query.close() } catch { /* The reaper still ends the process. */ }
-      finally { abort() }
-    }
-    if (!target) { close(); return }
-    const reap = this.dependencies.reap
-    if (reap) close()
-    const outcome = reap ? await reap(target.pid, target.root) : await reapProcessTree(target.pid, { graceMs: CLAUDE_STOP_GRACE_MS, root: target.root, close })
-    if (outcome === 'killed' || outcome === 'survived') console.warn('[claude-subscription] a one-shot process did not exit when closed', { pid: target.pid, outcome })
   }
   /**
    * The options of a one-shot. Claude Code loads no settings files (`settingSources: []`), so no hook,
@@ -1586,11 +1677,15 @@ export class ClaudeSubscriptionProviderService {
    * enforce still run: Claude Code gives no caller a switch over those.
    */
   private oneShotOptions(controller: AbortController): Options {
+    // The folder is each process's place (`openOneShot`).
     const base = this.dependencies.lockedEnv
-      ? this.housekeepingOptions(this.standaloneWorkspace('one-shot'), controller)
-      : this.options(this.standaloneWorkspace('one-shot'), controller, this.finalEnv({ ...claudeSignInEnvironment(this.environment()), ...this.entrypointEnv(this.environment()) }))
+      ? this.housekeepingOptions('', controller)
+      : this.options('', controller, this.finalEnv({ ...claudeSignInEnvironment(this.environment()), ...this.entrypointEnv(this.environment()) }))
     return {
       ...base,
+      // One request on the wire: no retry of a 429 or a 5xx, and no second, non-streaming request after a failed stream
+      // (counted at a stub: 11 requests without them, 1 with them).
+      env: { ...base.env, ...ONE_SHOT_SINGLE_REQUEST_ENV },
       settingSources: [],
       settings: { disableAllHooks: true },
       hooks: {},
@@ -1635,7 +1730,25 @@ export class ClaudeSubscriptionProviderService {
     if (this.stopped || this.settingsError || this.signedOut() || !this.binary()) return false
     // Refresh a stale result in the background; the first check comes from `status()`.
     if (this.cliProbe && this.checkDue()) void this.status()
-    return this.cliProbe?.result.kind === 'signed_in'
+    return this.cliProbe?.result.kind === 'signed_in' || this.heldReading()
+  }
+  /**
+   * The last check gave no answer, and the account it holds to is the one verified before it (`holdsVerified`), with
+   * nothing that names it changed since: listings keep the instance and its live sessions stay. A turn still needs a
+   * check of its own that reads signed in (`turnSignIn`).
+   */
+  private heldReading(): boolean {
+    const verified = this.verified
+    return this.cliProbe?.held === true && verified !== undefined && verified.epoch === this.signInEpoch &&
+      verified.identity === this.signInAccount && !this.signedOut() && verified.launch === this.authLaunchKey()
+  }
+  /** The last check gave no sign-in but read no sign-out either: a turn may start and run a check of its own (`turnSignIn`). */
+  private recheckable(): boolean {
+    return !this.stopped && !this.settingsError && !this.signedOut() && Boolean(this.binary()) && this.cliProbe?.result.kind === 'error'
+  }
+  /** Signed in as the last check found, read only: a single request neither waits for nor starts a check. */
+  private signedInAsChecked(): boolean {
+    return !this.stopped && !this.settingsError && !this.signedOut() && Boolean(this.binary()) && this.cliProbe?.result.kind === 'signed_in'
   }
   configuredProvider(): ConfiguredProvider | undefined {
     return this.configured()
@@ -1712,17 +1825,23 @@ export class ClaudeSubscriptionProviderService {
     if (this.dependencies.probe) return this.dependencies.probe(env)
     const unreadable: AuthProbe = {
       kind: 'error',
+      failure: 'unreadable',
       message: 'Claude Code did not report its sign-in status. Update the Claude Code CLI and recheck.'
     }
     const subjectBefore = this.accountSubject(env)
     let output: string
+    /** The command failed yet printed something: only a sign-out is taken from it. */
+    let failed: { error: unknown } | undefined
     try {
       output = await this.runClaude(['auth', 'status'], env, signal)
     } catch (error) {
       signal?.throwIfAborted()
+      // A command that was ended or never ran says nothing, whatever it printed: Claude Code can print a status and hang.
+      if (!ordinaryExit(error)) return authCheckFailure(error)
       const stdout = (error as { stdout?: unknown } | undefined)?.stdout
-      if (typeof stdout !== 'string' || !stdout.trim()) return unreadable
+      if (typeof stdout !== 'string' || !stdout.trim()) return authCheckFailure(error)
       output = stdout
+      failed = { error }
     }
     let status: { loggedIn?: unknown; authMethod?: unknown; apiProvider?: unknown; subscriptionType?: unknown }
     try {
@@ -1731,18 +1850,24 @@ export class ClaudeSubscriptionProviderService {
       return unreadable
     }
     if (typeof status?.loggedIn !== 'boolean') return unreadable
+    // `claude auth status` exits non-zero when signed out, and still prints its status.
     if (!status.loggedIn)
       return {
         kind: 'signed_out',
         message: `Claude Code isn't signed in. Run \`${this.signInCommand()}\` in a terminal, then check again.`
       }
+    // Signed in is taken only from a command that succeeded.
+    if (failed) {
+      const named = authCheckFailure(failed.error)
+      return named.failure === 'exit' ? named : { kind: 'error', failure: 'exit', message: 'Claude Code\'s sign-in check failed, so the status it printed was not taken.' }
+    }
     const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
     const method = text(status.authMethod)
     const plan = text(status.subscriptionType)
     const label = plan ? `Claude ${plan[0].toUpperCase()}${plan.slice(1)}` : method && (CLAUDE_AUTH_METHOD_LABELS[method] ?? method)
     const subject = this.accountSubject(env)
     if (subject !== subjectBefore)
-      return { kind: 'error', message: 'The Claude Code sign-in changed during its check. Try again.' }
+      return { kind: 'error', failure: 'changed', message: 'The Claude Code sign-in changed during its check. Try again.' }
     const apiProvider = text(status.apiProvider)
     const credential = claudeCredentialKind({ ...(method ? { authMethod: method } : {}), ...(apiProvider ? { apiProvider } : {}) })
     return { kind: 'signed_in', account: { ...(label ? { label } : {}), ...(subject ? { subject } : {}), credential } }
@@ -1750,7 +1875,9 @@ export class ClaudeSubscriptionProviderService {
   /** The account of the last live sign-in check, when it was signed in and named one. */
   account(): ClaudeAccount | undefined {
     const result = this.cliProbe?.result
-    return result?.kind === 'signed_in' ? result.account : undefined
+    if (result?.kind === 'signed_in') return result.account
+    // A check that gave no answer leaves the account it holds to as last verified, for display and the cache basis.
+    return this.heldReading() ? this.verified?.account : undefined
   }
   /** The account this instance runs as (`claudeAccountSubject`), read without starting Claude Code. */
   accountSubject(env = this.environment()): string | undefined {
@@ -1823,9 +1950,20 @@ export class ClaudeSubscriptionProviderService {
     const name = this.entrypointEnv(this.environment()).CLAUDE_CODE_ENTRYPOINT
     return name !== MOUSSE_CLAUDE_ENTRYPOINT || saved.entrypoint === MOUSSE_CLAUDE_ENTRYPOINT ? { CLAUDE_CODE_ENTRYPOINT: name! } : {}
   }
-  /** The variable that keeps a turn's prompt cache for an hour, when `promptCacheHourOn` says so. */
-  private promptCacheEnv(choice: boolean | undefined, cwd: string | undefined): Record<string, string> {
-    return this.promptCacheHour(cwd, undefined, choice).on ? { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } : {}
+  /**
+   * The variable that sets a turn's prompt cache lifetime: an hour when `promptCacheHourOn` says so. A locked turn loads
+   * none of the user's settings files and starts from an allowlist, so a lifetime the user chose there or in their
+   * environment never reaches it (a bot would write five-minute caches while their threads keep an hour): it carries
+   * that choice as the variable instead, or Mousse's own rule when the choice is not a lifetime Claude Code takes.
+   */
+  private promptCacheEnv(choice: boolean | undefined, cwd: string | undefined, locked = false): Record<string, string> {
+    const state = this.promptCacheHour(cwd, undefined, choice)
+    if (locked && state.userSetting) {
+      const chosen = claudeCacheTtlChoice(this.environment())
+      if (chosen) return { CLAUDE_CODE_PROMPT_CACHE_TTL: chosen }
+      return promptCacheHourOn({ basis: state.basis }, choice) ? { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } : {}
+    }
+    return state.on ? { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } : {}
   }
   /** When each proxy origin's seats were last asked for here, so a proxy that does not list them is not asked every turn. */
   private readonly seatsAsked = new Map<string, number>()
@@ -1863,8 +2001,16 @@ export class ClaudeSubscriptionProviderService {
 
   private async readSignIn(env: NodeJS.ProcessEnv, signal?: AbortSignal, owner = true) {
     const read = ++this.signInRead
+    const startedAt = Date.now()
+    const epochBefore = this.signInEpoch
+    // The account the check runs under: a change while it runs makes the probe's own subject differ, or fails it.
+    const subjectBefore = this.accountSubject(env)
+    // The launch it proves: one changed while it runs (an executable or arguments saved meanwhile) is not proven.
+    const launch = this.authLaunchKey()
     let result = await this.probe(env, signal)
     signal?.throwIfAborted()
+    if (result.kind === 'signed_in' && this.authLaunchKey() !== launch)
+      result = { kind: 'error', failure: 'changed', message: 'The Claude Code launch settings changed during its sign-in check. Try again.' }
     const identity = signInIdentity(result)
     if (owner && !this.stopped) {
       if (read < this.signInObserved) {
@@ -1873,27 +2019,121 @@ export class ClaudeSubscriptionProviderService {
         if (result.kind === 'signed_out') {
           this.signInEpoch += 1
           this.signInAccount = undefined
+          this.verified = undefined
           this.cliProbe = undefined
           this.dropOneShotSpare()
           this.closeLive()
+        } else if (unanswered(result)) {
+          // An older check that gave no answer is its caller's alone: the newer reading stands.
         } else if (!identity || identity !== this.signInAccount) {
-          result = { kind: 'error', message: 'The Claude Code sign-in changed during its check. Try again.' }
+          result = { kind: 'error', failure: 'changed', message: 'The Claude Code sign-in changed during its check. Try again.' }
         }
       } else {
         this.signInObserved = read
+        if (this.holdsVerified(result, env, subjectBefore, epochBefore, launch)) {
+          // No answer, and the account is the one last verified: its live sessions, epoch and account stay. The
+          // reading is still a failure, so no turn or one-shot is admitted on it.
+          this.cliProbe = { at: Date.now(), startedAt, result, launch, held: true }
+          for (const live of this.live.values()) {
+            if (live.meta.hardParts?.[ACCOUNT_PART] !== this.signInAccount) this.closeLiveSession(live.threadId, live)
+          }
+          return { result, identity, epoch: this.signInEpoch }
+        }
         if (identity !== this.signInAccount || result.kind !== 'signed_in') {
           this.signInEpoch += 1
           // A spare one-shot process belongs to the account that started it.
           this.dropOneShotSpare()
         }
         this.signInAccount = identity
-        this.cliProbe = { at: Date.now(), result }
+        const probed = result.kind === 'signed_in' ? result.account?.subject : undefined
+        const subject = probed === undefined || probed === subjectBefore ? subjectBefore : undefined
+        this.cliProbe = { at: Date.now(), startedAt, result, launch, ...(subject ? { subject } : {}) }
+        this.verified = result.kind === 'signed_in' && identity && subject
+          ? { identity, subject, epoch: this.signInEpoch, launch, ...(result.account ? { account: result.account } : {}) }
+          : undefined
         for (const live of this.live.values()) {
           if (!identity || live.meta.hardParts?.[ACCOUNT_PART] !== identity) this.closeLiveSession(live.threadId, live)
         }
       }
     }
     return { result, identity, epoch: this.signInEpoch }
+  }
+  /**
+   * Whether a check that gave no answer (`unanswered`) may keep the last verified account, proven without it: the
+   * same account subject read before and after the check (`claudeAccountSubject`, which names the sign-in, its
+   * credentials, managed settings and route), in the check's environment and in the instance's current one (a turn's
+   * environment was read when it began, and the instance may have newer settings since), the same launch when the check
+   * started and now, and no sign-out, reconnect, stop or account change in Mousse since that verification or during the
+   * check. An account Mousse cannot name, an instance whose sign-in Mousse
+   * holds itself (`Dependencies.probe`), and a sign-in that changed during its check never qualify.
+   */
+  private holdsVerified(result: AuthProbe, env: NodeJS.ProcessEnv, subjectBefore: string | undefined, epochBefore: number, launch: string): boolean {
+    const verified = this.verified
+    if (!unanswered(result) || this.dependencies.probe || !verified || this.signedOut()) return false
+    return epochBefore === this.signInEpoch && verified.epoch === this.signInEpoch && verified.identity === this.signInAccount &&
+      launch === verified.launch && this.authLaunchKey() === verified.launch &&
+      subjectBefore === verified.subject && this.accountSubject(env) === verified.subject && this.accountSubject() === verified.subject
+  }
+  /**
+   * What the instance launches Claude Code with: the program and its launch arguments (`launchTarget`), and the stored
+   * arguments every turn adds (`storedCliArgs`), which can choose another settings file and so another sign-in. Hashed,
+   * so the arguments themselves are kept nowhere.
+   */
+  private authLaunchKey(): string {
+    const launch = this.launchTarget()
+    return launch ? historyKey(JSON.stringify([launch.command, launch.args, storedCliArgs(this.launchSettings())])) : ''
+  }
+  /**
+   * A turn of `threadId` is being set up (`DriverRuntime.warm`, before its workspace and snapshots): its own sign-in
+   * check starts now, so the turn has the answer when it needs it instead of starting `claude auth status` then (a
+   * quarter to a third of a second on every turn). The SDK is loaded too. Never waits and never fails.
+   */
+  warm(threadId?: string): void {
+    if (this.stopped || this.settingsError || this.signedOut() || !this.binary()) return
+    if (!this.dependencies.query) void import('@anthropic-ai/claude-agent-sdk').catch(() => undefined)
+    if (!threadId) return
+    const since = Date.now()
+    // A due check goes through `status`, as the turn's own would, so the two never start a check each.
+    const reading = (this.checkDue() ? this.status() : this.readSignIn(this.environment())).catch(() => undefined)
+    const entry = { since, reading }
+    this.warmReadings.set(threadId, entry)
+    // A turn that never reaches its provider (refused, stopped) leaves its reading behind.
+    setTimeout(() => {
+      if (this.warmReadings.get(threadId) === entry) this.warmReadings.delete(threadId)
+    }, TURN_SIGN_IN_FRESH_MS).unref?.()
+  }
+  /**
+   * The sign-in a turn starts on. Every turn waits for a reading of its own, started after it was asked for (`since`,
+   * or its setup's `warm`) and under `TURN_SIGN_IN_FRESH_MS` old, never one taken for an earlier turn. A turn of the
+   * instance's own account takes the one its setup started, or the check its start ran (`status`), when nothing that
+   * names the account changed since: no other reading since, and the same account subject read now
+   * (`claudeAccountSubject`). Any other turn, a bot's included, reads again.
+   */
+  /** `seen.unanswered`: a check this turn depends on gave no answer, set before its retry starts (a Stop can end that). */
+  private async turnSignIn(threadId: string, since: number, env: NodeJS.ProcessEnv, signal: AbortSignal, owner: boolean, own: boolean, seen: { unanswered: boolean } = { unanswered: false }) {
+    const warmed = this.warmReadings.get(threadId)
+    this.warmReadings.delete(threadId)
+    /** A check that gave no answer is tried once more for the turn: one already taken since it began counts as its first. */
+    let retried = false
+    if (own) {
+      if (warmed) {
+        await warmed.reading
+        signal.throwIfAborted()
+      }
+      const reading = this.cliProbe
+      if (
+        reading?.result.kind === 'signed_in' && reading.subject !== undefined && reading.startedAt >= Math.min(since, warmed?.since ?? since) &&
+        Date.now() - reading.at < TURN_SIGN_IN_FRESH_MS && !this.stopped && !this.signedOut() && this.signInRead === this.signInObserved &&
+        this.signInAccount === signInIdentity(reading.result) && this.accountSubject(env) === reading.subject &&
+        reading.launch === this.authLaunchKey()
+      ) return { result: reading.result, identity: this.signInAccount, epoch: this.signInEpoch }
+      retried = reading !== undefined && unanswered(reading.result) && reading.startedAt >= Math.min(since, warmed?.since ?? since)
+      if (retried) seen.unanswered = true
+    }
+    const signIn = await this.readSignIn(env, signal, owner)
+    if (retried || !unanswered(signIn.result)) return signIn
+    seen.unanswered = true
+    return this.readSignIn(env, signal, owner)
   }
   private probedSubject(env: NodeJS.ProcessEnv, result: Extract<AuthProbe, { kind: 'signed_in' }>): string | undefined {
     return this.dependencies.probe ? this.accountSubject(env) : result.account?.subject
@@ -1909,7 +2149,8 @@ export class ClaudeSubscriptionProviderService {
   private checkDue(): boolean {
     if (this.stopped || this.settingsError || this.signedOut()) return false
     const at = this.cliProbe?.at
-    return at === undefined || Date.now() - at >= CLAUDE_AUTH_STATUS_TTL_MS
+    if (at === undefined) return true
+    return Date.now() - at >= (this.cliProbe?.result.kind === 'error' ? CLAUDE_AUTH_STATUS_RETRY_MS : CLAUDE_AUTH_STATUS_TTL_MS)
   }
   private async refreshStatus(): Promise<void> {
     if (!this.binary() || this.stopped) return
@@ -1963,6 +2204,10 @@ export class ClaudeSubscriptionProviderService {
     if (!probe) return { state: 'error', message: 'Mousse has not checked the Claude sign-in yet.' }
     const checkedAt = new Date(probe.at).toISOString()
     if (probe.result.kind === 'signed_in') return { state: 'connected', checkedAt }
+    // No timer checks again: a new message runs its own check, and Check again runs one now.
+    if (probe.result.kind === 'error' && this.heldReading())
+      return { state: 'error', message: `${probe.result.message} Chats already running on the same account keep going. A new message checks the sign-in again before it is sent; Check again checks now.`, checkedAt }
+    if (unanswered(probe.result)) return { state: 'error', message: `${probe.result.message} A new message checks the sign-in again before it is sent; Check again checks now.`, checkedAt }
     return { state: probe.result.kind, message: probe.result.message, checkedAt }
   }
   /**
@@ -1982,6 +2227,9 @@ export class ClaudeSubscriptionProviderService {
       if (this.stopped) throw new Error('Claude provider is stopped')
       if (this.settingsError) throw new Error(this.settingsError)
       const interaction = session.createAuthCallbacks()
+      // Which program runs here is set where the terminal permission is checked (the entry's path), never from a sign-in
+      // started on another computer.
+      if (!this.binary() && session.remote) throw new Error('Claude Code not found on that computer. Install it there, or set its path in this entry’s settings.')
       if (!this.binary()) {
         checkpoint()
         const binary = await interaction.prompt({
@@ -2002,7 +2250,7 @@ export class ClaudeSubscriptionProviderService {
         const answer = await interaction.prompt({
           type: 'select',
           message:
-            `Claude Code isn't signed in. Run \`${this.signInCommand()}\` in a terminal, then check again. Mousse uses the same sign-in as your terminal.`,
+            `Claude Code isn't signed in. Run \`${this.signInCommand()}\` in a terminal${session.remote ? ' on that computer' : ''}, then check again. Mousse uses the same sign-in as your terminal.`,
           options: [
             { id: 'check', label: 'Check sign-in' },
             { id: 'cancel', label: 'Cancel' }
@@ -2160,11 +2408,14 @@ export class ClaudeSubscriptionProviderService {
     const startup = { servers: mcp.startup, piped: false, stderr }
     // Held until the servers are registered: a start that fails leaves `prompt` unread, for the start that follows.
     const query = await this.createQuery(promptAfter(ready, prompt), options, startup, context.beforeStart)
+    // Where a new process's start goes (`turnBoundary`): its launch, then its start until it has Mousse's tools.
+    turnBoundaryMark(context.threadId, 'processStart')
     try {
       let servers = claudeLiteralServers(mcp.registered, 'input')
       if (Object.keys(servers).length > 0) {
         const { failed } = await registerClaudeMcpServers(query, servers, { timeoutMs: context.timeoutMs, ...(context.signal ? { signal: context.signal } : {}), threadId: context.threadId, explain: () => stderr.said(startup.piped ? 1_000 : 250) })
         if (failed.length > 0) context.leftOut(failed)
+        turnBoundaryMark(context.threadId, 'tools')
       }
       if (Object.keys(mcp.startup).length > 0 && !startup.piped) servers = registerUserServersLater(query, servers, mcp.startup, context.threadId, context.leftOut)
       if (this.stopped) throw new Error('Claude provider is stopped')
@@ -2193,7 +2444,7 @@ export class ClaudeSubscriptionProviderService {
         clearTimeout(timer)
         const target = claudeQueryProcess(query)
         query.close()
-        this.reapClosed(threadId, target)
+        void this.reapClosed(threadId, target)
       }
     })().catch(() => undefined)
     const entry = { query, exited }
@@ -2205,7 +2456,7 @@ export class ClaudeSubscriptionProviderService {
   private closeUnstarted(query: Query, threadId: string): void {
     const target = claudeQueryProcess(query)
     query.close()
-    this.reapClosed(threadId, target)
+    void this.reapClosed(threadId, target)
   }
   /**
    * Gives a kept live process the turn's Mousse credential when it holds another one (a new credential epoch for the
@@ -2600,6 +2851,7 @@ export class ClaudeSubscriptionProviderService {
     this.signInEpoch += 1
     this.signInObserved = this.signInRead + 1
     this.signInAccount = undefined
+    this.verified = undefined
     for (const controller of this.controllers) controller.abort()
     for (const threadId of this.activeThreads) this.questions.dismissAllForThread(threadId)
     for (const session of this.loginSessions) session.abort.abort()
@@ -2643,14 +2895,20 @@ export class ClaudeSubscriptionProviderService {
    * A turn failed (not a stop) after its message reached Claude. `history` is the canonical history as
    * the failed turn left it, which is what the next request will carry unless something is undone first.
    * A turn a usage limit ended also leaves its session resumable, like a stopped one.
+   *
+   * True when the thread's live process holds the turn up to the failure: a request that carries `history` continues it
+   * there (`reusableLive`), with what Claude answered and every tool result.
    */
-  commitFailed(threadId: string, history: string): void {
-    this.recordBoundary(threadId, history)
+  commitFailed(threadId: string, history: string): boolean {
+    const kept = this.recordBoundary(threadId, history)
     this.fingerprintInterruptedSession(threadId, history)
+    return kept
   }
-  private recordBoundary(threadId: string, history: string): void {
+  private recordBoundary(threadId: string, history: string): boolean {
     const live = this.live.get(threadId)
-    if (live && !live.dead && live.meta.pushedFailed === true) live.meta.expectedKey = historyKey(history)
+    if (!live || live.dead || live.meta.pushedFailed !== true) return false
+    live.meta.expectedKey = historyKey(history)
+    return true
   }
   private commitObligations(threadId: string): void {
     const pending = this.liveCommits.get(threadId)
@@ -2698,7 +2956,7 @@ export class ClaudeSubscriptionProviderService {
     const target = live.process()
     live.close(reason)
     if (this.live.get(threadId) === live) this.live.delete(threadId)
-    if (!live.reaped) this.reapClosed(threadId, target)
+    if (!live.reaping) void this.reapClosed(threadId, target)
   }
   /**
    * A bot's warm chat process on `threadId` is closed: its bot was paused or deleted, or its permissions or model changed.
@@ -2712,18 +2970,38 @@ export class ClaudeSubscriptionProviderService {
     return true
   }
 
-  stopThread(threadId: string): 'stopped' | 'not_active' {
-    this.liveCommits.delete(threadId)
+  /** Stops one background task of the thread's process, leaving the process and its other work running. */
+  async stopBackgroundTask(threadId: string, taskId: string): Promise<'stopped' | 'not_active'> {
     const live = this.live.get(threadId)
     if (!live || live.dead) return 'not_active'
+    return (await live.stopTask(taskId)) ? 'stopped' : 'not_active'
+  }
+
+  async stopThreadHelpers(threadId: string, tasks: ReadonlyArray<{ callId: string; taskId?: string }>): Promise<void> {
+    await this.live.get(threadId)?.stopHelpers(tasks)
+  }
+
+  stopThread(threadId: string): 'stopped' | 'not_active' {
+    return this.stopLiveThread(threadId) ? 'stopped' : 'not_active'
+  }
+
+  async stopThreadAndWait(threadId: string): Promise<'stopped' | 'not_active'> {
+    const stopped = this.stopLiveThread(threadId)
+    if (!stopped) return 'not_active'
+    if (!await stopped.reaping) throw new Error('Claude Code process exit could not be confirmed')
+    return 'stopped'
+  }
+
+  private stopLiveThread(threadId: string): { reaping: Promise<boolean> | undefined } | undefined {
+    this.liveCommits.delete(threadId)
+    const live = this.live.get(threadId)
+    if (!live || live.dead) return undefined
     this.questions.dismissAllForThread(threadId)
     // Taken before the close: what the process is, and its handle, for the kill after the grace.
     const target = live.process()
     live.close('closed')
     this.live.delete(threadId)
-    // A session that ended its process with SIGTERM itself has handed it to `reapClosed` already.
-    if (!live.reaped) this.reapClosed(threadId, target)
-    return 'stopped'
+    return { reaping: live.reaping ?? this.reapClosed(threadId, target) }
   }
   /**
    * Issue #417: a closed Claude Code process normally exits at once, ending the commands it runs. The
@@ -2734,24 +3012,29 @@ export class ClaudeSubscriptionProviderService {
    * every process below it, so no command outlives the Stop or cancel; one that cannot be killed is
    * said in the thread, so it does not look stopped while it still runs.
    */
-  private reapClosed(threadId: string, target: ClaudeProcess | undefined): void {
+  private reapClosed(threadId: string, target: ClaudeProcess | undefined): Promise<boolean> | undefined {
     if (target === undefined) return
     const { pid, root } = target
     // The process is known by its handle and the time it was started, so a pid given to another program meanwhile is never killed.
     const reap = this.dependencies.reap ?? ((at: number, known?: SpawnedRoot) => reapProcessTree(at, { graceMs: CLAUDE_STOP_GRACE_MS, ...(known ? { root: known } : {}) }))
     // Tracked until it settles: `stop` waits for every one.
-    const reaping: Promise<void> = reap(pid, root).then(
+    const reaping: Promise<boolean> = reap(pid, root).then(
       (outcome) => {
         if (outcome === 'killed') console.warn('[claude-subscription] Claude Code did not exit after Stop; its processes were killed', { threadId, pid })
         if (outcome === 'survived')
           this.notifyHost(() => this.liveHost?.notice?.(threadId, `Stop could not end Claude Code's process for this chat (process ${pid}). It, or a command it started, may still be running.`))
+        return outcome !== 'survived'
       },
-      (error: unknown) => console.warn('[claude-subscription] could not end a stopped Claude Code process', { threadId, pid, error: error instanceof Error ? error.message : String(error) })
+      (error: unknown) => {
+        console.warn('[claude-subscription] could not end a stopped Claude Code process', { threadId, pid, error: error instanceof Error ? error.message : String(error) })
+        return false
+      }
     ).finally(() => this.reaping.delete(reaping))
     this.reaping.add(reaping)
+    return reaping
   }
   /** Process trees being ended (`reapClosed`). */
-  private readonly reaping = new Set<Promise<void>>()
+  private readonly reaping = new Set<Promise<boolean>>()
   private readonly windowsTrees = new Set<WindowsProviderTree>()
 
   private trackWindowsTree(tree: WindowsProviderTree): void {
@@ -2787,10 +3070,14 @@ export class ClaudeSubscriptionProviderService {
     let excess = this.idleLive().length - cap
     while (excess-- > 0 && this.evictIdleLive()) { /* the oldest is closed */ }
   }
-  /** Closes the least recently used idle process with no background work; false when every one is needed. */
+  /** Closes an idle process with no background work (idle delegated children first, then least recently used); false when every one is needed. */
   private evictIdleLive(): boolean {
     let victim: LiveSession<TurnContext> | undefined
-    for (const live of this.idleLive()) if (!victim || live.lastUsed < victim.lastUsed) victim = live
+    for (const live of this.idleLive()) {
+      const liveDelegated = live.meta.delegated === true
+      const victimDelegated = victim?.meta.delegated === true
+      if (!victim || (liveDelegated !== victimDelegated ? liveDelegated : live.lastUsed < victim.lastUsed)) victim = live
+    }
     if (!victim) return false
     this.closeLiveSession(victim.threadId, victim, 'idle')
     return true
@@ -2828,7 +3115,7 @@ export class ClaudeSubscriptionProviderService {
     resume: string | undefined,
     create: (live: LiveSession<TurnContext>) => Options,
     mcp: Omit<LaunchContext, 'threadId'> & { servers: () => TurnMcp; mousse: McpAttachment | null },
-    bot?: { idleCloseMs: number }
+    retention?: { idleCloseMs?: number; bot?: true; delegated?: true }
   ): Promise<LiveSession<TurnContext> | undefined> {
     const timings = this.liveConfig
     if (!timings) return undefined
@@ -2905,6 +3192,7 @@ export class ClaudeSubscriptionProviderService {
       threadId,
       {
         backgroundWork: (active) => this.notifyHost(() => this.liveHost?.backgroundWork?.(threadId, active)),
+        backgroundTasks: (tasks) => this.notifyHost(() => this.liveHost?.backgroundTasks?.(threadId, tasks)),
         continuationStarted: (run, info) => this.continuationStarted(created, run, info),
         notice: (text) => this.notifyHost(() => this.liveHost?.notice?.(threadId, text)),
         taskEnded: (info) => this.notifyHost(() => this.liveHost?.taskEnded?.(threadId, info)),
@@ -2918,9 +3206,17 @@ export class ClaudeSubscriptionProviderService {
         // Claude's own turn (a background result) ended too: the count of idle processes is checked again.
         idle: () => queueMicrotask(() => this.trimIdleLive())
       },
-      bot ? { ...timings, idleCloseMs: bot.idleCloseMs } : timings
+      retention?.idleCloseMs !== undefined ? { ...timings, idleCloseMs: retention.idleCloseMs } : timings
     )
-    created.meta = { hardParts: key.hard, softKey: key.soft, permissionMode: key.mode, flags: key.flags, entrypoint: key.entrypoint, ...(bot ? { bot: true } : {}) }
+    created.meta = {
+      hardParts: key.hard,
+      softKey: key.soft,
+      permissionMode: key.mode,
+      flags: key.flags,
+      entrypoint: key.entrypoint,
+      ...(retention?.bot ? { bot: true } : {}),
+      ...(retention?.delegated ? { delegated: true } : {})
+    }
     this.live.set(threadId, created)
     try {
       // Before its output is read or a prompt pushed (#358): the SDK takes Claude Code's answer by itself.
@@ -3056,7 +3352,7 @@ export class ClaudeSubscriptionProviderService {
                     // No turn runs (between a warm process's turns): nothing is decided, and nothing runs.
                     if (turn.controller.signal.aborted) return deny('No turn of this bot is running, so this call does not run.')
                     const args = (event.tool_input ?? {}) as Record<string, unknown>
-                    const decided = turn.locked.preToolUse(event.tool_name, args)
+                    const decided = turn.locked.preToolUse(event.tool_name, args, event.tool_use_id)
                     if (!decided.ok) return deny(decided.reason)
                     await turn.editCounter.start(event.tool_use_id, event.tool_name, event.tool_input)
                     const stamped = turn.input.mcp && turn.input.mcpTurnToken && isMousseServerTool(event.tool_name)
@@ -3078,7 +3374,7 @@ export class ClaudeSubscriptionProviderService {
                     }
                   }
                 // A delegated child's policy (no native subagents; read-only for a shared child).
-                const childDenial = event.hook_event_name === 'PreToolUse' ? claudeChildToolDenial(turn.input.child, event.tool_name) : undefined
+                const childDenial = event.hook_event_name === 'PreToolUse' ? claudeChildToolDenial(turn.input.child, event.tool_name, (event.tool_input ?? {}) as Record<string, unknown>) : undefined
                 if (childDenial)
                   return {
                     hookSpecificOutput: {
@@ -3096,7 +3392,7 @@ export class ClaudeSubscriptionProviderService {
                   isMousseServerTool(event.tool_name)
                   ? { updatedInput: { ...(event.tool_input as Record<string, unknown>), [TURN_TOKEN_KEY]: turn.input.mcpTurnToken } }
                   : undefined
-                // Restricted turns route every call through canUseTool so its read-only allowlist holds.
+                // A read-only child's turns route every call through canUseTool so its read-only allowlist holds.
                 // So does every command (and, under Ask, every edit) the thread's permission mode
                 // does not allow without asking: the user's own allow rules must not skip Mousse's
                 // check. Other tools (MCP tools, reads) follow Claude Code's own rules.
@@ -3120,6 +3416,9 @@ export class ClaudeSubscriptionProviderService {
                   // Code saves it in its session file (a read of the secret's own file included).
                   const masked = claudeMaskedToolOutput(event.tool_response, turnOf().input.secretMasker?.())
                   const rewrite = masked === undefined ? {} : { updatedToolOutput: masked }
+                  // A bot's command whose sandbox did not start: what to tell the owner, not a failure of the command.
+                  const sandboxFailed = turnOf().locked?.commandEnded(event.tool_name, event.tool_response)
+                  if (sandboxFailed) return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: sandboxFailed, ...rewrite } }
                   // A bot's file read is framed as data, like its thread and MCP results.
                   if (turnOf().locked && CLAUDE_FILE_TEXT_TOOLS.has(event.tool_name))
                     return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: CLAUDE_BOT_FILE_DATA_NOTE, ...rewrite } }
@@ -3137,8 +3436,11 @@ export class ClaudeSubscriptionProviderService {
                 if (event.hook_event_name === 'PostToolUseFailure') {
                   turnOf().locked?.failed(event.tool_use_id)
                   turnOf().editCounter.failure(event.tool_use_id)
+                  const sandboxFailed = turnOf().locked?.commandEnded(event.tool_name, event.error)
+                  if (sandboxFailed) return { hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: sandboxFailed } }
                 }
                 return {}
+
               }
             ]
           }
@@ -3158,14 +3460,14 @@ export class ClaudeSubscriptionProviderService {
             return { behavior: 'deny', message: 'This call could not be checked against the bot\'s permissions, so it does not run.' }
           }
         }
-        const childDenial = claudeChildToolDenial(input.child, toolName)
+        const childDenial = claudeChildToolDenial(input.child, toolName, args)
         if (childDenial) return { behavior: 'deny', message: childDenial }
         // While a person is asked about the call it does not run: a steer does not wait for it (it answers it).
         const asking = <T>(ask: () => Promise<T>): Promise<T> => {
           input.onToolAwaiting?.(context.toolUseID, true)
           return ask().finally(() => input.onToolAwaiting?.(context.toolUseID, false))
         }
-        // Mousse's own tools are scoped by the run's credential (mode ceiling, caller thread);
+        // Mousse's own tools are scoped by the run's credential (caller thread, read-only child);
         // the server refuses what the run may not do, so they need no extra prompt.
         if (input.mcp && toolName.startsWith(CLAUDE_MOUSSE_TOOL_PREFIX))
           return { behavior: 'allow', updatedInput: args }
@@ -3176,14 +3478,6 @@ export class ClaudeSubscriptionProviderService {
         if (input.mcp && toolName === 'ToolSearch')
           return { behavior: 'allow', updatedInput: args }
         // (A read-only child's own allowlist is `claudeChildToolDenial`, above.)
-        if (
-          turn.planTurn &&
-          !['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'AskUserQuestion'].includes(toolName)
-        )
-          return {
-            behavior: 'deny',
-            message: 'This turn is planning only; edits and shell commands are disabled.'
-          }
         try {
           if (toolName === 'AskUserQuestion') {
             if (input.approvals === 'never') return { behavior: 'deny', message: QUESTIONS_REFUSED_MESSAGE }
@@ -3314,6 +3608,8 @@ export class ClaudeSubscriptionProviderService {
     }
   }
   private async chatTurn(input: ClaudeSubscriptionChatInput, branching: boolean, fresh = false): Promise<string> {
+    /** When this attempt began: a sign-in reading from before it is never this turn's (`turnSignIn`). */
+    const since = Date.now()
     input.signal?.throwIfAborted()
     // The thread's last one-shot query answered but may still be writing its session: it is resumed once it has exited.
     const previousExit = this.oneShotExits.get(input.threadId)
@@ -3344,7 +3640,8 @@ export class ClaudeSubscriptionProviderService {
       if (policy.refuse) throw new AppError({ code: 'claude_settings_conflict', message: policy.refuse, errorInfo: { category: 'unavailable', retryable: false } })
       turnSettings = policy.settings
     }
-    if (!this.configured()) throw new AppError({ code: 'claude_subscription_not_connected', message: this.signInRequiredMessage(), errorInfo: { category: 'unavailable', retryable: false } })
+    // A last check that failed without reading a sign-out leaves the answer to the turn's own check (`turnSignIn`).
+    if (!this.configured() && !this.recheckable()) throw new AppError({ code: 'claude_subscription_not_connected', message: this.signInRequiredMessage(), errorInfo: { category: 'unavailable', retryable: false } })
     // A proxy's seats decide the prompt cache lifetime: a listing older than half an hour is read again first.
     await this.refreshProxySeats(input.locked ? undefined : input.cwd, AbortSignal.timeout(PROXY_SEATS_TURN_WAIT_MS))
     input.signal?.throwIfAborted()
@@ -3365,7 +3662,7 @@ export class ClaudeSubscriptionProviderService {
     // A locked turn's environment is built from nothing (`lockedEnv`), with the instance's key last.
     // The compaction threshold is set over both: Claude Code's own session holds the tool calls and
     // results that fill its context, so only its auto-compact can keep it under the threshold.
-    const compaction = { ...claudeAutoCompactEnv(input.autoCompactTokens), ...this.promptCacheEnv(input.promptCacheHour, locked ? undefined : input.cwd) }
+    const compaction = { ...claudeAutoCompactEnv(input.autoCompactTokens), ...this.promptCacheEnv(input.promptCacheHour, locked ? undefined : input.cwd, Boolean(locked)) }
     // Bot turns start with the platform allowlist. The owner's entry keeps only its sign-in,
     // including one stored in Claude settings, since the turn loads none of those settings.
     const ownerEnv = this.environment()
@@ -3377,8 +3674,20 @@ export class ClaudeSubscriptionProviderService {
     const entrypoint = this.entrypointEnv(baseEnv)
     // A bot turn always defers Mousse's tools behind Claude Code's tool search (the bot's tool catalogue, docs/plans/
     // bot-context.md §15): its tool list stays names only, whatever the size of the list or Claude Code's own default.
-    const turnEnv: NodeJS.ProcessEnv = { ...this.finalEnv({ ...baseEnv, ...compaction, ...entrypoint }), ...(locked ? { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1', ...CLAUDE_BOT_TOOL_SEARCH_ENV } : {}) }
-    // A bot turn's commands (Linux): Claude Code keeps its temporary files in a private folder, and
+    const startEnv = this.finalEnv({ ...baseEnv, ...compaction, ...entrypoint })
+    // A bot turn's commands never see the provider's credentials. Held in Claude Code's sandbox, its subprocess scrub
+    // removes them; otherwise (the sandbox off, or no command runs) the scrub is off, since on Linux it needs
+    // bubblewrap and socat and sandboxes every command itself, and Mousse's command file unsets them (`claudeCommandEnvFile`).
+    // Held, Mousse's command file sets up the tools they run (`claudeHeldCommandEnvFile`), in a folder of Mousse's the
+    // sandbox lets them read only that file of.
+    const heldScratch = locked?.commands.kind === 'held' ? locked.authority.workspace?.scratch : undefined
+    const commandEnv = !locked ? {} : locked.commands.kind === 'held'
+      ? { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1', ...(heldScratch ? claudeHeldCommandEnvFile({ scratch: heldScratch, network: locked.commands.network, folder: join(this.dir, 'bot-commands', 'held') }) : {}) }
+      : claudeCommandEnvFile(startEnv, join(this.dir, 'bot-commands'))
+    const commandsEnv: NodeJS.ProcessEnv = { ...startEnv, ...(locked ? { ...commandEnv, ...CLAUDE_BOT_TOOL_SEARCH_ENV } : {}) }
+    // Held on Linux: the bubblewrap and socat Mousse ships come first on the PATH, where Claude Code looks for them.
+    const turnEnv = locked?.commands.kind === 'held' && process.platform === 'linux' ? withFoldersOnPath(commandsEnv, claudeHelperFolders(commandsEnv)) : commandsEnv
+    // A bot turn's commands (Linux and macOS): Claude Code keeps its temporary files in a private folder, and
     // the shared one, which holds every session's command output, is closed to them (`claudeBotTemp`).
     const botTemp = locked ? claudeBotTemp(locked.authority, turnEnv, locked.cwd) : undefined
     const env = botTemp ? { ...turnEnv, CLAUDE_CODE_TMPDIR: botTemp.dir } : turnEnv
@@ -3386,7 +3695,7 @@ export class ClaudeSubscriptionProviderService {
     // this turn runs with: reading that back never needs the bot's file access.
     // Its commands are refused outright when their sandbox can't close what it must (`claudeCommandsRefusal`).
     const commandsRefused = locked ? claudeCommandsRefusal(locked.authority) : undefined
-    const lockedTurn = locked ? { ...locked, own: claudeOwnStorage(claudeHomeOf(env), locked.cwd), ...(commandsRefused ? { commandsRefused } : {}), ...(botTemp ? { sharedTemp: botTemp.shared } : {}) } : undefined
+    const lockedTurn = locked ? { ...locked, own: claudeOwnStorage(claudeHomeOf(env), locked.cwd), ...(commandsRefused ? { commandsRefused } : {}), ...(botTemp ? { sharedTemp: botTemp.shared, privateTemp: botTemp.dir } : {}), ...('CLAUDE_ENV_FILE' in commandEnv && locked?.commands.kind === 'held' ? { commandFile: commandEnv.CLAUDE_ENV_FILE } : {}) } : undefined
     // This turn's own controller: it gates the turn's permission prompts and hooks and carries its
     // cancellation. A one-shot query also hands it to the SDK; a live query has a lifetime of its own.
     const controller = new AbortController()
@@ -3419,7 +3728,7 @@ export class ClaudeSubscriptionProviderService {
         if (!target?.terminate?.())
           console.warn('[claude] could not signal the Claude Code process of a stopped steer; it ends with its input, and may still read the steer', { threadId: input.threadId, ...(target ? { pid: target.pid } : {}) })
       } else ending.close()
-      this.reapClosed(input.threadId, target)
+      void this.reapClosed(input.threadId, target)
     }
     input.signal?.addEventListener('abort', cancel, { once: true })
     this.readyToCommit.delete(input.threadId)
@@ -3641,12 +3950,10 @@ export class ClaudeSubscriptionProviderService {
       if (live && liveRun) void live.interrupt().catch(() => undefined)
       else if (query) void query.interrupt().catch(() => cancel())
     }
-    const planTurn = input.mode === 'plan'
     const readOnlyChild = input.child?.readOnly === true
-    // Plan turns and read-only children route every call through the hook and canUseTool's
-    // read-only allowlist, in Claude Code's default permission mode: its own plan mode would
-    // inject its planning and ExitPlanMode flow, and a plan turn replies with its plan as a message.
-    const restricted = planTurn || readOnlyChild
+    // A read-only child routes every call through the hook and canUseTool's read-only allowlist, in
+    // Claude Code's default permission mode.
+    const restricted = readOnlyChild
     // Full access needs Claude Code to allow bypassing permissions. The gateway already lowers the
     // mode when the user's settings forbid it; reading them again here keeps a settings edit made
     // since then from ever starting a bypass Claude Code would refuse.
@@ -3657,16 +3964,48 @@ export class ClaudeSubscriptionProviderService {
     const threadMode: ThreadPermissionMode = (requestedMode === 'full' && bypassDisabled) || (requestedMode === 'auto' && claudeAutoModeDisabled(this.environment(), { cwd: input.cwd }))
       ? 'accept_edits'
       : requestedMode
-    const turn: TurnContext = { input, controller, integrations, editCounter, planTurn, restricted, permissionMode: threadMode, ...(lockedTurn ? { locked: new ClaudeLockedGate(lockedTurn, Boolean(input.mcp), () => { if (live?.meta.bot) live.meta.closeAfterTurn = true }) } : {}) }
+    const turn: TurnContext = { input, controller, integrations, editCounter, restricted, permissionMode: threadMode, ...(lockedTurn ? { locked: new ClaudeLockedGate(lockedTurn, Boolean(input.mcp), () => { if (live?.meta.bot) live.meta.closeAfterTurn = true }) } : {}) }
     // The bot's private temporary folder is in use until this turn ends; the last of its turns to end empties it.
     const releaseBotTemp = botTemp ? holdClaudeBotTemp(botTemp.dir) : undefined
     // The folder of the turn's settings file (`claudeLockedSettingsFile`), removed when it ends.
     let lockedSettingsFolder: string | undefined
     try {
       const owner = !locked || locked.ownerEntry === true
-      const signIn = await this.readSignIn(env, controller.signal, owner)
-      if (signIn.result.kind !== 'signed_in')
-        throw new AppError({ code: 'claude_subscription_sign_in_required', message: signIn.result.message, errorInfo: { category: 'unavailable', retryable: false } })
+      /**
+       * A turn whose sign-in check gave no answer ends before anything reaches Claude Code, refused or stopped during the
+       * retry. The saved session holds what it held: its fingerprint goes back and the next turn may continue it. Mousse
+       * keeps the message in the transcript and the adapter reports the boundary it leaves (`commitFailed`,
+       * `commitInterrupted`): the kept process, which never saw it, continues from there, as after a refused change,
+       * only when the history before it is what the process holds. An undo or an edit stays refused.
+       */
+      const keepUnsentBoundary = () => {
+        if (stored && savedHistoryKey !== undefined && this.settings.sessions?.[input.threadId] === stored && stored.historyKey === undefined) {
+          stored.historyKey = savedHistoryKey
+          this.save()
+        }
+        if (input.continuation) return
+        const kept = this.live.get(input.threadId)
+        const historyHeld =
+          (savedHistoryKey !== undefined && savedHistoryKey === historyNow && stored?.sessionId === kept?.sessionId) ||
+          (kept?.meta.expectedKey !== undefined && kept.meta.expectedKey === historyNow)
+        if (kept && !kept.dead && historyHeld) kept.meta.pushedFailed = true
+      }
+      const seen = { unanswered: false }
+      let signIn: Awaited<ReturnType<ClaudeSubscriptionProviderService['turnSignIn']>>
+      try {
+        signIn = await this.turnSignIn(input.threadId, since, env, controller.signal, owner, !locked, seen)
+      } catch (error) {
+        // Stopped during the retry of a check that gave no answer: nothing was sent either.
+        if (seen.unanswered && controller.signal.aborted) keepUnsentBoundary()
+        throw error
+      }
+      if (signIn.result.kind !== 'signed_in') {
+        // A check that gave no answer says what happened, not that the user is signed out.
+        const unconfirmed = unanswered(signIn.result)
+        if (unconfirmed) keepUnsentBoundary()
+        const message = unconfirmed ? `${signIn.result.message} Mousse could not confirm the sign-in, so nothing was sent. Try again in a moment.` : signIn.result.message
+        throw new AppError({ code: 'claude_subscription_sign_in_required', message, errorInfo: { category: 'unavailable', retryable: false } })
+      }
       const turnCredentials = () => locked ? 'locked' : this.turnCredentialKey(input.cwd, turnSettings)
       const credentialKey = turnCredentials()
       const probedSubject = this.probedSubject(env, signIn.result)
@@ -3697,7 +4036,7 @@ export class ClaudeSubscriptionProviderService {
         if (cut) branch = { from: saved.sessionId, at: cut.at, id: randomUUID(), turns: cut.turns, fork: false }
       }
       metrics.beginQuery(resume ?? branch?.from, saved?.usageBaseline)
-      if (locked) turnTimingMark(input.threadId, 'signIn')
+      turnTimingMark(input.threadId, 'signIn')
       controller.signal.throwIfAborted()
       input.signal?.throwIfAborted()
       const chosen = claudeSpeedOf(input.model)
@@ -3802,7 +4141,7 @@ export class ClaudeSubscriptionProviderService {
         this.mcpPolicyNoted.add(input.threadId)
         this.notifyHost(() => this.liveHost?.notice?.(input.threadId, claudeMcpPolicyText(names)))
       }
-      const observe = (message: SDKMessage): void => {
+      const observe = (message: SDKMessage, measure = true): void => {
         turnTimingMark(input.threadId, 'firstFrame')
         if (message.type === 'stream_event' && !message.parent_tool_use_id) {
           if (message.event.type === 'message_start') turnTimingMark(input.threadId, 'messageStart')
@@ -3812,7 +4151,7 @@ export class ClaudeSubscriptionProviderService {
           const left = claudeMcpLeftOut(message, userServers)
           if (left?.length) noteLeftOut(left)
         }
-        frames.observe(message)
+        frames.observe(message, measure)
       }
       const buildOptions = (sdkController: AbortController, turnOf: () => TurnContext, isLive: boolean): Options => {
         // Mousse's instructions first, then the user's own append text.
@@ -3827,7 +4166,7 @@ export class ClaudeSubscriptionProviderService {
           // Claude Code copies the session up to the cut into a new one and leaves the source as it was.
           ...(branch ? { resumeSessionAt: branch.at, forkSession: true, sessionId: branch.id } : {}),
           permissionMode,
-          // Claude Code's own plan tools never reach the model: Mousse's Plan mode is a read-only turn whose reply is the plan.
+          // Claude Code's own plan-mode tools never reach the model: their approval flow would hold the turn.
           disallowedTools: [...CLAUDE_PLAN_TOOLS],
           // A live query can switch to bypass on a later turn even when it starts in ask mode,
           // unless Claude Code's settings forbid bypassing permissions at all.
@@ -3925,7 +4264,11 @@ export class ClaudeSubscriptionProviderService {
           }, {
             servers: turnServers, mousse, timeoutMs: claudeMcpRegistrationMs(env), signal: controller.signal,
             beforeStart: () => assertSignIn('live'), leftOut, policy
-          }, botWarm ? { idleCloseMs: BOT_LIVE_IDLE_CLOSE_MS } : undefined)
+          }, botWarm
+            ? { idleCloseMs: BOT_LIVE_IDLE_CLOSE_MS, bot: true }
+            : input.child
+              ? { idleCloseMs: this.liveConfig?.delegateIdleCloseMs, delegated: true }
+              : undefined)
         } catch (error) {
           // A refused change started nothing: the conversation is as it was, so the next request can resume it.
           // Mousse keeps the refused message in the transcript, so the history the next request carries has
@@ -3970,6 +4313,7 @@ export class ClaudeSubscriptionProviderService {
               try {
                 assertSignIn('live')
                 promptId = live.push(liveRun, userMessage(live.sessionId ?? resume ?? branch?.id ?? ''))
+                turnBoundaryPromptSent(input.threadId, 'prompt')
                 turnTimingMark(input.threadId, 'prompt')
                 break
               } catch (error) {
@@ -4049,6 +4393,7 @@ export class ClaudeSubscriptionProviderService {
         const threadId = input.threadId
         let nextPrompt: AsyncIterable<SDKUserMessage> = (async function* (): AsyncGenerator<SDKUserMessage> {
           assertSignIn('fresh')
+          turnBoundaryPromptSent(threadId, 'prompt')
           turnTimingMark(threadId, 'prompt')
           yield* messages()
         })()
@@ -4066,7 +4411,7 @@ export class ClaudeSubscriptionProviderService {
          * `ONE_SHOT_STOP_DRAIN_MS` passes: a read frame among it (the model may have the steers) accepts them, so they are
          * not handed back to run a second time. Nothing of it is shown; the turn was stopped.
          */
-        const drainCarried = async (output: AsyncIterator<SDKMessage>): Promise<void> => {
+        const drainCarried = async (output: AsyncIterator<SDKMessage>, turnOutput: OneShotTurnOutput): Promise<void> => {
           let timer: ReturnType<typeof setTimeout> | undefined
           const expired = new Promise<'expired'>((resolve) => { timer = setTimeout(() => resolve('expired'), ONE_SHOT_STOP_DRAIN_MS) })
           try {
@@ -4074,7 +4419,7 @@ export class ClaudeSubscriptionProviderService {
               const next = await Promise.race([output.next().catch((): IteratorResult<SDKMessage> => ({ done: true, value: undefined })), expired])
               if (next === 'expired' || next.done) return
               metrics.observe(next.value)
-              if (oneShotPromptRead(next.value, carried.id)) carriedRead()
+              if (turnOutput.take(next.value).some((frame) => oneShotPromptRead(frame, carried!.id))) carriedRead()
             }
           } finally {
             clearTimeout(timer)
@@ -4100,19 +4445,24 @@ export class ClaudeSubscriptionProviderService {
           // Read by hand, not with `for await`: leaving that loop on a Stop would close the SDK's output at once, and
           // the frames the stopped process still writes would never be read (`drainCarried`).
           const output = query[Symbol.asyncIterator]()
+          const turnOutput = new OneShotTurnOutput(carried?.id ?? promptId, Boolean(options.resume))
           try {
             for (;;) {
               const next = await output.next()
               if (next.done) break
               const message = next.value
-              // Read before the frame is shown, so the steer is in place above what the model says after it; and
-              // before a Stop is checked, so a read frame that arrived before the Stop accepts the steer instead of
-              // handing it back. Frames after the Stop are still read for this (`drainCarried`).
-              if (carried && oneShotPromptRead(message, carried.id)) carriedRead()
-              if (controller.signal.aborted) metrics.observe(message)
+              metrics.observe(message)
+              const routed = turnOutput.take(message)
+              // A steer is accepted before showing its answer, even if Stop arrived just after the answer.
+              if (carried && routed.some((frame) => oneShotPromptRead(frame, carried!.id))) carriedRead()
               controller.signal.throwIfAborted()
-              observe(message)
-              if (message.type === 'result') {
+              // A stopped older CLI may never release its buffered reply. A frame from the resumed session
+              // received before Stop is enough to keep that session without showing the frame.
+              if (!frames.sessionId && message.session_id === options.resume && turnOutput.bufferedModelOutput)
+                frames.sessionId = message.session_id
+              // Buffered older-CLI frames are released together with the result that identifies their turn.
+              for (const frame of routed) observe(frame, false)
+              if (message.type === 'result' && routed.includes(message)) {
                 if (
                   (message.subtype !== 'success' || message.is_error || frames.rateLimits.hold) &&
                   !(interruptRequested && steers.length)
@@ -4135,11 +4485,13 @@ export class ClaudeSubscriptionProviderService {
             }
           } catch (error) {
             // Before the steers it carries are handed back: whatever the stopped process wrote before it died is read.
-            if (carried && controller.signal.aborted) await drainCarried(output)
+            if (carried && controller.signal.aborted) await drainCarried(output, turnOutput)
             // The query may end with an error of its own after the interrupt that ended a held turn.
             if (frames.rateLimits.hold && !controller.signal.aborted && !(error instanceof AppError && error.code === 'provider_usage_limit')) throw usageLimitFromWindows(frames.rateLimits)
             // The SDK throws after the error result an interrupt produces; a steer resumes from here.
             if (!(interruptRequested && steers.length) || controller.signal.aborted) throw error
+          } finally {
+            if (carried && turnOutput.bufferedModelOutput) carriedRead()
           }
           // The interrupt that ended a held turn may end the stream without a result.
           if (frames.rateLimits.hold && !success && !controller.signal.aborted) throw usageLimitFromWindows(frames.rateLimits)
@@ -4393,6 +4745,13 @@ function claudeImageBlocks(images: readonly ChatImageAttachment[]): Exclude<SDKU
   }))
 }
 
+/** A one-shot request's user message: plain text, or text plus Claude base64 image blocks when images are attached. */
+function oneShotContent(text: string, images?: readonly ChatImageAttachment[]): SDKUserMessage['message']['content'] {
+  if (!images?.length) return text
+  const blocks = claudeImageBlocks(images)
+  return blocks.length ? [{ type: 'text', text }, ...blocks] : text
+}
+
 /**
  * A steer's message content: its text alone, or its text and its images as blocks. An image Claude does not take is
  * left out with a warning: the text still goes in now, and the transcript keeps the image.
@@ -4421,17 +4780,12 @@ export function steerContent(text: string, images: readonly ChatImageAttachment[
  * when Claude Code sent it to the model but was killed before the model's first frame reached Mousse, when the process
  * did not exit and wrote nothing within `ONE_SHOT_STOP_DRAIN_MS`, or when it could not be signalled at all.
  */
-function oneShotPromptRead(message: unknown, id: string): boolean {
-  if (typeof message !== 'object' || message === null) return false
-  const frame = message as { type?: unknown; command_uuid?: unknown; state?: unknown; subtype?: unknown; is_error?: unknown; message?: { model?: unknown } }
-  if (frame.type === 'command_lifecycle') return frame.command_uuid === id && frame.state === 'completed'
-  if (frame.type === 'stream_event') return true
-  if (frame.type === 'assistant') return frame.message?.model !== SYNTHETIC_MODEL
-  return frame.type === 'result' && frame.subtype === 'success' && frame.is_error !== true
+function oneShotPromptRead(message: SDKMessage, id: string): boolean {
+  const lifecycle = lifecycleOf(message)
+  if (lifecycle) return lifecycle.id === id && lifecycle.state === 'completed'
+  if (mainTurnModelOutput(message)) return true
+  return message.type === 'result' && message.subtype === 'success' && !message.is_error
 }
-
-/** The model Claude Code names on a message it made up itself, with no request to the model. */
-const SYNTHETIC_MODEL = '<synthetic>'
 
 /** The prompt is still unsent, so it can be retried with the transcript in a fresh process. */
 class ClaudeTurnCredentialsChanged extends Error {}

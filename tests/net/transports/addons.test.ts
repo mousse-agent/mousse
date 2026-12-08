@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, writeFile, rm, readFile, readdir, chmod } from 'node:fs/promises'
+import { mkdtemp, writeFile, rm, readFile, readdir, chmod, copyFile } from 'node:fs/promises'
 import { createServer, connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -28,8 +28,33 @@ async function directory() {
   return value
 }
 async function binary(where: string, name: string, code: string) {
-  const file = join(where, name)
-  await writeFile(file, `#!${process.execPath}\n${code}`, { mode: 0o700 })
+  if (process.platform !== 'win32') {
+    const file = join(where, name)
+    await writeFile(file, `#!${process.execPath}\n${code}`, { mode: 0o700 })
+    return file
+  }
+  const file = join(where, `${name}.exe`)
+  const script = join(where, `${name}.preload.cjs`).replaceAll('\\', '/')
+  const noop = join(where, `${name}.noop.cjs`).replaceAll('\\', '/')
+  await writeFile(noop, '')
+  await writeFile(
+    script,
+    `const Module = require('module');\n` +
+      `const origResolve = Module._resolveFilename;\n` +
+      `Module._resolveFilename = function (request, parent, isMain, options) {\n` +
+      `  if (isMain) return ${JSON.stringify(noop)};\n` +
+      `  return origResolve.call(this, request, parent, isMain, options);\n` +
+      `};\n` +
+      `if (process.argv.length > 1) process.argv.splice(1, 1, ${JSON.stringify(name)}, require('path').basename(process.argv[1]));\n` +
+      `${code}\n`
+  )
+  await copyFile(process.execPath, file)
+  const before = process.env.NODE_OPTIONS
+  process.env.NODE_OPTIONS = `--require "${script}"`
+  cleanup.push(async () => {
+    if (before === undefined) delete process.env.NODE_OPTIONS
+    else process.env.NODE_OPTIONS = before
+  })
   return file
 }
 async function until(predicate: () => boolean) {
@@ -764,6 +789,28 @@ describe('cloudflared child supervision', () => {
     await until(() => transport.status().state === 'ready')
     expect(transport.status().routes[0].address).toBe('wss://run1.trycloudflare.com/mousse-net')
   })
+  it('keeps restarting cloudflared across an extended outage exceeding 6 crashes and recovers', async () => {
+    const where = await directory(),
+      counter = join(where, 'counter'),
+      fake = await binary(
+        where,
+        'cloudflared',
+        `if(process.argv.includes('--version')){console.log('test');process.exit(0)}const fs=require('fs');const n=fs.existsSync(${JSON.stringify(counter)})?Number(fs.readFileSync(${JSON.stringify(counter)})):0;fs.writeFileSync(${JSON.stringify(counter)},String(n+1));if(n===0){console.error('https://initial.trycloudflare.com');console.error('Registered tunnel connection');setTimeout(()=>process.exit(1),30)}else if(n<=8){process.exit(1)}else{console.error('https://recovered.trycloudflare.com');console.error('Registered tunnel connection');setInterval(()=>{},1000)}`
+      )
+    const clock = new FakeClock(),
+      transport = new CloudflaredTransport({ mode: 'quick', binary: fake }, where, clock)
+    cleanup.push(() => transport.teardown())
+    await transport.provision()
+    await transport.listen((raw) => raw.destroy())
+    expect(transport.status().routes[0].address).toBe('wss://initial.trycloudflare.com/mousse-net')
+    for (let crash = 1; crash <= 9; crash++) {
+      await vi.waitFor(() => expect(transport.status().state).toBe('degraded'), { timeout: 5_000 })
+      expect(transport.status().state).not.toBe('failed')
+      clock.advance(60_000)
+    }
+    await vi.waitFor(() => expect(transport.status().state).toBe('ready'), { timeout: 5_000 })
+    expect(transport.status().routes[0].address).toBe('wss://recovered.trycloudflare.com/mousse-net')
+  }, 30_000)
   it('stays down when it is torn down while the listener is still being set up', async () => {
     const where = await directory(),
       log = join(where, 'args.json'),

@@ -6,6 +6,8 @@ import { engineLimits } from '../limits'
 import {
   ENGINE_LABELS,
   GRANT_ROLE,
+  isBotLabel,
+  isControlLabel,
   type EngineConnection,
   type EngineRoute,
   type EngineLabel,
@@ -13,11 +15,18 @@ import {
 } from '../session/transport'
 import type { AppChannel, HandleSink, StreamClass } from './appChannel'
 import { ENGINE_FEATURES, type EngineFeature } from '../../../shared/netEngine/local'
+import { THREAD_VIEW_STREAM_METHOD } from '../../../shared/browser/threadView'
 
-/** The class a stream travels in (§3.2): bulk for blobs, staged writes and the large reads, else interactive. */
+/**
+ * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads, a bot's browser pictures
+ * (which the helper counts as bulk whatever it is told), a thread agent's (`THREAD_VIEW_STREAM_METHOD`) and a browser
+ * tab's loopback tunnels (`mousse.tunnel` opened for `loopback`, so a page that loads never holds up a terminal or the
+ * chat), else interactive.
+ */
 export function classOf(label: EngineLabel, method?: string): StreamClass {
-  if (label === 'mousse.blob' || label === 'mousse.put') return 'bulk'
-  if (label === 'mousse.rpc' && method && LARGE.has(method)) return 'bulk'
+  if (label === 'mousse.blob' || label === 'mousse.put' || label === 'mousse.botview') return 'bulk'
+  if (label === 'mousse.tunnel' && method === 'loopback') return 'bulk'
+  if (label === 'mousse.rpc' && method && (LARGE.has(method) || method === THREAD_VIEW_STREAM_METHOD)) return 'bulk'
   return 'interactive'
 }
 const LARGE = new Set(ROUTED_LARGE_READS.map(routedNetMethod))
@@ -195,39 +204,67 @@ class HelperStream implements EngineStream {
   }
 }
 
+/** The places of one pool of a connection: the thread labels', the bot labels' (`isBotLabel`) or the control labels' (`isControlLabel`). */
+class SlotPool {
+  live = 0
+  readonly started = new Set<HelperStream>()
+  readonly waiting: Array<{ stream: HelperStream; start: () => void }> = []
+  constructor(private readonly cap: () => number) {}
+  hasRoom(): boolean {
+    return this.live < this.cap()
+  }
+}
+
 /**
  * Shared stream-slot accounting for one physical helper connection (`STREAMS_PER_CONNECTION` counts both directions
- * together, so a both-ways connection and its reverse view share one slot pool).
+ * together, so a both-ways connection and its reverse view share one slot pool). The bot labels have places of their
+ * own (`botStreamsPerConnection`), as the helper keeps them: a bot open never waits behind thread opens, and a thread
+ * stream never takes a bot place. So does `mousse.hello` (`controlStreamsPerConnection`): it stays open as long as the
+ * connection, and never holds one of the places calls need.
  */
 class ConnectionSlots {
-  private live = 0
-  private readonly started = new Set<HelperStream>()
-  private readonly waiting: Array<{ stream: HelperStream; start: () => void }> = []
+  private readonly app = new SlotPool(() => engineLimits().appStreamsPerConnection)
+  private readonly bot = new SlotPool(() => engineLimits().botStreamsPerConnection)
+  private readonly control = new SlotPool(() => engineLimits().controlStreamsPerConnection)
+  private pool(label: EngineLabel): SlotPool {
+    return isBotLabel(label) ? this.bot : isControlLabel(label) ? this.control : this.app
+  }
 
-  hasRoom(): boolean {
-    return this.live < engineLimits().appStreamsPerConnection
+  hasRoom(label: EngineLabel): boolean {
+    return this.pool(label).hasRoom()
   }
   admit(stream: HelperStream): void {
-    this.started.add(stream)
-    this.live += 1
+    const pool = this.pool(stream.label)
+    pool.started.add(stream)
+    pool.live += 1
   }
   enqueue(stream: HelperStream, start: () => void): void {
-    this.waiting.push({ stream, start })
+    this.pool(stream.label).waiting.push({ stream, start })
+  }
+  /** Takes a stream that still waits for a place out of the line; false when it has a place already or is gone. */
+  withdraw(stream: HelperStream): boolean {
+    const waiting = this.pool(stream.label).waiting
+    const at = waiting.findIndex((entry) => entry.stream === stream)
+    if (at < 0) return false
+    waiting.splice(at, 1)
+    return true
   }
   release(stream: HelperStream): void {
-    if (!this.started.delete(stream)) {
-      const at = this.waiting.findIndex((entry) => entry.stream === stream)
-      if (at >= 0) this.waiting.splice(at, 1)
+    const pool = this.pool(stream.label)
+    if (!pool.started.delete(stream)) {
+      const at = pool.waiting.findIndex((entry) => entry.stream === stream)
+      if (at >= 0) pool.waiting.splice(at, 1)
       return
     }
-    this.live = Math.max(0, this.live - 1)
-    const next = this.waiting.shift()
+    pool.live = Math.max(0, pool.live - 1)
+    const next = pool.waiting.shift()
     next?.start()
   }
   clearWaitingFor(streams: Set<HelperStream>): void {
-    for (let i = this.waiting.length - 1; i >= 0; i -= 1) {
-      if (streams.has(this.waiting[i]!.stream)) this.waiting.splice(i, 1)
-    }
+    for (const pool of [this.app, this.bot, this.control])
+      for (let i = pool.waiting.length - 1; i >= 0; i -= 1) {
+        if (streams.has(pool.waiting[i]!.stream)) pool.waiting.splice(i, 1)
+      }
   }
 }
 
@@ -280,14 +317,26 @@ export class HelperConnection implements EngineConnection {
         })
         .catch((error) => stream.failed(error instanceof NetError ? error.code : 'peer_offline'))
     }
-    if (this.slots.hasRoom()) start()
-    else this.slots.enqueue(stream, start)
+    if (this.slots.hasRoom(label)) start()
+    else {
+      // No place on this side: it waits for one only as long as an open the other side refuses waits for room there
+      // (`refusedStreamWaitMs`), then ends refused, as that one does. A place only a stream of the same caller holds
+      // (a thread's subscription, while the snapshot it serves makes its call) may never come free.
+      const timer = setTimeout(() => {
+        if (this.slots.withdraw(stream)) stream.failed('refused')
+      }, engineLimits().refusedStreamWaitMs)
+      timer.unref?.()
+      this.slots.enqueue(stream, () => {
+        clearTimeout(timer)
+        start()
+      })
+    }
     return stream
   }
 
   /** A stream the other side opened (`stream.incoming`), accepted, with the role of the grant it is served under. */
   incoming(handle: number, label: EngineLabel, cls: StreamClass, role?: string): void {
-    if (!this.open_ || !this.slots.hasRoom()) {
+    if (!this.open_ || !this.slots.hasRoom(label)) {
       this.channel.reset(handle, 'refused')
       return
     }
@@ -371,6 +420,8 @@ export class EngineHelper {
   private readonly trying = new Map<number, Promise<boolean>>()
   /** Connections up for an identity with no pairing here yet, by the helper's number. */
   private readonly unclaimed = new Map<number, Record<string, unknown>>()
+  /** Live outbound connections whose app-level attach failed while the helper still holds them up. */
+  private readonly attachRetries = new Map<number, { timer: ReturnType<typeof setTimeout>; failures: number }>()
   private readonly pausedListeners: Array<(reason: string | undefined) => void> = []
   /** Why networking is paused (a removal not saved yet), while it is. */
   paused?: string
@@ -397,6 +448,8 @@ export class EngineHelper {
       this.unclaimed.clear()
       this.ups.clear()
       this.trying.clear()
+      for (const entry of this.attachRetries.values()) clearTimeout(entry.timer)
+      this.attachRetries.clear()
     })
   }
 
@@ -503,10 +556,12 @@ export class EngineHelper {
     event: Record<string, unknown>,
     direction: 'inbound' | 'outbound',
     grant?: string,
-    settled?: (through: boolean) => void
+    settled?: (through: boolean) => void,
+    retryFailures = 0
   ): HelperConnection | undefined {
     const peer = this.options.peers.byIdentity(String(event.identity))
     if (!peer) return undefined
+    if (direction === 'outbound') this.clearAttachRetry(conn)
     this.reverse.get(conn)?.resetStreams('cancelled')
     const connection = new HelperConnection(
       this.channel,
@@ -522,10 +577,15 @@ export class EngineHelper {
     )
     this.reverse.set(conn, connection)
     void this.options.attach(connection).then(
-      () => settled?.(true),
+      () => {
+        if (direction === 'outbound') this.clearAttachRetry(conn)
+        settled?.(true)
+      },
       () => {
         connection.close('refused')
         settled?.(false)
+        if (direction === 'outbound' && !settled)
+          this.scheduleAttachRetry(conn, String(event.identity), true, retryFailures)
       }
     )
     return connection
@@ -575,6 +635,9 @@ export class EngineHelper {
    * on that computer's own connections end, and none is attached again (`peers.byIdentity(...).uses` is false).
    */
   dropCallBack(identity: string): void {
+    for (const [conn, event] of this.ups) {
+      if (event.identity === identity && event.dir === 'in') this.clearAttachRetry(conn)
+    }
     for (const [conn, connection] of [...this.reverse]) {
       if (connection.direction !== 'outbound' || this.ups.get(conn)?.identity !== identity) continue
       this.reverse.delete(conn)
@@ -631,9 +694,55 @@ export class EngineHelper {
     for (const listener of this.pausedListeners) listener(reason)
   }
 
-  private up(event: Record<string, unknown>): void {
+  private clearAttachRetry(conn: number): void {
+    const entry = this.attachRetries.get(conn)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    this.attachRetries.delete(conn)
+  }
+
+  private scheduleAttachRetry(
+    conn: number,
+    identity: string,
+    reversed: boolean,
+    priorFailures = 0
+  ): void {
+    if (!this.channel.isOpen() || !this.ups.has(conn) || this.attachRetries.has(conn)) return
+    const peer = this.options.peers.byIdentity(identity)
+    if (!peer || peer.uses === false) return
+    const failures = priorFailures + 1
+    const delayMs = Math.min(30_000, 1_000 * 2 ** Math.min(failures - 1, 5))
+    const timer = setTimeout(() => {
+      this.attachRetries.delete(conn)
+      if (!this.channel.isOpen() || !this.ups.has(conn)) return
+      const event = this.ups.get(conn)
+      if (!event || event.identity !== identity) return
+      const current = this.options.peers.byIdentity(identity)
+      if (!current || current.uses === false) return
+      if (reversed) {
+        if (
+          event.dir === 'in' &&
+          event.both === true &&
+          this.connections.get(conn)?.isOpen() &&
+          !this.reverse.get(conn)?.isOpen()
+        )
+          this.attachReverse(conn, event, 'outbound', undefined, undefined, failures)
+      } else if (event.dir === 'out' && !this.unclaimed.has(conn)) {
+        const existing = this.connections.get(conn)
+        if (existing?.isOpen()) return
+        existing?.resetStreams('cancelled')
+        this.connections.delete(conn)
+        this.up(event, failures)
+      }
+    }, delayMs)
+    timer.unref?.()
+    this.attachRetries.set(conn, { timer, failures })
+  }
+
+  private up(event: Record<string, unknown>, retryFailures = 0): void {
     const conn = event.conn as number,
       identity = event.identity as string
+    this.clearAttachRetry(conn)
     const peer = this.options.peers.byIdentity(identity)
     if (!peer) {
       this.unclaimed.set(conn, event)
@@ -664,7 +773,14 @@ export class EngineHelper {
       readRoute(event.route)
     )
     this.connections.set(conn, connection)
-    void this.options.attach(connection).catch(() => connection.close('refused'))
+    void this.options.attach(connection).then(
+      () => this.clearAttachRetry(conn),
+      () => {
+        connection.close('refused')
+        if (direction === 'outbound')
+          this.scheduleAttachRetry(conn, identity, false, retryFailures)
+      }
+    )
   }
 
   private event(event: Record<string, unknown>): void {
@@ -681,6 +797,7 @@ export class EngineHelper {
     }
     if (event.ev === 'conn.down') {
       if (typeof event.conn !== 'number') return
+      this.clearAttachRetry(event.conn)
       this.unclaimed.delete(event.conn)
       this.ups.delete(event.conn)
       this.trying.delete(event.conn)

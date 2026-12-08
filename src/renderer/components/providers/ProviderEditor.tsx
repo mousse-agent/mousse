@@ -8,12 +8,13 @@ import { ProvidersComputerContext } from '../../lib/providersComputer'
 import { confirmNavigation } from '../../services/navigationGuards'
 import { useAppStore } from '../../stores/appStore'
 import { Segmented, SettingsAdvanced, SettingsRow } from '../settings/SettingsRow'
-import { ArgsRow, EnvRow, ExecutableRow, PromptCacheHourRow, SetupRow, TelemetryRow, UpdateChip, type InstanceActions } from './CliSections'
+import { ArgsRow, EnvRow, ExecutableRow, PromptCacheHourRow, RollbackRow, SetupRow, TelemetryRow, UpdateChip, type InstanceActions } from './CliSections'
 import { ProviderInfoSection, agentInfoRows, apiInfoRows } from './ProviderInfo'
 import { VendorSettingsSection } from './VendorSettings'
+import { ModelRouteRows } from './ModelRoute'
 import { ProviderModelsSection, modelsSummary } from './ProviderModelsSection'
 import { EditorSection, RemoveButton, useAsyncAction, useRelativeTime } from './parts'
-import { DownloadedFilesRow, RegistrySourceRow, RemoveWithFilesButton, type RemoveOptions } from './RegistryAgents'
+import { DownloadedFilesRow, RegistrySourceRow, type RemoveOptions } from './RegistryAgents'
 import { DRIVER_INFO, formatVersion, iconIdOf, isManagedSetup, modelsFreshness } from './providerView'
 
 /** Agents whose subscription usage the Subscription usage page shows. */
@@ -44,8 +45,6 @@ export function EditorHeader({
 }) {
   const removal = useAsyncAction()
   const version = formatVersion(snapshot.binary?.version)
-  // An entry with downloaded files asks whether to delete them too; others confirm in place.
-  const downloaded = snapshot.install.downloaded
   return (
     <section className="settings-group prov-editor-section">
       <div className="settings-group-head">
@@ -61,11 +60,7 @@ export function EditorHeader({
           {version && <code className="prov-version">{version}</code>}
           {onRemove && removeLabel && (
             <span title={removeHint}>
-              {downloaded ? (
-                <RemoveWithFilesButton snapshot={snapshot} bytes={downloaded.bytes} label={removeLabel} onRemove={onRemove} />
-              ) : (
-                <RemoveButton label={removeLabel} disabled={removal.busy !== null} onRemove={() => void removal.run('remove', () => onRemove({ deleteFiles: false }))} />
-              )}
+              <RemoveButton label={removeLabel} disabled={removal.busy !== null} onRemove={() => void removal.run('remove', () => onRemove({ deleteFiles: false }))} />
             </span>
           )}
         </div>
@@ -165,11 +160,15 @@ export function AgentEditor({
         update={info.bundled ? undefined : <UpdateChip snapshot={snapshot} operation={operation} actions={actions} />}
       />
       <EditorSection title="Setup">
-        <SetupRow snapshot={snapshot} status={status} operation={operation?.kind === 'update' ? undefined : operation} actions={actions} updateRow={!info.bundled} onOpenUsage={!remote && USAGE_DRIVERS.has(snapshot.driver) ? openUsagePage : undefined} />
+        <SetupRow snapshot={snapshot} status={status} operation={operation?.kind === 'update' || operation?.kind === 'rollback' ? undefined : operation} actions={actions} updateRow={!info.bundled} onOpenUsage={!remote && USAGE_DRIVERS.has(snapshot.driver) ? openUsagePage : undefined} />
+        {!info.bundled && <RollbackRow snapshot={snapshot} operation={operation} actions={actions} />}
+        {/* Codex's model provider comes from the config.toml on the entry's computer, a managed entry's own included. */}
+        <ModelRouteRows snapshot={snapshot} />
         {source && <RegistrySourceRow snapshot={snapshot} source={source} actions={actions} />}
         <DisplayNameRow snapshot={snapshot} onRename={(displayName) => actions.configure({ displayName })} />
       </EditorSection>
-      <ModelsEditorSection snapshot={snapshot} onSave={onSaveModelPrefs} onRefresh={onRefreshModels} reveal={revealModels} />
+      {/* A kind Mousse no longer runs has no models to list or refresh. */}
+      {snapshot.runs.failure !== 'replaced' && <ModelsEditorSection snapshot={snapshot} onSave={onSaveModelPrefs} onRefresh={onRefreshModels} reveal={revealModels} />}
       {/* Advanced: what the user can change, in titled groups; the read-only facts last, in Info. */}
       <SettingsAdvanced>
         {hasBehaviorRows(snapshot) && (
@@ -187,7 +186,8 @@ export function AgentEditor({
             {!managed && <ArgsRow snapshot={snapshot} onSave={(args) => actions.configure({ args })} />}
           </EditorSection>
         )}
-        {!info.bundled && !managed && (
+        {/* A managed Codex takes the entry's variables too (not its arguments, which could undo Mousse's own settings). */}
+        {!info.bundled && (!managed || info.managedTakesEnv) && (
           <EditorSection title="Environment">
             <EnvRow snapshot={snapshot} onSave={(env) => actions.configure({ env })} />
           </EditorSection>

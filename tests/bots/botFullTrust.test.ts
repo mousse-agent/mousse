@@ -30,6 +30,8 @@ beforeEach(async () => {
   f = botFixture()
   await f.bots.reconcileOnStartup()
   botId = (await createBot(f, { name: 'Pip', reply: 'Hello.' })).botId
+  // A bot without Run commands (its commands removed): here only Allow everything, or an Allow, gives them.
+  approve((held) => ({ ...held, tools: held.tools.filter((tool) => tool !== 'shell') }))
 })
 afterEach(() => f.close())
 
@@ -57,6 +59,8 @@ describe('Allow everything', () => {
     expect(f.bots.service.get(botId).fullTrust).toBe(true)
     const trusted = await start(f, await activate('trusted'))
     expect(trusted.prepared.authority.check(command)).toEqual({ ok: true })
+    // Full commands too: a destructive command runs without asking.
+    expect(trusted.prepared.authority.check({ ...command, args: { command: 'rm -rf /' } })).toEqual({ ok: true })
     expect(trusted.prepared.authority.appTools.has('browser_open')).toBe(true)
     expect(trusted.prepared.authority.appTools.has('thread_create')).toBe(true)
     // Off narrows as Remove does: the next run has none of it.
@@ -104,7 +108,7 @@ describe('Allow everything', () => {
     f.bots.setFullTrust(botId, true)
     // A run started by hand asks nobody, waits for nothing and messages no bot (BOT_TURN_KINDS).
     const manual = await start(f, await activate('manual'))
-    for (const tool of ['ask_owner', 'work_wait', 'bot_send', 'work_start']) expect(manual.prepared.authority.appTools.has(tool)).toBe(false)
+    for (const tool of ['question_ask', 'work_wait', 'bot_send', 'work_start']) expect(manual.prepared.authority.appTools.has(tool)).toBe(false)
     await finish(f, manual.payload, 'completed', { text: 'Done.' })
     // A chat turn waits for nothing and starts no subagent.
     await f.bots.service.chatSend({ botId, text: 'Hi', clientRequestId: 'hi' })

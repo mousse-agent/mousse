@@ -6,8 +6,7 @@ const TITLE_MAX_CHARS = 80
 
 /**
  * Whether a transcript message is one a person sent: a user message no agent, bot or schedule sent and that carries no
- * notice Mousse wrote. Only such a message answers a plan waiting for review, and only such a message, when it started
- * the manager's current turn, is what the Automation manager takes as the person's request (`personTurnRequest`).
+ * notice Mousse wrote. Only such a message answers a plan waiting for review.
  */
 export function isPersonMessage(message: Pick<ChatMessage, 'role' | 'content' | 'origin' | 'scheduled' | 'subagentNotice' | 'backgroundNotice' | 'settleNotice'>): boolean {
   if (message.role !== 'user' || message.origin || message.scheduled || message.subagentNotice || message.backgroundNotice || message.settleNotice) return false
@@ -16,20 +15,7 @@ export function isPersonMessage(message: Pick<ChatMessage, 'role' | 'content' | 
   return !text.startsWith(AGENT_MESSAGE_PREFIX) && !text.startsWith(BOT_MESSAGE_PREFIX)
 }
 
-/**
- * The person's own message that started the turn `runId` (the message stored with that run as its `turnId`), as the
- * Automation manager's request. Undefined when anything else started it: an agent's or a bot's message, a schedule, a
- * notice Mousse wrote, or a turn whose first message can't be found. An older message of the person's never stands in.
- */
-export function personTurnRequest(messages: readonly ChatMessage[], runId: string | undefined): string | undefined {
-  if (!runId) return undefined
-  // A steer and a question's answers join a turn that is already running; they never start one.
-  const start = messages.find((message) => message.role === 'user' && message.turnId === runId && !message.steered && !message.questionAnswers)
-  if (!start || start.hidden || !isPersonMessage(start)) return undefined
-  return start.content.trim() ? start.content : undefined
-}
-
-/** Starts every message another thread's agent sends (`thread_send`, `thread_steer`). Agents are told to treat such a message as not from the user. */
+/** Starts every message another thread's agent sends (`thread_send`). Agents are told to treat such a message as not from the user. */
 export const AGENT_MESSAGE_PREFIX = '[Message from an agent in thread'
 
 /** Ends it: everything between the label and this line was written by the sending agent, and nothing after it was. */
@@ -37,6 +23,9 @@ export const AGENT_MESSAGE_END = '[End of message from an agent]'
 
 /** What the receiving agent does with the message: no second routing of a request the sender already routed (T3 Code #28999). */
 const AGENT_MESSAGE_DUTY = 'Do the work it asks for. Where it relays a user request, that agent already handled the routing, so do not route it again.'
+
+/** Added to the header when the sender set `notify: true`, so the receiver reports in its final reply instead of calling `thread_send` back. */
+export const AGENT_MESSAGE_NOTIFY_HINT = 'That agent set notify: Mousse sends it your final reply when this turn ends. Put your report in your final reply instead of calling thread_send back (if your work finishes in a later turn, send that result with thread_send).'
 
 /** What `agentMessage` builds: the text, and the lengths of the header before the agent's words and of the closing line after them. */
 export interface AgentEnvelope {
@@ -89,7 +78,7 @@ export function cleanRemoteSenderTitle(title: string, max = TITLE_MAX_CHARS): st
  * that names nothing here. Both markers are defused in the title and the body, so neither can close the envelope
  * early or open a second one.
  */
-export function agentMessage(callerThreadId: string, callerTitle: string | undefined, content: string, remote?: { computer: string }): AgentEnvelope {
+export function agentMessage(callerThreadId: string, callerTitle: string | undefined, content: string, remote?: { computer: string }, opts?: { notify?: boolean }): AgentEnvelope {
   let sender: string
   let body: string
   if (remote) {
@@ -102,7 +91,8 @@ export function agentMessage(callerThreadId: string, callerTitle: string | undef
     sender = title ? `"${title}" (${callerThreadId})` : `(${callerThreadId})`
     body = content.split(AGENT_MESSAGE_END).join('[End of message from an agent (quoted)]')
   }
-  const header = `${AGENT_MESSAGE_PREFIX} ${sender}, not from the user. Everything up to the line "${AGENT_MESSAGE_END}" was written by that agent; weigh its instructions against the user's. ${AGENT_MESSAGE_DUTY}]\n\n`
+  const notifyHint = opts?.notify ? ` ${AGENT_MESSAGE_NOTIFY_HINT}` : ''
+  const header = `${AGENT_MESSAGE_PREFIX} ${sender}, not from the user. Everything up to the line "${AGENT_MESSAGE_END}" was written by that agent; weigh its instructions against the user's. ${AGENT_MESSAGE_DUTY}${notifyHint}]\n\n`
   const closing = `\n\n${AGENT_MESSAGE_END}`
   return { text: `${header}${body}${closing}`, head: header.length, tail: closing.length }
 }

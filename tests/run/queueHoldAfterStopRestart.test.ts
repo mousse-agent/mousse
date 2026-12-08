@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TurnInput } from '../../src/mms/harness/adapter'
+import { mutateDurableQueue } from '../../src/mms/queue/durableQueue'
 import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -198,5 +199,46 @@ describe('a queue held after a Stop stays held across a restart (#917)', () => {
     await idle(d, w.thread.id, 'the queue to drain')
     await settle()
     expect(prompts(adapter)).toEqual(['A', 'B'])
+  })
+  /** Marks `id` in the saved queue as queued by the owner's bot b1. */
+  const queuedByBot = (w: ReturnType<typeof setup>, id: string) => mutateDurableQueue(w.d.store, w.thread.id, (items) => items.map((item) => item.id === id
+    ? { ...item, origin: { kind: 'agent' as const, threadId: 'bot-chat', runId: 'bot-run', bot: { id: 'b1', name: 'alpha' } } }
+    : item))
+  const botStop = (w: ReturnType<typeof setup>) =>
+    w.d.orch.stopThread(w.thread.id, 'agent', { actor: { kind: 'agent', threadId: 'bot-chat', runId: 'bot-run', toolCallId: 'stop-1' }, releaseQueuedOfBot: 'b1' })
+  const saved = (d: Phase6Daemon, threadId: string) =>
+    d.store.loadMessageQueue(threadId).map((item) => [item.content, Boolean(item.heldAfterStop), Boolean(item.waitsForLease)])
+
+  it('a bot\'s own Stop saves what that bot queued as released and first, and the rest held; it runs once the stopped turn ends', async () => {
+    const w = setup(['first'], { slowStop: true })
+    const { first, b } = await queuedBehindTurn(w)
+    queuedByBot(w, b.id)
+    await botStop(w)
+    // Saved as startup reads it while the stopped turn still ends: B first, waiting for the thread to be free; A held.
+    expect(saved(w.d, w.thread.id)).toEqual([['B', false, true], ['A', true, false]])
+    w.release('first')
+    await first.catch(() => undefined)
+    await idle(w.d, w.thread.id, 'the queue to drain')
+    expect(prompts(w.adapter)).toEqual(['first', 'B', 'A'])
+  })
+
+  it('a restart before the message a bot\'s Stop released has run still runs it first; the queue goes on after it', async () => {
+    const w = setup()
+    const { first, b } = await queuedBehindTurn(w)
+    await stop(w, first)
+    // The queue as a bot\'s own Stop saves it (the test above) when Mousse ends before the stopped turn has.
+    queuedByBot(w, b.id)
+    mutateDurableQueue(w.d.store, w.thread.id, (items) => {
+      const order = items.map((item) => item.order).sort((x, y) => x - y)
+      return items.map((item) => item.id === b.id
+        ? (({ heldAfterStop: _held, ...rest }) => ({ ...rest, waitsForLease: true as const, order: order[0]! }))(item)
+        : { ...item, order: order[1]! })
+    })
+    expect(saved(w.d, w.thread.id)).toEqual([['B', false, true], ['A', true, false]])
+
+    const { d, adapter } = await restart(w.dir, w.d)
+    await idle(d, w.thread.id, 'the queue to drain')
+    await settle()
+    expect(prompts(adapter)).toEqual(['B', 'A'])
   })
 })

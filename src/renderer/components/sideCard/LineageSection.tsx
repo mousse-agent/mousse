@@ -4,7 +4,7 @@ import { isRunningSubagent } from '../../../shared/subagents'
 import { useSubagents } from '../../hooks/useSubagents'
 import { useNativeSubagents } from '../../hooks/useNativeSubagents'
 import { ChevronRight } from '../../lib/icons'
-import { openThread } from '../../lib/openThread'
+import { openSubagentThread } from '../../lib/sideThreadActions'
 import { useProviderSnapshotsStore } from '../../lib/providerSnapshots'
 import { revealSubagent } from '../../stores/chatNavigationStore'
 import { ComputerBadgeView } from '../ComputerBadge'
@@ -233,7 +233,7 @@ export function LineageSection({ threadId }: SideCardSectionContext) {
         inheritedProvider={inheritedProvider}
         open={open}
         onOpenPart={(part, value) => setOpenState({ threadId, parts: { ...open, [part]: value } })}
-        onOpen={(id) => void openThread(id)}
+        onOpen={(id) => void openSubagentThread(id)}
         // The transcript lands the card's turn, opens a folded group around it and opens the card.
         onReveal={revealSubagent}
         onStop={(childThreadId) => void stopThreadNow(childThreadId)}

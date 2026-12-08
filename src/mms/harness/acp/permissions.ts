@@ -134,7 +134,7 @@ export function questionsPrompter(questions: UserQuestionService): PermissionPro
   }
 }
 
-/** The run's approvals policy; a preset that has a launch flag for it (Grok) maps it there. Permission modes decide what is asked. */
+/** The run's approvals policy; a preset that has a launch flag for it maps it there. Permission modes decide what is asked. */
 export type PermissionApprovals = 'ask' | 'grants' | 'never'
 
 /**
@@ -195,6 +195,9 @@ export async function answerPermission(
 function isDescribed(rawInput: unknown): rawInput is Record<string, unknown> {
   return typeof rawInput === 'object' && rawInput !== null && !Array.isArray(rawInput) && Object.keys(rawInput).length > 0
 }
+
+/** A permission request Mousse allows without asking anyone (`AcpPreset.allowsUnasked`); `cwd` is the turn's folder. */
+export type AllowsUnasked = (request: RequestPermissionRequest, cwd: string) => boolean
 
 /** A path the agent may touch: inside the workspace, also after resolving links. */
 export function workspacePath(scope: AcpRequestScope, path: string): string {

@@ -27,7 +27,6 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   document.body.innerHTML = ''
-  useAppStore.setState({ hidePermissionsWhileRunning: true })
 })
 
 const opus: LlmModelOption = { id: 'opus', label: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'], defaultEffort: 'medium', thinkingOff: false }
@@ -42,7 +41,7 @@ function provider(models: LlmModelOption[], autoPermissionMode = true, label = '
   return { id, label, models, caps: { toolControl: 'exact', autoPermissionMode, contextUsage: 'none' } as ProviderWithStatus['caps'] }
 }
 
-function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
+function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; instanceId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; permissionDisabled?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
   const onModelMenuOpenChange = vi.fn()
   const onModelSelect = vi.fn()
   const onPermission = vi.fn()
@@ -51,6 +50,7 @@ function render(options: { models?: LlmModelOption[]; modelId?: string; provider
     run: {
       providers: options.providers ?? [provider(options.models ?? [opus, sonnet, plain], options.auto ?? true, options.agent)],
       selectedProviderId: options.providerId ?? 'claude-subscription',
+      ...(options.instanceId ? { selectedInstanceId: options.instanceId } : {}),
       selectedModelId: options.modelId ?? 'opus:high',
       modelMenuOpen: options.open ?? true,
       onModelMenuOpenChange,
@@ -62,7 +62,7 @@ function render(options: { models?: LlmModelOption[]; modelId?: string; provider
       onContextOpenChange: vi.fn()
     },
     onAttachClick: vi.fn(),
-    ...(options.permission === false ? {} : { permission: { mode: options.mode ?? 'accept_edits', ...(options.ceiling ? { ceiling: options.ceiling, ceilingReason: 'This computer allows up to Auto-accept edits.' } : {}), onSelect: onPermission } })
+    ...(options.permission === false ? {} : { permission: { mode: options.mode ?? 'accept_edits', disabled: options.permissionDisabled, ...(options.ceiling ? { ceiling: options.ceiling, ceilingReason: 'This computer allows up to Auto-accept edits.' } : {}), onSelect: onPermission } })
   }
   act(() => root.render(createElement(ComposerFooter, props)))
   return { onModelMenuOpenChange, onModelSelect, onPermission }
@@ -280,10 +280,9 @@ describe('composer model picker', () => {
 
     act(() => root.unmount())
     root = createRoot(host)
-    // A model without Ultracode hides the toggle while keeping the footer bar steady when another listed model has it.
+    // A selected model with neither speeds nor Ultracode leaves no footer bar, even when another listed model has Ultracode.
     render({ models: [fastOpusStandard, sonnet], modelId: 'sonnet:high' })
-    expect(footer()).not.toBeNull()
-    expect(ultracodeButton()).toBeNull()
+    expect(footer()).toBeNull()
 
     act(() => root.unmount())
     root = createRoot(host)
@@ -306,12 +305,32 @@ describe('composer model picker', () => {
     await hover('Fast 1')
     expect(columnModel()).toBe('Opus 5.5')
     expect(checkedLevel()).toBe('High')
-    // Fast 1 has two speeds and Opus one: the footer stays empty for Opus.
-    expect(footer()).not.toBeNull()
+    // Fast 1 has two speeds but the selected Opus has one: the footer holds only Opus's Ultracode toggle.
     expect(speeds()).toHaveLength(0)
+    expect([...footer()!.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Ultracode'])
     act(() => level('Extra high').click())
     expect(onModelSelect).toHaveBeenCalledTimes(1)
     expect(onModelSelect).toHaveBeenCalledWith('claude-subscription', 'opus:xhigh', undefined)
+  })
+
+  it('shows the provider logo on every row, and the upstream source after the model name', () => {
+    const rowIcons = () => [...document.querySelectorAll('.model-picker-row')].map((row) => Boolean(row.querySelector('.model-picker-row-icon')?.firstElementChild))
+    const upstreams = () => [...document.querySelectorAll('.model-picker-row')].map((row) => row.querySelector('.model-picker-row-upstream')?.textContent ?? null)
+    // One single-source provider: logo on each row, no upstream label.
+    render({ models: [opus, sonnet] })
+    expect(rowIcons()).toEqual([true, true])
+    expect(upstreams()).toEqual([null, null])
+    act(() => root.unmount())
+    root = createRoot(host)
+    // A provider routing to many sources names each row's source, so the same model from two can be told apart.
+    const routed = [
+      { id: 'opencode-go/deepseek-v4-flash', label: 'DeepSeek V4 Flash (Go)' },
+      { id: 'opencode/deepseek-v4-flash', label: 'DeepSeek V4 Flash' },
+      { id: 'openai/o3', label: 'o3' }
+    ]
+    render({ providers: [provider(routed, false, 'OpenCode', 'opencode')], providerId: 'opencode', modelId: 'openai/o3' })
+    expect(rowIcons().every(Boolean)).toBe(true)
+    expect(upstreams()).toEqual(['opencode-go', 'opencode', 'openai'])
   })
 
   // Starting from Opus at Low, a level every model below offers: it never carries over.
@@ -482,6 +501,25 @@ describe('composer model picker', () => {
     expect(rule).toContain('var(--model-picker-run-rows, 0) * 28px')
   })
 
+  it('shows the same instance badge on the model button as in the picker when two accounts share a logo', () => {
+    const neon: LlmModelOption = { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' }
+    const providers: ProviderWithStatus[] = [
+      { ...provider([neon], false, 'Antigravity', 'antigravity'), instanceId: 'antigravity' },
+      { ...provider([neon], false, 'Antigravity Work', 'antigravity:work'), instanceId: 'antigravity:work' }
+    ]
+
+    render({ providers, providerId: 'antigravity:work', instanceId: 'antigravity:work', modelId: 'gemini-4-neon:high', open: false })
+    expect(modelButton().querySelector('[data-provider-icon="antigravity"]')).not.toBeNull()
+    expect(modelButton().querySelector('.provider-icon-badge')?.textContent).toBe('W')
+    expect(modelButton().getAttribute('title')).toContain('Antigravity Work')
+    expect(modelButton().getAttribute('aria-label')).toContain('Antigravity Work')
+
+    render({ providers, providerId: 'antigravity', instanceId: 'antigravity', modelId: 'gemini-4-neon:high', open: false })
+    expect(modelButton().querySelector('[data-provider-icon="antigravity"]')).not.toBeNull()
+    expect(modelButton().querySelector('.provider-icon-badge')).toBeNull()
+    expect(modelButton().getAttribute('title')).toBe('Model: Gemini 4 Neon High')
+  })
+
   it('has no footer for a model without speeds, and never a permission control inside the picker', () => {
     render({ models: [plain], modelId: 'plain' })
     expect(modelButton().querySelector('.composer-model-btn-level')).toBeNull()
@@ -576,7 +614,7 @@ describe('composer model picker', () => {
     const visibleAtFocus: boolean[] = []
     const spy = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
       const menu = this.closest<HTMLElement>('.composer-permission-menu')
-      if (menu) visibleAtFocus.push(menu.style.visibility === 'visible')
+      if (menu) visibleAtFocus.push(menu.style.visibility !== 'hidden')
       focus.call(this, options)
     })
     act(() => { permissionButton().dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
@@ -630,11 +668,16 @@ describe('composer model picker', () => {
     expect(permissionMenu()).toBeNull()
   })
 
-  it('opens the permission menu above the composer, not over the draft', () => {
+  it('pins the permission menu just above its chip, left-aligned to it, as the model picker sits above its button', () => {
+    // The composer (top 500) has room above it, but the menu still sits by the chip that opened it.
     asComposer()
     render({ open: false })
+    permissionButton().getBoundingClientRect = () => ({ x: 12, y: 560, top: 560, left: 12, right: 38, bottom: 586, width: 26, height: 26, toJSON: () => ({}) })
     openPermissions()
-    expect(permissionMenu()!.style.getPropertyValue('--floating-anchor-width')).toBe('640px')
+    const menu = permissionMenu()!
+    expect(menu.style.left).toBe('12px')
+    expect(menu.style.bottom).toBe(`${window.innerHeight - 560 + 6}px`)
+    expect(menu.style.top).toBe('')
   })
 
   it('hides Auto on an agent without an auto mode and shows a thread set to Auto as Auto-accept edits', () => {
@@ -674,33 +717,19 @@ describe('composer model picker', () => {
     expect(host.querySelector('.composer-permission-chip')).toBeNull()
   })
 
-  it('hides the permission chip and closes its menu while running or stoppable, then shows it again when idle', () => {
+  it('keeps the permission button in place and closes its menu while the first message starts', () => {
     render({ mode: 'ask', open: false })
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
+    const chip = permissionButton()
     openPermissions()
     expect(permissionMenu()).not.toBeNull()
 
-    // Running: chip and open menu go away; the model button stays.
-    render({ mode: 'ask', open: false, footer: { loading: true } })
-    expect(host.querySelector('.composer-permission-chip')).toBeNull()
+    render({ mode: 'ask', open: false, permissionDisabled: true })
+    expect(permissionButton()).toBe(chip)
+    expect(chip.disabled).toBe(true)
     expect(permissionMenu()).toBeNull()
-    expect(modelButton()).not.toBeNull()
 
-    // Waiting on an approval or question (stoppable without loading): still hidden.
-    render({ mode: 'ask', open: false, footer: { loading: false, stoppable: true } })
-    expect(host.querySelector('.composer-permission-chip')).toBeNull()
-
-    // Turning the Labs toggle off shows the chip even while running or stoppable.
-    act(() => useAppStore.setState({ hidePermissionsWhileRunning: false }))
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
     render({ mode: 'ask', open: false, footer: { loading: true } })
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
-
-    // Turning it back on hides the chip again until the run stops or finishes.
-    act(() => useAppStore.setState({ hidePermissionsWhileRunning: true }))
-    expect(host.querySelector('.composer-permission-chip')).toBeNull()
-    render({ mode: 'ask', open: false, footer: { loading: false, stoppable: false } })
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
+    expect(chip.disabled).toBe(false)
     expect(permissionMenu()).toBeNull()
   })
 })

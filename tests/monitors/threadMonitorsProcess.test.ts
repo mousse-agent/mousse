@@ -2,10 +2,11 @@
  * Thread monitors with real scripts (issue #1605): what a real shell prints reaches the notice, and stopping a thread
  * kills the monitor's whole process tree, a child it started included.
  */
+import http from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ThreadMonitors } from '../../src/mms/monitors/ThreadMonitors'
 import type { MonitorEventPayload } from '../../src/mms/run/types'
 
@@ -58,6 +59,18 @@ describe('thread monitors with real scripts', () => {
     expect(background[0]!.end).toEqual({ reason: 'exit', code: 2 })
     expect(background[0]!.tail).toContain('compiled')
     expect(background[0]!.tail).toContain('1 test failed')
+  })
+
+  it('gives the WebSocket handshake one minute to open', () => {
+    const { monitors } = start()
+    const request = vi.spyOn(http, 'request')
+    try {
+      const monitor = monitors.startMonitor({ threadId: 't1', description: 'feed', url: 'ws://127.0.0.1:1' })
+      expect(request).toHaveBeenCalledWith(expect.objectContaining({ timeout: 60_000 }))
+      monitors.stop('t1', monitor.id)
+    } finally {
+      request.mockRestore()
+    }
   })
 
   it('stopping the thread kills the script and the process it started', async () => {

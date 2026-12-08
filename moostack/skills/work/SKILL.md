@@ -1,6 +1,6 @@
 ---
 name: work
-description: Start or resume authorized implementation or local testing in this repository. Keep experiments local and coordinate meaningful changes intended for the shared codebase. Excludes discussion, planning, review, and diagnosis without a request to implement.
+description: ALWAYS load before editing files, creating a branch, committing, verifying, or opening a PR in the Mousse repository (bug fixes, features, refactors, docs, resumed work, or local PR testing) — even when debug, mousse-ui, or test-the-claim is loaded. Skip only for read-only discussion, planning, review, or diagnosis.
 ---
 
 # Work
@@ -54,8 +54,9 @@ This is the only place the pre-PR test rule lives. Run on the commit you will pu
 - Find the files with `rg -l <module> tests`, plus the files that mention the copy, class, default or list entry you changed (`rg` in `tests/`). When none covers the change, say so in Verification instead of running something broader.
 - Never use `npm run test:branch` or `test:related` as the check: a change to main, preload, CLI or build inputs selects most of the suite. `npm test` only for tier 5 changes that span multiple modules.
 - The script prints a pass/fail summary with the command it ran for each check, plus the first failures, and records the commit, the working-tree fingerprint, the commands and the results in `.task-notes.json`. Checkpoints, the PR, the merge and session end reuse that record only while `task-notes.mjs show` calls it current; any edit, even with the same commit, makes it not verified. After a later code change, rerun only the tests it affects.
-- A failure is fixed, or the work stays on its pushed branch without a PR with the failing tests reported. One you think is unrelated still blocks the PR until shown to fail on the default branch too; the PR then names it. Show that once per task and record it (`task-notes.mjs set knownFailures "<file>: <how it fails>"`); later runs skip a failure that `task-notes.mjs get knownFailures` already lists instead of looking into it again.
+- A failure is fixed, or the work stays on its pushed branch without a PR with the failing tests reported. One you think is unrelated still blocks the PR until shown to fail on the default branch too; the PR then names it. Once shown, add it to `tests/known-failures.json` in the same PR, with the file, the test's name, how it fails and an issue number (open the issue if none exists). `verify.mjs` then reports it as known and passes, for this task and every one after it, so nobody proves it again. It also says when a listed test passes again: remove the entry then. Never list a failure you have not seen fail on the default branch; "Known failures" in `docs/testing.md` has the format.
 - Documentation-only changes need diff and consistency review, not application tests. Hosted CI runs only basic checks; the local run is the real gate. Once the checks pass, do not broaden or repeat testing without a new change, a failure, or a concrete unresolved concern.
+- When the tests are what is slowing the task (a test that fails some runs, a file that takes minutes, dozens of tests asserting one thing), read [test-trouble](test-trouble.md). Small test problems are fixed in this PR; larger ones go to a separate task so this one keeps moving.
 - Before writing or changing tests, read [test-the-claim](../test-the-claim/SKILL.md). To launch the app for a direct check, read [run-the-app](run-the-app.md).
 
 ## Write it up and hand off

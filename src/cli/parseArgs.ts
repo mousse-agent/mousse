@@ -45,7 +45,7 @@ const COMMANDS = new Set([
   'workspace', 'publish', 'undo', 'revert-code', 'redo', 'fork', 'operation',
   'relay', 'net', 'net-engine', 'bridge', 'spaces', 'bots', 'login', 'logout', 'control',
   'connections', 'workflow', 'workflows', 'chat', 'browser', 'engine', 'approvals', 'storage',
-  'diagnostics'
+  'diagnostics', 'update'
 ])
 
 // These switches never consume a following workflow name or run ID.

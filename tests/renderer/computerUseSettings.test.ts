@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
- * Settings → Computer use: says whether Cua Driver is installed (with its version), installs it on a click, lets the
- * person choose a driver file or go back to finding it, and switches agents' computer use, saving the whole setting.
+ * Settings → Computer use: says whether Cua Driver is installed (with its version), installs it on a click (which also
+ * turns agents' computer use on once the driver runs), lets the person choose a driver file or go back to finding it,
+ * and switches agents' computer use, saving the whole setting.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -58,6 +59,18 @@ describe('Settings → Computer use', () => {
     expect(button('Install')).toBeUndefined()
   })
 
+  it.each([
+    ['runs', found, true],
+    ['failed', { ...found, error: 'The installer failed: network down' }, false]
+  ] as const)('turns "Agents can use this computer" on when the driver Install put there %s', async (_name, afterInstall, turnsOn) => {
+    bridge(missing, afterInstall)
+    const base = getDefaultSettings()
+    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, computerUse: false } })
+    await click(button('Install'))
+    if (turnsOn) expect(onUpdate).toHaveBeenCalledExactlyOnceWith({ agentAccess: expect.objectContaining({ computerUse: true }) })
+    else expect(onUpdate).not.toHaveBeenCalled()
+  })
+
   it('looks again on Check again', async () => {
     const request = bridge(found, found)
     await show()
@@ -69,9 +82,9 @@ describe('Settings → Computer use', () => {
   it('saves a chosen driver file, and Automatic clears it, keeping the rest of the setting', async () => {
     bridge(found, found, '/opt/cua-driver')
     const base = getDefaultSettings()
-    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, answerApprovals: true } })
+    const onUpdate = await show(base)
     await click(button('Choose…'))
-    expect(onUpdate).toHaveBeenLastCalledWith({ agentAccess: expect.objectContaining({ computerDriver: '/opt/cua-driver', answerApprovals: true, computerUse: true }) })
+    expect(onUpdate).toHaveBeenLastCalledWith({ agentAccess: expect.objectContaining({ computerDriver: '/opt/cua-driver', computerUse: true }) })
     const onClear = await show({ ...base, agentAccess: { ...base.agentAccess, computerDriver: '/opt/cua-driver' } })
     await click(button('Automatic'))
     expect(onClear).toHaveBeenLastCalledWith({ agentAccess: expect.objectContaining({ computerDriver: '' }) })
@@ -80,10 +93,10 @@ describe('Settings → Computer use', () => {
   it('switches agents off, keeping the rest of the setting', async () => {
     bridge(found, found)
     const base = getDefaultSettings()
-    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, remoteSubagents: true } })
+    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, computerDriver: '/opt/cua-driver' } })
     const toggle = host.querySelector<HTMLElement>('[role="switch"]#computer-agents')
     expect(toggle?.getAttribute('aria-checked')).toBe('true')
     await click(toggle!)
-    expect(onUpdate).toHaveBeenCalledWith({ agentAccess: expect.objectContaining({ computerUse: false, remoteSubagents: true }) })
+    expect(onUpdate).toHaveBeenCalledWith({ agentAccess: expect.objectContaining({ computerUse: false, computerDriver: '/opt/cua-driver' }) })
   })
 })

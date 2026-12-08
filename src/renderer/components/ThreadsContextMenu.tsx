@@ -5,14 +5,12 @@ import {
   ArchiveRegular,
   ArrowSyncRegular,
   ChevronRight,
-  Code2,
   Copy,
   DeleteRegular,
   EditRegular,
   Eye,
   EyeOff,
-  Folder,
-  FolderOpen,
+  Settings,
   FolderSearch,
   GitBranch,
   GitPullRequest,
@@ -20,9 +18,16 @@ import {
   MessageSquarePlus,
   PinOffRegular,
   PinRegular,
-  RotateCcw,
   ShieldCheck,
-  Clock
+  Clock,
+  Bell,
+  BellOff,
+  Info,
+  Lock,
+  Mail,
+  MailOpen,
+  Pause,
+  Play
 } from '../lib/icons'
 import { EXPIRY_PRESETS } from '../../shared/threadExpiry'
 import { FloatingPortal, FLOATING_LAYER_Z_INDEX } from '../lib/floatingLayer'
@@ -43,7 +48,7 @@ export interface ThreadsContextMenuTarget {
   path?: string
   /** Threads only: when it archives itself (`Thread.expiresAt`). */
   expiresAt?: string
-  /** Threads only: its expiry can be set here (a thread of this computer that is not a subagent). */
+  /** Threads only: its expiry can be set here (any thread that is not a subagent, wherever it runs). */
   canExpire?: boolean
   /** Threads only: at expiry a running turn is stopped (`Thread.expiryStopsRun`); kept when the time changes. */
   expiryStopsRun?: boolean
@@ -65,18 +70,18 @@ interface ThreadsContextMenuProps {
   onPin: () => void
   onArchive: () => void
   onRegenerateTitle: () => void
+  regeneratingTitle?: boolean
   onRename: () => void
   onRemove: () => void
-  /** Projects of this computer only: point the project at another folder. */
-  onChangeFolder?: () => void
+  /** Projects only: open settings for the project and its checkouts. */
+  onProjectSettings?: () => void
   /** Projects only: record the repository's own Git filters as the user's again. */
   onTrustGitSettings?: () => void
   /** Projects only: start a thread in the project. */
   onNewThread?: () => void
   /** Projects only: start a thread from one of the project's pull requests. */
   onNewThreadFromPullRequest?: () => void
-  /** Projects of this computer only: the editor the folder opens in, and the file manager. */
-  openInEditor?: ProjectOpener
+  /** Projects of this computer only: the file manager. */
   reveal?: ProjectOpener
   /** Projects only: copy the folder's path. */
   onCopyPath?: () => void
@@ -86,12 +91,6 @@ interface ThreadsContextMenuProps {
   onSetExpiry?: (ms: number | null) => void
   /** Archived threads only: delete every archived thread of this computer, after a confirmation. */
   onDeleteAllArchived?: () => void
-  /** Projects of this computer only: choose an image file as the project's icon. */
-  onChangeIcon?: () => void
-  /** Set when the project has a chosen icon or icons off: go back to the icon found in its folder. */
-  onResetIcon?: () => void
-  /** Set when the project shows an image icon: show the folder glyph instead. */
-  onUseFolderIcon?: () => void
   /** Projects with bot threads in the sidebar: hide them all (`Thread.hidden`). */
   onHideBotThreads?: () => void
   /** Threads a bot started: hide this one from the sidebar (`Thread.hidden`). */
@@ -185,21 +184,18 @@ export function ThreadsContextMenu({
   onPin,
   onArchive,
   onRegenerateTitle,
+  regeneratingTitle,
   onRename,
   onRemove,
-  onChangeFolder,
+  onProjectSettings,
   onTrustGitSettings,
   onNewThread,
   onNewThreadFromPullRequest,
-  openInEditor,
   reveal,
   onCopyPath,
   onCopyReference,
   onSetExpiry,
   onDeleteAllArchived,
-  onChangeIcon,
-  onResetIcon,
-  onUseFolderIcon,
   onHideBotThreads,
   onHideThread
 }: ThreadsContextMenuProps) {
@@ -208,31 +204,21 @@ export function ThreadsContextMenu({
       {target.type === 'project' && target.computerName && (
         <div className="threads-context-menu-label" role="presentation">On {target.computerName}</div>
       )}
-      {target.type === 'project' && (onNewThread || onNewThreadFromPullRequest) && (
-        <>
-          {onNewThread && (
-            <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onNewThread}>
-              <MessageSquarePlus />
-              <span>New thread</span>
-            </button>
-          )}
-          {onNewThreadFromPullRequest && (
-            <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onNewThreadFromPullRequest}>
-              <GitPullRequest />
-              <span>New thread from a pull request</span>
-            </button>
-          )}
-          <Separator />
-        </>
+      {target.type === 'project' && onNewThread && (
+        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onNewThread}>
+          <MessageSquarePlus />
+          <span>New thread</span>
+        </button>
       )}
-      {target.type === 'project' && (openInEditor || reveal || onCopyPath) && (
+      {!target.archived && (
+        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onPin}>
+          {target.pinned ? <PinOffRegular /> : <PinRegular />}
+          <span>{target.pinned ? 'Unpin' : 'Pin'}</span>
+        </button>
+      )}
+      {target.type === 'project' && (reveal || onCopyPath) && (
         <>
-          {openInEditor && (
-            <button type="button" className="threads-context-menu-item" role="menuitem" onClick={openInEditor.onSelect}>
-              <Code2 />
-              <span>{openInEditor.label}</span>
-            </button>
-          )}
+          {(onNewThread || !target.archived) && <Separator />}
           {reveal && (
             <button type="button" className="threads-context-menu-item" role="menuitem" onClick={reveal.onSelect}>
               <FolderSearch />
@@ -245,14 +231,7 @@ export function ThreadsContextMenu({
               <span>Copy path</span>
             </button>
           )}
-          <Separator />
         </>
-      )}
-      {!target.archived && (
-        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onPin}>
-          {target.pinned ? <PinOffRegular /> : <PinRegular />}
-          <span>{target.pinned ? 'Unpin' : 'Pin'}</span>
-        </button>
       )}
       {target.type === 'thread' && (
         <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onArchive}>
@@ -267,49 +246,28 @@ export function ThreadsContextMenu({
         </button>
       )}
       {target.type === 'thread' && (
-        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onRegenerateTitle}>
+        <button
+          type="button"
+          className="threads-context-menu-item"
+          role="menuitem"
+          aria-disabled={regeneratingTitle || undefined}
+          title={regeneratingTitle ? 'Regenerating title' : undefined}
+          onClick={regeneratingTitle ? undefined : onRegenerateTitle}
+        >
           <ArrowSyncRegular />
           <span>Regenerate title</span>
         </button>
       )}
-      <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onRename}>
-        <EditRegular />
-        <span>Rename</span>
-      </button>
-      {target.type === 'project' && onChangeFolder && (
-        <button type="button" className="threads-context-menu-item" role="menuitem" title={target.path} onClick={onChangeFolder}>
-          <FolderOpen />
-          <span>Change folder…</span>
+      {target.type === 'thread' && (
+        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onRename}>
+          <EditRegular />
+          <span>Rename</span>
         </button>
       )}
       {target.type === 'thread' && onCopyReference && (
         <button type="button" className="threads-context-menu-item" role="menuitem" title="Paste it into a chat to point its agent at this thread" onClick={onCopyReference}>
           <Copy />
           <span>Copy reference</span>
-        </button>
-      )}
-      {target.type === 'project' && onChangeIcon && (
-        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onChangeIcon}>
-          <Image />
-          <span>Change icon…</span>
-        </button>
-      )}
-      {target.type === 'project' && onResetIcon && (
-        <button type="button" className="threads-context-menu-item" role="menuitem" title="Use the icon found in the project folder" onClick={onResetIcon}>
-          <RotateCcw />
-          <span>Reset icon</span>
-        </button>
-      )}
-      {target.type === 'project' && onUseFolderIcon && (
-        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onUseFolderIcon}>
-          <Folder />
-          <span>Use folder icon</span>
-        </button>
-      )}
-      {target.type === 'project' && onHideBotThreads && (
-        <button type="button" className="threads-context-menu-item" role="menuitem" title={BOT_THREADS_HIDE_HINT} onClick={onHideBotThreads}>
-          <EyeOff />
-          <span>Hide bot threads</span>
         </button>
       )}
       {target.type === 'thread' && !target.archived && target.canExpire && onSetExpiry && (
@@ -326,46 +284,73 @@ export function ThreadsContextMenu({
           )}
         </Submenu>
       )}
-      {target.type === 'project' && onTrustGitSettings && !target.node && (
-        <Submenu icon={<GitBranch />} label="Git">
+      {target.type === 'project' && (onNewThreadFromPullRequest || onTrustGitSettings) && (
+        <>
+          {(onNewThread || !target.archived || reveal || onCopyPath) && <Separator />}
+          <Submenu icon={<GitBranch />} label="Git">
+            {onNewThreadFromPullRequest && (
+              <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onNewThreadFromPullRequest}>
+                <GitPullRequest />
+                <span>New thread from a pull request</span>
+              </button>
+            )}
+            {onTrustGitSettings && (
+              <button
+                type="button"
+                className="threads-context-menu-item"
+                role="menuitem"
+                title="Mousse runs this repository's own Git filters (git-crypt, a local Git LFS) only as they were when you added it. Use this after you changed one yourself."
+                data-mousse-decision=""
+                onClick={onTrustGitSettings}
+              >
+                <ShieldCheck />
+                <span>Trust this repository's Git settings</span>
+              </button>
+            )}
+          </Submenu>
+        </>
+      )}
+      {target.type === 'project' && (
+        <>
+          {(onNewThread || !target.archived || reveal || onCopyPath || onNewThreadFromPullRequest || onTrustGitSettings) && <Separator />}
+          {onHideBotThreads && (
+            <button type="button" className="threads-context-menu-item" role="menuitem" title={BOT_THREADS_HIDE_HINT} onClick={onHideBotThreads}>
+              <EyeOff />
+              <span>Hide bot threads</span>
+            </button>
+          )}
+          <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onRename}>
+            <EditRegular />
+            <span>Rename</span>
+          </button>
+          {onProjectSettings && (
+            <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onProjectSettings}>
+              <Settings />
+              <span>Project settings</span>
+            </button>
+          )}
           <button
             type="button"
-            className="threads-context-menu-item"
+            className="threads-context-menu-item threads-context-menu-item-danger"
             role="menuitem"
-            title="Mousse runs this repository's own Git filters (git-crypt, a local Git LFS) only as they were when you added it. Use this after you changed one yourself."
-            data-mousse-decision=""
-            onClick={onTrustGitSettings}
+            title={
+              target.alsoOn?.length
+                ? `Removes the project from this computer only. ${target.alsoOn.join(' and ')} keep${target.alsoOn.length === 1 ? 's' : ''} theirs.`
+                : undefined
+            }
+            onClick={onRemove}
           >
-            <ShieldCheck />
-            <span>Trust this repository's Git settings</span>
+            <DeleteRegular />
+            <span>Remove project</span>
           </button>
-        </Submenu>
+        </>
       )}
-      {target.type === 'project' && <Separator />}
-      {target.type === 'project' && (
-        <button
-          type="button"
-          className="threads-context-menu-item threads-context-menu-item-danger"
-          role="menuitem"
-          title={
-            target.alsoOn?.length
-              ? `Removes the project from this computer only. ${target.alsoOn.join(' and ')} keep${target.alsoOn.length === 1 ? 's' : ''} theirs.`
-              : undefined
-          }
-          onClick={onRemove}
-        >
-          <DeleteRegular />
-          <span>Remove project…</span>
-        </button>
-      )}
-      {/* A thread is archived before it can be deleted; deleting is permanent and stays on the thread's computer. */}
+      {/* A thread is archived before it can be deleted; deleting is permanent, on the computer that runs the thread. */}
       {target.type === 'thread' && target.archived && (
         <button
           type="button"
           className="threads-context-menu-item threads-context-menu-item-danger"
           role="menuitem"
-          disabled={Boolean(target.node)}
-          title={target.node ? `Delete on ${target.computerName ?? 'its computer'}` : undefined}
           onClick={onRemove}
         >
           <DeleteRegular />
@@ -397,14 +382,87 @@ export function ThreadsTabMenu({ x, y, onClose, onHideAllBotThreads }: { x: numb
   )
 }
 
-/** A bot's menu in the Bots list: hide or show its checklist in its chat. */
-export function BotRowMenu({ x, y, botName, checklistHidden, onClose, onToggleChecklist }: { x: number; y: number; botName: string; checklistHidden: boolean; onClose: () => void; onToggleChecklist: () => void }) {
+/** An unsent new chat's menu: it has nothing to rename, pin or archive yet, only its draft to throw away. */
+export function UnsentChatMenu({ x, y, onClose, onDiscard }: { x: number; y: number; onClose: () => void; onDiscard: () => void }) {
   return (
-    <MenuFrame x={x} y={y} label={`${botName} menu`} onClose={onClose}>
-      <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onToggleChecklist}>
-        {checklistHidden ? <Eye /> : <EyeOff />}
-        <span>{checklistHidden ? 'Show checklist' : 'Hide checklist'}</span>
+    <MenuFrame x={x} y={y} label="Draft" onClose={onClose}>
+      <button type="button" className="threads-context-menu-item threads-context-menu-item-danger" role="menuitem" onClick={onDiscard}>
+        <DeleteRegular />
+        <span>Discard draft</span>
       </button>
+    </MenuFrame>
+  )
+}
+
+/** What a bot's row menu does: its marks on this computer, its checklist, and (this computer's bots) its setup. */
+export type BotRowAction = 'pin' | 'read' | 'unread' | 'mute' | 'hide' | 'checklist' | 'about' | 'rename' | 'look' | 'pause' | 'private' | 'delete'
+
+export interface BotRowMenuTarget {
+  name: string
+  pinned: boolean
+  /** It has unread messages or is marked unread: the menu offers Mark as read. */
+  unread: boolean
+  /** Mark as read needs the bot's computer: its unread messages are counted there. */
+  readNeedsComputer: boolean
+  muted: boolean
+  hidden: boolean
+  checklistHidden: boolean
+  /** Whether the bot currently has checklist items (`Boolean(bot.tasks?.length)`). */
+  hasChecklist?: boolean
+  /** The bot's computer, when it is another one and offline now: what needs it is greyed out and says so. */
+  offlineComputer?: string
+  /**
+   * What is set up on the bot itself. `off`: why it can't be from here (a bot of another computer that is offline, or
+   * where this computer has only Use bot access); the items show greyed with it as their tooltip. `builtIn`: a built-in
+   * bot (Mousse), which has no Delete.
+   */
+  setup?: { paused: boolean; canWall: boolean; off?: string; wallTitle?: string; builtIn?: boolean }
+}
+
+/**
+ * A bot's menu in the Bots list (right-click or the menu key): Pin, Mark as read or unread, Mute and Hide, kept on this
+ * computer and working while the bot's computer is offline (except Mark as read of messages counted there); its
+ * checklist; and for this computer's bots, About, Rename, Change look, Pause or Resume, Make private and Delete.
+ */
+export function BotRowMenu({ x, y, target, onClose, onAction }: { x: number; y: number; target: BotRowMenuTarget; onClose: () => void; onAction: (action: BotRowAction) => void }) {
+  const item = (action: BotRowAction, icon: ReactNode, label: string, options: { title?: string; off?: string; danger?: boolean } = {}) => (
+    <button
+      type="button"
+      className={`threads-context-menu-item${options.danger ? ' threads-context-menu-item-danger' : ''}`}
+      role="menuitem"
+      aria-disabled={options.off ? true : undefined}
+      title={options.off ?? options.title}
+      onClick={() => { if (!options.off) onAction(action) }}
+    >
+      {icon}
+      <span>{label}</span>
+    </button>
+  )
+  const away = target.offlineComputer ? `${target.offlineComputer} is offline` : undefined
+  const setup = target.setup
+  return (
+    <MenuFrame x={x} y={y} label={`${target.name} menu`} onClose={onClose}>
+      {item('pin', target.pinned ? <PinOffRegular /> : <PinRegular />, target.pinned ? 'Unpin' : 'Pin')}
+      {target.unread
+        ? item('read', <MailOpen />, 'Mark as read', { off: target.readNeedsComputer ? away : undefined })
+        : item('unread', <Mail />, 'Mark as unread')}
+      {item('mute', target.muted ? <Bell /> : <BellOff />, target.muted ? 'Unmute notifications' : 'Mute notifications')}
+      {item('hide', target.hidden ? <Eye /> : <EyeOff />, target.hidden ? 'Unhide' : 'Hide', { title: target.hidden ? undefined : 'Filter → Show hidden brings it back' })}
+      {(target.hasChecklist || target.checklistHidden) && item('checklist', target.checklistHidden ? <Eye /> : <EyeOff />, target.checklistHidden ? 'Show checklist' : 'Hide checklist')}
+      {setup && (
+        <>
+          <Separator />
+          {item('about', <Info />, 'About this bot', { off: setup.off })}
+          {item('rename', <EditRegular />, 'Rename', { off: setup.off })}
+          {item('look', <Image />, 'Change look', { off: setup.off })}
+          {item('pause', setup.paused ? <Play /> : <Pause />, setup.paused ? 'Resume' : 'Pause', { off: setup.off })}
+          {setup.canWall && item('private', <Lock />, 'Make private', { title: setup.wallTitle ?? 'Only this computer reaches it. Change it in About.', off: setup.off })}
+          {!setup.builtIn && <>
+            <Separator />
+            {item('delete', <DeleteRegular />, 'Delete bot', { danger: true, off: setup.off })}
+          </>}
+        </>
+      )}
     </MenuFrame>
   )
 }
@@ -418,17 +476,22 @@ function MenuFrame({ x, y, label, onClose, children }: { x: number; y: number; l
   useEffect(() => { focusInitialMenuItem(menuRef.current) }, [])
 
   useEffect(() => {
+    // Ignore events still bubbling in the same turn that opened the menu.
+    let armed = false
+    queueMicrotask(() => { armed = true })
+
     const handlePointerDown = (event: MouseEvent) => {
-      if (menuRef.current?.contains(event.target as Node)) return
+      if (!armed || menuRef.current?.contains(event.target as Node)) return
       onClose()
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (!armed) return
       if (event.key === 'Escape') onClose()
     }
 
     const handleContextMenu = (event: MouseEvent) => {
-      if (menuRef.current?.contains(event.target as Node)) return
+      if (!armed || menuRef.current?.contains(event.target as Node)) return
       onClose()
     }
 

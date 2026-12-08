@@ -8,8 +8,14 @@ import { ANTIGRAVITY_CAPABILITIES, ANTIGRAVITY_LABEL } from '../acp/presets/anti
 import { decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver } from '../driver'
 import { cliNames } from '../env'
 import { LAUNCH_MIRROR_FIELDS } from '../vendorMirror'
-import { compatibilityFields } from '../compatibility'
 import { ACP_NATIVE_TOOLS } from '../acp/botApprovals'
+import { ANTIGRAVITY_FACTS } from '../oneShot/routes'
+import type { OneShotRouteDecision } from '../oneShot/route'
+import type { BotSandboxSupport } from '../../bots/sandbox/BotSandboxResolver'
+import { botSandboxOsName, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
+import { telemetryOf } from '../telemetry'
+
+const ANTIGRAVITY_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.freeze({ id: 'acp:antigravity' as const, facts: ANTIGRAVITY_FACTS }) })
 
 /**
  * The account a recorded sign-in stands for. Mousse never reads the Google account itself, so a
@@ -18,10 +24,9 @@ import { ACP_NATIVE_TOOLS } from '../acp/botApprovals'
  */
 const SIGN_IN_SUBJECT = 'mousse-google-sign-in'
 
-/** Antigravity publishes no context window, and Mousse offers no Plan mode for it. */
+/** Antigravity publishes no context window. */
 export const ANTIGRAVITY_CAPS: HarnessCaps = Object.freeze({
   ...ANTIGRAVITY_CAPABILITIES,
-  planMode: false,
   contextUsage: 'none',
   // The agent asks Mousse for every tool permission and file write.
   toolControl: 'approval_only',
@@ -29,6 +34,23 @@ export const ANTIGRAVITY_CAPS: HarnessCaps = Object.freeze({
   budgets: 'unsupported',
   spendLimits: 'unsupported'
 })
+
+/**
+ * How Antigravity sandboxes a bot's commands: it can't. It has no command sandbox, so with a bot's sandbox on its
+ * commands are unavailable (never faked, `answerBotPermission`); its chat, reads, edits and MCP tools keep working.
+ */
+export function antigravityBotSandbox(platform: NodeJS.Platform = process.platform): BotSandboxSupport {
+  const none: BotSandboxUnavailable = { reason: 'unsupported_os', provider: 'Antigravity', os: botSandboxOsName(platform), repair: 'none' }
+  return {
+    runtime: 'antigravity',
+    networks: { gives: [], open: 'direct' },
+    key: platform,
+    unsupported: () => none,
+    probe: async () => none,
+    // Nothing holds its commands: they reach what the owner's account can.
+    reach: () => ({ reads: 3, writes: 2, network: true })
+  }
+}
 
 /** The turn runtime of Antigravity: the ACP adapter with the preset's name and capabilities. */
 export function antigravityAdapter(client: () => AcpTurnClient | null): AcpAdapter {
@@ -47,6 +69,7 @@ function entryService(context: DriverContext, entry: AntigravityEntry): Antigrav
       ...(context.config.args?.length ? { args: [...context.config.args] } : {}),
       ...(context.config.env && Object.keys(context.config.env).length ? { env: { ...context.config.env } } : {})
     }),
+    telemetryArgs: () => telemetryOf(context).args,
     saveLaunch: (patch) => context.saveLaunch(patch)
   })
   service.hooks.changed = () => context.changed()
@@ -69,7 +92,6 @@ export function antigravityDriver(options: {
     label: 'Google Antigravity',
     // The user's own `agy`; Google's installer folder is searched too (`agyStandalonePaths`).
     binaryNames: cliNames('agy'),
-    ...compatibilityFields('antigravity'),
     // The release Google's feed names, while Mousse's own install or the user's own `agy` runs (Update
     // runs `agy update` for the latter). Read on every update check; it starts a feed read when one is due.
     get latestVersion() {
@@ -93,13 +115,15 @@ export function antigravityDriver(options: {
     mirrorsVendorFile: true,
     // Sign-in and sign-out run in Mousse, whichever executable runs.
     ownsSignIn: true,
-    // Chat titles, pull request drafts and commit messages: one prompt in a session of its own (`service.oneShot`).
-    oneShot: true,
-    // Only the native agy launch can switch off the user's customizations on a bot turn.
-    botAuthority: () => options.builtIn().supportsBotTurns(),
+    // Thread titles, branch names, pull request drafts, commit messages: `acpOneShot` with this preset's launch
+    // (`service.oneShotTransport`), best-effort as any ACP agent (`ANTIGRAVITY_FACTS`).
+    oneShotRoute: () => ANTIGRAVITY_ROUTE,
     botApprovals: () => true,
+    botSandbox: () => antigravityBotSandbox(),
     nativeToolNames: (neutral) => ACP_NATIVE_TOOLS[neutral] ?? [],
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
+    // Listed by `agy acp --help`.
+    telemetryOff: () => ({ args: ['--disable-telemetry'] }),
     caps: () => ANTIGRAVITY_CAPS,
     // Google's installer's `agy` replaces itself in place; Mousse's own install updates one-click.
     updateCommand: (owner: InstallOwner) => (owner === 'standalone' ? 'agy update' : undefined),
@@ -113,6 +137,9 @@ export function antigravityDriver(options: {
       service.useAgyFinder(() => context.findBinary())
       return {
         adapter: antigravityAdapter(() => service),
+        // Only this entry's native agy launch can switch off its customizations on a bot turn.
+        botAuthority: () => service.supportsBotTurns(),
+        supportsTelemetry: (binaryPath) => service.supportsTelemetry(binaryPath),
         configured: () => service.configured(),
         configuredProvider: () => service.configuredProvider(),
         llmProvider: () => service.llmProvider(),
@@ -132,8 +159,10 @@ export function antigravityDriver(options: {
           if (problem) return { state: 'unknown', methodLabel: 'Google sign-in', message: problem }
           const signedIn = service.signedIn() || (force && await service.checkSignedIn())
           const shared = service.isolationProblem()
+          // The account's email shows hidden beside the status, so a second entry's account can be told apart.
+          const email = signedIn ? service.accountEmail() : undefined
           return signedIn
-            ? { state: 'signed_in', methodLabel: 'Google sign-in', subject }
+            ? { state: 'signed_in', methodLabel: 'Google sign-in', subject, ...(email ? { account: { label: email } } : {}) }
             : { state: 'signed_out', methodLabel: 'Google sign-in', ...(shared ? { message: shared } : {}) }
         },
         // Turn admission reads the recorded sign-in only: it never starts the agent.
@@ -148,13 +177,20 @@ export function antigravityDriver(options: {
         ...(own ? { deleteCredentials: () => service.deleteHome() } : {}),
         install: async (onProgress) => void (await service.install((message, fraction, bytes) =>
           onProgress({ message, ...(fraction !== undefined ? { fraction } : {}), ...(bytes ?? {}) }))),
+        keptInstall: () => {
+          const version = service.keptVersion()
+          return version ? { version } : undefined
+        },
+        restoreInstall: async (onProgress) => void (await service.restore((message, fraction, bytes) =>
+          onProgress({ message, ...(fraction !== undefined ? { fraction } : {}), ...(bytes ?? {}) }))),
         cancelInstall: () => service.cancelInstall(),
         installState: () => service.installState(),
+        holdExecutable: (held) => service.holdExecutable(held),
         // Mousse's own install, while it is what runs; the user's own `agy` is found as on PATH.
         managed: () => service.managedRuntime(),
         validateOverride: (path) => void manualAntigravityRuntime(path),
         forgetConversation: (threadId) => service.forgetConversation(threadId),
-        oneShot: (spec, signal) => service.oneShot(spec, signal),
+        oneShotTransport: (spec) => service.oneShotTransport(spec),
         setLiveHost: (host) => service.setLiveHost(host),
         inFlightContinuation: (threadId) => service.inFlightContinuation(threadId),
         hasContinuation: (threadId, id) => service.hasContinuation(threadId, id),

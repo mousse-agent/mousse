@@ -1,3 +1,4 @@
+import type { ProjectCheckoutLink } from '../../shared/projectCheckoutLink'
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type {
@@ -42,11 +43,14 @@ export const sourceControlClient = {
   signOut: (provider: SourceControlProviderId) => request<SourceControlProviderStatus>('sourceControl.signOut', THIS_COMPUTER, { provider }),
   repositories: (provider: SourceControlProviderId, refresh = false, computer = THIS_COMPUTER) =>
     request<SourceRepositoryList>('sourceControl.repositories', computer, refresh ? { provider, refresh: true } : { provider }),
-  clone: (computer: string, input: { repository: string; path: string; branch?: string }) =>
+  clone: (computer: string, input: { repository: string; path: string; branch?: string; checkoutLink?: ProjectCheckoutLink }) =>
     request<RemoteClone>('sourceControl.clone', computer, { provider: 'github', ...input }),
-  /** A project of this computer: its GitHub repository and branch, for a clone on another computer. */
+  /**
+   * A project's GitHub repository and branch, for a clone on another computer: read where the project is, so another
+   * computer's project (a qualified id) is read there.
+   */
   projectSource: (projectId: string) =>
-    request<{ repository?: string; branch?: string }>('sourceControl.projectSource', THIS_COMPUTER, { projectId }),
+    request<{ repository?: string; branch?: string; repositoryOrigin?: string | null }>('sourceControl.projectSource', THIS_COMPUTER, { projectId }),
   browse: (computer: string, path?: string) => request<BrowsedFolders>('folders.browse', computer, path ? { path } : {})
 }
 
@@ -132,7 +136,8 @@ export function useComputerGitHub(computer: string | null, computerName: string)
 } {
   const key = computer ?? THIS_COMPUTER
   const { github, error } = useComputerSourceControl(key)
-  const operationId = computer ? github?.operation?.id : undefined
+  // This computer is `THIS_COMPUTER` (''): its Connect is followed too.
+  const operationId = computer !== null ? github?.operation?.id : undefined
   useEffect(() => {
     if (computer === null) return
     void sourceControlClient.status(false, key).then(

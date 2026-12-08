@@ -4,6 +4,7 @@ import { WorkspaceBusyError, executeQuickAction } from '../src/renderer/lib/exec
 import { isComposerWorkspaceLocked, isWorkspacePending, workspacePendingKey } from '../src/renderer/lib/newThread'
 import { createQuickAction } from '../src/renderer/lib/quickActions'
 import { useAppStore } from '../src/renderer/stores/appStore'
+import { NO_COMPUTERS, useComputersStore } from '../src/renderer/lib/computers'
 import type { Thread } from '../src/shared/types'
 
 const thread = (patch: Partial<Thread>): Thread => ({
@@ -32,9 +33,31 @@ function stubMousse(created?: Thread, defaultMode = 'accept_edits') {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  useComputersStore.setState(NO_COMPUTERS)
   useAppStore.setState({
-    profileId: 'default', activeThreadId: null, loading: false, threads: [], messages: [], composerWorkspaceDrafts: {}, workspacePending: {}, projects: []
+    profileId: 'default', activeThreadId: null, loading: false, threads: [], messages: [], composerWorkspaceDrafts: {}, workspacePending: {}, projects: [],
+    newThreadPicks: { byComputer: {}, latest: {} }
   })
+})
+
+it('does not open a local terminal for a project action on an unstarted remote draft', async () => {
+  const node = 'nod_remote' as import('../src/shared/net').NodeId
+  const projectId = `${node}:p`
+  const command = createQuickAction({ label: 'Run tests', kind: 'bash', payload: 'echo checked', projectId })
+  useAppStore.setState({
+    activeThreadId: 't1',
+    threads: [thread({})],
+    composerWorkspaceDrafts: { t1: { node, projectId, worktreeEnabled: false } }
+  })
+  const open = vi.spyOn(useAppStore.getState(), 'addProjectTerminalTab').mockImplementation(() => {
+    throw new Error('Opened a local terminal')
+  })
+  try {
+    await expect(executeQuickAction(command, 'default')).rejects.toThrow('Start the thread on that computer')
+    expect(open).not.toHaveBeenCalled()
+  } finally {
+    open.mockRestore()
+  }
 })
 
 describe('send-in-current-chat on a new chat', () => {
@@ -86,6 +109,23 @@ describe('send-in-current-chat on a new chat', () => {
     expect(state.activeThreadId).toBe('made')
     expect(state.composerWorkspaceDrafts.__blank__).toBeUndefined()
     expect(state.threads.find((entry) => entry.id === 'made')?.startedAt).toBeTruthy()
+  })
+
+  it('sets the mode last picked here on the empty thread it reuses, and sends bound to it', async () => {
+    const mousse = stubMousse()
+    const applySettings = vi.fn(async (id: string, setup: { permissionMode?: Thread['permissionMode'] }) => ({ ok: true, thread: thread({ id, permissionMode: setup.permissionMode, settingsRevision: 5 }) }))
+    ;(window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse.threads.applySettings = applySettings
+    useAppStore.setState({
+      activeThreadId: 't1',
+      threads: [thread({ settingsRevision: 4 })],
+      newThreadPicks: { byComputer: { here: { permissionMode: 'full' } }, latest: { permissionMode: 'full' } }
+    })
+
+    await executeQuickAction(action, 'default')
+
+    expect(mousse.create).not.toHaveBeenCalled()
+    expect(applySettings).toHaveBeenCalledWith('t1', { permissionMode: 'full' }, 4)
+    expect(mousse.sendToThread).toHaveBeenCalledWith('t1', expect.objectContaining({ expect: { permissionMode: 'full', settingsRevision: 5 } }))
   })
 
   it('turns the worktree on for an unstarted thread in the same project', async () => {
@@ -166,6 +206,103 @@ describe('send-in-current-chat on a new chat', () => {
 
     expect(mousse.sendToThread).not.toHaveBeenCalled()
     expect(useAppStore.getState().loading).toBe(false)
+  })
+})
+
+describe('a quick action in a chat that runs on another computer', () => {
+  const STUDIO = 'nod_0123456789abcdefghjkmnpqrs'
+
+  const opus = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }
+  const sonnet = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' }
+  /**
+   * A send quick action in a new chat set to the studio, with this computer's default Full access. The studio makes the
+   * thread with neither pick (on its last model, sonnet, at revision 1); its default is Full access, and it lets this
+   * device have Accept edits at most.
+   */
+  function newChatThere(picks: { permissionMode?: 'ask'; model?: typeof opus }, applied: { ok: true } | { ok: false; code: string } = { ok: true }) {
+    const created = thread({ id: `${STUDIO}:made`, node: STUDIO, projectId: `${STUDIO}:p`, settingsRevision: 1, modelOverride: sonnet })
+    const mousse = stubMousse(created, 'full')
+    const applySettings = vi.fn(async (_id: string, setup: { model?: typeof opus; permissionMode?: 'ask' }) => ({
+      ...applied,
+      ...(applied.ok ? {} : { message: 'refused' }),
+      thread: applied.ok ? { ...created, ...(setup.model ? { modelOverride: setup.model } : {}), ...(setup.permissionMode ? { permissionMode: setup.permissionMode } : {}), settingsRevision: 3 } : created
+    }))
+    const request = vi.fn(async (method: string) => method === 'bridge.hub.composerOptions'
+      ? { providers: [], defaultModel: null, permission: { defaultMode: 'full', limit: 'accept_edits' } }
+      : new Promise(() => undefined))
+    const stubbed = (window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse
+    stubbed.threads.applySettings = applySettings
+    ;(stubbed as Record<string, unknown>).platformRequest = { request }
+    useComputersStore.setState({ byNode: { [STUDIO]: { node: STUDIO, name: 'Studio' } } } as never)
+    useAppStore.setState({
+      activeThreadId: null,
+      composerWorkspaceDrafts: { __blank__: { projectId: `${STUDIO}:p`, worktreeEnabled: false, node: STUDIO, ...picks } }
+    })
+    return { ...mousse, applySettings }
+  }
+
+  it('makes the new chat there, sets the model and mode picked for it there, and sends bound to them', async () => {
+    const mousse = newChatThere({ permissionMode: 'ask', model: opus })
+
+    await executeQuickAction(action, 'default')
+
+    // That computer's create takes neither pick: they are set on the thread it made, on the revision it was made with.
+    expect(mousse.create).toHaveBeenCalledWith(undefined, `${STUDIO}:p`, expect.objectContaining({ node: STUDIO }))
+    expect(mousse.applySettings).toHaveBeenCalledWith(`${STUDIO}:made`, { model: opus, permissionMode: 'ask' }, 1)
+    expect(mousse.sendToThread).toHaveBeenCalledWith(`${STUDIO}:made`, expect.objectContaining({
+      expect: { permissionMode: 'ask', model: opus, settingsRevision: 3 }
+    }))
+  })
+
+  it("without a pick, binds the send to that computer's default within what it lets this device have", async () => {
+    const mousse = newChatThere({})
+
+    await executeQuickAction(action, 'default')
+
+    expect(mousse.applySettings).not.toHaveBeenCalled()
+    // Not this computer's Full access: the studio's, held to Accept edits for this device.
+    expect(mousse.sendToThread).toHaveBeenCalledWith(`${STUDIO}:made`, expect.objectContaining({
+      expect: { permissionMode: 'accept_edits', model: sonnet, settingsRevision: 1 }
+    }))
+  })
+
+  it('without a pick, sets the mode last picked for that computer and sends bound to it, as the composer shows it', async () => {
+    useAppStore.setState({ newThreadPicks: { byComputer: { [STUDIO]: { permissionMode: 'ask' } }, latest: { permissionMode: 'ask' } } })
+    const mousse = newChatThere({})
+
+    await executeQuickAction(action, 'default')
+
+    expect(mousse.applySettings).toHaveBeenCalledWith(`${STUDIO}:made`, { permissionMode: 'ask' }, 1)
+    expect(mousse.sendToThread).toHaveBeenCalledWith(`${STUDIO}:made`, expect.objectContaining({
+      expect: { permissionMode: 'ask', model: sonnet, settingsRevision: 3 }
+    }))
+  })
+
+  it('sends nothing, and says why, when that computer refuses the picks', async () => {
+    const mousse = newChatThere({ permissionMode: 'ask' }, { ok: false, code: 'thread_settings_changed' })
+
+    await expect(executeQuickAction(action, 'default')).rejects.toThrow("Not sent: couldn't apply your settings on Studio.")
+    expect(mousse.sendToThread).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a thread of that computer', thread({ id: `${STUDIO}:t1`, node: STUDIO, startedAt: '2026-01-01T00:00:00Z' }), { node: STUDIO }],
+    ['a thread of this computer', thread({ id: 't1', startedAt: '2026-01-01T00:00:00Z' }), undefined]
+  ])('Create new chat and send there, from %s, makes it on the computer the chat runs on', async (_name, shown, opts) => {
+    const createAndSelect = vi.fn(async (_name?: string, _projectId?: string, made?: { node?: string }) => thread({ id: made?.node ? `${made.node}:new` : 'new', ...(made?.node ? { node: made.node } : {}) }))
+    const sendToThread = vi.fn(async () => ({ queued: false }))
+    vi.stubGlobal('window', {
+      localStorage: { getItem: () => null, setItem: () => undefined },
+      mousse: { threads: { createAndSelect }, orchestrator: { sendToThread, isTurnActive: vi.fn(async () => false) } }
+    })
+    useAppStore.setState({ activeThreadId: shown.id, threads: [shown] })
+
+    await executeQuickAction(createQuickAction({ label: 'Review', kind: 'send-new-chat', payload: 'Review this', isBuiltIn: false }), 'default')
+
+    expect(createAndSelect).toHaveBeenCalledTimes(1)
+    expect(createAndSelect.mock.calls[0][0]).toBe('Review')
+    expect(createAndSelect.mock.calls[0][2]).toEqual(opts)
+    expect(sendToThread).toHaveBeenCalledWith(opts ? `${STUDIO}:new` : 'new', expect.objectContaining({ content: 'Review this' }))
   })
 })
 
@@ -293,8 +430,37 @@ describe('workspace pending flag', () => {
 
   it('is shared by the composer instead of a local flag', () => {
     const source = readFileSync(new URL('../src/renderer/components/OrchestratorChat.tsx', import.meta.url), 'utf8')
-    expect(source).toContain('useAppStore(isComposerWorkspaceLocked)')
-    expect(source).toContain('isWorkspacePending(useAppStore.getState())')
+    // The chat reads its pane's store: the app store, or the side panel's own store for a thread shown there.
+    expect(source).toContain('usePane(isComposerWorkspaceLocked)')
+    expect(source).toContain('isWorkspacePending(pane.getState())')
     expect(source).not.toMatch(/const \[workspacePending/)
+  })
+})
+
+describe('a quick action that sends finishes when the send is accepted, not when the turn ends', () => {
+  it('in the current chat: asks only for the acknowledgement and keeps the composer busy while the turn runs', async () => {
+    const mousse = stubMousse()
+    mousse.isTurnActive.mockImplementation(async () => true)
+    const now = new Date().toISOString()
+    useAppStore.setState({ activeThreadId: 't1', threads: [thread({ startedAt: now })] })
+
+    await executeQuickAction(action, 'default')
+
+    expect(mousse.sendToThread).toHaveBeenCalledWith('t1', expect.objectContaining({ await: 'ack' }))
+    expect(useAppStore.getState().loading).toBe(true)
+  })
+
+  it('in a new chat: asks only for the acknowledgement and reports a refused send', async () => {
+    const sendToThread = vi.fn(async () => ({ accepted: true }) as Record<string, unknown>)
+    const createAndSelect = vi.fn(async () => thread({ id: 'new' }))
+    vi.stubGlobal('window', { mousse: { threads: { createAndSelect }, orchestrator: { sendToThread, isTurnActive: vi.fn(async () => true) } } })
+    const newChat = createQuickAction({ label: 'Plan', kind: 'send-new-chat', payload: 'Plan it', isBuiltIn: false })
+
+    await executeQuickAction(newChat, 'default')
+    expect(sendToThread).toHaveBeenCalledWith('new', expect.objectContaining({ await: 'ack' }))
+    expect(useAppStore.getState().loading).toBe(true)
+
+    sendToThread.mockImplementation(async () => ({ requestAcknowledged: false, error: { code: 'refused', message: 'no' } }))
+    await expect(executeQuickAction(newChat, 'default')).rejects.toThrow('Failed to create chat / send message.')
   })
 })

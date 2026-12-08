@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ReviewFileEntry } from "../../../../shared/review";
-import type { TurnFileResult } from "../../../../shared/turnFiles";
 import { watchOffscreen } from "../../../lib/offscreenMotion";
+import { errorText } from '../../../lib/errorText'
 
 /**
  * What the changed-files summary under a turn reads beyond the turn's own Edit and Write calls:
@@ -12,7 +12,8 @@ import { watchOffscreen } from "../../../lib/offscreenMotion";
  *   `RECORDED_READ_DWELL_MS`, at most `MAX_READS` at a time, and kept for the session, so opening or scrolling a long
  *   thread costs no read per turn.
  * - Which listed files are gone from their path, only while the list is open: one folder listing per folder, and
- *   `review.turnFile` for a file outside the thread's folder.
+ *   `review.turnFile` for a file outside the thread's folder, asked only whether it is still there (`read: 'exists'`),
+ *   so the computer that runs the thread neither asks Git nor sends a diff for it.
  */
 
 /** A turn's recorded changes. `root` is the folder the entry paths are relative to. */
@@ -138,7 +139,8 @@ async function inBatches<T>(items: T[], limit: number, run: (item: T) => Promise
 /**
  * Which of `queries` are gone from their path. A file inside the thread's folder is looked up in one listing of its
  * folder (a folder that is itself gone answers for all its files); a file outside it through `review.turnFile`, which
- * answers only for files the agent's calls wrote. A file that could not be looked up is not called gone.
+ * answers only for files the agent's calls wrote. A file that could not be looked up (a refused path, a computer too old
+ * for `read: 'exists'`) is not called gone.
  */
 export async function readGoneFiles(threadId: string, queries: PresenceQuery[], caseInsensitive: boolean): Promise<Set<string>> {
   const gone = new Set<string>();
@@ -160,15 +162,15 @@ export async function readGoneFiles(threadId: string, queries: PresenceQuery[], 
       const present = new Set(entries.map((entry) => fold(entry.name)));
       for (const file of files) if (!present.has(fold(nameOf(file.inFolder!)))) gone.add(file.key);
     } catch (error) {
-      if (GONE_ERROR.test(error instanceof Error ? error.message : String(error))) for (const file of files) gone.add(file.key);
+      if (GONE_ERROR.test(errorText(error))) for (const file of files) gone.add(file.key);
     }
   });
   const lookups = outside.map((file) => async () => {
     try {
-      const found: TurnFileResult = await window.mousse.review.turnFile({ threadId, path: file.written! });
+      const found = await window.mousse.review.turnFile({ threadId, path: file.written!, read: "exists" });
       if (found.kind === "missing") gone.add(file.key);
     } catch {
-      // Not looked up: an older service, a refused path.
+      // Not looked up: a refused path, or a computer too old to say only whether the file is there.
     }
   });
   await inBatches([...listings, ...lookups], MAX_LISTINGS, (task) => task());

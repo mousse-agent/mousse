@@ -13,6 +13,7 @@ import { ImageLightbox, type LightboxImage } from '../../src/renderer/chat/compo
 import { collectThreadImages, markdownImages } from '../../src/renderer/chat/components/agent-elements/image-sources'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
 import { resetBotFileImages } from '../../src/renderer/components/bots/BotImages'
+import { resetReplyImages } from '../../src/renderer/chat/components/agent-elements/remote-reply-images'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -23,7 +24,13 @@ const loaded: string[] = []
 beforeEach(() => {
   window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+  // Everything drawn here is in view: each element observed is reported so at once, as a browser's first report says.
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private readonly report: IntersectionObserverCallback) {}
+    observe(target: Element) { this.report([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }
+    unobserve() {}
+    disconnect() {}
+  })
   // Each background load (a neighbour being preloaded) is recorded.
   vi.stubGlobal('Image', class { decoding = ''; set src(value: string) { loaded.push(value) } })
   loaded.length = 0
@@ -158,7 +165,7 @@ describe('the set of images', () => {
 describe('in a thread', () => {
   const thread = [
     { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Two screenshots' }, { type: 'file', mediaType: 'image/png', filename: 'first.png', url: 'data:image/png;base64,AAAA' }, { type: 'file', mediaType: 'image/png', filename: 'second.png', url: 'data:image/png;base64,BBBB' }] },
-    { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'Compare with ![third](https://example.com/third.png) and ![fourth](https://example.com/fourth.png).' }] }
+    { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'Compare with ![third](data:image/png;base64,CCCC) and ![fourth](data:image/png;base64,DDDD).' }] }
   ] as unknown as UIMessage[]
 
   it('an attachment opens a preview that steps on into the reply images', async () => {
@@ -167,7 +174,7 @@ describe('in a thread', () => {
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
     expect(counter()).toBe('2 / 4')
     press('ArrowRight')
-    expect(shownSrc()).toBe('https://example.com/third.png')
+    expect(shownSrc()).toBe('data:image/png;base64,CCCC')
     click(next())
     expect(counter()).toBe('4 / 4')
     expect(next()).toBeNull()
@@ -210,10 +217,172 @@ describe("an image file outside the thread's folder", () => {
     expect(shownSrc()).toBe('blob:mockup')
   })
 
+  it('says it is loading, in its place, while it is read', async () => {
+    let arrive!: () => void
+    readAsset.mockImplementation(() => new Promise((resolve) => { arrive = () => resolve({ data: new Uint8Array([1, 2, 3]), mimeType: 'image/png', size: 3 }) }))
+    await act(async () => root.render(createElement(MessageList, { messages: reply(`Here: ![before](${FOLDER}/before.png)`), status: 'ready' })))
+    expect(host.querySelector('[aria-label="before (loading)"]')?.getAttribute('aria-busy')).toBe('true')
+    await act(async () => arrive())
+    expect(host.querySelector('[aria-label="before (loading)"]')).toBeNull()
+    expect(host.querySelector('button[aria-label="Open image: before"]')).not.toBeNull()
+  })
+
   it('shows only its name when it is not a picture type Mousse shows', async () => {
     await act(async () => root.render(createElement(MessageList, { messages: reply(`![diagram](${FOLDER}/diagram.svg)`), status: 'ready' })))
     expect(readAsset).not.toHaveBeenCalled()
     expect(host.querySelector(`[aria-label="diagram (can't be shown)"]`)).not.toBeNull()
     expect(host.querySelector('img')).toBeNull()
+  })
+})
+
+describe("an image file a reply of another computer's thread shows", () => {
+  const REMOTE = 'nod_1aj4yqjf4c1dce9m4hysce1c5h:thread-1'
+  const PATH = 'C:\\Users\\me\\shots\\page.png'
+  const reply = (text: string) => [{ id: 'a1', role: 'assistant', parts: [{ type: 'text', text }] }] as unknown as UIMessage[]
+  let readAsset: ReturnType<typeof vi.fn>
+  let replyImage: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    readAsset = vi.fn(async () => ({ data: new Uint8Array([1, 2, 3]), mimeType: 'image/png', size: 3 }))
+    replyImage = vi.fn(async () => ({ data: new Uint8Array([4, 5, 6]), mimeType: 'image/png', size: 3 }))
+    ;(window as unknown as { mousse: unknown }).mousse = { fs: { readAsset }, threads: { replyImage } }
+    let blobs = 0
+    URL.createObjectURL = vi.fn(() => `blob:remote-${++blobs}`)
+    URL.revokeObjectURL = vi.fn()
+    resetBotFileImages()
+    resetReplyImages()
+  })
+
+  afterEach(() => { delete (window as unknown as { mousse?: unknown }).mousse })
+
+  it('is read by that computer, for the reply that shows it, never from this computer’s disk, and steps on in the preview', async () => {
+    const text = `The page: ![page](${PATH}) and ![spaced](<C:/Users/me/my shots/two.png>)`
+    await act(async () => root.render(createElement(MessageList, { messages: reply(text), status: 'ready', threadId: REMOTE })))
+    expect(readAsset).not.toHaveBeenCalled()
+    expect(replyImage).toHaveBeenCalledTimes(2)
+    const [threadId, messageId, src] = replyImage.mock.calls[0]!
+    expect([threadId, messageId, decodeURIComponent(String(src))]).toEqual([REMOTE, 'a1', PATH])
+    // A backslashed path and one with spaces reach the window spelled differently from the reply's text: both are
+    // still part of the thread's preview.
+    click(host.querySelector('button[aria-label="Open image: page"]'))
+    expect(shownSrc()).toMatch(/^blob:remote-/)
+    expect(counter()).toBe('1 / 2')
+    click(next())
+    expect(counter()).toBe('2 / 2')
+  })
+
+  it('written in HTML is read by that computer too, for the reply that shows it', async () => {
+    const text = `The page:
+
+<img src="${PATH}" alt="page">`
+    await act(async () => root.render(createElement(MessageList, { messages: reply(text), status: 'ready', threadId: REMOTE })))
+    await act(async () => {})
+    expect(readAsset).not.toHaveBeenCalled()
+    expect(replyImage.mock.calls.map(([threadId, messageId, src]) => [threadId, messageId, decodeURIComponent(String(src))])).toEqual([[REMOTE, 'a1', PATH]])
+    expect([...host.querySelectorAll('img')].map((image) => image.getAttribute('src'))).toEqual(['blob:remote-1'])
+  })
+
+  it.each([
+    ['the reply shows no such picture', { code: 'image_not_found', message: 'That reply shows no such picture.' }, 'File not found'],
+    ['that computer is too old for the call', { code: 'computer_outdated', message: 'Update Mousse on Mac mini to do this.' }, 'Update Mousse on Another computer to show it'],
+    ['that computer was cut off for its version', { code: 'computer_needs_update', message: 'Mac mini needs a Mousse update.', details: { needsUpdate: 'there' } }, 'Update Mousse on Another computer to show it'],
+    ['this computer was cut off for its version', { code: 'computer_needs_update', message: 'Update Mousse here to use Mac mini.', details: { needsUpdate: 'here' } }, 'Update Mousse here to show it'],
+    ['an update whose side is not known', { code: 'computer_needs_update', message: 'Update needed.' }, 'Update needed'],
+    ['the picture is over what that computer hands over', { code: 'image_too_large', message: 'That picture is too large to show from another computer.' }, 'Over 25 MB: open it on Another computer'],
+    ['the file is gone', { code: 'file_unavailable', message: "ENOENT: no such file or directory, open 'C:\\Users\\me\\shots\\page.png'" }, 'File not found'],
+    ['this device may not view the thread', { code: 'computer_forbidden', message: 'Not allowed.' }, 'Access denied on Another computer'],
+    ['that computer is offline', { code: 'computer_offline', message: 'Mac mini is offline.' }, 'Another computer is offline'],
+    ['the file is no picture', { code: 'not_an_image', message: 'That file is not a picture.' }, 'Not a picture']
+  ])('says why in its place when that computer can’t hand it over (%s), and is not asked for again', async (_why, refusal, why) => {
+    replyImage.mockRejectedValue(refusal)
+    const messages = reply(`![page](${PATH})`)
+    await act(async () => root.render(createElement(MessageList, { messages, status: 'ready', threadId: REMOTE })))
+    await act(async () => {})
+    expect(host.querySelector(`[aria-label="page (can't be shown: ${why})"]`)).not.toBeNull()
+    act(() => root.unmount())
+    root = createRoot(host)
+    await act(async () => root.render(createElement(MessageList, { messages, status: 'ready', threadId: REMOTE })))
+    expect(replyImage).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("a picture from the web a thread's reply shows", () => {
+  const reply = (text: string) => [{ id: 'a1', role: 'assistant', parts: [{ type: 'text', text }] }] as unknown as UIMessage[]
+  let replyImage: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    replyImage = vi.fn(async () => ({ data: new Uint8Array([7, 8, 9]), mimeType: 'image/jpeg', size: 3 }))
+    ;(window as unknown as { mousse: unknown }).mousse = { threads: { replyImage } }
+    URL.createObjectURL = vi.fn(() => 'blob:web-1')
+    URL.revokeObjectURL = vi.fn()
+    resetReplyImages()
+  })
+
+  afterEach(() => { delete (window as unknown as { mousse?: unknown }).mousse })
+
+  it("is handed over by the thread's computer for the reply that shows it, never loaded by the window, and opens in the preview", async () => {
+    await act(async () => root.render(createElement(MessageList, { messages: reply('The ferry: ![Ferry](https://example.com/ferry.jpg)'), status: 'ready', threadId: 'thread-1' })))
+    await act(async () => {})
+    expect(replyImage.mock.calls).toEqual([['thread-1', 'a1', 'https://example.com/ferry.jpg']])
+    expect([...host.querySelectorAll('img')].map((image) => image.getAttribute('src'))).toEqual(['blob:web-1'])
+    click(host.querySelector('button[aria-label="Open image: Ferry"]'))
+    expect(shownSrc()).toBe('blob:web-1')
+  })
+
+  it('keeps one box from the moment it is named: the same while it is read, once shown and when it fails; drawn again, it has the shape the picture had', async () => {
+    let hand!: (value: unknown) => void
+    replyImage.mockImplementation(() => new Promise((resolve) => { hand = resolve }))
+    const draw = async () => act(async () => root.render(createElement(MessageList, { messages: reply('Above.\n\n![Ferry](https://example.com/ferry.jpg)\n\nBelow.'), status: 'ready', threadId: 'thread-1' })))
+    await draw()
+    await act(async () => {})
+    const box = host.querySelector<HTMLElement>('.an-md-picture')!
+    expect(box.getAttribute('aria-label')).toBe('Ferry (loading)')
+    // Its size is not known yet: the fixed box.
+    expect(box.classList.contains('is-sized')).toBe(false)
+    await act(async () => { hand({ data: new Uint8Array([7, 8, 9]), mimeType: 'image/jpeg', size: 3 }) })
+    expect(host.querySelector('.an-md-picture')).toBe(box)
+    const image = box.querySelector('img')!
+    expect(image.getAttribute('src')).toBe('blob:web-1')
+    Object.defineProperty(image, 'naturalWidth', { value: 1600 })
+    Object.defineProperty(image, 'naturalHeight', { value: 900 })
+    await act(async () => { image.dispatchEvent(new Event('load')) })
+    // Shown, the box keeps the shape it had: the picture is fitted into it.
+    expect(box.classList.contains('is-sized')).toBe(false)
+    await act(async () => { image.dispatchEvent(new Event('error')) })
+    expect(host.querySelector('.an-md-picture')).toBe(box)
+    expect(box.classList.contains('is-failed')).toBe(true)
+    expect(box.querySelector('a.an-md-image-web')?.getAttribute('aria-label')).toBe('Ferry (Not a picture, open link)')
+    // The thread drawn again: the box has the picture's shape (1600 by 900, fitted to 480 wide) from the start.
+    await act(async () => root.render(createElement('div')))
+    await draw()
+    const again = host.querySelector<HTMLElement>('.an-md-picture')!
+    expect(again.classList.contains('is-sized')).toBe(true)
+    expect(again.style.width).toBe('480px')
+    expect(again.getAttribute('style')).toContain('aspect-ratio: 480 / 270')
+  })
+
+  it("says why it couldn't load beside its link, and loads no address itself", async () => {
+    replyImage.mockRejectedValue({ code: 'web_picture_failed', message: 'slow', details: { reason: 'web_too_slow' } })
+    await act(async () => root.render(createElement(MessageList, { messages: reply('![Ferry](https://example.com/ferry.jpg)'), status: 'ready', threadId: 'thread-1' })))
+    await act(async () => {})
+    expect(host.querySelector('img')).toBeNull()
+    const link = host.querySelector<HTMLAnchorElement>('a.an-md-image-web')!
+    expect(link.getAttribute('href')).toBe('https://example.com/ferry.jpg')
+    expect(link.getAttribute('aria-label')).toBe("Ferry (Couldn’t load, open link)")
+  })
+
+  it("says it couldn't be shown beside its link when the bytes handed over don't draw", async () => {
+    await act(async () => root.render(createElement(MessageList, { messages: reply('![Ferry](https://example.com/ferry.jpg)'), status: 'ready', threadId: 'thread-1' })))
+    await act(async () => {})
+    await act(async () => { host.querySelector('img')!.dispatchEvent(new Event('error')) })
+    expect(host.querySelector('img')).toBeNull()
+    expect(host.querySelector('a.an-md-image-web')?.getAttribute('aria-label')).toBe('Ferry (Not a picture, open link)')
+  })
+
+  it('shows as its link where no thread can hand it over', async () => {
+    await act(async () => root.render(createElement(MessageList, { messages: reply('![Ferry](https://example.com/ferry.jpg)'), status: 'ready' })))
+    expect(replyImage).not.toHaveBeenCalled()
+    expect(host.querySelector('img')).toBeNull()
+    expect(host.querySelector('a.an-md-image-web')?.getAttribute('href')).toBe('https://example.com/ferry.jpg')
   })
 })

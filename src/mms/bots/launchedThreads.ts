@@ -1,13 +1,14 @@
 import type { EventEmitter } from 'node:events'
-import { BOT_LAUNCHED_ENDED_SHOWN, compareLaunched, type BotLaunchedThread } from '../../shared/bots/personal/chat'
-import type { EffectRecord, RunRecord, ThreadEvent } from '../run/types'
+import { BOT_LAUNCHED_ENDED_SHOWN, compareLaunched, launchedGoing, type BotLaunchedThread } from '../../shared/bots/personal/chat'
+import { TERMINAL_RUN_STATUSES, type EffectRecord, type RunRecord, type ThreadEvent } from '../run/types'
 import type { RunEngine } from '../run/RunEngine'
 import { subagentDescendantsIn } from '../../shared/threadLineage'
 import { listPendingQueue } from '../queue/ThreadMessageQueue'
-import type { ChatMessage, PendingUserQuestions, QueuedMessage, ThreadLineage } from '../../shared/types'
+import type { ChatMessage, PendingUserQuestions, QueuedMessage, Thread, ThreadActivitySnapshot, ThreadActivityState, ThreadLineage } from '../../shared/types'
 import { withoutStandingRules } from '../orchestrator/UserQuestionService'
 import type { BotThreadAsk } from '../../shared/bots/personal/jobs'
-import { jobResultOf, type JobThreadView } from './jobs'
+import { jobResultOf, jobStopCauseOf, type JobThreadView } from './jobs'
+import type { RemoteListsPort } from '../protocol/remoteListsPort'
 
 /** What the launched-thread lookup reads of a thread: its title, project, times and the thread that started it. */
 export interface LaunchedThreadMeta {
@@ -23,6 +24,8 @@ export interface LaunchedThreadMeta {
   archivedAt?: string
   /** `Thread.lineage`: set on a subagent's thread, naming the thread that started it. */
   lineage?: ThreadLineage
+  /** `Thread.setupFailure`: why its last message could not start (a job's notice says it). */
+  setupFailure?: Thread['setupFailure']
 }
 
 /** How a thread's last run ended, when none runs now: finished, failed, stopped (or cut off), or it never ran. */
@@ -63,7 +66,8 @@ export type RunStanding = 'goes' | 'waits' | 'held' | 'never'
  * (`compareLaunched`). Those that work come first (oldest first), then those that wait on the owner (on hold too), then
  * idle ones, then ended ones (most recently updated first); of those not going, at most `BOT_LAUNCHED_ENDED_SHOWN`, and
  * with `doneSince` (the bot's "Recent" list) only those not archived and updated at or after it (`BOT_LAUNCHED_RECENT_MS`).
- * `activeRuns`: the profile's runs not ended; `lastRun`: a thread's newest run; `standing`: how a run of a thread the bot
+ * `activeRuns`: the runs not ended of the threads asked for (those started by `creators` and the subagents below them);
+ * `lastRun`: a thread's newest run; `standing`: how a run of a thread the bot
  * started, or of a subagent below one, stands (`runStanding`). A run nothing will start does not make its thread go, a
  * run waiting in the queue behind a run only a person moves on is on hold with it, and an archived thread (or subagent)
  * never goes, whatever runs or questions it left: either reads as its last run ended. A thread on hold lists with what
@@ -72,7 +76,7 @@ export type RunStanding = 'goes' | 'waits' | 'held' | 'never'
 export function launchedThreadsOf(input: {
   creators: ReadonlySet<string>
   threads: readonly LaunchedThreadMeta[]
-  activeRuns: readonly RunRecord[]
+  activeRuns(threadIds: ReadonlySet<string>): readonly RunRecord[]
   lastRun(threadId: string): RunRecord | undefined
   asks(threadId: string): boolean
   standing(run: RunRecord): RunStanding
@@ -89,7 +93,7 @@ export function launchedThreadsOf(input: {
   const active = new Map<string, RunRecord>()
   const held = new Map<string, RunRecord>()
   const waiting = new Map<string, RunRecord>()
-  for (const run of input.activeRuns) {
+  for (const run of relevant.size ? input.activeRuns(relevant) : []) {
     if (!relevant.has(run.threadId)) continue
     const standing = input.standing(run)
     const into = standing === 'goes' ? active : standing === 'held' ? held : standing === 'waits' ? waiting : undefined
@@ -211,13 +215,115 @@ export function launchedThreadsIn(profile: {
   return launchedThreadsOf({
     creators,
     threads: profile.threads.listAllThreads(),
-    activeRuns: profile.engine.store.listNonTerminalRuns(),
+    // Only the runs of the threads looked at, through the thread index: each bot summary and job check reads these, and
+    // reading every run of the profile took 10–30 ms each time on a profile with thousands of runs.
+    activeRuns: (threadIds) => profile.engine.store.listNonTerminalRunsOf(threadIds),
     lastRun: (id) => profile.engine.store.listRuns(id, { limit: 1 })[0],
     asks: profile.asks,
     standing: (run) => runStanding(profile.engine, run, queue),
     ...(profile.projectName ? { projectName: profile.projectName } : {}),
     ...(options.doneSince ? { doneSince: options.doneSince } : {})
   })
+}
+
+/** How a thread of another computer stands by its status in the merged lists (`ThreadActivityState`). */
+function remoteStatus(state: ThreadActivityState | undefined, row: Pick<Thread, 'offline' | 'notShared'>): BotLaunchedThread['status'] {
+  switch (state) {
+    case 'processing': return 'running'
+    // Its turn ended, but its subagents or background work still report back to it.
+    case 'waiting': return 'subagents'
+    case 'awaiting_input': return 'needs_input'
+    case 'paused': return 'paused'
+    case 'completed': return 'done'
+    // Not working there; while that computer cannot be reached nothing is known of how its last turn went.
+    default: return row.offline || row.notShared ? 'idle' : 'done'
+  }
+}
+
+/**
+ * The threads `creators` started on the user's other computers (`thread_create` with `computer`), as the bot's list
+ * shows them beside its threads here: the rows of the merged lists a bot started from this computer (`startedByBot`,
+ * set by the lists from `startedFrom.agent`, never on a remote subagent) whose launcher is one of `creators`, each
+ * standing by its status there (`activity`, by qualified id). Subagents and, with `doneSince`, archived rows and rows
+ * not going that were not updated since then, are left out. Its project names the computer: "app on AEONIX".
+ */
+export function remoteLaunchedThreadsOf(input: {
+  creators: ReadonlySet<string>
+  rows: readonly Thread[]
+  activity: ThreadActivitySnapshot
+  computerName?(node: string): string | undefined
+  /** What every computer knows `node` by (`BotLaunchedThread.computerKey`); undefined when it has no such key. */
+  computerKey?(node: string): string | undefined
+  projectName?(projectId: string): string | undefined
+  doneSince?: string
+}): BotLaunchedThread[] {
+  if (!input.creators.size) return []
+  const out: BotLaunchedThread[] = []
+  for (const row of input.rows) {
+    const launcher = row.startedByBot ? row.startedFrom?.agent?.thread : undefined
+    if (!row.node || row.lineage || !launcher || !input.creators.has(launcher)) continue
+    const status = row.archivedAt ? remoteStatus(undefined, row) : remoteStatus(input.activity[row.id], row)
+    const updatedAt = latest(row.updatedAt, row.createdAt) ?? new Date(0).toISOString()
+    const going = launchedGoing({ status })
+    if (!going && input.doneSince !== undefined && (row.archivedAt || updatedAt < input.doneSince)) continue
+    const project = row.projectId ? input.projectName?.(row.projectId) : undefined
+    const computer = input.computerName?.(row.node)
+    const computerKey = input.computerKey?.(row.node)
+    const where = project && computer ? `${project} on ${computer}` : project ?? (computer ? `on ${computer}` : undefined)
+    out.push({
+      threadId: row.id,
+      title: row.name?.trim() || 'Untitled thread',
+      ...(where ? { project: where } : {}),
+      ...(computer ? { computer } : {}),
+      ...(computerKey ? { computerKey } : {}),
+      status,
+      startedAt: row.startedAt || row.createdAt || updatedAt,
+      updatedAt,
+      // Out of the sidebar there and here (`Thread.hidden`, from that computer's lists): "Hidden", as for its threads here.
+      ...(row.hidden ? { hidden: true as const } : {})
+    })
+  }
+  return out
+}
+
+/**
+ * The bot's threads here and on other computers in one list (`compareLaunched`), at most `BOT_LAUNCHED_ENDED_SHOWN` of
+ * those not going, as `launchedThreadsOf` keeps.
+ */
+export function withRemoteLaunched(local: readonly BotLaunchedThread[], remote: readonly BotLaunchedThread[]): BotLaunchedThread[] {
+  if (!remote.length) return [...local]
+  const all = [...local, ...remote].sort(compareLaunched)
+  let ended = 0
+  return all.filter((thread) => launchedGoing(thread) || ++ended <= BOT_LAUNCHED_ENDED_SHOWN)
+}
+
+/**
+ * The bot's list as its summary carries it: `local`, its threads here (`launchedThreadsIn`), with those it started on the
+ * user's other computers read from the merged lists (`lists`, absent while Bridge is off). The other computers' rows never
+ * fail the list: a read that throws leaves only the threads here.
+ */
+export function launchedHereAndThere(local: readonly BotLaunchedThread[], lists: Pick<RemoteListsPort, 'threads' | 'projects' | 'activity' | 'computerName'> | undefined, creators: ReadonlySet<string>, options: {
+  doneSince?: string
+  /** This computer's project names, for a row that names one of them. */
+  projectName?(projectId: string): string | undefined
+  /** What every computer knows a computer by (`BotLaunchedThread.computerKey`). */
+  computerKey?(node: string): string | undefined
+} = {}): BotLaunchedThread[] {
+  if (!lists || !creators.size) return [...local]
+  try {
+    const projects = new Map(lists.projects().map((project) => [project.id, project.name]))
+    return withRemoteLaunched(local, remoteLaunchedThreadsOf({
+      creators,
+      rows: lists.threads(),
+      activity: lists.activity(),
+      computerName: (node) => lists.computerName?.(node),
+      projectName: (id) => projects.get(id) ?? options.projectName?.(id),
+      ...(options.computerKey ? { computerKey: options.computerKey } : {}),
+      ...(options.doneSince ? { doneSince: options.doneSince } : {})
+    }))
+  } catch {
+    return [...local]
+  }
 }
 
 /** A request the thread waits on, as its job view lists it: an approval without the "Always" option, which is the owner's. */
@@ -255,11 +361,19 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   const listed = launchedThreadsIn({ ...profile, threads: { listAllThreads: () => [own, ...below], loadMessageQueue: (id) => profile.threads.loadMessageQueue(id) } }, new Set([creator]))[0]
   if (!listed) return { status: 'idle', ...(title ? { title } : {}) }
   const ended = listed.status === 'done' || listed.status === 'failed' || listed.status === 'stopped'
-  const run = ended ? profile.engine.store.listRuns(threadId, { limit: 1 })[0] : undefined
+  // Only a run that ended: one stranded in the queue (its start ended without starting it) reads as stopped, but it never
+  // ran, and a notice issued for it must not be bound to it (`BotIssuedFor`).
+  const latest = ended ? profile.engine.store.listRuns(threadId, { limit: 1 })[0] : undefined
+  const run = latest && TERMINAL_RUN_STATUSES.has(latest.status) ? latest : undefined
   // The reply that run ended on, by its id, never a progress message or an earlier turn's reply (`jobResultOf`).
   const result = run ? jobResultOf(profile.recorded?.(threadId, run.runId), profile.messages?.(threadId) ?? [], run.runId) : undefined
   const asks = listed.status === 'needs_input' ? profile.pending?.(threadId).map(threadAsk) : undefined
-  return { status: listed.status, ...(title ? { title } : {}), ...(result?.trim() ? { result } : {}), ...(asks?.length ? { asks } : {}) }
+  // That run never started: its worktree could not be set up, and the thread keeps why for that run (a Retry clears it).
+  const failure = listed.status === 'failed' && run && thread.setupFailure?.runId === run.runId ? thread.setupFailure : undefined
+  const setupFailure = failure ? { reason: failure.reason, ...(failure.detail ? { detail: failure.detail } : {}), retryable: failure.retryable } : undefined
+  // Who or what stopped it, as its run's end recorded it: a restart or its launcher's Stop is never the owner's.
+  const stoppedBy = listed.status === 'stopped' ? jobStopCauseOf(run) : undefined
+  return { status: listed.status, ...(title ? { title } : {}), ...(result?.trim() ? { result } : {}), ...(asks?.length ? { asks } : {}), ...(setupFailure ? { setupFailure } : {}), ...(stoppedBy ? { stoppedBy } : {}), ...(run ? { runId: run.runId } : {}) }
 }
 
 /**

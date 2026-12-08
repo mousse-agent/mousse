@@ -15,7 +15,7 @@ import type { BrowserFileChooser, BrowserPageDialog, BrowserPictureHits, Browser
  *   a watcher takes one, so while every watcher is busy (or held back by its cap) Chromium keeps the
  *   few it sent and paints no more for the screencast.
  * - **The screencast runs at one quality** and is started again only for a new page or a new width.
- * - **A still page ends up sharp**: about 300 ms after the last new picture, one screenshot at full
+ * - **A still page ends up sharp**: about 150 ms after the last new picture, one screenshot at full
  *   quality is taken, without touching the screencast. When that picture keeps being replaced soon
  *   after (a page that changes every second), the wait doubles, up to about 5 s, so such a page
  *   costs its changes and no extra pictures.
@@ -32,12 +32,12 @@ import type { BrowserFileChooser, BrowserPageDialog, BrowserPictureHits, Browser
  */
 
 export const SCREENCAST_MAX_HEIGHT = 2160
-/** The screencast's JPEG quality. */
-const CAST_QUALITY = 60
+/** The screencast's JPEG quality: text stays readable in motion, at about a sixth more bytes than 60. */
+const CAST_QUALITY = 70
 /** The quality of the picture taken once the page is still, or of a tab behind. */
 const STILL_QUALITY = 90
 /** How long after the last new picture the still picture is taken, at first. */
-export const SETTLE_MS = 300
+export const SETTLE_MS = 150
 /** The longest that wait grows to for a page whose still picture keeps being replaced at once. */
 export const MAX_SETTLE_MS = 4_800
 /** A still picture replaced sooner than this was not worth taking: the next wait is twice as long. */
@@ -80,6 +80,7 @@ export interface ViewerTabInfo {
 }
 
 export interface ViewerPicture {
+  navigation?: Pick<ViewerTabInfo, 'url' | 'page'>
   /** JPEG, base64. */
   data: string
   /** Its pixels. */
@@ -197,6 +198,8 @@ interface TabCapture {
   /** The screencast's width now, 0 while it is stopped. */
   width: number
   starting?: Promise<void>
+  /** A restart rejects events until the preceding screencast has stopped. */
+  castRun?: { ready: boolean }
   latest?: ViewerPicture
   /** The last screencast picture, to drop one that repeats it. */
   lastCast?: string
@@ -273,6 +276,8 @@ export class ViewerCaptures {
   private readonly leaseMs: number
   private sweep: ReturnType<typeof setInterval> | undefined
   private disposed = false
+  /** Resizes the session has begun and not yet finished: a still taken meanwhile may show the old layout. */
+  private resizing = 0
   /** Counts the reads of a picture's scroll and grid (`place`). */
   private placings = 0
   /** One counter for every capture's pictures and states, so numbers never go back when a capture starts again. */
@@ -415,6 +420,7 @@ export class ViewerCaptures {
 
   /** The session is laying its pages out at a new size: pictures painted meanwhile place nothing ('pageResized' follows). */
   pageResizing(): void {
+    this.resizing += 1
     for (const capture of this.captures.values()) {
       capture.resizedUnseen = true
       capture.shapeUnsure = true
@@ -426,6 +432,7 @@ export class ViewerCaptures {
    * still follows soon in case the page paints nothing by itself; pictures from before it place nothing.
    */
   pageResized(): void {
+    this.resizing = Math.max(0, this.resizing - 1)
     for (const capture of this.captures.values()) {
       this.forgetRecent(capture)
       capture.settleMs = this.settleMs
@@ -509,6 +516,14 @@ export class ViewerCaptures {
     this.pump(capture)
   }
 
+  /** Something its watchers read of the tab outside this class changed (a tab it opened): they are answered at once. */
+  changed(cdpSessionId: string): void {
+    const capture = this.captures.get(cdpSessionId)
+    if (!capture) return
+    capture.stateSeq = this.bump()
+    this.pump(capture)
+  }
+
   /** The page asks for files (or was answered). */
   chooser(cdpSessionId: string, chooser: BrowserFileChooser | undefined): void {
     const capture = this.captures.get(cdpSessionId)
@@ -538,7 +553,9 @@ export class ViewerCaptures {
         capture = {
           info, viewport: { width: 1280, height: 720 }, viewportRead: false, shapeUnsure: true, width: 0, recent: [], frameSeq: 0, stateSeq: this.bump(),
           handedSeq: 0, quietSeq: -1, held: [], behind: false, loading: this.options.loading?.(info.cdpSessionId) ?? false,
-          settleMs: this.settleMs, echoUntil: 0, echoChecks: 0, repeatGapMs: 0, actedAt: 0, watchers: new Set(), scroll: { x: 0, y: 0 }, latestSize: 0
+          settleMs: this.settleMs, echoUntil: 0, echoChecks: 0, repeatGapMs: 0, actedAt: 0, watchers: new Set(), scroll: { x: 0, y: 0 }, latestSize: 0,
+          // Watched first while the page is being laid out at a new size: what it paints meanwhile places nothing.
+          ...(this.resizing ? { resizedUnseen: true } : {})
         }
         const problem = this.options.problem?.(info.cdpSessionId)
         if (problem) capture.problem = problem
@@ -577,12 +594,14 @@ export class ViewerCaptures {
       return
     }
     capture.width = width
+    const castRun = { ready: false }
+    capture.castRun = castRun
     const starting = (async () => {
       if (!capture.viewportRead) {
         capture.viewportRead = true
         await this.readViewport(capture)
       }
-      await this.cast(capture)
+      if (capture.castRun === castRun) await this.cast(capture, castRun)
     })().catch(() => {
       // A tab that cannot screencast is still pictured once it is still (`settle`).
     })
@@ -599,12 +618,14 @@ export class ViewerCaptures {
    * and it refuses to start it again until it is stopped. Chromium sends the page as it is when a
    * screencast starts (a tab in front), without painting it again.
    */
-  private async cast(capture: TabCapture): Promise<void> {
+  private async cast(capture: TabCapture, castRun: { ready: boolean }): Promise<void> {
     const sessionId = capture.info.cdpSessionId
     await this.cdp.send('Page.stopScreencast', {}, { sessionId, timeoutMs: 5_000 }).catch(() => undefined)
+    if (capture.castRun !== castRun || this.captures.get(sessionId) !== capture) return
     // A new screencast counts its own pictures: the old one's are not acknowledged. At another width its pictures differ.
     capture.held = []
     this.forgetRecent(capture)
+    castRun.ready = true
     await this.cdp.send('Page.startScreencast', {
       format: 'jpeg', quality: CAST_QUALITY, maxWidth: capture.width, maxHeight: SCREENCAST_MAX_HEIGHT, everyNthFrame: 1
     }, { sessionId, timeoutMs: 5_000 })
@@ -637,7 +658,7 @@ export class ViewerCaptures {
     if (!sessionId || typeof event?.sessionId !== 'number') return
     const capture = this.captures.get(sessionId)
     const ack = () => void this.cdp.send('Page.screencastFrameAck', { sessionId: event.sessionId }, { sessionId, timeoutMs: 5_000 }).catch(() => undefined)
-    if (!capture || !capture.width || typeof event.data !== 'string') {
+    if (!capture || !capture.width || !capture.castRun?.ready || typeof event.data !== 'string') {
       ack()
       return
     }
@@ -647,12 +668,18 @@ export class ViewerCaptures {
       ack()
       return
     }
-    // A picture in another shape than the page is laid out in (painted the moment the screen took a new pixel ratio,
-    // before the page was laid out at its size again): not shown, it would be stretched. The size is read again, in
-    // case it changed. The shape, not the size: a pinch zoom shrinks the visible part, not its shape.
-    if (capture.shapeUnsure && !shapeFits(jpegPixels(event.data), capture.viewport)) {
+    // A picture in another shape than the page is laid out in: not shown, it would be stretched. The size is read
+    // again, in case it changed. Just after a resize that is a picture painted the moment the screen took a new pixel
+    // ratio, before the page was laid out at its size again. Once the page's shape is known, Chromium can still paint
+    // in another one (a screen whose real pixel ratio is not the page's): a still, taken at the page's own shape,
+    // shows it instead. The shape, not the size: a pinch zoom shrinks the visible part, not its shape.
+    if (!shapeFits(jpegPixels(event.data), capture.viewport)) {
       ack()
       this.resized(sessionId)
+      if (!capture.shapeUnsure) {
+        if (capture.settling) capture.stillAgain = true
+        else this.settleWith(capture, () => this.takeStill(capture))
+      }
       return
     }
     // The same picture again (a paint that changed nothing visible): nothing to send.
@@ -752,7 +779,8 @@ export class ViewerCaptures {
     const { width, height } = capture.viewport
     const ratio = page?.scale ?? 1
     const scale = Math.min(1, capture.width / (width * ratio), SCREENCAST_MAX_HEIGHT / (height * ratio)) * ratio
-    capture.latest = { data, width: Math.round(width * scale), height: Math.round(height * scale), viewport: { width, height }, at: now, sharp: false, ...this.spot(capture) }
+    const { url, page: navigationPage } = capture.info
+    capture.latest = { data, navigation: { url, page: navigationPage }, width: Math.round(width * scale), height: Math.round(height * scale), viewport: { width, height }, at: now, sharp: false, ...this.spot(capture) }
     capture.shownCast = data
     capture.frameSeq = this.bump()
     capture.echoPending = undefined
@@ -874,7 +902,10 @@ export class ViewerCaptures {
     if (!capture.width) return
     const before = capture.frameSeq
     const over = capture.lastCast
+    const { url, page } = capture.info
     const sizedAt = this.options.page?.()
+    // Taken while a resize is under way, it may show either layout.
+    const resizingAt = this.resizing
     try {
       const metrics = await this.cdp.send<LayoutMetrics>('Page.getLayoutMetrics', {}, { sessionId, timeoutMs: 5_000 })
       const viewportChanged = this.applyViewport(capture, metrics)
@@ -913,15 +944,17 @@ export class ViewerCaptures {
         return
       }
       capture.scroll = { x: visual.pageX ?? 0, y: visual.pageY ?? 0 }
-      // Resized while it was taken: it may show either size, so it places nothing. Otherwise it is the page as it is.
-      const kept = !sizedAt || this.options.page?.().seq === sizedAt.seq
+      // Resized while it was taken, or taken while a resize was under way: it may show either size, so it places
+      // nothing. Otherwise it is the page as it is.
+      const kept = !sizedAt || (this.options.page?.().seq === sizedAt.seq && !resizingAt && !this.resizing)
       capture.latestSize = sizedAt ? (kept ? sizedAt.seq : -1) : 0
       if (kept) {
         capture.resizedUnseen = false
         capture.resizedFrom = undefined
         capture.shapeUnsure = false
       }
-      capture.latest = { data: shot.data, width: Math.round(width * scale * ratio), height: Math.round(height * scale * ratio), viewport: { width, height }, at: this.now(), sharp: true, ...this.spot(capture) }
+      // One that places nothing is not the page's settled picture: another still follows it.
+      capture.latest = { data: shot.data, navigation: { url, page }, width: Math.round(width * scale * ratio), height: Math.round(height * scale * ratio), viewport: { width, height }, at: this.now(), sharp: kept, ...this.spot(capture) }
       capture.lastStill = shot
       capture.shownCast = over
       capture.stillAt = capture.behind ? undefined : this.now()
@@ -956,6 +989,7 @@ export class ViewerCaptures {
     capture.echoPending = undefined
     if (!echo || !still || capture.latest?.data !== still.data || capture.echoChecks >= 3 || this.captures.get(capture.info.cdpSessionId) !== capture) return
     capture.echoChecks += 1
+    const { url, page } = capture.info
     const before = capture.frameSeq
     try {
       const data = await this.screenshot(capture, still.params)
@@ -964,8 +998,9 @@ export class ViewerCaptures {
       await Promise.all([this.readScroll(capture), this.readHits(capture)])
       if (capture.frameSeq !== before || this.captures.get(capture.info.cdpSessionId) !== capture) return
       const { spot: _stillSpot, ...rest } = capture.latest
-      if (capture.latestSize !== (this.options.page?.().seq ?? 0)) capture.latestSize = -1
-      capture.latest = { ...rest, data, at: this.now(), ...this.spot(capture) }
+      const kept = capture.latestSize === (this.options.page?.().seq ?? 0) && !this.resizing
+      if (!kept) capture.latestSize = -1
+      capture.latest = { ...rest, data, navigation: { url, page }, at: this.now(), ...(kept ? {} : { sharp: false }), ...this.spot(capture) }
       capture.lastStill = { data, params: still.params }
       capture.shownCast = capture.lastCast
       capture.stillAt = capture.behind ? undefined : this.now()

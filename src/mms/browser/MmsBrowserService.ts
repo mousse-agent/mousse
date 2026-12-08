@@ -1,8 +1,7 @@
 import { workspaceUserDataDir } from '../../browser-worker/lifecycle/paths'
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { ExecutionContext } from '../../shared/execution/types'
-import type { BrowserAccessState } from '../../shared/browser/access'
-import { BrowserAccessController } from './BrowserAccessController'
+import type { BrowserTabRequests } from '../../shared/browser/tabRequests'
 import type { BrowserAutomationTool, BrowserToolContext, BrowserToolResult } from '../../shared/browser/automation'
 import {
   MAX_BROWSER_ATTACHMENTS_PER_CONNECTION,
@@ -69,7 +68,7 @@ export interface MmsBrowserServiceOptions {
   createManagedBackend?: () => BrowserBackendPort
   admitManagedLaunch?: () => Promise<{ release(): void }>
   /** The thread browsers' view clock and hold lease (tests). */
-  views?: Pick<ThreadBrowsersOptions, 'holdLeaseMs' | 'leaseTimer' | 'now' | 'computerName'>
+  views?: Pick<ThreadBrowsersOptions, 'holdLeaseMs' | 'leaseTimer' | 'now' | 'computerName' | 'personWaitMs'>
   /** How long a thread agent waits for its window to open an in-app tab, and how often it looks (tests). */
   tabWait?: { timeoutMs?: number; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }
 }
@@ -109,10 +108,9 @@ function publicSession(record: BrowserSessionRecord): BrowserSessionPublicRecord
 /**
  * Profile-owned browser composition: attached GUI targets, managed broker, sessions, tools. A thread agent a person
  * started at the window (`source` `gui`) uses the in-app tabs with no question asked: its tree's grant
- * (`BrowserTreeGrants`) is the permission. `access` is the separate consent group chats ask for their shared browser.
+ * (`BrowserTreeGrants`) is the permission. A group chat's agents use its shared browser without asking either.
  */
 export class MmsBrowserService {
-  readonly access = new BrowserAccessController()
   readonly sessions: BrowserSessionManager
   readonly tools: BrowserToolDispatcher
   readonly workflow: ManagedBrowserWorkflowAdapter
@@ -177,7 +175,6 @@ export class MmsBrowserService {
 
   beginShutdown(): void {
     this.disposed = true
-    this.access.dispose()
     this.router.beginShutdown()
     this.attached.beginShutdown()
   }
@@ -223,15 +220,16 @@ export class MmsBrowserService {
     }
   }
 
-  accessStatus(): BrowserAccessState {
-    return { ...this.access.status(), tabRequests: [...this.tabRequests].map(([threadId, request]) => ({ requestId: request.requestId, threadId })) }
+  /** The in-app tabs thread agents wait for (`browser.tabRequests`): the window opens one for each. */
+  tabRequestState(): BrowserTabRequests {
+    return { tabRequests: [...this.tabRequests].map(([threadId, request]) => ({ requestId: request.requestId, threadId })) }
   }
 
   /**
    * A thread agent's way into the in-app browser: no question to the person (the tree's grant is the permission), only
    * a tab of its thread, which the window opens when it has none.
    */
-  async requestAccess(context: ExecutionContext, signal?: AbortSignal): Promise<'allowed' | 'already-allowed'> {
+  async requestAccess(context: ExecutionContext, signal?: AbortSignal): Promise<'already-allowed'> {
     this.assertActive()
     if (context.profileId !== this.options.profileId) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'Browser context belongs to another profile' })
     if (context.source !== 'gui') return 'already-allowed'
@@ -265,13 +263,6 @@ export class MmsBrowserService {
     }
   }
 
-  /** The group chats' consent to their shared browser (`createChatBrowserRuntime`); thread agents never ask it. */
-  async setAccess(allowed: boolean, requestId?: string): Promise<BrowserAccessState> {
-    this.assertActive()
-    if (requestId === undefined) this.access.set(allowed)
-    else this.access.respond(requestId, allowed)
-    return this.accessStatus()
-  }
 
   resolveTarget(context: BrowserToolContext): NonNullable<BrowserToolContext['target']> {
     this.assertActive()

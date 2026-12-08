@@ -6,19 +6,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const mocks = vi.hoisted(() => ({
-  microphone: { stream: { id: 'mic' }, levels: {}, stop: vi.fn() },
+  microphone: { stream: { id: 'mic' }, levels: {}, stop: vi.fn(), drain: vi.fn(async () => {}), setEnabled: vi.fn() },
+  openMicrophone: vi.fn(),
   startLiveTranscription: vi.fn(),
   transcribeRecording: vi.fn(),
+  claimMicrophone: vi.fn(),
+  releaseMicrophone: vi.fn(),
   warmLocalEngine: vi.fn()
 }))
-vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: async () => mocks.microphone }))
+vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone }))
 vi.mock('../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscription: mocks.startLiveTranscription }))
 vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ warmLocalEngine: mocks.warmLocalEngine, disposeLocalEngine: vi.fn() }))
-vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true }) }))
+vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true }) }))
 vi.mock('../src/renderer/stores/appStore', () => ({ useAppStore: { getState: () => ({ profileId: 'profile' }) } }))
 
 const { useDictation } = await import('../src/renderer/dictation/useDictation')
+const { RECOMMENDED_STT_MODEL_ID } = await import('../src/shared/dictation')
 const { useDictationStore } = await import('../src/renderer/dictation/dictationStore')
 
 /** Stands in for the browser recorder used by provider models. */
@@ -57,9 +61,16 @@ beforeEach(async () => {
   FakeRecorder.all = []
   transcripts.length = 0
   mocks.microphone.stop.mockReset()
+  mocks.openMicrophone.mockReset()
+  mocks.microphone.drain.mockReset()
+  mocks.microphone.drain.mockResolvedValue(undefined)
+  mocks.openMicrophone.mockResolvedValue(mocks.microphone)
   mocks.startLiveTranscription.mockReset()
   mocks.transcribeRecording.mockReset()
   vi.stubGlobal('MediaRecorder', FakeRecorder)
+  mocks.claimMicrophone.mockReset().mockResolvedValue({ token: 1 })
+  mocks.releaseMicrophone.mockReset().mockResolvedValue(undefined)
+  vi.stubGlobal('mousse', { speech: { claimMicrophone: mocks.claimMicrophone, releaseMicrophone: mocks.releaseMicrophone } })
   Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn() }, configurable: true })
   vi.spyOn(console, 'info').mockImplementation(() => undefined)
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
@@ -78,6 +89,15 @@ const select = (selection: Parameters<ReturnType<typeof useDictationStore.getSta
   useDictationStore.setState({ selection, selectionProfileId: 'profile' })
 
 describe('the composer microphone', () => {
+  it('shows which microphone use prevents dictation from starting', async () => {
+    select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
+    mocks.claimMicrophone.mockResolvedValue({ holder: 'meeting' })
+    await act(async () => dictation.start())
+    expect(dictation.error?.message).toContain('meeting recording')
+    expect(mocks.startLiveTranscription).not.toHaveBeenCalled()
+    expect(mocks.releaseMicrophone).not.toHaveBeenCalled()
+  })
+
   it('transcribes a local model recording while it runs, without the recorder', async () => {
     select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
     let captured!: () => void
@@ -85,6 +105,7 @@ describe('the composer microphone', () => {
     mocks.startLiveTranscription.mockResolvedValue({ finish, cancel: vi.fn() })
 
     await act(async () => dictation.start())
+    expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: true, isolateVoice: true })
     expect(mocks.warmLocalEngine).toHaveBeenCalledWith('parakeet-tdt-110m')
     expect(mocks.startLiveTranscription).toHaveBeenCalledWith('parakeet-tdt-110m', mocks.microphone.stream)
     expect(dictation.isRecording).toBe(true)
@@ -95,8 +116,10 @@ describe('the composer microphone', () => {
     expect(transcripts).toEqual(['Hello there.'])
     // The microphone stays open until the audio up to the stop is in.
     expect(mocks.microphone.stop).not.toHaveBeenCalled()
+    expect(mocks.releaseMicrophone).not.toHaveBeenCalled()
     await act(async () => captured())
     expect(mocks.microphone.stop).toHaveBeenCalledTimes(1)
+    expect(mocks.releaseMicrophone).toHaveBeenCalledWith(1)
   })
 
   it('records and transcribes after the stop when live transcription cannot start', async () => {
@@ -108,6 +131,26 @@ describe('the composer microphone', () => {
     expect(FakeRecorder.all).toHaveLength(1)
     await act(async () => dictation.stop())
     await vi.waitFor(() => expect(transcripts).toEqual(['From the file.']))
+  })
+
+  it.each([
+    ['a local model', 'local'],
+    ['a provider model', 'provider']
+  ] as const)('with %s, ends the recording only once the microphone has let out the end of the last word', async (_name, source) => {
+    if (source === 'local') select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
+    else select({ source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' })
+    const finish = vi.fn(() => ({ captured: Promise.resolve(), text: Promise.resolve('All of it.') }))
+    mocks.startLiveTranscription.mockResolvedValue({ finish, cancel: vi.fn() })
+    mocks.transcribeRecording.mockResolvedValue('All of it.')
+    const drained = Promise.withResolvers<void>()
+    mocks.microphone.drain.mockReturnValueOnce(drained.promise)
+
+    await act(async () => dictation.start())
+    await act(async () => dictation.stop())
+    if (source === 'local') expect(finish).not.toHaveBeenCalled()
+    else expect(FakeRecorder.all[0]!.state).toBe('recording')
+    await act(async () => drained.resolve())
+    await vi.waitFor(() => expect(transcripts).toEqual(['All of it.']))
   })
 
   it('records provider models with the recorder', async () => {
@@ -159,5 +202,85 @@ describe('the composer microphone', () => {
     expect(dictation.notice).toBeNull()
     if (source === 'local') expect(live.cancel).toHaveBeenCalledTimes(1)
     else expect(FakeRecorder.all[0]!.state).toBe('inactive')
+  })
+})
+
+describe('the first microphone click, with no model chosen yet', () => {
+  /** What the computer offers: provider speech models, and whether the recommended local model is downloaded. */
+  function offer(options: { providerModel?: boolean; downloaded?: boolean; download?: Promise<{ modelId: string; state: { status: string } }> }) {
+    const download = vi.fn(() => options.download ?? Promise.resolve({ modelId: RECOMMENDED_STT_MODEL_ID, state: { status: 'downloaded' } }))
+    const cancelDownload = vi.fn(async () => undefined)
+    const llmProviders = options.providerModel ? [{ id: 'openai', label: 'OpenAI', models: [{ id: 'whisper-1', label: 'whisper-1' }] }] : []
+    vi.stubGlobal('mousse', {
+      speech: { claimMicrophone: mocks.claimMicrophone, releaseMicrophone: mocks.releaseMicrophone },
+      settings: { getOptions: async () => ({ llmProviders }) },
+      dictation: {
+        localModels: async () => [{ modelId: RECOMMENDED_STT_MODEL_ID, state: { status: options.downloaded ? 'downloaded' : 'not-downloaded' } }],
+        downloadLocalModel: download,
+        cancelLocalModelDownload: cancelDownload
+      }
+    })
+    useDictationStore.setState({ selection: null, selectionProfileId: 'profile', pickerOpen: false, onConfirmed: null })
+    return { download, cancelDownload }
+  }
+  const settle = () => act(async () => { for (let round = 0; round < 6; round += 1) await new Promise((resolve) => setTimeout(resolve, 0)) })
+
+  it('records with a provider\'s speech model, without the model dialog', async () => {
+    const { download } = offer({ providerModel: true })
+    await act(async () => dictation.start())
+    await settle()
+    expect(useDictationStore.getState().selection).toMatchObject({ source: 'provider', providerId: 'openai', modelId: 'whisper-1' })
+    expect(useDictationStore.getState().pickerOpen).toBe(false)
+    expect(download).not.toHaveBeenCalled()
+    expect(dictation.isRecording).toBe(true)
+  })
+
+  it('records with the recommended local model when it is on this computer', async () => {
+    const { download } = offer({ downloaded: true })
+    mocks.startLiveTranscription.mockResolvedValue({ finish: vi.fn(), cancel: vi.fn() })
+    await act(async () => dictation.start())
+    await settle()
+    expect(useDictationStore.getState().selection).toMatchObject({ source: 'local', modelId: RECOMMENDED_STT_MODEL_ID })
+    expect(download).not.toHaveBeenCalled()
+    expect(mocks.startLiveTranscription).toHaveBeenCalledWith(RECOMMENDED_STT_MODEL_ID, mocks.microphone.stream)
+  })
+
+  it('downloads the recommended local model first, saying so, then records', async () => {
+    let finish!: (status: { modelId: string; state: { status: string } }) => void
+    const { download } = offer({ download: new Promise((resolve) => (finish = resolve)) })
+    mocks.startLiveTranscription.mockResolvedValue({ finish: vi.fn(), cancel: vi.fn() })
+    await act(async () => dictation.start())
+    await settle()
+    expect(download).toHaveBeenCalledWith(RECOMMENDED_STT_MODEL_ID)
+    expect(dictation.downloading).toBeTruthy()
+    expect(dictation.isRecording).toBe(false)
+    await act(async () => finish({ modelId: RECOMMENDED_STT_MODEL_ID, state: { status: 'downloaded' } }))
+    await settle()
+    expect(dictation.downloading).toBeNull()
+    expect(useDictationStore.getState().pickerOpen).toBe(false)
+    expect(dictation.isRecording).toBe(true)
+  })
+
+  it('opens the model dialog only when nothing can be had: no provider model and the download failed', async () => {
+    offer({ download: Promise.resolve({ modelId: RECOMMENDED_STT_MODEL_ID, state: { status: 'error' } }) })
+    await act(async () => dictation.start())
+    await settle()
+    expect(useDictationStore.getState().selection).toBeNull()
+    expect(useDictationStore.getState().pickerOpen).toBe(true)
+    expect(dictation.isRecording).toBe(false)
+  })
+
+  it('Cancel download stops it: nothing records and no dialog opens', async () => {
+    let finish!: (status: { modelId: string; state: { status: string } }) => void
+    const { cancelDownload } = offer({ download: new Promise((resolve) => (finish = resolve)) })
+    await act(async () => dictation.start())
+    await settle()
+    await act(async () => dictation.cancelDownload())
+    expect(cancelDownload).toHaveBeenCalledWith(RECOMMENDED_STT_MODEL_ID)
+    await act(async () => finish({ modelId: RECOMMENDED_STT_MODEL_ID, state: { status: 'not-downloaded' } }))
+    await settle()
+    expect(dictation.downloading).toBeNull()
+    expect(useDictationStore.getState().pickerOpen).toBe(false)
+    expect(dictation.isRecording).toBe(false)
   })
 })

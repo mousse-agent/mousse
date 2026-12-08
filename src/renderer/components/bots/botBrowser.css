@@ -1,34 +1,10 @@
-/* A bot's own browser: the live preview in its reply. Its picture and its split view are the general view's (`browser/watchedBrowser.css`). */
-
-/* The preview: small, in the reply, with Expand on hover. */
-.bot-browser-preview { margin: 12px 0 0; width: min(360px, 100%); padding: 6px; border-radius: 12px; border: 1px solid rgba(var(--accent-pale-rgb), .14); background: color-mix(in srgb, var(--text-secondary) 6%, transparent); }
-.bot-browser-live { padding-left: 52px; }
-.bot-browser-expand {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 5;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  color: #fff;
-  background: rgba(24, 21, 28, .72);
-  box-shadow: 0 1px 6px rgba(0, 0, 0, .3);
-  opacity: 0;
-  transition: opacity .15s ease;
+/* The composer sets the bottom edge as notices and attachments change its height. */
+.bot-transcript-area {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  /* The browser preview docks at the chat column's right edge. */
+  --browser-preview-right: calc((100% - var(--bot-column)) / 2);
 }
-.bot-browser-preview:hover .bot-browser-expand, .bot-browser-expand:focus-visible { opacity: 1; }
-.bot-browser-expand:hover { background: rgba(24, 21, 28, .9); }
-.bot-browser-preview figcaption { display: flex; align-items: center; gap: 7px; padding: 7px 4px 2px; font-size: 11px; color: var(--text-secondary); min-width: 0; }
-.bot-browser-title { color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.bot-browser-host { flex-shrink: 0; }
-.bot-browser-status { margin-left: auto; flex-shrink: 0; }
-.bot-browser-dot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: color-mix(in srgb, var(--text-secondary) 50%, transparent); }
-.bot-browser-preview.is-live .bot-browser-dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .2); }
-/* No new picture for a while: the picture stays, the dot says it needs attention. */
-.bot-browser-preview.is-stale .bot-browser-dot { background: var(--warning); }
-/* While the split view shows the browser, the reply carries one line in place of a second picture. */
-.bot-browser-beside { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; font-size: 11px; color: var(--text-secondary); min-width: 0; }
-.bot-browser-beside > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -27,6 +27,8 @@ import { resolveDaemonHostInvocation } from '../../cli/daemonHost'
 import { endDaemonProcess } from '../../cli/daemonExitWatchdog'
 import { rotateStartupLogSync, STARTUP_LOG_CAP_ENV, STARTUP_LOG_FILE, STARTUP_LOG_MAX_BYTES } from '../../cli/startupLog'
 import { daemonCommand } from './daemonCommand'
+import { startLinuxSystemdService, systemdUnitRunsHome } from '../../mms/startup/linuxSystemd'
+import { prepareOwnMacKeychainItem } from '../../mms/providers/secretCodec'
 import { ensureWindowsGit, withWindowsGitPath } from './windowsGit'
 import { nativeGitEnvironment, nativeGitInstaller, installNativeGit, type NativeGitInstaller } from './nativeGit'
 import type { GitSetup } from '../../shared/gitSetup'
@@ -51,7 +53,8 @@ import {
   type MmsOwnerRecord
 } from '../../mms/ownership/MmsOwnerLease'
 import { HELLO_TIMEOUT_CODE, HELLO_TIMEOUT_MS, LocalMmsClient } from '../../mms/protocol/client'
-import { FIRST_SEND_BINDING_CAPABILITY, THREAD_ROWS_CAPABILITY, type ProtocolEvent, type ProtocolHelloOk } from '../../mms/protocol/types'
+import { MESSAGE_APPEND_CAPABILITY } from '../../mms/protocol/messageAppend'
+import { FIRST_SEND_BINDING_CAPABILITY, MMS_TRANSCRIPT_NEWEST_MESSAGES, PARTIAL_MESSAGES_CAPABILITY, THREAD_ROWS_CAPABILITY, type ProtocolEvent, type ProtocolHelloOk } from '../../mms/protocol/types'
 import { PROFILES_V1_CAPABILITY } from '../../shared/profiles/types'
 import { AGENT_DEFINITION_CAPABILITY } from '../../shared/agentPlatform'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../../shared/workflowPlatform'
@@ -62,11 +65,12 @@ import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
 import type { TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import { resolveLocalEndpoint } from '../../mms/protocol/endpoint'
 import { isQualifiedId } from '../../shared/threadRef'
+import { localOnlyRefusal } from '../../shared/bridge/computerErrors'
 import type { TurnState } from '../../shared/types'
 import { describeLinkError, type GuiConnectionLogSink } from './guiConnectionLog'
 
 /** A window opens a thread at its newest messages; older ones load as it scrolls back (`thread.messages`). */
-const GUI_SNAPSHOT_NEWEST = 200
+const GUI_SNAPSHOT_NEWEST = MMS_TRANSCRIPT_NEWEST_MESSAGES
 
 /** First wait before a window's lost service connection is opened again; it doubles up to `WINDOW_REOPEN_MAX_MS`. */
 export const WINDOW_REOPEN_BASE_MS = 500
@@ -189,6 +193,23 @@ export interface GuiMmsControllerOptions {
     /** `SERVICE_PROBE_TIMEOUT_MS` */
     probeTimeoutMs?: number
   }
+  /**
+   * Linux: the systemd user unit that runs this home's service (`mousse-cli service install`). When it does, a
+   * service that is not running is started through it rather than by this app; tests script it. Off Linux, none.
+   */
+  systemdService?: SystemdService | null
+}
+
+/** The systemd user unit, as the app sees it when no service runs (`startup/linuxSystemd.ts`). */
+export interface SystemdService {
+  /** Read at once (a small file), so a start with no unit goes on to its own service without waiting. */
+  runsHome(homeDir: string): boolean
+  start(): Promise<{ ok: boolean; detail?: string }>
+}
+
+const LINUX_SYSTEMD_SERVICE: SystemdService = {
+  runsHome: (homeDir) => systemdUnitRunsHome(homeDir),
+  start: () => startLinuxSystemdService()
 }
 
 /** The service whose handshakes or probes have gone unanswered, every attempt since `since` (`noteUnanswered`). */
@@ -266,7 +287,11 @@ const GUI_PLATFORM_CAPABILITIES = [
   FIRST_SEND_BINDING_CAPABILITY,
   THREAD_ROWS_CAPABILITY,
   BOT_TELLING_CAPABILITY,
-  KEEP_AWAKE_CAPABILITY
+  KEEP_AWAKE_CAPABILITY,
+  // Streamed text comes as appends; the client rebuilds each into the whole message before main sees it.
+  MESSAGE_APPEND_CAPABILITY,
+  // A turn's end sends only its rows; the window, its side chats and the warm start file merge them.
+  PARTIAL_MESSAGES_CAPABILITY
 ] as const
 
 export class GuiMmsController extends EventEmitter {
@@ -293,8 +318,8 @@ export class GuiMmsController extends EventEmitter {
    */
   private held: 'install' | 'quit' | null = null
   private reconnectAttempts = 0
-  /** The thread of this computer each window shows (`setShownThreadSource`). */
-  private shownThreadOf: ((senderId: number) => string | null) | null = null
+  /** The threads each window shows (`setShownThreadSource`). */
+  private shownThreadsOf: ((senderId: number) => readonly string[]) | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   /** The reconnect in progress; requests join it and `stop()` waits for it. */
   private reconnecting: Promise<boolean> | null = null
@@ -342,6 +367,8 @@ export class GuiMmsController extends EventEmitter {
   private disconnectUnsub: (() => void) | null = null
   /** When the person last pressed a key or clicked in each window (`notePersonInput`). */
   private readonly personInput = new Map<number, number>()
+  /** Linux: the user unit that may run this home's service (`GuiMmsControllerOptions.systemdService`). */
+  private readonly systemdService: SystemdService | null
 
   constructor(opts: GuiMmsControllerOptions = {}) {
     super()
@@ -364,6 +391,8 @@ export class GuiMmsController extends EventEmitter {
     this.endServiceProcess = opts.unresponsiveService?.endProcess ?? endDaemonProcess
     this.probeIdleMs = opts.unresponsiveService?.probeIdleMs ?? SERVICE_PROBE_IDLE_MS
     this.probeTimeoutMs = opts.unresponsiveService?.probeTimeoutMs ?? SERVICE_PROBE_TIMEOUT_MS
+    this.systemdService =
+      opts.systemdService !== undefined ? opts.systemdService : process.platform === 'linux' ? LINUX_SYSTEMD_SERVICE : null
   }
 
   /** The owner token of a service this controller started whose process has not exited. */
@@ -614,11 +643,11 @@ export class GuiMmsController extends EventEmitter {
    * schedules is the only thing that connects again. That reconnect tells the windows the service restarted, reads
    * their lists again and opens their connections again (`attemptReconnect`), so none of it can be skipped.
    */
-  private mainConnectionLost(noticedBy: string): void {
+  private mainConnectionLost(noticedBy: string, error?: Error): void {
     if (this.quitting || this.held) return
     const client = this.client
     if (this.state !== 'ready' || !client || client.connected) return
-    this.log('service.lost', { noticedBy, lastSequence: client.lastKnownSequence })
+    this.log('service.lost', { noticedBy, lastSequence: client.lastKnownSequence, ...(error ? { error: describeLinkError(error) } : {}) })
     this.scheduleReconnect('disconnect')
   }
 
@@ -689,14 +718,18 @@ export class GuiMmsController extends EventEmitter {
   async request<T = unknown>(method: string, params?: unknown, timeoutMs?: number, options?: { fresh?: boolean }): Promise<T> {
     const sender = this.senderAls.getStore()
     const transition = method === 'profiles.bind' && sender
+    // The profile the window asked under: a refusal is shown only while the window is still on it.
+    const asked = sender ? this.getWindowBindingForSender(sender.id) : null
     if (transition) {
       this.profileTransitions.set(sender.id, (this.profileTransitions.get(sender.id) ?? 0) + 1)
       this.emit('window-profile-changing', {senderId: sender.id})
     }
+    let result: T
+    let rebound = false
     try {
       const client = await this.clientForCurrentSender()
       if (transition) await this.attachedBrowserHost?.releaseWindow(sender)
-      const result = await client.request<T>(method, params, timeoutMs, options)
+      result = await client.request<T>(method, params, timeoutMs, options)
       if (transition) {
         const session = this.windowSessions.get(sender.id)
         const bound = result as unknown as {profile?:{id?:string};epoch?:number}
@@ -704,12 +737,19 @@ export class GuiMmsController extends EventEmitter {
           session.binding = {profileId:bound.profile.id,epoch:bound.epoch}
           const subscribed = await session.client.subscribe(0)
           this.afterWindowSubscribe(sender.id, session.client, subscribed, 'profile-bound')
-          await this.attachedBrowserHost?.acknowledgeClosed(sender)
-          // Only a switch that finished: after a failed one the window still shows the profile it had.
+          // Only a switch that finished: after a failed one the window keeps the profile the service has it on.
           this.rememberWindowProfile(sender, bound.profile.id)
+          rebound = true
         }
       }
-      return result
+    } catch (error) {
+      if (transition) await this.followServiceBinding(sender)
+      // A window's call that named a thread of another computer and reached a method that stays on the computer it is
+      // called on: the window says so, whatever the caller does with the failure (`window-local-only-refusal`). It
+      // carries the binding the call was made under, so a window that switched profile since is not told.
+      const refusal = localOnlyRefusal(error)
+      if (refusal && sender && asked) this.emit('window-local-only-refusal', { senderId: sender.id, binding: asked, refusal })
+      throw error
     } finally {
       if (transition) {
         this.emit('window-profile-changing', {senderId:sender.id})
@@ -717,6 +757,37 @@ export class GuiMmsController extends EventEmitter {
         if (remaining > 0) this.profileTransitions.set(sender.id, remaining)
         else this.profileTransitions.delete(sender.id)
       }
+    }
+    // The browser host reads the window's binding, which stays hidden until the switch has ended; a switch that
+    // overlaps another leaves this to the last one. The window is bound by now, so a closure proof that cannot be
+    // acknowledged stays for the next binding of that profile instead of failing a switch that already happened.
+    if (rebound && sender && this.getWindowBindingForSender(sender.id)) {
+      await this.attachedBrowserHost?.acknowledgeClosed(sender).catch((error: unknown) => {
+        this.log('window.browser-ack-failed', { window: sender.id, error: describeLinkError(error) })
+      })
+    }
+    return result
+  }
+
+  /**
+   * A switch failed here, but the service may still have bound the window (its answer timed out, or a step after it
+   * failed). The service answers a later request on that connection only once the bind is done, so its status says
+   * where the window really is; the window follows it, and a connection opened again binds that profile.
+   */
+  private async followServiceBinding(sender: WebContents): Promise<void> {
+    const session = this.windowSessions.get(sender.id)
+    if (!session?.client.connected || session.closing) return
+    try {
+      const status = await session.client.request<{ binding?: { profileId?: unknown; epoch?: unknown } | null }>('profiles.status')
+      const profileId = status.binding?.profileId, epoch = status.binding?.epoch
+      if (typeof profileId !== 'string' || typeof epoch !== 'number' || !Number.isSafeInteger(epoch)) return
+      if (this.windowSessions.get(sender.id) !== session || (session.binding?.profileId === profileId && session.binding.epoch === epoch)) return
+      session.binding = { profileId, epoch }
+      this.rememberWindowProfile(sender, profileId)
+      const subscribed = await session.client.subscribe(0)
+      this.afterWindowSubscribe(sender.id, session.client, subscribed, 'profile-bound')
+    } catch (error) {
+      this.log('window.binding-check-failed', { window: sender.id, error: describeLinkError(error) })
     }
   }
 
@@ -737,12 +808,12 @@ export class GuiMmsController extends EventEmitter {
   }
 
   /**
-   * Says which thread each window shows. Every new connection of a window (its first, and each one that replaces a
+   * Says which threads each window shows. Every new connection of a window (its first, and each one that replaces a
    * closed one after a daemon restart or a dropped connection) tells the daemon again, so the thread stays loaded
    * there (`threads.focus`); the daemon forgets a window's shown threads when its connection closes.
    */
-  setShownThreadSource(source: ((senderId: number) => string | null) | null): void {
-    this.shownThreadOf = source
+  setShownThreadSource(source: ((senderId: number) => readonly string[]) | null): void {
+    this.shownThreadsOf = source
   }
 
   getWindowBindingForSender(senderId: number): TrustedProfileBinding | null {
@@ -890,10 +961,11 @@ export class GuiMmsController extends EventEmitter {
     // background, after subscribing so the window hears the results. Older daemons just read the snapshots.
     void windowClient.request('providers.snapshots', { scope: { kind: 'device' }, refreshStaleModels: true }).catch(() => undefined)
     await this.attachedBrowserHost?.acknowledgeClosed(sender)
-    // A thread of this computer the window already shows is shown again on this connection; nothing waits for it.
-    // Threads of other computers are focused through their router when they are selected.
-    const shown = this.shownThreadOf?.(sender.id)
-    if (shown && !isQualifiedId(shown)) void windowClient.request('threads.focus', { threadId: shown, focused: true }).catch(() => undefined)
+    // Hold the threads the window shows again. The service released the lost connection's leases, including streams
+    // from other computers, which would otherwise leave the window showing an old transcript.
+    for (const threadId of this.shownThreadsOf?.(sender.id) ?? []) {
+      void windowClient.request('threads.focus', { threadId, focused: true }).catch(() => undefined)
+    }
     // This connection replaces a lost one: the window is caught up, once, whether its reopen or one of its requests
     // (the person doing something) opened it.
     const replaced = this.windowReopens.get(sender.id)
@@ -1508,6 +1580,11 @@ export class GuiMmsController extends EventEmitter {
 
     this.assertMayConnect()
     this.setState('starting_daemon')
+    const unit = this.unitForHome()
+    if (unit) {
+      const viaUnit = await this.startThroughSystemd(unit)
+      if (viaUnit) return viaUnit
+    }
     const child = await this.spawnDaemon()
     const record = await this.waitForSpawnedDaemon(child)
     if (!record) {
@@ -1519,8 +1596,43 @@ export class GuiMmsController extends EventEmitter {
     return record
   }
 
+  /** The systemd user unit, when it runs this home's service (Linux). */
+  private unitForHome(): SystemdService | undefined {
+    const unit = this.systemdService
+    try {
+      return unit?.runsHome(this.homeDir) ? unit : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Linux: when the systemd user unit runs this home, the service starts through it. Started by this app instead, it
+   * would run with this app's environment (an app relaunched by an update may have lost some of the desktop's
+   * variables, and with them the keyring that opens the network key) while the unit, which systemd starts too, fails
+   * on the home being taken. Undefined when there is no such unit, or `systemctl` refused: this app starts it.
+   */
+  private async startThroughSystemd(unit: SystemdService): Promise<MmsRuntimeRecord | undefined> {
+    const started = await unit.start()
+    this.log('service.systemd-start', { ok: started.ok, ...(started.detail ? { detail: started.detail } : {}) })
+    if (!started.ok) return undefined
+    const record = await pollUntilRuntimeReady(this.homeDir, {
+      timeoutMs: GUI_DAEMON_START_TIMEOUT_MS,
+      intervalMs: SERVICE_POLL_INTERVAL_MS,
+      isAborted: () => this.stopWaiting()
+    })
+    if (record) return record
+    this.assertMayConnect()
+    throw linkError('service_start_timeout',
+      `The Mousse service (systemd unit mousse-mms) did not become ready within ${GUI_DAEMON_START_TIMEOUT_MS}ms. ` +
+        'See journalctl --user -u mousse-mms.'
+    )
+  }
+
   private async spawnDaemon(): Promise<ChildProcess> {
     this.assertMayConnect()
+    // The service must find a signed Mac build's keychain item already made, rather than race to make it.
+    prepareOwnMacKeychainItem()
     // Prefer the CLI entry packaged next to main; fall back to source-layout path in dev.
     const candidates = [
       join(__dirname, '../cli/index.js'),
@@ -1740,8 +1852,8 @@ export class GuiMmsController extends EventEmitter {
     }
     this.disconnectUnsub?.()
     // The close is acted on at once; the one-second check stays for a close that raised nothing.
-    this.disconnectUnsub = client.onConnectionClosed(() => {
-      if (this.client === client) this.mainConnectionLost('closed')
+    this.disconnectUnsub = client.onConnectionClosed((error) => {
+      if (this.client === client) this.mainConnectionLost('closed', error)
     })
     this.disconnectTimer = setInterval(() => {
       if (this.quitting || this.held || this.client !== client) return

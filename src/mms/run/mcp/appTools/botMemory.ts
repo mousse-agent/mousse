@@ -27,6 +27,7 @@ export interface BotMemoryToolHost {
   /** `BotToolHost.activationOf`. */
   activationOf: BotToolHost['activationOf']
   memory: BotMemoryStore
+  ownerAsks?: BotToolHost['ownerAsks']
   /**
    * A save or forget returned (`BotActivitySink.onAppResult`, keyed by the caller's run). The
    * result carries `text`, the saved or forgotten text, for the chip.
@@ -76,7 +77,7 @@ export const BOT_MEMORY_TOOL_DEFINITIONS: Record<BotMemoryTool, Tool> = {
   },
   memory_save: {
     name: 'memory_save',
-    description: `Save something to remember in every later turn. Save the owner's wishes and corrections ("don't…", "always…", "call me Sam"), including how or when to be told, as kind owner the moment they say them; every later turn follows them. One fact or note an entry, under ${MAX_BOT_MEMORY_TEXT_CHARS} characters, with absolute dates ("12 Nov 2026", never "tomorrow"). kind owner: a fact about the owner, only from what the owner said; kind note: your own standing note. When it changes or contradicts an entry, pass replaces with that entry's ref (m12, or m12v2 for its second version). When memory is full, the save fails with the current list: combine entries of the same kind using merges: their current refs. Their text stays in history; replaces on a superseded current ref puts it back, except exact copies: follow the refusal and replace the kept entry instead. In a run or a chat turn you started yourself, saves become run notes.`,
+    description: `Save something to remember in every later turn. Save the owner's wishes and corrections ("don't…", "always…", "call me Sam"), including how or when to be told, as kind owner the moment they say them; every later turn follows them. One fact or note an entry, under ${MAX_BOT_MEMORY_TEXT_CHARS} characters, without today's date (each shows it); other dates in full. kind owner: a fact about the owner, only from what the owner said; kind note: your own standing note. When it changes or contradicts an entry, pass replaces with that entry's ref (m12, or m12v2 for its second version). When memory is full, the save fails with the current list: combine entries of the same kind using merges: their current refs. Their text stays in history; replaces on a superseded current ref puts it back, except exact copies: follow the refusal and replace the kept entry instead. In a run or a chat turn you started yourself, saves become run notes.`,
     parameters: Type.Object({
       text: Type.String(),
       kind: Type.Union([Type.Literal('owner'), Type.Literal('note')]),
@@ -224,7 +225,7 @@ export function botMemoryTools(source: BotMemoryToolHost | (() => BotMemoryToolH
         // The store's fields (`current` of a stale entry, `core` over the cap) stay beside the refusal.
         const { reason, ...rest } = result as { error: string; reason?: string }
         if (rest.error === 'stale') return refused('conflict', 'That entry changed since you read it: current has it as it is now.', { data: rest })
-        if (rest.error === 'over_cap') return refused('conflict', reason ?? 'That part of memory is full: gauge says how full, core lists what is in it. Absorb or replace entries to make room.', { data: rest })
+        if (rest.error === 'over_cap') return refused('conflict', reason ?? 'That part of memory is full: gauge says how full, core lists what is in it. Combine or replace entries to make room.', { data: rest })
         return refused('invalid_arguments', reason ?? rest.error, { data: rest })
       }
       report(ctx, activation, 'memory_save', { ...result, text })

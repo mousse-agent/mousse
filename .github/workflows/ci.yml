@@ -53,6 +53,7 @@ jobs:
           node-version: '24.20.0'
           cache: npm
       - run: npm ci
+      - run: npx vitest run tests/netEngine/appSessionVectors.test.ts
       - run: npm run typecheck
       - run: npm run lint
         env:
@@ -103,8 +104,19 @@ jobs:
         run: npm run build
       - name: Install browser test prerequisites
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends xvfb xauth dbus-x11 unzip bubblewrap socat libnss3 libgbm1 libgtk-3-0t64 libasound2t64
+          # Ubuntu's mirrors fail now and then (a 503, a mirror mid-sync).
+          # Try each apt step a few times before failing the job. --error-on=any makes apt-get update
+          # fail when an index does not download; otherwise it exits 0 and installs from stale indexes.
+          retry() {
+            for attempt in 1 2 3 4; do
+              "$@" && return 0
+              [ "$attempt" = 4 ] && return 1
+              echo "::warning::$1 $2 failed (attempt $attempt of 4); retrying in $((attempt * 30))s"
+              sleep $((attempt * 30))
+            done
+          }
+          retry sudo apt-get update --error-on=any
+          retry sudo apt-get install --yes --no-install-recommends xvfb xauth dbus-x11 unzip bubblewrap socat libnss3 libgbm1 libgtk-3-0t64 libasound2t64
           node scripts/check-browser-worker-install.mjs
       - name: Configure Claude Code subprocess isolation
         run: |
@@ -196,6 +208,8 @@ jobs:
           key: sshd-helper-${{ runner.os }}-rust-1.96.0-${{ hashFiles('native/sshd-helper/Cargo.lock', 'native/sshd-helper/Cargo.toml', 'native/sshd-helper/src/**') }}
           restore-keys: sshd-helper-${{ runner.os }}-rust-1.96.0-
       - run: node scripts/build-sshd-helper.mjs --require
+      # Bots' command runner's helper (native/bot-runner), which its Windows tests run.
+      - run: node scripts/build-bot-runner.mjs --require
       # Read aloud's voice engine (native/voice-engine): its build, and its own tests.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -214,6 +228,8 @@ jobs:
           TMP: ${{ runner.temp }}
         run: >-
           npx vitest run
+          tests/bots/sandbox/commandRunner.test.ts
+          tests/bots/botWatchers.test.ts
           tests/browserWindowsSandboxPermissions.test.ts
           tests/cliWindowsConsoleTty.test.ts
           tests/gitSpawnWorker.test.ts

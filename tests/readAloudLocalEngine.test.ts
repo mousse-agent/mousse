@@ -185,6 +185,7 @@ async function answerAll(): Promise<void> {
 
 interface FakeSource {
   onended: (() => void) | null
+  stop: ReturnType<typeof vi.fn>
   /** When the clip was scheduled to play, in seconds. */
   startedAt?: number
 }
@@ -200,14 +201,15 @@ class FakeAudioContext {
   createBuffer(_channels: number, length: number, rate: number) {
     return { duration: length / rate, copyToChannel: () => undefined }
   }
-  createBufferSource(): FakeSource & { connect: () => void; start: (at: number) => void; stop: () => void } {
-    const source: FakeSource & { connect: () => void; start: (at: number) => void; stop: () => void } = {
+  createBufferSource(): FakeSource & { connect: () => void; disconnect: () => void; start: (at: number) => void } {
+    const source: FakeSource & { connect: () => void; disconnect: () => void; start: (at: number) => void } = {
       onended: null,
       connect: () => undefined,
+      disconnect: () => undefined,
       start: (at: number) => {
         source.startedAt = at
       },
-      stop: () => undefined
+      stop: vi.fn()
     }
     FakeAudioContext.sources.push(source)
     return source
@@ -254,7 +256,7 @@ beforeEach(async () => {
   native = fakeNative()
   vi.stubGlobal('Worker', FakeWorker)
   vi.stubGlobal('AudioContext', FakeAudioContext)
-  vi.stubGlobal('window', { mousse: { readAloud: { readLocalModelFile: vi.fn(async () => new Uint8Array()), ...native } } })
+  vi.stubGlobal('window', { addEventListener: vi.fn(), mousse: { readAloud: { readLocalModelFile: vi.fn(async () => new Uint8Array()), ...native } } })
   // The engine keeps its worker pool, timer and request ids at module level.
   vi.resetModules()
   engine = await import('../src/renderer/readAloud/localEngine')
@@ -265,7 +267,159 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+const streamOptions = (controller: AbortController): SpeakOptions => ({
+  signal: controller.signal,
+  voice: undefined,
+  speed: () => 1,
+  pause: new PauseGate(),
+  onPlaying: vi.fn(),
+  onLevels: () => undefined
+})
+
+it('voices streamed sentences ahead of playback on every worker, plays one clip at a time and unloads the voice when stopped', async () => {
+  const controller = new AbortController()
+  const longSentence = 'The first part is long enough to cut, and the middle goes on with lots of words, while the final part of this long sentence carries on until well after the beginning.'
+  async function* pieces() {
+    yield { text: longSentence }
+    yield { text: 'Later sentence.' }
+  }
+  const done = engine.speakWithLocalStream('kitten-tts-micro', pieces(), streamOptions(controller))
+  await flush()
+  // Both workers start at once, before any audio exists.
+  expect(workers()).toHaveLength(2)
+  expect(workers().map((worker) => worker.speakRequests().length)).toEqual([1, 1])
+  await answerAll()
+
+  const voiced = workers().flatMap((worker) => worker.speakRequests()).map(({ text }) => text)
+  expect(voiced.length).toBeGreaterThan(3)
+  expect(voiced).toContain('Later sentence.')
+  expect(FakeAudioContext.sources).toHaveLength(1)
+  controller.abort()
+  await done
+  expect(FakeAudioContext.sources[0].stop).toHaveBeenCalledOnce()
+  expect(FakeAudioContext.sources).toHaveLength(1)
+  expect(workers().every((worker) => worker.terminated === 1)).toBe(true)
+})
+
+it('voices a sentence that arrives while the first clip is still being voiced, without waiting for it', async () => {
+  const controller = new AbortController()
+  let next!: (piece: { text: string }) => void
+  let end!: () => void
+  async function* pieces() {
+    yield { text: 'Sure.' }
+    yield await new Promise<{ text: string }>((resolve) => { next = resolve })
+    await new Promise<void>((resolve) => { end = resolve })
+  }
+  const done = engine.speakWithLocalStream('kitten-tts-micro', pieces(), streamOptions(controller))
+  await flush()
+  next({ text: 'Paris is the capital of France.' })
+  await flush()
+
+  // "Sure." is not voiced yet, and the next sentence already went to the second worker.
+  expect(workers().map((worker) => worker.speakRequests().map(({ text }) => text))).toEqual([['Sure.'], ['Paris is the capital of France.']])
+  await answerAll()
+  expect(FakeAudioContext.sources).toHaveLength(1)
+  FakeAudioContext.sources[0].onended?.()
+  await flush()
+  expect(FakeAudioContext.sources).toHaveLength(2)
+  end()
+  FakeAudioContext.sources[1].onended?.()
+  await done
+})
+
+it('voices the opening clause on its own and keeps the rest of the sentence connected', async () => {
+  const { useReadAloudStore } = await import('../src/renderer/readAloud/readAloudStore')
+  const { startStreamingSpeaker } = await import('../src/renderer/voice/streamingSpeaker')
+  useReadAloudStore.getState().setSelection({ source: 'local', modelId: 'kitten-tts-micro', label: 'Kitten' })
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('The river keeps rising, so the rangers will close the trail until the water falls.\nNext')
+  await flush()
+
+  await answerAll()
+  const requests = workers().flatMap((worker) => worker.speakRequests())
+  expect(requests.find(({ text }) => text === 'The river keeps rising,')?.cut).toEqual({
+    startsMidSentence: false,
+    endsMidSentence: true
+  })
+  expect(requests.find(({ text }) => text.startsWith('so the rangers'))?.cut?.startsMidSentence).toBe(true)
+  speaker.abort()
+  await speaker.done
+})
+
+it('ends a streamed reply when Kokoro exits between synthesis jobs', async () => {
+  const { useReadAloudStore } = await import('../src/renderer/readAloud/readAloudStore')
+  const { startStreamingSpeaker } = await import('../src/renderer/voice/streamingSpeaker')
+  useReadAloudStore.getState().setSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro' })
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  const settled = vi.fn()
+  void speaker.done.then(settled)
+  speaker.append('Here is the first sentence. Next')
+  await answerAll()
+  expect(FakeAudioContext.sources).toHaveLength(1)
+
+  ;(engines[0] as FakeSlot).fail()
+  await flush()
+  expect(settled).toHaveBeenCalledOnce()
+  expect(useReadAloudStore.getState().error?.message).toContain('voice engine stopped')
+  expect(FakeAudioContext.sources[0].stop).toHaveBeenCalledOnce()
+})
+
+it('keeps the slot through a five-minute gap between streamed sentences', async () => {
+  const { useReadAloudStore } = await import('../src/renderer/readAloud/readAloudStore')
+  const { startStreamingSpeaker } = await import('../src/renderer/voice/streamingSpeaker')
+  useReadAloudStore.getState().setSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro' })
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('Here is the first sentence. Next')
+  await answerAll()
+  FakeAudioContext.sources[0].onended?.()
+  await vi.advanceTimersByTimeAsync(IDLE_MS)
+
+  speaker.append(' comes the second sentence.')
+  speaker.finish()
+  await answerAll()
+  expect(engines).toHaveLength(1)
+  expect(FakeAudioContext.sources).toHaveLength(2)
+  FakeAudioContext.sources[1].onended?.()
+  await speaker.done
+  expect(engines[0].terminated).toBe(1)
+})
+
+it('closes the stream-owned slot when the replacement reply ends', async () => {
+  const { useReadAloudStore } = await import('../src/renderer/readAloud/readAloudStore')
+  const { startStreamingSpeaker } = await import('../src/renderer/voice/streamingSpeaker')
+  useReadAloudStore.getState().setSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro' })
+  const first = startStreamingSpeaker('first', 'thread')!
+  first.append('Here is the first sentence. Next')
+  await answerAll()
+  FakeAudioContext.sources[0].onended?.()
+
+  const replacement = startStreamingSpeaker('replacement', 'thread')!
+  replacement.append('A different reply. Next')
+  await answerAll()
+  await first.done
+  expect(engines).toHaveLength(1)
+  expect(FakeAudioContext.sources).toHaveLength(2)
+  replacement.abort()
+  await replacement.done
+  expect(engines[0].terminated).toBe(1)
+})
+
 describe('local read aloud keeps the model loaded between reads', () => {
+  it('keeps the warm Read aloud slot when an empty streamed reply stops', async () => {
+    await finishRead(startRead(SHORT))
+    const { useReadAloudStore } = await import('../src/renderer/readAloud/readAloudStore')
+    const { startStreamingSpeaker } = await import('../src/renderer/voice/streamingSpeaker')
+    useReadAloudStore.getState().setSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro' })
+    const speaker = startStreamingSpeaker('reply', 'thread')!
+    await flush()
+    speaker.abort()
+    await speaker.done
+    await finishRead(startRead(OTHER_SHORT))
+
+    expect(engines).toHaveLength(1)
+    expect(engines[0].speakRequests()).toHaveLength(2)
+  })
+
   it('reuses the loaded slot when the next message starts well after the previous one ended', async () => {
     await finishRead(startRead(SHORT))
     const [slot] = engines
@@ -671,5 +825,44 @@ describe('what local read aloud hands the voice', () => {
     expect(third - second).toBeCloseTo(0.1 + CLIP_GAP_SECONDS)
     for (const source of [...FakeAudioContext.sources]) source.onended?.()
     await read.done
+  })
+})
+
+describe('holdLocalEngine', () => {
+  it('starts every worker with a warm-up word and keeps them for later replies until released', async () => {
+    const release = engine.holdLocalEngine('kitten-tts-micro')
+    expect(workers()).toHaveLength(2)
+    expect(workers().map((worker) => worker.speakRequests().length)).toEqual([1, 1])
+    await answerAll()
+
+    for (const sentence of ['First reply.', 'Second reply.']) {
+      const controller = new AbortController()
+      async function* pieces() {
+        yield { text: sentence }
+      }
+      const done = engine.speakWithLocalStream('kitten-tts-micro', pieces(), streamOptions(controller))
+      await answerAll()
+      FakeAudioContext.sources.at(-1)?.onended?.()
+      await done
+      // The reply ended, and the voice stays loaded for the next one.
+      expect(workers().every((worker) => worker.terminated === 0)).toBe(true)
+    }
+    expect(workers()).toHaveLength(2)
+    vi.advanceTimersByTime(IDLE_MS)
+    expect(workers().every((worker) => worker.terminated === 0)).toBe(true)
+
+    release()
+    release()
+    expect(workers().every((worker) => worker.terminated === 1)).toBe(true)
+  })
+
+  it('leaves a voice that was already loaded to unload after the idle time', async () => {
+    const read = startRead(SHORT, undefined, 'kitten-tts-micro')
+    await finishRead(read)
+    const release = engine.holdLocalEngine('kitten-tts-micro')
+    release()
+    expect(workers().every((worker) => worker.terminated === 0)).toBe(true)
+    vi.advanceTimersByTime(IDLE_MS)
+    expect(workers().every((worker) => worker.terminated === 1)).toBe(true)
   })
 })

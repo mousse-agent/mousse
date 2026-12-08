@@ -5,7 +5,7 @@ import { listingServes } from '../../shared/providerInstances'
 import type { ModelPickTarget } from './ModelFamilyMenu'
 import { applyEffortToModelId, findModelFamily, getModelSpeedOptions, parseModelVariant, parseThinkingSuffixFromModelId, reasoningLevelLabel, resolveModelVariant, resolveReasoning, speedLabel } from '../../shared/modelVariants'
 import { Check, Workflow, Zap } from '../lib/icons'
-import { FloatingPortal, useClosestAnchor, useFloatingPosition } from '../lib/floatingLayer'
+import { FloatingPortal, usePinnedPopover } from '../lib/floatingLayer'
 import { describePermissionMode } from '../../shared/permissionMode'
 import { permissionModeIcon } from '../lib/permissionModeIcon'
 import { PermissionModeSection, permissionChoice, type PermissionControl } from './ComposerPermissionPicker'
@@ -284,13 +284,20 @@ export function UltracodeToggle({ target, onSelect, onClose }: {
   </button>
 }
 
+/** Room for every mode; less only where the window has less above the chip. */
+const PERMISSION_MENU_MAX_HEIGHT = 480
+
 /**
  * The composer's permission chip: the thread's mode as an icon, left of the model button. One click
- * opens the modes above the composer, one row each with its name and what it does. Only Full access
+ * opens the modes just above the chip, one row each with its name and what it does. Only Full access
  * is tinted (amber). The menu keeps focus inside; Escape closes it back to the chip.
  */
-export function PermissionChip({ control }: { control: PermissionControl }) {
-  const [open, setOpen] = useState(false)
+export function PermissionChip({ control, disabled = false, pending, nextTurn }: { control: PermissionControl; disabled?: boolean; pending?: string; nextTurn: boolean }) {
+  const [menuOpen, setOpen] = useState(false)
+  const open = menuOpen && !disabled
+  useEffect(() => {
+    if (disabled) setOpen(false)
+  }, [disabled])
   const buttonRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const openedByKeyboard = useRef(false)
@@ -299,12 +306,11 @@ export function PermissionChip({ control }: { control: PermissionControl }) {
   const name = describePermissionMode(choice.shown)
   // Why the mode runs or is capped differently: the agent cannot enforce it, or a limit sits below.
   const limit = choice.reason ?? Object.values(choice.blocked)[0]
-  // Above the whole composer (left edges lined up), so it never covers the draft.
-  const anchorRef = useClosestAnchor(buttonRef, '.composer')
-  const style = useFloatingPosition({ open, anchorRef, contentRef: menuRef, placement: 'above-start', deps: [control.mode] })
+  // Pinned just above the chip, left edges lined up, as the model picker sits above its button.
+  const style = usePinnedPopover({ open, anchorRef: buttonRef, contentRef: menuRef, maxHeight: PERMISSION_MENU_MAX_HEIGHT })
   const close = () => { setOpen(false); buttonRef.current?.focus() }
-  // The layer stays hidden until it is measured, and a hidden row cannot take focus.
-  const shown = open && style.visibility === 'visible'
+  // The layer stays hidden until it is placed, and a hidden row cannot take focus.
+  const shown = open && style.visibility !== 'hidden'
   useEffect(() => {
     if (shown) focusRunSettings(menuRef.current, openedByKeyboard.current)
   }, [shown])
@@ -340,16 +346,20 @@ export function PermissionChip({ control }: { control: PermissionControl }) {
     }
     moveFocus(event)
   }
-  const label = `Permissions: ${name}`
+  const label = limit ? `Permissions: ${name}. ${limit}` : `Permissions: ${name}`
+  const hint = pending ?? (disabled ? 'Sending the first message.' : nextTurn ? 'Changes apply from the next turn.' : undefined)
   return <>
     <button
       ref={buttonRef}
       type="button"
       className={`composer-icon-btn composer-permission-chip${open ? ' open' : ''}`}
+      aria-busy={pending ? true : undefined}
       aria-haspopup="menu"
       aria-expanded={open}
-      aria-label={limit ? `${label}. ${limit}` : label}
-      title={limit ? `${label}. ${limit}` : label}
+      aria-label={label}
+      aria-description={hint}
+      title={hint ? `${label} · ${hint}` : label}
+      disabled={disabled}
       onClick={(event) => {
         // A click from Enter or Space has no pointer detail.
         openedByKeyboard.current = event.detail === 0
@@ -400,16 +410,17 @@ export function modelPickerRunSettings({ providers, onSelect, onClose, footerEnd
       return columnLevels(resolveReasoning(resolved.providerId, resolved.modelId, resolved.models).levels).length
     })),
     // Under the picker: the selected model's speed and Ultracode toggles on the left, `footerEnd` on
-    // the right. The bar stays while any listed model has either, so the picker keeps its size.
-    footer: (target: ModelPickTarget | undefined, all: ModelPickTarget[]) => {
+    // the right. With none of them (a model with no Fast mode, no Ultracode and no permission chip)
+    // there is no bar, so it leaves no empty row.
+    footer: (target: ModelPickTarget | undefined) => {
       const speedsOf = (entry: ModelPickTarget) => {
         const resolved = resolveTarget(entry)
         return getModelSpeedOptions(resolved.providerId, resolved.modelId, resolved.models)
       }
-      if (!footerEnd && !all.some((entry) => speedsOf(entry) || supportsUltracode(resolveTarget(entry)))) return null
       const resolved = target ? resolveTarget(target) : undefined
       const speeds = target ? speedsOf(target) : undefined
       const ultracode = resolved ? supportsUltracode(resolved) : false
+      if (!footerEnd && !speeds && !ultracode) return null
       return <>
         <div className="model-picker-footer-start">
           {resolved && speeds ? <SpeedToggle key={`${resolved.instanceId ?? resolved.providerId}:${resolved.modelId}`} target={resolved} onSelect={onSelect} onClose={onClose} /> : null}

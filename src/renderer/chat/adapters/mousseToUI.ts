@@ -1,17 +1,20 @@
 import { streamingAppletPresentation } from '../../components/applets/streamPresentation'
 import type { ChatMessage, TurnEnd } from '../../../shared/types'
+import { handedFilesOf } from '../../../shared/handedFiles'
 import { agentMessageWords } from '../../../shared/agentMessageWords'
 import type { UIMessage } from 'ai'
 import { isToolTimelineMessage, RESTART_INTERRUPTED_TEXT, TURN_STOPPED_TEXT } from '../../../shared/types'
 import { retriesOf, retriesPhrase } from '../../../shared/providerRetry'
+import { CHATGPT_USAGE_URL } from '../../../shared/providerAuth'
 import {
   filterImageAttachmentNames,
   guessMimeTypeFromFilename,
   parseUserMessageContent,
 } from '../../utils/messageAttachments'
 import { commandLabel, knownToolName, normalizeToolName, type AgentActivityItem } from '../../../shared/agentActivity'
-import { nativeSubagentInput } from './nativeSubagents'
+import { nativeSubagentInput, nativeSubagentProviders } from './nativeSubagents'
 import { subagentToolOfRecord } from '../../../shared/subagentTools'
+import { mousseServerToolOf } from '../../../shared/harness/mcpNames'
 import { splitExitCode } from '../components/agent-elements/utils/bash-output'
 import { getToolStatus } from '../components/agent-elements/utils/format-tool'
 
@@ -91,7 +94,7 @@ function urlHost(url: string): string {
 
 function planTitle(text: string | undefined): string {
   const heading = text?.split('\n').find((line) => /^#{1,6}\s+\S/.test(line))?.replace(/^#{1,6}\s+/, '').trim()
-  return heading && heading.length > 0 ? (heading.length > 90 ? `${heading.slice(0, 87)}…` : heading) : 'Implementation plan'
+  return heading && heading.length > 0 ? (heading.length > 90 ? `${heading.slice(0, 87)}…` : heading) : 'To-dos'
 }
 
 /**
@@ -105,7 +108,7 @@ function commandResult(output: string, exitCode: number | null | undefined): { s
 }
 
 /** The card a typed item draws as, with the input and output that card reads; undefined for a generic or unknown kind. */
-function activityPart(msg: ChatMessage, activity: AgentActivityItem): PartShape | undefined {
+function activityPart(msg: ChatMessage, activity: AgentActivityItem, nativeProvider?: string): PartShape | undefined {
   const running = activity.status === 'running'
   switch (activity.kind) {
     case 'command': {
@@ -180,7 +183,7 @@ function activityPart(msg: ChatMessage, activity: AgentActivityItem): PartShape 
       return {
         type: isTask ? 'tool-Task' : 'tool-Agent',
         // The task id and the background flag let the card follow a background agent to its end.
-        input: compact(nativeSubagentInput(activity)),
+        input: compact(nativeSubagentInput(activity, nativeProvider)),
         output: running
           ? undefined
           : withInterruption(activity, compact({ totalDurationMs: activity.durationMs, summary: activity.summary, startedAt: activity.startedAt, endedAt: activity.endedAt })),
@@ -211,10 +214,15 @@ function mcpCustomType(rawName: string | undefined): string {
   return `tool-mcp__custom__${mcpToolSlug(rawName)}`
 }
 
-/** A runtime's full MCP tool name (`mcp__<server>__<tool>` for Claude/Codex, `mcp_mousse_<tool>` for Antigravity), split. */
+/**
+ * A runtime's full MCP tool name (`mcp__<server>__<tool>` for Claude/Codex, `mcp_mousse_<tool>` for Antigravity,
+ * `mousse_<12 hex>_<tool>` for OpenCode), split.
+ */
 function splitMcpName(rawName: string | undefined): { server: string; tool: string } | undefined {
   const match = rawName?.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/) ?? rawName?.match(/^mcp_(mousse-relay|mousse)_(.+)$/)
-  return match ? { server: match[1]!, tool: match[2]! } : undefined
+  if (match) return { server: match[1]!, tool: match[2]! }
+  const opencode = rawName && /^mousse_[0-9a-f]{12}_/.test(rawName) ? mousseServerToolOf(rawName) : undefined
+  return opencode ? { server: opencode.server === 'relay' ? 'mousse-relay' : 'mousse', tool: opencode.tool } : undefined
 }
 
 /**
@@ -274,13 +282,18 @@ function nestingRoot(
   return undefined
 }
 
+/** Where the file cards read a call's file (`extractFilePathArg`). */
+const FILE_ARG_KEYS = ['file_path', 'path', 'filePath', 'file']
+/** Other names runtimes give a call's file. */
+const OTHER_FILE_ARG_KEYS = ['absolute_path', 'AbsolutePath', 'TargetFile', 'target_file', 'notebook_path']
+
 /** The tool part of a timeline tool row. */
-function toolPart(msg: ChatMessage, toolCallId: string): Record<string, unknown> {
+function toolPart(msg: ChatMessage, toolCallId: string, nativeProvider?: string): Record<string, unknown> {
   const toolCall = msg.toolCall!
   const activity = msg.activity
 
   // A typed item names its card; a generic or unknown kind goes the way an untyped row does.
-  const typed = activity ? activityPart(msg, activity) : undefined
+  const typed = activity ? activityPart(msg, activity, nativeProvider) : undefined
   // Mousse's own subagent tools get one row type whatever runtime called them; whether a row
   // becomes a card is decided where the subagent list is known (the renderer shell).
   const subagentTool = subagentToolOfRecord({
@@ -288,6 +301,7 @@ function toolPart(msg: ChatMessage, toolCallId: string): Record<string, unknown>
     title: toolCall.title,
     summary: toolCall.summary,
     details: toolCall.details,
+    input: toolCall.input,
   })
   if (typed && !subagentTool) {
     return {
@@ -338,6 +352,12 @@ function toolPart(msg: ChatMessage, toolCallId: string): Record<string, unknown>
   // Prefer real args JSON. Only synthesize minimal display input when args were
   // already overwritten by complete-phase result text.
   let input: Record<string, unknown> = structuredInput ? { ...structuredInput } : {}
+  // A file card named from a title (an ACP agent's) whose arguments spell the file their own way.
+  if (structuredInput && !subagentTool && (toolName === 'Read' || toolName === 'Edit' || toolName === 'Write') && !FILE_ARG_KEYS.some((key) => typeof input[key] === 'string' && input[key])) {
+    const file = OTHER_FILE_ARG_KEYS.map((key) => input[key]).find((value): value is string => typeof value === 'string' && value.length > 0)
+      ?? toolCall.summary.match(/[^\s]+\.[a-z]{1,4}/i)?.[0]
+    if (file) input = { ...input, file_path: file }
+  }
   if (!structuredInput && !subagentTool) {
     if (toolName === 'Bash') {
       // Never synthesize a command from the summary: provider summaries
@@ -356,7 +376,14 @@ function toolPart(msg: ChatMessage, toolCallId: string): Record<string, unknown>
     } else if (toolName === 'TodoWrite') {
       input = { todos: [], action: 'update' }
     } else {
-      input = { summary: toolCall.summary, details: toolCall.details }
+      // A runtime that sends no arguments puts the tool's own name in the summary: the row's type names it already. A
+      // summary that is the only place a title-named call's tool is (an ACP agent's) stays.
+      const summary = toolCall.summary.trim()
+      const named = !summary || summary === rawName
+      input = {
+        ...(named ? {} : { summary: toolCall.summary }),
+        ...(toolCall.details.length > 0 ? { details: toolCall.details } : {}),
+      }
     }
   }
 
@@ -410,6 +437,7 @@ function turnEndOf(msg: ChatMessage): TurnEnd | undefined {
 
 export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSenders): UIMessage[] {
   const out: UIMessage[] = []
+  const nativeProviders = nativeSubagentProviders(messages)
   // Typed items: each item's parent, and the message a subagent's nested work belongs to.
   const parentOf = new Map<string, string | undefined>()
   const subagentRoots = new Map<string, UIMessage>()
@@ -443,7 +471,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     // A failed turn ends with Mousse's line carrying the error: it shows as the turn's error, where Retry is.
     if (msg.role === 'system' && msg.error) {
       base.role = 'assistant'
-      base.parts = [{ type: 'error', title: errorTitle(msg.error), message: errorText(msg.error, msg.content) } as unknown as UIMessage['parts'][number]]
+      base.parts = [{ type: 'error', title: errorTitle(msg.error), message: errorText(msg.error, msg.content), ...(typeof msg.error.code === 'string' ? { code: msg.error.code } : {}) } as unknown as UIMessage['parts'][number]]
       out.push(base)
       lastAssistantText = null
       continue
@@ -479,7 +507,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
 
     if (isToolTimelineMessage(msg) && msg.toolCall) {
       const activity = msg.activity
-      const part = toolPart(msg, msg.id)
+      const part = toolPart(msg, msg.id, nativeProviders.get(msg.id))
       // When a generic call (an MCP tool) started and when its result arrived: one that waits on the person
       // (`secret_request`) waited that long. A subagent's call joins its root's message below, so the message's own
       // time is not the call's. Typed cards keep their shape.
@@ -529,6 +557,16 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
       continue
     }
 
+    // Secrets the person shared with /secform: a chip of Mousse's own (names only), apart from the agent's answer.
+    if (msg.role === 'system' && msg.secretShare) {
+      base.metadata = { ...base.metadata as object, notice: true, secretShare: msg.secretShare }
+      base.parts = [{ type: 'text', text: msg.content } as unknown as UIMessage['parts'][number]]
+      base.role = 'assistant'
+      out.push(base)
+      lastAssistantText = null
+      continue
+    }
+
     if (msg.kind === 'progress' || msg.kind === 'warning' || msg.kind === 'context_compaction' || msg.kind === 'context_cleared') {
       if (msg.kind === 'context_cleared') base.metadata = { ...base.metadata as object, contextCleared: true }
       if (msg.kind === 'context_compaction') base.metadata = { ...base.metadata as object, compaction: true, compacting: msg.streaming === true,
@@ -537,6 +575,25 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
       if (msg.kind === 'warning') base.metadata = { ...base.metadata as object, notice: true }
       base.parts = [{ type: 'text', text: msg.content } as unknown as UIMessage['parts'][number]]
       base.role = 'assistant'
+      out.push(base)
+      lastAssistantText = null
+      continue
+    }
+
+    // An owner's answer a bot relayed (docs/plans/owner-answer-relay.md): the same answered-question row, saying it was
+    // given in the bot's chat, with the exact words from `ownerRelay` (never from `content`), and a link to that message.
+    if (msg.role === 'system' && msg.ownerRelay) {
+      const relay = msg.ownerRelay
+      base.role = 'assistant'
+      base.parts = [{
+        type: 'tool-QuestionAnswers',
+        toolCallId: msg.id,
+        state: 'output-available',
+        input: {
+          questions: [{ prompt: relay.prompt, chosen: relay.option ? [relay.option.label] : [], ...(relay.text ? { reply: relay.text } : {}) }],
+          relay: { botId: relay.botId, botName: relay.botName, messageId: relay.messageId, ...(relay.forgotten ? { forgotten: true } : {}) },
+        },
+      } as unknown as UIMessage['parts'][number]]
       out.push(base)
       lastAssistantText = null
       continue
@@ -584,11 +641,16 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
       }
     }
 
+    // Files the turn handed the person (`files_attach`) follow the reply's words as chips.
+    const handed = msg.role === 'assistant' ? handedFilesOf(msg.handedFiles) : []
+    // Its id is the reply's, which a read of a file on another computer names (`thread.handedFile`).
+    const handedPart = handed.length ? [{ type: 'data-handed-files', id: msg.id, data: handed } as unknown as UIMessage['parts'][number]] : []
+
     // Only durable, completed assistant references become executable presentation.
     if (msg.role === 'assistant' && !msg.streaming && !msg.incomplete && msg.presentationParts?.length) {
-      base.parts = msg.presentationParts.map(part => part.type === 'text'
+      base.parts = [...msg.presentationParts.map(part => part.type === 'text'
         ? { type: 'text', text: part.text }
-        : { type: 'data-applet', data: part.reference }) as UIMessage['parts']
+        : { type: 'data-applet', data: part.reference }), ...handedPart] as UIMessage['parts']
       out.push(base)
       lastAssistantText = null
       continue
@@ -634,7 +696,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     const settleNotice = msg.role === 'user' && msg.settleNotice?.length ? msg.settleNotice : undefined
     if (settleNotice) base.metadata = { ...(base.metadata as object | undefined), settleNotice }
     if (msg.role === 'assistant' && msg.scheduledRun) base.metadata = { ...(base.metadata as object | undefined), scheduledRun: msg.scheduledRun }
-    if (!displayText.trim() && !msg.images?.length && extraFiles.length === 0 && references.length === 0 && !subagentNotice && !backgroundNotice && !settleNotice) {
+    if (!displayText.trim() && !msg.images?.length && extraFiles.length === 0 && references.length === 0 && !subagentNotice && !backgroundNotice && !settleNotice && !handed.length) {
       continue
     }
     // Fold exact-duplicate consecutive assistant text (provider double-adds,
@@ -645,6 +707,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
       !msg.streaming &&
       displayText.trim() &&
       !msg.images?.length &&
+      !handed.length &&
       lastAssistantText &&
       !lastAssistantText.streaming &&
       lastAssistantText.text === displayText.trim()
@@ -690,6 +753,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
         ...(mimeType ? { mediaType: mimeType, mimeType } : {}),
       } as unknown as UIMessage['parts'][number])
     }
+    parts.push(...handedPart)
     base.parts = parts
     out.push(base)
     // Track for exact-duplicate folding; anything else resets the run.
@@ -708,9 +772,44 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
 export function errorTitle(error: { code?: unknown; details?: unknown } | undefined): string {
   const code = typeof error?.code === 'string' ? error.code : ''
   if (code === 'provider_usage_limit') return 'Usage limit reached'
+  if (code === 'provider_app_limit') return 'App limit reached'
   const retries = retriesOf(error?.details)
   if (code.startsWith('provider_')) return retries ? `Provider error ${retriesPhrase(retries)}` : 'Provider error'
   return retries ? `Request failed ${retriesPhrase(retries)}` : 'Request failed'
+}
+
+/** A link a failed turn's error offers next to Retry, for the one thing that fixes it. */
+export interface ErrorAction {
+  label: string
+  /** Tooltip and accessible name. */
+  title: string
+  url: string
+}
+
+/** The link for an error's code: ChatGPT's app limits for an app limit. None for anything else. */
+export function errorAction(code: unknown): ErrorAction | undefined {
+  if (code !== 'provider_app_limit') return undefined
+  return { label: 'App limits', title: 'Open ChatGPT → Settings → Usage → App limits, where ChatGPT sets how much of your plan Mousse may use', url: CHATGPT_USAGE_URL }
+}
+
+/**
+ * Failures a CLI version cannot cause: limits, billing, sign-in and a person's own Stop. Any other failed turn may
+ * come from the provider's CLI changing.
+ */
+const NOT_THE_VERSION = new Set([
+  'provider_usage_limit',
+  'provider_app_limit',
+  'provider_rate_limited',
+  'provider_quota_exceeded',
+  'provider_not_connected',
+  'provider_auth_invalid',
+  'provider_cancelled',
+  'provider_context_overflow',
+])
+
+/** Whether a failed turn's error offers going back to the CLI version that last worked (when there is one). */
+export function offersRollback(code: unknown): boolean {
+  return !(typeof code === 'string' && NOT_THE_VERSION.has(code))
 }
 
 /** A failed turn's error text: its message, then the reference it was logged under when the message does not name it. */

@@ -2,11 +2,12 @@ import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { useInboxShowsThread } from './automations/inbox/inboxStore'
 import { Suspense, useEffect } from 'react'
 // Each surface is its own chunk, loaded when the panel first draws it and preloaded once the window has painted.
-import { BrowserPanel, ChangesPanel, DocumentPanel, FilesPanel, ProjectTerminalPanel, PullRequestPanel, SideChatsPanel, mountKeptPanel, useKeptPanel } from '../lib/lazySurfaces'
+import { BrowserPanel, ChangesPanel, DocumentPanel, FilesPanel, ProjectTerminalPanel, PullRequestPanel, SideChatsPanel, SubagentSidePanel, mountKeptPanel, useKeptPanel } from '../lib/lazySurfaces'
 // Shared markdown rules, once loaded here with the Documents panel: kept in place so the stylesheet's order holds.
 import '../styles/chat-markdown.css'
 import { KeepMounted, KeepMountedStack } from './KeepMounted'
-import { useAppStore } from '../stores/appStore'
+import { documentTabsForThread, useAppStore } from '../stores/appStore'
+import { useOpenSubagent } from '../stores/sideThreadStore'
 import { onFileLinkHeld } from '../services/fileLinks'
 import { surfaceTabItems } from '../lib/surfaces'
 import { OpenSurfacePicker } from './OpenSurfaceMenu'
@@ -32,15 +33,16 @@ export function MainViewPanel({ open = true }: { open?: boolean }) {
   const terminals = useAppStore((s) => s.projectTerminalTabs)
   const browsers = useAppStore((s) => s.browserTabs)
   const documentTabs = useAppStore((s) => s.documentTabs)
-  const documentsTabVisible = useAppStore((s) => s.documentsTabVisible)
-  const documents = documentsTabVisible ? documentTabs : []
+  const documents = documentTabsForThread(documentTabs, activeThreadId)
+  const openSubagent = useOpenSubagent(activeThreadId)
   const { workspace } = useActiveFileWorkspace()
   const items = surfaceTabItems({
     files: workspace?.openPaths,
     opened,
     terminals: terminals.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
     browsers: browsers.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
-    documents
+    documents,
+    ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {})
   })
   // A thread without surfaces shows the picker, but every thread's terminals and
   // browser guests stay mounted: an agent's tab must load and attach while hidden.
@@ -63,6 +65,7 @@ export function MainViewPanel({ open = true }: { open?: boolean }) {
       case 'pullRequest': return <PullRequestPanel />
       case 'sideChats': return <SideChatsPanel />
       case 'documents': return <DocumentPanel />
+      case 'subagent': return <SubagentSidePanel />
       default: return null
     }
   })()
@@ -82,7 +85,7 @@ export function MainViewPanel({ open = true }: { open?: boolean }) {
         {browserMounted && <Suspense fallback={null}><BrowserPanel active={mainView === 'browser' && visible} /></Suspense>}
       </KeepMounted>
       {mainView !== 'files' && mainView !== 'terminal' && mainView !== 'browser' && (
-        <div className="keep-mounted-pane"><Suspense fallback={null}>{transientPanel}</Suspense></div>
+        <div key={activeThreadId} className="keep-mounted-pane"><Suspense fallback={null}>{transientPanel}</Suspense></div>
       )}
       {!empty && <ComputerSurfaceNote />}
     </KeepMountedStack>

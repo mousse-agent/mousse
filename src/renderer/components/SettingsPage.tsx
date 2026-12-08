@@ -2,11 +2,12 @@ import { findListedModel } from '../../shared/modelChoice'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { applyAcrylicIntensity, persistLinuxAcrylicIntensity } from '../lib/acrylicIntensity'
 import { applyFrostedComposer, createFrostedComposerSaver } from '../lib/frostedComposer'
-import { Activity, ArrowLeft, Bot, FlaskConical, GitBranch, Keyboard, Laptop, MessagesSquare, Monitor, Palette, Plug, Server, Settings, Sparkles, VolumeHigh } from '../lib/icons'
+import { Activity, ArrowLeft, Bot, FlaskConical, Folder, GitBranch, Keyboard, Laptop, MessagesSquare, Monitor, Network, Palette, PictureInPicture, Plug, Server, Settings, ShieldCheck, Sparkles, VolumeHigh } from '../lib/icons'
 import { SettingsPageTitle } from './settings/SettingsRow'
+import { ChatWallpaper } from './ChatWallpaper'
 import { SettingsSearch } from './settings/SettingsSearch'
 import { DelayedLoader } from './ui/DelayedLoader'
-import { landOnSettingsAnchor, searchIndex, searchSettings, type SettingsSearchResult, type SettingsSectionId } from '../lib/settingsSearch'
+import { landOnSettingsAnchor, searchIndex, searchSettings, settingsSectionFor, type SettingsSearchResult, type SettingsSectionId } from '../lib/settingsSearch'
 import type {
   FrostedComposerSlider,
   MousseSettings,
@@ -19,13 +20,16 @@ import { useLocalProjects } from '../hooks/useLocalProjects'
 import { onProviderListingsChanged } from '../lib/providerSnapshots'
 import { ProvidersSettings } from './providers/ProvidersSettings'
 import { SpeechSettings } from '../speech/SpeechSettings'
-import { EngineDevicesSection } from './netEngine/EngineDevicesSection'
+import { DevicesSettings } from './netEngine/DevicesSettings'
+import { ThisComputerSection } from './netEngine/ThisComputerSection'
 import { ActivitySection } from './ActivitySection'
 import { accountSection, takePendingSettingsAnchor, takePendingSettingsSection } from '../lib/settingsNavigation'
 import { mousseIdAvailable, useMousseIdAvailable, useMousseIdStore } from '../stores/mousseIdStore'
 import { StorageSettings } from './StorageSettings'
 import { AgentsSettings } from './settings/AgentsSettings'
+import { GuardrailsSettings } from './settings/GuardrailsSettings'
 import { ComputerUseSettings } from './settings/ComputerUseSettings'
+import { ProjectsSettings } from './settings/ProjectsSettings'
 import { SourceControlSettings } from './settings/SourceControlSettings'
 import { GeneralSettings } from './settings/GeneralSettings'
 import { LabsSettings } from './settings/LabsSettings'
@@ -34,6 +38,7 @@ import { ChatSettings } from './settings/ChatSettings'
 import { DownloadsIndicator } from './downloads/DownloadsIndicator'
 import { WindowCaptionButtons } from './WindowCaptionButtons'
 import { SkillsMcpSettings } from './settings/SkillsMcpSettings'
+import { PillSettings } from './settings/PillSettings'
 import { ShortcutsSettings } from './settings/ShortcutsSettings'
 import { createIntegrationPlatformClient } from '../services/integrationPlatformClient'
 import { confirmNavigation } from '../services/navigationGuards'
@@ -45,16 +50,20 @@ const SETTINGS_SECTIONS = [
   { id: 'appearance', label: 'Appearance', icon: Palette, hue: 1, group: 'App', keywords: ['theme', 'dark', 'light', 'acrylic', 'glass', 'accent', 'color', 'project colors', 'tint', 'font', 'window', 'motion', 'animation'] },
   { id: 'chat', label: 'Chat', icon: MessagesSquare, hue: 5, group: 'App', keywords: ['chat', 'conversation', 'composer', 'width', 'replies', 'streaming', 'math', 'latex'] },
   { id: 'speech', label: 'Speech', icon: VolumeHigh, hue: 3, group: 'App', keywords: ['voice', 'read aloud', 'dictation', 'microphone', 'noise', 'speed'] },
+  { id: 'pill', label: 'Pill', icon: PictureInPicture, hue: 1, group: 'App', keywords: ['floating', 'quick chat', 'voice chat', 'dictate', 'meeting notes', 'desktop shortcuts', 'global shortcuts', 'always on top'] },
   { id: 'shortcuts', label: 'Shortcuts', icon: Keyboard, hue: 2, group: 'App', keywords: ['keyboard', 'keys', 'keybindings', 'hotkeys', 'rebind', 'command palette', 'accelerator', 'reset'] },
   { id: 'providers', label: 'Providers', icon: Plug, hue: 4, group: 'Agents', keywords: ['api key', 'subscription', 'claude', 'codex', 'openai', 'login', 'sign in', 'account', 'cache', 'update', 'telemetry'] },
   { id: 'agents', label: 'Agents', icon: Bot, hue: 1, group: 'Agents', keywords: ['main agent', 'orchestrator', 'model', 'title', 'subagent', 'cli', 'headless', 'claude code', 'codex', 'context', 'compaction', 'tokens', 'agent access', 'answer approvals', 'bot', 'experimental', 'worktree', 'subagent worktree'] },
+  { id: 'guardrails', label: 'Guardrails', icon: ShieldCheck, hue: 5, group: 'Agents', keywords: ['limits', 'goal', 'chain', 'loop', 'pause', 'nudge', 'bot messages', 'ping-pong', 'automations', 'schedules', 'background commands', 'watchers', 'timeout'] },
   { id: 'integrations', label: 'Skills & MCP', icon: Sparkles, hue: 6, group: 'Agents', keywords: ['skills', 'mcp', 'integrations', 'tools', 'web search', 'exa', 'parallel', 'servers', 'skill defaults'] },
   { id: 'computer', label: 'Computer use', icon: Monitor, hue: 3, group: 'Agents', keywords: ['computer use', 'cua', 'cua driver', 'desktop', 'apps', 'screen', 'click', 'automation'] },
-  { id: 'source-control', label: 'Source control', icon: GitBranch, hue: 4, group: 'This computer', keywords: ['github', 'gh', 'git', 'clone', 'repository', 'repositories', 'account', 'sign in', 'login'] },
-  { id: 'connections', label: 'Devices', icon: Laptop, hue: 2, group: 'This computer', keywords: ['devices', 'network', 'pair', 'remote', 'invitation', 'ssh'] },
-  { id: 'storage', label: 'Storage', icon: Server, hue: 0, group: 'This computer', keywords: ['delete', 'retention', 'disk', 'worktree', 'usage', 'cleanup', 'browser', 'space'] },
-  { id: 'activity', label: 'Activity', icon: Activity, hue: 5, group: 'This computer', keywords: ['heatmap', 'lines', 'tokens', 'history'] },
-  { id: 'labs', label: 'Labs', icon: FlaskConical, hue: 3, group: 'This computer', keywords: ['experimental', 'profiler', 'memory', 'ram', 'cpu', 'diagnostics', 'heap', 'leak'] }
+  { id: 'connections', label: 'Devices', icon: Laptop, hue: 2, group: 'Connections', keywords: ['devices', 'network', 'pair', 'remote', 'invitation', 'ssh'] },
+  { id: 'this-computer', label: 'This computer', icon: Network, hue: 6, group: 'Connections', keywords: ['who can connect', 'inbound', 'reach', 'work here', 'sharing', 'permissions', 'tailscale', 'tunnel', 'relay', 'port forward'] },
+  { id: 'projects', label: 'Projects', icon: Folder, hue: 3, group: 'Workspace', keywords: ['project settings', 'checkouts', 'workspace', 'permissions', 'quick actions', 'default model'] },
+  { id: 'source-control', label: 'Source control', icon: GitBranch, hue: 4, group: 'Workspace', keywords: ['github', 'gh', 'git', 'clone', 'repository', 'repositories', 'account', 'sign in', 'login'] },
+  { id: 'storage', label: 'Storage', icon: Server, hue: 0, group: 'System', keywords: ['delete', 'retention', 'disk', 'worktree', 'usage', 'cleanup', 'browser', 'space'] },
+  { id: 'activity', label: 'Activity', icon: Activity, hue: 5, group: 'System', keywords: ['heatmap', 'lines', 'tokens', 'history'] },
+  { id: 'labs', label: 'Labs', icon: FlaskConical, hue: 3, group: 'System', keywords: ['experimental', 'profiler', 'memory', 'ram', 'cpu', 'diagnostics', 'heap', 'leak'] }
 ] as const satisfies ReadonlyArray<{ id: SettingsSectionId; label: string; icon: unknown; hue: number; group: string; keywords: readonly string[] }>
 
 const VISIBLE_SETTINGS_SECTIONS = SETTINGS_SECTIONS
@@ -111,13 +120,14 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
   const [restartRequired, setRestartRequired] = useState(false)
 
   // Opening at the old 'context' section, or with the compaction hash, focuses the compaction select on Agents.
-  const [initialRequest] = useState(() => window.location.hash === CONTEXT_COMPACTION_HASH ? 'context' : takePendingSettingsSection())
-  const [selectedSection, setActiveSection] = useState<SettingsSectionId>(() => settingsSectionId(initialRequest) ?? 'general')
-  const anchorSeq = useRef(0)
-  const [pendingAnchor, setPendingAnchor] = useState<PendingAnchor | null>(() => {
-    const anchor = initialRequest === 'context' ? CONTEXT_COMPACTION_ANCHOR : takePendingSettingsAnchor()
-    return anchor ? { anchor, seq: 0 } : null
+  const [initial] = useState(() => {
+    const request = window.location.hash === CONTEXT_COMPACTION_HASH ? 'context' : takePendingSettingsSection()
+    return { request, anchor: request === 'context' ? CONTEXT_COMPACTION_ANCHOR : takePendingSettingsAnchor() }
   })
+  // A setting that moved, asked for by its old page and anchor, opens the page it is on now.
+  const [selectedSection, setActiveSection] = useState<SettingsSectionId>(() => settingsSectionFor(settingsSectionId(initial.request) ?? 'general', initial.anchor))
+  const anchorSeq = useRef(0)
+  const [pendingAnchor, setPendingAnchor] = useState<PendingAnchor | null>(() => initial.anchor ? { anchor: initial.anchor, seq: 0 } : null)
   /** Why a search result's setting is not on its page; `focus` when nothing else took focus. */
   const [anchorNote, setAnchorNote] = useState<{ text: string; focus: boolean } | null>(null)
   const activeSection: SettingsSectionId = selectedSection
@@ -135,7 +145,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
         } else if (anchor) {
           setPendingAnchor({ anchor, seq: ++anchorSeq.current })
         }
-        setActiveSection(section)
+        setActiveSection(settingsSectionFor(section, anchor))
       }
     }
     window.addEventListener('mousse:settings-section', openSection)
@@ -199,7 +209,8 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
     return unsub
   }, [settingsOpen, refreshProviderData])
 
-  // External theme changes must reach the copy later saves start from.
+  // External theme changes must reach the copy later saves start from. So must the pill's: the tray's Show turns it on
+  // while Settings › Pill may be open.
   useEffect(() => {
     if (!settingsOpen) return
     return window.mousse.settings.onChanged?.((next) => {
@@ -207,7 +218,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
       setSettings((current) => {
         if (!current) return current
         const { theme, userTheme, userThemes } = next.appearance!
-        return { ...current, appearance: { ...current.appearance, theme, userTheme, userThemes } }
+        return { ...current, appearance: { ...current.appearance, theme, userTheme, userThemes }, pill: next.pill }
       })
     })
   }, [settingsOpen])
@@ -472,6 +483,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
   if (!settings || !options) {
     return (
       <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
+        {settingsOpen && <ChatWallpaper on="page" />}
         {settingsHeader}
         <div className="settings-body">
           {settingsNav}
@@ -494,6 +506,8 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
 
   return (
     <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
+      {settingsOpen && <ChatWallpaper on="page" />}
+      {settingsOpen && <ChatWallpaper on="preview" />}
       {settingsHeader}
 
       <div className="settings-body">
@@ -564,18 +578,29 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
         </section>
           )}
 
+          {activeSection === 'pill' && <PillSettings settings={settings} onUpdate={updateSettings} />}
+
           {activeSection === 'shortcuts' && <ShortcutsSettings key={pageFilter.seq} initialQuery={pageFilter.text} settings={settings} onUpdate={updateSettings} />}
 
           {activeSection === 'labs' && <LabsSettings settings={settings} onUpdate={updateSettings} />}
 
           {activeSection === 'agents' && <AgentsSettings settings={settings} options={options} updateSettings={updateSettings} />}
 
+          {activeSection === 'guardrails' && <GuardrailsSettings settings={settings} updateSettings={updateSettings} />}
+
           {activeSection === 'computer' && <ComputerUseSettings settings={settings} onUpdate={updateSettings} />}
+          {activeSection === 'projects' && <ProjectsSettings />}
           {activeSection === 'source-control' && <SourceControlSettings />}
 
           {activeSection === 'connections' && (
           <section id="connections" className="settings-section">
-            <EngineDevicesSection />
+            <DevicesSettings />
+          </section>
+          )}
+
+          {activeSection === 'this-computer' && (
+          <section id="this-computer" className="settings-section">
+            <ThisComputerSection />
           </section>
           )}
         </div>

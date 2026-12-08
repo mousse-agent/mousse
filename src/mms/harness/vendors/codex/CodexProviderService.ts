@@ -1,13 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { idleCloseFromEnv } from '../../idleCloseFromEnv'
+import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../../idleCloseFromEnv'
 import type { ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, posix, resolve } from 'node:path'
 import { AppError, redactSecrets } from '../../../../shared/errors'
 import { CODEX_INSTANCE_ID } from '../../../../shared/providerInstances'
-import { parseThinkingSuffixFromModelId, REASONING_LEVELS, supportedEffortOf } from '../../../../shared/modelVariants'
+import { lowestReasoningLevel, parseThinkingSuffixFromModelId, REASONING_LEVELS, supportedEffortOf } from '../../../../shared/modelVariants'
 import { exactDirectory } from '../../../run/approvalFingerprint'
 import type { ProviderToolEvent } from '../../../../shared/agentActivity'
 import type {
@@ -23,10 +23,13 @@ import type { ChatImageAttachment } from '../../../../shared/types'
 import { providerTakesImage } from '../../../../shared/imageLimits'
 import { mousseVersion } from '../../../appVersion'
 import { killTree } from '../../spawn'
-import { cliNames, codexStandalonePaths, findOnPath, withEnforced } from '../../env'
+import { cliNames, codexStandalonePaths, findOnPath, lockedEnv, withEnforced } from '../../env'
 import { atomicWriteJsonSync } from '../../../data/AtomicFs'
 import type { UserQuestionService } from '../../../orchestrator/UserQuestionService'
-import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME, codexMcpConfigOverrides } from '../../../run/mcp/attachment'
+import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME, chatgptTokenCommand, codexMcpConfigOverrides, type CliCommand } from '../../../run/mcp/attachment'
+import type { CodexModelRoute } from '../../../../shared/harness/modelRoute'
+import { chatgptTokenBroker, type ChatGptTokenBroker } from './broker'
+import { checkRouteKey, CUSTOM_MODEL_PROVIDER, customProviderArgs, readCodexConfig, routeLayerProblem, routeSubject, routeTable, type KeyCheck } from './providerRoute'
 import type { McpAttachment } from '../../../run/mcp/MousseMcpServer'
 import type { LoginSession } from '../../../providers/LoginSession'
 import { settingsMirror, type MirrorField, type VendorMirror } from '../../vendorMirror'
@@ -45,18 +48,25 @@ import {
   CodexAppServerClient,
   CodexRpcError,
   spawnCodexAppServer,
+  type CodexCloseReason,
   type CodexConnection,
   type CodexLaunch,
   type CodexProcess
 } from './CodexAppServerClient'
+import { terminalAuthState, type TerminalAuthState } from './terminalCredentials'
+import { CodexTurnTiming, type CodexLaunchTiming } from './codexTurnTiming'
+import { logInfo, logMeasurement, logWarn } from '../../../log/diag'
 import {
+  RPC_INVALID_REQUEST,
   RPC_METHOD_NOT_FOUND,
   codexErrorKind,
   codexHttpStatus,
   notificationParams,
   type AccountReadResponse,
   type CodexNotification,
+  type CodexNotificationMap,
   type CodexRequestMap,
+  type LoginAccountResponse,
   type CodexServerRequest,
   type CodexServerRequestMap,
   type CodexModel,
@@ -72,12 +82,13 @@ import {
   type TurnError,
   type UserInput
 } from './protocol'
-import { isUsageLimitInfo, isUsageLimitText, resetFromSnapshot, trimResetCredits } from './rateLimits'
-import { readUsageLimit, usageLimitError } from '../../../orchestrator/providerErrors'
+import { isUsageLimitFailure, resetFromSnapshot, trimResetCredits } from './rateLimits'
+import { appLimitError, isAppLimitText, isAuthUnavailableText, isCapacityLimitText, providerStatusError, readProviderStatus, usageLimitError } from '../../../orchestrator/providerErrors'
+import { retryCause } from '../../../../shared/providerRetry'
 import { normalizePermissionMode, permissionModeAllows, type PermissionMode } from '../../../../shared/permissionMode'
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
-import { CODEX_BOT_CHECKED_VERSIONS, CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotWebOff, codexPackageOf, codexTurnPolicy } from './childPolicy'
-import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotMcpCollisionText, codexBotSettingText, codexBotVersionRefusal, codexVersionOf } from '../../../../shared/harness/codexBotVersion'
+import { CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexBotSandboxUnderRules, codexBotShellEnvironment, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
+import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotMcpCollisionText, codexBotSettingText } from '../../../../shared/harness/codexBotRefusals'
 import { STOP_GRACE_MS, listProcesses, stopCommandProcesses } from '../../stopProcesses'
 import { DEFAULT_TREE_TIMING, HelperTree, RpcRefused, ThreadStatuses, TreeOff, isWakeUp, type TreePorts, type TreeTiming } from './helperTree'
 import {
@@ -93,12 +104,14 @@ import {
   type HelperEnd
 } from './codexActivity'
 import { NativeHelpers, type StrayThread } from './nativeHelpers'
-import { readCodexUserSetup, type CodexUserSetup } from './userSetup'
+import { codexRulesFiles, readCodexUserSetup, type CodexUserSetup } from './userSetup'
 import { isMousseTempEntry } from '../../../data/closedPlaces'
 import { CODEX_ONE_SHOT_ITEMS, codexOneShotConfig, codexOneShotRunsOn } from './oneShot'
-import { runCodexDirectOneShot, type CodexDirectStream } from './directOneShot'
-import type { BotAuthority } from '../../../../shared/bots/personal/authority'
-import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexBotMcpOverrides } from './botApprovals'
+import { runCodexDirectOneShot, runCodexResponsesOneShot, type CodexDirectStream, type CodexResponsesStream } from './directOneShot'
+import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../oneShot/route'
+import type { BotAuthority, BotCommandSandbox } from '../../../../shared/bots/personal/authority'
+import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexUserMcpOff, readOnlyCodexMcpOff } from './botApprovals'
+import { type CodexSandboxProgram, codexSandboxStartFailure } from './botSandbox'
 import type { ChildTurnPolicy, PlanWindowUse } from '../../adapter'
 import { ONE_SHOT_TASK_TEXT, type OneShotSpec } from '../../driver'
 import { harnessAppError } from '../../../../shared/harness/types'
@@ -120,6 +133,25 @@ export const CODEX_DEFAULT_MODEL_ID = 'default'
  * credentials, out of Mousse turns.
  */
 export const CODEX_MODEL_PROVIDER = 'openai'
+/** A model route's key check is trusted this long when it passed, and tried again after this when it didn't. */
+/** How many bot working folders' Codex rule folders a service keeps (`botRuleFolders`). */
+const CODEX_BOT_RULE_FOLDERS_KEPT = 64
+
+/** A working folder as the rule folders are kept by: its real path, else the path resolved. */
+function codexFolderKey(folder: string): string {
+  try {
+    return realpathSync.native(folder)
+  } catch {
+    return resolve(folder)
+  }
+}
+
+const KEY_CHECK_OK_MS = 10 * 60_000
+const KEY_CHECK_RETRY_MS = 30_000
+/** A token refusal the broker passes on as it is (its `failure` marks it as Mousse's own, key-free words). */
+function routeRefusal(message: string): Error {
+  return Object.assign(new Error(message), { failure: 'model_route' })
+}
 const INTERRUPT_TIMEOUT_MS = 5_000
 /** A stopped `/compact`: how long Codex gets to end its compaction turn before Mousse stops relying on the thread. */
 const COMPACT_SETTLE_MS = 5_000
@@ -146,7 +178,12 @@ const TREE_MAX_PAGES = 100
 export const CODEX_IDLE_CLOSE_MS = idleCloseFromEnv('MOUSSE_CODEX_IDLE_CLOSE_MS', 15 * 60_000)
 /** ...or after a sign-in check or model listing that started it. */
 export const CODEX_CHECK_CLOSE_MS = 5_000
-/** Mousse-opened threads, including current turns and opens whose replies have yet to arrive. */
+/**
+ * How many Mousse-opened threads (current turns and opens whose replies have yet to arrive included) the
+ * process keeps loaded, for its memory: a new thread beyond it unloads that many idle ones at once. It
+ * never holds a turn back: a thread being unloaded no longer counts, and with every thread busy the
+ * new one loads anyway.
+ */
 export const CODEX_MAX_LOADED_THREADS = 8
 /**
  * A chat held open only by its native helpers is released when none of them has reported anything
@@ -155,8 +192,81 @@ export const CODEX_MAX_LOADED_THREADS = 8
 export const CODEX_HELPER_IDLE_CAP_MS = 30 * 60_000
 /** ...or when they have held it this long in total, however active they are. */
 export const CODEX_HELPER_PIN_CAP_MS = 4 * 60 * 60_000
+/**
+ * How long Codex may sit silently on a single `error` (`willRetry: true`) HTTP 429 retry wait
+ * before Mousse interrupts the turn and fails cleanly: Codex sleeps the server's full `Retry-After`
+ * (e.g. ~8 minutes on capacity cooldowns) without reporting the wait.
+ */
+export const CODEX_RATE_LIMIT_RETRY_TIMEOUT_MS = 45_000
+/**
+ * How long Codex may sit silently on any other `error` (`willRetry: true`) retry wait (e.g. a 503
+ * with a long `Retry-After`) before Mousse interrupts the turn and fails cleanly. Generous enough
+ * for a normal connection drop to recover and begin streaming its first tokens.
+ */
+export const CODEX_RETRY_WAIT_TIMEOUT_MS = 90_000
 /** Levels a turn may send for a model listed without its own (`model/list` reports them per model). */
 const EFFORTS: ReadonlySet<string> = new Set(REASONING_LEVELS)
+
+/** Retry metadata Mousse extracts from a Codex `error` (`willRetry: true`) notification. */
+export interface CodexRetryDetail {
+  maxAttempts?: number
+  cause?: string
+  delayMs?: number
+}
+
+/** HTTP status reported in Codex's `exceeded retry limit, last status: 429 Too Many Requests` text. */
+function lastStatusOf(...texts: Array<string | null | undefined>): number | undefined {
+  for (const text of texts) {
+    if (!text) continue
+    const match = /\blast status:\s*([45]\d{2})\b/i.exec(text)
+    if (match) return Number(match[1])
+  }
+  return undefined
+}
+
+/** Extracts retry attempt, max attempts, HTTP status, and human-readable cause from Codex's `error` (`willRetry: true`). */
+export function codexRetryDetail(error: TurnError, fallbackAttempt: number): { attempt: number; status?: number; detail: CodexRetryDetail } {
+  const progress = /(\d+)\s*\/\s*(\d+)/.exec(error.message)
+  const parsedAttempt = progress ? Number(progress[1]) : NaN
+  const parsedMax = progress ? Number(progress[2]) : NaN
+  const validProgress = Number.isInteger(parsedAttempt) && parsedAttempt >= 1 && Number.isInteger(parsedMax) && parsedMax >= parsedAttempt
+  const attempt = validProgress ? parsedAttempt : fallbackAttempt
+  const maxAttempts = validProgress ? parsedMax : undefined
+  const status =
+    codexHttpStatus(error.codexErrorInfo) ??
+    readProviderStatus(error.additionalDetails ?? '')?.status ??
+    readProviderStatus(error.message)?.status ??
+    lastStatusOf(error.additionalDetails, error.message)
+  const kind = codexErrorKind(error.codexErrorInfo)
+  const cause = isAuthUnavailableText(error.message, error.additionalDetails)
+    ? `no auth available${status ? ` (${status})` : ''}`
+    : isCapacityLimitText(error.message, error.additionalDetails)
+      ? `at capacity${status ? ` (${status})` : ''}`
+      : retryCause(status, kind === 'serverOverloaded' ? 'overloaded' : undefined)
+  return {
+    attempt,
+    ...(status !== undefined ? { status } : {}),
+    detail: { ...(maxAttempts !== undefined ? { maxAttempts } : {}), cause }
+  }
+}
+
+/** Whether a Codex `error` (`willRetry: true`) carries a non-recoverable cooldown/refusal that should fail fast. */
+export function isNonRecoverableCodexRetry(error: TurnError): boolean {
+  return (
+    isAuthUnavailableText(error.message, error.additionalDetails) ||
+    isAppLimitText(error.message, error.additionalDetails) ||
+    isCapacityLimitText(error.message, error.additionalDetails)
+  )
+}
+
+/** Replaces Codex's placeholder `Reconnecting... 1/5` message with the concrete `additionalDetails` when available. */
+function concreteRetryError(error: TurnError): TurnError {
+  const details = typeof error.additionalDetails === 'string' ? error.additionalDetails.trim() : ''
+  if (/^reconnecting\b/i.test(error.message.trim()) && details) {
+    return { ...error, message: details }
+  }
+  return error
+}
 
 /**
  * One `model/list` entry as a picker model: every reasoning level Codex reports for it (`ultra` on
@@ -173,6 +283,7 @@ export function codexModelOption(model: CodexModel): LlmModelOption {
     ...(efforts.length ? { efforts, thinkingOff: false as const } : {}),
     ...(efforts.length && efforts.includes(model.defaultReasoningEffort) ? { defaultEffort: model.defaultReasoningEffort } : {}),
     ...(Object.keys(descriptions).length ? { effortDescriptions: descriptions } : {}),
+    ...(Array.isArray(model.inputModalities) && model.inputModalities.includes('image') ? { images: true as const } : {}),
     // Its subagent tools cannot be turned off in an app-server turn: not offered for titles, unless the
     // instance runs one-shots as direct requests (`CodexProviderService.models`).
     ...(codexOneShotRunsOn(model.multiAgentVersion) ? {} : { oneShot: false as const })
@@ -319,6 +430,14 @@ export interface CodexServiceOptions {
    * login`, which would sign in their own home instead of this one.
    */
   ownSignIn?: string
+  /**
+   * The model provider the person agreed to for this entry (`InstanceConfig.modelRoute`), read at
+   * each launch, check and thread start; absent = ChatGPT. Not for a service with its own
+   * `modelProvider` (the managed entry).
+   */
+  modelRoute?: () => CodexModelRoute | undefined
+  /** Whether single requests run directly without an app-server turn (managed entries set this so cached `oneShot: false` flags are stripped). */
+  directOneShots?: boolean
 }
 
 /** A turn Codex ended as failed, with what it said about why. The message is redacted. */
@@ -340,15 +459,27 @@ export class CodexTurnFailure extends Error {
 export type CodexServiceDependencies = {
   /** Starts the app-server process; tests and the replay kit substitute it. */
   launch?: (launch: CodexLaunch) => CodexProcess
+  /** A custom route's token broker and helper command (tests); default the process's broker and `mousse-cli`. */
+  tokenBroker?: ChatGptTokenBroker
+  tokenHelper?: (endpoint: string, leaseId: string) => CliCommand
+  /** A custom route's key check (tests). */
+  fetch?: typeof fetch
   /** Overrides the PATH lookup (tests). */
   findBinary?: () => string | undefined
+  /** The platform Codex starts and a bot's sandbox is set up for (`codexProgram`, `codexBotSandbox`; tests). */
+  platform?: NodeJS.Platform
   /** Default per-request timeout (initialize, account/read, thread/start ...). */
   requestTimeoutMs?: number
   /** Overrides both idle-close delays (tests). */
   idleCloseMs?: number
+  /** Overrides how long a completed delegated child thread stays loaded before `thread/unsubscribe` (tests). */
+  delegateUnloadMs?: number
   /** Overrides how long native helpers may be silent / hold a chat open (tests). */
   helperIdleCapMs?: number
   helperPinCapMs?: number
+  /** Overrides how long a Codex `willRetry: true` wait may sit silent before Mousse interrupts it (tests). */
+  retryRateLimitTimeoutMs?: number
+  retryWaitTimeoutMs?: number
   /** Overrides how long a sweep keeps stopping the helpers (tests). */
   helperSweepMs?: number
   /** Overrides the waits of the helper tree (tests). */
@@ -372,6 +503,37 @@ export type CodexServiceDependencies = {
   compactSettleMs?: number
   /** The transport of a direct one-shot (`runCodexDirectOneShot`; tests substitute it). */
   directStream?: CodexDirectStream
+  /** The transport of a direct OpenAI Responses one-shot (`runCodexResponsesOneShot`, used for custom routes; tests substitute it). */
+  responsesStream?: CodexResponsesStream
+  /** Test seam: where a direct one-shot is sent (default the ChatGPT backend, `CHATGPT_CODEX_BASE_URL`). */
+  directBaseUrl?: string
+  /** How long the browser sign-in may take before it is cancelled (default `CODEX_BROWSER_SIGN_IN_TIMEOUT_MS`; tests). */
+  signInTimeoutMs?: number
+}
+
+/** Where the user's own Codex is signed in now: from Mousse (its browser sign-in), never a terminal first. */
+const CODEX_SIGN_IN_HINT = 'Sign in from Settings → Providers.'
+
+/** How long Codex's browser sign-in (`account/login/start`) may take before Mousse cancels it. */
+export const CODEX_BROWSER_SIGN_IN_TIMEOUT_MS = 15 * 60_000
+
+/**
+ * Whether a refused `account/login/start` means this Codex has no such method (an older app-server):
+ * a JSON-RPC method-not-found, or the invalid request serde reports for an unknown method name.
+ */
+function loginMethodMissing(error: unknown): boolean {
+  if (!(error instanceof CodexRpcError)) return false
+  if (error.code === RPC_METHOD_NOT_FOUND) return true
+  // -32602 (invalid params): an older Codex that has the method, but not the sign-in type asked for.
+  return (error.code === RPC_INVALID_REQUEST || error.code === -32602) && /unknown (?:variant|method)|not (?:found|supported)|unsupported/i.test(error.message)
+}
+
+/** Codex's answer to a device code sign-in (`chatgptDeviceCode`): its id, the page and the one-time code. */
+function isDeviceCodeLogin(started: LoginAccountResponse): started is Extract<LoginAccountResponse, { type: 'chatgptDeviceCode' }> {
+  const answer = started as { type?: unknown; loginId?: unknown; verificationUrl?: unknown; userCode?: unknown }
+  return answer.type === 'chatgptDeviceCode' && typeof answer.loginId === 'string' &&
+    typeof answer.verificationUrl === 'string' && /^https:\/\//.test(answer.verificationUrl) &&
+    typeof answer.userCode === 'string' && answer.userCode.length > 0 && answer.userCode.length <= 64
 }
 
 /** `stopAll`: a closed process gets this long before its tree is killed. */
@@ -398,34 +560,9 @@ function chatGptTokenWorkspace(token: string): string | undefined {
   }
 }
 
-function terminalAuthState(home: string) {
-  const read = (name: string) => {
-    try {
-      return readFileSync(join(home, name), 'utf8')
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined
-    }
-  }
-  const auth = read('auth.json')
-  const config = read('config.toml')
-  const fingerprint = createHash('sha256').update(JSON.stringify([auth ?? null, config ?? null, auth === undefined, config === undefined])).digest('hex')
-  let account: { tokenHash: string; workspace: string } | undefined
-  try {
-    const stored = auth ? JSON.parse(auth) as { auth_mode?: unknown; tokens?: { account_id?: unknown; access_token?: unknown } } : undefined
-    if (stored?.auth_mode === undefined || stored.auth_mode === 'chatgpt') {
-      const { account_id, access_token } = stored?.tokens ?? {}
-      if (typeof access_token === 'string' && access_token && typeof account_id === 'string' && account_id.trim())
-        account = { tokenHash: createHash('sha256').update(access_token).digest('hex'), workspace: account_id }
-    }
-  } catch {
-    // Invalid or unavailable credentials cannot identify the terminal account.
-  }
-  return { fingerprint, account: config === undefined ? undefined : account }
-}
-
 interface TerminalAuth {
   home: string
-  atLaunch: ReturnType<typeof terminalAuthState>
+  atLaunch: TerminalAuthState
   fileStore: Promise<boolean>
   coldOnly?: boolean
   admitted?: boolean
@@ -441,6 +578,10 @@ interface LoadedCodexThread {
   cwd: string
   childKey: string
   instructionsHash?: string
+  /** True when the thread is a delegated child: unloaded early when idle and evicted first under cap pressure. */
+  delegated?: boolean
+  /** Unloads a completed delegated child thread after `DELEGATE_IDLE_CLOSE_MS` idle, preserving its saved session. */
+  idleUnload?: ReturnType<typeof setTimeout>
 }
 
 interface CodexApp {
@@ -452,6 +593,8 @@ interface CodexApp {
   accountRevision: number
   verifiedAccountRevision?: number
   terminal?: TerminalAuth
+  /** The model route this process was launched for (`routeKey`); another one now retires it. */
+  route: string
   /** A thread opened without reusable configuration, possibly without an id. */
   recycleRequired: boolean
   threadUsers: Set<Set<string>>
@@ -530,7 +673,6 @@ export type CodexChatInput = {
   history?: string
   images?: ChatImageAttachment[]
   signal?: AbortSignal
-  mode?: 'plan' | 'default'
   /**
    * The thread's permission mode for this turn; absent reads as the default (`accept_edits`). It
    * sets Codex's approval policy and sandbox (`codexTurnPolicy`) and decides which approvals Mousse
@@ -560,9 +702,12 @@ export type CodexChatInput = {
    * A bot's turn: it runs in Codex's asking mode (`codexTurnPolicy` for Ask, whatever
    * `permissionMode` says), with the user's own MCP servers switched off, and every approval Codex
    * raises is answered by this authority (`botApprovals.ts`). Questions to the user are refused.
-   * Its `tools` and `workspace` set the sandbox: a bot with "run commands" writes in its own folders.
+   * Its `tools`, `workspace` and `sandbox` set what its commands run with (`codexBotSandbox`): with "run commands", in
+   * the sandbox over its own folders while it holds the bot, without one while the owner turned it off, and no command
+   * tool at all while it can't start (or no sandbox is given). A sandbox that fails to start for real is reported to
+   * `sandbox.startFailed`.
    */
-  bot?: Pick<BotAuthority, 'check'> & Partial<Pick<BotAuthority, 'tools' | 'workspace' | 'appTools'>>
+  bot?: Pick<BotAuthority, 'check'> & Partial<Pick<BotAuthority, 'tools' | 'workspace' | 'appTools' | 'sandbox'>>
   onText: (text: string) => void
   onThinking?: (text: string) => void
   /** The run put `sep` into the cumulative text at `atOffset` (between two messages): not the model's words. */
@@ -578,7 +723,7 @@ export type CodexChatInput = {
   onToolNotification?: (event: { phase: 'start' | 'complete'; callId: string; toolName?: string }) => void
   onLineEdits?: (lines: number) => void
   /** The server retries a failed model call itself (`error` with `willRetry`). */
-  onRetry?: (attempt: number) => void
+  onRetry?: (attempt: number, detail?: CodexRetryDetail) => void
   /** The Codex thread (and, once known, turn) serving this chat. */
   onSession?: (session: { codexThreadId: string; turnId?: string }) => void
   drainSteer?: () => string | undefined
@@ -694,11 +839,11 @@ function classifyAccount(response: AccountReadResponse, ownSignIn?: string): Acc
       kind: 'signed_out',
       message: ownSignIn
         ? `This account's Codex is signed in without a ChatGPT account. Mousse only uses a ChatGPT sign-in, so turns never bill an API key. ${ownSignIn}`
-        : 'Codex in your terminal is signed in without a ChatGPT account. Mousse only uses a ChatGPT sign-in, so turns never bill an API key. Run `codex login` in a terminal, then recheck.'
+        : `Codex is signed in without a ChatGPT account. Mousse only uses a ChatGPT sign-in, so turns never bill an API key. ${CODEX_SIGN_IN_HINT}`
     }
   return {
     kind: 'signed_out',
-    message: ownSignIn ? `This account is not signed in. ${ownSignIn}` : 'Codex in your terminal is not signed in. Run `codex login` in a terminal, then recheck.'
+    message: ownSignIn ? `This account is not signed in. ${ownSignIn}` : `Codex is not signed in. ${CODEX_SIGN_IN_HINT}`
   }
 }
 
@@ -767,6 +912,12 @@ class TurnRun {
   /** Token updates whose thread total grew: one per model response (a rate-limit update repeats the total unchanged). */
   private requests = 0
   private retries = 0
+  /** Active timer bounding a silent Codex `willRetry: true` wait (e.g. an 8-minute `Retry-After` sleep). */
+  private retryTimer: ReturnType<typeof setTimeout> | undefined
+  /** Fallback grace timer if Codex does not emit `turn/completed` promptly after a retry-abort `turn/interrupt`. */
+  private retryAbortGraceTimer: ReturnType<typeof setTimeout> | undefined
+  /** Set when Mousse aborts a non-recoverable or timed-out Codex retry wait so the turn fails with that error. */
+  retryAbort: { error: TurnError; reason: 'non_recoverable' | 'cooldown_timeout'; timedOutMs?: number; status?: number } | undefined
   /** The last `error` notification Codex gave up on (`willRetry: false`). */
   lastError: TurnError | undefined
   /** The account's latest rate-limit snapshot the server reported while this run was open. */
@@ -786,6 +937,8 @@ class TurnRun {
   stopInterrupt: string | undefined
   /** The app-server process this run talks to; a sweep never reaches into a replacement process. */
   conn: CodexConnection | undefined
+  /** The chat's timing (`codexTurnTiming.ts`): its first item is marked here. */
+  timing?: CodexTurnTiming
   /** A turn the server started on its own while the run waited for its helpers. */
   private adoptedTurn: string | undefined
   /** An adopted turn that ended `failed` or `interrupted`: the run fails with it. */
@@ -817,14 +970,47 @@ class TurnRun {
   constructor(
     readonly codexThreadId: string,
     readonly mousseThreadId: string,
-    readonly mode: 'plan' | 'default',
     readonly signal: AbortSignal,
     private readonly input: CodexChatInput,
-    stray?: (threadId: string) => StrayThread | undefined
+    stray?: (threadId: string) => StrayThread | undefined,
+    private readonly retryOptions?: {
+      rateLimitTimeoutMs: number
+      waitTimeoutMs: number
+      onAbort: (turnId: string | undefined) => void
+    }
   ) {
     this.helpers = new NativeHelpers(stray)
     this.finished = new Promise((done) => (this.finish = done))
     this.questionSignal = AbortSignal.any([signal, this.questionsDone.signal])
+  }
+
+  /** Clears only the in-flight retry wait watchdog; keeps any retry-abort fallback timer alive until the turn settles. */
+  clearRetryTimer(): void {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = undefined
+    }
+  }
+
+  clearRetryTimers(): void {
+    this.clearRetryTimer()
+    if (this.retryAbortGraceTimer) {
+      clearTimeout(this.retryAbortGraceTimer)
+      this.retryAbortGraceTimer = undefined
+    }
+  }
+
+  /** Unblocks `nextCompletion` after a short grace if Codex does not answer a retry-abort interrupt with `turn/completed`. */
+  scheduleRetryAbortFallback(turnId: string, delayMs = 1_000): void {
+    if (this.retryAbortGraceTimer) clearTimeout(this.retryAbortGraceTimer)
+    this.retryAbortGraceTimer = setTimeout(() => {
+      this.retryAbortGraceTimer = undefined
+      if (!this.settle) return
+      const settle = this.settle
+      this.settle = undefined
+      settle.resolve({ id: turnId, status: 'interrupted', error: null })
+    }, delayMs)
+    this.retryAbortGraceTimer.unref?.()
   }
 
   cancelQuestions(): void {
@@ -840,6 +1026,14 @@ class TurnRun {
   get cwd(): string {
     return resolve(this.input.cwd)
   }
+
+  /** A bot's turn's command sandbox (`BotAuthority.sandbox`), when it has one. */
+  get botSandbox(): BotCommandSandbox | undefined {
+    return this.input.bot?.sandbox
+  }
+
+  /** The bot's sandbox was reported failing to start in this run (`noteSandboxStart`): once is enough. */
+  sandboxStartFailed = false
 
   /** A read-only (`shared`) delegated child: every command and file change is declined, never asked. */
   get readOnlyChild(): boolean {
@@ -886,10 +1080,12 @@ class TurnRun {
   }
 
   mute(): void {
+    this.clearRetryTimers()
     this.muted = true
   }
 
   fail(error: unknown): void {
+    this.clearRetryTimers()
     this.helpers.close(error)
     this.cancelQuestions()
     this.settle?.reject(error)
@@ -1167,6 +1363,7 @@ class TurnRun {
   }
 
   handle(notification: CodexNotification): void {
+    if (this.timing && notification.method.startsWith('item/')) this.timing.mark('firstOutput')
     const started = notificationParams(notification, 'turn/started')
     if (started) {
       if (this.holding && !this.startInFlight && !this.turnOpen && !this.muted) {
@@ -1182,6 +1379,7 @@ class TurnRun {
     }
     const completed = notificationParams(notification, 'turn/completed')
     if (completed) {
+      if (!this.turnId || completed.turn.id === this.turnId) this.clearRetryTimers()
       this.completedTurns.set(completed.turn.id, completed.turn)
       // A stopped or failed turn leaves its plan open for `closeTools`, which ends it as stopped.
       // Nor does a turn that completed after Stop was requested: Stop ends what it shows.
@@ -1214,6 +1412,8 @@ class TurnRun {
     if (delta) {
       // An empty delta adds nothing to show.
       if (!delta.delta) return
+      this.clearRetryTimer()
+      this.retries = 0
       if (!this.parts.has(delta.itemId)) this.order.push(delta.itemId)
       this.parts.set(delta.itemId, (this.parts.get(delta.itemId) ?? '') + delta.delta)
       this.publishText()
@@ -1223,6 +1423,8 @@ class TurnRun {
     const reasoning = notificationParams(notification, 'item/reasoning/summaryTextDelta')
     if (reasoning) {
       if (!reasoning.delta) return
+      this.clearRetryTimer()
+      this.retries = 0
       // Each reasoning item, and each summary part of one, is a paragraph of its own.
       const key = `${reasoning.itemId}:${reasoning.summaryIndex ?? 0}`
       if (this.lastReasoningKey !== key && this.thinking && !this.thinking.endsWith('\n\n')) {
@@ -1236,17 +1438,23 @@ class TurnRun {
     }
     const output = notificationParams(notification, 'item/commandExecution/outputDelta')
     if (output) {
+      this.clearRetryTimer()
       this.streamOutput(output.itemId, output.delta)
       return
     }
     const plan = notificationParams(notification, 'turn/plan/updated')
     if (plan) {
+      this.clearRetryTimer()
       this.planUpdated(plan.turnId, plan.plan)
       return
     }
     const itemStarted = notificationParams(notification, 'item/started')
     if (itemStarted) {
       const { item } = itemStarted
+      if (item.type !== 'userMessage') {
+        this.clearRetryTimer()
+        this.retries = 0
+      }
       this.noteHelperItem(item)
       this.items.set(item.id, item)
       if (item.type === 'agentMessage' && !this.parts.has(item.id)) {
@@ -1284,6 +1492,7 @@ class TurnRun {
     }
     const usage = notificationParams(notification, 'thread/tokenUsage/updated')
     if (usage) {
+      this.clearRetryTimer()
       const { total, last, modelContextWindow } = usage.tokenUsage
       // Baseline: the thread total before this chat's first model call.
       this.usageStart ??= usageDelta(last, total)
@@ -1293,8 +1502,31 @@ class TurnRun {
     }
     const error = notificationParams(notification, 'error')
     if (error) {
-      if (error.willRetry) this.input.onRetry?.(++this.retries)
-      else this.lastError = error.error
+      this.clearRetryTimer()
+      if (!error.willRetry) {
+        this.lastError = error.error
+        return
+      }
+      if (this.retryAbort) return
+      const parsed = codexRetryDetail(error.error, ++this.retries)
+      if (isNonRecoverableCodexRetry(error.error)) {
+        this.retryAbort = { error: concreteRetryError(error.error), reason: 'non_recoverable', ...(parsed.status !== undefined ? { status: parsed.status } : {}) }
+        this.retryOptions?.onAbort(error.turnId || this.turnId)
+        return
+      }
+      this.retries = parsed.attempt
+      this.input.onRetry?.(parsed.attempt, parsed.detail)
+      if (this.retryOptions) {
+        const limitMs = parsed.status === 429 ? this.retryOptions.rateLimitTimeoutMs : this.retryOptions.waitTimeoutMs
+        const abortTurnId = error.turnId || this.turnId
+        this.retryTimer = setTimeout(() => {
+          this.retryTimer = undefined
+          if (this.muted || this.retryAbort || this.signal.aborted) return
+          this.retryAbort = { error: concreteRetryError(error.error), reason: 'cooldown_timeout', timedOutMs: limitMs, ...(parsed.status !== undefined ? { status: parsed.status } : {}) }
+          this.retryOptions?.onAbort(abortTurnId || this.turnId)
+        }, limitMs)
+        this.retryTimer.unref?.()
+      }
     }
   }
 }
@@ -1319,6 +1551,8 @@ export class CodexProviderService {
   private launchGeneration = 0
   private authGeneration = 0
   private draining?: Promise<void>
+  /** Set while the CLI's owner replaces its executable (`holdExecutable`): no process starts until it resolves. */
+  private held?: { done: Promise<void>; release: () => void }
   private probeResult?: { at: number; result: AccountProbe }
   private probing?: Promise<void>
   private modelDiscoveryStarted = false
@@ -1347,8 +1581,16 @@ export class CodexProviderService {
   private readonly orphans = new Set<NativeHelpers>()
   /** The Codex package each app-server process runs (`codexPackageOf`), for a bot's profile. */
   private readonly packages = new WeakMap<CodexConnection, string | undefined>()
-  /** The Codex version each process reported at `initialize` (`codexVersionOf`): a bot's turn runs only on a checked one. */
-  private readonly versions = new WeakMap<CodexConnection, string | undefined>()
+  /**
+   * The rule folders of Codex's config layers as bot threads' setup read them (`readCodexUserSetup`), by the thread's
+   * working folder (`codexFolderKey`): the system and user configs' folders and that folder's own trusted projects'
+   * `.codex`. The newest `CODEX_BOT_RULE_FOLDERS_KEPT`.
+   */
+  private readonly botRuleFolders = new Map<string, string[]>()
+  /** The system and user configs' rule folders, as the last bot thread's setup read them: the same for every bot. */
+  private botSharedRuleFolders: string[] = []
+  /** When each app-server was spawned and how long its spawn and `initialize` took (`CodexTurnTiming`). */
+  private readonly launchTimes = new WeakMap<CodexConnection, CodexLaunchTiming>()
   private readonly loaded = new Map<string, LoadedCodexThread>()
   private readonly activeThreads = new Set<string>()
   /**
@@ -1360,12 +1602,15 @@ export class CodexProviderService {
   private readonly oneShots = new Map<string, (notification: CodexNotification) => void>()
   private readonly controllers = new Set<AbortController>()
   private readonly readyToCommit = new Set<string>()
-  /** Threads whose last turn was stopped or ended on a usage limit after its Codex thread was opened, by that Codex thread id (`commitInterrupted`). */
+  /** Threads whose last turn ended unfinished (stopped, a usage limit, a failure) after its Codex thread was opened, by that Codex thread id (`commitInterrupted`). */
   private readonly interruptedThreads = new Map<string, string>()
   /** Mousse MCP tokens handed to Codex; never echoed into errors or status messages. */
   private readonly secrets = new Set<string>()
 
-  private readonly modelProvider: string
+  /** The provider without a model route: the service's own (`options.modelProvider`) or OpenAI's. */
+  private readonly baseProvider: string
+  /** The model route's last key check, for the account it ran as. */
+  private keyCheck?: { subject: string; at: number; result: KeyCheck }
   /** A launch being prepared (`prepareLaunch`); callers arriving meanwhile share it. */
   private launching?: Promise<CodexConnection>
   /** Bumped by `stopAll`: a launch prepared before it never starts. */
@@ -1389,7 +1634,7 @@ export class CodexProviderService {
     private readonly options: CodexServiceOptions = {}
   ) {
     this.dir = options.dir ?? join(profileHome, 'providers', CODEX_PROVIDER_ID)
-    this.modelProvider = options.modelProvider ?? CODEX_MODEL_PROVIDER
+    this.baseProvider = options.modelProvider ?? CODEX_MODEL_PROVIDER
     this.settingsPath = join(this.dir, 'settings.json')
     try {
       const parsed: unknown = JSON.parse(readFileSync(this.settingsPath, 'utf8'))
@@ -1400,6 +1645,124 @@ export class CodexProviderService {
       if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT')
         this.settingsError = `Mousse could not read this profile's Codex settings (${this.settingsPath}). Fix or remove the file, then recheck.`
     }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Model route (docs/plans/codex-own-provider.md)
+
+  /** The provider every thread runs on now: Mousse's own table for an agreed route, else the service's. */
+  private get modelProvider(): string {
+    return this.options.modelRoute?.() ? CUSTOM_MODEL_PROVIDER : this.baseProvider
+  }
+
+  /** The agreed route as a comparable key ('' = none): a process launched for another one is retired. */
+  private routeKey(): string {
+    const route = this.options.modelRoute?.()
+    return route ? JSON.stringify([route.table, route.baseUrl]) : ''
+  }
+
+  /** Whether this entry runs on a provider the person chose instead of ChatGPT. */
+  customRoute(): boolean {
+    return Boolean(this.options.modelRoute?.())
+  }
+
+  /** The route the person agreed to, as stored; undefined = ChatGPT. */
+  agreedRoute(): CodexModelRoute | undefined {
+    return this.options.modelRoute?.()
+  }
+
+  /** The Codex home this service's processes read: their `CODEX_HOME`, else `~/.codex`. */
+  codexHome(): string {
+    const env = this.environment()
+    return env.CODEX_HOME ? resolve(this.dir, env.CODEX_HOME) : join(homedir(), '.codex')
+  }
+
+  /**
+   * The route's account: its table read now, checked once per key with one request to the provider.
+   * The subject is the address and key, one-way, so threads opened with another key aren't reused.
+   */
+  private async routeAccount(route: CodexModelRoute, signal?: AbortSignal): Promise<CodexAccountReading> {
+    const read = routeTable(route, readCodexConfig(this.codexHome()))
+    if (!read.ok) return { kind: 'error', message: read.message }
+    const { table } = read
+    this.secrets.add(table.key)
+    const subject = routeSubject(table)
+    const cached = this.keyCheck
+    const fresh = cached && cached.subject === subject && Date.now() - cached.at < (cached.result.kind === 'ok' ? KEY_CHECK_OK_MS : KEY_CHECK_RETRY_MS)
+    const result = fresh ? cached.result : await checkRouteKey(table, { ...(this.dependencies.fetch ? { fetch: this.dependencies.fetch } : {}), ...(signal ? { signal } : {}) })
+    if (!fresh) this.keyCheck = { subject, at: Date.now(), result }
+    // Only the provider refusing the key stops it. Not reaching it says nothing about the key (a slow
+    // /models, a network blip, a proxy Codex honours and Node's fetch doesn't): it stays in use.
+    if (result.kind === 'refused') return { kind: 'error', message: `${table.host} refused the API key.` }
+    return { kind: 'signed_in', planType: 'api_key', email: null, label: `API key · ${table.host}`, subject }
+  }
+
+  /**
+   * One launch on the route: Mousse's provider table with `-c`, and a token-helper lease that reads
+   * config.toml again for every token, so a changed address or key is never served.
+   */
+  private async routeLaunch(route: CodexModelRoute): Promise<CodexLaunchExtras> {
+    const home = this.codexHome()
+    const first = routeTable(route, readCodexConfig(home))
+    if (!first.ok) throw new Error(first.message)
+    this.secrets.add(first.table.key)
+    const subject = routeSubject(first.table)
+    const broker = this.dependencies.tokenBroker ?? chatgptTokenBroker()
+    const endpoint = await broker.start()
+    const lease = broker.register({
+      profileId: CODEX_PROVIDER_ID,
+      instanceId: this.dir,
+      profileKey: subject,
+      access: async () => {
+        const now = routeTable(route, readCodexConfig(home))
+        if (!now.ok) throw routeRefusal(now.message)
+        if (routeSubject(now.table) !== subject) throw routeRefusal('The API key in config.toml changed. Send the message again.')
+        return now.table.key
+      }
+    })
+    const command = (this.dependencies.tokenHelper ?? chatgptTokenCommand)(endpoint, lease.leaseId)
+    return { args: customProviderArgs(first.table, command), env: command.env, onExit: () => lease.release() }
+  }
+
+  /** The entry's own launch checks (a private home that is a link never starts) run before the route's. */
+  private async routeLaunchAfter(route: CodexModelRoute, signal: AbortSignal): Promise<CodexLaunchExtras> {
+    const base = await this.options.prepareLaunch?.(signal)
+    try {
+      const own = await this.routeLaunch(route)
+      return {
+        args: [...(base?.args ?? []), ...own.args],
+        ...(base?.env || own.env ? { env: { ...base?.env, ...own.env } } : {}),
+        onExit: () => { own.onExit(); base?.onExit() }
+      }
+    } catch (error) {
+      base?.onExit()
+      throw error
+    }
+  }
+
+  /**
+   * The person chose another provider, or ChatGPT again: every process, and every token it was
+   * given, ends now. Running chats fail; the next use starts on the new route.
+   */
+  async modelRouteChanged(): Promise<void> {
+    ;(this.dependencies.tokenBroker ?? chatgptTokenBroker()).revokeInstance(this.dir)
+    this.keyCheck = undefined
+    this.probeResult = undefined
+    // The models listed for the old provider: the next check lists the new one's.
+    this.clearModels()
+    await this.stopAll('The model provider changed.')
+  }
+
+  /** Refuses a thread whose config layers would add to, or pick another, provider than the route's. */
+  private async assertRouteLayers(conn: CodexConnection, cwd: string, signal: AbortSignal): Promise<void> {
+    if (!this.options.modelRoute?.()) return
+    const response = await abortable(conn.request('config/read', { cwd, includeLayers: true }, { timeoutMs: 15_000 }), signal).catch((error: unknown) => {
+      signal.throwIfAborted()
+      if (error instanceof CodexRpcError) return undefined
+      throw error
+    })
+    const problem = routeLayerProblem(response?.layers as Parameters<typeof routeLayerProblem>[0])
+    if (problem) throw new AppError({ code: 'policy_unenforceable', message: problem, errorInfo: { category: 'unavailable', retryable: false } })
   }
 
   private save(): void {
@@ -1447,6 +1810,45 @@ export class CodexProviderService {
     return this.binary()
   }
 
+  /**
+   * The Codex a bot's sandbox probe starts (`codexBotSandboxSupport`): the program this service would run, started as
+   * its app-server is (`codexProgram`), with the app-server's environment and `CODEX_HOME` resolved as it is there.
+   * Undefined when there is no Codex to start.
+   */
+  botSandboxProgram(): CodexSandboxProgram | undefined {
+    const target = this.launchTarget()
+    if (!target) return undefined
+    const { launch, codexPackage } = codexProgram(target, this.dependencies.platform)
+    const env = this.environment()
+    if (env.CODEX_HOME) env.CODEX_HOME = resolve(this.dir, env.CODEX_HOME)
+    // The owner's Codex command rules for a bot working in `folder`: the rule folders its own last thread's setup read
+    // (its projects' with the system and user configs'), else the system and user configs' alone; and the Codex home.
+    const rules = (folder?: string) => codexRulesFiles([...(folder !== undefined ? this.botRuleFolders.get(codexFolderKey(folder)) : undefined) ?? this.botSharedRuleFolders, env.CODEX_HOME ?? this.codexHome()])
+    return { launch, env, args: this.appServerArgs(), rules, ...(codexPackage ? { codexPackage } : {}) }
+  }
+
+  /** Keeps the rule folders a bot thread's setup read for its working folder `cwd` (`botRuleFolders`). */
+  private rememberBotRuleFolders(cwd: string, setup: CodexUserSetup): void {
+    const key = codexFolderKey(cwd)
+    this.botRuleFolders.delete(key)
+    this.botRuleFolders.set(key, setup.ruleFolders ?? [])
+    for (const old of this.botRuleFolders.keys()) {
+      if (this.botRuleFolders.size <= CODEX_BOT_RULE_FOLDERS_KEPT) break
+      this.botRuleFolders.delete(old)
+    }
+    this.botSharedRuleFolders = setup.sharedRuleFolders ?? []
+  }
+
+  /**
+   * What every app-server process of this service is started with after `app-server`: the entry's own arguments, a
+   * launch's `extras` (the route's provider table and sign-in helper, which never name the sandbox), then the telemetry
+   * switch last, since a later `-c` wins. The bot sandbox probe reads the same list (`botSandboxProgram`), so the
+   * sandbox it checks, Windows' elevated one included, is the one a bot's commands run in.
+   */
+  private appServerArgs(extras: readonly string[] = []): string[] {
+    return [...storedCliArgs(this.launchSettings()), ...extras, ...(this.options.telemetry?.()?.args ?? [])]
+  }
+
   standaloneWorkspace(threadId: string): string {
     const directory = join(this.dir, 'workspaces', historyKey(threadId))
     mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -1467,9 +1869,10 @@ export class CodexProviderService {
   }
 
   configuredProvider(): ConfiguredProvider | undefined {
-    return this.configured()
-      ? { id: CODEX_PROVIDER_ID, label: 'Codex', authType: 'oauth', source: 'Codex CLI · ChatGPT sign-in' }
-      : undefined
+    if (!this.configured()) return undefined
+    // A route bills its key: the source says so wherever the ChatGPT sign-in was named.
+    if (this.customRoute()) return { id: CODEX_PROVIDER_ID, label: 'Codex', authType: 'api_key', source: `Codex CLI · ${this.account()?.label ?? 'API key'}` }
+    return { id: CODEX_PROVIDER_ID, label: 'Codex', authType: 'oauth', source: 'Codex CLI · ChatGPT sign-in' }
   }
 
   loginOption(): ProviderLoginOption {
@@ -1484,13 +1887,13 @@ export class CodexProviderService {
   }
 
   /**
-   * The listed models; none until a listing has run. On OpenAI's own provider a one-shot runs as a
-   * direct request with no tools (`oneShot`), so every model may name chats there, whatever the
-   * listing marked for an app-server turn.
+   * The listed models; none until a listing has run. Entries whose single requests run directly
+   * with no tools (`directOneShots`, custom routes, or managed ChatGPT plan entries) strip any
+   * app-server-only `oneShot: false` flag so every model may name chats.
    */
   models(): LlmModelOption[] {
     const models = this.settings.models ?? []
-    if (!this.directOneShots()) return models
+    if (!this.directOneShots() && !this.customRoute() && !this.options.directOneShots) return models
     return models.map((model) => {
       if (model.oneShot === undefined) return model
       const { oneShot: _appServerOnly, ...rest } = model
@@ -1535,18 +1938,21 @@ export class CodexProviderService {
   private checkDue(force = false): boolean {
     if (this.stopped || this.settingsError || this.signedOut()) return false
     const terminal = this.app?.terminal
-    return force || Boolean(terminal && terminalAuthState(terminal.home).fingerprint !== terminal.atLaunch.fingerprint) || !this.probeResult || Date.now() - this.probeResult.at >= CODEX_ACCOUNT_TTL_MS
+    // A process already waiting to be replaced after its turns (`assertTerminalCredentials`) needs no check: the next
+    // one proves its own sign-in.
+    return force || Boolean(this.app && !this.app.recycleRequired && this.credentialsChanged(this.app)) || !this.probeResult || Date.now() - this.probeResult.at >= CODEX_ACCOUNT_TTL_MS
   }
 
   private async probe(): Promise<AccountProbe> {
     for (let attempt = 0; ; attempt += 1) {
       const generation = this.authGeneration
       try {
-        const conn = this.options.account ? this.app?.conn : await this.connection()
+        // A route's or another source's account is read without starting Codex.
+        const conn = this.options.account || this.options.modelRoute?.() ? this.app?.conn : await this.connection()
         const result = await this.readAccount(conn)
         const app = this.app
         if (app && app.conn === conn && app.terminal?.coldOnly && !app.threadUsers.size) {
-          void this.drainProcess(app.conn)
+          void this.drainProcess(app.conn, 'replaced', 'probe: a cold-only server answered its one check')
           this.probeResult = { at: Date.now(), result }
         }
         return result
@@ -1575,23 +1981,26 @@ export class CodexProviderService {
       let result: AccountProbe
       let nativeSubject: string | undefined
       try {
-        if (this.options.account) {
-          result = await this.options.account.read(signal)
+        const route = this.options.modelRoute?.()
+        if (route || this.options.account) {
+          result = route ? await this.routeAccount(route, signal) : await this.options.account!.read(signal)
           if (result.kind === 'signed_in') nativeSubject = result.subject
         } else {
           const response = await conn!.request('account/read', { refreshToken: false }, { timeoutMs: 15_000, signal })
           result = classifyAccount(response, this.options.ownSignIn)
           if (terminal && result.kind === 'signed_in') {
             const fileStore = await (signal ? abortable(terminal.fileStore, signal) : terminal.fileStore)
-            const fileAccount = terminal.atLaunch.account
+            // The file as the process started and as it reads now: a token refreshed since (by this process or another
+            // Codex) is still this file's, as long as the account it names is the same (`terminalAuthState`).
+            const fileAccounts = [terminal.atLaunch.account, terminalAuthState(terminal.home).account]
             const selectedWorkspace = response.workspaceRouting?.chatgptAccountId
-            if (fileStore && fileAccount && !terminal.coldOnly) {
+            if (fileStore && fileAccounts.some(Boolean) && !terminal.coldOnly) {
               // The server can select another workspace even when it holds the bearer from this file.
               const token = await this.chatGptToken(conn!, signal).catch(() => undefined)
               signal?.throwIfAborted()
-              if (!terminal.coldOnly && token && selectedWorkspace === fileAccount.workspace &&
-                  chatGptTokenWorkspace(token) === selectedWorkspace &&
-                  createHash('sha256').update(token).digest('hex') === fileAccount.tokenHash) {
+              const tokenHash = token ? createHash('sha256').update(token).digest('hex') : undefined
+              if (!terminal.coldOnly && token && chatGptTokenWorkspace(token) === selectedWorkspace &&
+                  fileAccounts.some((file) => file && file.workspace === selectedWorkspace && file.tokenHash === tokenHash)) {
                 nativeSubject = JSON.stringify(['chatgpt:terminal-workspace:' + selectedWorkspace, result.email?.trim().toLowerCase() ?? null])
                 result = { ...result, subject: nativeSubject }
               }
@@ -1612,7 +2021,7 @@ export class CodexProviderService {
       const subject = result.kind === 'signed_in' ? accountSubject(result) : undefined
       if (result.kind === 'signed_in' && !subject)
         result = { kind: 'error', message: 'Codex did not identify its ChatGPT account. Recheck the sign-in and try again.' }
-      if (app && (!subject || (app.subject && app.subject !== subject))) this.retireAccount(app.conn)
+      if (app && (!subject || (app.subject && app.subject !== subject))) this.retireAccount(app.conn, subject ? 'account changed' : 'account not identified', 'readAccount')
       else if (app && app.conn === conn) {
         app.subject = subject
         app.threadOwner = codexAccountOwner(nativeSubject)
@@ -1624,23 +2033,38 @@ export class CodexProviderService {
   }
 
   /** Closing synchronously rejects in-flight RPCs and fences every new write to the old process. */
-  private retireAccount(conn: CodexConnection): void {
+  private retireAccount(conn: CodexConnection, reason: CodexCloseReason, caller: string): void {
     if (this.app?.conn !== conn) return
     this.authGeneration += 1
     this.scope += 1
     this.readyToCommit.clear()
     this.interruptedThreads.clear()
     this.probeResult = undefined
-    void this.drainProcess(conn)
+    void this.drainProcess(conn, reason, caller)
   }
 
+  /** The agreed route, or the terminal sign-in `app` started with (`terminalAuthState`), changed since. */
+  private credentialsChanged(app: CodexApp): boolean {
+    return app.route !== this.routeKey() ||
+      Boolean(app.terminal && terminalAuthState(app.terminal.home).fingerprint !== app.terminal.atLaunch.fingerprint)
+  }
+
+  /**
+   * The route or the terminal sign-in changed since `conn` started. With nothing on the process it is retired now,
+   * and the caller retries on a new one (`TerminalCredentialsChanged`). A turn running on it, or admitted to it and
+   * still starting, owns it until that turn ends: the process takes no new turn (`recycleRequired`; a new one waits in
+   * `awaitRecycle`) and closes after its last one (`recycleAfterLastTurn`). A change never fails a turn under way.
+   */
   private assertTerminalCredentials(conn: CodexConnection): void {
     const app = this.app
-    if (app?.conn === conn && app.terminal &&
-        terminalAuthState(app.terminal.home).fingerprint !== app.terminal.atLaunch.fingerprint) {
-      this.retireAccount(conn)
-      throw new TerminalCredentialsChanged()
+    if (app?.conn !== conn || !this.credentialsChanged(app)) return
+    if (app.threadUsers.size || [...this.turns.values()].some((run) => run.conn === conn)) {
+      if (!app.recycleRequired) logInfo('codex', 'the sign-in changed: the app-server is replaced once its turns end')
+      app.recycleRequired = true
+      return
     }
+    this.retireAccount(conn, 'sign-in changed', 'assertTerminalCredentials')
+    throw new TerminalCredentialsChanged()
   }
 
   private assertAccount(conn: CodexConnection): string {
@@ -1659,13 +2083,16 @@ export class CodexProviderService {
 
   /** Verify the server that will receive input, including a replacement after an observed account switch. */
   private async verifiedConnection(
-    signal: AbortSignal, reserved: Set<string>, options: { input?: CodexChatInput; savedId?: string } = {}
+    signal: AbortSignal, reserved: Set<string>, options: { input?: CodexChatInput; savedId?: string; timing?: CodexTurnTiming } = {}
   ) {
     let replacements = 0
     for (;;) {
       const conn = await abortable(this.connection(), signal)
+      options.timing?.processOf(this.launchTimes.get(conn))
+      options.timing?.mark('connected')
       try {
         const result = await this.readAccount(conn, signal)
+        options.timing?.mark('account')
         if (result.kind !== 'signed_in')
           throw new AppError({ code: 'codex_not_connected', message: result.message, errorInfo: { category: 'unavailable', retryable: false } })
         const app = this.app
@@ -1680,12 +2107,15 @@ export class CodexProviderService {
           const savedId = prepared?.saved?.codexThreadId ?? options.savedId
           const loaded = savedId && !app.unloading.has(savedId) ? this.loaded.get(savedId) : undefined
           const reuse = Boolean(loaded && (prepared ? this.canReuseThread(prepared, loaded, owner) : true))
-          // No await between checking capacity and pinning a loaded thread or reserving a new slot.
-          if ((reuse && this.canAdmitThread(app)) || this.hasThreadCapacity(app)) {
+          // No await between checking admission and pinning a loaded thread or reserving a new slot.
+          if (this.canAdmitThread(app)) {
             if (savedId && loaded) reserved.add(savedId)
-            return { conn, prepared, reuse, release: this.holdThreads(app, reserved, !reuse) }
+            const release = this.holdThreads(app, reserved, !reuse)
+            // The cap never holds a turn back: idle threads over it are unloaded alongside.
+            if (!reuse) this.unloadIdleOverCap(app)
+            return { conn, prepared, reuse, release }
           }
-          await this.awaitThreadCapacity(app, signal, savedId)
+          await this.awaitRecycle(app, signal)
           continue
         }
       } catch (error) {
@@ -1739,8 +2169,11 @@ export class CodexProviderService {
   }
 
   /**
-   * Connects Codex for this profile. Codex is signed in from the terminal (`codex login`); Mousse
-   * never runs a login or logout itself, it only checks and offers a Recheck.
+   * Signs Codex in on its own home from Mousse: Codex's app-server browser sign-in
+   * (`account/login/start`), its link shown in the dialog while Codex's own callback server waits for
+   * the browser. It counts only once Codex in that home then reads signed in. A Codex without that
+   * method falls back to the check loop (sign in with `codex login` in a terminal, then Check
+   * sign-in). Mousse never runs a logout itself.
    */
   async login(session: LoginSession, _cwd: string): Promise<ProviderLoginResult> {
     const checkpoint = (): void => {
@@ -1751,6 +2184,9 @@ export class CodexProviderService {
       checkpoint()
       if (this.settingsError) throw new Error(this.settingsError)
       const interaction = session.createAuthCallbacks()
+      // Which program runs here is set where the terminal permission is checked (the entry's path), never from a sign-in
+      // started on another computer.
+      if (!this.binary() && session.remote) throw new Error('Codex CLI not found on that computer. Install it there, or set its path in this entry’s settings.')
       if (!this.binary()) {
         const binary = await interaction.prompt({
           type: 'text',
@@ -1765,13 +2201,27 @@ export class CodexProviderService {
         checkpoint()
         if (!this.binary()) throw new Error('Codex executable is unavailable')
       }
-      for (;;) {
+      let signedIn = false
+      /** Set when this Codex has no browser sign-in: the check loop then says how to sign in instead. */
+      let terminalOnly = false
+      // Only on a home Mousse starts Codex in directly: never through a prepared launch or another account source.
+      if (!this.options.account && !this.options.prepareLaunch) {
+        const status = await this.status({ force: true })
+        checkpoint()
+        signedIn = status.state === 'connected' || (await this.browserLogin(session, checkpoint))
+        terminalOnly = !signedIn
+      }
+      while (!signedIn) {
         const status = await this.status({ force: true })
         checkpoint()
         if (status.state === 'connected') break
         const answer = await interaction.prompt({
           type: 'select',
-          message: `${status.message ?? 'Codex is not signed in.'} Mousse shares that sign-in and its ChatGPT usage limits.`,
+          message: terminalOnly && session.remote
+            ? 'Codex is not signed in, and this Codex cannot sign in from another computer. Run `codex login --device-auth` in a terminal on that computer, or update Codex there, then choose Check sign-in. Mousse shares that sign-in and its ChatGPT usage limits.'
+            : terminalOnly
+            ? 'Codex is not signed in, and this Codex cannot sign in from Mousse. Run `codex login` in a terminal, then choose Check sign-in. Mousse shares that sign-in and its ChatGPT usage limits.'
+            : `${status.message ?? 'Codex is not signed in.'} Mousse shares that sign-in and its ChatGPT usage limits.`,
           options: [
             { id: 'check', label: 'Check sign-in' },
             { id: 'cancel', label: 'Cancel' }
@@ -1793,6 +2243,147 @@ export class CodexProviderService {
   }
 
   /**
+   * Codex's browser sign-in on a process of its own, kept running until Codex reports the end of
+   * that sign-in (`account/login/completed` for its `loginId`): the shared process closes when idle
+   * and retires on an account change, either of which would end Codex's callback server early. A
+   * cancel, a stop of the session or the timeout sends `account/login/cancel`. True once Codex in
+   * this home reads signed in on a fresh process; false when this Codex has no such method (an
+   * older app-server), so the caller falls back to the check loop. Rejects when the sign-in fails.
+   */
+  private async browserLogin(session: LoginSession, checkpoint: () => void): Promise<boolean> {
+    const target = this.launchTarget()
+    if (!target) throw new Error('Codex CLI not found. Install the Codex CLI first.')
+    const signal = session.abort.signal
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 })
+    const process = (this.dependencies.launch ?? spawnCodexAppServer)({
+      binary: target.command,
+      ...(target.args.length ? { entryArgs: target.args } : {}),
+      args: this.appServerArgs(),
+      env: withEnforced(this.environment(), this.options.telemetry?.()?.env),
+      cwd: this.dir
+    })
+    const conn = new CodexAppServerClient(process, { defaultTimeoutMs: this.dependencies.requestTimeoutMs, secrets: () => this.secrets })
+    // Tracked with the service's other processes: stopping the service ends it too.
+    const live = this.trackProcess(process, conn)
+    let loginId: string | undefined
+    let ended = false
+    const completions: Array<CodexNotificationMap['account/login/completed']> = []
+    let wake: (() => void) | undefined
+    const stopListening = conn.onNotification((notification) => {
+      const completed = notificationParams(notification, 'account/login/completed')
+      if (!completed) return
+      completions.push(completed)
+      wake?.()
+    })
+    const cancelLogin = async () => {
+      if (!loginId || ended || conn.signal.aborted) return
+      ended = true
+      await conn.request('account/login/cancel', { loginId }, { timeoutMs: 5_000 }).catch(() => undefined)
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await abortable(conn.request('initialize', {
+        clientInfo: { ...(this.options.clientInfo ?? { name: 'mousse', title: 'Mousse' }), version: mousseVersion() },
+        capabilities: { experimentalApi: true, requestAttestation: false }
+      }), signal)
+      conn.notify('initialized')
+      checkpoint()
+      // From another computer the browser sign-in would return to this computer's localhost: Codex's device code
+      // sign-in (codex-cli 0.172 `chatgptDeviceCode`) finishes from any browser instead.
+      const type = session.remote ? 'chatgptDeviceCode' : 'chatgpt'
+      let started: LoginAccountResponse
+      try {
+        started = await abortable(conn.request('account/login/start', { type }, { timeoutMs: 30_000 }), signal)
+      } catch (error) {
+        if (loginMethodMissing(error)) return false
+        throw error
+      }
+      if (type === 'chatgptDeviceCode') {
+        // Any other answer is not the device code sign-in Mousse asked for: the check loop stands in.
+        if (!isDeviceCodeLogin(started)) return false
+        loginId = started.loginId
+        session.createAuthCallbacks().notify({ type: 'device_code', userCode: started.userCode, verificationUri: started.verificationUrl })
+      } else {
+        // Any other answer is not the browser sign-in Mousse asked for: the check loop stands in.
+        if (started.type !== 'chatgpt' || typeof started.loginId !== 'string' || !('authUrl' in started) || typeof started.authUrl !== 'string' || !started.authUrl) return false
+        loginId = started.loginId
+        session.createAuthCallbacks({ usesCallbackServer: true }).notify({
+          type: 'auth_url',
+          url: started.authUrl,
+          instructions: 'Sign in with your ChatGPT account in the browser. Codex finishes the sign-in on its own.'
+        })
+      }
+      const outcome = await new Promise<CodexNotificationMap['account/login/completed'] | 'cancelled' | 'timed_out' | 'exited'>((done) => {
+        const check = () => {
+          // A completion without an id is this process's only sign-in.
+          const mine = completions.find((completed) => completed.loginId == null || completed.loginId === loginId)
+          if (mine) done(mine)
+        }
+        wake = check
+        check()
+        if (signal.aborted) done('cancelled')
+        if (conn.signal.aborted) done('exited')
+        timer = setTimeout(() => done('timed_out'), this.dependencies.signInTimeoutMs ?? CODEX_BROWSER_SIGN_IN_TIMEOUT_MS)
+        timer.unref?.()
+        signal.addEventListener('abort', () => done('cancelled'), { once: true })
+        conn.signal.addEventListener('abort', () => done('exited'), { once: true })
+      })
+      clearTimeout(timer)
+      if (outcome === 'cancelled' || outcome === 'timed_out') {
+        await cancelLogin()
+        if (outcome === 'cancelled') throw new Error('Login cancelled')
+        throw new Error('Sign-in timed out. Start it again.')
+      }
+      if (outcome === 'exited') throw new Error('Codex stopped before the sign-in finished. Try again.')
+      ended = true
+      if (!outcome.success) throw new Error(outcome.error ? `Codex did not sign in: ${outcome.error}` : 'Codex did not sign in. Try again.')
+    } finally {
+      clearTimeout(timer)
+      wake = undefined
+      stopListening()
+      await cancelLogin()
+      await this.stopProcesses([live], 'sign-in finished', 'login').catch(() => undefined)
+    }
+    checkpoint()
+    // Only Codex's own check counts, on a fresh process: one started before the sign-in knows nothing of it.
+    if (!(await this.reconnect())) throw new Error('Codex said the sign-in finished, but it does not read signed in. If Codex keeps its sign-in in the operating system\'s credential store, set `cli_auth_credentials_store = "file"` in its config.toml, then sign in again.')
+    checkpoint()
+    // Recorded as this entry's sign-in (the plan, the account), as a check would.
+    await this.status({ force: true })
+    checkpoint()
+    return true
+  }
+
+  /** Tracks a started app-server process until it exits, so `stopAll` and `stop` end it with the rest. */
+  private trackProcess(process: CodexProcess, conn: CodexConnection, onExit?: () => void): LiveProcess {
+    // A spawn `error` with no pid means the process never started; otherwise only `exit` counts.
+    const exited = process.windowsTree?.exited ?? new Promise<void>((done) => {
+      if (process.exitCode !== null || process.signalCode !== null) return done()
+      process.once('exit', () => done())
+      process.once('error', () => {
+        if (!process.pid) done()
+      })
+    })
+    const live: LiveProcess = { process, conn, exited, done: false }
+    this.processes.add(live)
+    const finish = () => {
+      live.done = true
+      this.processes.delete(live)
+      onExit?.()
+    }
+    void exited.then(finish, (error: unknown) => {
+      console.warn('[codex] server drain failed', this.redact(String(error)))
+      finish()
+    })
+    // A connection that ended on its own (output closed) leaves a process nobody can use: it is
+    // closed too, and still tracked until it exits.
+    conn.signal.addEventListener('abort', () => {
+      if (!live.done) conn.close()
+    }, { once: true })
+    return live
+  }
+
+  /**
    * Forgets the listed models (the account changed: its plan may list others). A listing that
    * ends after this was asked for the old account and is not saved.
    */
@@ -1807,7 +2398,8 @@ export class CodexProviderService {
 
   /** Lists the account's models (`model/list`, every page) and stores them for the picker. */
   async refreshModels(): Promise<LlmModelOption[]> {
-    if (this.options.models) {
+    // A route lists its provider's models through Codex, not the service's own source (a plan's list).
+    if (this.options.models && !this.customRoute()) {
       const epoch = this.modelsEpoch
       const listed = await this.options.models.list()
       if (!listed.length) throw new Error('Codex returned no models')
@@ -1844,7 +2436,7 @@ export class CodexProviderService {
 
   /**
    * The user's effective Codex setup for `cwd` (its enabled MCP servers), read without changing it;
-   * see `readCodexUserSetup`. A read-only child runs only where the user has no MCP server, because
+   * see `readCodexUserSetup`. A read-only child runs with those MCP servers off for its thread, because
    * Mousse cannot deny a Codex MCP tool call. A null field could not be read.
    */
   async userSetup(cwd: string | null): Promise<CodexUserSetup> {
@@ -1866,6 +2458,7 @@ export class CodexProviderService {
    */
   async consumeResetCredit(creditId: string | undefined, signal?: AbortSignal): Promise<{ outcome: ConsumeResetCreditResponse['outcome'] }> {
     // One at a time for this Codex sign-in, whichever window or entry asks: each call spends a credit.
+    if (this.customRoute()) throw new Error('This entry bills an API key: it has no ChatGPT resets.')
     if (this.resetInFlight) throw new Error('A reset is already being used.')
     this.resetInFlight = true
     this.listing += 1
@@ -1890,6 +2483,7 @@ export class CodexProviderService {
    * Codex sent stands in (`live: false`, with its age); with none, the failure is thrown.
    */
   async rateLimits(signal?: AbortSignal): Promise<{ snapshot: RateLimitSnapshot; at: number; live: boolean }> {
+    if (this.customRoute()) throw new Error('This entry bills an API key: it has no ChatGPT plan limits.')
     this.listing += 1
     try {
       const conn = await this.connection()
@@ -1999,6 +2593,7 @@ export class CodexProviderService {
       if (!owner || saved.account !== owner || this.app!.unloading.has(codexThreadId)) return false
       const wasLoaded = this.loaded.has(codexThreadId)
       if (!wasLoaded) {
+        await this.assertRouteLayers(conn, saved.cwd, signal)
         const resumed = await this.requestThread(conn, 'thread/resume', {
           threadId: codexThreadId,
           excludeTurns: true,
@@ -2075,17 +2670,28 @@ export class CodexProviderService {
   }
 
   /**
-   * One request with no tools (`DriverRuntime.oneShot`): a chat title, a pull request draft or a
-   * commit message on the chosen model. On OpenAI's own provider with a ChatGPT sign-in it is one direct
-   * request to the ChatGPT backend with Codex's own access token and no tools (`runCodexDirectOneShot`),
-   * on any model Codex lists. Otherwise it runs as one turn on an ephemeral Codex thread (never written
-   * to Codex's history) with the system text as its base instructions, a read-only sandbox in a folder
-   * of its own, no approvals (any request is refused: no run owns the thread), Codex's native tools and
-   * web search off, and every MCP server off (`codexOneShotConfig`); it is refused when the user's MCP
-   * servers cannot be listed. Any tool call Codex reports ends it, its turn interrupted. The answer is
-   * the turn's last agent message. It never retries.
+   * The runner's single request (a thread title, a branch name, a pull request draft, a commit message, a bot's name or
+   * digest; `oneShot/runner.ts`). It reads the sign-in as last checked: it never waits for a check, nor starts one.
+   *
+   * - `codex:direct` (OpenAI's own provider, a ChatGPT sign-in): one direct request with no tools to the ChatGPT backend
+   *   with Codex's own access token (`runCodexDirectOneShot`), on any model Codex lists. Nothing of Codex's setup is in it.
+   * - `codex:app_server` (any other provider: a managed entry's): one turn on an ephemeral Codex thread (never written to
+   *   Codex's history) with the system text as its base instructions, a read-only sandbox in a folder of its own, no
+   *   approvals, Codex's native tools and web search off, and every MCP server off (`codexOneShotConfig`); refused when the
+   *   user's MCP servers cannot be listed. Codex still offers tools config cannot remove (`apply_patch` on some models,
+   *   `request_user_input`), so any tool call it reports ends the request (best-effort). The answer is the turn's last
+   *   agent message.
    */
-  async oneShot(spec: OneShotSpec, signal: AbortSignal): Promise<{ text: string }> {
+  oneShotTransport(spec: Pick<OneShotSpec, 'model' | 'effort' | 'task'>): OneShotTransport {
+    return { send: async (wire, events, signal) => (await this.oneShotRequest(spec, wire, events, signal)).text }
+  }
+
+  /** Signed in as the last check found, read only: a single request neither waits for nor starts a check. */
+  private signedInAsChecked(): boolean {
+    return !this.stopped && !this.settingsError && !this.signedOut() && Boolean(this.binary()) && this.probeResult?.result.kind === 'signed_in'
+  }
+
+  private async oneShotRequest(spec: Pick<OneShotSpec, 'model' | 'effort' | 'task'>, wire: OneShotWireRequest, events: OneShotEvents, signal: AbortSignal): Promise<{ text: string }> {
     signal.throwIfAborted()
     // Held for the whole request, so the idle close never ends the process under it.
     const key = `one-shot:${randomUUID()}`
@@ -2097,29 +2703,69 @@ export class CodexProviderService {
     let lost: (() => void) | undefined
     let releaseThreads: (() => Promise<void> | undefined) | undefined
     try {
-      if (this.checkDue()) await abortable(this.status(), signal)
-      if (!this.configured())
-        throw new AppError({ code: 'codex_not_connected', message: this.signInMessage(), errorInfo: { category: 'unavailable', retryable: false } })
+      const cachedModels = this.settings.models ?? []
+      const effort = spec.effort ?? supportedEffortOf(spec.model, cachedModels, EFFORTS)
+      const { baseId } = parseThinkingSuffixFromModelId(spec.model)
+      if (this.customRoute()) {
+        if (this.stopped || this.settingsError || this.signedOut() || (this.probeResult && this.probeResult.result.kind !== 'signed_in'))
+          throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
+        const route = this.agreedRoute()!
+        const read = routeTable(route, readCodexConfig(this.codexHome()))
+        if (!read.ok) throw harnessAppError({ code: 'signed_out', message: read.message })
+        this.secrets.add(read.table.key)
+        const known = baseId === 'default' ? cachedModels[0] : cachedModels.find((model) => model.id === baseId)
+        const modelId = known?.id ?? (baseId === 'default' ? undefined : baseId)
+        if (!modelId)
+          throw harnessAppError({ code: 'model_unavailable', message: `Codex does not list ${baseId}. Refresh models or choose another title model in Settings → Agents.` })
+        const directImages = known?.images ? wire.images : undefined
+        const controller = new AbortController()
+        this.controllers.add(controller)
+        try {
+          return await runCodexResponsesOneShot({
+            model: modelId,
+            effort: effort ?? namingEffortFromOption(spec, known) ?? known?.defaultEffort,
+            token: read.table.key,
+            baseUrl: read.table.baseUrl,
+            system: wire.system,
+            prompt: wire.prompt,
+            ...(directImages?.length ? { images: directImages } : {}),
+            events
+          }, AbortSignal.any([signal, controller.signal]), this.dependencies.responsesStream)
+        } finally {
+          this.controllers.delete(controller)
+        }
+      }
+      if (!this.signedInAsChecked()) throw harnessAppError({ code: 'signed_out', message: this.signInMessage() })
       const reserved = new Set<string>()
       const admission = await this.verifiedConnection(signal, reserved)
       conn = admission.conn
       releaseThreads = admission.release
-      const effort = spec.effort ?? supportedEffortOf(spec.model, this.settings.models ?? [], EFFORTS)
-      const token = this.directOneShots() ? await abortable(this.chatGptToken(conn, signal), signal) : undefined
-      if (token) {
-        const { baseId } = parseThinkingSuffixFromModelId(spec.model)
+      if (this.directOneShots()) {
+        const token = await abortable(this.chatGptToken(conn, signal), signal)
+        // The route admitted was a direct request on Codex's ChatGPT sign-in: without its token it is not sent at all.
+        if (!token) throw harnessAppError({ code: 'signed_out', message: 'Codex did not give its ChatGPT sign-in for this request. Sign in to Codex again in Settings → Providers.' })
         const listed = await abortable(this.listedModel(conn, baseId), signal)
         if (!listed)
           throw harnessAppError({ code: 'model_unavailable', message: `Codex does not list ${baseId}. Refresh models or choose another title model in Settings → Agents.` })
-        // Always the listed model, `default` included, with its own default effort when none is chosen.
         this.assertAccount(conn)
-        return await runCodexDirectOneShot({ model: listed.model || listed.id, effort: effort ?? namingEffort(spec, listed) ?? listed.defaultReasoningEffort, token, spec }, signal, this.dependencies.directStream)
+        const directImages = Array.isArray(listed.inputModalities) && listed.inputModalities.includes('image') ? wire.images : undefined
+        // Always the listed model, `default` included, with its own default effort when none is chosen.
+        return await runCodexDirectOneShot({
+          model: listed.model || listed.id,
+          effort: effort ?? namingEffort(spec, listed) ?? listed.defaultReasoningEffort,
+          token,
+          system: wire.system,
+          prompt: wire.prompt,
+          ...(directImages?.length ? { images: directImages } : {}),
+          events,
+          ...(this.dependencies.directBaseUrl ? { baseUrl: this.dependencies.directBaseUrl } : {})
+        }, signal, this.dependencies.directStream)
       }
       const cwd = this.standaloneWorkspace('one-shot')
+      await this.assertRouteLayers(conn, cwd, signal)
       const locked = codexOneShotConfig((await abortable(readCodexUserSetup(conn, cwd), signal)).mcpServers)
       if (!locked)
         throw new AppError({ code: 'policy_unenforceable', message: 'Mousse could not read which MCP servers Codex has on, so it did not send this request.', errorInfo: { category: 'unavailable', retryable: false } })
-      const { baseId } = parseThinkingSuffixFromModelId(spec.model)
       // Checked with this Codex, not a saved listing: a model whose subagents cannot be turned off never runs one.
       const listed = await abortable(this.listedModel(conn, baseId), signal)
       if (!listed || !codexOneShotRunsOn(listed.multiAgentVersion))
@@ -2129,6 +2775,7 @@ export class CodexProviderService {
       const pinned = listed.model || listed.id
       const model = { model: pinned }
       const turnEffort = effort ?? namingEffort(spec, listed)
+      const instructions = [wire.instruction, wire.system].filter((part): part is string => Boolean(part?.trim())).join('\n\n')
       const started = await this.requestThread(conn, 'thread/start', {
         cwd,
         approvalPolicy: 'never',
@@ -2136,7 +2783,7 @@ export class CodexProviderService {
         ...model,
         modelProvider: this.modelProvider,
         config: { ...locked, model_provider: this.modelProvider },
-        baseInstructions: spec.system,
+        baseInstructions: instructions,
         ephemeral: true
       }, signal, reserved)
       const threadId = started.thread.id
@@ -2144,24 +2791,23 @@ export class CodexProviderService {
       // A thread Codex opened on another model than the checked one never runs a turn.
       if (started.model !== pinned)
         throw harnessAppError({ code: 'unsupported', message: `Codex opened this request on ${started.model} instead of ${pinned}, so Mousse did not send it.` })
-      spec.onActivity()
+      events.activity()
       // The turn's agent messages by item, and its end.
       const messages = new Map<string, string>()
       let done!: (turn: CodexTurn) => void
-      let refuse!: (reason: Error) => void
-      const completed = new Promise<CodexTurn>((resolve, reject) => { done = resolve; refuse = reject })
-      completed.catch(() => undefined)
+      const completed = new Promise<CodexTurn>((resolve) => { done = resolve })
       this.oneShots.set(threadId, (notification) => {
-        // A tool is refused before anything else runs, a slow activity callback included.
+        // A tool ends the request (the runner stops it) before anything else runs, a slow activity callback included.
         const started = notificationParams(notification, 'item/started')?.item
         if (started && !CODEX_ONE_SHOT_ITEMS.has(started.type)) {
-          refuse(new AppError({ code: 'policy_unenforceable', message: `Codex tried to use a tool (${started.type}) in a request that runs none, so Mousse stopped it.`, errorInfo: { category: 'unavailable', retryable: false } }))
+          events.tool(started.type)
           return
         }
-        spec.onActivity()
+        events.activity()
         const delta = notificationParams(notification, 'item/agentMessage/delta')
         if (delta) {
           messages.set(delta.itemId, (messages.get(delta.itemId) ?? '') + delta.delta)
+          events.text(delta.delta)
           return
         }
         const item = notificationParams(notification, 'item/completed')?.item
@@ -2174,9 +2820,12 @@ export class CodexProviderService {
         if (end && (turnId === undefined || end.turn.id === turnId)) done(end.turn)
       })
       this.assertAccount(conn)
+      events.sending()
+      const acceptsImages = Array.isArray(listed.inputModalities) && listed.inputModalities.includes('image')
+      const imageInputs = acceptsImages ? (wire.images ?? []).filter(codexTakesImage).map(codexImageInput) : []
       const turn = await conn.request('turn/start', {
         threadId,
-        input: [textInput(spec.prompt)],
+        input: [textInput(wire.prompt), ...imageInputs],
         approvalPolicy: 'never',
         sandboxPolicy: { type: 'readOnly', networkAccess: false },
         ...model,
@@ -2270,7 +2919,7 @@ export class CodexProviderService {
     this.lastLimits = undefined
     this.save()
     this.abortInFlight()
-    this.app?.conn.close()
+    if (this.app) this.closeConnection(this.app.conn, 'disconnected', 'logout')
   }
 
   /**
@@ -2351,7 +3000,7 @@ export class CodexProviderService {
     this.launchGeneration += 1
     if (!this.app) return
     if (this.busy()) this.closeWhenIdle(CODEX_CHECK_CLOSE_MS)
-    else this.closeProcess()
+    else this.closeProcess('launch settings changed', 'launchChanged')
   }
 
   /**
@@ -2368,7 +3017,42 @@ export class CodexProviderService {
     this.probeResult = undefined
     // A launch being prepared never starts (the epoch moved on), and a spawned process is tracked
     // from its spawn: one still initializing is closed with the rest at once, never awaited.
-    await this.stopProcesses([...this.processes])
+    await this.stopProcesses([...this.processes], 'restarted', `stopAll: ${reason}`)
+  }
+
+  /**
+   * The CLI's owner is replacing its executable (`held`), or has finished. Meanwhile no app-server
+   * starts: a turn or request that needs one waits, then starts on the new executable. A process
+   * started now would hold the files the update replaces (issue #2264).
+   */
+  holdExecutable(held: boolean): void {
+    if (held) {
+      if (this.held) return
+      let release!: () => void
+      const done = new Promise<void>((resolve) => { release = resolve })
+      this.held = { done, release }
+      return
+    }
+    const current = this.held
+    this.held = undefined
+    current?.release()
+  }
+
+  /**
+   * A turn on this entry is being set up (its workspace and snapshots, which can take many seconds): the app-server
+   * starts and its sign-in is checked now, so the turn finds both done. Nothing when a process is up or starting, the
+   * CLI is being updated, or the entry cannot run a turn (stopped, signed out in Mousse, no executable, a sign-in
+   * that last read as not signed in). The process then closes as one a turn used would (`CODEX_IDLE_CLOSE_MS`); a
+   * failure here is left for the turn to meet and report.
+   */
+  warm(): void {
+    if (this.stopped || this.settingsError || this.signedOut() || !this.binary()) return
+    if (this.app || this.launching || this.held || this.draining) return
+    if (this.probeResult && this.probeResult.result.kind !== 'signed_in') return
+    void (async () => {
+      await this.connection()
+      await this.status()
+    })().catch(() => undefined).finally(() => this.closeWhenIdle(CODEX_IDLE_CLOSE_MS))
   }
 
   /** Resolves once every process this service started has exited (a stopped service's last ones included). */
@@ -2381,13 +3065,13 @@ export class CodexProviderService {
    * that has not exited after the grace, and waits for every exit. Rejects when a kill throws or a
    * process is still running at the deadline: the caller must not assume it stopped.
    */
-  private async stopProcesses(live: LiveProcess[]): Promise<void> {
+  private async stopProcesses(live: LiveProcess[], reason: CodexCloseReason, caller: string): Promise<void> {
     if (!live.length) return
     const timing = this.dependencies.stopTiming ?? {}
     const killAfterMs = timing.killAfterMs ?? CODEX_STOP_KILL_AFTER_MS
     const deadlineMs = timing.exitDeadlineMs ?? CODEX_STOP_EXIT_DEADLINE_MS
     // `lost` fails the runs on the attached one; a detached one is closed again (harmless).
-    for (const entry of live) entry.conn.close()
+    for (const entry of live) this.closeConnection(entry.conn, reason, caller)
     const failures: string[] = []
     await Promise.all(live.map(async (entry) => {
       if (entry.process.windowsTree) {
@@ -2420,8 +3104,8 @@ export class CodexProviderService {
     if (this.idleClose) clearTimeout(this.idleClose.timer)
     this.idleClose = undefined
     this.abortInFlight()
-    this.app?.conn.close()
-    const results = await Promise.allSettled([this.stopProcesses([...this.processes]), this.draining])
+    if (this.app) this.closeConnection(this.app.conn, 'stopped', 'stop')
+    const results = await Promise.allSettled([this.stopProcesses([...this.processes], 'stopped', 'stop'), this.draining])
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failures.length) throw new AggregateError(failures.map((failure) => failure.reason), 'Codex processes could not be stopped')
   }
@@ -2438,6 +3122,7 @@ export class CodexProviderService {
   private connection(): Promise<CodexConnection> {
     if (this.stopped) return Promise.reject(new Error('Codex provider is stopped'))
     if (this.draining) return this.draining.then(() => this.connection())
+    if (this.held) return this.held.done.then(() => this.connection())
     if (this.app && !this.app.conn.signal.aborted) {
       try {
         this.assertTerminalCredentials(this.app.conn)
@@ -2449,7 +3134,9 @@ export class CodexProviderService {
     }
     const target = this.launchTarget()
     if (!target) return Promise.reject(new Error('Codex CLI not found. Install the Codex CLI first.'))
-    const prepare = this.options.prepareLaunch
+    const route = this.options.modelRoute?.()
+    const routeKey = this.routeKey()
+    const prepare = route ? (signal: AbortSignal) => this.routeLaunchAfter(route, signal) : this.options.prepareLaunch
     if (!prepare) return this.launch(target)
     if (this.launching) return this.launching
     const epoch = this.launchEpoch
@@ -2462,7 +3149,7 @@ export class CodexProviderService {
           extras.onExit()
           throw new Error(this.stopped ? 'Codex provider is stopped' : 'Codex was restarted')
         }
-        return this.launch(target, extras)
+        return this.launch(target, extras, routeKey)
       })
       .finally(() => {
         this.preparing.delete(preparing)
@@ -2473,22 +3160,27 @@ export class CodexProviderService {
   }
 
   /** Starts the app-server process and initializes it. */
-  private launch(target: CliLaunch, extras?: CodexLaunchExtras): Promise<CodexConnection> {
+  private launch(target: CliLaunch, extras?: CodexLaunchExtras, launchedRoute = this.routeKey()): Promise<CodexConnection> {
     let process: CodexProcess
     let terminalAuth: Pick<TerminalAuth, 'home' | 'atLaunch'> | undefined
+    let spawnAt = 0
+    let program: CodexProgram
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 })
-      const userArgs = storedCliArgs(this.launchSettings())
       const env = withEnforced({ ...this.environment(), ...extras?.env }, this.options.telemetry?.()?.env)
       if (!this.options.account) {
         const home = env.CODEX_HOME ? resolve(this.dir, env.CODEX_HOME) : join(homedir(), '.codex')
         terminalAuth = { home, atLaunch: terminalAuthState(home) }
       }
+      // On macOS a standalone install starts by its release's executable, so a bot's sandbox can start it again (`codexProgram`).
+      program = codexProgram(target, this.dependencies.platform)
+      const { launch } = program
+      spawnAt = performance.now()
       process = (this.dependencies.launch ?? spawnCodexAppServer)({
-        binary: target.command,
-        ...(target.args.length ? { entryArgs: target.args } : {}),
+        binary: launch.command,
+        ...(launch.args.length ? { entryArgs: launch.args } : {}),
         // The telemetry switch last: a later -c wins over the entry's own and Mousse's.
-        args: [...userArgs, ...(extras?.args ?? []), ...(this.options.telemetry?.()?.args ?? [])],
+        args: this.appServerArgs(extras?.args),
         env,
         cwd: this.dir
       })
@@ -2497,32 +3189,11 @@ export class CodexProviderService {
       return Promise.reject(error)
     }
     const conn = new CodexAppServerClient(process, { defaultTimeoutMs: this.dependencies.requestTimeoutMs, secrets: () => this.secrets })
+    const launchTiming: CodexLaunchTiming = { at: spawnAt, spawnMs: performance.now() - spawnAt }
+    this.launchTimes.set(conn, launchTiming)
     // The Codex package this process runs: a bot's commands must be able to read it (`codexPackageOf`).
-    this.packages.set(conn, codexPackageOf(target.path))
-    // A spawn `error` with no pid means the process never started; otherwise only `exit` counts.
-    const exited = process.windowsTree?.exited ?? new Promise<void>((done) => {
-      if (process.exitCode !== null || process.signalCode !== null) return done()
-      process.once('exit', () => done())
-      process.once('error', () => {
-        if (!process.pid) done()
-      })
-    })
-    const live: LiveProcess = { process, conn, exited, done: false }
-    this.processes.add(live)
-    const onExit = () => {
-      live.done = true
-      this.processes.delete(live)
-      extras?.onExit()
-    }
-    void exited.then(onExit, (error: unknown) => {
-      console.warn('[codex] server drain failed', this.redact(String(error)))
-      onExit()
-    })
-    // A connection that ended on its own (output closed) leaves a process nobody can use: it is
-    // closed too, and still tracked until it exits.
-    conn.signal.addEventListener('abort', () => {
-      if (!live.done) conn.close()
-    }, { once: true })
+    this.packages.set(conn, program.codexPackage)
+    this.trackProcess(process, conn, () => extras?.onExit())
     const statuses = new ThreadStatuses()
     conn.onNotification((notification) => this.route(conn, notification, statuses))
     conn.setServerRequestHandler(async (request) => {
@@ -2533,18 +3204,23 @@ export class CodexProviderService {
     })
     conn.signal.addEventListener('abort', () => this.lost(conn, conn.signal.reason), { once: true })
     const clientInfo = this.options.clientInfo ?? { name: 'mousse', title: 'Mousse' }
-    const ready = Promise.resolve().then(() => conn.request('initialize', {
+    let initializeAt = 0
+    const ready = Promise.resolve().then(() => {
+      initializeAt = performance.now()
+      return conn.request('initialize', {
         clientInfo: { ...clientInfo, version: mousseVersion() },
         // Experimental API: `thread/list` filters by ancestor. It also stops the server dropping experimental
         // notifications and keeps extra fields on approval requests; Mousse ignores both.
         capabilities: { experimentalApi: true, requestAttestation: false }
-      }))
-      .then((result) => {
-        this.versions.set(conn, codexVersionOf(result?.userAgent))
+      })
+    })
+      .then(() => {
+        launchTiming.initializeMs = performance.now() - initializeAt
+        logMeasurement(`[codex-process] ${JSON.stringify({ pid: process.pid ?? null, spawnMs: Math.round(launchTiming.spawnMs), initializeMs: Math.round(launchTiming.initializeMs) })}`)
         conn.notify('initialized')
         return conn
       })
-    ready.catch(() => conn.close())
+    ready.catch(() => this.closeConnection(conn, 'start failed', 'launch: initialize failed'))
     // The current store includes system and profile config. Native reuse also checks the running credential.
     const terminal: TerminalAuth | undefined = terminalAuth && {
       ...terminalAuth,
@@ -2553,7 +3229,7 @@ export class CodexProviderService {
           (config.cli_auth_credentials_store == null || config.cli_auth_credentials_store === 'file')))
         .catch(() => false)
     }
-    this.app = { conn, ready, generation: this.launchGeneration, statuses, terminal, accountRevision: 0, recycleRequired: false, threadUsers: new Set(), opening: new Set(), unloading: new Map(), capacityWaiters: new Set() }
+    this.app = { conn, ready, generation: this.launchGeneration, statuses, terminal, route: launchedRoute, accountRevision: 0, recycleRequired: false, threadUsers: new Set(), opening: new Set(), unloading: new Map(), capacityWaiters: new Set() }
     return ready
   }
 
@@ -2567,35 +3243,53 @@ export class CodexProviderService {
   }
 
   /** Keep replacement launches behind the old server's actual exit. */
-  private drainProcess(conn: CodexConnection): Promise<void> {
+  private drainProcess(conn: CodexConnection, reason: CodexCloseReason, caller: string): Promise<void> {
     const entry = [...this.processes].find((process) => process.conn === conn)
-    if (!entry) {
-      conn.close()
-      return Promise.resolve()
-    }
-    const draining = Promise.resolve().then(() => this.stopProcesses([entry]))
+    // Closed now, so in-flight requests fail at once with the reason; the stop below then waits for the exit.
+    this.closeConnection(conn, reason, caller)
+    if (!entry) return Promise.resolve()
+    const draining = Promise.resolve().then(() => this.stopProcesses([entry], reason, caller))
     this.draining = draining
     void draining.then(() => {
       if (this.draining === draining) this.draining = undefined
     }, (error: unknown) => console.warn('[codex] server drain failed', this.redact(String(error))))
-    conn.close()
     return draining
   }
 
+  /**
+   * Closes `conn` for `reason`, logged with its process, the caller and what still used it. A close under a turn
+   * (one running on it, or admitted to it and starting) is a warning: that turn fails with the reason.
+   */
+  private closeConnection(conn: CodexConnection, reason: CodexCloseReason, caller: string): void {
+    if (!conn.signal.aborted) {
+      const app = this.app?.conn === conn ? this.app : undefined
+      const fields = {
+        pid: [...this.processes].find((entry) => entry.conn === conn)?.process.pid ?? null,
+        reason,
+        caller,
+        turns: [...this.turns.values()].filter((run) => run.conn === conn).length,
+        admitted: app?.threadUsers.size ?? 0
+      }
+      if (fields.turns || fields.admitted) logWarn('codex', 'app-server closed under a turn', undefined, fields)
+      else logInfo('codex', `app-server closed ${JSON.stringify(fields)}`)
+    }
+    conn.close(reason)
+  }
+
   /** Detaches and closes the process; `lost` then treats the exit as expected. */
-  private closeProcess(): void {
+  private closeProcess(reason: CodexCloseReason, caller: string): void {
     const app = this.app
     if (!app) return
     if (this.idleClose) clearTimeout(this.idleClose.timer)
     this.idleClose = undefined
     this.app = undefined
-    this.loaded.clear()
+    this.clearLoaded()
     this.orphans.clear()
     // Its commands end with the process.
     this.forgetCommands()
     if ([...this.processes].some((entry) => entry.conn === app.conn && entry.process.windowsTree)) {
-      void this.drainProcess(app.conn)
-    } else app.conn.close()
+      void this.drainProcess(app.conn, reason, caller)
+    } else this.closeConnection(app.conn, reason, caller)
   }
 
   /**
@@ -2619,7 +3313,7 @@ export class CodexProviderService {
         return
       }
       // Detached first, so `lost` treats the exit as expected and keeps the sign-in result.
-      this.closeProcess()
+      this.closeProcess(app.generation === this.launchGeneration ? 'idle' : 'launch settings changed', 'closeWhenIdle')
     }, at - Date.now())
     timer.unref?.()
     this.idleClose = { timer, at }
@@ -2633,7 +3327,7 @@ export class CodexProviderService {
     if (this.idleClose) clearTimeout(this.idleClose.timer)
     this.idleClose = undefined
     this.wakeCapacityWaiters(app)
-    this.loaded.clear()
+    this.clearLoaded()
     this.orphans.clear()
     this.forgetCommands()
     // The next process must prove its own sign-in before it gets a turn.
@@ -2651,7 +3345,7 @@ export class CodexProviderService {
     if (app?.conn !== conn || conn.signal.aborted) return
     if (notification.method === 'account/updated') {
       const updated = notificationParams(notification, 'account/updated')
-      if (!app.terminal || (app.subject && (!app.threadOwner || updated?.authMode !== 'chatgpt'))) this.retireAccount(conn)
+      if (!app.terminal || (app.subject && (!app.threadOwner || updated?.authMode !== 'chatgpt'))) this.retireAccount(conn, 'account changed', 'account/updated')
       else {
         app.accountRevision += 1
         this.probeResult = undefined
@@ -2666,6 +3360,7 @@ export class CodexProviderService {
     // Recorded here, in the order the process sent them and before any response resolves.
     statuses.note(notification)
     this.noteCommand(notification)
+    this.noteSandboxStart(notification)
     if (isWakeUp(notification))
       for (const held of this.turns.values()) {
         held.tree?.noteWake(notification)
@@ -2719,7 +3414,7 @@ export class CodexProviderService {
   private async serve(request: CodexServerRequest): Promise<unknown> {
     const params = (request.params ?? {}) as { threadId?: string; itemId?: string }
     // A native helper's request is the run that started it's own (docs/plans/tool-api.md §2.7): it is asked in that run's
-    // thread, under that run's policy (bot, reader, Plan, approvals), and its item is read from the helper's own thread.
+    // thread, under that run's policy (bot, reader, approvals), and its item is read from the helper's own thread.
     const own = params.threadId ? this.turns.get(params.threadId) : undefined
     // Only the command and file-change approvals are a helper's that Mousse asks about; anything else a helper asks is
     // refused as before.
@@ -2739,10 +3434,10 @@ export class CodexProviderService {
         // A bot's turn: its authority answers, never a person.
         if (run.bot) {
           const asked = approval.command ?? (itemOf(approval.itemId) as { command?: string } | undefined)?.command
-          const answer = codexBotCommand(run.bot, { command: typeof asked === 'string' ? asked : undefined, cwd: approval.cwd ? resolve(run.cwd, approval.cwd) : run.cwd, reason: approval.reason ?? null })
+          const answer = codexBotCommand(run.bot, { command: typeof asked === 'string' ? asked : undefined, cwd: approval.cwd ? resolve(run.cwd, approval.cwd) : run.cwd, reason: approval.reason ?? null, additionalPermissions: approval.additionalPermissions })
           return { decision: run.questionSignal.aborted ? 'cancel' : answer.decision } satisfies Result<'item/commandExecution/requestApproval'>
         }
-        if (run.mode === 'plan' || run.readOnlyChild || run.refusesApprovals) return { decision: 'decline' } satisfies Result<'item/commandExecution/requestApproval'>
+        if (run.readOnlyChild || run.refusesApprovals) return { decision: 'decline' } satisfies Result<'item/commandExecution/requestApproval'>
         // Full access never asks (Codex's own profile does not either; this is the backstop).
         if (permissionModeAllows(run.permissionMode, 'command')) return { decision: 'accept' } satisfies Result<'item/commandExecution/requestApproval'>
         const known = approval.command ?? (itemOf(approval.itemId) as { command?: string } | undefined)?.command
@@ -2781,13 +3476,14 @@ export class CodexProviderService {
           })
           return { decision: run.questionSignal.aborted ? 'cancel' : answer.decision } satisfies Result<'item/fileChange/requestApproval'>
         }
-        if (run.mode === 'plan' || run.readOnlyChild || run.refusesApprovals) return { decision: 'decline' } satisfies Result<'item/fileChange/requestApproval'>
+        if (run.readOnlyChild || run.refusesApprovals) return { decision: 'decline' } satisfies Result<'item/fileChange/requestApproval'>
         // Edits go ahead under Auto-accept edits and Full access.
         if (permissionModeAllows(run.permissionMode, 'edit')) return { decision: 'accept' } satisfies Result<'item/fileChange/requestApproval'>
         const changes = (itemOf(approval.itemId) as { changes?: Array<{ path: string; diff?: string; kind?: unknown }> } | undefined)?.changes ?? []
+        const preview = this.redact(changes.flatMap(({ path, diff }) => diff ? [`\n\n${path}\n${diff}`] : []).join(''))
         const decision = await this.approve(
           run,
-          `Allow Codex to edit ${changes.length ? changes.map((change) => change.path).join(', ') : 'files'}?${approval.reason ? `\n${approval.reason}` : ''}`,
+          `Allow Codex to edit ${changes.length ? changes.map((change) => change.path).join(', ') : 'files'}?${approval.reason ? `\n${approval.reason}` : ''}${preview}`,
           'edit',
           // Only a change set Codex described in full (every change with its diff) has a stable action; a
           // session-wide write root widens the approval, so it is part of it. Otherwise there is no grant.
@@ -2922,6 +3618,15 @@ export class CodexProviderService {
     this.save()
   }
 
+  /**
+   * Whether the thread's last turn failed after its Codex thread was opened, and that thread is still the one the thread
+   * keeps: a turn that continues the failed one resumes it once the adapter fingerprints it (`commitInterrupted`).
+   */
+  failedThreadKept(threadId: string): boolean {
+    const codexThreadId = this.interruptedThreads.get(threadId)
+    return codexThreadId !== undefined && this.settings.threads?.[threadId]?.codexThreadId === codexThreadId
+  }
+
   /** Interrupts the running turn on `codexThreadId`, if any. */
   async interrupt(codexThreadId: string | undefined): Promise<'interrupted' | 'not_active'> {
     const run = codexThreadId ? this.turns.get(codexThreadId) : undefined
@@ -2983,6 +3688,24 @@ export class CodexProviderService {
     return stopped ? 'stopped' : 'not_active'
   }
 
+  async stopThreadHelpers(threadId: string): Promise<void> {
+    const app = this.app
+    const runs = [...this.turns.values()].filter((run) => run.mousseThreadId === threadId)
+    await Promise.all(runs.map(async (run) => {
+      const interrupted = new Set<string>()
+      this.stopHelpers(run, false, interrupted)
+      const conn = run.conn
+      if (!conn || app?.conn !== conn || app.tree !== 'on' || run.bot) return
+      const tree = this.treeOf(run, conn, app)
+      const { snapshot } = await tree.check()
+      if (conn.signal.aborted || this.turns.get(run.codexThreadId) !== run) return
+      const { interrupt } = this.treePorts(conn)
+      for (const id of snapshot.targets) {
+        if (!interrupted.has(id)) interrupt(id, '')
+      }
+    }))
+  }
+
   /** Records a command Codex started for a thread Mousse runs, and forgets one that ended. */
   private noteCommand(notification: CodexNotification): void {
     if (notification.method !== 'item/started' && notification.method !== 'item/completed') return
@@ -2999,6 +3722,26 @@ export class CodexProviderService {
     const codexThreadId = params.threadId
     const run = this.turns.get(codexThreadId) ?? [...this.turns.values()].find((candidate) => candidate.helpers.has(codexThreadId))
     if (run) this.runningCommands.set(key, { command: item.command, owner: run.mousseThreadId })
+  }
+
+  /**
+   * A bot's command whose sandbox failed to start (Codex's own words for it, never the command's own failure,
+   * `codexSandboxStartFailure`) while its sandbox held the bot: reported once per run to the bot's sandbox, which makes
+   * it unavailable and tells the owner, rather than counted as the command's failure.
+   */
+  private noteSandboxStart(notification: CodexNotification): void {
+    if (notification.method !== 'item/completed') return
+    const params = notification.params as { threadId?: unknown; item?: { type?: unknown; exitCode?: unknown; aggregatedOutput?: unknown } } | undefined
+    const item = params?.item
+    const threadId = params?.threadId
+    if (typeof threadId !== 'string' || item?.type !== 'commandExecution' || item.exitCode === 0 || typeof item.aggregatedOutput !== 'string') return
+    const run = this.turns.get(threadId) ?? [...this.turns.values()].find((candidate) => candidate.helpers.has(threadId))
+    const sandbox = run?.botSandbox
+    if (!run || !sandbox?.startFailed || sandbox.policy.kind !== 'held' || run.sandboxStartFailed) return
+    const failure = codexSandboxStartFailure(item.aggregatedOutput, this.dependencies.platform ?? process.platform)
+    if (!failure) return
+    run.sandboxStartFailed = true
+    sandbox.startFailed(failure)
   }
 
   private forgetCommands(): void {
@@ -3051,10 +3794,11 @@ export class CodexProviderService {
    * own. With `everyRound`, a sweep also interrupts each running one without a turn id, which stops
    * whatever turn it runs. In tree mode this is the floor under the listed tree.
    */
-  private stopHelpers(run: TurnRun, everyRound = false): void {
+  private stopHelpers(run: TurnRun, everyRound = false, interrupted?: Set<string>): void {
     const conn = run.conn
     if (!conn || conn.signal.aborted) return
     const interrupt = (threadId: string, turnId: string): void => {
+      interrupted?.add(threadId)
       void conn.request('turn/interrupt', { threadId, turnId }, { timeoutMs: INTERRUPT_TIMEOUT_MS }).catch(() => {
         /* the helper ended meanwhile, or the process is gone */
       })
@@ -3314,26 +4058,75 @@ export class CodexProviderService {
     return pending
   }
 
+  private clearLoadedUnload(entry: LoadedCodexThread | undefined): void {
+    if (!entry?.idleUnload) return
+    clearTimeout(entry.idleUnload)
+    entry.idleUnload = undefined
+  }
+
+  private clearLoaded(): void {
+    for (const entry of this.loaded.values()) this.clearLoadedUnload(entry)
+    this.loaded.clear()
+  }
+
+  /** Schedules `thread/unsubscribe` for an idle delegated child thread while keeping its saved conversation resumable. */
+  private scheduleThreadUnload(conn: CodexConnection, threadId: string): void {
+    if (this.stopped || this.app?.conn !== conn) return
+    const entry = this.loaded.get(threadId)
+    if (!entry?.delegated) return
+    this.clearLoadedUnload(entry)
+    const delay = this.dependencies.delegateUnloadMs ?? DELEGATE_IDLE_CLOSE_MS
+    entry.idleUnload = setTimeout(() => {
+      entry.idleUnload = undefined
+      const app = this.app
+      if (this.stopped || app?.conn !== conn || this.loaded.get(threadId) !== entry) return
+      if (!this.idleThreadIds(app).includes(threadId)) return
+      void this.unloadThread(conn, threadId)
+    }, delay)
+    entry.idleUnload.unref?.()
+  }
+
   private threadUnloaded(app: CodexApp, threadId: string): void {
     if (this.app !== app) return
     app.unloading.delete(threadId)
+    this.clearLoadedUnload(this.loaded.get(threadId))
     this.loaded.delete(threadId)
     this.wakeCapacityWaiters(app)
   }
 
+  /** Loaded threads no turn holds and none is unloading, least recently used first. */
   private idleThreadIds(app: CodexApp): string[] {
     const reserved = new Set([...app.threadUsers].flatMap((ids) => [...ids]))
-    return [...new Set([...this.loaded.keys(), ...app.unloading.keys()])].filter((id) => !this.turns.has(id) && !reserved.has(id))
+    return [...this.loaded.keys()].filter((id) => !this.turns.has(id) && !reserved.has(id) && !app.unloading.has(id))
   }
 
   private canAdmitThread(app: CodexApp): boolean {
     return !app.recycleRequired && !(app.terminal?.coldOnly && app.terminal.admitted)
   }
 
-  private hasThreadCapacity(app: CodexApp): boolean {
-    if (!this.canAdmitThread(app)) return false
-    const ids = new Set([...this.loaded.keys(), ...app.unloading.keys(), ...[...app.threadUsers].flatMap((held) => [...held])])
-    return ids.size + app.opening.size < CODEX_MAX_LOADED_THREADS
+  /**
+   * The threads counted against `CODEX_MAX_LOADED_THREADS`: loaded or held ones, plus opens whose ids
+   * have yet to arrive. One whose unload was asked for no longer counts, however long Codex takes to
+   * close it (it waits for an idle grace, a minute by default, before `thread/closed`).
+   */
+  private loadedThreadCount(app: CodexApp): number {
+    const ids = new Set([...this.loaded.keys(), ...[...app.threadUsers].flatMap((held) => [...held])])
+    for (const id of app.unloading.keys()) ids.delete(id)
+    return ids.size + app.opening.size
+  }
+
+  /**
+   * Brings the loaded threads back to `CODEX_MAX_LOADED_THREADS` after an admission, unloading every idle
+   * thread over it at once (delegated children first, then the least recently used). Nothing waits for
+   * the unloads; with too few idle threads the process stays over the cap until turns end.
+   */
+  private unloadIdleOverCap(app: CodexApp): void {
+    if (this.app !== app || app.terminal?.coldOnly) return
+    const over = this.loadedThreadCount(app) - CODEX_MAX_LOADED_THREADS
+    if (over <= 0) return
+    const idle = this.idleThreadIds(app)
+    const order = [...idle.filter((id) => this.loaded.get(id)?.delegated), ...idle.filter((id) => !this.loaded.get(id)?.delegated)]
+    for (const id of order.slice(0, over)) void this.unloadThread(app.conn, id)
   }
 
   private wakeCapacityWaiters(app: CodexApp): void {
@@ -3341,16 +4134,11 @@ export class CodexProviderService {
     app.capacityWaiters.clear()
   }
 
-  private async awaitThreadCapacity(app: CodexApp, signal: AbortSignal, savedId?: string): Promise<void> {
-    let unsubscribing: Promise<void> | undefined
-    if (!app.recycleRequired && !app.terminal?.coldOnly && !app.unloading.size) {
-      const victim = this.idleThreadIds(app).find((id) => id !== savedId)
-      if (victim) unsubscribing = this.unloadThread(app.conn, victim)
-    }
-    if (unsubscribing) await abortable(unsubscribing, signal)
-    if (this.app !== app || this.hasThreadCapacity(app)) return
+  /** Waits for a process that must be replaced (`canAdmitThread` refuses) to drain, or replaces it when nothing uses it. */
+  private async awaitRecycle(app: CodexApp, signal: AbortSignal): Promise<void> {
+    if (this.app !== app || this.canAdmitThread(app)) return
     if (!app.threadUsers.size && !this.turns.size) {
-      await abortable(this.drainProcess(app.conn), signal)
+      await abortable(this.drainProcess(app.conn, 'replaced', 'awaitRecycle'), signal)
       return
     }
     let wake!: () => void
@@ -3368,7 +4156,7 @@ export class CodexProviderService {
     if (!app || !(app.recycleRequired || app.terminal?.coldOnly) || app.threadUsers.size || this.turns.size) return
     // Let a queued unsubscribe reach the server before closing the connection.
     return Promise.resolve().then(() => {
-      if (this.app === app && !app.threadUsers.size && !this.turns.size) return this.drainProcess(app.conn)
+      if (this.app === app && !app.threadUsers.size && !this.turns.size) return this.drainProcess(app.conn, 'replaced', 'recycleAfterLastTurn')
     })
   }
 
@@ -3376,6 +4164,7 @@ export class CodexProviderService {
   private async prepareThread(conn: CodexConnection, input: CodexChatInput, signal: AbortSignal) {
     await abortable(this.ensureTreeMode(conn), signal)
     const cwd = resolve(input.cwd)
+    await this.assertRouteLayers(conn, cwd, signal)
     const instructionsHash = input.developerInstructions ? historyKey(input.developerInstructions).slice(0, 32) : undefined
     const mcpToken = input.mcp?.token ?? null
     // The MCP relay and its catalogue revision: Codex lists a server's tools when it loads a thread.
@@ -3384,13 +4173,10 @@ export class CodexProviderService {
       ? Math.round(input.autoCompactTokens) : undefined
     // A bot's turn gets none of the user's own MCP servers: Codex would run their tools without asking.
     let botOverrides: Record<string, boolean> | undefined
-    const botSandbox = input.bot ? codexBotSandbox(input.bot, { codexPackage: this.packages.get(conn) }) : undefined
+    let botEnvironment: Record<string, unknown> | undefined
+    let botSandbox = input.bot ? codexBotSandbox(input.bot, { codexPackage: this.packages.get(conn), platform: this.dependencies.platform }) : undefined
     if (input.bot) {
       const refuse = (message: string): AppError => new AppError({ code: 'policy_unenforceable', message, errorInfo: { category: 'unavailable', retryable: false } })
-      // Only a Codex whose tools were accounted for runs a bot (`CODEX_BOT_CHECKED_VERSIONS`): it ignores a feature name it
-      // doesn't know, so a tool a newer one added would reach the bot. The owner's own threads run on any version.
-      const unchecked = codexBotVersionRefusal(this.versions.get(conn), CODEX_BOT_CHECKED_VERSIONS)
-      if (unchecked) throw refuse(unchecked)
       const setup = await readCodexUserSetup(conn, cwd)
       signal.throwIfAborted()
       // The owner's own Codex config can't be read: neither its MCP servers nor its process-wide features can be checked.
@@ -3403,16 +4189,43 @@ export class CodexProviderService {
         const files = [...new Set(collisions.flatMap((name) => setup.reservedMcpFiles?.[name] ?? ["Codex's config.toml"]))]
         throw refuse(codexBotMcpCollisionText(collisions, files))
       }
-      botOverrides = codexBotMcpOverrides(setup.mcpServers)
+      botOverrides = codexUserMcpOff(setup.mcpServers)
       if (!botOverrides) throw refuse(CODEX_BOT_USER_MCP_UNREADABLE)
       // A feature a thread's config can't switch off, on in the owner's config: the bot's turn doesn't run.
       const features = setup.features
       const processWide = CODEX_BOT_FEATURES_REFUSED.filter((name) => features[name] === true)
       if (processWide.length) throw refuse(codexBotSettingText(processWide))
+      // The owner's Codex rules decide before any approval, and the app-server can't leave them out of one thread: with
+      // the sandbox on, a rule could run a command outside it, so the sandbox is unavailable and the owner gets the card
+      // (`codexBotSandboxUnderRules`); with it off they apply as in the owner's own threads. About and the probe read the
+      // same folders for this bot's folder (`botSandboxProgram`).
+      this.rememberBotRuleFolders(cwd, setup)
+      if (botSandbox) {
+        const ruled = codexBotSandboxUnderRules(botSandbox, codexRulesFiles([...(setup.ruleFolders ?? []), this.codexHome()]), input.bot.sandbox?.computer ?? 'this computer')
+        botSandbox = ruled.sandbox
+        if (ruled.unavailable) input.bot.sandbox?.startFailed?.(ruled.unavailable)
+      }
+      // Its commands, sandbox on or off, get the bot's filtered command environment, never the app-server's own.
+      if (botSandbox && botSandbox.commands !== 'off') {
+        const scratch = input.bot.workspace?.scratch ?? cwd
+        const locked = lockedEnv({ platform: this.dependencies.platform ?? process.platform, base: this.environment(), driver: 'codex', credential: 'unknown', scratch })
+        // Under its profile the owner's `~/.config/gh` isn't readable, and gh stops at reading it before anything else:
+        // gh gets a config folder of its own in the bot's scratch (no sign-in there; the owner's tokens never reach it).
+        if (botSandbox.commands === 'held' && botSandbox.profile) locked.GH_CONFIG_DIR = posix.join(scratch, 'gh')
+        botEnvironment = codexBotShellEnvironment(locked, setup.shellEnvironmentPolicy)
+      }
+    } else if (input.child?.readOnly) {
+      // A read-only subagent runs with the user's own MCP servers off for its thread: Mousse can't deny one of their tool
+      // calls, and their tools would run under Codex's rules. A setup that can't be read or switched off refuses the turn.
+      const setup = await readCodexUserSetup(conn, cwd)
+      signal.throwIfAborted()
+      botOverrides = readOnlyCodexMcpOff(setup.mcpServers)
+      if (!botOverrides) throw new AppError({ code: 'policy_unenforceable', message: 'Mousse could not read your Codex MCP servers, or switch them off, for this read-only subagent, so it does not run on Codex now.', errorInfo: { category: 'unavailable', retryable: false } })
     }
     const overrides = {
       ...botOverrides,
       ...(botSandbox ? codexBotSandboxConfig(botSandbox) : {}),
+      ...botEnvironment,
       ...codexMcpConfigOverrides(input.mcp),
       ...(compactLimit !== undefined ? { model_auto_compact_token_limit: compactLimit } : {})
     } as ThreadConfig
@@ -3421,13 +4234,13 @@ export class CodexProviderService {
     if (webOff) overrides.web_search = 'disabled'
     const { baseId } = parseThinkingSuffixFromModelId(input.model)
     const permissionMode = input.bot ? 'ask' : normalizePermissionMode(input.permissionMode)
-    const policy = codexTurnPolicy(input.mode ?? 'default', input.bot ? undefined : input.child, permissionMode, botSandbox)
+    const policy = codexTurnPolicy(input.bot ? undefined : input.child, permissionMode, botSandbox)
     // Mousse's short-lived folders in the temporary folder are left out of it: one that comes and goes doesn't reopen the
     // thread, and one made after the thread opened stays open to its commands until it reopens (docs/bots.md).
     // The policy a loaded thread was opened with: a change of child policy, permission mode, compaction
-    // threshold or a bot's writable folders reopens it (Codex applies thread overrides when it loads a thread
-    // and ignores them on a loaded one).
-    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}|${compactLimit ?? ''}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox?.shell ? `|write:${botSandbox.writableRoots.join('\u0000')}` : ''}${botSandbox?.profile ? `|${botSandbox.profile.base}|read:${botSandbox.profile.readable.join('\u0000')}|deny:${botSandbox.profile.closed.filter((place) => !isMousseTempEntry(place)).join('\u0000')}` : ''}${webOff ? '|web:off' : ''}`
+    // threshold, a bot's sandbox (held, open or no commands, its network, the owner's setting revision) or its writable
+    // folders reopens it (Codex applies thread overrides when it loads a thread and ignores them on a loaded one).
+    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}|${compactLimit ?? ''}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}${botEnvironment ? `|env:${historyKey(JSON.stringify(botEnvironment)).slice(0, 16)}` : ''}`
     const params = {
       cwd,
       approvalPolicy: policy.approvalPolicy,
@@ -3442,7 +4255,7 @@ export class CodexProviderService {
     const saved = this.settings.threads?.[input.threadId]
     const resumable = saved && (saved.instanceId ?? CODEX_INSTANCE_ID) === (input.instanceId ?? CODEX_INSTANCE_ID) &&
       saved.cwd === cwd && saved.historyKey === historyKey(input.history ?? '')
-    return { threadId: input.threadId, saved: resumable ? saved : undefined, params, mcpToken, relayKey, cwd, childKey, instructionsHash, botSandbox, bot: Boolean(input.bot) }
+    return { threadId: input.threadId, saved: resumable ? saved : undefined, params, mcpToken, relayKey, cwd, childKey, instructionsHash, botSandbox, bot: Boolean(input.bot), delegated: Boolean(input.child && !input.bot) }
   }
 
   private canReuseThread(
@@ -3463,7 +4276,8 @@ export class CodexProviderService {
     signal: AbortSignal,
     reserved: Set<string>
   ): Promise<{ codexThreadId: string; model: string | undefined; continued: boolean; instructionsStale?: boolean; botSandbox?: CodexBotSandbox; resumeLost?: true }> {
-    const { threadId, saved, params, mcpToken, relayKey, cwd, childKey, instructionsHash, botSandbox, bot } = prepared
+    const { threadId, saved, params, mcpToken, relayKey, cwd, childKey, instructionsHash, botSandbox, bot, delegated } = prepared
+    const loadedMeta = (): LoadedCodexThread => ({ mcpToken, relayKey, cwd, childKey, instructionsHash, ...(delegated ? { delegated: true } : {}) })
     // A Codex thread belongs to the instance that started it; another instance starts fresh.
     const owner = this.threadOwner(conn)
     if (saved && owner && saved.account === owner && !this.app!.unloading.has(saved.codexThreadId)) {
@@ -3482,10 +4296,12 @@ export class CodexProviderService {
       if (bot && instructionsHash !== undefined && opened !== undefined && opened !== instructionsHash) {
         if (loaded) void this.unloadThread(conn, saved.codexThreadId)
         const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
-        this.loaded.set(fresh.thread.id, { mcpToken, relayKey, cwd, childKey, instructionsHash })
+        this.loaded.set(fresh.thread.id, loadedMeta())
         return { codexThreadId: fresh.thread.id, model: fresh.model, continued: false, botSandbox }
       }
       if (loaded && reuse) {
+        this.clearLoadedUnload(loaded)
+        loaded.delegated = delegated
         // The most recently used now. New admissions evict the oldest first.
         this.loaded.delete(saved.codexThreadId)
         this.loaded.set(saved.codexThreadId, loaded)
@@ -3499,13 +4315,13 @@ export class CodexProviderService {
         // keep the old config, so fork it: Codex loads the history into a new thread with the new
         // config, and the old thread is released.
         const forked = await this.requestThread(conn, 'thread/fork', { threadId: saved.codexThreadId, excludeTurns: true, ...params }, signal, reserved)
-        this.loaded.set(forked.thread.id, { mcpToken, relayKey, cwd, childKey, instructionsHash })
+        this.loaded.set(forked.thread.id, loadedMeta())
         void this.unloadThread(conn, saved.codexThreadId)
         return { codexThreadId: forked.thread.id, model: forked.model, continued: true, botSandbox }
       }
       try {
         const resumed = await this.requestThread(conn, 'thread/resume', { threadId: saved.codexThreadId, excludeTurns: true, ...params }, signal, reserved)
-        this.loaded.set(resumed.thread.id, { mcpToken, relayKey, cwd, childKey, instructionsHash })
+        this.loaded.set(resumed.thread.id, loadedMeta())
         // A resume answered with another thread holds none of the conversation: the history goes in the prompt.
         if (resumed.thread.id !== saved.codexThreadId) {
           console.warn('[codex] Codex was asked to resume a thread and opened another one', { threadId })
@@ -3517,12 +4333,12 @@ export class CodexProviderService {
         conn.signal.throwIfAborted()
         if (!missingCodexThread(error)) throw error
         const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
-        this.loaded.set(fresh.thread.id, { mcpToken, relayKey, cwd, childKey, instructionsHash })
+        this.loaded.set(fresh.thread.id, loadedMeta())
         return { codexThreadId: fresh.thread.id, model: fresh.model, continued: false, botSandbox, resumeLost: true }
       }
     }
     const fresh = await this.requestThread(conn, 'thread/start', params, signal, reserved)
-    this.loaded.set(fresh.thread.id, { mcpToken, relayKey, cwd, childKey, instructionsHash })
+    this.loaded.set(fresh.thread.id, loadedMeta())
     return { codexThreadId: fresh.thread.id, model: fresh.model, continued: false, botSandbox }
   }
 
@@ -3538,6 +4354,7 @@ export class CodexProviderService {
     const signal = controller.signal
     let scope = this.scope
     let run: TurnRun | undefined
+    let completedDelegateThread: { conn: CodexConnection; id: string } | undefined
     let releaseThreads: (() => Promise<void> | undefined) | undefined
     let unopened: { conn: CodexConnection; id: string } | undefined
     let steerTimer: ReturnType<typeof setInterval> | undefined
@@ -3550,6 +4367,8 @@ export class CodexProviderService {
     signal.addEventListener('abort', onAbort, { once: true })
     this.readyToCommit.delete(input.threadId)
     this.interruptedThreads.delete(input.threadId)
+    const timing = new CodexTurnTiming(input.threadId)
+    let outcome: 'answered' | 'failed' | 'stopped' = 'failed'
     try {
       // A stopped run on this thread is still interrupting its turn and helpers; the new turn starts after.
       const sweeping = this.pendingSweeps.get(input.threadId)
@@ -3567,10 +4386,12 @@ export class CodexProviderService {
         return codexImageInput(image)
       })
       const reserved = new Set<string>()
-      const { conn, prepared, reuse, release } = await this.verifiedConnection(signal, reserved, { input })
+      const { conn, prepared, reuse, release } = await this.verifiedConnection(signal, reserved, { input, timing })
       releaseThreads = release
+      timing.mark('admitted')
       scope = this.scope
       const thread = await this.openThread(conn, prepared!, reuse, signal, reserved)
+      timing.mark('thread')
       const codexThreadId = thread.codexThreadId
       unopened = { conn, id: codexThreadId }
       signal.throwIfAborted()
@@ -3579,15 +4400,31 @@ export class CodexProviderService {
       this.settings.threads = { ...this.settings.threads, [input.threadId]: { codexThreadId, account, cwd: resolve(input.cwd), instanceId: input.instanceId ?? CODEX_INSTANCE_ID, ...botInstructionsKey(input) } }
       this.save()
       input.onSession?.({ codexThreadId })
-      const current = new TurnRun(codexThreadId, input.threadId, input.mode ?? 'default', signal, input, (id) => this.strays.get(id))
+      let current!: TurnRun
+      const abortRetryTurn = (turnId: string | undefined): void => {
+        const id = turnId || current.turnId
+        if (id && !conn.signal.aborted) {
+          void conn.request('turn/interrupt', { threadId: codexThreadId, turnId: id }, { timeoutMs: INTERRUPT_TIMEOUT_MS })
+            .catch(() => undefined)
+            .finally(() => current.scheduleRetryAbortFallback(id))
+        } else {
+          current.scheduleRetryAbortFallback(id ?? 'retry-abort', 0)
+        }
+      }
+      current = new TurnRun(codexThreadId, input.threadId, signal, input, (id) => this.strays.get(id), {
+        rateLimitTimeoutMs: this.dependencies.retryRateLimitTimeoutMs ?? CODEX_RATE_LIMIT_RETRY_TIMEOUT_MS,
+        waitTimeoutMs: this.dependencies.retryWaitTimeoutMs ?? CODEX_RETRY_WAIT_TIMEOUT_MS,
+        onAbort: abortRetryTurn
+      })
       run = current
       current.conn = conn
+      current.timing = timing
       this.turns.set(codexThreadId, current)
       unopened = undefined
       const { baseId } = parseThinkingSuffixFromModelId(input.model)
       // A level the model does not offer (saved for another model) runs at the model's default.
       const effort = supportedEffortOf(input.model, this.settings.models ?? [], EFFORTS)
-      const policy = codexTurnPolicy(input.mode ?? 'default', input.bot ? undefined : input.child, current.permissionMode, thread.botSandbox)
+      const policy = codexTurnPolicy(input.bot ? undefined : input.child, current.permissionMode, thread.botSandbox)
       const turnParams = {
         cwd: resolve(input.cwd),
         approvalPolicy: policy.approvalPolicy,
@@ -3752,6 +4589,7 @@ export class CodexProviderService {
         (thread.instructionsStale && input.developerInstructions
           ? `<mousse_session_instructions>\n${input.developerInstructions}\n</mousse_session_instructions>\n\n`
           : '') +
+        (thread.botSandbox?.commands === 'off' && thread.botSandbox.note ? `<mousse_note>${thread.botSandbox.note}</mousse_note>\n\n` : '') +
         (input.turnPreamble ? input.turnPreamble + '\n\nCurrent request:\n' : '') +
         (!thread.continued && input.history
           ? `Previous conversation (context only; do not repeat earlier actions):\n${input.history}\n\nCurrent request:\n`
@@ -3770,12 +4608,14 @@ export class CodexProviderService {
         signal.throwIfAborted()
         this.assertAccount(conn)
         current.turnId = undefined
+        current.retryAbort = undefined
         const completion = current.nextCompletion()
         completion.catch(() => undefined)
         current.startInFlight = true
         // Recorded even when Stop wins the race below, so the interrupt still reaches the turn.
         const starting = conn.request('turn/start', { threadId: codexThreadId, input: nextInput, ...turnParams }).then(
           (started) => {
+            timing.mark('turnStarted')
             // Assigned, not defaulted: a server turn that ended just before may have left its id behind.
             current.turnStarted(started.turn)
             if (current.interruptRequested) this.sendInterrupt(current)
@@ -3812,11 +4652,12 @@ export class CodexProviderService {
         current.turnOpen = false
         // The server turn is over and none of its commands runs: a held steer goes in as the next turn, with no
         // interrupt (strict release waits for this).
-        if (lastTurn.status !== 'failed') input.onBoundary?.()
+        if (lastTurn.status === 'completed' || (lastTurn.status !== 'failed' && !current.retryAbort)) input.onBoundary?.()
         // Stop must not wait for a steer the server has not answered yet.
         await Promise.race([steering, aborted])
         collectSteer()
         await Promise.race([steering, aborted])
+        if (current.retryAbort && lastTurn.status !== 'completed') throw await this.retryAbortFailure(current.retryAbort, current, conn, signal)
         if (lastTurn.status === 'failed') throw await this.limitOrFailure(this.turnFailure(lastTurn.error, current.lastError), current, conn, signal)
         if (lastTurn.status === 'interrupted') {
           signal.throwIfAborted()
@@ -3866,7 +4707,9 @@ export class CodexProviderService {
         this.settings.threads = { ...this.settings.threads, [input.threadId]: { codexThreadId, account, cwd: resolve(input.cwd), instanceId: input.instanceId ?? CODEX_INSTANCE_ID, ...botInstructionsKey(input) } }
         this.save()
         this.readyToCommit.add(input.threadId)
+        if (input.child && !input.bot) completedDelegateThread = { conn, id: codexThreadId }
       }
+      outcome = 'answered'
       return {
         text: current.text,
         codexThreadId,
@@ -3890,8 +4733,11 @@ export class CodexProviderService {
       if (run) void this.startSweep(run)
       run?.closeTools('stop')
       const stopped = signal.aborted && input.signal?.aborted
-      // The thread exists on the server: the adapter may fingerprint it (`commitInterrupted`).
-      if ((stopped || readUsageLimit(error)) && run && scope === this.scope) this.interruptedThreads.set(input.threadId, run.codexThreadId)
+      if (stopped) outcome = 'stopped'
+      // The thread exists on the server and holds the turn up to where it ended: the adapter may fingerprint it
+      // (`commitInterrupted`): after a stop or a usage limit, or for a turn that continues a failed one
+      // (`failedThreadKept`).
+      if (run && scope === this.scope) this.interruptedThreads.set(input.threadId, run.codexThreadId)
       if (stopped) throw input.signal?.reason ?? error
       throw error
     } finally {
@@ -3905,8 +4751,9 @@ export class CodexProviderService {
       run?.mute()
       run?.cancelQuestions()
       await releaseThreads?.()
+      if (completedDelegateThread) this.scheduleThreadUnload(completedDelegateThread.conn, completedDelegateThread.id)
       this.closeWhenIdle(CODEX_IDLE_CLOSE_MS)
-
+      timing.end(outcome)
     }
   }
 
@@ -3944,8 +4791,10 @@ export class CodexProviderService {
    */
   private async limitOrFailure(failure: CodexTurnFailure, run: TurnRun, conn: CodexConnection, signal: AbortSignal): Promise<Error> {
     const info = failure.codexErrorInfo
-    // A server that classifies its errors is believed; the message is read only when it sends no kind.
-    if (!(codexErrorKind(info) === undefined ? isUsageLimitText(failure.message) : isUsageLimitInfo(info))) return failure
+    // An app limit is its own failure: the plan may have room, so its windows are not read for a reset.
+    if (isAppLimitText(failure.message, failure.additionalDetails)) return appLimitError('codex', failure)
+    // A kind that names another failure is believed; a transport or generic one leaves the message to say.
+    if (!isUsageLimitFailure(info, failure.message, failure.additionalDetails)) return failure
     let fresh: RateLimitSnapshot | undefined
     try {
       fresh = (await conn.request('account/rateLimits/read', undefined, { timeoutMs: 5_000, signal })).rateLimits
@@ -3960,10 +4809,61 @@ export class CodexProviderService {
     )
   }
 
+  /**
+   * Builds the failure thrown when Mousse interrupted a Codex retry loop: either immediately on a
+   * non-recoverable refusal (`503 auth_unavailable`, capacity refusal, app limit), or after Codex
+   * sat silent on a long `Retry-After` sleep.
+   */
+  private async retryAbortFailure(
+    abort: NonNullable<TurnRun['retryAbort']>,
+    run: TurnRun,
+    conn: CodexConnection,
+    signal: AbortSignal
+  ): Promise<Error> {
+    const failure = this.turnFailure(abort.error, run.lastError)
+    if (abort.reason === 'non_recoverable') {
+      return await this.limitOrFailure(failure, run, conn, signal)
+    }
+    const status = abort.status ?? failure.httpStatus ?? readProviderStatus(failure.message)?.status ?? lastStatusOf(failure.message, failure.additionalDetails)
+    if (status === 429) {
+      if (!this.options.modelRoute?.()) {
+        let fresh: RateLimitSnapshot | undefined
+        try {
+          fresh = (await conn.request('account/rateLimits/read', undefined, { timeoutMs: 5_000, signal })).rateLimits
+        } catch {
+          // Fall through to the snapshot or a clear capacity/cooldown failure.
+        }
+        const now = Date.now()
+        const reset = resetFromSnapshot(fresh, now) ?? resetFromSnapshot(run.rateLimits, now)
+        if (reset?.resetsAt !== undefined) {
+          return usageLimitError(
+            { provider: 'codex', resetsAt: new Date(reset.resetsAt * 1000).toISOString(), estimated: false, ...(reset.limitKind ? { limitKind: reset.limitKind } : {}) },
+            failure
+          )
+        }
+      }
+      const seconds = Math.max(1, Math.round((abort.timedOutMs ?? CODEX_RATE_LIMIT_RETRY_TIMEOUT_MS) / 1000))
+      return providerStatusError(429, `Rate limited by provider (wait exceeded ${seconds}s; Codex may be at capacity or on cooldown — try again later)`, {
+        provider: 'codex',
+        code: 'provider_rate_limited',
+        errorInfo: { category: 'unavailable', retryable: false },
+        cause: failure
+      })
+    }
+    const read = readProviderStatus(failure.message)
+    return providerStatusError(status, read?.body ?? failure.message, {
+      provider: 'codex',
+      code: status === undefined ? 'provider_unavailable' : 'provider_api_error',
+      errorInfo: { category: 'unavailable', retryable: false },
+      cause: failure
+    })
+  }
+
   /** A turn the run adopted ended `failed` or `interrupted`: the run fails like one of Mousse's own turns, and its sweep follows. */
   private async throwAdoptedFailure(run: TurnRun, signal: AbortSignal, conn: CodexConnection): Promise<void> {
     const turn = run.adoptedFailure
     if (!turn) return
+    if (run.retryAbort && turn.status !== 'completed') throw await this.retryAbortFailure(run.retryAbort, run, conn, signal)
     if (turn.status === 'failed') throw await this.limitOrFailure(this.turnFailure(turn.error, run.lastError), run, conn, signal)
     signal.throwIfAborted()
     throw new Error('Codex interrupted the turn')
@@ -4093,7 +4993,7 @@ export class CodexProviderService {
       ? probe.message
       : this.options.ownSignIn
         ? `This account is not signed in. ${this.options.ownSignIn}`
-        : 'Codex in your terminal is not signed in. Run `codex login` in a terminal, then try again.'
+        : `Codex is not signed in. ${CODEX_SIGN_IN_HINT}`
   }
 }
 
@@ -4176,10 +5076,16 @@ export function createCodexProviderService(
 }
 
 /**
- * A thread title or branch name with no reasoning level chosen runs at `low` when the model offers it: a short naming
- * answer gains nothing from more reasoning, and it comes sooner. Any other request, or a chosen level, is left alone.
+ * A thread title or branch name with no reasoning level chosen runs at the lowest level the model
+ * offers: a short naming answer gains nothing from more reasoning, and it comes sooner. Any other
+ * request, or a chosen level, is left alone.
  */
 function namingEffort(spec: Pick<OneShotSpec, 'task'>, listed: Pick<CodexModel, 'supportedReasoningEfforts'>): string | undefined {
   if (spec.task !== 'title' && spec.task !== 'branch_name') return undefined
-  return listed.supportedReasoningEfforts.some((effort) => effort.reasoningEffort === 'low') ? 'low' : undefined
+  return lowestReasoningLevel(listed.supportedReasoningEfforts.map((effort) => effort.reasoningEffort))
+}
+
+function namingEffortFromOption(spec: Pick<OneShotSpec, 'task'>, listed: Pick<LlmModelOption, 'efforts'> | undefined): string | undefined {
+  if (spec.task !== 'title' && spec.task !== 'branch_name') return undefined
+  return lowestReasoningLevel(listed?.efforts)
 }

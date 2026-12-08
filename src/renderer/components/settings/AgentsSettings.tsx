@@ -2,72 +2,23 @@ import { useEffect, useRef, useState } from 'react'
 import { findListedModel, modelLabel } from '../../../shared/modelChoice'
 import { TITLE_PROMPT_MAX } from '../../../shared/threadTitleText'
 import { resolveModelChoice } from '../../lib/modelChoice'
-import type { IdleCompactionSetting, MousseSettings, MousseSettingsUpdate, SettingsOptions } from '../../../shared/settings'
-import { normalizeContextSettings, normalizeExperimentalSettings, oneShotProviderOptions } from '../../../shared/settings'
+import type { IdleCompactionSetting, LlmProviderOption, MousseSettings, MousseSettingsUpdate, SettingsOptions, TitleListing, TitleOptions } from '../../../shared/settings'
+import type { UnavailableModelProvider } from '../ModelFamilyMenu'
+import { normalizeContextSettings, normalizeExperimentalSettings } from '../../../shared/settings'
 import { Select, type SelectOption } from '../ui/Select'
-import type { InstanceSnapshot } from '../../../shared/harness/status'
 import { AgentAccessSettings } from './AgentAccessSettings'
-import { AgentAutomationsSettings } from './AgentAutomationsSettings'
 import { SecretsSettings } from './SecretsSettings'
 import { compactionModelOf, ContextCompactionControl } from './ContextCompactionControl'
 import { SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 import { SettingsModelPicker } from './SettingsModelPicker'
-import { DRIVER_INFO, type DriverInfo } from '../providers/providerView'
 import { Brain, Layers, RotateCcw } from '../../lib/icons'
-import { openProvider, openSettingsSection } from '../../lib/settingsNavigation'
+import { openSettingsSection } from '../../lib/settingsNavigation'
 import { DEVICE_SCOPE, useProviderSnapshots } from '../../lib/providerSnapshots'
 
 const IDLE_COMPACTION_OPTIONS: SelectOption<IdleCompactionSetting>[] = [
   { value: 'suggest', label: 'Suggest compacting' },
   { value: 'off', label: "Don't suggest" }
 ]
-
-/** How long one Claude Code entry keeps the prompt cache, as the Cache time row says it. */
-export function cacheTimeLabel(state: NonNullable<InstanceSnapshot['promptCacheHour']>): string {
-  if (state.userSetting) return 'Set in Claude Code'
-  return state.on ? '1 hour' : '5 minutes'
-}
-
-/**
- * Read-only: how long each Claude Code entry on this device keeps the prompt cache. An entry that
- * has the switch (it pays per token, or its subscription is unconfirmed) links to it in Providers.
- */
-function CacheTimeRow() {
-  const { snapshots } = useProviderSnapshots(DEVICE_SCOPE)
-  const entries = (snapshots ?? []).filter((snapshot) => snapshot.promptCacheHour && snapshot.enabled.effective)
-  if (entries.length === 0) return null
-  return (
-    <SettingsRow
-      title="Cache time"
-      anchor="agents-cache-time"
-      description="How long each Claude Code provider keeps the prompt cache."
-    >
-      <ul className="agent-access-caps agents-cache-times" aria-label="Cache time">
-        {entries.map((snapshot) => {
-          const state = snapshot.promptCacheHour!
-          return (
-            <li key={snapshot.instanceId} className="agent-access-cap">
-              <span>{snapshot.displayName}</span>
-              <span className="agents-cache-time">
-                <span className="agent-access-cap-level">{cacheTimeLabel(state)}</span>
-                {state.basis !== 'subscription' && (
-                  <button
-                    type="button"
-                    className="settings-btn"
-                    aria-label={`Change ${snapshot.displayName} in Providers`}
-                    onClick={() => openProvider(snapshot.instanceId, 'providers-prompt-cache-hour')}
-                  >
-                    Change
-                  </button>
-                )}
-              </span>
-            </li>
-          )
-        })}
-      </ul>
-    </SettingsRow>
-  )
-}
 
 /**
  * The optional title prompt under Thread titles: a dimmed row with Add while empty; the text box shows
@@ -134,9 +85,9 @@ function TitlePromptRow({ prompt, off, updateSettings }: {
 }
 
 /**
- * Settings > Agents, in five groups: Models (default, thread titles, bots), Context (compaction and
- * the prompt cache), Access (answering approvals on other threads), Subagents, and the limits on
- * Automations agents add. Replaces the old Models, Context and per-CLI Agents
+ * Settings > Agents, in four groups: Models (default, thread titles, bots), Context (compaction, and
+ * what happens when the prompt cache expires), Access (answering approvals on other threads) and Subagents, then Secrets. The limits on
+ * automations agents add are on Guardrails. Replaces the old Models, Context and per-CLI Agents
  * pages; their stored keys are left untouched.
  */
 export function AgentsSettings({
@@ -150,8 +101,11 @@ export function AgentsSettings({
 }) {
   const providers = options.llmProviders
   const hasProviders = providers.length > 0
-  // Titles are one request with no tools: only instances (and models) that run one are offered.
-  const titleProviders = oneShotProviderOptions(providers)
+  // Titles are one request with no tools: only the models admitted for one are offered (`LlmModelOption.title`), read
+  // from the daemon's cached listing (`settings.titleOptions`), which never waits for a provider check.
+  const titleOptions = useTitleOptions(settings.title)
+  const titleProviders = titlePickerProviders(titleOptions?.llmProviders ?? providers)
+  const titleUnavailableProviders = unavailableTitleProviders(titleOptions?.titleListing, titleProviders)
 
   // Blank title keys mean "Automatic": the first line names the thread at once, then the best connected model renames
   // it. `mode: 'off'` with blank keys is "First line only": no model is asked.
@@ -160,22 +114,23 @@ export function AgentsSettings({
   const titleModel = settings.title?.model ?? ''
   const titleIsAutomatic = !titleProvider || !titleModel
   const titleIsOff = titleIsAutomatic && settings.title?.mode === 'off'
-  // A stored choice the picker no longer offers (a Bedrock model, an agent without one-shots) cannot run:
-  // say so instead of showing an empty picker while titles quietly fall back.
+  // The saved choice as the daemon reads it, with its exact reason when it cannot name threads now; a computer that
+  // does not send it is read from the picker's own listing.
   const titleInstance = settings.title?.instanceId
-  const titleUnavailable = !titleIsAutomatic && providers.length > 0 && !titleProviders.some((provider) =>
-    (titleInstance ? provider.instanceId === titleInstance : provider.id === titleProvider) &&
-    Boolean(findListedModel(provider.models, titleModel)))
-  // An agent whose naming is best-effort may name threads (chosen, or Automatic with it connected): say so.
-  const bestEffortNamer = (id: string): DriverInfo | undefined => {
-    const info = (DRIVER_INFO as Partial<Record<string, DriverInfo>>)[id]
-    return info?.bestEffortNaming ? info : undefined
-  }
+  // Only the listing's saved row for the choice made now: one read before a new choice describes the old one.
+  const listedSaved = titleIsAutomatic ? undefined : titleOptions?.titleListing?.saved
+  const saved = listedSaved && listedSaved.model === titleModel && (!titleInstance || listedSaved.instanceId === titleInstance) ? listedSaved : undefined
+  const titleUnavailable = !titleIsAutomatic && (saved
+    ? saved.state === 'unavailable'
+    : providers.length > 0 && !titleProviders.some((provider) =>
+      (titleInstance ? provider.instanceId === titleInstance : provider.id === titleProvider) &&
+      Boolean(findListedModel(provider.models, titleModel))))
+  // A best-effort route may name threads (chosen, or Automatic with one admitted): say so, with what it does not hold.
   const bestEffortTitles = titleIsOff || titleUnavailable
     ? undefined
     : titleIsAutomatic
-      ? titleProviders.map((provider) => bestEffortNamer(provider.id)).find(Boolean)
-      : bestEffortNamer(titleProvider)
+      ? titleProviders.map((provider) => bestEffortNamer(provider)).find(Boolean)
+      : bestEffortNamer(titleProviders.find((provider) => titleInstance ? provider.instanceId === titleInstance : provider.id === titleProvider), titleModel)
 
   // The bots' default model: blank is Automatic (each bot picks by how deeply it works).
   const botProviders = options.botProviders ?? []
@@ -225,11 +180,11 @@ export function AgentsSettings({
           anchor="agents-title-model"
           titleId="agents-title-model-title"
           description={titleUnavailable
-            ? `${modelLabel(resolveModelChoice({ instanceId: titleInstance, provider: titleProvider, model: titleModel }, providers), { effort: false })} can't name threads here, so threads keep their first line as the title. Choose another model or Automatic.`
+            ? <span title={saved?.reason}>{`${saved?.label ?? modelLabel(resolveModelChoice({ instanceId: titleInstance, provider: titleProvider, model: titleModel }, providers), { effort: false })} can't name threads here, so threads keep their first line as the title. Choose another model or Automatic.`}</span>
             : titleIsOff
               ? 'Threads keep their first line as the title. Automatic picks a fast connected model to name threads.'
               : bestEffortTitles
-                ? <>Automatic picks a fast connected model to name threads. <span title={bestEffortTitles.bestEffortNaming}>{bestEffortTitles.label} naming is best-effort.</span></>
+                ? <>Automatic picks a fast connected model to name threads. <span title={bestEffortTitles.why}>{bestEffortTitles.label} naming is best-effort.</span></>
                 : 'Automatic picks a fast connected model to name threads.'}
           titleAction={(!titleIsAutomatic || titleIsOff) && (
             <button
@@ -248,13 +203,14 @@ export function AgentsSettings({
               ariaLabel="Thread title model"
               placeholder={titleIsOff ? 'First line only' : 'Automatic'}
               providers={titleProviders}
+              unavailableProviders={titleUnavailableProviders}
               providerId={titleIsAutomatic ? '' : titleProvider}
               instanceId={titleIsAutomatic ? undefined : settings.title?.instanceId}
               modelId={titleIsAutomatic ? '' : titleModel}
-              effort={titleIsAutomatic ? undefined : settings.title?.effort}
+              selectEffort={false}
               onSelect={(llmProvider, pick, instanceId) =>
-                // Always the whole selection: a write without the instance or level clears it.
-                void updateSettings({ title: { ...(instanceId ? { instanceId } : {}), llmProvider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}), mode: 'auto' } })
+                // Always the whole selection; no effort is stored so naming runs at the model's lowest effort.
+                void updateSettings({ title: { ...(instanceId ? { instanceId } : {}), llmProvider, model: pick.model, mode: 'auto' } })
               }
               clear={{
                 label: 'First line only',
@@ -329,7 +285,6 @@ export function AgentsSettings({
             />
           }
         />
-        <CacheTimeRow />
       </SettingsGroup>
 
       <AgentAccessSettings
@@ -354,9 +309,53 @@ export function AgentsSettings({
         }
       />
 
-      <AgentAutomationsSettings />
-
       <SecretsSettings />
     </section>
   )
+}
+
+/**
+ * The title picker's models: those admitted for a single request (`LlmModelOption.title`). A computer that sends no
+ * per-model listing offers none here; its saved choice still shows, and Automatic stays.
+ */
+function titlePickerProviders(providers: readonly LlmProviderOption[]): LlmProviderOption[] {
+  return providers
+    .map((provider) => ({
+      ...provider,
+      models: provider.models.filter((model) => model.title !== undefined && model.title.state !== 'unavailable')
+    }))
+    .filter((provider) => provider.models.length > 0)
+}
+
+/** Whether naming on `provider` (or on its `model`) is best-effort, with why for its tooltip: from the listing's label and facts. */
+function bestEffortNamer(provider: LlmProviderOption | undefined, model?: string): { label: string; why: string } | undefined {
+  if (!provider) return undefined
+  const models = model ? provider.models.filter((each) => each.id === model) : provider.models
+  const listed = models.find((each) => each.title?.state === 'best_effort')
+  return listed ? { label: provider.label, why: listed.title?.facts?.join(' ') ?? '' } : undefined
+}
+
+/**
+ * Thread titles' choices from the daemon's cached listing (`settings.titleOptions`), read again when the title choice
+ * or a provider's state changes. Undefined until read, or from a daemon that does not offer it.
+ */
+function useTitleOptions(title: MousseSettings['title'] | undefined): TitleOptions | undefined {
+  const [value, setValue] = useState<TitleOptions>()
+  const { snapshots } = useProviderSnapshots(DEVICE_SCOPE)
+  const key = JSON.stringify(title ?? null)
+  useEffect(() => {
+    const read = window.mousse?.settings?.getTitleOptions
+    if (!read) return
+    let live = true
+    read().then((next) => { if (live) setValue(next) }, () => undefined)
+    return () => { live = false }
+  }, [key, snapshots])
+  return value
+}
+
+/** The entries none of whose models can name threads now, each with its reason (turned off, signed out, unchecked). */
+function unavailableTitleProviders(listing: TitleListing | undefined, offered: readonly LlmProviderOption[]): UnavailableModelProvider[] {
+  return (listing?.entries ?? [])
+    .filter((entry) => !offered.some((provider) => provider.instanceId === entry.instanceId))
+    .map((entry) => ({ instanceId: entry.instanceId, label: entry.label, reason: entry.reason ?? entry.models.find((model) => model.reason)?.reason ?? `${entry.label} can't name threads now.` }))
 }

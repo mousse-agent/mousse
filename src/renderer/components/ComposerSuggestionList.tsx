@@ -1,12 +1,16 @@
 import type { ComponentType, ReactNode } from 'react'
 import { File, Folder, Link2, Settings, User } from '../lib/icons'
-import type { MentionItem } from '../../shared/composerCommands'
+import type { ComposerSkill, FileMentionItem } from '../../shared/composerCommands'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isManagedSource, sourceLabel } from './integrations/integrationUi'
 
 export interface SuggestionRow {
   key: string
   content: ReactNode
+  /** Why the row can't be picked here: it shows greyed with this as its title, and a pick does nothing. */
+  disabled?: string
+  /** Shown a little faded but still picked: a thread on a computer that is away. */
+  muted?: boolean
 }
 
 interface ComposerSuggestionListProps {
@@ -23,7 +27,7 @@ interface ComposerSuggestionListProps {
   registerRow?: (index: number, element: HTMLButtonElement | null) => void
 }
 
-/** The listbox every composer picker (`/` commands and skills, `/skills`, `@` mentions, a bot's own commands) renders. */
+/** The listbox every composer picker (`/` commands and skills, `/skills`, `@` mentions, `#` thread tags, a bot's own commands) renders. */
 export function ComposerSuggestionList({
   rows,
   selected,
@@ -53,8 +57,11 @@ export function ComposerSuggestionList({
           type="button"
           role="option"
           aria-selected={index === selected}
+          aria-disabled={row.disabled ? true : undefined}
+          data-muted={row.muted ? '' : undefined}
+          title={row.disabled}
           onMouseEnter={() => onHover(index)}
-          onClick={() => onPick(index)}
+          onClick={() => { if (!row.disabled) onPick(index) }}
         >
           {row.content}
         </button>
@@ -121,7 +128,7 @@ interface SuggestionSource {
 }
 
 /** Where a skill comes from: Mousse's own project or personal skills, or a copy from another app. */
-export function skillSource(skill: Pick<SkillDescriptor, 'scope' | 'source' | 'managed'>): SuggestionSource {
+export function skillSource(skill: Partial<Pick<SkillDescriptor, 'scope' | 'source' | 'managed'>>): SuggestionSource {
   const scope = skill.scope === 'project' ? 'project' : 'personal'
   if (!skill.source || isManagedSource(skill.source, skill.managed)) {
     return scope === 'project' ? { tone: 'project', label: 'Project' } : { tone: 'personal', label: 'Personal' }
@@ -172,7 +179,7 @@ export function SuggestionRowContent({
 }
 
 /** A skill row in any picker, its source shown by the icon. */
-export function SkillRowContent({ skill, query = '' }: { skill: SkillDescriptor; query?: string }) {
+export function SkillRowContent({ skill, query = '' }: { skill: ComposerSkill; query?: string }) {
   return (
     <SuggestionRowContent
       source={skillSource(skill)}
@@ -193,9 +200,8 @@ export function CommandRowContent({ label, description, query = '' }: { label: s
   )
 }
 
-/** One `@` picker row: a skill, or a file or folder with its parent folder on the second line. */
-export function MentionRowContent({ item, query = '' }: { item: MentionItem<SkillDescriptor>; query?: string }) {
-  if (item.kind === 'skill') return <SkillRowContent skill={item.skill} query={query} />
+/** One `@` picker row: a file or folder with its parent folder on the second line. */
+export function MentionRowContent({ item }: { item: FileMentionItem }) {
   const { name, dir } = splitMentionPath(item.path, item.positions)
   const isFolder = item.kind === 'directory'
   return (

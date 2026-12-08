@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { gitControlCache } from '../../../../src/mms/files/gitControl'
+import { acquireExecutionLease, releaseExecutionLeaseHandle } from '../../../../src/mms/queue/ThreadExecutionLease'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
 import { isRoutedPagedReply } from '../../../../src/shared/bridge/routed'
@@ -283,6 +284,7 @@ describe('a thread with no folder, and ids this computer does not know', () => {
       ['files.search', { query: 'a' }],
       ['files.grep', { query: 'a' }],
       ['files.write', { path: 'a.txt', content: 'x' }],
+      ['files.save', { path: 'a.txt', content: 'x' }],
       ['git.status', {}],
       ['review.files', { scope: { kind: 'worktree' } }]
     ] as const)
@@ -299,12 +301,13 @@ describe('a thread with no folder, and ids this computer does not know', () => {
       ['files.readAsset', { path: 'a.png' }],
       ['files.stat', { path: 'a.txt' }],
       ['files.write', { path: 'a.txt', content: 'x' }],
+      ['files.save', { path: 'a.txt', content: 'x' }],
       ['git.diff', { path: 'a.txt' }]
     ] as const) {
       expect(await o.call(method, { threadId: 'no-such-thread', ...params }), method).toMatchObject(
         refused('thread_not_found')
       )
-      if (method !== 'files.write')
+      if (method !== 'files.write' && method !== 'files.save')
         expect(
           await o.call(method, { projectId: 'no-such-project', ...params }),
           method
@@ -572,6 +575,51 @@ describe('saves that are large', () => {
   }, 180_000)
 })
 
+describe("the Files panel's save from another computer", () => {
+  it('saves while a turn holds the thread, adds nothing to Undo, and stays inside the folder', async () => {
+    const o = await routedOwner()
+    const { t, root, outside } = await folderThread(o)
+    const actionsBefore = await o.ok('actions.list', { threadId: t.id })
+    // A running turn (or an open terminal) holds the thread's execution lease for as long as it runs.
+    const turn = acquireExecutionLease(o.f.mms.threads.getThreadDir(t.id), { source: 'turn' })
+    try {
+      const started = Date.now()
+      expect(await o.ok('files.save', { threadId: t.id, path: 'draft.ts', content: 'typed\n' })).toEqual({ path: 'draft.ts' })
+      expect(Date.now() - started).toBeLessThan(5_000)
+      // An empty file is a save too.
+      await o.ok('files.save', { threadId: t.id, path: 'empty.txt', content: '' })
+    } finally {
+      releaseExecutionLeaseHandle(turn)
+    }
+    expect(readFileSync(join(root, 'draft.ts'), 'utf8')).toBe('typed\n')
+    expect(readFileSync(join(root, 'empty.txt'), 'utf8')).toBe('')
+    const actionsAfter = await o.ok('actions.list', { threadId: t.id })
+    expect(actionsAfter.actions).toEqual(actionsBefore.actions)
+    expect(actionsAfter.undoTarget).toEqual(actionsBefore.undoTarget)
+
+    // A path that leaves the folder, or names Git's own files, is refused; an absolute one already as a malformed call.
+    for (const path of ['../escaped.txt', '.git/hooks/pre-commit'])
+      expect(await o.call('files.save', { threadId: t.id, path, content: 'planted' }), path).toMatchObject({ ok: false })
+    await expect(o.call('files.save', { threadId: t.id, path: join(outside, 'secret.txt'), content: 'planted' })).rejects.toThrow('malformed')
+    expect(readFileSync(join(outside, 'secret.txt'), 'utf8')).toBe('topsecret\n')
+    expect(existsSync(join(root, '..', 'escaped.txt'))).toBe(false)
+    expect(existsSync(join(root, '.git', 'hooks', 'pre-commit'))).toBe(false)
+    // A window of this computer saves with files.writeDirect, bound to the folder it read from.
+    await expect(windowCall(o, 'files.save', { threadId: t.id, path: 'a.txt', content: 'x' })).rejects.toMatchObject({ code: 'forbidden' })
+  }, 180_000)
+
+  it('saves into the folder the file was read from while the worktree is not made yet', async () => {
+    const o = await routedOwner()
+    const path = repo()
+    const project = o.f.mms.projects.openProject(path)
+    const t = o.thread('Not started', project.id, path)
+    expect(await o.ok('files.save', { threadId: t.id, path: 'notes.txt', content: 'from the laptop\n' })).toEqual({ path: 'notes.txt' })
+    expect((await o.ok('files.read', { threadId: t.id, path: 'notes.txt' })).content).toBe('from the laptop\n')
+    expect(readFileSync(join(path, 'notes.txt'), 'utf8')).toBe('from the laptop\n')
+    expect(new ThreadWorkspaceManager(o.f.mms.threads.getThreadDir(t.id)).load()).toBeUndefined()
+  }, 120_000)
+})
+
 describe('opening a folder from another computer', () => {
   /** A user's home folder with the places credentials live, and ordinary folders beside them. */
   function home() {
@@ -667,6 +715,18 @@ describe('opening a folder from another computer', () => {
       join(folder, 'code', 'project')
     ])
       expect(await o.ok('projects.open', { path }), path).toMatchObject({ project: { path } })
+  }, 180_000)
+
+  it('moves a project to another folder only where projects.open would open one', async () => {
+    const o = await routedOwner()
+    const { folder } = home()
+    const project = o.f.mms.projects.openProject(join(folder, 'code', 'project'))
+    for (const path of [join(folder, '.ssh'), folder, join(folder, 'missing')])
+      expect(await o.call('projects.setPath', { projectId: project.id, path }), path).toMatchObject(refused('project_refused'))
+    expect(o.f.mms.projects.getProject(project.id)?.path).toBe(join(folder, 'code', 'project'))
+    const moved = join(folder, '.config', 'nvim')
+    expect(await o.ok('projects.setPath', { projectId: project.id, path: moved })).toMatchObject({ project: { id: project.id, path: moved } })
+    expect(o.f.mms.projects.getProject(project.id)?.path).toBe(moved)
   }, 180_000)
 
   it('keeps credential folders closed in a project that was registered before, such as the home folder itself', async () => {

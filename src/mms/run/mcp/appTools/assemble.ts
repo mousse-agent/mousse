@@ -10,6 +10,7 @@ import { withoutWebhookData } from '../../../scheduled/promptPlaceholders'
 import type { SkillsRegistry } from '../../../integrations/skills/SkillsRegistry'
 import type { ModeRegistry } from '../../../modes/ModeRegistry'
 import { mousseOrchestrationInstructions } from '../instructions'
+import { threadCatalogueInstructions } from './threadCatalogue'
 import { normalizeSkillName } from './skills'
 import { truncateForModel, type ModeFacts } from './types'
 
@@ -30,15 +31,16 @@ export function settingsToolEnabled(tools: MousseIntegrationsSettings['tools'] |
   if (!Array.isArray(enabled)) return true
   // Empty explicit list means nothing selected; default list means all.
   if (enabled.length === 0) return false
+  // Either list may name a tool by an old name (`BUILTIN_TOOL_ALIASES`).
   const canonical = canonicalizeBuiltinToolName(toolName)
-  return enabled.includes(toolName) || enabled.includes(canonical)
+  return enabled.some((id) => id === toolName || canonicalizeBuiltinToolName(id) === canonical)
 }
 
 /** What `mode` allows, from its descriptor when the registry has one. */
 export function modeFactsFor(modeRegistry: ModeRegistry, mode: ChatMode, projectPath: string | undefined): ModeFacts {
   const descriptor = typeof mode === 'string' ? modeRegistry.getModeSync(mode, { projectPath }) : undefined
   return {
-    readOnly: descriptor ? (descriptor.permission?.['edit'] === 'deny' || descriptor.permission?.['bash'] === 'deny') : mode === 'plan',
+    readOnly: descriptor ? (descriptor.permission?.['edit'] === 'deny' || descriptor.permission?.['bash'] === 'deny') : false,
     agent: descriptor ? descriptor.id === 'agent' : mode === 'agent',
     build: descriptor ? descriptor.id === 'build' : mode === 'build'
   }
@@ -189,7 +191,10 @@ export const LAST_REPLY_SESSION_INSTRUCTION = 'Your last reply of a turn is the 
  * text: the last-reply sentence, Mousse's tool guidance when its MCP server is attached (with one sentence for the
  * MCP relay when that is attached too), and the applet guidance when applets are on.
  */
-export function sessionInstructions(input: { mcp: boolean; relay?: boolean; appletGuidance?: string }): string {
+export function sessionInstructions(input: { mcp: boolean; relay?: boolean; appletGuidance?: string; threadCatalogue?: boolean }): string {
+  // A catalogue turn (`threadCatalogue.ts`): the catalogue's base text, whose groups carry the rest, the applet guide
+  // included. The relay is never attached on Pi, which proxies the person's MCP servers itself.
+  if (input.mcp && input.threadCatalogue) return [LAST_REPLY_SESSION_INSTRUCTION, threadCatalogueInstructions()].join('\n\n')
   return [
     LAST_REPLY_SESSION_INSTRUCTION,
     ...(input.mcp ? [mousseOrchestrationInstructions()] : []),
@@ -203,12 +208,6 @@ export function instructionsHash(text: string): string {
 }
 
 /**
- * What a person's Plan-mode turn is told. The turn is read-only in every runtime (its tools and permissions say so);
- * the plan is the reply itself, with no tool to submit it.
- */
-export const PLAN_TURN_NOTE = 'Plan mode: this turn is read-only. Inspect what you need with read-only tools; do not edit files or run commands that change anything. Reply with the plan itself as your message, in markdown: steps, file paths and how to check the result. Use ask_user first when the request is ambiguous.'
-
-/**
  * What a runtime with its own loop is told at the start of each prompt (PR 2 §2 "Instructions"):
  * skills loaded for the turn (an explicit `/skill` included), the mode's own instructions, the
  * conversation's applet catalogue, what already runs for the turn's folder, and which Mousse tools are usable now.
@@ -219,6 +218,11 @@ export function turnPreamble(input: {
   modePrompt?: string
   appletCatalogue?: string
   usableTools?: string[]
+  /**
+   * A catalogue turn: the groups with a tool usable now, named after the core tools of `usableTools`
+   * (`threadCatalogueUsable`). Absent: every usable tool is in `usableTools`.
+   */
+  usableGroups?: string[]
   /** What already runs for the turn's folder (`runningNote`); empty or absent: nothing runs, and no section. */
   running?: string
 }): string {
@@ -228,6 +232,9 @@ export function turnPreamble(input: {
   if (input.modePrompt?.trim()) sections.push(`## Mode\n${input.modePrompt.trim()}`)
   if (input.appletCatalogue?.trim()) sections.push(`## Applets${input.appletCatalogue}`)
   if (input.running?.trim()) sections.push(`## Running now\n${input.running.trim()}`)
-  if (input.usableTools) sections.push(`## Mousse tools this turn\n${input.usableTools.length ? `Usable now: ${input.usableTools.join(', ')}.` : 'None of Mousse\'s tools are usable this turn.'}`)
+  if (input.usableTools && input.usableGroups) {
+    const groups = input.usableGroups.length ? ` Groups with tools usable now: ${input.usableGroups.join(', ')}.` : ''
+    sections.push(`## Mousse tools this turn\n${input.usableTools.length ? `Usable now: ${input.usableTools.join(', ')}.` : 'None of the tools you see are usable this turn.'}${groups}`)
+  } else if (input.usableTools) sections.push(`## Mousse tools this turn\n${input.usableTools.length ? `Usable now: ${input.usableTools.join(', ')}.` : 'None of Mousse\'s tools are usable this turn.'}`)
   return sections.join('\n\n')
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { LlmProviderOption, MousseSettings, MousseSettingsUpdate, SettingsOptions } from '../../../shared/settings'
 import { describeStatus, type InstanceSnapshot } from '../../../shared/harness/status'
 import type { AddOptionMethod, HarnessDriverKind, InstanceConfigPatch, ProviderAddOption } from '../../../shared/harness/types'
-import { Plus, RefreshCw, Sparkles } from '../../lib/icons'
+import { Plus, RefreshCw } from '../../lib/icons'
 import { saveModelPrefs, useLegacyFavoritesImport } from '../../lib/modelFavorites'
 import {
   DEVICE_SCOPE,
@@ -23,11 +23,12 @@ import {
   watchPendingSignIn
 } from '../../lib/providerSnapshots'
 import { ProvidersComputerContext, providersApi, useProvidersComputer } from '../../lib/providersComputer'
-import { useComputers } from '../../lib/computers'
+import { UNKNOWN_COMPUTER_NAME, useComputers } from '../../lib/computers'
+import { showToast } from '../ui/Toast'
 import { isLocalEntry, refreshLocalModels } from '../../lib/localModels'
-import { isComputer, worksOnThreads, type Device } from '../../lib/netDevices'
-import { takePendingAddProvider, takePendingProvider } from '../../lib/settingsNavigation'
-import { Select } from '../ui/Select'
+import { providerComputers } from '../../lib/netDevices'
+import { takePendingAddProvider, takePendingProvider, takePendingProvidersComputer } from '../../lib/settingsNavigation'
+import { ComputerPicker } from '../settings/ComputerPicker'
 import { AddProviderDialog, type AddProviderHandlers } from './AddProviderDialog'
 import { ApiSetupRow } from './ApiSections'
 import type { InstanceActions } from './CliSections'
@@ -52,16 +53,8 @@ interface SignInSession {
   retry: () => Promise<void>
   /** Called when the dialog closes, finished or not. */
   onEnd?: () => void
-}
-
-/**
- * The other computers whose providers this page can manage: computers of the user's list, not revoked, that work on
- * threads with this one (the `settings` grant the routed calls need).
- */
-export function providerComputers(devices: readonly Device[]): Array<{ node: string; name: string; online: boolean }> {
-  return devices
-    .filter((device) => !device.self && !device.revoked && isComputer(device) && worksOnThreads(device))
-    .map((device) => ({ node: device.node, name: device.name, online: device.state === 'open' }))
+  /** Another computer started it without saying `remoteSignIn`: it runs an older Mousse. */
+  olderComputer?: boolean
 }
 
 /** The catalog less the models hidden in Settings, as the pickers offer it. */
@@ -96,45 +89,68 @@ function apiRemoveHint(name: string, method: AddOptionMethod | undefined, retire
  * threads with this one. The page below acts on the chosen computer only.
  */
 export function ProvidersSettings(props: ProvidersSettingsProps) {
-  const { devices } = useComputers()
+  const { devices, byNode, loaded } = useComputers()
   const computers = providerComputers(devices)
-  // The page opens on this computer each time; the choice lasts while it is open.
-  const [chosen, setChosen] = useState('')
-  // A computer that left the list (removed, revoked, no longer working on threads) falls back to this one.
+  // The page opens on this computer each time, unless a chat that runs on another one asked for that one's; the choice
+  // lasts while it is open.
+  const [chosen, setChosen] = useState(() => takePendingProvidersComputer() ?? '')
+  // Whether `chosen` was asked for from elsewhere (a chat or bot of that computer) and not shown yet: such a computer
+  // missing from the list is never stood in for by this computer's page, which would change this computer instead.
+  const [asked, setAsked] = useState(() => chosen !== '')
+  // A computer picked here, or shown once, that left the list (removed, revoked, no longer working on threads) falls
+  // back to this one.
   const computer = chosen ? computers.find((entry) => entry.node === chosen) : undefined
   const node = computer?.node
-  // Every link into this page is about this computer's providers (a bot's Sign in, Usage's Reconnect, first-run setup's
-  // Add key, Agents' provider links): it shows this computer again, whose page then takes what was asked for.
+  const waiting = asked && !computer && !loaded
+  const missing = asked && !computer && loaded
+  const missingName = byNode[chosen]?.name ?? devices.find((device) => device.node === chosen)?.name ?? UNKNOWN_COMPUTER_NAME
+  useEffect(() => { if (asked && computer) setAsked(false) }, [asked, computer])
+  useEffect(() => {
+    if (missing) showToast({ key: 'providers-computer-missing', message: `Sign in on ${missingName}, in Settings → Providers there` })
+  }, [missing, missingName])
+  const pick = (value: string) => { setChosen(value); setAsked(false) }
+  // Every other link into this page is about this computer's providers (a bot's Sign in, Usage's Reconnect, first-run
+  // setup's Add key, Agents' provider links): it shows this computer again, whose page then takes what was asked for.
   useEffect(() => {
     const toThisComputer = (event: Event) => {
-      if (event.type !== 'mousse:settings-section' || (event as CustomEvent<unknown>).detail === 'providers') setChosen('')
+      if (event.type !== 'mousse:settings-section' || (event as CustomEvent<unknown>).detail === 'providers') { setChosen(''); setAsked(false) }
     }
     const types = ['mousse:settings-provider', 'mousse:settings-add-provider', 'mousse:settings-section']
     for (const type of types) window.addEventListener(type, toThisComputer)
+    // The model picker's Add provider in a chat that runs on another computer: that computer's page (it is sent after
+    // the section, so it wins).
+    const toComputer = (event: Event) => {
+      takePendingProvidersComputer()
+      const node = (event as CustomEvent<unknown>).detail
+      if (typeof node === 'string' && node) { setChosen(node); setAsked(true) }
+    }
+    window.addEventListener('mousse:settings-providers-computer', toComputer)
     return () => {
       for (const type of types) window.removeEventListener(type, toThisComputer)
+      window.removeEventListener('mousse:settings-providers-computer', toComputer)
     }
   }, [])
-  const menu =
-    computers.length > 0 ? (
-      <span className="prov-scope" title="Changes on this page apply to the chosen computer">
-        <span className="prov-scope-label">Applying settings for</span>
-        <Select
-          ariaLabel="Computer"
-          size="small"
-          value={node ?? ''}
-          onChange={setChosen}
-          options={[
-            { value: '', label: 'This device' },
-            ...computers.map((entry) => ({
-              value: entry.node,
-              label: entry.online ? entry.name : `${entry.name} (offline)`,
-              disabled: !entry.online && entry.node !== node
-            }))
-          ]}
-        />
-      </span>
-    ) : null
+  const menu = (
+    <ComputerPicker
+      value={node ?? ''}
+      onChange={pick}
+      computers={computers.map((entry) => ({
+        node: entry.node,
+        name: entry.name,
+        ...(entry.online ? {} : { note: 'offline', disabled: true })
+      }))}
+    />
+  )
+  // An asked-for computer this one doesn't list (yet): its name and the picker, never this computer's page.
+  if (waiting || missing) return (
+    <div className="prov-page">
+      <div className="prov-toolbar">
+        {missing && <button type="button" className="settings-btn" onClick={() => pick('')}>This device&apos;s providers</button>}
+        <span className="prov-toolbar-actions">{menu}</span>
+      </div>
+      {missing && <p className="prov-notice" role="status">{missingName} isn&apos;t available from here.</p>}
+    </div>
+  )
   return (
     <ProvidersComputerContext.Provider value={node ? { node, name: computer!.name } : {}}>
       <ProvidersPage key={node ?? ''} {...props} computerMenu={menu} />
@@ -226,7 +242,6 @@ function ProvidersPage({
   /** Something a finished action wants the user to know (files kept after a remove). */
   const [pageNotice, setPageNotice] = useState<string | null>(null)
   const refreshing = useAsyncAction()
-  const refreshingModels = useAsyncAction()
 
   // What Add provider offers for model APIs, and how each one signs in; a change to any entry may change `added`.
   const loadAddOptions = useCallback(async () => {
@@ -241,7 +256,7 @@ function ProvidersPage({
     if (node && snapshots) void loadAddOptions().catch(() => {})
   }, [node, snapshots, loadAddOptions])
 
-  // A failed install or update reports here; a failed sign-in stays in its dialog. A sign-in that
+  // A failed install or update reports here; a failed sign-in stays in its dialog, a failed roll back on its row. A sign-in that
   // finished with a warning (its old sign-in still waits to be revoked) says so here once its
   // dialog has closed.
   useEffect(
@@ -253,7 +268,7 @@ function ProvidersPage({
             if (event.warning) setPageNotice(event.warning)
             showModels(event.instanceId)
           }
-          if (event.phase !== 'failed' || event.kind === 'sign_in') continue
+          if (event.phase !== 'failed' || event.kind === 'sign_in' || event.kind === 'rollback') continue
           setPageError(event.error.message)
         }
       }),
@@ -313,7 +328,7 @@ function ProvidersPage({
           if (useProviderSnapshotsStore.getState().operations[started.operationId]?.phase === 'completed') resolve()
           else reject(failure ?? new Error('Sign-in was cancelled.'))
         }
-        setSignIn({ operationId: started.operationId, name, retry: attempt, onEnd })
+        setSignIn({ operationId: started.operationId, name, retry: attempt, onEnd, olderComputer: Boolean(node) && !started.remoteSignIn })
         const outcome = await operationOutcome(started)
         if (outcome.phase === 'completed') resolve()
         else if (outcome.phase === 'cancelled') reject(new Error('Sign-in was cancelled.'))
@@ -327,7 +342,7 @@ function ProvidersPage({
   const startAgentSignIn = async (instanceId: string, name: string) => {
     const started = await api.instances.signIn(instanceId)
     watchPendingSignIn(instanceId, node)
-    setSignIn({ operationId: started.operationId, name, retry: () => startAgentSignIn(instanceId, name) })
+    setSignIn({ operationId: started.operationId, name, retry: () => startAgentSignIn(instanceId, name), olderComputer: Boolean(node) && !started.remoteSignIn })
   }
 
   const signInRef = useRef(signIn)
@@ -356,12 +371,15 @@ function ProvidersPage({
       update: async () => {
         await instances.update(id)
       },
+      rollback: async (version) => {
+        const end = await operationOutcome(await instances.update(id, version))
+        if (end.phase === 'failed') throw new Error(end.error.message)
+      },
       signIn: () => startAgentSignIn(id, snapshot.displayName),
       // The sign-in command was copied to run in a terminal: Mousse learns of it only by checking.
       signInElsewhere: () => void watchPendingSignIn(id, node),
       signOut: async () => apply(await instances.signOut(id)),
       recheck: async () => apply(await instances.recheck(id)),
-      allowKnownProblem: async (version) => apply(await instances.allowKnownProblem(id, version)),
       configure: async (patch) => apply(await instances.configure(id, patch)),
       removeInstall: (force) => instances.removeInstall(id, force)
     }
@@ -369,25 +387,21 @@ function ProvidersPage({
 
   const refreshModels = (snapshot: InstanceSnapshot) => async () => apply(await api.instances.refreshModels(snapshot.instanceId))
 
-  /** The header's refresh: checks every instance again. */
-  const refreshStatus = () =>
+  /**
+   * The header's refresh, the page's only one: checks every provider again (its status and newest version), then
+   * refreshes every enabled provider's models. A provider that is not signed in or has a chat running keeps its
+   * models; one that fails is named with the reason.
+   */
+  const refreshAll = () =>
     void refreshing.run('refresh', async () => {
       if (!snapshots) return reload()
-      const results = await Promise.allSettled(sorted.map((snapshot) => api.instances.recheck(snapshot.instanceId)))
-      for (const result of results) if (result.status === 'fulfilled') apply(result.value)
-      const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-      if (failed) throw failed.reason
-    })
-
-  /**
-   * The header's "Refresh models": every enabled provider's list, in one call. A provider that is
-   * not signed in or has a chat running is left alone; one that fails is named with the reason.
-   */
-  const refreshAllModels = () =>
-    void refreshingModels.run('models', async () => {
-      const results = await api.instances.refreshAllModels()
-      for (const result of results) apply(result.snapshot)
-      const failed = results.filter((result) => result.outcome === 'failed')
+      const checks = await Promise.allSettled(sorted.map((snapshot) => api.instances.recheck(snapshot.instanceId)))
+      for (const result of checks) if (result.status === 'fulfilled') apply(result.value)
+      const models = await api.instances.refreshAllModels()
+      for (const result of models) apply(result.snapshot)
+      const unchecked = checks.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+      if (unchecked) throw unchecked.reason
+      const failed = models.filter((result) => result.outcome === 'failed')
       if (failed.length)
         throw new Error(`Could not refresh models: ${failed.map((result) => `${result.snapshot.displayName} (${result.message ?? 'failed'})`).join('; ')}`)
     })
@@ -411,7 +425,15 @@ function ProvidersPage({
       return added.instanceId
     },
     // A further entry of an agent signs in right after it is added, in the sign-in dialog.
-    signIn: (instanceId, name) => void guard(() => startAgentSignIn(instanceId, name)),
+    signIn: (instanceId, name, options) =>
+      void guard(async () => {
+        if (options?.unlessSignedIn) {
+          const checked = await api.instances.recheck(instanceId)
+          apply(checked)
+          if (checked.auth.state === 'signed_in' || checked.auth.state === 'not_required') return
+        }
+        await startAgentSignIn(instanceId, name)
+      }),
     // Add (idempotent: a retry after a failed sign-in finds the entry), then the pasted key or the
     // sign-in. A credential saved on this device already (by another profile) needs neither. Cloud
     // credentials are checked before the entry is added, so a failed check adds nothing.
@@ -525,7 +547,7 @@ function ProvidersPage({
 
   return (
     <div className="prov-page">
-      <SignInDialog operationId={signIn?.operationId ?? null} name={signIn?.name ?? ''} onClose={closeSignIn} onRetry={signIn?.retry} />
+      <SignInDialog operationId={signIn?.operationId ?? null} name={signIn?.name ?? ''} onClose={closeSignIn} onRetry={signIn?.retry} olderComputer={signIn?.olderComputer} />
 
       <div className="prov-toolbar">
         <button type="button" className="settings-btn" onClick={openAdd}>
@@ -537,29 +559,19 @@ function ProvidersPage({
           <button
             type="button"
             className="settings-icon-btn"
-            title={refreshing.busy ? 'Refreshing providers' : checkedLabel ? `Refresh provider status (checked ${checkedLabel})` : 'Refresh provider status'}
-            aria-label="Refresh provider status"
+            title={refreshing.busy ? 'Refreshing providers and models' : checkedLabel ? `Refresh providers and models (checked ${checkedLabel})` : 'Refresh providers and models'}
+            aria-label="Refresh providers and models"
             aria-busy={refreshing.busy !== null}
             disabled={refreshing.busy !== null}
-            onClick={refreshStatus}
+            onClick={refreshAll}
           >
             <RefreshCw size={14} className={refreshing.busy ? 'icon-spin' : undefined} />
-          </button>
-          <button
-            type="button"
-            className="settings-btn"
-            aria-busy={refreshingModels.busy !== null}
-            disabled={refreshingModels.busy !== null}
-            onClick={refreshAllModels}
-          >
-            {refreshingModels.busy ? <RefreshCw size={14} className="icon-spin" /> : <Sparkles size={14} />}
-            {refreshingModels.busy ? 'Refreshing models' : 'Refresh models'}
           </button>
         </span>
       </div>
       {/* Another computer that refuses or does not answer a read says so above the list it showed last. */}
-      {(pageError ?? refreshing.error ?? refreshingModels.error ?? (remote && snapshots ? loadError : undefined)) && (
-        <p className="prov-error">{pageError ?? refreshing.error ?? refreshingModels.error ?? loadError}</p>
+      {(pageError ?? refreshing.error ?? (remote && snapshots ? loadError : undefined)) && (
+        <p className="prov-error">{pageError ?? refreshing.error ?? loadError}</p>
       )}
       {pageNotice && <p className="prov-notice">{pageNotice}</p>}
 
@@ -615,6 +627,7 @@ function ProvidersPage({
                   setSelectedId(snapshot.instanceId)
                 }}
                 onToggle={(next) => guard(() => setEnabled(snapshot, next))}
+                locked={snapshot.runs.failure === 'replaced'}
               />
             ))}
           </div>

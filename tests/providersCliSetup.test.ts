@@ -238,14 +238,14 @@ describe('Model list freshness', () => {
 })
 
 describe('Providers page toolbar', () => {
-  it('heads the list with Add provider, then Refresh provider status and Refresh models; no computer choice without another computer', () => {
+  it('heads the list with Add provider, then one refresh for providers and models; no computer choice without another computer', () => {
     const html = renderToStaticMarkup(createElement(ProvidersSettings, {
       settings: {} as never, refreshProviderData: async () => ({ opts: {} as never }), updateSettings: async () => undefined, ensureValidProviderSelection: async (next) => next
     }))
-    expect(buttons(html)).toEqual(['Add provider', 'Refresh models'])
-    expect(labels(html)).toContain('Refresh provider status')
-    expect(html.indexOf('Add provider')).toBeLessThan(html.indexOf('aria-label="Refresh provider status"'))
-    expect(html.indexOf('aria-label="Refresh provider status"')).toBeLessThan(html.indexOf('Refresh models'))
+    expect(buttons(html)).toEqual(['Add provider'])
+    expect(labels(html)).toContain('Refresh providers and models')
+    expect(html.indexOf('Add provider')).toBeLessThan(html.indexOf('aria-label="Refresh providers and models"'))
+    expect(html).not.toContain('Refresh models')
     // With no other computer to choose, this one is implied.
     expect(html).not.toContain('Applying settings for')
     // Usage stays on its own page.
@@ -276,13 +276,11 @@ describe('Agent editor layout', () => {
   })
 
   it('offers the update once: on its chip, not again on the status', () => {
-    for (const compatibility of [{ state: 'tested' as const }, { state: 'known_broken' as const, knownProblem: { reason: 'Breaks sign-in.', fixedIn: '2.2.0' } }]) {
-      const entry = snapshot({ compatibility, update: { kind: 'advisory', command: 'npm i -g @anthropic-ai/claude-code', latestVersion: '2.2.0' } })
-      const status = describeStatus(entry)
-      expect(status.nextStep?.action).toBe('update')
-      const html = renderToStaticMarkup(createElement(AgentEditor, { snapshot: entry, status, actions, onSaveModelPrefs: noop, onRefreshModels: noop }))
-      expect(buttons(html).filter((label) => /^Update/.test(label))).toEqual(['Update now'])
-    }
+    const entry = snapshot({ update: { kind: 'advisory', command: 'npm i -g @anthropic-ai/claude-code', latestVersion: '2.2.0' } })
+    const status = describeStatus(entry)
+    expect(status.nextStep?.action).toBe('update')
+    const html = renderToStaticMarkup(createElement(AgentEditor, { snapshot: entry, status, actions, onSaveModelPrefs: noop, onRefreshModels: noop }))
+    expect(buttons(html).filter((label) => /^Update/.test(label))).toEqual(['Update now'])
   })
 })
 
@@ -352,10 +350,9 @@ describe('Add provider choices', () => {
     const choices = addChoices([claude, codex, antigravity, opencode], [])
     expect(choices.map((choice) => [choice.kind, choice.label])).toEqual([
       ['new', 'Claude Code 2'],
-      ['new', 'ChatGPT subscription 2'],
+      ['new', 'Codex 2'],
       ['new', 'Antigravity 2'],
-      ['new', 'Cursor'],
-      ['new', 'Grok'],
+      ['new', 'Grok Build'],
       ['new', 'Custom command'],
       ['registry', 'More ACP agents…'],
       ['new', 'Claude Code (API key)'],
@@ -374,19 +371,14 @@ describe('Add provider choices', () => {
     expect(label(named('Work'))).toBe('Antigravity 2')
   })
 
-  it('offers ChatGPT subscription managed or on the user’s Codex CLI, and the CLI again as another account once theirs is added', () => {
+  it('offers Codex managed or on the user’s own Codex setup, the same two once an entry is added', () => {
     const managed = snapshot({ instanceId: 'codex:work', driver: 'codex', displayName: 'Work', config: { home: 'private', args: [], env: {}, setup: 'managed' } })
-    const another = snapshot({ instanceId: 'codex:work', driver: 'codex', displayName: 'Work', config: { home: 'private', args: [], env: {}, setup: 'existing' } })
     const pick = (snapshots: Parameters<typeof addChoices>[0]) => addChoices(snapshots, []).find((choice) => choice.key === 'new:codex')
-    // The first entry on the CLI is the user's own setup; any further one is another account.
-    expect(pick([claude])).toMatchObject({ label: 'ChatGPT subscription', setups: ['managed', 'existing'] })
-    expect(pick([claude])).not.toHaveProperty('ownSetup')
+    // Whether the user's own setup is already added is the computer's answer (`AddPreview.addedAs`), not the list's.
+    expect(pick([claude])).toMatchObject({ label: 'Codex', setups: ['managed', 'existing'] })
     expect(pick([claude])).not.toHaveProperty('another')
-    expect(pick([claude, codex])).toMatchObject({ label: 'ChatGPT subscription 2', setups: ['managed', 'existing'], ownSetup: true, another: true })
-    expect(pick([claude, managed])).toMatchObject({ label: 'ChatGPT subscription 2', setups: ['managed', 'existing'], another: true })
-    expect(pick([claude, managed])).not.toHaveProperty('ownSetup')
-    expect(pick([claude, codex, managed])).toMatchObject({ label: 'ChatGPT subscription 2', setups: ['managed', 'existing'], ownSetup: true })
-    expect(pick([claude, codex, another])).toMatchObject({ setups: ['managed', 'existing'], ownSetup: true })
+    expect(pick([claude, codex])).toMatchObject({ label: 'Codex 2', setups: ['managed', 'existing'], another: true })
+    expect(pick([claude, managed])).toMatchObject({ label: 'Codex 2', setups: ['managed', 'existing'], another: true })
   })
 
   it('always offers a Custom command, never as another account', () => {
@@ -400,10 +392,9 @@ describe('Add provider choices', () => {
     const choices = addChoices([codex], [])
     expect(choices.map((choice) => [choice.kind, choice.label])).toEqual([
       ['new', 'Claude Code'],
-      ['new', 'ChatGPT subscription 2'],
+      ['new', 'Codex 2'],
       ['new', 'Antigravity'],
-      ['new', 'Cursor'],
-      ['new', 'Grok'],
+      ['new', 'Grok Build'],
       ['new', 'OpenCode'],
       ['new', 'Custom command'],
       ['registry', 'More ACP agents…'],
@@ -435,7 +426,7 @@ describe('Add provider choices', () => {
       addOption('cursor')
     ])
     expect(choices.filter((choice) => choice.kind === 'api').map((choice) => choice.label)).toEqual(['openai'])
-    expect(choices.find((choice) => choice.key === 'new:cursor')).toMatchObject({ label: 'Cursor', group: 'Agents' })
+    expect(choices.find((choice) => choice.key === 'new:cursor')).toMatchObject({ label: 'Grok Build', group: 'Agents' })
   })
 
   it('offers an Anthropic API key as Claude Code on that key, never as a model API, and apart from the user’s own Claude Code', () => {
@@ -490,10 +481,10 @@ describe('Add provider choices', () => {
     expect(buttons(html)).toEqual(['Use a different executable', 'Add'])
   })
 
-  it('adds Cursor without an executable to find: it ships with Mousse', () => {
+  it('adds Grok Build without an executable to find: it ships with Mousse', () => {
     const choice = addChoices([claude, codex, antigravity], []).find((entry) => entry.key === 'new:cursor')
     const html = connect(choice)
-    expect(html).toContain('Cursor ships with Mousse. Sign in after adding.')
+    expect(html).toContain('Grok Build ships with Mousse. Sign in after adding.')
     expect(buttons(html)).toEqual(['Add'])
   })
 
@@ -521,7 +512,7 @@ describe('Add provider choices', () => {
       install: { state: 'not_installed', canInstall: true }, runs: { state: 'no', failure: 'not_on_path' }, binary: undefined
     })
     const html = connect({ ...addChoices([claude, codex], []).find((entry) => entry.key === 'new:antigravity')!, existing: notHere } as AddChoice)
-    expect(html).toContain('Not on this computer yet. Install it after adding.')
+    expect(html).toContain('Not on this computer yet. Mousse installs it after adding.')
     expect(html).not.toContain('aria-label="Antigravity executable path"')
     expect(buttons(html)).toEqual(['Choose an executable', 'Add'])
     // What the executable may be is one hover away.
@@ -648,15 +639,16 @@ describe('Cursor in the agent editor', () => {
 })
 
 describe('Agent editor for a managed ChatGPT entry', () => {
-  it('shows no executable, launch arguments or variables: the daemon refuses them', () => {
+  it('shows no executable or launch arguments, which the daemon refuses, and keeps the variables it takes', () => {
     const render = (setup: 'managed' | 'existing') => {
       const entry = snapshot({ instanceId: 'codex:work', driver: 'codex', config: { home: setup === 'managed' ? 'private' : 'default', args: [], env: {}, setup } })
       return renderToStaticMarkup(createElement(AgentEditor, { snapshot: entry, status: describeStatus(entry), actions, onSaveModelPrefs: noop, onRefreshModels: noop }))
     }
     const managed = render('managed')
     expect(managed).not.toContain('Launch arguments')
-    expect(managed).not.toContain('Variables')
     expect(managed).not.toContain('executable path')
+    // The entry's own variables reach a managed Codex too, except the ones that hold or move its sign-in.
+    expect(managed).toContain('Variables')
     const own = render('existing')
     expect(own).toContain('Launch arguments')
     expect(own).toContain('Variables')

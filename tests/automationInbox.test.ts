@@ -7,6 +7,7 @@ import { ScheduledJobStore } from '../src/mms/scheduled/ScheduledJobStore'
 import { ScheduledJobService } from '../src/mms/scheduled/ScheduledJobService'
 import { AutomationRuns } from '../src/mms/automations/AutomationRuns'
 import { AutomationDrafts } from '../src/mms/automations/AutomationDrafts'
+import { mergeRemoteInboxes } from '../src/mms/automations/remoteInbox'
 import { automationTools, type AutomationToolHost } from '../src/mms/run/mcp/appTools/automations'
 import type { AppToolHost } from '../src/mms/run/mcp/appTools/host'
 import type { ToolCallContext } from '../src/mms/run/mcp/appTools/types'
@@ -129,7 +130,7 @@ describe('the Needs you queue', () => {
     expect(runs.resolve(asked.id)).toBe(1)
     expect(runs.resolve(asked.id)).toBe(0)
     expect(resolvedRun(runs.get(asked.id)!)).toBe(true)
-    expect(runs.list().undo).toEqual({ runId: asked.id, jobName: 'Job j1' })
+    expect(runs.list().undo).toMatchObject({ runId: asked.id, jobName: 'Job j1', at: expect.any(String) })
     runs.resolve(failed.id)
     expect(runs.undo()).toBe(failed.id)
     expect(openForPerson(runs.get(failed.id)!)).toBe(true)
@@ -327,6 +328,7 @@ describe('the draft tool in an ordinary chat', () => {
       update: (id, patch) => scheduler.updateJob(id, patch),
       remove: (id) => scheduler.deleteJob(id),
       pause: (id, reason, until) => scheduler.pauseJob(id, reason, until),
+      resume: (id) => scheduler.resumeJob(id),
       projects: () => [{ id: 'p1', name: 'mousse' }],
       thread: (id) => threads.get(id),
       personCeiling: () => 'accept_edits',
@@ -343,7 +345,7 @@ describe('the draft tool in an ordinary chat', () => {
     context: 'Rerun checkout.spec 20× on main; report only failures, with the failing seed and log.'
   }
 
-  it('is offered to a person\'s chat, keeps what "this" meant and where it was made, and only that chat changes its draft', async () => {
+  it('is offered to a person\'s chat, keeps what "this" meant and where it was made, and no other chat saves over its draft', async () => {
     const service = drafts()
     const host: AutomationToolHost = {
       drafts: service,
@@ -353,17 +355,19 @@ describe('the draft tool in an ordinary chat', () => {
     }
     const list = automationTools({ automations: () => host } as unknown as AppToolHost)
     const save = list.find((tool) => tool.name === 'automation_draft_save')!
-    expect(save.listed!({ threadId: 'chat', readOnly: false, modeCeiling: 'default' } as never)).toBe(true)
-    expect(save.listed!({ threadId: 'run-thread', readOnly: false, modeCeiling: 'default' } as never)).toBe(false)
-    // The manager's other tools stay the manager's.
-    expect(list.find((tool) => tool.name === 'automation_list')!.listed!({ threadId: 'chat', readOnly: false, modeCeiling: 'default' } as never)).toBe(false)
+    expect(save.listed!({ threadId: 'chat', readOnly: false } as never)).toBe(true)
+    expect(save.listed!({ threadId: 'run-thread', readOnly: false } as never)).toBe(false)
+    // Since #2385 the chat's agent lists automations too; an automation's run thread still does not.
+    const automationList = list.find((tool) => tool.name === 'automation_list')!
+    expect(automationList.listed!({ threadId: 'chat', readOnly: false } as never)).toBe(true)
+    expect(automationList.listed!({ threadId: 'run-thread', readOnly: false } as never)).toBe(false)
 
     const result = JSON.parse((await save.handler(CHECK, ctx('chat'))).text) as { draftId: string; problems: string[] }
     expect(result.problems).toEqual([])
     const contract = service.list().find((entry) => entry.id === result.draftId)!
     expect(contract).toMatchObject({ draft: true, context: CHECK.context, createdFrom: { threadId: 'chat' } })
     expect(runs.meta(result.draftId)).toEqual({ originThreadId: 'chat', context: CHECK.context })
-    // Another chat cannot change it.
+    // Another chat cannot save over it.
     expect((await save.handler({ ...CHECK, draftId: result.draftId }, ctx('other-chat'))).isError).toBe(true)
     // Turn on keeps where it came from; its runs never post into that chat (a new thread each run).
     const job = service.turnOn(result.draftId)
@@ -382,13 +386,37 @@ describe('the draft tool in an ordinary chat', () => {
       runs: { liveRunFor: (caller) => runs.liveRunFor(caller), report: (caller, level, summary) => runs.report(caller, level, summary) }
     }
     const report = automationTools({ automations: () => host } as unknown as AppToolHost).find((tool) => tool.name === 'run_report')!
-    expect(report.listed!({ threadId: 'run-thread', readOnly: false, modeCeiling: 'default' } as never)).toBe(true)
-    expect(report.listed!({ threadId: 'chat', readOnly: false, modeCeiling: 'default' } as never)).toBe(false)
+    expect(report.listed!({ threadId: 'run-thread', readOnly: false } as never)).toBe(true)
+    expect(report.listed!({ threadId: 'chat', readOnly: false } as never)).toBe(false)
     const call = { caller: { threadId: 'run-thread', runId: 'engine-1' }, turn: { threadId: 'run-thread' }, toolCallId: 'c' } as unknown as ToolCallContext
     expect(JSON.parse((await report.handler({ level: 'look', summary: 'Two flaky tests' }, call)).text)).toMatchObject({ level: 'look' })
     expect(JSON.parse((await report.handler({ level: 'quiet', summary: 'Nothing new.', leftOff: 'Checked today.' }, call)).text)).toMatchObject({ leftOff: expect.stringContaining('not kept: only a bot scheduled run') })
     expect((await report.handler({ level: 'loud', summary: 'x' }, call)).isError).toBe(true)
     runs.finish({ jobId: 'j1', occurrenceKey: 'k1', failed: false })
     expect(report.available!({ threadId: 'run-thread', runId: 'engine-2' } as never)).toMatch(/Only an automation/)
+  })
+})
+
+describe('the window’s inbox of several computers', () => {
+  it('offers the newest Resolve of any computer by when it was made, even when its run is older than the runs listed', () => {
+    const job = 'j-old'
+    const old = runs.finish({ jobId: job, jobName: 'Old', occurrenceKey: 'k-old', failed: true })
+    runs.resolve(old.id)
+    const local = runs.list()
+    // This computer's list no longer carries the run (older than the newest it lists).
+    const capped = { ...local, runs: local.runs.filter((run) => run.id !== old.id) }
+    const earlier = new Date(Date.parse(local.undo!.at!) - 60_000).toISOString()
+    const remoteRun = { id: 'nod_x:run_r', jobId: 'nod_x:j', jobName: 'There', number: 1, startedAt: earlier, state: 'done' as const, usage: [], items: [{ id: 'i', runId: 'nod_x:run_r', kind: 'failed' as const, assignee: { kind: 'person' as const }, createdAt: earlier, resolvedAt: earlier, resolvedBy: 'person' as const }] }
+    const remote = { ...local, runs: [remoteRun], tuning: [], meta: [], undo: { runId: remoteRun.id, jobName: 'There', at: earlier } }
+    expect(mergeRemoteInboxes(capped, [{ inbox: remote }]).undo?.runId).toBe(old.id)
+    // A Resolve made there later is offered instead.
+    const later = new Date(Date.parse(local.undo!.at!) + 60_000).toISOString()
+    expect(mergeRemoteInboxes(capped, [{ inbox: { ...remote, undo: { ...remote.undo, at: later } } }]).undo?.runId).toBe(remoteRun.id)
+    // Undo of a Resolve that is no longer the newest undoes nothing.
+    const newer = runs.finish({ jobId: job, jobName: 'Old', occurrenceKey: 'k-new', failed: true })
+    runs.resolve(newer.id)
+    expect(runs.undo({ runId: old.id })).toBeUndefined()
+    expect(openForPerson(runs.get(newer.id)!)).toBe(false)
+    expect(runs.undo({ runId: newer.id })).toBe(newer.id)
   })
 })

@@ -11,7 +11,10 @@ import { codeBlockPre } from "./code-block";
 import { classifyLink, inlineCodeFileHref, routeLink, safeMarkdownUrl } from "../../../utils/chatLinks";
 import { LinkLabel, threadLinkLabel } from "./link-label-view";
 import { ThreadChip } from "../../../components/ThreadChip";
+import { BotTag } from "../../../components/bots/BotTag";
+import { useFileLinkMenu } from "../../../components/FileLinkMenu";
 import { THREAD_LINK_PREFIX } from "../../../../shared/threadLink";
+import { BOT_LINK_PREFIX } from "../../../../shared/botLink";
 import { copyMathAsTex } from "../../../markdown/math/copyMathAsTex";
 import {
   hideUnclosedMathFence,
@@ -41,15 +44,17 @@ function collapseLooseListGaps(text: string): string {
 /** Preserve fenced code exactly while normalizing prose and list whitespace. */
 const MOUSSE_FILE_MARKER = "/__mousse_file_open__?";
 const MOUSSE_THREAD_MARKER = "/__mousse_thread__/";
+const MOUSSE_BOT_MARKER = "/__mousse_bot__/";
 const LOCAL_FILE_MARKER = "/__mousse_local_file__?";
 
 /**
- * The address a link's marker stands for: `mousse-file:` or `mousse://thread/` (see `normalizeMarkdown`), or a local
- * file link as written (see `markFileLinks`).
+ * The address a link's marker stands for: `mousse-file:`, `mousse://thread/` or `mousse://bot/` (see
+ * `normalizeMarkdown`), or a local file link as written (see `markFileLinks`).
  */
 export function restoreMousseHref(href: string): string {
   if (href.startsWith(MOUSSE_FILE_MARKER)) return `mousse-file://open?${href.slice(MOUSSE_FILE_MARKER.length)}`;
   if (href.startsWith(MOUSSE_THREAD_MARKER)) return `${THREAD_LINK_PREFIX}${href.slice(MOUSSE_THREAD_MARKER.length)}`;
+  if (href.startsWith(MOUSSE_BOT_MARKER)) return `${BOT_LINK_PREFIX}${href.slice(MOUSSE_BOT_MARKER.length)}`;
   if (href.startsWith(LOCAL_FILE_MARKER)) {
     try {
       return decodeURIComponent(href.slice(LOCAL_FILE_MARKER.length));
@@ -81,6 +86,18 @@ function linkThreadAddresses(text: string): string {
       const link = `[${THREAD_LINK_PREFIX}${id}](${MOUSSE_THREAD_MARKER}${id})`;
       return before === "<" && after === ">" ? link : `${before ?? ""}${link}${after ?? ""}`;
     }))
+    .join("");
+}
+
+/**
+ * A bot tag's target (`[@Coxy](mousse://bot/<id>)`, shared/botLink.ts) becomes the bot's marker, which the anchor
+ * restores, as a thread's does. Inline code is left as written.
+ */
+function linkBotTags(text: string): string {
+  if (!/mousse:\/\/bot\//i.test(text)) return text;
+  return text
+    .split(/(`[^`\n]*`)/g)
+    .map((piece, index) => index % 2 === 1 ? piece : piece.replace(/\]\(\s*mousse:\/\/bot\//gi, `](${MOUSSE_BOT_MARKER}`))
     .join("");
 }
 
@@ -166,7 +183,7 @@ export function normalizeMarkdown(text: string): string {
       // Streamdown rejects custom schemes before its component/urlTransform
       // hooks run. A same-origin marker survives sanitation and is restored by
       // the anchor renderer; fenced examples remain byte-identical.
-      const protectedLinks = linkThreadAddresses(part.replace(/mousse-file:\/\/open\?/gi, MOUSSE_FILE_MARKER));
+      const protectedLinks = linkBotTags(linkThreadAddresses(part.replace(/mousse-file:\/\/open\?/gi, MOUSSE_FILE_MARKER)));
       return collapseLooseListGaps(fixNumberedListBreaks(keepLiteralBackslashes(protectedLinks))).replace(
         /\n{3,}/g,
         "\n\n",
@@ -389,6 +406,50 @@ function renderInlineCode(children: ReactNode, props: ComponentProps<"code">): R
   );
 }
 
+/** A link to a file: a click opens it in Files; a right-click offers Show in folder and Copy path. */
+function FileLinkAnchor({ href, path, children, ...props }: ComponentProps<"a"> & { href: string; path: string }) {
+  const { bind, menu } = useFileLinkMenu(path);
+  return (
+    <>
+      <a
+        {...props}
+        {...bind}
+        href={href}
+        onClick={(event) => { event.preventDefault(); routeLink(href); }}
+        className="an-md-link"
+      >
+        <LinkLabel href={href}>{children}</LinkLabel>
+      </a>
+      {menu}
+    </>
+  );
+}
+
+function renderMarkdownLink({ href, children, ...props }: ComponentProps<"a">, threadChip = true) {
+  if (!href) return <span>{children}</span>;
+  const routedHref = restoreMousseHref(href);
+  const route = classifyLink(routedHref);
+  if (route.kind === "reject") return <span>{children}</span>;
+  // A thread link is a chip with the thread's title (or the link's own text) and its live status.
+  if (threadChip && route.kind === "thread") return <ThreadChip threadId={route.threadId} label={threadLinkLabel(routedHref, children)} />;
+  // A tagged bot is its face and name, which open its chat.
+  if (route.kind === "bot" && !route.messageId) return <BotTag botId={route.botId}>{children}</BotTag>;
+  // A file link also offers Show in folder and Copy path on right-click.
+  if (route.kind === "file" || route.kind === "relative-file") {
+    return <FileLinkAnchor {...props} href={routedHref} path={route.path}>{children}</FileLinkAnchor>;
+  }
+  return (
+    <a
+      {...props}
+      href={routedHref}
+      onClick={(event) => { event.preventDefault(); routeLink(routedHref); }}
+      className="an-md-link"
+    >
+      <LinkLabel href={routedHref}>{children}</LinkLabel>
+    </a>
+  );
+}
+
 // Hoisted to module scope on purpose: defining these inline per render
 // gives every Markdown a brand-new `components` identity, which forces
 // Streamdown to reconcile + re-run shiki highlighting for ALL code blocks
@@ -447,24 +508,7 @@ const markdownComponents: Components = {
       {children}
     </strong>
   ),
-  a: ({ href, children, ...props }) => {
-    if (!href) return <span>{children}</span>;
-    const routedHref = restoreMousseHref(href);
-    const route = classifyLink(routedHref);
-    if (route.kind === "reject") return <span>{children}</span>;
-    // A thread link is a chip with the thread's title (or the link's own text) and its live status.
-    if (route.kind === "thread") return <ThreadChip threadId={route.threadId} label={threadLinkLabel(routedHref, children)} />;
-    return (
-      <a
-        {...props}
-        href={routedHref}
-        onClick={(event) => { event.preventDefault(); routeLink(routedHref); }}
-        className="an-md-link"
-      >
-        <LinkLabel href={routedHref}>{children}</LinkLabel>
-      </a>
-    );
-  },
+  a: (props) => renderMarkdownLink(props),
   blockquote: ({ children, ...props }) => {
     const alert = splitAlert(children);
     if (alert) {
@@ -496,23 +540,69 @@ const markdownComponents: Components = {
   img: (props) => <MessageImage {...props} />,
   // A table has no frame or header fill: a hairline under each row, the first and last columns
   // flush with the prose.
-  table: ({ children, ...props }) => (
-    <div className="an-md-table-wrap overflow-x-auto">
-      <table className="an-md-table" {...props}>
-        {children}
-      </table>
-    </div>
-  ),
+  table: ({ children, ...props }) => <MarkdownTable {...props}>{children}</MarkdownTable>,
   th: ({ children, ...props }) => (
     <th className="an-md-th" {...props}>
       {children}
     </th>
   ),
   td: ({ children, ...props }) => (
-    <td className="an-md-td" {...props}>
+    <td className={`an-md-td${cellWidthClass(textLength(children))}`} {...props}>
       {children}
     </td>
   ),
+};
+
+/** A short cell (a name, a status, a number) stays on one line; a cell with long text keeps a readable width. Neither
+ *  shrinks to a word per line when the table is too wide for the reply. */
+const SHORT_CELL_CHARS = 24;
+const LONG_CELL_CHARS = 40;
+
+function cellWidthClass(length: number): string {
+  if (length > LONG_CELL_CHARS) return " an-md-td-long";
+  return length <= SHORT_CELL_CHARS ? " an-md-td-short" : "";
+}
+
+function textLength(node: ReactNode): number {
+  if (typeof node === "string" || typeof node === "number") return String(node).length;
+  if (Array.isArray(node)) return node.reduce((sum: number, child: ReactNode) => sum + textLength(child), 0);
+  if (isValidElement<{ children?: ReactNode }>(node)) return textLength(node.props.children);
+  return 0;
+}
+
+/** Scrolls sideways when its columns can't fit, and marks which edge has more to see so that edge fades out. */
+function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = wrap.current;
+    if (!box) return;
+    const mark = () => {
+      const hidden = box.scrollWidth - box.clientWidth;
+      box.toggleAttribute("data-more-left", hidden > 1 && box.scrollLeft > 1);
+      box.toggleAttribute("data-more-right", hidden > 1 && box.scrollLeft < hidden - 1);
+    };
+    mark();
+    box.addEventListener("scroll", mark, { passive: true });
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(mark);
+    sizes?.observe(box);
+    if (box.firstElementChild) sizes?.observe(box.firstElementChild);
+    return () => {
+      box.removeEventListener("scroll", mark);
+      sizes?.disconnect();
+    };
+  }, []);
+  return (
+    <div ref={wrap} className="an-md-table-wrap overflow-x-auto">
+      <table className="an-md-table" {...props}>
+        {children}
+      </table>
+    </div>
+  );
+}
+
+/** Assigned tasks open thread links on click without looking them up on render. */
+export const markdownWithPlainThreadLinks: Partial<Components> = {
+  a: (props) => renderMarkdownLink(props, false),
 };
 
 // Inline math arrives as inline code tagged by remarkMousseMath.
@@ -723,8 +813,16 @@ function setupFor(images: MarkdownImages | undefined, override: Partial<Componen
   return made;
 }
 
-export const Markdown = memo(function Markdown({ content, className, streaming = false, revealWords = false, images, components }: MarkdownProps) {
+/**
+ * Blank lines before the first text, which draw nothing. A reply can stream in with some and be saved without them, so
+ * they are dropped either way: otherwise every block of the finished reply would sit one place later than while it
+ * streamed, and all of them would be parsed and drawn again as the turn ends.
+ */
+const LEADING_BLANK_LINES = /^(?:[ \t]*\r?\n)+/;
+
+export const Markdown = memo(function Markdown({ content: written, className, streaming = false, revealWords = false, images, components }: MarkdownProps) {
   countRender("Markdown");
+  const content = written.replace(LEADING_BLANK_LINES, "");
   const renderMath = useRenderMath();
   const math = renderMath && mayContainMath(content);
   const ruled = setupFor(images, components);

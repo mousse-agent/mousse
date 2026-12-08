@@ -1,10 +1,11 @@
 import { AppError } from '../../shared/errors'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
-import { NET_ERRORS, NetError } from '../../shared/net'
+import { isId, NET_ERRORS, NetError, type NodeId } from '../../shared/net'
 import type { AccessPresetFields } from '../../shared/net/accessPresets'
-import { isAgentReach } from '../../shared/net/local'
+import { isAgentReach, isBotLevel } from '../../shared/net/local'
 import { isPermissionMode } from '../../shared/permissionMode'
 import {
+  DIRECT_ADDRESS_MAX,
   isNetEngineWay,
   NET_ENGINE_LOCAL_METHODS,
   NET_ENGINE_WAYS,
@@ -18,6 +19,7 @@ import type { SshRemote } from './ssh/remote'
 const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.invite.cancel': ['invitation'],
   'netEngine.approve': ['request'],
+  'netEngine.phoneBots.set': ['node'],
   'netEngine.join': ['ticket'],
   'netEngine.join.code': ['invitation', 'code'],
   'netEngine.retry': ['node'],
@@ -47,7 +49,12 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.access.ask': ['node'],
   'netEngine.access.cancel': ['node'],
   'netEngine.access.answer': ['node', 'request'],
-  'netEngine.access.let': ['node']
+  'netEngine.access.let': ['node'],
+  'netEngine.versionNotice.claim': ['node'],
+  'netEngine.invite.code': ['invitation'],
+  'netEngine.join.direct': ['address', 'code'],
+  'netEngine.join.direct.cancel': ['join'],
+  'netEngine.join.direct.dismiss': ['join']
 }
 
 const text = (value: unknown): string | undefined =>
@@ -60,9 +67,10 @@ const strings = (value: unknown): value is string[] =>
 function accessFields(value: unknown): value is AccessPresetFields {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const fields = value as Record<string, unknown>
-  const keys: Array<keyof AccessPresetFields> = ['work', 'terminal', 'editor', 'maxPermissionMode', 'agentReach']
+  const keys: Array<keyof AccessPresetFields> = ['work', 'terminal', 'editor', 'maxPermissionMode', 'agentReach', 'bots']
   return (
     Object.keys(fields).every((key) => (keys as string[]).includes(key)) &&
+    isBotLevel(fields.bots) &&
     typeof fields.work === 'boolean' &&
     typeof fields.terminal === 'boolean' &&
     typeof fields.editor === 'boolean' &&
@@ -94,7 +102,7 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     if (typeof fields[field] !== 'string' || !fields[field])
       throw new DomainRpcError('bad_request', `${method} needs ${field}`)
   if (
-    (method === 'netEngine.approve' || method === 'netEngine.removeEverywhere.answer') &&
+    (method === 'netEngine.approve' || method === 'netEngine.removeEverywhere.answer' || method === 'netEngine.phoneBots.set') &&
     typeof fields.yes !== 'boolean'
   )
     throw new DomainRpcError('bad_request', `${method} needs yes`)
@@ -118,8 +126,16 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     throw new DomainRpcError('bad_request', `${method} needs start`)
   if (method === 'netEngine.workOnThreads' && typeof fields.enabled !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs enabled`)
-  if (method === 'netEngine.invite' && fields.kind !== undefined && fields.kind !== 'link')
-    throw new DomainRpcError('bad_request', `${method} takes kind "link" or none`)
+  if (method === 'netEngine.invite' && fields.kind !== undefined && fields.kind !== 'link' && fields.kind !== 'direct')
+    throw new DomainRpcError('bad_request', `${method} takes kind "link", "direct" or none`)
+  // Pair with IP: one way, the local network or the tailnet; the level is picked in Allow.
+  if (method === 'netEngine.invite' && fields.kind === 'direct' && fields.way !== 'lan' && fields.way !== 'tailnet')
+    throw new DomainRpcError('bad_request', `${method} with kind "direct" takes way "lan" or "tailnet"`)
+  if (
+    method === 'netEngine.join.direct' &&
+    (String(fields.address).length > DIRECT_ADDRESS_MAX || String(fields.code).length > 64)
+  )
+    throw new DomainRpcError('bad_request', `${method}: address or code too long`)
   if (method === 'netEngine.invite' && fields.way !== undefined && !isNetEngineWay(fields.way))
     throw new DomainRpcError('bad_request', `${method} takes way as one of ${NET_ENGINE_WAYS.join(', ')}`)
   if (method === 'netEngine.invite' && fields.access !== undefined && (fields.kind !== 'link' || !accessFields(fields.access)))
@@ -154,6 +170,14 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     fields.arrival !== 'link'
   )
     throw new DomainRpcError('bad_request', `${method} takes arrival "scan" or "link"`)
+  if (
+    (method === 'netEngine.join' ||
+      method === 'netEngine.join.check' ||
+      method === 'netEngine.join.probe') &&
+    fields.confirmed !== undefined &&
+    (fields.arrival !== 'link' || typeof fields.confirmed !== 'string' || !/^[0-9a-f]{16}$/i.test(fields.confirmed.replace(/[\s-]/g, '')))
+  )
+    throw new DomainRpcError('bad_request', `${method} takes confirmed as a short device id, with arrival "link"`)
   if (method === 'netEngine.routes.config') reach(fields)
   if (method === 'netEngine.relay.rotate' && fields.cancel !== undefined && typeof fields.cancel !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} takes cancel as true or false`)
@@ -200,49 +224,66 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.invite': {
               await engine.tellName()
+              // An invitation stays open after the window that made it closes, until it is used, expires or is
+              // revoked: Active invites lists it (without its link or code) and offers Copy and Revoke.
+              if (p.kind === 'direct') return await engine.pairing().inviteDirect(p.way)
               await engine.leakBeforeInvite()
-              const invite = await engine
+              return await engine
                 .pairing()
                 .invite(engine.ownName(), p.kind === 'link' ? 'link' : undefined, p.way, p.access)
-              // The window that showed the code closed, or switched profile: its invitation ends (§8).
-              context.connection?.lifetime?.addEventListener(
-                'abort',
-                () => void engine.cancelInvite(invite.invitation),
-                { once: true }
-              )
-              return invite
             }
             case 'netEngine.invite.cancel':
+              // Revoke: Cancel in a dialog, or Revoke in Active invites.
               await engine.pairing().cancelInvite(p.invitation)
               return engine.status()
+            case 'netEngine.invite.code': {
+              // Copy, for this computer's windows only: an open link's text, or a Pair with IP code (never in the
+              // status). `code` is null when there is none to give.
+              const share = engine.pairing().inviteShare(p.invitation)
+              return { code: share.code ?? null, ...(share.uri ? { uri: share.uri } : {}) }
+            }
             case 'netEngine.approve':
               await engine.tellName()
               await engine.pairing().approve(p.request, p.yes, p.access)
+              return engine.status()
+            case 'netEngine.phoneBots.set':
+              engine.setPhoneBots(p.node, p.yes)
               return engine.status()
             case 'netEngine.join': {
               const row = await engine.join(
                 p.ticket,
                 p.share ?? [],
                 p.arrival === 'link' ? 'link' : undefined,
-                p.back !== false
+                p.back !== false,
+                p.confirmed
               )
               return { node: row.localId, status: engine.status() }
             }
             case 'netEngine.routes.available':
               return { ways: await engine.waysAvailable() }
             case 'netEngine.join.check':
-              return await engine.joinCheck(p.ticket, p.arrival === 'link' ? 'link' : 'scan')
+              return await engine.joinCheck(p.ticket, p.arrival === 'link' ? 'link' : 'scan', p.confirmed)
             case 'netEngine.join.probe':
               // A window that closes, or a newer check of the same link, cancels this one.
               return await engine.joinProbe(
                 p.ticket,
                 p.arrival === 'link' ? 'link' : 'scan',
-                context.connection?.lifetime
+                context.connection?.lifetime,
+                p.confirmed
               )
             case 'netEngine.join.probe.cancel':
               return { cancelled: await engine.cancelProbe(p.ticket) }
             case 'netEngine.join.code':
               await engine.pairing().submitCode(p.invitation, p.code)
+              return engine.status()
+            case 'netEngine.join.direct':
+              await engine.tellName()
+              return { join: engine.pairing().joinDirect(p.address, p.code) }
+            case 'netEngine.join.direct.cancel':
+              await engine.pairing().cancelDirect(p.join)
+              return engine.status()
+            case 'netEngine.join.direct.dismiss':
+              engine.pairing().dismissDirect(p.join)
               return engine.status()
             case 'netEngine.retry':
               await engine.retry(p.node)
@@ -344,6 +385,7 @@ export function registerNetEngineMethods(
               engine.dismissRelay(p.node, p.destination)
               return engine.status()
             case 'netEngine.access.ask':
+              engine.refuseCutOff(p.node)
               engine.access().ask(p.node)
               return engine.status()
             case 'netEngine.access.cancel':
@@ -353,8 +395,16 @@ export function registerNetEngineMethods(
               await engine.access().answer(p.node, p.request, p.yes, p.access)
               return engine.status()
             case 'netEngine.access.let':
+              engine.refuseCutOff(p.node)
               await engine.access().let(p.node, p.access)
               return engine.status()
+            case 'netEngine.keyNotice.dismiss':
+              engine.dismissKeyNotice()
+              return engine.status()
+            case 'netEngine.versionNotice.claim':
+              if (typeof p.since !== 'number' || !Number.isFinite(p.since))
+                throw new NetError('bad_request', 'since must be a number.')
+              return engine.claimVersionNotice(p.node, p.since)
           }
         } catch (error) {
           if (error instanceof NetError) {
@@ -399,6 +449,47 @@ export function registerNetEngineSshServe(
       const service = remote()
       if (!service) return { error: 'remote_not_running' }
       return service.serve((params as { request: unknown }).request)
+    }
+  })
+}
+
+/** The daemon method the app's main process calls for the browser session of another computer's tabs. */
+export const BROWSER_PROXY_METHOD = 'netEngine.browserProxy'
+
+/**
+ * `netEngine.browserProxy {node}`: the port and credentials of the proxy that carries the loopback connections of
+ * browser tabs showing a thread of `node` (`NetEngineService.browserProxy`). Local only, and never a routed call; it is
+ * not one of the renderer's methods (`NET_ENGINE_LOCAL_METHODS`), so only the main process, which answers Chromium's
+ * proxy sign-in, holds the credentials. Only a `gui` connection may call it.
+ */
+export function registerNetEngineBrowserProxy(
+  registry: DomainHandlerRegistry,
+  forProfile: (id: string) => NetEngineService | Promise<NetEngineService>
+): void {
+  registry.register({
+    method: BROWSER_PROXY_METHOD,
+    scope: 'profile',
+    capability: NET_LOCAL_CAPABILITY,
+    requiredCapabilities: [NET_LOCAL_CAPABILITY],
+    validate: (params) => {
+      const value = (params ?? {}) as { node?: unknown; profileId?: unknown }
+      if (typeof value !== 'object' || !isId('node', value.node))
+        throw new DomainRpcError('bad_request', 'netEngine.browserProxy needs node')
+      return { node: value.node }
+    },
+    async handle(context, params, binding) {
+      const connection = context.connection
+      // A Mousse window's main process only: never another computer, and never the command line, which holds the
+      // local capability too.
+      if (!connection || connection.bridgeCaller || connection.clientType !== 'gui')
+        throw new DomainRpcError('forbidden', 'Only a Mousse window may ask for a browser proxy.')
+      const engine = await forProfile(binding!.profileId)
+      try {
+        return await engine.browserProxy((params as { node: NodeId }).node)
+      } catch (error) {
+        if (error instanceof NetError) throw new DomainRpcError(error.code, error.message)
+        throw error
+      }
     }
   })
 }

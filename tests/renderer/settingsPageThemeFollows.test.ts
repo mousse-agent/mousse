@@ -107,4 +107,48 @@ describe('an open Settings page and a theme an agent changes', () => {
     expect(page().hasAttribute('data-mousse-guarded')).toBe(true)
     expect(page().hasAttribute('data-mousse-decision')).toBe(false)
   })
+
+  it('keeps Settings plain under a chat wallpaper, and draws it with its dim when placed on pages too', async () => {
+    const { previewWallpaperDim, resetWallpapersForTests, showWallpaperLayerForTests } = await import('../../src/renderer/lib/wallpaper')
+    const layer = { url: 'blob:wallpaper', base: 'rgb(16 20 24)', fit: 'cover', position: 'center', dim: 0.4, floor: 0, scrim: 0.4, opacity: 1 } as const
+    const backdrop = () => host.querySelector<HTMLElement>('[data-mousse="settings"]:not([hidden]) [data-mousse="wallpaper"]')
+    try {
+      // Chat only (every wallpaper saved before placement): Appearance and the guarded pages show the plain theme.
+      await act(async () => showWallpaperLayerForTests({ ...layer, placement: 'chat' }))
+      expect(backdrop()).toBeNull()
+      await act(async () => { window.dispatchEvent(new CustomEvent('mousse:settings-section', { detail: 'agents' })) })
+      expect(backdrop()).toBeNull()
+
+      // Placed on pages too: the same layer, with its dim, on a guarded page.
+      await act(async () => showWallpaperLayerForTests({ ...layer, placement: 'chat-and-pages' }))
+      expect(backdrop()?.style.backgroundImage).toContain('40%')
+      await act(async () => previewWallpaperDim(70))
+      expect(backdrop()?.style.backgroundImage).toContain('70%')
+    } finally {
+      await act(async () => resetWallpapersForTests())
+    }
+  })
+
+  it('previews the chat-only wallpaper over Settings while the dim slider is dragged, and puts Settings back after', async () => {
+    const { resetWallpapersForTests, showWallpaperLayerForTests } = await import('../../src/renderer/lib/wallpaper')
+    const wallpaper = { id: 'a'.repeat(64), type: 'image/webp', width: 10, height: 10, fit: 'cover', position: 'center', dim: 40, placement: 'chat' } as const
+    const preview = () => host.querySelector<HTMLElement>('[data-mousse="settings"]:not([hidden]) .wallpaper-preview')
+    try {
+      await elsewhere({ appearance: { userThemes: [{ id: 'user-w', name: 'W', base: 'dark', accent: '', colors: {}, css: '', wallpaper }], userTheme: 'user-w' } } as MousseSettingsUpdate)
+      await act(async () => showWallpaperLayerForTests({ url: 'blob:wallpaper', base: 'rgb(16 20 24)', fit: 'cover', position: 'center', placement: 'chat', dim: 0.4, floor: 0, scrim: 0.4, opacity: 0.55 }))
+      const slider = host.querySelector<HTMLInputElement>('#wallpaper-dim')!
+      expect(preview()).toBeNull()
+      await act(async () => { slider.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })) })
+      expect(document.documentElement.hasAttribute('data-settings-peek')).toBe(true)
+      // Solid even under acrylic (the layer's opacity is below 1): the image and scrim on the theme's colour.
+      expect(preview()?.style.backgroundColor).toBe('rgb(16, 20, 24)')
+      expect(preview()?.style.opacity).toBe('')
+      expect(preview()?.style.backgroundImage).toContain('blob:wallpaper')
+      await act(async () => { window.dispatchEvent(new MouseEvent('pointerup')) })
+      expect(document.documentElement.hasAttribute('data-settings-peek')).toBe(false)
+      expect(preview()).toBeNull()
+    } finally {
+      await act(async () => resetWallpapersForTests())
+    }
+  })
 })

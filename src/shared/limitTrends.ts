@@ -22,7 +22,27 @@ export interface LimitTrend {
   windows: LimitTrendWindow[]
 }
 
-export interface LimitTrendsResponse { trends: LimitTrend[] }
+export interface LimitTrendsResponse {
+  trends: LimitTrend[]
+  /**
+   * The providers whose sign-ins each have their own trend here (`accountTrendProviders`), by the answering computer's
+   * own sign-ins: their provider-wide trend is not charted beside them. Another computer's page reads it from this.
+   */
+  accounts?: string[]
+}
+
+/**
+ * The providers among `providers` whose sign-ins each have their own trend in `trends` (`provider#account`, or one of
+ * its model groups, `provider#account#group`). A provider-wide trend `provider` from before is left out beside them.
+ */
+export function accountTrendProviders(
+  trends: ReadonlyArray<Pick<LimitTrend, 'id'>>,
+  providers: ReadonlyArray<{ id: string; accounts?: ReadonlyArray<{ id: string }> }>
+): string[] {
+  return providers
+    .filter((provider) => provider.accounts?.some((account) => trends.some((trend) => trend.id === `${provider.id}#${account.id}` || trend.id.startsWith(`${provider.id}#${account.id}#`))))
+    .map((provider) => provider.id)
+}
 
 /** How long each window lasts, for its even-pace line. */
 export const LIMIT_WINDOW_MS: Record<LimitTrendWindowId, number> = {

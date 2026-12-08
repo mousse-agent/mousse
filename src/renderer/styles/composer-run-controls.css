@@ -296,6 +296,15 @@
   color: var(--text-primary);
 }
 
+.composer-icon-btn.composer-permission-chip:disabled {
+  opacity: 1;
+}
+
+/* A mode the thread's computer is still applying: the picked mode, dimmed until that computer answers. */
+.composer-icon-btn.composer-permission-chip[aria-busy='true'] {
+  opacity: 0.5;
+}
+
 .composer-permission-chip:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
@@ -305,7 +314,7 @@
    which also takes the neutral fill. No mode takes a colour of its own. */
 .composer-mode-menu.composer-permission-menu {
   width: min(340px, calc(100vw - 16px));
-  max-height: calc(100vh - 16px);
+  max-height: var(--floating-max-height, calc(100vh - 16px));
 }
 
 .composer-permission-modes {

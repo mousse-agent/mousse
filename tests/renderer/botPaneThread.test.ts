@@ -9,6 +9,8 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotHoverCard } from '../../src/renderer/components/bots/BotHoverCard'
+import { AppTooltip } from '../../src/renderer/components/AppTooltip'
+import { ChatsSidebar } from '../../src/renderer/components/chats/ChatsSidebar'
 import { BotThreadHeader } from '../../src/renderer/components/bots/BotThreadHeader'
 import { botRowLine } from '../../src/renderer/components/bots/botChatShape'
 import { ThreadStartedByBar } from '../../src/renderer/components/ThreadStartedByBar'
@@ -59,7 +61,7 @@ describe('a bot\'s thread in the bot\'s chat pane', () => {
     vi.useRealTimers()
   })
 
-  it('opens there with the sidebar still on Chats and no thread path for the title bar; leaving Chats ends it', async () => {
+  it('opens there with the sidebar still on Chats and no thread path for the title bar; a tab click keeps it, leaving the Chats workspace ends it', async () => {
     act(() => root.render(createElement(ShownProbe)))
     await act(async () => { await openBotThread('b1', 'sfr') })
     expect(select).toHaveBeenCalledWith('sfr')
@@ -71,8 +73,11 @@ describe('a bot\'s thread in the bot\'s chat pane', () => {
     act(() => useAppStore.setState({ activeThreadId: 'sfr', openingThreadId: null }))
     expect(host.textContent).toBe('b1:sfr')
     expect(useAppStore.getState().sidebarMode).toBe('chats')
-    // A tab click away from Chats ends it.
+    // A tab click away from Chats only shows the thread lists: the pane keeps the thread.
     act(() => useAppStore.getState().setThreadsSidebarView('projects'))
+    expect(host.textContent).toBe('b1:sfr')
+    // Opening a thread from those lists leaves the Chats workspace and ends it.
+    act(() => useAppStore.getState().setSidebarMode('projects'))
     expect(useChatsStore.getState().botThread).toBeNull()
     expect(host.textContent).toBe('none')
   })
@@ -161,5 +166,22 @@ describe('a bot\'s hover card in the Chats sidebar', () => {
     act(() => root.render(createElement(BotHoverCard, { bot: free }, createElement('button', { className: 'bot-row' }, 'alpha'))))
     await rest(host.querySelector('.bot-row')!)
     expect(card()).toBeNull()
+  })
+
+  it('opens only the rich card from the named bot button and keeps the pin hint separate', async () => {
+    act(() => root.render([createElement(ChatsSidebar, { key: 'sidebar' }), createElement(AppTooltip, { key: 'tooltip' })]))
+    const row = host.querySelector<HTMLButtonElement>('button[aria-label="Message alpha"]')!
+    act(() => row.focus())
+    expect(document.activeElement).toBe(row)
+    await rest(row)
+    await act(async () => { vi.advanceTimersByTime(1000) })
+    expect(card()?.getAttribute('aria-label')).toBe('What alpha is working on')
+    expect(document.querySelector('[role="tooltip"]')).toBeNull()
+
+    const pin = host.querySelector('button[aria-label="Pin alpha"]')!
+    await rest(pin)
+    await act(async () => { vi.advanceTimersByTime(1000) })
+    expect(card()).toBeNull()
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Pin')
   })
 })

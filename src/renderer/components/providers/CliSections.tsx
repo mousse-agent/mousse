@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { updateAvailableDetail, type InstanceSnapshot, type StatusDescription } from '../../../shared/harness/status'
+import { accountEmail, INSTALL_OWNER_LABELS, rollbackRunnable, updateAvailableDetail, type InstallOwner, type InstanceSnapshot, type RollbackOffer, type StatusDescription, type UpdateAffordance } from '../../../shared/harness/status'
 import type { InstanceConfigPatch, ProviderOperationEvent, RemoveInstallResult, TelemetrySetting } from '../../../shared/harness/types'
 import { Select } from '../ui/Select'
 import { FloatingPortal, useFloatingPosition } from '../../lib/floatingLayer'
 import { Download, Gauge, Logout, Plus, RotateCcw, X } from '../../lib/icons'
 import { SettingsRow } from '../settings/SettingsRow'
 import { BrowseButton, CommandBox, FieldWithAction, RefreshButton, StatusLine, useAsyncAction } from './parts'
+import { HiddenEmail } from '../ui/HiddenEmail'
 import {
   DRIVER_INFO,
   binaryOverrideOf,
@@ -32,14 +33,17 @@ export interface InstanceActions {
   install: () => Promise<void>
   cancelInstall: (operationId: string) => Promise<void>
   update: () => Promise<void>
+  /**
+   * Roll back to `version`, the earlier one Mousse's own install kept (the snapshot's `rollback`). Resolves once it
+   * ended; rejects with the reason when it failed.
+   */
+  rollback?: (version: string) => Promise<void>
   /** Starts the sign-in; its prompts open the sign-in dialog. */
   signIn: () => Promise<void>
   /** The user copied the sign-in command to run elsewhere: the page checks again by itself for a while. */
   signInElsewhere?: () => void
   signOut: () => Promise<void>
   recheck: () => Promise<void>
-  /** Runs this version anyway, though it has a known problem (this program only). */
-  allowKnownProblem: (version: string) => Promise<void>
   configure: (patch: InstanceConfigPatch) => Promise<void>
   /** Deletes the files Mousse downloaded for it; other entries using them block it unless `force`. */
   removeInstall: (force: boolean) => Promise<RemoveInstallResult>
@@ -150,13 +154,6 @@ export function SetupRow({
         break
     }
   }
-  // A version with a known problem: running it anyway is the user's call, next to any update.
-  const problem = snapshot.compatibility.knownProblem
-  const version = snapshot.binary?.version
-  const allow = snapshot.compatibility.state === 'known_broken' && problem && !problem.allowed && version && !installing
-    ? button('allow', `Run anyway with ${version}`, () => actions.allowKnownProblem(version))
-    : null
-
   // Checking again is always at hand once a check has finished (a terminal sign-in, an install elsewhere).
   const recheck = !checking && !installing && (
     <RefreshButton label="Check again" busy={busy === 'recheck'} disabled={!idle} onClick={() => void run('recheck', actions.recheck)} />
@@ -164,7 +161,10 @@ export function SetupRow({
 
   const { auth } = snapshot
   const account = auth.state === 'signed_in' || auth.state === 'expired'
-  const accountLine = account ? [auth.account?.label, auth.methodLabel].filter(Boolean).join(' \u00b7 ') : ''
+  // An email shows hidden beside the badge until clicked; any other account name stays in the tooltip.
+  const label = account ? auth.account?.label?.trim() : undefined
+  const email = accountEmail(label)
+  const accountLine = account ? [email ? undefined : label, auth.methodLabel].filter(Boolean).join(' \u00b7 ') : ''
   const usage = account && auth.state === 'signed_in' && onOpenUsage && (
     <button type="button" className="settings-btn" data-testid="prov-account-usage" onClick={onOpenUsage}>
       <Gauge size={14} />
@@ -183,20 +183,25 @@ export function SetupRow({
       <SettingsRow
         title="Status"
         anchor="providers-status"
-        description={withError(progress ?? <StatusLine status={updateRow ? withoutUpdateDetail(status, snapshot) : status} title={accountLine || undefined} />, error)}
+        description={withError(progress ?? <StatusLine status={updateRow ? withoutUpdateDetail(status, snapshot) : status} title={accountLine || undefined} account={email && <HiddenEmail key={email} email={email} />} />, error)}
         control={
           <>
             {usage}
             {signOut}
             {recheck}
             {control}
-            {allow}
           </>
         }
       >
         {below}
       </SettingsRow>
       {snapshot.settingsNotice && <OlderSettingsRow notice={snapshot.settingsNotice} actions={actions} />}
+      {snapshot.toolControlReason && (
+        <SettingsRow
+          title="Permissions"
+          description={<span className="prov-warning-text" title={snapshot.toolControlReason} data-testid="prov-tool-control">Full access only</span>}
+        />
+      )}
     </>
   )
 }
@@ -220,6 +225,19 @@ function OlderSettingsRow({ notice, actions }: { notice: NonNullable<InstanceSna
   )
 }
 
+/** The card's line above the command: who installed this copy, and what Mousse can do about it. */
+export function updateNote(update: UpdateAffordance): string {
+  if (update.kind === 'one_click') return 'Mousse updates it the way it was installed.'
+  const owner = update.owner ? INSTALL_OWNER_LABELS[update.owner] : undefined
+  const installed = owner ? `Installed with ${owner}. ` : ''
+  if (update.kind === 'advisory')
+    return `${installed}${update.manual ? 'Needs administrator rights. Run it yourself in a terminal:' : 'Mousse runs this, or run it yourself in a terminal:'}`
+  if (update.owner === 'nix') return 'Installed with Nix. Update it in your Nix configuration.'
+  if (update.owner === 'mise') return 'Installed with mise. Update the version in your mise config.'
+  if (owner) return `${installed}Update it there.`
+  return "Mousse can't tell how this copy was installed. Update it the way you installed it."
+}
+
 /**
  * An available update, as a small chip beside the version in the editor's heading. Mousse's own
  * install and an owner's command update in one click; pointing at the chip (or focusing it) opens a
@@ -227,6 +245,118 @@ function OlderSettingsRow({ notice, actions }: { notice: NonNullable<InstanceSna
  * update that needs administrator rights, or a copy whose owner is unknown, only opens the card.
  */
 export function UpdateChip({ snapshot, operation, actions }: { snapshot: InstanceSnapshot; operation?: ProviderOperationEvent; actions: InstanceActions }) {
+  const update = snapshot.update
+  if (!update) return null
+  const target = formatVersion(update.latestVersion)
+  const updating = operation?.kind === 'update' && (operation.phase === 'progress' || operation.phase === 'prompt')
+  const canRun = update.kind === 'one_click' || (update.kind === 'advisory' && !update.manual)
+  const label = updating ? 'Updating…' : canRun ? 'Update now' : 'Update available'
+  return (
+    <OfferChip
+      anchor="providers-update"
+      icon={<Download size={12} />}
+      label={label}
+      ariaLabel={target ? `${label}, ${target}` : label}
+      title={target ? `Update to ${target}` : 'Update available'}
+      note={updating && operation?.phase === 'progress' ? operation.message : updateNote(update)}
+      command={update.kind === 'advisory' ? update.command : undefined}
+      copyLabel="Copy update command"
+      canRun={canRun}
+      running={updating}
+      onRun={actions.update}
+    />
+  )
+}
+
+/**
+ * Instructions for a rollback the user needs to run.
+ */
+export function rollbackHowTo(offer: RollbackOffer, owner: InstallOwner | undefined): string {
+  const version = formatVersion(offer.version) ?? offer.version
+  if (offer.command) return offer.manual ? 'Run in a terminal with administrator rights.' : 'Run in a terminal.'
+  if (owner === 'nix') return `Set ${version} in your Nix configuration.`
+  if (owner === 'mise') return `Set ${version} in your mise config.`
+  const label = owner && owner !== 'unknown' && owner !== 'managed' && owner !== 'standalone' ? INSTALL_OWNER_LABELS[owner] : undefined
+  return label ? `Reinstall ${version} with ${label}.` : `Reinstall ${version} manually.`
+}
+
+/**
+ * Roll back, in Setup while there is an earlier version to go back to. Its states are spelled out: the version now
+ * and the one kept, rolling back (with the step it is on), and failed with the reason and Retry. One click rolls back
+ * Mousse's own install in place, or runs the command for a copy the user installed; that command shows to copy only
+ * once it failed. One Mousse cannot run (administrator rights, no command) gets the steps instead of a button.
+ */
+export function RollbackRow({ snapshot, operation, actions }: { snapshot: InstanceSnapshot; operation?: ProviderOperationEvent; actions: InstanceActions }) {
+  const { busy, error, run } = useAsyncAction()
+  const offer = snapshot.rollback
+  // Started here, from a chat's error, or from another window: the operation says so.
+  const live = operation?.kind === 'rollback' && (operation.phase === 'progress' || operation.phase === 'prompt') ? operation : undefined
+  const rolling = busy === 'rollback' || live !== undefined
+  if (!offer && !rolling) return null
+  const target = offer ? (formatVersion(offer.version) ?? offer.version) : undefined
+  const now = formatVersion(snapshot.binary?.version)
+  const canRun = Boolean(offer && rollbackRunnable(offer) && actions.rollback)
+  const howTo = offer && !offer.kept && !rolling && (!canRun || error)
+    ? rollbackHowTo(offer, snapshot.binary?.owner)
+    : undefined
+  const start = () => {
+    if (offer && actions.rollback) void run('rollback', () => actions.rollback!(offer.version))
+  }
+
+  let description: ReactNode
+  if (rolling) description = live?.phase === 'progress' && live.message ? live.message : `Rolling back${target ? ` to ${target}` : ''}…`
+  else if (error) description = <span className="prov-error">Couldn't roll back: {error}</span>
+  else if (howTo) description = howTo
+  else description = [now && `${now} now`, target && `${target} ${offer?.kept ? 'kept' : 'before'}`].filter(Boolean).join(' \u00b7 ')
+
+  const control = rolling ? (
+    <button type="button" className="settings-btn prov-fill-btn" disabled>
+      Rolling back…
+    </button>
+  ) : canRun ? (
+    <button type="button" className="settings-btn prov-fill-btn" onClick={start}>
+      {error ? 'Retry' : 'Roll back'}
+    </button>
+  ) : null
+
+  return (
+    <SettingsRow title="Roll back" anchor="providers-rollback" description={<span data-testid="prov-rollback-state">{description}</span>} control={control}>
+      {howTo && error && <span className="prov-command-hint">{howTo}</span>}
+      {howTo && offer?.command && <CommandBox command={offer.command} label="Copy roll back command" plain />}
+    </SettingsRow>
+  )
+}
+
+/**
+ * A chip in the editor's heading with a card that opens on pointing or focus: the card names what the chip does and,
+ * where there is one, the command to copy for a terminal. A runnable chip runs `onRun` on click; any other opens the card.
+ */
+function OfferChip({
+  anchor,
+  icon,
+  label,
+  ariaLabel,
+  title,
+  note,
+  command,
+  copyLabel,
+  canRun,
+  running,
+  onRun
+}: {
+  /** The settings search target (data-settings-anchor); absent for a chip search does not lead to. */
+  anchor?: string
+  icon: ReactNode
+  label: string
+  ariaLabel: string
+  title: string
+  note: string
+  command?: string
+  copyLabel: string
+  canRun: boolean
+  running: boolean
+  onRun: () => Promise<void>
+}) {
   const { busy, error, run } = useAsyncAction()
   const [open, setOpen] = useState(false)
   const anchorRef = useRef<HTMLSpanElement>(null)
@@ -236,8 +366,6 @@ export function UpdateChip({ snapshot, operation, actions }: { snapshot: Instanc
   const style = useFloatingPosition({ open, anchorRef, contentRef: cardRef, placement: 'below-end', gap: 6 })
   useEffect(() => { if (error) setOpen(true) }, [error])
   useEffect(() => () => clearTimeout(closeTimer.current), [])
-  const update = snapshot.update
-  if (!update) return null
 
   const show = () => {
     clearTimeout(closeTimer.current)
@@ -248,26 +376,11 @@ export function UpdateChip({ snapshot, operation, actions }: { snapshot: Instanc
     clearTimeout(closeTimer.current)
     closeTimer.current = setTimeout(() => setOpen(false), 150)
   }
-  const target = formatVersion(update.latestVersion)
-  const updating = operation?.kind === 'update' && (operation.phase === 'progress' || operation.phase === 'prompt')
-  const canRun = update.kind === 'one_click' || (update.kind === 'advisory' && !update.manual)
-  const command = update.kind === 'advisory' ? update.command : undefined
-  const note = updating && operation?.phase === 'progress'
-    ? operation.message
-    : update.kind === 'notice'
-      ? "Mousse can't tell how this copy was installed. Update it the way you installed it."
-      : update.kind === 'advisory' && update.manual
-        ? 'Needs administrator rights. Run it yourself in a terminal:'
-        : command
-          ? 'Mousse runs this, or run it yourself in a terminal:'
-          : 'Mousse updates it the way it was installed.'
-  const label = updating ? 'Updating…' : canRun ? 'Update now' : 'Update available'
-  const title = target ? `Update to ${target}` : 'Update available'
   return (
     <span
       ref={anchorRef}
       className="prov-update-chip-wrap"
-      data-settings-anchor="providers-update"
+      data-settings-anchor={anchor}
       onMouseEnter={show}
       onMouseLeave={hide}
       onFocus={show}
@@ -277,12 +390,12 @@ export function UpdateChip({ snapshot, operation, actions }: { snapshot: Instanc
       <button
         type="button"
         className={`prov-update-chip${canRun ? ' is-runnable' : ''}`}
-        aria-label={target ? `${label}, ${target}` : label}
+        aria-label={ariaLabel}
         aria-describedby={open ? cardId : undefined}
-        disabled={canRun && (busy !== null || updating)}
-        onClick={() => (canRun ? void run('update', actions.update) : setOpen((was) => !was))}
+        disabled={canRun && (busy !== null || running)}
+        onClick={() => (canRun ? void run('run', onRun) : setOpen((was) => !was))}
       >
-        <Download size={12} />
+        {icon}
         {label}
       </button>
       {open && (
@@ -301,7 +414,7 @@ export function UpdateChip({ snapshot, operation, actions }: { snapshot: Instanc
           >
             <span className="prov-update-card-title">{title}</span>
             <span className={error ? 'prov-error' : 'prov-update-card-note'}>{error ?? note}</span>
-            {command && <CommandBox command={command} label="Copy update command" />}
+            {command && <CommandBox command={command} label={copyLabel} />}
           </div>
         </FloatingPortal>
       )}

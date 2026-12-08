@@ -7,7 +7,9 @@
  * - a permission of a kind the bot's permissions name (`read`, `edit`, `execute`, `fetch`), allowed or not;
  * - one naming several paths (`locations`), one of them not allowed;
  * - one of a kind no permission names (`other` or omitted): refused;
- * - a client file write, allowed or not.
+ * - a client file write, allowed or not;
+ * - a command (`execute`) with the bot's command sandbox off (runs) or on (Antigravity has none: refused with the words
+ *   of the owner's card), while reads and edits go on as before.
  */
 import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -22,10 +24,9 @@ import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
 import { ANTIGRAVITY_CAPS, antigravityDriver } from '../../src/mms/harness/drivers/antigravity'
-import { checkPolicy } from '../../src/mms/harness/policy'
 import type { BotAuthority, NormalisedCall } from '../../src/shared/bots/personal/authority'
-import type { RunPolicy } from '../../src/shared/harness/types'
 import { NEUTRAL_TOOLS } from '../../src/shared/harness/tools'
+import { botSandboxReasonText, botSandboxRefusal, type BotSandboxPolicy } from '../../src/shared/bots/personal/sandbox'
 import { holdControl } from '../support/steerHoldControl'
 
 const cleanups: Array<() => void> = []
@@ -33,7 +34,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
 })
 
-type Ask = { kind?: string; path?: string; paths?: string[]; name?: string; title?: string }
+type Ask = { kind?: string; path?: string; paths?: string[]; name?: string; title?: string; rawInput?: Record<string, unknown> }
 
 /** The real agy 1.5.13 after a denied request: it ends the prompt with no reply. A later prompt gets an answer. */
 function agentStoppingAtDenial(ask: Ask) {
@@ -82,7 +83,7 @@ function agentSending(asks: Ask[], writes: string[] = []) {
           }
           const answer = await c.client.request(methods.client.session.requestPermission, {
             sessionId: c.params.sessionId,
-            toolCall: { toolCallId: `call-${index}`, title: ask.title ?? `call ${index}`, ...(ask.kind ? { kind: ask.kind as 'read' } : {}), locations: paths.map((path) => ({ path })) },
+            toolCall: { toolCallId: `call-${index}`, title: ask.title ?? `call ${index}`, ...(ask.kind ? { kind: ask.kind as 'read' } : {}), ...(ask.rawInput ? { rawInput: ask.rawInput } : {}), locations: paths.map((path) => ({ path })) },
             options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }]
           })
           outcomes.push((answer as { outcome: { outcome: string; optionId?: string } }).outcome.optionId ?? 'cancelled')
@@ -100,10 +101,14 @@ function agentSending(asks: Ask[], writes: string[] = []) {
   return { ...agent, outcomes, writeErrors, prompts: () => promptCount }
 }
 
-/** A bot authority that allows calls whose every path is inside `allowed` (a stand-in for its roots and grant). */
-function botAllowing(allowed: string) {
+/**
+ * A bot authority that allows calls whose every path is inside `allowed` (a stand-in for its roots and grant), with its
+ * command sandbox as `policy` says (default off).
+ */
+function botAllowing(allowed: string, policy: BotSandboxPolicy = { kind: 'open', revision: 1 }) {
   const checked: NormalisedCall[] = []
-  const bot: Pick<BotAuthority, 'check'> = {
+  const bot: Pick<BotAuthority, 'check' | 'sandbox'> = {
+    sandbox: { policy, computer: 'Studio', runner: async () => policy },
     check: (call) => {
       checked.push(call)
       const path = call.kind === 'builtin' ? call.args.path : undefined
@@ -116,7 +121,7 @@ function botAllowing(allowed: string) {
 }
 
 /** One bot turn on Antigravity's caps through the ACP adapter and the real session core. */
-async function botTurn(agent: Pick<ReturnType<typeof agentSending>, 'connect'>, bot: Pick<BotAuthority, 'check'>, cwd: string, withMcp = false) {
+async function botTurn(agent: Pick<ReturnType<typeof agentSending>, 'connect'>, bot: Pick<BotAuthority, 'check' | 'sandbox'>, cwd: string, withMcp = false) {
   const saved = new Map<string, SavedAcpSession>()
   const questions = new UserQuestionService()
   const asked = vi.spyOn(questions, 'requestAnswers')
@@ -149,14 +154,11 @@ function tempDir(): string {
 }
 
 describe('a bot on Antigravity', () => {
-  it('is admitted: the entry holds a bot through its approvals, in Ask mode, with a name for every file, command and web tool', () => {
+  it('holds a bot through its approvals, with a name for every file, command and web tool', () => {
     const driver = antigravityDriver({ builtIn: () => ({ supportsBotTurns: () => true }) as ReturnType<Parameters<typeof antigravityDriver>[0]['builtIn']> })
-    expect(driver.botAuthority?.({})).toBe(true)
     expect(driver.botApprovals?.({})).toBe(true)
-    for (const tool of NEUTRAL_TOOLS) expect(driver.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
-    const policy = { authority: { kind: 'bot' }, approve: 'host', permissionMode: 'ask', origin: 'bot' } as unknown as RunPolicy
-    const options = { hostApprovals: driver.botAuthority?.({}), botApprovals: driver.botApprovals?.({}), botRuntimeGaps: [] }
-    expect(checkPolicy(driver.caps({}), policy, 'antigravity', undefined, options)).toEqual({ ok: true })
+    // Full commands is no runtime tool: it widens shell (FULL_COMMANDS_TOOL).
+    for (const tool of NEUTRAL_TOOLS.filter((name) => name !== 'shell_full')) expect(driver.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
   })
 
   it("answers each permission request with the bot's authority and never asks a person", async () => {
@@ -185,6 +187,28 @@ describe('a bot on Antigravity', () => {
     ])
   })
 
+  it("has no command sandbox anywhere: with the bot's sandbox on, its commands are unavailable", () => {
+    const driver = antigravityDriver({ builtIn: () => ({ supportsBotTurns: () => true }) as ReturnType<Parameters<typeof antigravityDriver>[0]['builtIn']> })
+    const support = driver.botSandbox!({}, {} as never)
+    expect(support.runtime).toBe('antigravity')
+    const unsupported = support.unsupported!({ kind: 'open' })!
+    expect(botSandboxReasonText(unsupported)).toMatch(/^Antigravity has no command sandbox on (Windows|macOS|Linux)\.$/)
+  })
+
+  it("refuses a command while the bot's sandbox is on (it can't start here), with the owner's words; reads and edits go on", async () => {
+    const cwd = tempDir()
+    const inside = join(cwd, 'notes.md')
+    const unavailable = { kind: 'unavailable', revision: 2, reason: 'unsupported_os', provider: 'Antigravity', os: 'Windows', repair: 'none' } as const
+    const agent = agentSending([{ kind: 'execute' }, { kind: 'read', path: inside }, { kind: 'edit', path: inside }])
+    const { asked } = await botTurn(agent, botAllowing(cwd, unavailable).bot, cwd)
+    expect(agent.outcomes).toEqual(['no', 'yes', 'yes'])
+    expect(asked).not.toHaveBeenCalled()
+    // The agent is told why, in the words the owner's card has.
+    const stopping = agentStoppingAtDenial({ kind: 'execute' })
+    await botTurn(stopping, botAllowing(cwd, unavailable).bot, cwd)
+    expect(stopping.prompts[1]).toContain(botSandboxRefusal(unavailable, 'Studio'))
+  })
+
   it('recognizes the attached Mousse server from the tool name, never from its display title', async () => {
     const cwd = tempDir()
     const agent = agentSending([
@@ -195,6 +219,40 @@ describe('a bot on Antigravity', () => {
     const { bot } = botAllowing(cwd)
     await botTurn(agent, bot, cwd, true)
     expect(agent.outcomes).toEqual(['yes', 'no', 'no'])
+  })
+
+  it("runs a call of the attached Mousse server through Antigravity's call_mcp_tool, whatever kind it reports", async () => {
+    const cwd = tempDir()
+    // agy reports every MCP call as one tool, call_mcp_tool, with the server and tool in its arguments, and gives it the
+    // kind of a command. Checked as a command, a chat turn (which never runs commands) was told to hand the job to its
+    // work with thread_create, and that call was refused the same way: the chat could reach no Mousse tool at all.
+    const call = (ServerName: string, ToolName: string, kind = 'execute', name = 'call_mcp_tool'): Ask => ({ kind, name, title: `MCP Tool ${ToolName}`, rawInput: { ServerName, ToolName, Arguments: {} } })
+    const agent = agentSending([
+      call('mousse', 'thread_create'),
+      call('mousse', 'thread_read'),
+      call('mousse', 'tool_catalogue', 'other'),
+      call('mousse-relay', 'github__send'),
+      call('elsewhere', 'thread_create'),
+      call('mousse', 'Not_A_Tool'),
+      // Only agy's MCP call carries its server in its arguments: a command that says the same is still a command, and
+      // so is one the runtime names nothing at all.
+      call('mousse', 'thread_create', 'execute', 'run_command'),
+      { kind: 'execute', title: 'MCP Tool thread_create', rawInput: { ServerName: 'mousse', ToolName: 'thread_create', Arguments: {} } }
+    ])
+    const { bot, checked } = botAllowing(cwd)
+    const noCommands: Pick<BotAuthority, 'check' | 'sandbox'> = {
+      ...bot,
+      check: (asked) => {
+        if (asked.kind !== 'builtin' || asked.tool !== 'shell') return bot.check(asked)
+        checked.push(asked)
+        return { ok: false, refused: { text: 'Your work already has this; the chat does not use it.', askId: '' } }
+      }
+    }
+    await botTurn(agent, noCommands, cwd, true)
+    // The Mousse server checks each call against the bot's grant itself; the relay was not attached, so its call is refused.
+    expect(agent.outcomes).toEqual(['yes', 'yes', 'yes', 'no', 'no', 'no', 'no', 'no'])
+    // Both commands were checked as commands, by the bot's command policy.
+    expect(checked.map((asked) => asked.kind === 'builtin' ? asked.tool : asked.kind)).toEqual(['shell', 'shell'])
   })
 
   it("writes a file the bot may change without asking, and refuses one it may not", async () => {

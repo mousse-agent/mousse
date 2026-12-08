@@ -5,28 +5,43 @@
  * with an ask, and the run carries on; anything that can't be asked for is just refused. Nobody is
  * shown a normal approval prompt.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOT_ASK_REFUSED_TEXT, BotEngine } from '../../src/mms/bots/activation/BotEngine'
-import { CLAUDE_TOPS_UNLISTED, claudeBotTemp, claudeCommandsRefusal, ClaudeLockedGate, claudeLockedOptions, claudeLockedSandbox, claudeLockedTools, claudeOwnStorage, claudeProjectName, holdClaudeBotTemp, removeClaudeBotTemp, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
+import { CLAUDE_TOPS_UNLISTED, claudeBotTemp, claudeMacBotTemp, claudeCommandsRefusal, ClaudeLockedGate, claudeLockedOptions, claudeLockedSandbox, claudeLockedTools, claudeOwnStorage, claudeProjectName, holdClaudeBotTemp, removeClaudeBotTemp, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
 import { CODEX_BOT_UNSANDBOXED_REFUSAL, codexBotCommand, codexBotFileChange } from '../../src/mms/harness/vendors/codex/botApprovals'
 import { CODEX_BOT_PROFILE, codexBotSandbox, codexBotSandboxConfig, codexTurnPolicy } from '../../src/mms/harness/vendors/codex/childPolicy'
+import { codexBotSandboxSupport } from '../../src/mms/harness/vendors/codex/botSandbox'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
+import { botSandboxRefusal } from '../../src/shared/bots/personal/sandbox'
 import type { ToolLedger } from '../../src/mms/run/mcp/appTools/types'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
-import { CODEX_BOT_RUNS_ON_TEXT, CODEX_BOT_VERSION_TEXT } from '../../src/shared/harness/codexBotVersion'
+import { sandboxOn } from './sandboxSupport'
+import { CODEX_BOT_SETUP_UNREADABLE_TEXT } from '../../src/shared/harness/codexBotRefusals'
 
 let f: BotFixture
 let botId: string
 let invoices: string
 
+/**
+ * Codex's adapter for the bot sandbox on Linux, whose start is taken to work: the bot's commands are held by default (a
+ * new bot has the sandbox on, with the network).
+ */
+const codexOnLinux = codexBotSandboxSupport({
+  platform: 'linux',
+  program: { launch: { path: '/opt/codex/bin/codex', command: '/opt/codex/bin/codex', args: [] }, env: { PATH: '/usr/bin' }, args: [], codexPackage: '/opt/codex' },
+  run: async () => ({ code: 0, output: '' })
+})
+
 beforeEach(async () => {
   f = botFixture()
+  f.host.harness.botSandbox = () => codexOnLinux
   invoices = join(f.base, 'Invoices')
   mkdirSync(invoices)
-  botId = (await createBot(f, { name: 'Penny', reply: 'Hello.' })).botId
+  botId = (await createBot(f, { name: 'Penny', reply: 'Hello.', commands: false })).botId
+  sandboxOn(f.store, botId)
 })
 
 afterEach(() => f.close())
@@ -35,7 +50,7 @@ const ledger: ToolLedger = { start: (call) => `row-${call.id}`, commit: () => {}
 
 /** Claude Code's grant gate on the owner's entry, over the dispatch's authority. */
 function claudeGate(authority: BotAuthority): ClaudeLockedGate {
-  const turn: ClaudeLockedTurn = { authority, ownerEntry: true, ledger, cwd: authority.workspace!.files!, shellContained: false, shellOpen: true, temps: [], systemPrompt: '' }
+  const turn: ClaudeLockedTurn = { authority, ownerEntry: true, ledger, cwd: authority.workspace!.files!, commands: { kind: 'open' }, temps: [], systemPrompt: '' }
   return new ClaudeLockedGate(turn, true)
 }
 
@@ -54,7 +69,7 @@ describe('Claude Code\'s own storage never asks (bot-architecture.md §3.7)', ()
   /** The gate of a turn whose Claude home is `home`: its project folder for the bot's files folder. */
   function gateWithOwn(authority: BotAuthority, home: string): ClaudeLockedGate {
     const cwd = authority.workspace!.files!
-    const turn: ClaudeLockedTurn = { authority, ownerEntry: true, ledger, cwd, shellContained: false, shellOpen: true, temps: [], systemPrompt: '', own: claudeOwnStorage(home, cwd) }
+    const turn: ClaudeLockedTurn = { authority, ownerEntry: true, ledger, cwd, commands: { kind: 'open' }, temps: [], systemPrompt: '', own: claudeOwnStorage(home, cwd) }
     return new ClaudeLockedGate(turn, true)
   }
 
@@ -191,6 +206,20 @@ describe('approvals on the owner\'s entries are answered by the bot\'s authority
     expect(f.store.openAsks(botId)).toEqual([])
     await finish(f, second.payload, 'completed', { text: 'Done.' })
   })
+
+  it('with the sandbox turned off, Codex keeps the grant gate: no command tool and a command declined with an ask without "run commands", a change outside the bot\'s folders refused', async () => {
+    await f.bots.setSandbox(botId, { sandbox: 'off' })
+    const { prepared, payload } = await run('r1')
+    const files = prepared.authority.workspace!.files!
+    expect(prepared.authority.sandbox.policy.kind).toBe('open')
+    expect(codexBotSandboxConfig(codexBotSandbox(prepared.authority, { platform: 'linux' }))).toMatchObject({ 'features.shell_tool': false, 'features.unified_exec': false })
+    expect(codexTurnPolicy(undefined, 'ask', codexBotSandbox(prepared.authority, { platform: 'linux' }))).toMatchObject({ sandbox: 'read-only' })
+    expect(codexBotCommand(prepared.authority, { command: 'ls', cwd: files })).toEqual({ decision: 'decline', reason: BOT_ASK_REFUSED_TEXT })
+    expect(codexBotCommand(prepared.authority, { command: 'ls', cwd: files, reason: 'command failed; retry without sandbox?' })).toMatchObject({ decision: 'decline' })
+    expect(codexBotFileChange(prepared.authority, { changes: [{ path: join(invoices, 'a.pdf'), kind: 'update' }], cwd: files })).toMatchObject({ decision: 'decline' })
+    expect(codexBotFileChange(prepared.authority, { changes: [{ path: 'report.md', kind: 'add' }], cwd: files })).toEqual({ decision: 'accept' })
+    await finish(f, payload, 'completed', { text: 'Done.' })
+  })
 })
 
 describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code and Codex entries)', () => {
@@ -218,10 +247,35 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
   })
 
+  it('with the sandbox turned off, Codex runs commands without one, still through the grant: a retry outside the sandbox is no longer refused, Run commands switched off still is, and a change outside the bot\'s folders still is', async () => {
+    await f.bots.setSandbox(botId, { sandbox: 'off' })
+    const { prepared, payload } = await run('r1')
+    const files = prepared.authority.workspace!.files!
+    const codex = codexBotSandbox(prepared.authority, { platform: 'linux' })
+    expect(codexTurnPolicy(undefined, 'ask', codex)).toEqual({ approvalPolicy: 'untrusted', sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } })
+    expect(codexBotSandboxConfig(codex)).not.toHaveProperty('features.shell_tool')
+    expect(codexBotCommand(prepared.authority, { command: 'ls', cwd: files, reason: 'command failed; retry without sandbox?' })).toEqual({ decision: 'accept' })
+    expect(codexBotFileChange(prepared.authority, { changes: [{ path: join(invoices, 'a.pdf'), kind: 'update' }], cwd: files })).toMatchObject({ decision: 'decline' })
+    switchCommandsOff()
+    expect(codexBotCommand(prepared.authority, { command: 'ls', cwd: files })).toMatchObject({ decision: 'decline', reason: expect.stringMatching(SWITCHED_OFF) })
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
+  })
+
+  it('a sandbox that can\'t start here: Codex has no command tool, and a command that still came is declined with what to tell the owner', async () => {
+    f.host.harness.botSandbox = () => codexBotSandboxSupport({ platform: 'aix', program: undefined })
+    const { prepared, payload } = await run('r1')
+    const policy = prepared.authority.sandbox.policy
+    expect(policy).toMatchObject({ kind: 'unavailable', reason: 'unsupported_os' })
+    expect(codexBotSandboxConfig(codexBotSandbox(prepared.authority, { platform: 'linux' }))).toMatchObject({ 'features.shell_tool': false, 'features.unified_exec': false })
+    expect(codexBotCommand(prepared.authority, { command: 'ls', cwd: prepared.authority.workspace!.files! }))
+      .toEqual({ decision: 'decline', reason: botSandboxRefusal(policy as Extract<typeof policy, { kind: 'unavailable' }>, prepared.authority.sandbox.computer) })
+    await finish(f, payload, 'completed', { text: 'Done.' })
+  })
+
   it('Run commands switched off for the bot from the start: Claude Code is offered no Bash, and Codex starts with no command tool', async () => {
     switchCommandsOff()
     const { prepared, payload } = await run('r1')
-    expect(claudeLockedTools({ authority: prepared.authority, shellContained: true }, false).tools).not.toContain('Bash')
+    expect(claudeLockedTools({ authority: prepared.authority, commands: { kind: 'held', network: 'blocked' } }, false).tools).not.toContain('Bash')
     // Nor a tool that opens a file by its path without asking (what else Codex offers: codexBotTools.test.ts).
     expect(codexBotSandboxConfig(codexBotSandbox(prepared.authority))).toMatchObject({ 'features.shell_tool': false, 'features.unified_exec': false, 'features.view_image': false })
     await finish(f, payload, 'completed', { text: 'Done.' })
@@ -233,11 +287,11 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     const mine = [workspace.files!, workspace.scratch]
     // Codex on Linux and macOS: Mousse's permission profile, reading `:minimal`, writing only the bot's folders.
     const codex = codexBotSandbox(prepared.authority, { codexPackage: '/opt/codex', platform: 'linux' })
-    expect(codexTurnPolicy('default', undefined, 'ask', codex)).toEqual({ approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE })
+    expect(codexTurnPolicy(undefined, 'ask', codex)).toEqual({ approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE })
     expect(codexBotSandboxConfig(codex)).toMatchObject({
-      [`permissions.${CODEX_BOT_PROFILE}`]: { filesystem: { ':minimal': 'read', '/opt/codex': 'read', ...Object.fromEntries(mine.map((root) => [root, 'write'])) }, network: { enabled: false } }
+      [`permissions.${CODEX_BOT_PROFILE}`]: { filesystem: { ':minimal': 'read', '/opt/codex': 'read', ...Object.fromEntries(mine.map((root) => [root, 'write'])) }, network: { enabled: true } }
     })
-    // On Windows Codex keeps its workspace-write sandbox, which reads every file (docs/bots.md: commands aren't held there).
+    // On Windows there is no profile (the resolver makes the sandbox unavailable there: `unsandboxed_retry`).
     expect(codexBotSandbox(prepared.authority, { codexPackage: '/opt/codex', platform: 'win32' }).profile).toBeUndefined()
     // Claude Code on Linux: every top folder but the system's own is unreadable (`/run`, with removable drives and the
     // user's runtime folder, included), and the home folder; the bot's folders are not. Claude Code's shared temporary
@@ -258,7 +312,7 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     // `/` can't be listed: no sandbox is built with fewer folders closed; it throws instead (and the gate refuses, below).
     expect(() => claudeLockedSandbox({ workspace, temps: ['/tmp'], home: '/home/owner', platform: 'linux', tops: () => { throw new Error('EACCES') } })).toThrow()
     // On macOS, the home folder only.
-    expect(claudeLockedSandbox({ workspace, temps: [], home: '/Users/owner', platform: 'darwin', tops: () => tops }).filesystem!.denyRead).toEqual(['/Users/owner'])
+    expect(claudeLockedSandbox({ workspace, temps: [], home: '/Users/owner', platform: 'darwin', tops: () => tops }).filesystem!.denyRead).toEqual(['/Users/owner', '/Users/Shared'])
     await finish(f, payload, 'completed', { text: 'Done.' })
   })
 
@@ -267,7 +321,7 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     const unlisted = () => { throw new Error('EACCES') }
     const reason = claudeCommandsRefusal(prepared.authority, 'linux', unlisted)
     expect(reason).toBe(CLAUDE_TOPS_UNLISTED)
-    const turn: ClaudeLockedTurn = { authority: prepared.authority, ledger, cwd: prepared.authority.workspace!.files!, shellContained: true, temps: [], systemPrompt: '', commandsRefused: reason }
+    const turn: ClaudeLockedTurn = { authority: prepared.authority, ledger, cwd: prepared.authority.workspace!.files!, commands: { kind: 'held', network: 'blocked' }, temps: [], systemPrompt: '', commandsRefused: reason }
     const gate = new ClaudeLockedGate(turn, true)
     expect(gate.preToolUse('Bash', { command: 'ls' })).toEqual({ ok: false, reason: CLAUDE_TOPS_UNLISTED })
     expect(gate.canUse('Bash', { command: 'ls' }, 'tu-1')).toEqual({ ok: false, reason: CLAUDE_TOPS_UNLISTED })
@@ -288,7 +342,6 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     // A runtime folder in the shared temporary folder is open to every bot: no private folder there.
     expect(claudeBotTemp(prepared.authority, {}, cwd, 'linux', '/tmp/runtime-1000')).toBeUndefined()
     expect(claudeBotTemp(prepared.authority, {}, cwd, 'linux', '')).toBeUndefined()
-    expect(claudeBotTemp(prepared.authority, {}, cwd, 'darwin', '/run/user/1000')).toBeUndefined()
     // The service log says once that bots' commands use the shared folder here, with why and nothing of the bot's.
     const said = warn.mock.calls.filter(([text]) => /shared temporary folder/.test(String(text)))
     expect(said).toHaveLength(1)
@@ -315,6 +368,36 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     await finish(f, payload, 'completed', { text: 'Done.' })
   })
 
+  // macOS: a short folder of the bot's own outside the system's temporary folders, which its sandbox closes to writes;
+  // Claude Code's shared folders are closed to its commands. (Windows has no user ids, and no Claude Code sandbox.)
+  it.skipIf(process.platform === 'win32')("Claude Code on macOS keeps a bot's own temporary files in a short folder of its own, which its sandbox opens, and closes the shared ones", async () => {
+    const { prepared, payload } = await run('r1')
+    const cwd = prepared.authority.workspace!.files!
+    const root = mkdtempSync(join(tmpdir(), 's-'))
+    try {
+      const temp = claudeMacBotTemp({ TMPDIR: '/var/folders/xy/T' }, cwd, root)
+      if (Buffer.byteLength(join(root, 'mb0123456789')) <= 30) {
+        expect(temp!.dir.startsWith(join(root, 'mb'))).toBe(true)
+        expect(statSync(temp!.dir).mode & 0o777).toBe(0o700)
+        expect(temp!.shared).toEqual(expect.arrayContaining([`/tmp/claude-${process.getuid!()}`, `/private/tmp/claude-${process.getuid!()}`, `/var/folders/xy/T/claude-${process.getuid!()}`]))
+        // Opened to its commands, read and write, while the system's temporary folders stay closed.
+        const sandbox = claudeLockedSandbox({ workspace: prepared.authority.workspace!, temps: ['/private/tmp'], home: '/Users/o', platform: 'darwin', sharedTemp: temp!.shared, privateTemp: temp!.dir }) as { filesystem: { allowWrite: string[]; allowRead: string[]; denyWrite: string[]; denyRead: string[] } }
+        expect(sandbox.filesystem.allowWrite).toContain(temp!.dir)
+        expect(sandbox.filesystem.allowRead).toContain(temp!.dir)
+        expect(sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining(['/private/tmp', ...temp!.shared]))
+        expect(sandbox.filesystem.denyRead).toEqual(expect.arrayContaining(temp!.shared))
+        // Every bot's private folder sits beside it: all closed to its reads but its own.
+        expect(sandbox.filesystem.denyRead).toContain('/Users/Shared')
+      } else expect(temp).toBeUndefined()
+      // A folder of that name another account made, or opened to others, is never used as it is.
+      chmodSync(temp?.dir ?? root, 0o777)
+      if (temp) expect(statSync(claudeMacBotTemp({}, cwd, root)!.dir).mode & 0o777).toBe(0o700)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    await finish(f, payload, 'completed', { text: 'Done.' })
+  })
+
   it('a bot\'s private temporary folder is emptied when the last of its turns running ends, and kept while another runs', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mousse-bot-temp-'))
     try {
@@ -333,24 +416,11 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     }
   })
 
-  it('a turn a Codex of an unchecked version would run does not run, and the bot\'s chat says why in one line', async () => {
+  it('a turn Codex refuses before it starts does not run, and the bot\'s chat says why in one line', async () => {
     const { payload } = await run('r1')
     // What `CodexProviderService` throws before the thread starts (codexAdapter.test.ts), as the run's error.
-    await finish(f, payload, 'failed', { outcome: { error: CODEX_BOT_VERSION_TEXT } })
-    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'error', error: { text: CODEX_BOT_VERSION_TEXT } })
-  })
-
-  it('Runs on hears, by entry, what an entry says about bots before any work is sent (a Codex not checked for them)', async () => {
-    const note = { text: CODEX_BOT_RUNS_ON_TEXT, title: 'Codex 0.999.0 is installed here. Checked for bots: 0.162.1.' }
-    f.host.modelOptions = async () => [
-      { instanceId: 'codex', entry: 'Codex', model: 'gpt-x', label: 'GPT X', efforts: [] },
-      { instanceId: 'claude', entry: 'Claude Code', model: 'opus', label: 'Opus', efforts: [] }
-    ] as never
-    f.host.runsOnNote = (instanceId) => (instanceId === 'codex' ? note : undefined)
-    f.bots.close()
-    f.bots = new BotEngine(f.host)
-    expect((await f.bots.service.modelChoices()).notes).toEqual({ codex: note })
-    expect((await f.bots.service.modelGet(botId)).notes).toEqual({ codex: note })
+    await finish(f, payload, 'failed', { outcome: { error: CODEX_BOT_SETUP_UNREADABLE_TEXT } })
+    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'error', error: { text: CODEX_BOT_SETUP_UNREADABLE_TEXT } })
   })
 
   it('a deleted bot\'s private temporary folder goes with it', async () => {

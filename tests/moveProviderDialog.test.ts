@@ -63,9 +63,9 @@ describe('the Move banner of an entry whose old route is going away', () => {
   })
 
   it('an offer that only runs as an agent now keeps its quiet row', () => {
-    const xai = snapshot({ instanceId: 'pi:xai', driver: 'pi', displayName: 'xAI' })
+    const xai = snapshot({ instanceId: 'pi:anthropic', driver: 'pi', displayName: 'Anthropic' })
     const html = renderToStaticMarkup(createElement(MoveNotice, { snapshot: xai, snapshots: [xai] }))
-    expect(html).toContain('Runs as Grok now')
+    expect(html).toContain('Runs as Claude Code now')
     expect(html).not.toContain('move-banner')
     // No banner variant for it either.
     expect(renderToStaticMarkup(createElement(MoveNotice, { variant: 'banner', snapshot: xai, snapshots: [xai] }))).toBe('')
@@ -95,7 +95,7 @@ describe('the Move dialog for such an entry', () => {
   it('asks for a fresh ChatGPT sign-in on a managed target, and holds Move until it is signed in', () => {
     const target = managed({ auth: { state: 'signed_out', account: undefined, canSignIn: true } })
     const html = dialog(chatgpt(), [target])
-    expect(html).toContain('Managed by Mousse, signs in with ChatGPT')
+    expect(html).toContain('A separate Codex in Mousse, signs in with ChatGPT')
     expect(buttons(html).map((entry) => entry.label)).toContain('Continue with ChatGPT')
     expect(html).toContain('no sign-in is copied from the old connection')
     expect(disabled(html, 'Move')).toBe(true)

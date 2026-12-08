@@ -17,13 +17,14 @@ import {
   registerBuiltInApiProviders
 } from '@earendil-works/pi-ai/compat'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
-import { createBashToolDefinition, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent'
+import { builtinDefinition, builtinOptionsOf, isSlimBuiltin } from './slimBuiltins'
+import { createBashToolDefinition, createLocalBashOperations, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { guardProvider, guardStreams, isGuarded, type GuardObserver, type RequestGate } from './guard'
 import { BUDGET_EXHAUSTED, GATE_REFUSALS, GATE_UNAVAILABLE, REQUEST_REFUSED } from './messages'
 import { refusalText } from '../../../run/mcp/appTools/refusal'
 import { brokerOAuth, type PiCredentialPost } from './oauth'
 import { inputBound, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../reservation'
-import { botBashSpawn, containedBashOperations } from './shell'
+import { botBashOperations, botBashSpawn, containedBashOperations } from './shell'
 import { pinnedFetch } from '../../../providers/local/http'
 
 /** The input key the app-tool registry reads a `per_call` runtime's turn token from (`registry.ts`). */
@@ -32,6 +33,8 @@ import {
   PI_BRIDGE_ENV,
   type PiBridgeAddress,
   type PiCatalogResponse,
+  type PiChargeRequest,
+  type PiChargeResponse,
   type PiFatalRequest,
   type PiGateRequest,
   type PiGateResponse,
@@ -39,6 +42,7 @@ import {
   type PiReadyRequest,
   type PiRequestRequest,
   type PiRequestResponse,
+  type PiSandboxRequest,
   type PiSettleRequest,
   type PiSpendRequest,
   type PiTurnResponse,
@@ -48,8 +52,8 @@ import {
 /**
  * Mousse's extension for Pi's agent: the only extension a Mousse-started Pi loads (`-e`; since Pi
  * 0.99 `--no-extensions` also drops Pi's built-in ones). It is bundled on its own into
- * `out/pi-runtime/mousse-extension.mjs` and imports only Node built-ins and the modules Pi provides
- * to extensions, which resolve to the runtime's own copies.
+ * `out/pi-runtime/mousse-extension.js` and imports only Node built-ins and the modules Pi provides
+ * to extensions, which are the instances Pi itself runs (`PI_EXTENSION_FILE` says why it is no `.mjs`).
  *
  * - **Providers (PR 2 §4).** The factory registers every pi-ai built-in provider and the instance's
  *   provider (with Mousse's catalogue and key) in the native form, each with its stream functions
@@ -210,6 +214,46 @@ function toolContent(result: { content?: Array<Record<string, unknown>> }): (Tex
   return content.length ? content : [{ type: 'text', text: '(empty tool result)' }]
 }
 
+/** Whether a tool's schema declares `clientRequestId` itself (one of the user's own MCP tools may). */
+function declaresRetryKey(parameters: unknown): boolean {
+  const properties = (parameters as { properties?: unknown } | undefined)?.properties
+  return Boolean(properties) && typeof properties === 'object' && Object.hasOwn(properties as object, 'clientRequestId')
+}
+
+/** The name of the catalogue's call tool (`threadCatalogue.ts`): on a catalogue turn it hides the catalogued declarations. */
+const USE_TOOL = 'use_tool'
+
+/**
+ * A `use_tool` call's arguments as the registry reads them: without `clientRequestId`, and with `arguments` sent as a
+ * JSON string of an object parsed. A string that is not JSON stays as it is, for the registry to refuse with the schema.
+ */
+function useToolArguments(args: unknown): never {
+  const prepared = withoutRetryKey(args) as unknown
+  if (!prepared || typeof prepared !== 'object' || Array.isArray(prepared)) return prepared as never
+  const given = (prepared as Record<string, unknown>).arguments
+  if (typeof given !== 'string') return prepared as never
+  try {
+    const parsed = JSON.parse(given) as unknown
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { ...(prepared as Record<string, unknown>), arguments: parsed } as never
+  } catch {
+    // The registry refuses it with the tool's schema.
+  }
+  return prepared as never
+}
+
+/** A tool result's text, for the refusal Pi gave a call before the gate. */
+function resultText(result: unknown): string {
+  const content = (result as { content?: Array<{ type?: string; text?: string }> } | undefined)?.content ?? []
+  return content.map((block) => (block.type === 'text' && typeof block.text === 'string' ? block.text : '')).join('\n')
+}
+
+/** A call's arguments without `clientRequestId`, which the extension sets to Pi's call id anyway. */
+function withoutRetryKey(args: unknown): never {
+  if (!args || typeof args !== 'object' || Array.isArray(args) || !Object.hasOwn(args, 'clientRequestId')) return args as never
+  const { clientRequestId: _replaced, ...rest } = args as Record<string, unknown>
+  return rest as never
+}
+
 export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
   const bridge = takeBridge()
   const call = <T>(name: string, body: unknown, signal?: AbortSignal): Promise<T> => postJson<T>(`${bridge.url}/pi/${name}`, bridge.token, body, signal)
@@ -244,19 +288,31 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
     }
   }
 
-  // Linux and macOS record each command's process group. Bot commands on every platform
-  // get only the platform allowlist, even when the model process needs cloud credentials.
-  const botCommands = Boolean(process.env.MOUSSE_BOT_ACTIVATION)
-  if (process.platform !== 'win32' || botCommands)
-    pi.registerTool(createBashToolDefinition(process.cwd(), {
-      ...(process.platform !== 'win32' ? { operations: containedBashOperations({ report: (pgid, signal) => call('group', { pgid }, signal), ended: (pgid) => call('group', { pgid, ended: true }) }) } : {}),
-      ...(botCommands ? { spawnHook: botBashSpawn } : {})
-    }) as never)
-
-  pi.registerCommand(MOUSSE_EXTENSION_MARKER, { description: "Mousse's extension is loaded (does nothing)", handler: async () => {} })
-
   // The turn fetched last (`before_agent_start`); its token goes with each request charge.
   let turn: PiTurnResponse | undefined
+
+  // Linux and macOS record each command's process group. Bot commands on every platform
+  // get only the platform allowlist, even when the model process needs cloud credentials, and
+  // run as the turn's command sandbox says: open, in Mousse's sandbox, or not at all.
+  const botCommands = Boolean(process.env.MOUSSE_BOT_ACTIVATION)
+  if (process.platform !== 'win32' || botCommands) {
+    const contained = (wrap?: Parameters<typeof containedBashOperations>[0]['wrap']) => containedBashOperations({ report: (pgid, signal) => call('group', { pgid }, signal), ended: (pgid) => call('group', { pgid, ended: true }), ...(wrap ? { wrap } : {}) })
+    const own = process.platform !== 'win32' ? contained() : undefined
+    const operations = botCommands
+      ? botBashOperations({
+          sandbox: () => turn?.commandSandbox,
+          open: own ?? createLocalBashOperations(),
+          held: (wrap) => contained(wrap),
+          failed: (failed) => call('sandbox', { failed } satisfies PiSandboxRequest)
+        })
+      : own
+    pi.registerTool(createBashToolDefinition(process.cwd(), {
+      ...(operations ? { operations } : {}),
+      ...(botCommands ? { spawnHook: botBashSpawn } : {})
+    }) as never)
+  }
+
+  pi.registerCommand(MOUSSE_EXTENSION_MARKER, { description: "Mousse's extension is loaded (does nothing)", handler: async () => {} })
   // Mousse charges every request to the live turn before it goes, or refuses it. The text thrown
   // is always one of the fixed ones, never the transport's (Pi would retry "fetch failed").
   // Mousse decides from the live turn whether a request is reserved: Pi compacts before a prompt,
@@ -351,10 +407,20 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
     await call('ready', ready)
   })
 
+  // A catalogue turn (docs/plans/local-tool-catalogue.md): the catalogued tools' names, whose declarations `use_tool`
+  // leaves out of every request (`prepareLoadout`); the calls the gate saw; the calls whose gate answer says to quiesce
+  // first; and the text a call Pi refused before the gate gets instead of Pi's (`/pi/charge`).
+  let hidden: ReadonlySet<string> = new Set()
+  const gated = new Set<string>()
+  const quiescing = new Set<string>()
+  const rewrites = new Map<string, string>()
+
   // The turn's tools, registered when new or changed.
   const registered = new Map<string, string>()
-  const registerTool = (tool: PiTurnTool): void => {
-    const signature = JSON.stringify([tool.description, tool.parameters, tool.class])
+  const registerTool = (tool: PiTurnTool, catalogue: boolean): void => {
+    // The catalogue's `use_tool` is registered apart from a bot's tool of the same name.
+    const catalogueUse = catalogue && tool.name === USE_TOOL
+    const signature = JSON.stringify([tool.description, tool.parameters, tool.class, catalogueUse])
     if (registered.get(tool.name) === signature) return
     registered.set(tool.name, signature)
     pi.registerTool({
@@ -362,13 +428,21 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
       label: tool.name,
       description: tool.description,
       parameters: tool.parameters as never,
-      // A batch with a delegation runs one tool at a time, in order (the writer barrier's first layer).
-      ...(tool.class === 'delegation' ? { executionMode: 'sequential' as const } : {}),
+      // `clientRequestId` is Pi's call id on every call (below), so the model is not asked for one (`piModelSchema`); a
+      // value it sends anyway is dropped before Pi checks the arguments, never refused. A tool that declares it keeps it.
+      ...(catalogueUse ? { prepareArguments: useToolArguments } : declaresRetryKey(tool.parameters) ? {} : { prepareArguments: withoutRetryKey }),
+      // A batch with a delegation runs one tool at a time, in order (the writer barrier's first layer). So does one with
+      // the catalogue's `use_tool`, which may run a delegation: the gate says which once it judged the tool it names.
+      ...(tool.class === 'delegation' || catalogueUse ? { executionMode: 'sequential' as const } : {}),
+      // The catalogued tools stay registered and active, so a direct call of one runs; their declarations never reach a
+      // request. No Mousse tool carries a prompt snippet or guideline, so Pi's system prompt never names them either.
+      ...(catalogueUse ? { prepareLoadout: () => (hidden.size ? { hiddenDeclarations: [...hidden] } : undefined) } : {}),
       execute: async (toolCallId, params, signal) => {
         const current = turn
         // Refused here as the Mousse MCP server refuses: an error whose text is the refusal shape.
         if (!current?.mcp) throw new Error(refusalText('unavailable', `${tool.name} is not available in this turn`))
-        if (tool.class === 'delegation') {
+        const quiesce = quiescing.delete(toolCallId)
+        if (tool.class === 'delegation' || quiesce) {
           const quiet = await call<PiQuiesceResponse>('quiesce', { attemptToken: current.attemptToken, toolCallId }, signal)
           if (!quiet.ok) throw new Error(refusalText('conflict', quiet.reason, { retry: 'later' }))
         }
@@ -387,6 +461,18 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
     })
   }
 
+  // Pi's file tools on a compact bot turn: registered again slim, run by Pi's own definitions (`slimBuiltins.ts`). Pi's
+  // own declarations stay until a compact turn first needs one; a later turn that is not compact registers Pi's again.
+  const slimmed = new Map<string, boolean>()
+  const registerBuiltins = (slim: boolean, active: readonly string[]): void => {
+    for (const name of slim ? active : [...slimmed.keys()]) {
+      if (!isSlimBuiltin(name) || (slimmed.get(name) ?? false) === slim) continue
+      slimmed.set(name, slim)
+      // Built as Pi builds its own (`images.autoResize` for `read`), so a full turn after a compact one runs the same.
+      pi.registerTool(builtinDefinition(name, process.cwd(), slim, builtinOptionsOf(pi.getSettings())) as never)
+    }
+  }
+
   pi.on('before_agent_start', async (event) => {
     turn = await call<PiTurnResponse>('turn', {})
     if (turn.catalogRevision !== catalog.catalogRevision) {
@@ -396,11 +482,30 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
       const provider = guardProvider(instanceProvider(catalog, builtins), observer, gate)
       await registerNow(failRegistration === 'revision' ? broken(provider) : provider)
     }
-    for (const tool of turn.tools) registerTool(tool)
-    pi.setActiveTools([...turn.activeBuiltins, ...turn.tools.map((tool) => tool.name)])
+    const active = [...turn.activeBuiltins, ...turn.tools.map((tool) => tool.name)]
+    const catalogue = turn.catalogue === true
+    // Read by `use_tool`'s `prepareLoadout` when the active tools are set below.
+    hidden = new Set(catalogue ? turn.tools.filter((tool) => tool.hidden).map((tool) => tool.name) : [])
+    for (const tool of turn.tools) registerTool(tool, catalogue)
+    registerBuiltins(turn.slimBuiltins === true, turn.activeBuiltins)
+    pi.setActiveTools(active)
     // An agent definition's turn runs on its own system prompt, never on Pi's.
     if (turn.systemPrompt !== undefined) return { systemPrompt: turn.systemPrompt }
-    return turn.sessionInstructions ? { systemPrompt: `${event.systemPrompt}\n\n${turn.sessionInstructions}` } : undefined
+    if (!turn.sessionInstructions) return undefined
+    // Pi's prompt with Mousse's text as its addendum, rendered with the tools just activated (the event's options still
+    // hold the four built-ins a new process starts with, so turn 1 would differ from turn 2) and with `<cwd>` last, so
+    // threads in other folders share all of it but that line. Sent as the prompt itself, which Pi always puts first,
+    // whatever the session already holds; Pi's own options are left as they were.
+    const options = event.systemPromptOptions
+    const { selectedTools, appendSystemPrompt, hiddenTools } = options
+    options.selectedTools = active
+    // A catalogue turn's prompt is rendered with its hidden tools from the first turn on, as Pi renders later ones.
+    if (catalogue) options.hiddenTools = [...hidden]
+    options.appendSystemPrompt = [appendSystemPrompt, turn.sessionInstructions].filter(Boolean).join('\n\n')
+    const systemPrompt = event.systemPrompt
+    Object.assign(options, { selectedTools, appendSystemPrompt })
+    if (catalogue) options.hiddenTools = hiddenTools
+    return { systemPrompt }
   })
 
   // Default deny: only what the gate allows for this attempt runs.
@@ -408,15 +513,36 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
     const current = turn
     if (!current) return { block: true, reason: GATE_REFUSALS.denied }
     const body: PiGateRequest = { attemptToken: current.attemptToken, toolCallId: event.toolCallId, toolName: event.toolName, input: event.input as Record<string, unknown> }
+    if (current.catalogue) gated.add(event.toolCallId)
     try {
       const decision = await call<PiGateResponse>('gate', body)
       if (decision.allow !== true) return { block: true, reason: decision.reason || GATE_REFUSALS.denied }
+      if (decision.quiesce) quiescing.add(event.toolCallId)
       // The arguments the gate checked are the ones the tool runs with.
       if (decision.input) Object.assign(event.input as Record<string, unknown>, decision.input)
       return undefined
     } catch {
       return { block: true, reason: GATE_REFUSALS.unreachable }
     }
+  })
+
+  // A catalogue turn: a call Pi refused before the gate saw it is charged once, here, before Pi prepares the next call of
+  // its batch (Pi awaits this listener); the catalogue may answer it in place of Pi's text, on the result's message end.
+  pi.on('tool_execution_end', async (event) => {
+    const current = turn
+    const seen = gated.delete(event.toolCallId)
+    if (!current?.catalogue || seen || event.parentToolCallId) return
+    const request: PiChargeRequest = { attemptToken: current.attemptToken, toolCallId: event.toolCallId, toolName: event.toolName, error: resultText(event.result) }
+    const answer = await call<PiChargeResponse>('charge', request).catch(() => ({}) as PiChargeResponse)
+    if (answer.rewrite) rewrites.set(event.toolCallId, answer.rewrite)
+  })
+  pi.on('message_end', (event) => {
+    const message = event.message as { role?: string; toolCallId?: string; content?: unknown }
+    if (message.role !== 'toolResult' || !message.toolCallId) return undefined
+    const rewrite = rewrites.get(message.toolCallId)
+    if (rewrite === undefined) return undefined
+    rewrites.delete(message.toolCallId)
+    return { message: { ...message, content: [{ type: 'text', text: rewrite }] } as typeof event.message }
   })
 
   // A second layer only: the request wrapper is what refuses.

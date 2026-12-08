@@ -11,6 +11,7 @@ import { ConfirmRemoveButton } from './IconButtons'
 import { SecretRow } from './SecretRow'
 import { MoreDetails, SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 import { Select } from '../ui/Select'
+import { errorText } from '../../lib/errorText'
 
 type WebService = 'exa' | 'parallel'
 /** `anchor`: where a settings search result lands (lib/settingsSearch.ts), here and in the tables below. */
@@ -39,7 +40,7 @@ const TOOL_GROUP_FOLDS: Array<{ id: MousseBuiltInToolGroupId; anchor?: string }>
 
 /** How the providers page names each runtime that can reach the MCP relay. */
 const RELAY_RUNTIME_LABELS: Record<McpRelayRuntime, string> = {
-  claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor', acp: 'ACP agents', antigravity: 'Antigravity', grok: 'Grok', opencode: 'OpenCode'
+  claude: 'Claude Code', codex: 'Codex', cursor: 'Grok Build', acp: 'ACP agents', antigravity: 'Antigravity', opencode: 'OpenCode'
 }
 
 /**
@@ -197,7 +198,7 @@ function WebSearchKeys(props: SettingsProps) {
       await window.mousse.webTools.clearApiKey(service)
       setConfigured((value) => ({ ...value, [service]: false }))
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(errorText(cause))
     } finally { setRemoving(null) }
   }
 

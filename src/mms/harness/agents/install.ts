@@ -3,7 +3,7 @@
  *
  *   <installationHome>/agents/registry.json                      the registry cache
  *   <installationHome>/agents/<agentId>/<version>/<platform>/    receipt.json + dist/
- *   <installationHome>/agents/<agentId>/refs/<profileId>.json    which entries use which version
+ *   <installationHome>/agents/<agentId>/refs/<profileId>.json    which entries use which version, and the one each kept
  *   <installationHome>/agents/<agentId>/.staging-<random>/       an install in progress
  *   <installationHome>/agents/<agentId>/pending-delete.json      old versions still to delete
  *   <installationHome>/agents/<agentId>/lock.db                  the agent's lock (SQLite, never deleted)
@@ -11,10 +11,13 @@
  * A version is downloaded (or installed with npm) into a staging folder, checked, given a receipt
  * and renamed into place under the agent's lock. A published version is never changed; a launch
  * refuses files that differ from its receipt.
+ *
+ * An update keeps the version it replaced (the entry's reference names it as `previous`), so Roll back
+ * can make it the one that runs again without a download. One version is kept per entry.
  */
 import { createHash } from 'node:crypto'
 import { chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createBrotliDecompress } from 'node:zlib'
@@ -22,7 +25,7 @@ import { RESERVED_AGENT_IDS, reservedAgentMessage, type RegistrySourcePatch, typ
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import { resolveWindowsShim, type CliLaunch } from '../resolveWindowsShim'
 import { quirksFor } from '../acp/quirks'
-import { isInheritedCredential, resolveCommand, type InstanceEnv } from '../env'
+import { isInheritedCredential, resolveCommand, searchFolders, type InstanceEnv } from '../env'
 import { runHarness, type HarnessRunResult } from '../spawn'
 import { containedFile, createStaging, extractArchive } from './archive'
 import { LOCK_FILE, withLock } from './lock'
@@ -90,8 +93,6 @@ export interface AgentInstallsOptions {
   exitGraceMs?: number
   /** Test seam: the npm registry (default `NPM_REGISTRY`). */
   npmRegistry?: string
-  /** Test seam: the most one expanded program may take (default `MAX_EXPANDED_PROGRAM_BYTES`). */
-  maxExpandedBytes?: number
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -104,9 +105,14 @@ function errorText(error: unknown): string {
 
 const mb = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_048_576))} MB`
 
-/** References one profile keeps: entry id → the version and platform it runs. */
-type RefFile = { instances: Record<string, { version: string; platform: string }> }
 type Ref = { version: string; platform: string }
+/** An entry's reference: the version it runs and, after an update, the one it replaced (kept for Roll back). */
+type EntryRef = Ref & { previous?: Ref }
+/** References one profile keeps: entry id → the version and platform it runs, and the one it kept. */
+type RefFile = { instances: Record<string, EntryRef> }
+
+const sameRef = (a: Ref | undefined, b: Ref | undefined): boolean => Boolean(a && b && a.version === b.version && a.platform === b.platform)
+const isRef = (value: unknown): value is Ref => isRecord(value) && typeof value.version === 'string' && typeof value.platform === 'string'
 
 /** Processes running from an install root in this process, so its files are not deleted under them. */
 const running = new Map<string, number>()
@@ -245,12 +251,6 @@ export async function downloadArtifact(
   return { sha256: hash.digest('hex'), finalUrl: current.href, bytes: received }
 }
 
-/** Stages one install into `staging` and returns its receipt (a package binary's own steps). */
-type Stage = (staging: string, signal: AbortSignal) => Promise<AgentReceipt>
-
-/** The most one expanded program may take (Grok's is about 180 MB). */
-export const MAX_EXPANDED_PROGRAM_BYTES = 1024 ** 3
-
 /** The package folder of `name` under an npm `--global --prefix` folder. */
 function npmPackageDir(prefix: string, name: string, platform: NodeJS.Platform = process.platform): string {
   const base = platform === 'win32' ? join(prefix, 'node_modules') : join(prefix, 'lib', 'node_modules')
@@ -268,37 +268,6 @@ export function packageBin(manifest: Record<string, unknown>, agentId: string, n
   const commands = new Map(Object.entries(bin).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
   if (commands.size === 1) return [...commands.values()][0]
   return commands.get(agentId) ?? commands.get(name.slice(name.lastIndexOf('/') + 1))
-}
-
-/**
- * A program Mousse takes from one npm package rather than the ACP registry (Grok's platform
- * package): the tarball checked against the npm registry's sha512, unpacked without npm or its
- * install scripts, and every file it must hold present.
- */
-export interface PackageBinarySpec {
-  /** The install folder's name under `agents/`. */
-  agentId: string
-  /** `@xai-official/grok-win32-x64` */
-  name: string
-  version: string
-  /** Brotli-compressed files expanded in place (`bin/grok.br` → `bin/grok`), paths under the package. */
-  expand?: Record<string, string>
-  /** Files the install must hold after expanding; a missing one fails the install. */
-  required: readonly string[]
-  /** The program, `/`-separated under the package. */
-  cmd: string
-}
-
-/** Expands a brotli file, refusing more than `maxBytes` of output. */
-async function expandBrotli(from: string, to: string, maxBytes: number, signal: AbortSignal): Promise<void> {
-  let total = 0
-  const cap = new Transform({
-    transform(chunk: Buffer, _encoding, done) {
-      total += chunk.length
-      done(total > maxBytes ? new Error('The package expands to more than Mousse accepts.') : null, chunk)
-    }
-  })
-  await pipeline(createReadStream(from), createBrotliDecompress(), cap, createWriteStream(to, { flags: 'wx', mode: 0o600 }), { signal })
 }
 
 export class AgentInstalls {
@@ -440,7 +409,7 @@ export class AgentInstalls {
    * published), records the entry's reference, and deletes the version it used before once no one
    * uses it.
    */
-  async install(input: { instanceId: string; source: RegistrySource; env: InstanceEnv; label: string; onProgress: (progress: InstallProgress) => void }, stage?: Stage): Promise<InstalledAgent> {
+  async install(input: { instanceId: string; source: RegistrySource; env: InstanceEnv; label: string; onProgress: (progress: InstallProgress) => void }): Promise<InstalledAgent> {
     if (this.installs.has(input.instanceId)) throw new Error(`${input.label} is already being installed.`)
     const controller = new AbortController()
     this.installs.set(input.instanceId, controller)
@@ -449,55 +418,75 @@ export class AgentInstalls {
       this.sweep()
       const { source } = input
       const agentDir = this.agentDir(source.agentId)
-      const previous = this.readRefs(source.agentId, this.options.profileId).instances[input.instanceId]
+      const before = this.readRefs(source.agentId, this.options.profileId).instances[input.instanceId]
       let installed = this.installed(source)
       // A copy another entry or profile published, unchanged since, serves this one too.
-      if (!installed || (await this.changed(installed, undefined, signal))) installed = await this.download(input, agentDir, signal, stage)
+      if (!installed || (await this.changed(installed, undefined, signal))) installed = await this.download(input, agentDir, signal)
       else await withLock(this.lockPath(source.agentId), () => this.writeRef(source.agentId, input.instanceId, installed), { signal })
-      if (previous && (previous.version !== installed.receipt.version || previous.platform !== installed.receipt.platform))
-        await this.retire(source.agentId, previous)
+      // The version the entry ran is kept for Roll back; the one it kept before that is let go.
+      const after = this.readRefs(source.agentId, this.options.profileId).instances[input.instanceId]
+      for (const old of [before, before?.previous])
+        if (old && !sameRef(old, after) && !sameRef(old, after?.previous)) await this.retire(source.agentId, { version: old.version, platform: old.platform })
       return installed
     } finally {
       this.installs.delete(input.instanceId)
     }
   }
 
-  /**
-   * Installs the program of one npm package (`PackageBinarySpec`) for the entry `instanceId`, with
-   * the same receipt, lock, references and reuse as a registry agent.
-   */
-  async installPackageBinary(input: { instanceId: string; spec: PackageBinarySpec; env: InstanceEnv; label: string; onProgress: (progress: InstallProgress) => void }): Promise<InstalledAgent> {
-    const { spec } = input
-    return this.install({ ...input, source: this.packageSource(spec) }, (staging, signal) => this.stagePackageBinary(spec, staging, input, signal))
-  }
-
-  /** The version and platform the entry `instanceId` of this profile uses of `agentId`, if any. */
-  reference(agentId: string, instanceId: string): Ref | undefined {
+  /** The version and platform the entry `instanceId` of this profile uses of `agentId`, if any, and the one it kept. */
+  reference(agentId: string, instanceId: string): EntryRef | undefined {
     return this.readRefs(agentId, this.options.profileId).instances[instanceId]
   }
 
-  /** The source a package binary's install is found under. */
-  packageSource(spec: Pick<PackageBinarySpec, 'agentId' | 'version'>): RegistrySource {
+  /**
+   * The version the entry kept when an update replaced it, while its files are on disk: what Roll back
+   * restores. Its files are checked when it is restored, not here (snapshots read this often).
+   */
+  kept(agentId: string, instanceId: string, distribution: RegistrySource['distribution'] = 'binary'): InstalledAgent | undefined {
+    const previous = this.reference(agentId, instanceId)?.previous
+    if (!previous) return undefined
+    const installed = this.installed({ kind: 'registry', agentId, version: previous.version, distribution })
+    return installed?.receipt.platform === previous.platform ? installed : undefined
+  }
+
+  /**
+   * Roll back: the version the entry kept becomes the one it runs, and the one it ran is kept in its place (so
+   * Update, or another Roll back, returns to it). Refused when nothing is kept or its files changed since install.
+   */
+  async restore(input: { instanceId: string; agentId: string; label: string; distribution?: RegistrySource['distribution']; signal?: AbortSignal }): Promise<InstalledAgent> {
+    const kept = this.kept(input.agentId, input.instanceId, input.distribution)
+    if (!kept) throw new Error(`Mousse no longer has the earlier ${input.label} on disk. Install the version you want instead.`)
+    const changed = await this.changed(kept, undefined, input.signal)
+    if (changed) throw new Error(`The earlier ${input.label} files changed since install (${changed}), so Mousse won't run them. Install the version you want instead.`)
+    return withLock(this.lockPath(input.agentId), () => {
+      const refs = this.readRefs(input.agentId, this.options.profileId)
+      const current = refs.instances[input.instanceId]
+      if (!current?.previous || !sameRef(current.previous, { version: kept.receipt.version, platform: kept.receipt.platform }))
+        throw new Error(`${input.label} changed meanwhile. Check again, then roll back.`)
+      refs.instances[input.instanceId] = { ...current.previous, previous: { version: current.version, platform: current.platform } }
+      this.writeRefs(input.agentId, refs)
+      deleteWhenIdle.delete(kept.root)
+      return kept
+    }, input.signal ? { signal: input.signal } : undefined)
+  }
+
+  /** The source an install Mousse takes from one npm package (OpenCode's) is found under. */
+  packageSource(spec: { agentId: string; version: string }): RegistrySource {
     return { kind: 'registry', agentId: spec.agentId, version: spec.version, distribution: 'binary' }
   }
 
-  private async download(input: { instanceId: string; source: RegistrySource; env: InstanceEnv; label: string; onProgress: (progress: InstallProgress) => void }, agentDir: string, signal: AbortSignal, stage?: Stage): Promise<InstalledAgent> {
+  private async download(input: { instanceId: string; source: RegistrySource; env: InstanceEnv; label: string; onProgress: (progress: InstallProgress) => void }, agentDir: string, signal: AbortSignal): Promise<InstalledAgent> {
     const { source, label } = input
-    let agent: RegistryAgent | undefined
-    if (!stage) {
-      input.onProgress({ message: `Checking the ACP registry for ${label}…` })
-      agent = await this.options.registry.agent(source.agentId, signal)
-      if (!agent) throw new Error(`The ACP registry no longer lists ${source.agentId}.`)
-      if (agent.version !== source.version) throw new Error(`The ACP registry now has ${label} ${agent.version}, not ${source.version}. Update the entry to install it.`)
-    }
+    input.onProgress({ message: `Checking the ACP registry for ${label}…` })
+    const agent = await this.options.registry.agent(source.agentId, signal)
+    if (!agent) throw new Error(`The ACP registry no longer lists ${source.agentId}.`)
+    if (agent.version !== source.version) throw new Error(`The ACP registry now has ${label} ${agent.version}, not ${source.version}. Update the entry to install it.`)
     const staging = createStaging(agentDir)
     try {
       atomicWriteJsonSync(join(staging, 'owner.json'), { pid: process.pid })
-      const receipt = stage
-        ? await stage(staging, signal)
-        : source.distribution === 'npx'
-          ? await this.stageNpm(agent!, staging, input, signal)
-          : await this.stageBinary(agent!, source, staging, input, signal)
+      const receipt = source.distribution === 'npx'
+        ? await this.stageNpm(agent, staging, input, signal)
+        : await this.stageBinary(agent, source, staging, input, signal)
       atomicWriteJsonSync(join(staging, RECEIPT_FILE), receipt)
       rmSync(join(staging, 'owner.json'), { force: true })
       input.onProgress({ message: `Finishing the ${label} install…` })
@@ -661,63 +650,6 @@ export class AgentInstalls {
     }
   }
 
-  private async stagePackageBinary(spec: PackageBinarySpec, staging: string, input: { label: string; onProgress: (progress: InstallProgress) => void }, signal: AbortSignal): Promise<AgentReceipt> {
-    const platform = this.keys()[0]
-    if (!platform) throw new Error(`${input.label} has no download for this computer.`)
-    const registry = this.options.npmRegistry ?? NPM_REGISTRY
-    input.onProgress({ message: `Checking ${spec.name} on the npm registry…` })
-    const meta = await this.packageMetadata(registry, spec.name, spec.version, signal)
-    const tarball = join(staging, 'package.tgz')
-    input.onProgress({ message: `Downloading ${input.label}…` })
-    const download = await downloadArtifact(meta.tarball, tarball, {
-      signal,
-      ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
-      ...(this.options.maxDownloadBytes ? { maxBytes: this.options.maxDownloadBytes } : {}),
-      ...(this.options.downloadTimeoutMs ? { timeoutMs: this.options.downloadTimeoutMs } : {}),
-      onProgress: input.onProgress,
-      label: input.label
-    })
-    if ((await hashFile(tarball, signal, 'sha512', 'base64')) !== meta.sha512) throw new Error(`The ${spec.name} download does not match the npm registry checksum.`)
-    input.onProgress({ message: `Unpacking ${input.label}…` })
-    const dist = join(staging, DIST_DIR)
-    await extractArchive(tarball, dist, { format: 'tar.gz', stripPrefix: 'package/', signal })
-    rmSync(tarball, { force: true })
-    for (const [from, to] of Object.entries(spec.expand ?? {})) {
-      const packed = containedFile(dist, from.split('/'))
-      const target = commandSegments(to)
-      if (!target) throw new Error(`${to} is outside the install.`)
-      await expandBrotli(packed, join(dist, ...target), this.options.maxExpandedBytes ?? MAX_EXPANDED_PROGRAM_BYTES, signal)
-      rmSync(packed, { force: true })
-    }
-    const segments = commandSegments(spec.cmd)
-    if (!segments) throw new Error(`${spec.cmd} is not a command inside the install.`)
-    for (const file of spec.required) {
-      try {
-        containedFile(dist, file.split('/'))
-      } catch {
-        throw new Error(`${spec.name} ${spec.version} does not hold ${file}, which ${input.label} needs.`)
-      }
-    }
-    if (process.platform !== 'win32') chmodSync(join(dist, ...segments), 0o755)
-    containedFile(dist, segments, { executable: true })
-    const tree = await hashTree(dist, signal)
-    return {
-      agentId: spec.agentId,
-      version: spec.version,
-      platform,
-      distribution: 'binary',
-      artifactUrl: `${spec.name}@${spec.version}`,
-      finalUrl: download.finalUrl,
-      expected: { algorithm: 'sha512', digest: meta.sha512 },
-      archiveSha256: download.sha256,
-      files: tree.files,
-      bytes: tree.bytes,
-      launch: { cmd: segments.join('/'), args: [], env: {} },
-      checksum: 'registry',
-      installedAt: new Date().toISOString()
-    }
-  }
-
   /** The tarball and sha512 the npm registry publishes for `name@version`. */
   private async packageMetadata(registry: string, name: string, version: string, signal: AbortSignal): Promise<{ tarball: string; sha512: string }> {
     const base = new URL(registry)
@@ -753,8 +685,11 @@ export class AgentInstalls {
       const value: unknown = JSON.parse(readFileSync(this.refPath(agentId, profileId), 'utf8'))
       if (isRecord(value) && isRecord(value.instances)) {
         const instances: RefFile['instances'] = {}
-        for (const [id, entry] of Object.entries(value.instances))
-          if (isRecord(entry) && typeof entry.version === 'string' && typeof entry.platform === 'string') instances[id] = { version: entry.version, platform: entry.platform }
+        for (const [id, entry] of Object.entries(value.instances)) {
+          if (!isRef(entry)) continue
+          const previous = (entry as { previous?: unknown }).previous
+          instances[id] = { version: entry.version, platform: entry.platform, ...(isRef(previous) ? { previous: { version: previous.version, platform: previous.platform } } : {}) }
+        }
         return { instances }
       }
     } catch {
@@ -763,11 +698,17 @@ export class AgentInstalls {
     return { instances: {} }
   }
 
-  /** Call with the agent's lock held. `installed` undefined drops the entry's reference. */
+  /**
+   * Call with the agent's lock held. `installed` undefined drops the entry's reference. Another version than the
+   * entry ran (an update) keeps the one it ran as `previous`; the same version keeps what it kept.
+   */
   private writeRef(agentId: string, instanceId: string, installed: InstalledAgent | undefined): void {
     const refs = this.readRefs(agentId, this.options.profileId)
     if (installed) {
-      refs.instances[instanceId] = { version: installed.receipt.version, platform: installed.receipt.platform }
+      const now: Ref = { version: installed.receipt.version, platform: installed.receipt.platform }
+      const was = refs.instances[instanceId]
+      const previous = was && !sameRef(was, now) ? { version: was.version, platform: was.platform } : was?.previous
+      refs.instances[instanceId] = { ...now, ...(previous && !sameRef(previous, now) ? { previous } : {}) }
       // A version in use again is no longer waiting to be deleted.
       deleteWhenIdle.delete(installed.root)
       const pending = this.readPending(agentId)
@@ -777,6 +718,11 @@ export class AgentInstalls {
         else rmSync(this.pendingPath(agentId), { force: true })
       }
     } else delete refs.instances[instanceId]
+    this.writeRefs(agentId, refs)
+  }
+
+  /** Call with the agent's lock held: this profile's references as they are now. */
+  private writeRefs(agentId: string, refs: RefFile): void {
     const path = this.refPath(agentId, this.options.profileId)
     if (!Object.keys(refs.instances).length) {
       rmSync(path, { force: true })
@@ -786,8 +732,11 @@ export class AgentInstalls {
     atomicWriteJsonSync(path, refs)
   }
 
-  /** Every reference that counts: of profiles the installation still lists. */
-  private liveRefs(agentId: string): Array<{ profileId: string; instanceId: string } & Ref> {
+  /**
+   * Every reference that counts: of profiles the installation still lists. A version an entry kept for Roll back
+   * counts too (`kept`), so it is not deleted, but it never stops the files' own entry from deleting them.
+   */
+  private liveRefs(agentId: string): Array<{ profileId: string; instanceId: string; kept?: true } & Ref> {
     let files: string[]
     try {
       files = readdirSync(join(this.agentDir(agentId), 'refs')).filter((name) => name.endsWith('.json'))
@@ -804,13 +753,23 @@ export class AgentInstalls {
       return Object.entries(this.readRefs(agentId, profileId).instances)
         // Nor does one this profile kept for an entry it no longer has.
         .filter(([instanceId]) => profileId !== this.options.profileId || !own || own.has(instanceId))
-        .map(([instanceId, entry]) => ({ profileId, instanceId, ...entry }))
+        .flatMap(([instanceId, entry]) => [
+          { profileId, instanceId, version: entry.version, platform: entry.platform },
+          ...(entry.previous ? [{ profileId, instanceId, ...entry.previous, kept: true as const }] : [])
+        ])
     })
   }
 
-  /** The entry was removed: its reference goes (its files stay unless deleted). */
+  /** The entry was removed: its reference goes (its files stay unless deleted), and the version it kept is let go. */
   async release(instanceId: string, source: RegistrySource): Promise<void> {
-    await withLock(this.lockPath(source.agentId), () => this.writeRef(source.agentId, instanceId, undefined))
+    await withLock(this.lockPath(source.agentId), () => this.dropRef(source.agentId, instanceId))
+  }
+
+  /** Call with the agent's lock held: drops the entry's reference and deletes the version it kept once unused. */
+  private dropRef(agentId: string, instanceId: string): void {
+    const kept = this.readRefs(agentId, this.options.profileId).instances[instanceId]?.previous
+    this.writeRef(agentId, instanceId, undefined)
+    if (kept) this.queueDelete(agentId, kept)
   }
 
   /**
@@ -824,10 +783,11 @@ export class AgentInstalls {
     if (installed) await this.idle(installed.root, this.options.exitGraceMs ?? 5_000)
     return withLock(this.lockPath(agentId), (): RemoveInstallResult => {
       if (!installed) {
-        this.writeRef(agentId, input.instanceId, undefined)
+        this.dropRef(agentId, input.instanceId)
         return { removed: true, bytes: 0 }
       }
-      const others = this.liveRefs(agentId).filter((ref) =>
+      // Another entry's kept copy never blocks: that entry loses only its Roll back.
+      const others = this.liveRefs(agentId).filter((ref) => !ref.kept &&
         ref.version === installed.receipt.version && ref.platform === installed.receipt.platform &&
         !(ref.profileId === this.options.profileId && ref.instanceId === input.instanceId))
       if (others.length && !input.force) {
@@ -844,7 +804,7 @@ export class AgentInstalls {
       }
       if ((running.get(installed.root) ?? 0) > 0) throw new Error('A chat is still running on these files. Stop it, then delete them.')
       if (!tryDelete(installed.root)) throw new Error('Mousse could not delete the files. Close anything using them, then try again.')
-      this.writeRef(agentId, input.instanceId, undefined)
+      this.dropRef(agentId, input.instanceId)
       return { removed: true, bytes: installed.receipt.bytes }
     })
   }
@@ -879,11 +839,15 @@ export class AgentInstalls {
    * process here ends, or at the next start.
    */
   private async retire(agentId: string, old: Ref): Promise<void> {
-    await withLock(this.lockPath(agentId), () => {
-      const pending = [...this.readPending(agentId).filter((entry) => entry.version !== old.version || entry.platform !== old.platform), old]
-      atomicWriteJsonSync(this.pendingPath(agentId), pending)
-      this.deletePending(agentId)
-    }).catch((error) => console.warn('[agents] could not delete an old version', { agentId, error: errorText(error) }))
+    await withLock(this.lockPath(agentId), () => this.queueDelete(agentId, old))
+      .catch((error) => console.warn('[agents] could not delete an old version', { agentId, error: errorText(error) }))
+  }
+
+  /** Call with the lock held: `old` is deleted once no live reference names it (`retire`). */
+  private queueDelete(agentId: string, old: Ref): void {
+    const pending = [...this.readPending(agentId).filter((entry) => !sameRef(entry, old)), { version: old.version, platform: old.platform }]
+    atomicWriteJsonSync(this.pendingPath(agentId), pending)
+    this.deletePending(agentId)
   }
 
   /** Call with the lock held: deletes pending versions no live reference names. */
@@ -977,15 +941,18 @@ export function resetAgentInstallState(): void {
 
 /**
  * The user's npm on the login-shell PATH, run without a shell. On Windows npm's own `npm.cmd`
- * does not name its script the way package shims do, so npm runs as Node with the `npm-cli.js`
- * installed beside that Node; an extensionless `npm` there is a shell script and never runs.
+ * does not name its script the way package shims do, so npm runs as the first `node.exe` on the
+ * search path with an `npm-cli.js` installed beside it; an extensionless `npm` is a shell script and
+ * never runs. A Node with no npm beside it (a loose copy in `%APPDATA%\npm`) does not hide a later
+ * one that has it (fnm's default Node, which an app started from the Start menu finds only there).
  */
 export function resolveNpm(env: Pick<InstanceEnv, 'env' | 'searchPath'>, platform: NodeJS.Platform = process.platform): CliLaunch | undefined {
   if (platform !== 'win32') return resolveCommand('npm', env, platform)
-  const node = resolveCommand('node', env, platform)
-  if (node) {
-    const cli = join(dirname(node.path), 'node_modules', 'npm', 'bin', 'npm-cli.js')
-    if (existsSync(cli)) return { path: cli, command: node.command, args: [...node.args, cli] }
+  for (const folder of searchFolders(env, platform)) {
+    // Absolute, as `findOnPath` resolves them: npm runs in another working folder.
+    const node = resolve(folder, 'node.exe')
+    const cli = resolve(folder, 'node_modules', 'npm', 'bin', 'npm-cli.js')
+    if (existsSync(node) && existsSync(cli)) return { path: cli, command: node, args: [cli] }
   }
   // Volta and similar managers ship an `npm.exe` launcher instead.
   return resolveCommand('npm.exe', env, platform) ?? resolveCommand('npm.cmd', env, platform)

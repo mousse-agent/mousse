@@ -17,12 +17,15 @@ describe('the command row', () => {
     document.body.innerHTML = ''
   })
 
-  const mount = (extra: { bashLabel?: string; bashCommand?: string; bashExitCode?: number; bashDurationMs?: number } = {}) => {
+  const mount = (
+    extra: { bashLabel?: string; bashCommand?: string; bashExitCode?: number; bashDurationMs?: number } = {},
+    state: 'complete' | 'animating' = 'complete'
+  ) => {
     const host = document.body.appendChild(document.createElement('div'))
     root = createRoot(host)
     act(() => root!.render(createElement(BashToolRow, {
       step: { id: 'b1', type: 'tool-call', toolName: 'Bash', duration: 0, bashCommand: command, bashOutput: output, bashExitCode: 0, ...extra },
-      state: 'complete',
+      state,
       onComplete: () => undefined
     })))
     return host
@@ -80,6 +83,16 @@ describe('the command row', () => {
     act(() => host.querySelector('button')!.click())
     const tinted = [...host.querySelectorAll('.text-\\[var\\(--danger\\)\\]')].map((node) => node.textContent?.trim())
     expect(tinted).toEqual(['× adds', 'AssertionError: expected 2.2000000000000002 to be 2.2'])
+  })
+
+  it('shimmers Running and the headline command together without shimmering the collapsible body', () => {
+    const host = mount({}, 'animating')
+    act(() => host.querySelector('button')!.click())
+    const shimmers = [...host.querySelectorAll('.an-text-shimmer--active')]
+    expect(shimmers).toHaveLength(1)
+    expect(shimmers[0]!.textContent).toBe(`Running${command}`)
+    expect(host.querySelector('.an-bash-body .an-text-shimmer--active')).toBeNull()
+    expect(host.querySelector('.an-bash-output')!.textContent).toBe(output)
   })
 })
 

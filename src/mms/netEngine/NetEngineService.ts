@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync
 } from 'node:fs'
 import { connect as netConnect, createServer as createNetServer, type Socket } from 'node:net'
@@ -13,6 +14,7 @@ import { NetError } from '../../shared/net/errors'
 import { newId, type BlobId, type NodeCapability, type NodeId, type StoredRecord, type StreamId } from '../../shared/net'
 import type { BridgeNodePolicy } from '../../shared/net/local'
 import { ENGINE_OWNER_METHODS } from '../../shared/netEngine/allowlist'
+import { isBotStreamKind } from '../../shared/bridge/routed'
 import {
   isNetEngineWay,
   type EngineFeature,
@@ -33,11 +35,13 @@ import {
   relayText,
   routeClass,
   routeText,
-  ticketDestinations
+  ticketDestinations,
+  type RouteClass
 } from '../../shared/netEngine/routes'
 import type { BridgeProfileService } from '../bridge/BridgeProfileService'
 import type { EngineDirectoryPort, PeerRow } from '../bridge/peers'
 import { checkNodePolicy } from '../net/checkNodePolicy'
+import { THREAD_VIEW_STREAM_METHOD } from '../../shared/browser/threadView'
 import type { EngineCaller, RpcMethod } from '../net/contracts'
 import type { NetRuntime, NetService } from '../net/NetService'
 import {
@@ -57,11 +61,19 @@ import {
   packagedBuild
 } from './limits'
 import { EngineSessions } from './sessions'
+import { ComputerStatusBook, type ComputerStatus } from './computerStatus'
+import { deviceStateOf } from '../../shared/netEngine/computerStatus'
 import type { BridgeClient, EngineClient } from './session/client'
-import { askUpdate, type UpdateThereParams } from '../updates/askUpdate'
-import type { EngineConnection } from './session/transport'
+import type { UpdateThereParams } from '../updates/askUpdate'
+import { reachForEditor, updateThereGated, type StatusGate } from './gatedCalls'
+import { LOOPBACK_TUNNEL_FEATURE } from '../../shared/net/tunnel'
+import { LoopbackBrowserProxy, type BrowserProxyAccess } from './browserProxy'
+import type { LoopbackClientTunnel, LoopbackTarget } from './loopback'
+import type { EngineConnection, EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper } from './helper/connections'
+import { readFront } from './helper/front'
+import { WorkerLanFront } from './helper/frontWorker'
 import {
   findNetHelper,
   helperProfileId,
@@ -74,6 +86,7 @@ import {
 } from './helper/process'
 import {
   HELPER_TEXT,
+  HelperHalted,
   HelperNotInBuild,
   HelperSupervisor,
   type HelperStatus
@@ -81,7 +94,7 @@ import {
 import { ManagedCloudflare } from './cloudflare/service'
 import { EnginePlus } from './plus'
 import type { LoginStartQuestion } from './loginStart'
-import { EnginePairing, fingerprintOf, type PairingStep } from './pairing'
+import { EnginePairing, fingerprintOf, shortDeviceId, type PairingStep } from './pairing'
 import { EngineAccess } from './access'
 import { DEFAULT_LEVEL, EngineRoles, levelAfter, roleForLevel, ROLES_UNSUPPORTED } from './roles'
 import { EngineEditor, engineEditorRefusal, type EngineEditorRights, type EngineEditorTestOptions } from './editor'
@@ -101,8 +114,10 @@ import {
   relaysStatus,
   type RelayView
 } from './relays'
+import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type VersionRefusal } from './versionRefusals'
+import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { automatic, handedRoutes, loopbackClass, privateRoute } from './routes'
-import { EnginePeerStore, type EnginePeerRow } from './store'
+import { EnginePeerStore, isServingState, type EnginePeerRow } from './store'
 import { readTicket } from './ticket'
 import { SshAdd } from './ssh/add'
 import { removeRequestsOf, type PrepareEngine } from './ssh/prepare'
@@ -111,9 +126,53 @@ import type { SshRequestStore } from './ssh/requests'
 export const NON_KEEPER_MESSAGE =
   "This profile's network is managed by another computer. Turn its networking on, or Start over."
 
+export const KEY_LOCKED_MESSAGE =
+  "Can't open this computer's network key: the system keyring is locked or can't be reached. Networking starts once it opens."
+
 /** The relay lists the app reads from its helper (Phase 3): own relays, pairings' relay info, callers' entries. */
 type RelayList = 'relays' | 'peers' | 'grants'
 const RELAY_LISTS: readonly RelayList[] = ['relays', 'peers', 'grants']
+
+/** A lost key's replacement (`recovery.json`): the endpoint set aside, and when. */
+interface KeyRecovery {
+  state: 'replacing' | 'done'
+  aside: string
+  at: number
+  /** Once done: whether the old endpoint had relays of its own and a Mousse Plus sign-in, which went with it. */
+  relays?: boolean
+  plus?: boolean
+  /** Once done: the owner dismissed its notice. */
+  dismissed?: boolean
+}
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+/** The public key an endpoint folder's `identity.json` records, if it can be read. */
+function endpointKey(folder: string): string | undefined {
+  try {
+    const record = JSON.parse(readFileSync(join(folder, 'identity.json'), 'utf8')) as { public_key?: unknown }
+    return typeof record?.public_key === 'string' && record.public_key ? record.public_key : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Whether an endpoint folder set aside had relays of its own (`relays.json`) and a Mousse Plus sign-in (`plus.json`). */
+function lostWithEndpoint(folder: string): { relays: boolean; plus: boolean } {
+  const read = (name: string): Record<string, unknown> | undefined => {
+    try {
+      return JSON.parse(readFileSync(join(folder, name), 'utf8')) as Record<string, unknown>
+    } catch {
+      return undefined
+    }
+  }
+  const relays = read('relays.json')?.relays
+  const plus = read('plus.json')
+  return {
+    relays: Array.isArray(relays) && relays.length > 0,
+    plus: typeof plus?.endpoint_id === 'string' && plus.endpoint_id !== ''
+  }
+}
 
 interface EngineSettings {
   enabled: boolean
@@ -167,6 +226,9 @@ export class NetEngineService implements EngineDirectoryPort {
   private helper?: EngineHelper
   /** Runs the helper process, once `startHelper` asked for it. */
   private supervisor?: HelperSupervisor
+  private activeFront?: WorkerLanFront
+  /** The bundled LAN worker for a service run directly from source by the network tests. */
+  frontWorkerScript?: string
   /** Why this profile's networking could not start, or turned itself off, until it starts again. */
   private problem?: string
   /** The engine commit an installed app's helper must be built from, read at its launch. */
@@ -179,10 +241,62 @@ export class NetEngineService implements EngineDirectoryPort {
   editorTest?: EngineEditorTestOptions
   /** The pairings the editor aliases were last told of. */
   private aliasedComputers?: string
+  /** The browser proxy of each paired computer a window asked for (`browserProxy`), until the engine stops. */
+  private readonly browserProxies = new Map<NodeId, Promise<LoopbackBrowserProxy>>()
+
+  /**
+   * What a window gives the browser session of tabs that show a thread of `node`: the port of a proxy on this
+   * computer's `127.0.0.1` that carries each loopback connection to `node`'s own loopback, and its credentials. Started
+   * on first use, one per computer. For this computer's windows only (never routed, never in the renderer's methods).
+   */
+  async browserProxy(node: NodeId): Promise<BrowserProxyAccess> {
+    const run = this.require()
+    if (!run.peers.get(node)) throw new NetError('bad_request', 'Unknown computer.')
+    let proxy = this.browserProxies.get(node)
+    if (!proxy) {
+      const starting = LoopbackBrowserProxy.start({
+        open: (target, signal) => this.openLoopback(node, target, signal),
+        computerName: () => this.started?.peers.get(node)?.name || 'The other computer'
+      })
+      proxy = starting
+      this.browserProxies.set(node, starting)
+      starting.catch(() => {
+        if (this.browserProxies.get(node) === starting) this.browserProxies.delete(node)
+      })
+    }
+    const started = await proxy
+    // The engine stopped while it started: that proxy is closed, and its access would be of no use.
+    if (this.browserProxies.get(node) !== proxy) throw new NetError('disabled')
+    return started.access()
+  }
+
+  /**
+   * Opens a loopback tunnel to `target` on `node`, once the computer's status lets a call through (as an editor
+   * connection waits). Rejects with a `TunnelError`; never opens anything on this computer.
+   */
+  async openLoopback(node: NodeId, target: LoopbackTarget, signal?: AbortSignal): Promise<LoopbackClientTunnel> {
+    const started = this.started
+    if (!started) throw new TunnelError('offline')
+    await reachForEditor(this.gate(), node, signal)
+    if (this.started !== started || !started.peers.serving(node)) throw new TunnelError('offline')
+    let client: ReturnType<typeof started.sessions.client>
+    try {
+      client = started.sessions.client(node)
+    } catch {
+      throw new TunnelError('offline')
+    }
+    return started.editor.loopback.open(started.editor.clientLink(node, client), target, signal)
+  }
+
+  private closeBrowserProxies(): void {
+    for (const proxy of this.browserProxies.values()) void proxy.then((started) => started.close(), () => undefined)
+    this.browserProxies.clear()
+  }
+
   /** The pairings an editor can open a folder on: every serving one, by its name. */
   private editorComputers(): Array<{ node: NodeId; name: string }> {
     return (this.started?.peers.all() ?? [])
-      .filter((row) => row.state !== 'removing' && row.state !== 'removed')
+      .filter((row) => !row.phoneBots && isServingState(row.state))
       .map((row) => ({ node: row.localId, name: row.name }))
   }
   private starting?: Promise<void>
@@ -207,6 +321,28 @@ export class NetEngineService implements EngineDirectoryPort {
   private relayReading?: Promise<void>
   /** The relay destinations the owner said Not now to, or stopped using: not asked about again (`dismissKey`). */
   private relayDismissed?: Set<string>
+  /**
+   * Each device's last refusal for version (pair-with-IP design §5), by identity, as the helper running now lists
+   * them; undefined until read, and always for a helper without `version-refusals`. Read again after the events that
+   * may change one (`refusalMayChange`), gathered over `relayReadDebounceMs`, one read at a time.
+   */
+  private refusals?: Map<string, VersionRefusal>
+  private refusalTimer?: ReturnType<typeof setTimeout>
+  private refusalReading?: Promise<void>
+  private refusalAgain = false
+  private refusalTicker?: ReturnType<typeof setInterval>
+  /** When the refusals were last read (ms since 1970); 0 before the first read. */
+  private refusalReadAt = 0
+  /**
+   * The devices (identities) whose one "needs a Mousse update" notice a window was given, by the refusal's `since`;
+   * one leaves once its refusal clears or another takes its place.
+   */
+  private versionTold?: Map<string, number>
+  /**
+   * One status per paired computer (`docs/plans/online-status.md`): its only owner. `online` and `connecting` read
+   * it, and every change is pushed (`onStatus`).
+   */
+  readonly statuses = new ComputerStatusBook()
   constructor(
     private readonly options: {
       profileDir: string
@@ -214,14 +350,24 @@ export class NetEngineService implements EngineDirectoryPort {
       profileId: string
       net: NetService
       bridge(): BridgeProfileService | undefined
+      setPhoneBotAccess?(node: NodeId, enabled: boolean): void
       /** The name this computer gives itself in `hello` and when it bootstraps an identity. */
       name?: () => string
+      /** The name given a pairing on this computer only (Settings → Devices), shown in its row instead of its own. */
+      nickname?: (node: NodeId) => string | undefined
       /** Something a window shows changed: the switch, the helper, a device's row or whether it is online. */
       onChanged?: () => void
+      /** A computer's status changed (undefined: its pairing went away). */
+      onStatus?: (node: NodeId, status: ComputerStatus | undefined) => void
       /** The installation's start-at-login question (§10), asked when the switch is turned on in a window. */
       loginStart?: LoginStartQuestion
     }
   ) {
+    this.statuses.onChange((node, status, before) => {
+      this.callBackWhenIn(node, status, before)
+      this.tellBridge(node, status, before)
+      options.onStatus?.(node, status)
+    })
     this.cloudflare = new ManagedCloudflare(
       join(this.directory, 'cloudflare'),
       join(options.installationHome ?? options.profileDir, 'runtimes', 'cloudflared'),
@@ -276,6 +422,24 @@ export class NetEngineService implements EngineDirectoryPort {
     return this.started?.peers.all() ?? []
   }
 
+  /**
+   * The helper identity of the computer this one pairs with as `node`: what every computer knows it by, where `node` is
+   * this computer's own name for it. Undefined for a node that is no serving pairing here.
+   */
+  endpointOf(node: NodeId): string | undefined {
+    return this.started?.peers.serving(node)?.endpoint
+  }
+
+  /**
+   * The computer that goes by the helper identity `endpoint`, as this one names it: `self` for this computer, the node
+   * of a serving pairing, else undefined.
+   */
+  nodeOfEndpoint(endpoint: string): NodeId | 'self' | undefined {
+    if (!endpoint) return undefined
+    if (typeof this.helper?.info.identity === 'string' && this.helper.info.identity === endpoint) return 'self'
+    return this.started?.peers.byEndpoint(endpoint)?.localId
+  }
+
   settings(): EngineSettings | undefined {
     try {
       const value = JSON.parse(readFileSync(this.settingsPath, 'utf8')) as Partial<EngineSettings>
@@ -308,7 +472,13 @@ export class NetEngineService implements EngineDirectoryPort {
    * start (it reads the startup entry), so the reply carries it.
    */
   async switchOn(): Promise<void> {
-    await this.enable()
+    try {
+      await this.enable()
+    } catch (error) {
+      // A locked key is shown and tried again, as when the daemon starts networking.
+      if (error instanceof NetError && error.code === 'keystore_locked') this.startFailed(error)
+      throw error
+    }
     const question = this.options.loginStart?.turnedOn().catch(() => false)
     try {
       await this.startHelper()
@@ -329,12 +499,15 @@ export class NetEngineService implements EngineDirectoryPort {
     this.problem = undefined
     // Turned off by the person: editor tunnels end, and what the endpoint started for any device stops.
     this.started?.editor.tunnels.endAll('net_off')
+    this.started?.editor.loopback.endAll('net_off')
     await this.stop()
     this.changed()
   }
 
   /** What Settings → Devices and the picker read: the switch, the helper and each paired computer. */
   status(): NetEngineStatus {
+    // Opening Devices shows the refusals as the helper holds them now, not only as its last event left them.
+    this.freshRefusals()
     const helper = this.helperStatus()
     const text = 'text' in helper ? helper.text : undefined
     const cloudflare = this.cloudflare.status()
@@ -348,7 +521,11 @@ export class NetEngineService implements EngineDirectoryPort {
       },
       ...(this.helper?.paused ? { paused: this.helper.paused } : {}),
       ...(typeof this.helper?.info.identity === 'string'
-        ? { identity: this.helper.info.identity }
+        ? {
+            identity: this.helper.info.identity,
+            // What Let a device in shows as "This computer", for a person to compare on the other screen.
+            me: { name: this.ownName(), device: shortDeviceId(this.helper.info.identity) }
+          }
         : {}),
       devices: this.devices(),
       approvals: this.started?.pairing.pendingApprovals() ?? [],
@@ -361,9 +538,14 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(this.helper?.features().length ? { features: this.helper.features() } : {}),
       ...(this.started?.pairing.links().length ? { links: this.started.pairing.links() } : {}),
       ...(this.started?.pairing.joins().length ? { joins: this.started.pairing.joins() } : {}),
+      ...(this.started?.pairing.directs().length ? { directs: this.started.pairing.directs() } : {}),
+      ...(this.started?.pairing.invites().length ? { invites: this.started.pairing.invites() } : {}),
+      ...(this.started?.pairing.endedInvites().length ? { endedInvites: this.started.pairing.endedInvites() } : {}),
+      ...(this.started?.pairing.directJoins().length ? { directJoins: this.started.pairing.directJoins() } : {}),
       ...(this.reach() ? { reach: this.reach() } : {}),
       ...(cloudflare ? { cloudflare } : {}),
       ...(this.relayView ? { relays: relaysStatus(this.relayView) } : {}),
+      ...(this.keyNotice() ? { keyReplaced: this.keyNotice() } : {}),
       ...(this.options.net.v1On()
         ? {}
         : { workOnThreads: this.options.net.nodePolicyConfig().workOnThreads !== false }),
@@ -472,6 +654,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const started = this.require()
     const row = started.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
+    this.refuseCutOff(node)
     const parsed = parseRelayDestination(destination)
     if (!parsed)
       throw new NetError('bad_request', "That isn't a relay.", { details: { reason: 'bad_destination' } })
@@ -513,6 +696,268 @@ export class NetEngineService implements EngineDirectoryPort {
     } catch {
       // Kept for this run.
     }
+  }
+
+  // ---------------------------------------------------------------- a lost network key
+
+  /**
+   * `recovery.json` in this profile's engine folder, outside `endpoint/`: a lost key's replacement, `replacing` from
+   * the set-aside until the new endpoint's hello, then `done`. It is what allows one replacement per lost key, across
+   * the switch and app restarts.
+   */
+  private get recoveryPath(): string {
+    return join(this.directory, 'recovery.json')
+  }
+
+  /** The replacement on record; one that can't be read counts as running, so it never allows a second one. */
+  private recovery(): KeyRecovery | undefined {
+    if (!existsSync(this.recoveryPath)) return undefined
+    try {
+      const value = JSON.parse(readFileSync(this.recoveryPath, 'utf8')) as Partial<KeyRecovery>
+      if (
+        (value?.state === 'replacing' || value?.state === 'done') &&
+        typeof value.aside === 'string' &&
+        typeof value.at === 'number'
+      )
+        return {
+          state: value.state,
+          aside: value.aside,
+          at: value.at,
+          ...(value.relays === true ? { relays: true } : {}),
+          ...(value.plus === true ? { plus: true } : {}),
+          ...(value.dismissed === true ? { dismissed: true } : {})
+        }
+    } catch {
+      // Unreadable: as below.
+    }
+    return { state: 'replacing', aside: '', at: 0 }
+  }
+
+  /**
+   * Whether the endpoint in place is the replacement `recovery` records: the old one is set aside, and the one here
+   * has another key (an old record that can't be read counts as another). Only then are the old key's pairings
+   * retired and the replacement told; a record whose set-aside never happened, or one that can't be read, only
+   * stops a second replacement.
+   */
+  private replacedNow(recovery: KeyRecovery | undefined): recovery is KeyRecovery {
+    if (recovery?.state !== 'replacing' || !recovery.aside || !existsSync(recovery.aside)) return false
+    const now = endpointKey(this.endpointPath)
+    return !!now && now !== endpointKey(recovery.aside)
+  }
+
+  /**
+   * The helper exited saying this computer's key is gone for good (`identity_lost`). Once per lost key: the endpoint
+   * goes aside as `endpoint.lost-<time>` (kept), `recovery.json` says a replacement runs, and the next start makes a
+   * new endpoint with the old one's listener settings; the pairings made with the old key are retired once it is in
+   * place. A replacement that is lost too before its hello stops the restarts instead.
+   */
+  private identityLost(): 'again' | 'backoff' | 'stop' {
+    const earlier = this.recovery()
+    // The set-aside happened, and the new key went before it ever said hello: no second replacement.
+    if (earlier?.state === 'replacing' && (!earlier.aside || existsSync(earlier.aside))) return 'stop'
+    const at = Date.now()
+    const aside = `${this.endpointPath}.lost-${at}`
+    // Recorded before the rename: a stop between them finds the record and an endpoint still in place, and goes on.
+    try {
+      mkdirSync(this.directory, { recursive: true })
+      atomicWriteJsonSync(this.recoveryPath, { state: 'replacing', aside, at } satisfies KeyRecovery)
+    } catch (error) {
+      console.warn(`could not record the network key's replacement: ${errorText(error)}`)
+      return 'backoff'
+    }
+    try {
+      if (existsSync(this.endpointPath)) renameSync(this.endpointPath, aside)
+    } catch (error) {
+      console.warn(`could not set the endpoint aside: ${errorText(error)}`)
+      try {
+        if (earlier) atomicWriteJsonSync(this.recoveryPath, earlier)
+        else rmSync(this.recoveryPath, { force: true })
+      } catch {
+        // The record says replacing with an aside that does not exist: the next loss tries again.
+      }
+      return 'backoff'
+    }
+    this.changed()
+    return 'again'
+  }
+
+  /**
+   * The pairings made with the old key become `key_replaced` (kept, shown as "Pair again"), removals of the old key
+   * finish here, and this profile's Add over SSH requests end, so a new request gets a new grant. Runs before the new
+   * helper's hello, whose recovery would otherwise dial and resume them.
+   */
+  private retireOldKey(at: number): void {
+    const started = this.started
+    if (!started) return
+    const retired = started.peers.retireForNewKey(at)
+    for (const node of retired) this.teardown(node)
+    const host = this.sshHost
+    if (host) host.requests.retireProfile(host.selector())
+    if (retired.length) this.changed()
+  }
+
+  /**
+   * The new endpoint said hello: the replacement is done, and its notice shows until dismissed. It names the relays
+   * and the Mousse Plus sign-in the old endpoint had, as they stayed with it.
+   */
+  private keyReplaced(recovery: KeyRecovery): void {
+    const lost = lostWithEndpoint(recovery.aside)
+    try {
+      atomicWriteJsonSync(this.recoveryPath, {
+        state: 'done',
+        aside: recovery.aside,
+        at: recovery.at,
+        ...(lost.relays ? { relays: true } : {}),
+        ...(lost.plus ? { plus: true } : {})
+      } satisfies KeyRecovery)
+    } catch (error) {
+      console.warn(`could not record the new network key: ${errorText(error)}`)
+    }
+    this.changed()
+  }
+
+  /** The "new network key" notice, while it is not dismissed. */
+  private keyNotice(): NetEngineStatus['keyReplaced'] {
+    const recovery = this.recovery()
+    if (recovery?.state !== 'done' || recovery.dismissed) return undefined
+    return {
+      at: recovery.at,
+      ...(recovery.relays ? { relays: true } : {}),
+      ...(recovery.plus ? { plus: true } : {})
+    }
+  }
+
+  /** Dismiss on the "new network key" notice: it does not show again. */
+  dismissKeyNotice(): void {
+    const recovery = this.recovery()
+    if (recovery?.state !== 'done' || recovery.dismissed) return
+    try {
+      atomicWriteJsonSync(this.recoveryPath, { ...recovery, dismissed: true } satisfies KeyRecovery)
+    } catch {
+      // It shows again; dismissing again tries again.
+    }
+    this.changed()
+  }
+
+  // ---------------------------------------------------------------- version refusals (pair-with-IP design §5)
+
+  /** `version-notices.json` in this profile's engine folder: the devices whose "needs a Mousse update" notice showed. */
+  private get versionToldPath(): string {
+    return join(this.directory, 'version-notices.json')
+  }
+
+  /** Each device's refusal (by identity) whose notice a window was given to show, by the refusal's `since`. */
+  private told(): Map<string, number> {
+    if (this.versionTold) return this.versionTold
+    const told = new Map<string, number>()
+    try {
+      const value = JSON.parse(readFileSync(this.versionToldPath, 'utf8')) as { told?: unknown }
+      if (value?.told && typeof value.told === 'object' && !Array.isArray(value.told))
+        for (const [identity, since] of Object.entries(value.told as Record<string, unknown>))
+          if (typeof since === 'number' && Number.isFinite(since)) told.set(identity, since)
+    } catch {
+      // None yet.
+    }
+    this.versionTold = told
+    return told
+  }
+
+  private saveTold(): void {
+    try {
+      atomicWriteJsonSync(this.versionToldPath, { told: Object.fromEntries(this.told()) })
+    } catch {
+      // Kept for this run.
+    }
+  }
+
+  /**
+   * A window asks to show the "needs a Mousse update" notice of `node`'s refusal recorded at `since`: only the first
+   * ask for the refusal that holds now is granted, so one window shows it, once, until that refusal clears. An ask for
+   * an older or later refusal is refused.
+   */
+  claimVersionNotice(node: NodeId, since: number): { show: boolean } {
+    const row = this.require().peers.get(node)
+    if (!row || row.state === 'removed') throw new NetError('bad_request', 'Unknown device.')
+    const identity = row.endpoint.toLowerCase()
+    const told = this.told()
+    if (this.refusals?.get(identity)?.since !== since || told.get(identity) === since) return { show: false }
+    told.set(identity, since)
+    this.saveTold()
+    this.changed()
+    return { show: true }
+  }
+
+  /** Forgets the last helper's refusals (a helper stopped, or another took over). */
+  private dropRefusals(): void {
+    this.refusals = undefined
+    if (this.refusalTimer) clearTimeout(this.refusalTimer)
+    this.refusalTimer = undefined
+    if (this.refusalTicker) clearInterval(this.refusalTicker)
+    this.refusalTicker = undefined
+    this.refusalAgain = false
+    this.refusalReadAt = 0
+  }
+
+  /** Reads the refusals every `refusalReadMs` while the helper has them. */
+  private tickRefusals(helper: EngineHelper): void {
+    if (!helper.has('version-refusals') || this.helper !== helper) return
+    this.refusalTicker = setInterval(() => this.rereadRefusals(), engineLimits().refusalReadMs)
+    this.refusalTicker.unref?.()
+  }
+
+  /** Reads the refusals again, when the helper lists `version-refusals`; requests meanwhile share one read. */
+  private rereadRefusals(): void {
+    if (!this.helper?.has('version-refusals')) return
+    if (this.refusalReading) {
+      this.refusalAgain = true
+      return
+    }
+    if (this.refusalTimer) return
+    this.refusalTimer = setTimeout(() => {
+      this.refusalTimer = undefined
+      const helper = this.helper
+      if (!helper) return
+      this.refusalReading = this.readRefusals(helper)
+        .catch(() => undefined)
+        .finally(() => {
+          this.refusalReading = undefined
+          if (!this.refusalAgain) return
+          this.refusalAgain = false
+          this.rereadRefusals()
+        })
+    }, engineLimits().relayReadDebounceMs)
+    this.refusalTimer.unref?.()
+  }
+
+  /**
+   * Both lists carry the refusals: `peers.list` the devices this computer uses, `grants.list` those that use it.
+   * Windows and the bridge hear only of a change: a pairing cut off goes offline for the bridge (its threads hidden,
+   * kept), and one that agreed a version since comes back.
+   */
+  private async readRefusals(helper: EngineHelper): Promise<void> {
+    const [peers, grants] = await Promise.all([helper.request('peers.list'), helper.request('grants.list')])
+    if (this.helper !== helper) return
+    this.refusalReadAt = Date.now()
+    const before = this.refusals
+    const after = readVersionRefusals(peers, grants)
+    // A refusal that cleared takes its notice with it: a later refusal is told again.
+    const told = this.told()
+    const cleared = [...told].filter(([identity, since]) => after.get(identity)?.since !== since).map(([identity]) => identity)
+    for (const identity of cleared) told.delete(identity)
+    if (cleared.length) this.saveTold()
+    if (before && sameRefusals(before, after)) return
+    this.refusals = after
+    // A pairing cut off leaves `online` (and the bridge hears it goes offline), one that agreed a version comes back:
+    // its status follows here, and the bridge follows the status.
+    this.changed()
+  }
+
+  /**
+   * The refusals as a window last read them: read again when that read is older than `refusalFreshMs` (Settings
+   * opening reads the status), as well as every `refusalReadMs` and after the events that may change one.
+   */
+  private freshRefusals(): void {
+    if (Date.now() - this.refusalReadAt >= engineLimits().refusalFreshMs) this.rereadRefusals()
   }
 
   /** The helper running now, when it has relays. */
@@ -724,7 +1169,8 @@ export class NetEngineService implements EngineDirectoryPort {
     ticket: string,
     share: readonly string[] = [],
     arrival?: 'link',
-    back = true
+    back = true,
+    confirmed?: string
   ): Promise<EnginePeerRow> {
     const started = this.require()
     const allowed = this.shareable()
@@ -733,11 +1179,14 @@ export class NetEngineService implements EngineDirectoryPort {
       throw new NetError('bad_request', "That isn't one of this computer's addresses.", {
         details: { reason: 'bad_share' }
       })
+    // Both ways: the other computer reaches this one the way this one reaches it, without a tick.
+    const shared = back ? [...new Set([...this.sameWays(ticket), ...share])] : [...share]
     await this.tellName()
     routeSetupProbes()
     return started.pairing.join(ticket, {
-      share: [...share],
+      share: shared,
       ...(arrival ? { arrival } : {}),
+      ...(confirmed ? { confirmed } : {}),
       ...(back ? {} : { back: false })
     })
   }
@@ -768,10 +1217,14 @@ export class NetEngineService implements EngineDirectoryPort {
    * A pasted or scanned link, read without a byte on the network (`join.check`): which computer, and which of its
    * routes this computer could use.
    */
-  async joinCheck(ticket: string, arrival: 'scan' | 'link'): Promise<NetEngineJoinCheck> {
+  async joinCheck(ticket: string, arrival: 'scan' | 'link', confirmed?: string): Promise<NetEngineJoinCheck> {
     const facts = readTicket(ticket)
     const helper = this.featured('route-readiness')
-    const answer = await helper.request('join.check', { ticket: facts.fragment, arrival })
+    const answer = await helper.request('join.check', {
+      ticket: facts.fragment,
+      arrival,
+      ...(confirmed && helper.has('confirmed-link') ? { confirmed } : {})
+    })
     const hints = (Array.isArray(answer.hints) ? answer.hints : []).flatMap(
       (entry: unknown): NetEngineJoinHint[] => {
         if (!entry || typeof entry !== 'object') return []
@@ -799,6 +1252,10 @@ export class NetEngineService implements EngineDirectoryPort {
     return {
       kind: typeof answer.kind === 'number' ? answer.kind : (facts.kind ?? 1),
       ...(facts.name ? { name: facts.name } : {}),
+      // The helper's reading of the ticket's host, else the same derivation here.
+      device: typeof answer.host_device === 'string' ? answer.host_device : shortDeviceId(facts.host),
+      ...(answer.needs_confirm === true ? { needsConfirm: true } : {}),
+      ...(typeof answer.host_device === 'string' && helper.has('confirmed-link') ? { hostDevice: answer.host_device } : {}),
       hints
     }
   }
@@ -813,7 +1270,8 @@ export class NetEngineService implements EngineDirectoryPort {
   async joinProbe(
     ticket: string,
     arrival: 'scan' | 'link',
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    confirmed?: string
   ): Promise<NetEngineJoinProbe> {
     const facts = readTicket(ticket)
     const helper = this.featured('join-probe')
@@ -829,7 +1287,7 @@ export class NetEngineService implements EngineDirectoryPort {
       const answer = await helper.requestWithId(
         'join.probe',
         // Nothing approved yet: Connect approves the ticket's destinations, so a check dials private ones only.
-        { ticket: facts.fragment, arrival },
+        { ticket: facts.fragment, arrival, ...(confirmed && helper.has('confirmed-link') ? { confirmed } : {}) },
         engineLimits().joinProbeDeadlineMs,
         (sent) => {
           id = sent
@@ -935,7 +1393,7 @@ export class NetEngineService implements EngineDirectoryPort {
         target: choice.target,
         host: choice.host,
         user: choice.user,
-        shell: choice.shell ?? 'sh'
+        shell: choice.shell ?? this.sshAdd().shellFor(choice.routeId)
       }
       started.peers.update(paired.localId, { ssh })
       await this.setAddresses({ ...paired, ssh }, paired.addresses ?? [])
@@ -959,7 +1417,10 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(this.leak ? { listener: this.leak.route } : {}),
       rowFor: (joiner) => {
         // A row being removed counts too: the request waits for it (busy).
-        const row = started.peers.all().find((item) => item.endpoint === joiner && item.state !== 'removed')
+        // A row made with this computer's old key holds no grant here: a new request makes a new one.
+        const row = started.peers
+          .all()
+          .find((item) => item.endpoint === joiner && item.state !== 'removed' && item.state !== 'key_replaced')
         if (!row) return undefined
         return {
           key: row.localId,
@@ -1110,6 +1571,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const loopback = !packagedBuild()
     return {
       ...(facts.name ? { name: facts.name } : {}),
+      device: shortDeviceId(facts.host),
       kind: facts.kind ?? 1,
       invitation: facts.invitation,
       ...(facts.expiresAt !== undefined && facts.expiresAt * 1000 <= Date.now()
@@ -1120,12 +1582,38 @@ export class NetEngineService implements EngineDirectoryPort {
         const mapped = loopbackClass(item.route)
         return { ...item, ...(mapped ? { cls: mapped } : {}), automatic: automatic(item.route) }
       }),
-      shareable: this.shareable().flatMap((route) => {
-        const parsed = parseRoute(route)
-        const cls = loopbackClass(route) ?? (parsed ? routeClass(parsed) : 'forbidden')
-        return cls === 'forbidden' ? [] : [{ route, label: routeText(route), cls }]
-      })
+      sameWay: this.sameWays(ticket).flatMap((route) => this.shareEntry(route)),
+      shareable: this.shareable()
+        .filter((route) => !this.sameWays(ticket).includes(route))
+        .flatMap((route) => this.shareEntry(route))
     }
+  }
+
+  /** One of this computer's routes as the Connect dialog shows it, with its class; none for a forbidden one. */
+  private shareEntry(route: string): Array<{ route: string; label: string; cls: RouteClass }> {
+    const parsed = parseRoute(route)
+    const cls = loopbackClass(route) ?? (parsed ? routeClass(parsed) : 'forbidden')
+    return cls === 'forbidden' ? [] : [{ route, label: routeText(route), cls }]
+  }
+
+  /**
+   * This computer's routes of the kinds the ticket reaches the other computer by (§1.3): a computer reached over
+   * Tailscale reaches this one over Tailscale too. With "Also let" they go in pairback without a tick, beside the LAN
+   * routes that always go; the other kinds stay under "Also share".
+   */
+  private sameWays(ticket: string): string[] {
+    let hints: string[]
+    try {
+      hints = readTicket(ticket).routes
+    } catch {
+      return []
+    }
+    const kinds = new Set<string>(
+      ticketDestinations(hints, !packagedBuild())
+        .map((item) => loopbackClass(item.route) ?? item.cls)
+        .filter((cls) => cls !== 'relay' && cls !== 'lan')
+    )
+    return this.shareable().filter((route) => this.shareEntry(route).some((entry) => kinds.has(entry.cls)))
   }
 
   /** The other computer of a pairing: its endpoint id and name, for "Remove on all my hosts". */
@@ -1180,6 +1668,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const started = this.require()
     const row = started.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
+    this.refuseCutOff(node)
     const route = this.helper?.speaks(1) ? ownerRoute(address) : toRoute(address)
     if (!route)
       throw new NetError(
@@ -1198,6 +1687,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const started = this.require()
     const row = started.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
+    this.refuseCutOff(node)
     if (!(row.addresses ?? []).includes(address)) return
     await this.setAddresses(
       row,
@@ -1213,6 +1703,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const started = this.require()
     const row = started.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
+    this.refuseCutOff(node)
     const offered = row.offered ?? []
     if (!offered.length) return
     const addresses = [...(row.addresses ?? [])]
@@ -1251,10 +1742,18 @@ export class NetEngineService implements EngineDirectoryPort {
     this.changed()
   }
 
-  /** Ends an invitation if it is still open (the window that showed it went away); nothing if it ended. */
-  async cancelInvite(invitation: string): Promise<void> {
-    if (!this.started || !this.helper) return
-    await this.started.pairing.cancelInvite(invitation).catch(() => undefined)
+  /**
+   * The devices asking in on an open invitation and not answered yet, by name and ids only: the desktop decides from
+   * these, once per request across its windows, which ones get a notification (none for one a dialog shows).
+   */
+  inviteAsks(): Array<{ invitation: string; request: string; name: string }> {
+    const pairing = this.started?.pairing
+    if (!pairing) return []
+    const open = new Set(pairing.invites().map((item) => item.invitation))
+    return pairing
+      .pendingApprovals()
+      .filter((item) => open.has(item.invitation) && item.decision !== 'allowed')
+      .map((item) => ({ invitation: item.invitation, request: item.request, name: item.name }))
   }
 
   /** Pairing and removal for this run of the engine (§5). */
@@ -1265,6 +1764,21 @@ export class NetEngineService implements EngineDirectoryPort {
   /** Asking for, and answering, the other direction of a one-way pairing (§7). */
   access(): EngineAccess {
     return this.require().access
+  }
+
+  setPhoneBots(node: NodeId, enabled: boolean): void {
+    const { peers } = this.require()
+    const row = peers.serving(node)
+    if (row?.phoneBots !== 'pending' || !this.options.setPhoneBotAccess)
+      throw new NetError('bad_request', 'This phone has no bot access choice waiting.')
+    this.options.setPhoneBotAccess(node, enabled)
+    peers.update(node, { phoneBots: 'saved' })
+    this.options.bridge()?.peers.changed()
+    this.changed()
+  }
+
+  phoneBotChoice(node: NodeId): EnginePeerRow['phoneBots'] {
+    return this.started?.peers.serving(node)?.phoneBots
   }
 
   /**
@@ -1357,6 +1871,10 @@ export class NetEngineService implements EngineDirectoryPort {
     const row = started.peers.get(node)
     if (!row || row.state === 'removed') throw new NetError('bad_request', 'Unknown device.')
     if (row.state === 'removing') return started.pairing.remove(node)
+    if (row.state === 'key_replaced')
+      throw new NetError('bad_request', 'Pair it again: this computer has a new network key.', {
+        details: { reason: 'key_replaced' }
+      })
     // The owner's Retry is what a parked SSH login waits for (§1.4).
     started.pairing.unpark(node)
     if (started.pairing.linkUnfinished(node)) {
@@ -1366,9 +1884,20 @@ export class NetEngineService implements EngineDirectoryPort {
     if (row.state !== 'connected' && row.state !== 'awaiting_pairback')
       await started.pairing.advance(node)
     // A computer only let in is dialled by nothing here: it connects when it uses this one.
-    if (row.ways === 'in') return
-    if (!started.sessions.online(node) && this.helper && row.state !== 'consented')
+    if (row.phoneBots || row.ways === 'in') return
+    // Check again on a pairing cut off for its version: the helper's own dial, at once, even while a session from
+    // before the refusal is still up (and with no connection the other computer dialled standing in for it).
+    if (this.cutOff(node) && this.helper && row.state !== 'consented') {
+      await this.helper.request('dial', { identity: row.endpoint }).catch(() => undefined)
+      this.rereadRefusals()
+      return
+    }
+    if (!started.sessions.online(node) && this.helper && row.state !== 'consented') {
+      // Also Check again on a device cut off for its version: a dial refused for version records the refusal (it
+      // raises no event), one that agrees a version clears it.
       await this.helper.dial(row.endpoint).catch(() => undefined)
+      this.rereadRefusals()
+    }
   }
 
   private devices(): NetEngineDevice[] {
@@ -1385,9 +1914,11 @@ export class NetEngineService implements EngineDirectoryPort {
       if (at === undefined) this.since.set(key, (at = now))
       return now - at
     }
-    const devices = started.peers
-      .all()
-      .filter((row) => row.state !== 'removed')
+    const rows = started.peers.all()
+    // A pairing made with this computer's old key stays until removed, unless that computer was paired again.
+    const pairedAgain = new Set(rows.filter((row) => isServingState(row.state)).map((row) => row.endpoint))
+    const devices = rows
+      .filter((row) => row.state !== 'removed' && !(row.state === 'key_replaced' && pairedAgain.has(row.endpoint)))
       .map((row): NetEngineDevice => {
         const node = row.localId
         const online = started.sessions.online(node)
@@ -1396,13 +1927,15 @@ export class NetEngineService implements EngineDirectoryPort {
         // A's client here.
         // A pairing made one way has the direction its row keeps.
         const ssh = row.source === 'ssh'
-        const direction = ssh ? (row.ssh?.routeId ? 'out' : 'in') : row.ways
+        const direction = row.phoneBots ? 'in' : ssh ? (row.ssh?.routeId ? 'out' : 'in') : row.ways
         const up = direction === 'out' ? online : direction === 'in' ? serving : online && serving
         // Connected only with both directions up: this computer's client to it, and its client here.
         const state =
           row.state === 'removing'
             ? 'removing'
-            : ssh && row.state !== 'connected' && row.state !== 'removed'
+            : row.state === 'key_replaced'
+              ? 'offline'
+              : ssh && row.state !== 'connected' && row.state !== 'removed'
               ? 'connecting'
               : row.state !== 'connected'
                 ? 'finishing'
@@ -1436,21 +1969,31 @@ export class NetEngineService implements EngineDirectoryPort {
           return !!cls && cls !== 'forbidden' && cls !== 'lan' && !row.addresses?.includes(address)
         })
         const listsError = this.options.bridge()?.lists.lastError(node)
+        const identity = row.endpoint.toLowerCase()
+        const refusal = this.refusals?.get(identity)
+        const cutOff = needsUpdate(refusal, refusal !== undefined && this.told().get(identity) === refusal.since)
+        const nickname = this.options.nickname?.(node)
         return {
           node,
-          name: row.name,
+          name: nickname ?? row.name,
+          ...(nickname && nickname !== row.name ? { realName: row.name } : {}),
           shortId: row.endpoint.slice(0, 8),
+          ...(row.state === 'key_replaced' ? { keyReplaced: true } : {}),
           ...(started.pairing.accepted(node) && !row.ssh?.removed ? {} : { notAccepted: true }),
           ...(direction ? { direction } : {}),
           // Its app does not know one-way pairing. Used one way: its own row waits to be let in here. Only let in:
           // its pairback adds nothing, so this computer uses it once it is added from here.
-          ...(!ssh &&
+          ...(!row.phoneBots && !ssh &&
           ((row.ways === 'out' && started.sessions.says(node, 'one-way') === false) ||
             (row.ways === 'in' && started.pairing.callerSays(node, 'one-way') === false))
             ? { olderApp: true }
             : {}),
           state,
           online,
+          ...(row.phoneBots
+            ? { deviceKind: 'phone' as const, ...(row.invitation ? { phoneInvitation: row.invitation } : {}) }
+            : {}),
+          ...(row.phoneBots === 'pending' ? { phoneBotsPending: true as const } : {}),
           ...(stuck ? { stuck: true } : {}),
           ...(unreachable ? { unreachable } : {}),
           ...(started.pairing.certificateWindow(node) ? { certificateWindow: true } : {}),
@@ -1474,8 +2017,10 @@ export class NetEngineService implements EngineDirectoryPort {
                   : {})
               }
             : {}),
+          ...(started.pairing.waitsForConfirmedLink(row) ? { waitsForConfirmedLink: true as const } : {}),
           ...(relay ? { relay } : {}),
-          ...(other ? { other } : {})
+          ...(other ? { other } : {}),
+          ...(cutOff ? { needsUpdate: cutOff } : {})
         }
       })
     for (const key of [...this.since.keys()]) if (!seen.has(key)) this.since.delete(key)
@@ -1506,8 +2051,100 @@ export class NetEngineService implements EngineDirectoryPort {
     this.stuckTimer.unref?.()
   }
 
+  /**
+   * Feeds what is known of each pairing now (`only`: of that one) into its status, through its transition; a pairing
+   * that no longer serves has none. Runs after every change the service hears of and before `online` answers.
+   */
+  private syncStatuses(only?: NodeId): ComputerStatus | undefined {
+    const started = this.started
+    if (!started || started.ending) {
+      this.statuses.clear()
+      return undefined
+    }
+    let rows: EnginePeerRow[]
+    try {
+      if (only) {
+        const row = started.peers.serving(only)
+        if (!row) {
+          this.statuses.remove(only)
+          return undefined
+        }
+        rows = [row]
+      } else {
+        rows = started.peers.all().filter((row) => started.peers.serving(row.localId))
+        const kept = new Set(rows.map((row) => row.localId))
+        for (const node of this.statuses.all().keys()) if (!kept.has(node)) this.statuses.remove(node)
+      }
+    } catch {
+      // The store closed (stopping): the stop clears every status.
+      return this.statuses.get(only as NodeId)
+    }
+    let status: ComputerStatus | undefined
+    for (const row of rows) {
+      const node = row.localId
+      const cutOff = this.cutOff(node)
+      status = this.statuses.observe(
+        node,
+        {
+          links: { out: started.sessions.outbound(node), in: started.sessions.serving(node) },
+          facts: {
+            // A computer only let in is not used from here, nor is A by B on a row added over SSH (1b §3.6): the
+            // direction the Devices row reads.
+            calls: !row.phoneBots && (row.source === 'ssh' ? (row.ssh?.routeId ? 'out' : 'in') : row.ways) !== 'in',
+            accepted: started.pairing.accepted(node) && !row.ssh?.removed,
+            ...(cutOff ? { cutOff } : {})
+          }
+        },
+        () => this.lastSeenOnDisk(started, node)
+      )
+    }
+    return status
+  }
+
+  private lastSeenOnDisk(started: Started, node: NodeId): number | undefined {
+    try {
+      return this.presence(started).get(node)?.lastSeenAt
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Rule 7 of the plan: the other computer's connection here came up while this computer cannot call it, so it is
+   * back; this computer calls it now (over that connection when it carries calls both ways) instead of waiting out
+   * the helper's wait between tries.
+   */
+  private callBackWhenIn(node: NodeId, status: ComputerStatus | undefined, before: ComputerStatus | undefined): void {
+    if (!status?.links.in || before?.links.in || !status.facts.calls || status.links.out !== 'down') return
+    // A computer cut off for its version is checked again only when asked (Check again); one that stopped accepting
+    // this one may have let it in again, which a call finds out.
+    if (status.kind !== 'connecting' && status.kind !== 'denied') return
+    // A pairing still being made is moved by its own steps (a first connection confirms an SSH add, say).
+    if (this.started?.peers.serving(node)?.state !== 'connected') return
+    void this.dial(node).catch(() => undefined)
+  }
+
+  /**
+   * The bridge's router, lists, bots and terminals hear a computer come and go exactly when its status enters or leaves
+   * `online` (a client ready, a cut-off cleared) and leaves it (closed, cut off, removed, networking stopped).
+   */
+  private tellBridge(node: NodeId, status: ComputerStatus | undefined, before: ComputerStatus | undefined): void {
+    const was = before?.kind === 'online'
+    const is = status?.kind === 'online'
+    if (was === is) return
+    const bridge = this.options.bridge()
+    if (!bridge) return
+    if (is) bridge.peerOnline(node)
+    else bridge.peerOffline(node)
+  }
+
   /** Tells the windows to read the status again. */
   private changed(): void {
+    try {
+      this.syncStatuses()
+    } catch {
+      // Fed again on the next change.
+    }
     try {
       // Each open access exchange says what this computer grants the other one now, when that changed.
       this.started?.access.refresh()
@@ -1558,8 +2195,14 @@ export class NetEngineService implements EngineDirectoryPort {
       console.warn(`network engine limit: ${problem}`)
     const { net } = this.options
     const rt = typeof net.ensureEngineRuntime === 'function' ? await net.ensureEngineRuntime() : net.runtime()
+    // A key saved through the system keyring is read again: the keyring may have opened since this runtime began.
+    if (rt.keys.state() === 'locked' && !rt.keys.protectedByPassphrase()) await rt.keys.unlock('').catch(() => undefined)
     if (!rt.identity.self()) await rt.identity.bootstrapAuthority(this.selfName())
     if (rt.identity.isKeeper()) this.renewOwn(rt)
+    // The key can't be read here (the keyring is locked or out of reach): whose network this is is unknown, so the
+    // engine waits for the key rather than calling the profile another computer's (`keyRetry`).
+    else if (rt.keys.state() === 'locked')
+      throw new NetError('keystore_locked', KEY_LOCKED_MESSAGE, { details: { reason: 'keystore_locked' } })
     // A profile that joined another computer's network cannot renew its own delegation: v1 renews it through
     // that computer, so the engine runs only while v1 is on.
     else if (!net.featureEnabled('netBridge'))
@@ -1619,12 +2262,27 @@ export class NetEngineService implements EngineDirectoryPort {
           append: (...args) => bridge().artifacts.append(...args)
         },
         name: () => this.selfName(),
+        stagedWrite: (caller, request, events) => bridge().stagedWrite(caller, request, events),
         pairback: (caller, request) => pairing.pairback(caller, request),
         tunnel: (connection, stream) => editor.accept(connection, stream),
-        calledBy: (caller, name, features) => {
-          pairing.heard(caller.node, features)
-          pairing.named(caller.node, name)
+        // Bot streams and bot calls ride on the bot labels alone (`mousse.botsub`, `mousse.botrpc`), and a bot's
+        // browser view on its own (`mousse.botview`), served by the Bridge under the bot level and the bot's Devices.
+        botStream: (stream) => isBotStreamKind(bridge().threads.privateAccess(stream)?.kind),
+        callMethod: (id, caller) => rt.rpc.methodOf(id, caller),
+        botview: (connection, stream) => {
+          const views = bridge().botViews
+          if (!views) return stream.reset('not_supported')
+          views.accept(this.callerOf(connection).node, stream)
         },
+        // A thread agent's browser watched from another computer: on the thread's own lane, under the routed checks.
+        threadview: (caller, channel) => bridge().threadViews.accept(caller, channel),
+        calledBy: (caller, name, features, deviceKind) => {
+          const knownPhone = this.phoneBotChoice(caller.node)
+          pairing.heard(caller.node, features, deviceKind)
+          pairing.named(caller.node, name)
+          if (deviceKind === 'phone' && !knownPhone) this.options.bridge()?.peers.changed()
+        },
+        isPhone: (caller) => this.phoneBotChoice(caller.node) !== undefined,
         features: () => access.features(),
         access: {
           open: (caller, connection, channel) => access.opened(caller.node, connection, channel),
@@ -1639,8 +2297,8 @@ export class NetEngineService implements EngineDirectoryPort {
         features: () => access.features()
       },
       hooks: {
+        // The bridge hears of the computer coming and going from its status (`tellBridge`), not from here.
         onClientReady: (node) => {
-          this.options.bridge()?.peerOnline(node)
           void this.askPeerInfo(node)
           pairing.clientReady(node)
           access.ensure(node)
@@ -1651,13 +2309,14 @@ export class NetEngineService implements EngineDirectoryPort {
           this.changed()
         },
         onClientClosed: (node) => {
-          this.options.bridge()?.peerOffline(node)
           this.notePeer((presence) => presence.seen(node))
           this.changed()
         },
         onServingChanged: (node) => {
           // A pairing that can no longer reach this computer keeps no editor tunnel here.
           editor.reconcile()
+          // Nor a bot's browser it took over: the bot has it back at once.
+          if (!sessions.serving(node)) this.options.bridge()?.botViews.releaseNode(node)
           // B: A's first live inbound with the row's grant connects it ("Added over SSH from <A>").
           const row = liveRow(node)
           if (
@@ -1672,6 +2331,8 @@ export class NetEngineService implements EngineDirectoryPort {
         },
         // The other computer said this computer's role there: the helper's record of it follows (§8.4).
         onRoleThere: (node, role) => void roles.recordThere(node, role),
+        // This computer's own connection is saying hello, or one closed: its status follows at once.
+        onOutboundChanged: (node) => void this.syncStatuses(node),
         // The helper keeps a newer outbound path (renewed, or dialled while one was up) waiting until told.
         onPathInUse: (connection) => {
           // The access exchange follows the client to the path it uses now.
@@ -1697,7 +2358,11 @@ export class NetEngineService implements EngineDirectoryPort {
       blocked: (node) => rt.policy.get(node).blocked,
       connected: (node) => sessions.serving(node),
       workOnThreads: () => net.nodePolicyConfig().workOnThreads !== false,
-      editor: (node) => rt.policy.get(node).editor
+      editor: (node) => rt.policy.get(node).editor,
+      terminal: (node) => {
+        const policy = rt.policy.get(node)
+        return policy.work && policy.terminal
+      }
     }
     const editor = new EngineEditor({
       rt,
@@ -1708,6 +2373,7 @@ export class NetEngineService implements EngineDirectoryPort {
           .all()
           .map((row) => row.localId)
           .filter((node) => engineEditorRefusal(rights, node) === undefined),
+      saysLoopback: (node) => sessions.says(node, LOOPBACK_TUNNEL_FEATURE) === true,
       useSystemSsh: () => net.editorUsesSystemSsh(),
       onFirstOpen: (node) => net.editorFirstOpened(node),
       ...(this.editorTest ? { test: this.editorTest } : {})
@@ -1730,7 +2396,8 @@ export class NetEngineService implements EngineDirectoryPort {
             terminal: saved.terminal,
             editor: saved.editor,
             maxPermissionMode: saved.maxPermissionMode,
-            agentReach: saved.agentReach
+            agentReach: saved.agentReach,
+            bots: saved.bots
           })
       },
       grantRole,
@@ -1801,7 +2468,11 @@ export class NetEngineService implements EngineDirectoryPort {
     // A block, a device's editor switch, the work switch: tunnels without the right end at once.
     const release = [
       rt.policy.onChange(() => editor.reconcile()),
-      net.onWorkOnThreadsOff(() => editor.reconcile())
+      net.onWorkOnThreadsOff((released) => {
+        editor.reconcile()
+        // A computer reading a private stream here (its lists, a thread) hears at once that it was refused.
+        for (const stream of released) sessions.fail(stream, 'forbidden')
+      })
     ]
     this.started = { rt, peers, sessions, timer, revocations, pairing, access, roles, editor, rights, release }
     net.setEngineAuthorizer((method, caller, capability) =>
@@ -1810,10 +2481,19 @@ export class NetEngineService implements EngineDirectoryPort {
     net.setEngineEditor({
       owns: (node) => this.started?.editor === editor && !!peers.get(node),
       computers: () => (this.started?.editor === editor ? this.editorComputers() : []),
-      link: (node) => {
-        if (this.started?.editor !== editor || !peers.serving(node) || !sessions.online(node))
+      // The computer's status decides, as for every call to it: connecting waits, offline, outdated or refusing fails
+      // with that kind's words. The link it let through is the one the tunnel goes on.
+      link: async (node, signal) => {
+        if (this.started?.editor !== editor) throw new TunnelError('offline')
+        await reachForEditor(this.gate(), node, signal)
+        if (this.started?.editor !== editor || !peers.serving(node)) throw new TunnelError('offline')
+        let client: ReturnType<typeof sessions.client>
+        try {
+          client = sessions.client(node)
+        } catch {
           throw new TunnelError('offline')
-        return { tunnels: editor.tunnels, link: editor.clientLink(node, sessions.client(node)) }
+        }
+        return { tunnels: editor.tunnels, link: editor.clientLink(node, client) }
       }
     })
     bridge().activateBridge()
@@ -1863,17 +2543,19 @@ export class NetEngineService implements EngineDirectoryPort {
    * failure marks only this profile: `helperStatus` says "Couldn't start".
    */
   async startHelper(): Promise<void> {
+    this.clearKeyRetry()
     try {
       await this.start()
     } catch (error) {
-      this.problem = "Couldn't start"
+      this.startFailed(error)
       throw error
     }
     if (!this.started) return
+    this.keyRetries = 0
     this.problem = undefined
     this.supervisor ??= new HelperSupervisor({
       launch: () => (this.launcher ?? (() => this.launchBuilt()))(),
-      use: (pipe) => this.useHelper(pipe),
+      use: (pipe, pid) => this.useHelper(pipe, pid),
       // An installed app runs only the helper it was packaged with (`launchBuilt` reads which).
       expectedBuild: () => (this.launcher ? undefined : this.packagedCommit),
       mismatch: () => {
@@ -1882,10 +2564,53 @@ export class NetEngineService implements EngineDirectoryPort {
         void this.stop()
       },
       wrongProfile: () => this.setEndpointAside('wrong-profile'),
+      identityLost: () => this.identityLost(),
+      stopped: (text) => {
+        this.problem = text
+      },
       log: (message) => console.warn(message)
     })
     this.supervisor.onStatus(() => this.changed())
     this.supervisor.start()
+  }
+
+  /** A start failed (from the switch or `startHelper`): what the switch shows, and a later try when the key was locked. */
+  private startFailed(error: unknown): void {
+    const locked = error instanceof NetError && error.code === 'keystore_locked'
+    this.problem = locked ? KEY_LOCKED_MESSAGE : "Couldn't start"
+    if (locked) {
+      this.clearKeyRetry()
+      this.retryForKey()
+    }
+  }
+
+  /** The next try of a start that could not open the network key, while one waits. */
+  private keyRetry?: ReturnType<typeof setTimeout>
+  /** Tries in a row that could not open the key: each doubles the wait, up to `keyRetryMaxMs`. */
+  private keyRetries = 0
+
+  /**
+   * The network key could not be opened (the keyring locked at login, or not answering yet): the start is tried
+   * again, first after `keyRetryFirstMs`, then less often, until the key opens or the switch goes off. A window's
+   * switch or the next daemon start tries at once as before.
+   */
+  private retryForKey(): void {
+    const { keyRetryFirstMs, keyRetryMaxMs } = engineLimits()
+    const wait = Math.min(keyRetryMaxMs, keyRetryFirstMs * 2 ** Math.min(this.keyRetries, 30))
+    this.keyRetries++
+    this.keyRetry = setTimeout(() => {
+      this.keyRetry = undefined
+      if (!this.settings()?.enabled || this.started) return
+      this.startHelper()
+        .then(() => this.changed())
+        .catch(() => this.changed())
+    }, wait)
+    this.keyRetry.unref?.()
+  }
+
+  private clearKeyRetry(): void {
+    if (this.keyRetry) clearTimeout(this.keyRetry)
+    this.keyRetry = undefined
   }
 
   /** Where this profile's helper is, and what the switch shows. */
@@ -1915,11 +2640,18 @@ export class NetEngineService implements EngineDirectoryPort {
     const insecure = insecureFileKey()
     if (!existsSync(join(this.endpointPath, 'identity.json'))) {
       mkdirSync(this.directory, { recursive: true })
+      // A replacement for a lost key keeps the owner's listener settings from the endpoint set aside.
+      const recovery = this.recovery()
+      // A replacement whose record can't be read: which folder holds those settings is unknown, so nothing starts.
+      if (recovery?.state === 'replacing' && !recovery.aside) throw new HelperHalted(HELPER_TEXT.recoveryUnreadable)
+      const settingsFrom =
+        recovery?.state === 'replacing' && recovery.aside && existsSync(recovery.aside) ? recovery.aside : undefined
       await initEndpoint(
         binary,
         this.endpointPath,
         helperProfileId(this.options.profileId),
-        insecure
+        insecure,
+        settingsFrom
       )
     }
     return launchHelper(binary, this.endpointPath, insecure, options.port)
@@ -1947,6 +2679,8 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   async stop(): Promise<void> {
+    this.clearKeyRetry()
+    this.keyRetries = 0
     await this.starting?.catch(() => undefined)
     if (this.started) this.started.ending = true
     await this.cloudflare.useOrigin(undefined)
@@ -1969,15 +2703,21 @@ export class NetEngineService implements EngineDirectoryPort {
     this.options.net.setEngineEditor(undefined)
     // An ordinary end (a quit, a restart): editor servers keep running, as when an SSH server restarts.
     started.editor.tunnels.endAll('net_off', false)
+    // Browser tabs of other computers' threads lose their proxies; a window asks for new ones when it needs them.
+    started.editor.loopback.endAll('net_off')
+    this.closeBrowserProxies()
     if (this.stuckTimer) clearTimeout(this.stuckTimer)
     this.stuckTimer = undefined
     this.since.clear()
+    // Networking is off: no computer has a status (each is told so).
+    this.statuses.clear()
     this.helper?.close()
     this.helper = undefined
     this.relayView = undefined
     if (this.relayTimer) clearTimeout(this.relayTimer)
     this.relayTimer = undefined
     this.relayWanted.clear()
+    this.dropRefusals()
     clearInterval(started.timer)
     this.options.net.setEngineAuthorizer(undefined)
     started.sessions.closeAll('stopped')
@@ -2019,14 +2759,27 @@ export class NetEngineService implements EngineDirectoryPort {
    * (`EngineRoles.change`). A role not applied (no helper, one without roles, an edit that failed) is an error here
    * and stays on the row until it is applied.
    */
-  async setPolicy(node: NodeId, change: NodePolicyChange): Promise<{ policy: BridgeNodePolicy }> {
+  async setPolicy(
+    node: NodeId,
+    change: NodePolicyChange,
+    check?: () => void,
+    afterReply = false
+  ): Promise<{ policy: BridgeNodePolicy }> {
     const started = this.require()
     if (!started.peers.serving(node)) throw new NetError('bad_request', 'Unknown device.')
+    this.refuseCutOff(node)
     let saved: NodePolicy | undefined
     const next = levelAfter(started.rt.policy.get(node), change)
-    const applied = await started.roles.change(node, next, () => {
-      saved = started.rt.policy.set(node, change)
-    })
+    // `check` (a change from another computer) runs again at the save, after the helper: see `EngineRoles.change`.
+    const applied = await started.roles.change(
+      node,
+      next,
+      () => {
+        saved = started.rt.policy.set(node, change)
+      },
+      check,
+      afterReply
+    )
     if (!applied)
       throw started.roles.reason(node) === ROLES_UNSUPPORTED
         ? new NetError('peer_offline', 'Saved, but networking needs an update to apply it.', {
@@ -2050,7 +2803,7 @@ export class NetEngineService implements EngineDirectoryPort {
    * Runs this profile's connections through a helper over `pipe` (its stdio): every connection it reports up for a
    * pairing is attached, and every one closes when it exits. A helper started again replaces the last one.
    */
-  async useHelper(pipe: AppPipe): Promise<EngineHelper> {
+  async useHelper(pipe: AppPipe, pid?: number): Promise<EngineHelper> {
     const started = this.require()
     this.helper?.close()
     const helper = new EngineHelper(new AppChannel(pipe), {
@@ -2064,7 +2817,7 @@ export class NetEngineService implements EngineDirectoryPort {
             node: row.localId,
             grant: row.grant,
             endpoint: row.endpoint,
-            ...(row.ways === 'in' ? { uses: false } : {})
+            ...(row.phoneBots || row.ways === 'in' ? { uses: false } : {})
           }
         }
       },
@@ -2083,26 +2836,48 @@ export class NetEngineService implements EngineDirectoryPort {
     this.helper = helper
     this.relayView = undefined
     this.relayWanted.clear()
+    this.dropRefusals()
     helper.onEvent((event) => started.pairing.event(event))
     helper.onEvent((event) => this.relayEvent(helper, event))
+    helper.onEvent((event) => {
+      if (this.helper === helper && refusalMayChange(event)) this.rereadRefusals()
+    })
     helper.onPaused(() => this.changed())
     helper.channel.onClose(() => {
       if (this.helper !== helper) return
       this.helper = undefined
       this.relayView = undefined
+      this.dropRefusals()
+      started.pairing.helperGone()
       void this.cloudflare.useOrigin(undefined)
     })
     const told = this.selfName()
+    // A replacement for a lost key: the old key's pairings are retired before the hello's recovery could resume them.
+    const recovery = this.recovery()
+    const replaced = this.replacedNow(recovery)
+    if (replaced) this.retireOldKey(recovery.at)
+    // The helper listens on loopback only: this service opens its LAN-facing sockets and mDNS (`front.ts`), before
+    // anything reads its routes, and closes them when it exits. It follows the helper's events from before the hello,
+    // so a plan that changes while the hello is on its way is applied after it, not lost.
+    const front = this.frontFor(helper, pid)
     await helper.hello()
+    await this.useFront(helper, front)
+    if (this.helper !== helper) throw new NetError('peer_offline')
+    if (replaced) this.keyReplaced(recovery)
     // Straight after the hello, before the helper reads as running: every grant's role follows its device's level
     // (a role an older build made `owner` under a lower level, or a write that failed). One not applied stays
     // pending on its row and is tried again until it is.
-    if (this.helper === helper) await started.roles.followAll().catch(() => undefined)
+    await started.roles.followAll().catch(() => undefined)
+    if (this.helper !== helper) throw new NetError('peer_offline')
     this.plus.attach(helper)
     this.toldName = told
     this.changed()
     // Its relays, and what each pairing's relays need (Phase 3); a helper without them says so once.
     if (this.helper === helper) this.rereadRelays()
+    // Which devices are cut off for their version, as this helper recorded them (kept across its restarts).
+    if (this.helper === helper) this.rereadRefusals()
+    // A device refused coming in again within the helper's hour between notices raises no event: read on a timer too.
+    if (this.helper === helper) this.tickRefusals(helper)
     if (this.helper === helper) await this.keepShownReach(helper).catch(() => undefined)
     // A helper that takes a managed tunnel lists `managed-tunnel`; `managed_tunnel` in its hello says its local
     // origin runs now (false when the port could not bind).
@@ -2130,17 +2905,57 @@ export class NetEngineService implements EngineDirectoryPort {
     return helper
   }
 
+  /**
+   * The LAN front of `helper` (`serve --front`): every socket its plan puts beyond loopback, and its mDNS, opened by
+   * this service so the OS names Mousse, never `mousse-helper`. Closed when the helper's channel closes. A helper that
+   * does not list `front` listens by itself, as before.
+   */
+  private frontFor(helper: EngineHelper, pid?: number): WorkerLanFront {
+    const front = new WorkerLanFront({
+      script: this.frontWorkerScript,
+      pid,
+      log: (line) => console.warn(line),
+      onFailure: () => helper.channel.close(),
+      onBound: (answer, listenPort) => {
+        if (this.helper !== helper) return
+        if (Array.isArray(answer.routes)) helper.info.routes = strings(answer.routes)
+        if (Array.isArray(answer.unbound)) helper.info.unbound = strings(answer.unbound)
+        // A kept port another program held moved to a free one: the helper keeps it, and Reach shows it.
+        const port = typeof answer.port === 'number' ? answer.port : listenPort
+        if (port !== undefined) helper.info.port = port
+        this.changed()
+      }
+    })
+    front.watch(helper)
+    helper.channel.onClose(() => { void front.close() })
+    return front
+  }
+
+  private async useFront(helper: EngineHelper, front: WorkerLanFront): Promise<void> {
+    const info = helper.has('front') ? readFront(helper.info.front) : undefined
+    if (!info) {
+      await front.close()
+      return
+    }
+    // The previous worker must release its listeners before this helper can bind the same port.
+    await this.activeFront?.close()
+    if (this.helper !== helper) return
+    this.activeFront = front
+    await front.attach(helper, info)
+  }
+
   /** Asks the helper to connect to a pairing; its client attaches when the connection comes up. */
   async dial(node: NodeId): Promise<void> {
     const row = this.require().peers.serving(node)
-    if (!row || !this.helper) throw new NetError('peer_offline')
+    if (!row || row.phoneBots || !this.helper) throw new NetError('peer_offline')
     await this.helper.dial(row.endpoint)
   }
 
   /** A connection the helper reports up for one of this profile's pairings. */
   attach(connection: EngineConnection): Promise<void> {
     const started = this.require()
-    if (!started.peers.serving(connection.peer)) {
+    const row = started.peers.serving(connection.peer)
+    if (!row || (row.phoneBots && connection.direction === 'outbound')) {
       connection.close('unknown_peer')
       return Promise.reject(new NetError('forbidden'))
     }
@@ -2204,9 +3019,11 @@ export class NetEngineService implements EngineDirectoryPort {
     const current = mousseVersion()
     return started.peers
       .all()
-      .filter((row) => row.state !== 'removing' && row.state !== 'removed')
+      .filter((row) => isServingState(row.state))
       .map((row) => {
-        const online = started.sessions.online(row.localId)
+        // Online and last seen are the computer's one status (`docs/plans/online-status.md`).
+        const status = this.computerStatus(row.localId)
+        const online = row.phoneBots ? started.sessions.serving(row.localId) : status?.kind === 'online'
         let seen: ReturnType<PeerPresence['get']>
         try {
           seen = this.presence(started).get(row.localId)
@@ -2214,20 +3031,21 @@ export class NetEngineService implements EngineDirectoryPort {
           // Presence is a convenience; the list works without it.
         }
         const standing = versionStanding(seen, current)
-        const lastSeenAt = online ? Date.now() : seen?.lastSeenAt
+        const lastSeenAt = online ? Date.now() : (status?.lastSeenAt ?? seen?.lastSeenAt)
         return {
           node: row.localId,
           name: row.name,
           caps: ['read', 'chat', 'write', 'terminal', 'settings'],
-          kind: 'computer',
+          kind: row.phoneBots ? 'phone' : 'computer',
           policy: policyView(started.rt.policy.get(row.localId)),
           self: false,
           keeper: false,
           connection: online ? 'connected' : 'disconnected',
           routeHeld: false,
           revoked: false,
-          state: online ? 'open' : 'closed',
+          state: deviceStateOf(status),
           source: 'engine',
+          ...(status ? { computerStatus: status } : {}),
           // What the computer said of itself when it last connected. One that said nothing (an older build, or
           // one this computer does not use) has no version and is never called behind.
           ...(seen?.version ? { version: seen.version } : {}),
@@ -2287,19 +3105,20 @@ export class NetEngineService implements EngineDirectoryPort {
   }
   /**
    * `net.update.there` for a pairing: asks it again what it runs (`refresh`), or one step of updating it (`update.*`).
-   * Only a computer this one uses (its client here) can be asked.
+   * Only a computer this one uses (its client here) can be asked, and only as its status lets a call through
+   * (`updateThereGated`).
    */
   async updateThere(params: UpdateThereParams): Promise<unknown> {
-    const node = params.node as NodeId
-    if (params.step === 'refresh' || params.step === 'version') {
-      const info = await this.askPeerInfo(node)
-      if (params.step === 'refresh') return { ok: true }
-      // What it answered just now, never what was kept from before: no answer is an error.
-      if (!info) throw new NetError('peer_offline')
-      return { version: info.version, ...(info.update ? { update: info.update } : {}) }
-    }
-    const client = this.client(node)
-    return askUpdate((method, body, options) => client.rpc(method, body, options), params)
+    return updateThereGated(this.gate(), params, (node) => this.askPeerInfo(node))
+  }
+  /**
+   * The one status gate of a call to a pairing (`RoutedClient.reach`/`explain`), for what this service sends itself.
+   * `askPeerInfo` stays off it: it is what the status is made from, asked when a link comes up.
+   */
+  private gate(): StatusGate {
+    const client = this.options.bridge()?.router.client
+    if (!client) throw new NetError('disabled')
+    return client
   }
   isEngine(node: NodeId): boolean {
     return !!this.started?.peers.get(node)
@@ -2307,18 +3126,69 @@ export class NetEngineService implements EngineDirectoryPort {
   serving(node: NodeId): boolean {
     return !!this.started?.peers.serving(node)
   }
+  accepted(node: NodeId): boolean {
+    const started = this.started
+    return !started || started.pairing.accepted(node)
+  }
   name(node: NodeId): string | undefined {
     return this.started?.peers.get(node)?.name
   }
+  /**
+   * Which computer needs a Mousse update while `node` is cut off for its version (pair-with-IP design §5): nothing
+   * of it is used then, not even a session that outlived the refusal, until a connection agrees a version.
+   */
+  cutOff(node: NodeId): 'there' | 'here' | undefined {
+    const row = this.started?.peers.get(node)
+    return row ? needsUpdate(this.refusals?.get(row.endpoint.toLowerCase()), false)?.who : undefined
+  }
+  /**
+   * A device cut off for its version is disabled: what it may do here, its routes and the other direction are not
+   * changed until a connection agrees a version (a dialog opened before the refusal saves nothing). Remove, its update
+   * and Check again stay.
+   */
+  refuseCutOff(node: NodeId): void {
+    const who = this.cutOff(node)
+    if (!who) return
+    const name = this.started?.peers.get(node)?.name ?? 'The other computer'
+    throw new NetError(
+      'incompatible_peer',
+      who === 'here' ? `Update Mousse here to use ${name}.` : `${name} needs a Mousse update.`,
+      { details: { reason: 'needs_update' } }
+    )
+  }
+  /**
+   * Opens one live view of a thread agent's browser there: a `mousse.rpc` stream of the pairing's thread lane, as bulk
+   * (`THREAD_VIEW_STREAM_METHOD`), so its pictures go behind the thread's chat, calls and terminals.
+   */
+  openThreadView(node: NodeId): EngineStream {
+    const started = this.started
+    if (!started || !started.peers.serving(node) || this.phoneBotChoice(node)) throw new NetError('peer_offline')
+    if (this.cutOff(node)) throw new NetError('incompatible_peer')
+    return started.sessions.client(node).connection.open('mousse.rpc', THREAD_VIEW_STREAM_METHOD)
+  }
+  openBotView(node: NodeId): EngineStream {
+    const started = this.started
+    if (!started || !started.peers.serving(node) || this.phoneBotChoice(node)) throw new NetError('peer_offline')
+    if (this.cutOff(node)) throw new NetError('incompatible_peer')
+    return started.sessions.client(node).connection.open('mousse.botview')
+  }
   client(node: NodeId): BridgeClient {
     const started = this.started
-    if (!started || !started.peers.serving(node)) throw new NetError('peer_offline')
+    if (!started || !started.peers.serving(node) || this.phoneBotChoice(node)) throw new NetError('peer_offline')
+    if (this.cutOff(node)) throw new NetError('incompatible_peer')
     this.renewIfDue()
     return started.sessions.client(node)
   }
+  /** Its status now (fed first from what is known, so a read never trails a change); undefined for no serving pairing. */
+  computerStatus(node: NodeId): ComputerStatus | undefined {
+    return this.syncStatuses(node)
+  }
+  /** Hears each computer whose status changed (or went with its pairing). */
+  onComputerStatus(listener: (node: NodeId) => void): () => void {
+    return this.statuses.onChange((node) => listener(node))
+  }
   online(node: NodeId): boolean {
-    const started = this.started
-    return !!started && !!started.peers.serving(node) && started.sessions.online(node)
+    return this.computerStatus(node)?.kind === 'online'
   }
   /** Binds a stream this computer reads to the pairing it reads it from (in the caller's transaction). */
   bind(stream: StreamId, node: NodeId): void {
@@ -2376,8 +3246,9 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * §4.4: an engine caller reads only a routed private stream bound to it (open, its reader, its bound reader,
-   * and allowed by current policy for the stream's kind) or a request artifact of its own.
+   * §4.4: an engine caller reads only a private stream bound to it (open, its reader, its bound reader, and allowed by
+   * current policy for the stream's kind: thread sharing for the routed kinds, the bot level and the bot's Devices for
+   * the bot streams) or a request artifact of its own.
    */
   private assertReadable(stream: StreamId, caller: EngineCaller): void {
     const started = this.require()
@@ -2398,6 +3269,9 @@ export class NetEngineService implements EngineDirectoryPort {
     const policy = started.rt.policy.get(caller.node)
     if (policy.blocked)
       throw new NetError('forbidden', undefined, { details: { reason: 'blocked' } })
+    // A bot stream (the bots feed, a bot's chat) stands apart from thread sharing: the device's bot level and the bot's
+    // Devices keep it, read on every batch through `access.open` above.
+    if (isBotStreamKind(access.kind)) return
     if (this.options.net.nodePolicyConfig().workOnThreads === false)
       throw new NetError('forbidden', undefined, { details: { reason: 'setting_off' } })
     if (access.kind === 'terminal' && !policy.terminal)

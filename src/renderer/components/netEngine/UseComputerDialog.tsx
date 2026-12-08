@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { ChevronRight } from '../../lib/icons'
 import {
   DEFAULT_SCAN_INTERVAL_MS,
+  groupedId,
   type NetEngineJoinCheck,
   type NetEngineJoinPreview,
   type NetEngineJoinProbe,
@@ -10,24 +12,31 @@ import { Modal } from '../ui/Modal'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { useDaemonCall } from '../devices/useDaemonCall'
 import { readPairingLink } from './engineRows'
-import { CheckIcon, defaultCamera, PasteField, Scanner } from './pairingParts'
+import { Segmented } from '../settings/SettingsRow'
+import { AlsoLet, BackButton, CheckIcon, defaultCamera, LinkForm, Scanner } from './pairingParts'
+import { DirectJoinPanel } from './PairWithIpParts'
 import { EnterLinkPanel, JoinRoutes } from './SendLinkParts'
 import { SshAddSteps } from './SshAddSteps'
 import { cannotUse, hasFeatures, linkWays, waysText } from './ways'
 
+/** How the other computer is reached: its link pasted, its QR code scanned, its address and code typed, or SSH. */
+type Tab = 'link' | 'scan' | 'ip' | 'ssh'
+
 type Step =
   | { kind: 'choose' }
-  | { kind: 'scan' }
-  | { kind: 'ssh' }
-  | { kind: 'check'; ticket: string; host?: string }
+  | { kind: 'check'; ticket: string; host?: string; arrival: 'scan' | 'link' }
   | { kind: 'enter'; link?: string }
 
 /** The other computer, before it says its own name. */
 const UNNAMED_HOST = 'the other computer'
 
+/** Where the link or code comes from. */
+const OTHER_SIDE = 'On the other computer, choose Let a device in.'
+
 /**
- * Use another computer from here: its link (pasted or scanned) or SSH. A link is read and, where networking can,
- * checked from here before anything is sent; this computer only uses it unless "Also let" is ticked.
+ * Use another computer from here: the link pasted first (Pair with IP beside it when the helper offers it), and Scan
+ * QR code and SSH under More options. A link is read and, where networking can, checked from here before anything is
+ * sent; this computer only uses it unless "Also let" is on.
  */
 export function UseComputerDialog({
   status,
@@ -43,15 +52,21 @@ export function UseComputerDialog({
   camera?: () => Promise<MediaStream | undefined>
 }) {
   const [step, setStep] = useState<Step>({ kind: 'choose' })
+  // A Pair with IP join still running (this window was closed and opened again) opens on its tab.
+  const [tab, setTab] = useState<Tab>(() =>
+    hasFeatures(status, 'pair-with-ip') && status?.directJoins?.some((item) => !item.done && !item.error) ? 'ip' : 'link'
+  )
   const [notRead, setNotRead] = useState('')
 
-  // One reader for pasted and scanned links: a sent link (kind 2) goes on to its code, a shown one to the check.
+  // One reader for pasted and scanned links: a sent link (kind 2) goes on to its code, a shown one to the check. Only
+  // the in-app scanner reads as a scan; a pasted or opened link stays a link, whose host's id the person confirms.
   const read = useCallback(
-    (text: string): boolean => {
+    (text: string, arrival: 'scan' | 'link' = 'link'): boolean => {
       const link = readPairingLink(text)
       if (!link) return false
       setNotRead('')
-      const check = () => setStep({ kind: 'check', ticket: link.ticket, ...(link.host ? { host: link.host } : {}) })
+      const check = () =>
+        setStep({ kind: 'check', ticket: link.ticket, arrival, ...(link.host ? { host: link.host } : {}) })
       if (!status?.sendLink) {
         check()
         return true
@@ -70,46 +85,107 @@ export function UseComputerDialog({
     if (link && !read(link)) setNotRead('This isn’t a link from Mousse.')
   }, [read])
 
-  const title =
-    step.kind === 'ssh' ? 'Connect over SSH' : step.kind === 'scan' ? 'Scan its code' : 'Use another computer'
+  // SSH needs a helper that speaks protocol 1.1, which reports Reach.
+  const ssh = !!(status?.on && status.reach)
+  // Pair with IP, only from a helper that lists it; SSH is named Pair with SSH next to it.
+  const ip = hasFeatures(status, 'pair-with-ip')
+  const tabs: Array<{ value: Tab; label: string; title: string }> = [
+    { value: 'link', label: 'Link', title: 'Paste the link the other computer shows or sent' },
+    ...(ip ? [{ value: 'ip' as const, label: 'Pair with IP', title: 'Type the address and code the other computer shows' }] : [])
+  ]
+  const more: Array<{ value: Tab; label: string; title: string }> = [
+    { value: 'scan', label: 'Scan QR code', title: 'Scan its QR code with this computer’s camera' },
+    ...(ssh
+      ? [{ value: 'ssh' as const, label: ip ? 'Pair with SSH' : 'SSH', title: 'No code needed. Uses your SSH keys or agent.' }]
+      : [])
+  ]
+  const [moreOpen, setMoreOpen] = useState(false)
+  const moreId = useId()
+  const pick = (next: Tab) => {
+    setNotRead('')
+    setMoreOpen(false)
+    setTab(next)
+  }
+  const choosing = step.kind === 'choose'
+  // Scan and SSH are a step away from the link: Back returns to it.
+  const aside = choosing && (tab === 'scan' || tab === 'ssh')
   return (
-    <Modal open title={title} onClose={onClose}>
-      <div className="engine-dialog" data-step={step.kind}>
-        {step.kind === 'choose' && (
-          <div className="engine-dialog-home">
-            <p className="settings-muted">On the other computer, choose Let a device in.</p>
-            <PasteField onText={read} />
-            <div className="engine-dialog-alt">
-              <button
-                type="button"
-                className="settings-btn"
-                title="With this computer’s camera"
-                onClick={() => setStep({ kind: 'scan' })}
-              >
-                Scan its code
-              </button>
-              {status?.on && status.reach && (
+    <Modal
+      open
+      className="engine-pair-modal"
+      keepOnBackdrop
+      title={aside ? (more.find((item) => item.value === tab)?.label ?? 'Use another computer') : 'Use another computer'}
+      headerStart={
+        !choosing ? (
+          <BackButton onBack={() => setStep({ kind: 'choose' })} />
+        ) : aside ? (
+          <BackButton onBack={() => pick('link')} />
+        ) : undefined
+      }
+      onClose={onClose}
+    >
+      <div className="engine-dialog" data-step={choosing ? tab : step.kind}>
+        {choosing && (
+          <>
+            {!aside && tabs.length > 1 && (
+              <Segmented ariaLabel="How to connect" value={tab} options={tabs} onChange={pick} />
+            )}
+            {tab === 'link' && <LinkForm onText={(text) => read(text, 'link')} hint={OTHER_SIDE} />}
+            {tab === 'scan' && (
+              <>
+                <Scanner
+                  camera={camera}
+                  everyMs={status?.scanIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS}
+                  onText={(text) => read(text, 'scan')}
+                />
+                <p className="engine-hint">{OTHER_SIDE}</p>
+              </>
+            )}
+            {tab === 'ip' && ip && <DirectJoinPanel status={status} onJoined={onClose} />}
+            {tab === 'ssh' && <SshAddSteps onDone={onClose} />}
+            {!aside && (
+              <div className="engine-more">
                 <button
                   type="button"
-                  className="settings-btn"
-                  title="No code needed. Uses your SSH keys or agent."
-                  onClick={() => setStep({ kind: 'ssh' })}
+                  className="engine-disclosure"
+                  aria-expanded={moreOpen}
+                  aria-controls={moreId}
+                  onClick={() => setMoreOpen(!moreOpen)}
                 >
-                  Connect over SSH
+                  <ChevronRight size={14} aria-hidden="true" className="settings-advanced-chevron" />
+                  More options
                 </button>
-              )}
-            </div>
-          </div>
+                {moreOpen && (
+                  <div id={moreId} className="engine-more-ways">
+                    {more.map((item) => (
+                      <button
+                        key={item.value}
+                        type="button"
+                        className="settings-btn"
+                        title={item.title}
+                        onClick={() => pick(item.value)}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
         )}
-        {step.kind === 'scan' && (
-          <Scanner camera={camera} everyMs={status?.scanIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS} onText={read} />
-        )}
-        {step.kind === 'ssh' && <SshAddSteps onDone={onClose} />}
         {step.kind === 'enter' && (
           <EnterLinkPanel status={status} initialLink={step.link} onJoined={onClose} />
         )}
         {step.kind === 'check' && (
-          <CheckStep status={status} ticket={step.ticket} host={step.host} onJoined={onClose} />
+          <CheckStep
+            status={status}
+            ticket={step.ticket}
+            host={step.host}
+            arrival={step.arrival}
+            onJoined={onClose}
+            onCancel={() => setStep({ kind: 'choose' })}
+          />
         )}
         {notRead && (
           <p role="alert" className="chat-error">
@@ -124,17 +200,26 @@ export function UseComputerDialog({
 /**
  * "Use <name> from here": the ways its link names and whether it answered from here, or why it can't work and what
  * to do (with Check again) before anything is sent. "Also let <name> use this computer", unticked, then Connect.
+ *
+ * An in-person link that was pasted (not scanned here) may have been swapped on its way, so it asks first:
+ * "<name> · <device id> — same as on the other screen?". Connect is the yes: the join goes as a link with that id
+ * confirmed, and the helper pairs only if it is the ticket's host's. Cancel goes back.
  */
 export function CheckStep({
   status,
   ticket,
   host,
-  onJoined
+  arrival = 'link',
+  onJoined,
+  onCancel
 }: {
   status: NetEngineStatus | undefined
   ticket: string
   host?: string
+  /** `scan`: read by this computer's own scanner from the other screen. Anything else is a link. */
+  arrival?: 'scan' | 'link'
   onJoined: () => void
+  onCancel?: () => void
 }) {
   // Checking and connecting each have their own call, so a slow check never holds the checkbox.
   const checker = useDaemonCall()
@@ -177,12 +262,14 @@ export function CheckStep({
     setCheck(undefined)
     setProbe(undefined)
     void (async () => {
-      const read = await checkCall<NetEngineJoinCheck>('netEngine.join.check', { ticket })
+      const read = await checkCall<NetEngineJoinCheck>('netEngine.join.check', { ticket, arrival })
       if (!live || !read) return
       setCheck(read.value)
+      // Nothing is dialled for a link whose host the person has not confirmed yet.
+      if (read.value.needsConfirm) return
       if (!probes || cannotUse(UNNAMED_HOST, read.value, undefined)) return
       setProbing(true)
-      const tried = await checkCall<NetEngineJoinProbe>('netEngine.join.probe', { ticket })
+      const tried = await checkCall<NetEngineJoinProbe>('netEngine.join.probe', { ticket, arrival })
       if (!live) return
       setProbing(false)
       if (tried) setProbe(tried.value)
@@ -194,10 +281,23 @@ export function CheckStep({
         .request('netEngine.join.probe.cancel', { ticket })
         .catch(() => undefined)
     }
-  }, [ticket, checks, probes, round, checkCall])
+  }, [ticket, arrival, checks, probes, round, checkCall])
 
   const name = preview?.name || check?.name || host || UNNAMED_HOST
-  const blocked = check ? cannotUse(name, check, probe) : undefined
+  // A pasted in-person link: its host's id is compared with the other screen before anything is sent. The id is the
+  // one networking here read off the ticket in a check that succeeded; until then nothing can be sent.
+  const kind = preview?.kind ?? check?.kind
+  const confirming = arrival === 'link' && kind === 1
+  const device = check?.hostDevice
+  const unsupported = confirming && !!status && (!hasFeatures(status, 'confirmed-link') || !checks)
+  const unread = confirming && !check && !!checker.error && !checker.busy
+  const blocked = unsupported
+    ? { why: 'This link works only when scanned.', todo: 'Scan its QR code, or update networking here.' }
+    : unread
+      ? { why: 'Couldn’t read this link here.', todo: 'Check again, or ask for a new link.' }
+      : check
+        ? cannotUse(name, check, probe)
+        : undefined
   const ways = check ? linkWays(check) : []
 
   const connect = async () => {
@@ -205,6 +305,8 @@ export function CheckStep({
     const answer = await call('netEngine.join', {
       ticket,
       back,
+      ...(arrival === 'link' ? { arrival } : {}),
+      ...(confirming && device ? { confirmed: device } : {}),
       ...(back && share.length ? { share } : {})
     })
     setJoining(false)
@@ -225,7 +327,22 @@ export function CheckStep({
     )
   return (
     <div className="engine-check">
-      <p className="engine-check-title">Use {name} from here</p>
+      {confirming && device ? (
+        <p
+          className="engine-check-title"
+          title="On that computer, Let a device in shows its name and id. Compare all 16 characters of the id. If it differs, the link was changed on its way: Cancel."
+        >
+          {/* The name is the link's own, which nothing checks; the id is the ticket's host key's. */}
+          {name !== UNNAMED_HOST && (
+            <>
+              {name} <span className="settings-muted">(from the link)</span> ·{' '}
+            </>
+          )}
+          <span className="engine-device-id">{groupedId(device)}</span> — same as on the other screen?
+        </p>
+      ) : (
+        <p className="engine-check-title">Use {name} from here</p>
+      )}
       {ways.length > 0 && (
         <p className="settings-muted" title={probe?.reachable === true ? probe.route : undefined}>
           Connects over {waysText(ways)}
@@ -243,14 +360,16 @@ export function CheckStep({
             <span className="chat-error">{blocked.why}</span>
           </p>
           <p className="settings-muted engine-check-todo">{blocked.todo}</p>
-          <button
-            type="button"
-            className="settings-btn"
-            disabled={checker.busy}
-            onClick={() => setRound(round + 1)}
-          >
-            Check again
-          </button>
+          {!unsupported && (
+            <button
+              type="button"
+              className="settings-btn"
+              disabled={checker.busy}
+              onClick={() => setRound(round + 1)}
+            >
+              Check again
+            </button>
+          )}
         </div>
       ) : probing ? (
         <DelayedLoader label={`Checking ${name} from here`} />
@@ -270,37 +389,43 @@ export function CheckStep({
                 : 'Reading the code…'}
         </p>
       )}
-      <label className="engine-check-box" title="Without it, this computer only uses it.">
-        <input
-          type="checkbox"
-          checked={back}
-          disabled={busy}
-          onChange={(event) => {
-            setBack(event.target.checked)
-            if (!event.target.checked) setShare([])
-          }}
-        />
-        Also let {name} use this computer
-      </label>
+      <AlsoLet
+        name={name}
+        checked={back}
+        disabled={busy}
+        onChange={(next) => {
+          setBack(next)
+          if (!next) setShare([])
+        }}
+      />
       {preview && (
         <JoinRoutes
-          preview={back ? preview : { ...preview, shareable: [] }}
+          preview={preview}
+          name={name}
+          back={back}
           share={share}
           onShare={(route, on) =>
             setShare((list) => (on ? [...list, route] : list.filter((item) => item !== route)))
           }
         />
       )}
-      {(error || checker.error) && (
+      {(error || (checker.error && !unread)) && (
         <p role="alert" className="chat-error">
           {error || checker.error}
         </p>
       )}
       <div className="devices-dialog-actions">
+        {confirming && onCancel && (
+          <button type="button" className="settings-btn" disabled={busy} onClick={onCancel}>
+            Cancel
+          </button>
+        )}
         <button
           type="button"
           className="settings-btn ui-btn-primary"
-          disabled={busy || !!blocked || !!preview?.expired}
+          disabled={
+            busy || !!blocked || !!preview?.expired || (arrival === 'link' && kind === undefined) || (confirming && !device)
+          }
           onClick={() => void connect()}
         >
           Connect

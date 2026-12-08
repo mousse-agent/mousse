@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 /**
  * Add project sits in the title bar, between the sidebar toggle and New thread. It opens New project, whose Open a
- * folder adds the folder as a project, lists it at once, opens its group in the sidebar and starts a thread in it. The
- * Chats tab has no projects, so it has no Add project.
+ * folder adds the folder as a project, lists it at once, opens its group in the sidebar and starts a thread in it. Add
+ * project shows on every sidebar tab. New follows the sidebar tab the person is looking at, not the workspace behind it:
+ * the Chats tab gives New chat, Threads and Projects give New thread, even while a bot or a thread is still open.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -19,6 +20,7 @@ const { TitleBar } = await import('../../src/renderer/components/TitleBar')
 const { NewProjectDialog } = await import('../../src/renderer/components/NewProjectDialog')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useSidebarRevealStore } = await import('../../src/renderer/lib/sidebarReveal')
+const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 
 const at = '2026-11-18T10:00:00.000Z'
 const added: Project = { id: 'p2', name: 'smiletrack', path: '/p/smiletrack', createdAt: at, order: 1 }
@@ -60,6 +62,7 @@ afterEach(() => {
   host.remove()
   useAppStore.setState(initial)
   useSidebarRevealStore.setState({ project: null })
+  useChatsStore.setState({ newChatOpen: false, newChatKind: 'direct' })
   vi.clearAllMocks()
 })
 
@@ -106,9 +109,38 @@ describe('Add project in the title bar', () => {
     expect(dialog()).not.toBeNull()
   })
 
-  it('is not offered in the Chats tab', () => {
-    useAppStore.setState({ sidebarMode: 'chats' })
+  // The workspace (sidebarMode) and the visible tab (threadsSidebarView) cross freely since the tabs only swap the list.
+  const crossed = [
+    { workspace: 'projects', tab: 'projects', newAction: 'New thread' },
+    { workspace: 'projects', tab: 'threads', newAction: 'New thread' },
+    { workspace: 'projects', tab: 'chats', newAction: 'New chat' },
+    { workspace: 'chats', tab: 'projects', newAction: 'New thread' },
+    { workspace: 'chats', tab: 'threads', newAction: 'New thread' },
+    { workspace: 'chats', tab: 'chats', newAction: 'New chat' }
+  ] as const
+
+  it.each(crossed)('with the $workspace workspace on the $tab tab, Add project opens New project', async ({ workspace, tab }) => {
+    useAppStore.setState({ sidebarMode: workspace, threadsSidebarView: tab })
     render()
-    expect(startActions()).toEqual(['Hide sidebar', 'New chat'])
+    await act(async () => addProject()!.click())
+    expect(dialog()).not.toBeNull()
   })
+
+  it.each(crossed)('with the $workspace workspace on the $tab tab, New is $newAction in its name, tooltip and click', async ({ workspace, tab, newAction }) => {
+    useAppStore.setState({ sidebarMode: workspace, threadsSidebarView: tab })
+    render()
+    expect(startActions()).toEqual(['Hide sidebar', 'Add project', newAction])
+    const button = host.querySelector<HTMLButtonElement>(`header button[aria-label="${newAction}"]`)!
+    expect(button.title).toMatch(new RegExp(`^${newAction}`))
+    await act(async () => button.click())
+    const threadPicker = host.querySelector('[role="dialog"][aria-label="New thread"]')
+    if (newAction === 'New chat') {
+      expect(useChatsStore.getState()).toMatchObject({ newChatOpen: true, newChatKind: 'direct' })
+      expect(threadPicker).toBeNull()
+    } else {
+      expect(threadPicker).not.toBeNull()
+      expect(useChatsStore.getState().newChatOpen).toBe(false)
+    }
+  })
+
 })

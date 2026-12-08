@@ -2,10 +2,13 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createProcessFailureHandlers, DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics } from '../src/cli/daemonDiagnostics'
+import { createProcessFailureHandlers, DAEMON_LOG_RELATIVE_PATH, daemonStopCauseOf, installDaemonDiagnostics, isStorageFullError, noteDaemonStopCause } from '../src/cli/daemonDiagnostics'
+import { RunStoreError } from '../src/mms/run/db/RunStoreError'
 import { normalizeAppError } from '../src/shared/errors'
 import { logError, logWarn, setDiagSink } from '../src/mms/log/diag'
 import { RotatingFileLog } from '../src/mms/log/rotatingFileLog'
+import { inTurnBoundary, turnBoundaryMark } from '../src/mms/diagnostics/turnBoundary'
+import { turnTimingBegin, turnTimingBind, turnTimingFirstText } from '../src/mms/diagnostics/turnTiming'
 
 const dirs: string[] = []
 function tmp(): string {
@@ -100,6 +103,38 @@ describe('process failure handlers', () => {
     expect(deps.flushSync).toHaveBeenCalled()
   })
 
+  // Why the daemon went down is recorded as its shutdown starts (`daemonStopCauseOf`): a full disk is not a plain crash.
+  it.each([
+    ['a plain error', new Error('something broke'), 'uncaughtException'],
+    ['SQLite\'s disk full, as node:sqlite throws it', Object.assign(new Error('database or disk is full'), { code: 'ERR_SQLITE_ERROR', errcode: 13 }), 'storage_full'],
+    ['an extended SQLITE_FULL code', Object.assign(new Error('full'), { errcode: 13 | (1 << 8) }), 'storage_full'],
+    ['a write with no room', Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }), 'storage_full'],
+    ['a quota exceeded', Object.assign(new Error('quota'), { code: 'EDQUOT' }), 'storage_full'],
+    ['the run store\'s storage_full with SQLite\'s full error behind it', new RunStoreError('storage_full', 'Profile database storage is full or failing.', { cause: Object.assign(new Error('database or disk is full'), { errcode: 13 }) }), 'storage_full'],
+    // A failing disk or file is a crash, not a full disk (10:51, 1 Dec 2026).
+    ['SQLite\'s disk I/O error', Object.assign(new Error('disk I/O error'), { code: 'ERR_SQLITE_ERROR', errcode: 10 | (3 << 8) }), 'uncaughtException'],
+    ['the run store\'s storage_full over a disk I/O error', new RunStoreError('storage_full', 'Profile database storage is full or failing.', { cause: Object.assign(new Error('disk I/O error'), { errcode: 10 }) }), 'uncaughtException'],
+    ['a thrown string', 'boom', 'uncaughtException']
+  ])('an uncaught failure from %s shuts down as %s', async (_name, error, reason) => {
+    const { deps, handlers } = setup()
+    handlers.onUncaughtException(error)
+    await vi.waitFor(() => expect(deps.exit).toHaveBeenCalledWith(1))
+    expect(deps.shutdown).toHaveBeenCalledWith(reason, 1)
+    expect(isStorageFullError(error)).toBe(reason === 'storage_full')
+  })
+
+  it.each([
+    ['storage_full', 'storage_full'], ['uncaughtException', 'crash'], ['startup-failed', 'crash'],
+    ['stop-request', 'requested'], ['SIGTERM', 'requested'], ['SIGINT', 'requested'], ['stop-signal', 'requested'], ['electron-quit', 'requested']
+  ] as const)('a shutdown for %s records %s, before anything drains, and never throws', (reason, cause) => {
+    expect(daemonStopCauseOf(reason)).toBe(cause)
+    const noted: string[] = []
+    noteDaemonStopCause({ mms: { noteStopCause: (value) => { noted.push(value) } } }, reason)
+    expect(noted).toEqual([cause])
+    expect(() => noteDaemonStopCause({ mms: { noteStopCause: () => { throw new Error('disk full') } } }, reason)).not.toThrow()
+    expect(() => noteDaemonStopCause({ mms: null }, reason)).not.toThrow()
+  })
+
   it('keeps running when a child program\'s pipe fails to start reading, and only then', async () => {
     const pipeFailure = (stack: string) => Object.assign(new Error('read ENOTCONN'), { code: 'ENOTCONN', syscall: 'read', stack })
     const spawnStack = 'Error: read ENOTCONN\n    at tryReadStart (node:net:776:20)\n    at new Socket (node:net:501:12)\n    at createSocket (node:internal/child_process:337:14)\n    at ChildProcess.spawn (node:internal/child_process:475:23)\n    at execFile (node:child_process:349:17)'
@@ -149,5 +184,31 @@ describe('error references in daemon.log', () => {
     // Once the service's diagnostics are disposed, nothing more is written for it.
     normalizeAppError(new Error('after dispose'))
     expect(readFileSync(join(homeDir, DAEMON_LOG_RELATIVE_PATH), 'utf8')).not.toContain('after dispose')
+  })
+})
+
+describe('turn timings in daemon.log', () => {
+  // The service's standard output goes to mms-startup.log, which stops growing at its size cap; daemon.log keeps these.
+  it('a turn boundary\'s line and a bot reply\'s timing line are written there, not only printed', async () => {
+    const printed: string[] = []
+    vi.spyOn(console, 'info').mockImplementation((line: unknown) => { printed.push(String(line)) })
+    const homeDir = tmp()
+    const diagnostics = installDaemonDiagnostics({ homeDir, shutdown: async () => undefined })
+    try {
+      await inTurnBoundary({ threadId: 'thread-1', runId: 'run-1' }, async () => {
+        turnBoundaryMark('thread-1', 'workspace')
+      })
+      turnTimingBegin('bot-1')
+      turnTimingBind('bot-1', 'thread-1')
+      turnTimingFirstText('thread-1')
+    } finally {
+      diagnostics.dispose()
+    }
+    const lines = readFileSync(join(homeDir, DAEMON_LOG_RELATIVE_PATH), 'utf8').split('\n')
+    const boundary = lines.find((line) => line.includes(' [turn-boundary] '))
+    expect(JSON.parse(boundary!.slice(boundary!.indexOf('{')))).toMatchObject({ threadId: 'thread-1', runId: 'run-1', edge: 'start', phases: { workspace: {} } })
+    expect(lines.find((line) => line.includes(' [turn-timing] '))).toContain('"threadId":"thread-1"')
+    // Still printed, for a service started by hand.
+    expect(printed.filter((line) => line.startsWith('[turn-boundary] ') || line.startsWith('[turn-timing] '))).toHaveLength(2)
   })
 })

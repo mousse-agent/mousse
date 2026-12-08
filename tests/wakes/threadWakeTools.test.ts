@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
-import { SUBAGENT_WAKE_REFUSAL, shareWakeTools, threadWakeTools } from '../../src/mms/run/mcp/appTools/threadWakes'
+import { shareWakeTools, threadWakeTools } from '../../src/mms/run/mcp/appTools/threadWakes'
 import type { AppToolHost } from '../../src/mms/run/mcp/appTools/host'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { ThreadWakeError, type ThreadWakes } from '../../src/mms/wakes/ThreadWakes'
@@ -35,12 +35,12 @@ describe('thread wake tools', () => {
     expect([...tools.keys()].filter((name) => name === 'wake')).toHaveLength(1)
   })
 
-  it('a subagent neither sees nor sets one', async () => {
+  it('a subagent sees and sets one like any thread', async () => {
     const { tools, call, add } = setup({ subagent: true })
-    expect(tools.get('wake')!.listed?.({ threadId: 'child-1' } as never)).toBe(false)
-    expect(tools.get('wake')!.available?.({ threadId: 'child-1' } as never)).toBe(SUBAGENT_WAKE_REFUSAL)
-    expect(await call('wake', { brief: 'x', inMinutes: 5 })).toEqual({ text: SUBAGENT_WAKE_REFUSAL, isError: true })
-    expect(add).not.toHaveBeenCalled()
+    expect(tools.get('wake')!.listed?.({ threadId: 'child-1', subagent: true } as never)).toBe(true)
+    expect(tools.get('wake')!.available?.({ threadId: 'child-1' } as never)).toBe(true)
+    expect((await call('wake', { brief: 'x', inMinutes: 5 })).isError).toBeFalsy()
+    expect(add).toHaveBeenCalledTimes(1)
   })
 
   it('checks its arguments as the bot\'s wake does, and sets it on the caller\'s own thread', async () => {
@@ -48,7 +48,9 @@ describe('thread wake tools', () => {
     expect(await call('wake', { brief: ' ', inMinutes: 5 })).toMatchObject({ isError: true, text: expect.stringContaining('needs a brief') })
     expect(await call('wake', { brief: 'x' })).toMatchObject({ isError: true, text: expect.stringContaining('Give one of') })
     expect(await call('wake', { brief: 'x', inMinutes: 5, pr: 'acme/app#12' })).toMatchObject({ isError: true, text: expect.stringContaining('Give one of') })
-    expect(await call('wake', { brief: 'x', inMinutes: 5, on: 'checks' })).toMatchObject({ isError: true, text: 'on needs pr and is merged, checks or review.' })
+    expect(await call('wake', { brief: 'x', inMinutes: 5, on: 'checks' })).toMatchObject({ isError: true, text: expect.stringContaining('on goes with pr') })
+    expect(await call('wake', { brief: 'x', pr: 'acme/app#12', on: 'archived' })).toMatchObject({ isError: true, text: expect.stringContaining('on goes with pr') })
+    expect(await call('wake', { brief: 'x', thread: 'thread-b', on: 'merged' })).toMatchObject({ isError: true, text: expect.stringContaining('on goes with pr') })
     expect(await call('wake', { brief: 'x', pr: 'not a pr' })).toMatchObject({ isError: true })
     expect(await call('wake', { brief: 'loop', inMinutes: 5 })).toEqual({ text: 'that is a loop', isError: true })
     expect(add).toHaveBeenCalledTimes(1)
@@ -56,6 +58,13 @@ describe('thread wake tools', () => {
     expect(set.isError).toBeFalsy()
     expect(add).toHaveBeenLastCalledWith('thread-a', { brief: 'Merge if green', event: { kind: 'pr', repo: 'acme/app', number: 12, on: 'checks' }, hours: 48 })
     expect(JSON.parse(set.text)).toMatchObject({ wakeId: 'wake-1', waitsFor: 'when acme/app#12 merges' })
+    expect((await call('wake', { brief: 'Delete its branch', thread: ' thread-b ', on: 'archived' })).isError).toBeFalsy()
+    expect(add).toHaveBeenLastCalledWith('thread-a', { brief: 'Delete its branch', event: { kind: 'thread', threadId: 'thread-b', on: 'archived' } })
+    expect((await call('wake', { brief: 'Read its last answer', thread: 'thread-b', on: 'turn' })).isError).toBeFalsy()
+    expect(add).toHaveBeenLastCalledWith('thread-a', { brief: 'Read its last answer', event: { kind: 'thread', threadId: 'thread-b', on: 'turn' } })
+    // Left out, a wake on a thread waits for it to be done.
+    expect((await call('wake', { brief: 'Review it', thread: 'thread-b' })).isError).toBeFalsy()
+    expect(add).toHaveBeenLastCalledWith('thread-a', { brief: 'Review it', event: { kind: 'thread', threadId: 'thread-b', on: 'settled' } })
   })
 
   it('lists and cancels only the caller\'s thread\'s wake-ups', async () => {

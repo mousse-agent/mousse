@@ -5,8 +5,9 @@ import { Code2, Download, Eye, FileCode, Image as ImageIcon, RotateCcw, ShieldCh
 import { useAppStore } from '../../stores/appStore'
 import './applets.css'
 import { useAppletRuntime } from './useAppletRuntime'
-import { addAppletInputToDraft, exportApplet, requestAppletRepair, type AppletConversation } from './appletActions'
-import { AppletConversationInput, AppletError } from './AppletCard'
+import { addAppletInputToDraft, appletBot, exportApplet, requestAppletRepair, type AppletConversation } from './appletActions'
+import { AppletAwayNote, AppletConversationInput, AppletError, AppletFrame } from './AppletCard'
+import { errorMessage } from '../../lib/errorText'
 
 type AppletTab = DocumentTab & { applet: NonNullable<DocumentTab['applet']> }
 
@@ -53,23 +54,26 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
     profileId,
     reference,
     enabled: !sourceOpen,
-    restart
+    restart,
+    bot: conversation?.bot
   })
   const { error, setError, ready, conversationInput, setConversationInput } = applet
+  // A remote applet whose computer is away, or shown from the copy here, can't be repaired from here.
+  const away = Boolean(conversation?.bot?.offline || applet.readOnly)
 
   const toggleSource = async () => {
     setSourceOpen((value) => !value)
     if (bundle || !available) return
     try {
-      const result = await window.mousse.applets.get({ threadId, appletId: reference.appletId, revisionId: reference.revisionId })
+      const result = await window.mousse.applets.get({ threadId, appletId: reference.appletId, revisionId: reference.revisionId, ...appletBot(conversation) })
       if (useAppStore.getState().profileId === profileId) setBundle(result)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Source unavailable.')
+      setError(errorMessage(cause) ?? 'Source unavailable.')
     }
   }
   const runExport = (format: 'html' | 'source' | 'png') => {
-    void exportApplet(threadId, reference, format, applet.runtime.current).catch((cause) =>
-      setError(cause instanceof Error ? cause.message : 'Export failed.'))
+    void exportApplet(threadId, reference, format, applet.runtime.current, conversation).catch((cause) =>
+      setError(errorMessage(cause) ?? 'Export failed.'))
   }
 
   return (
@@ -102,8 +106,9 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
         </span>
       </div>
       {!available && <p className="mousse-applet-error" role="status">Open this applet from its thread.</p>}
+      {available && <AppletAwayNote conversation={conversation} readOnly={applet.readOnly} error={error} />}
       {available && error && (
-        <AppletError error={error} onRepair={() => requestAppletRepair(profileId, threadId, reference, error, conversation)} />
+        <AppletError error={error} onRepair={away ? undefined : () => requestAppletRepair(profileId, threadId, reference, error, conversation)} />
       )}
       {sourceOpen ? (
         <div className="mousse-applet-source scrollbar-ultra-thin">
@@ -124,7 +129,9 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
         </div>
       ) : (
         <div className="mousse-applet-stage">
-          <div ref={preview} className="mousse-applet-preview mousse-applet-preview-fill" aria-label="Applet preview" />
+          <div ref={preview} className="mousse-applet-preview mousse-applet-preview-fill" aria-label="Applet preview">
+            <AppletFrame src={applet.src} webview={applet.webview} />
+          </div>
         </div>
       )}
       {conversationInput && (

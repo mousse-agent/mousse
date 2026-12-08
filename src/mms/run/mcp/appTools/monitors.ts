@@ -2,12 +2,8 @@ import {
   BACKGROUND_DEFAULT_MINUTES,
   BACKGROUND_MAX_MINUTES,
   KEEP_WORKING_DEFAULT_MINUTES,
-  KEEP_WORKING_MAX_MINUTES,
   MONITOR_BATCH_MS,
-  MONITOR_CHATTY_EVENTS_PER_MINUTE,
-  MONITOR_CHATTY_NOTICES_PER_MINUTE,
   MONITOR_DEFAULT_MINUTES,
-  MONITOR_MAX_MINUTES,
   MonitorInputError,
   type MonitorView,
   type ThreadMonitors
@@ -34,7 +30,7 @@ function requestKey(tool: string, args: Record<string, unknown>, ctx: ToolCallCo
   return `${threadOf(ctx)}:${tool}:${id}`
 }
 
-/** Runs a command: refused in a mode that runs none (Plan), as the agent's own shell is. */
+/** Runs a command: refused in a mode that runs none (a read-only mode), as the agent's own shell is. */
 function runsCommands(tool: string) {
   return (turn: AppToolTurn): true | string => (turn.modeFacts.readOnly ? `${tool} runs in the background, which this mode does not allow.` : true)
 }
@@ -55,7 +51,7 @@ function shown(view: MonitorView & { replayed?: true }): Record<string, unknown>
 /**
  * `monitor_start`, `background_run`, `background_stop` and `keep_working`: a thread's agent leaves something running
  * while it keeps working, and is told what it reports and when it ends (`ThreadMonitors`). Starting a script needs what
- * running a shell command needs: never in a read-only subagent or a Plan turn, and it asks first unless the permission
+ * running a shell command needs: never in a read-only subagent or a read-only mode, and it asks first unless the permission
  * mode is Full access (a WebSocket only reads, so any mode that allows edits starts one). Personal bots keep their own
  * `watch_start` and are not offered these.
  */
@@ -63,7 +59,9 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
   if (!host.monitors) return []
   const monitors = (): ThreadMonitors | undefined => host.monitors?.()
   const listed = (listing: { botRole?: unknown }): boolean => !listing.botRole && Boolean(monitors())
-  const cwdOf = (ctx: ToolCallContext): string | undefined => ctx.turn.projectPath ?? host.projectPathFor?.(threadOf(ctx))
+  // A thread with no project runs them in the folder its agent works in, as its own shell commands do.
+  const cwdOf = (ctx: ToolCallContext): string | undefined =>
+    ctx.turn.projectPath ?? host.projectPathFor?.(threadOf(ctx)) ?? host.commandFolderFor?.(threadOf(ctx), ctx.transport === 'mcp' ? ctx.caller.runId : ctx.turn.runId)
   const run = (work: (service: ThreadMonitors) => Record<string, unknown>): ToolOutcome => {
     const service = monitors()
     if (!service) return { text: 'Monitors are not available here.', isError: true }
@@ -79,11 +77,11 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
       name: 'monitor_start',
       description: [
         'Start a monitor: a watcher that runs in the background while you keep working (or end your turn), and whose output reaches you as notices (<mousse_notice kind="monitor_event">).',
-        'command: a shell script run in the thread\'s project folder (sh on macOS and Linux, cmd on Windows); every line it prints, stdout and stderr, is an event.',
+        'command: a shell script run in the thread\'s project folder, or in No project the folder the thread works in (sh on macOS and Linux, cmd on Windows); every line it prints, stdout and stderr, is an event.',
         'url: a WebSocket (wss://, or ws:// on this computer only); every message the server sends is an event.',
         `Events within ${MONITOR_BATCH_MS} ms of each other arrive as one notice.`,
         'Make the script print on failure, on exit and on timeout too, not only on success: a script that prints nothing looks the same as one still waiting.',
-        `Filter its output to the lines you need (grep): a monitor that reports more than ${MONITOR_CHATTY_EVENTS_PER_MINUTE} events or ${MONITOR_CHATTY_NOTICES_PER_MINUTE} notices in a minute is stopped.`,
+        'Busy monitors keep running. Notices batch the output and report how many events were omitted when a batch fills.',
         'When it ends (the script exits, the socket closes, its time runs out, the thread is stopped, or Mousse restarts) a last notice says why; after a timeout start it again if you still need it.',
         'Prefer a monitor or background_run to polling in a loop or waiting in your turn. The thread shows as Working while it runs. Stop it with background_stop.'
       ].join(' '),
@@ -93,7 +91,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
           description: { type: 'string', description: 'What it watches, in a few words; the user sees it, e.g. "CI for PR 12".' },
           command: { type: 'string', description: 'A shell script that prints a line per event. Give command or url.' },
           url: { type: 'string', description: 'A wss:// address (ws:// only for localhost). Give command or url.' },
-          timeoutMinutes: { type: 'number', description: `How long it may run: default ${MONITOR_DEFAULT_MINUTES}, at most ${MONITOR_MAX_MINUTES}.` },
+          timeoutMinutes: { type: 'number', description: `How long it may run, in minutes: default ${MONITOR_DEFAULT_MINUTES}; any longer time you need.` },
           clientRequestId: CLIENT_REQUEST_ID_SCHEMA
         },
         required: ['description']
@@ -123,7 +121,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
     {
       name: 'background_run',
       description: [
-        'Run one shell command in the background, in the thread\'s project folder (sh on macOS and Linux, cmd on Windows), and be told once when it ends:',
+        'Run one shell command in the background, in the thread\'s project folder, or in No project the folder the thread works in (sh on macOS and Linux, cmd on Windows), and be told once when it ends:',
         'a notice (<mousse_notice kind="monitor_event">) with its exit code and the end of its output. Use it for "tell me when this finishes" (a build, a test run, a wait loop that exits when something happens) instead of waiting in your turn.',
         'You may end your turn: the notice starts a new one. The thread shows as Working while it runs. Stop it with background_stop.'
       ].join(' '),
@@ -132,7 +130,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
         properties: {
           description: { type: 'string', description: 'What it does, in a few words; the user sees it.' },
           command: { type: 'string', description: 'The shell command.' },
-          timeoutMinutes: { type: 'number', description: `How long it may run: default ${BACKGROUND_DEFAULT_MINUTES}, at most ${BACKGROUND_MAX_MINUTES}.` },
+          timeoutMinutes: { type: 'number', description: `How long it may run: default ${BACKGROUND_DEFAULT_MINUTES}, at most ${BACKGROUND_MAX_MINUTES} unless the user set another limit.` },
           clientRequestId: CLIENT_REQUEST_ID_SCHEMA
         },
         required: ['description', 'command']
@@ -193,7 +191,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
         type: 'object',
         properties: {
           reason: { type: 'string', description: 'What the thread waits for, in a few words; the user sees it.' },
-          minutes: { type: 'number', description: `How long at most: default ${KEEP_WORKING_DEFAULT_MINUTES}, at most ${KEEP_WORKING_MAX_MINUTES}.` },
+          minutes: { type: 'number', description: `How long at most, in minutes: default ${KEEP_WORKING_DEFAULT_MINUTES}; any longer time you need.` },
           release: { type: 'boolean', description: 'End this thread\'s holds instead of adding one.' },
           clientRequestId: CLIENT_REQUEST_ID_SCHEMA
         }

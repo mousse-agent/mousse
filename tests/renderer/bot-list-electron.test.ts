@@ -3,7 +3,8 @@
  * apps run without a GPU) and so show their flat drawing. What each bot does reads in words, coloured by state:
  * working purple, waiting on the owner amber, idle and paused grey. No row has a status dot. An idle bot sleeps at full
  * colour with its z in view; a paused one sleeps faded. The live face's CSS keeps a resting face at full colour and
- * fades a paused one. Each section folds from its title, its chevron turned down while open.
+ * fades a paused one. The computer badge gives way to the pin on hover and focus. Each section folds from its title,
+ * its chevron turned down while open.
  *
  * Not here: the 3D drawing itself (a tipped head's ears in frame), which needs a GPU; botFace.test.ts checks the view
  * that follows the tipped head and that the draw moves the picture by it, and the PR shows it in screenshots.
@@ -32,7 +33,12 @@ type Measured = {
   sections: Array<{ title: string; expanded: string; chevron: string }>
   newBot: boolean
 }
-type Evidence = { open: Measured; botsFolded: Measured; groupsFolded: Measured; pageErrors: string[]; rendererErrors: string[] }
+type Badge = { visibility: string; pinOpacity: number }
+type Evidence = {
+  open: Measured; botsFolded: Measured; groupsFolded: Measured
+  restingBadge: Badge; hoveredBadge: Badge; focusedBadge: Badge
+  pageErrors: string[]; rendererErrors: string[]
+}
 
 /** Rotated a quarter turn (the chevron pointing down), or not turned. */
 const turned = (transform: string) => {
@@ -46,7 +52,7 @@ it('shows each bot’s state in coloured words with no status dots, idle bots as
   let exited: Promise<number | null> | undefined
   try {
     await viteBuild({ configFile: false, logLevel: 'silent', root: resolve('src/renderer'), plugins: [tailwindcss()], build: { outDir: join(directory, 'css'), emptyOutDir: true, cssCodeSplit: false, assetsInlineLimit: Number.MAX_SAFE_INTEGER, lib: { entry: resolve('tests/fixtures/bot-list/styles.ts'), formats: ['es'], fileName: 'styles' } } })
-    await build({ entryPoints: [resolve('tests/fixtures/bot-list/entry.tsx')], outfile: join(directory, 'entry.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.svg': 'dataurl', '.png': 'dataurl', '.webp': 'dataurl', '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' }, define: { 'process.env.NODE_ENV': '"development"' } })
+    await build({ entryPoints: [resolve('tests/fixtures/bot-list/entry.tsx')], outfile: join(directory, 'entry.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.svg': 'dataurl', '.png': 'dataurl', '.jpg': 'dataurl', '.webp': 'dataurl', '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' }, define: { 'process.env.NODE_ENV': '"development"' } })
     await build({ entryPoints: [resolve('tests/fixtures/bot-list/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_BOT_LIST_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
@@ -59,6 +65,9 @@ it('shows each bot’s state in coloured words with no status dots, idle bots as
     const evidence = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as Evidence
     const all = JSON.stringify(evidence)
     expect(evidence.pageErrors, all).toEqual([])
+    expect(evidence.restingBadge).toEqual({ visibility: 'visible', pinOpacity: 0 })
+    expect(evidence.hoveredBadge).toEqual({ visibility: 'hidden', pinOpacity: 1 })
+    expect(evidence.focusedBadge).toEqual({ visibility: 'hidden', pinOpacity: 1 })
     const { open } = evidence
     const row = (name: string) => open.rows.find((entry) => entry.name === name)!
     expect(open.rows.map((entry) => [entry.name, entry.text]), all).toEqual([

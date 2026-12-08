@@ -1,8 +1,7 @@
 import type {
-  CompatibilityState,
   InstallState,
   InstanceBinary,
-  InstanceSnapshot,
+  RollbackOffer,
   RunsFailure,
   RunsState,
   UpdateAffordance
@@ -10,8 +9,7 @@ import type {
 import { statSync } from 'node:fs'
 import type { BinaryFingerprint } from '../../shared/harness/types'
 import { parseCliVersion } from './cliConfig'
-import { knownProblemOf } from './compatibility'
-import { compareVersions, installOwnerOf, isPackageOwner, updateNeedsElevation, type AuthReading, type DriverRuntime, type HarnessDriver, type InstanceConfig, type ManagedInstall } from './driver'
+import { compareVersions, installOwnerOf, isPackageOwner, methodLabelOf, updateNeedsElevation, type AuthReading, type DriverRuntime, type HarnessDriver, type InstanceConfig, type ManagedInstall } from './driver'
 import { resolveBinary, type InstanceEnv } from './env'
 import { runHarness } from './spawn'
 
@@ -24,7 +22,6 @@ export interface ProbeResult {
   install: InstallState
   runs: { state: RunsState; failure?: RunsFailure; message?: string }
   auth: AuthReading
-  compatibility: InstanceSnapshot['compatibility']
   binary?: InstanceBinary
   /** The executable's size and modification time when checked: runtime facts recorded for another one are dropped. */
   fingerprint?: BinaryFingerprint
@@ -36,57 +33,55 @@ export interface ProbeResult {
   handshakeRan?: boolean
 }
 
-export function testedRange(driver: Pick<HarnessDriver, 'testedVersions'>): string | undefined {
-  const tested = driver.testedVersions
-  if (!tested) return undefined
-  return tested.min === tested.max ? tested.min : `${tested.min} – ${tested.max}`
-}
-
-/**
- * The version against the driver's row of `COMPATIBILITY`: a known-broken version first, then the
- * tested range. A version newer than tested is reported, never blocked.
- */
-export function compatibilityOf(driver: Pick<HarnessDriver, 'testedVersions' | 'knownBroken'>, version: string | undefined): ProbeResult['compatibility'] {
-  const tested = driver.testedVersions
-  const range = testedRange(driver)
-  const testedRangeField = range ? { testedRange: range } : {}
-  const broken = knownProblemOf(driver.knownBroken, version)
-  if (broken) return { state: 'known_broken', ...testedRangeField, knownProblem: { reason: broken.reason, ...(broken.fixedIn ? { fixedIn: broken.fixedIn } : {}) } }
-  if (!tested) return { state: 'tested' }
-  if (!version) return { state: 'unknown', ...testedRangeField }
-  const state: CompatibilityState =
-    compareVersions(version, tested.min) < 0 ? 'too_old' : compareVersions(version, tested.max) > 0 ? 'newer_than_tested' : 'tested'
-  return { state, ...testedRangeField }
-}
-
 /**
  * One-click update through Mousse's own install when Mousse owns it; otherwise the owner's command,
  * which Update runs (`ownerUpdate.ts`) and the page also shows to copy. A command that needs rights
- * Mousse lacks is `manual`: shown to copy, never run. `untested` marks a version newer than the
- * driver's tested range; it is still offered.
- * Offered when the version is older than tested, has a known problem that a later version fixes,
- * or when `latest` (the newest published version known, from `LatestVersionCache`) is newer than
- * the installed one. An owner Mousse cannot prove has no command: a newer version is then reported
- * as a notice only, with nothing to run or click.
+ * Mousse lacks is `manual`: shown to copy, never run.
+ * Offered when `latest` (the newest published version known, from `LatestVersionCache`) is newer
+ * than the installed one. An owner Mousse cannot prove, or one it has no command for (Nix, mise),
+ * gives a notice only, naming the owner when known, with nothing to run or click.
  */
 export function updateAffordance(
-  driver: Pick<HarnessDriver, 'canInstall' | 'updateCommand' | 'testedVersions'>,
+  driver: Pick<HarnessDriver, 'canInstall' | 'updateCommand'>,
   binary: InstanceBinary | undefined,
-  compatibility: ProbeResult['compatibility'],
   latest?: string
 ): UpdateAffordance | undefined {
-  if (!binary) return undefined
-  const outdated = compatibility.state === 'too_old' || (compatibility.state === 'known_broken' && Boolean(compatibility.knownProblem?.fixedIn))
-  const newer = Boolean(latest && binary.version && compareVersions(latest, binary.version) > 0)
-  if (!outdated && !newer) return undefined
-  const untested = newer && latest && driver.testedVersions && compareVersions(latest, driver.testedVersions.max) > 0 ? { untested: true } : {}
-  const latestVersion = newer && latest ? { latestVersion: latest, ...untested } : {}
+  if (!binary?.version || !latest || compareVersions(latest, binary.version) <= 0) return undefined
+  const latestVersion = { latestVersion: latest }
   const owner = binary.owner ?? 'unknown'
   if (owner === 'managed' && driver.canInstall) return { kind: 'one_click', owner, ...latestVersion }
-  const command = driver.updateCommand?.(owner, binary.package)
-  if (command) return { kind: 'advisory', command, ...latestVersion, ...(binary.needsElevation ? { manual: true } : {}) }
-  // The version is worth showing; without a proven owner there is nothing to run or click.
-  return newer && latest ? { kind: 'notice', latestVersion: latest, ...untested } : undefined
+  const command = driver.updateCommand?.(owner, binary.package, binary.path)
+  // Who installed it, for the card's note; Mousse's own install and an unknown one name no one.
+  const known = owner !== 'unknown' && owner !== 'managed' ? { owner } : {}
+  if (command) return { kind: 'advisory', command, ...known, ...latestVersion, ...(binary.needsElevation ? { manual: true } : {}) }
+  // The version is worth showing; without a command for its owner there is nothing to run or click.
+  return { kind: 'notice', latestVersion: latest, ...known }
+}
+
+/**
+ * Roll back to an earlier version than the installed one (a newer one is Update's).
+ * - Mousse's own install: the version its last update replaced, `kept` on disk and restored in place.
+ * - The user's own copy: `worked`, the last version a turn finished on there, else `replaced`, the one there before
+ *   its last update, whoever ran it (`WorkedVersions`). The command is the driver's for the copy's owner
+ *   (`installVersionCommand`), `manual` when it needs rights Mousse lacks; without one the version is still offered,
+ *   with nothing to run.
+ */
+export function rollbackOffer(
+  driver: Pick<HarnessDriver, 'installVersionCommand'>,
+  binary: InstanceBinary | undefined,
+  earlier: { worked?: string; replaced?: string; kept?: string }
+): RollbackOffer | undefined {
+  const installed = binary?.version
+  if (!binary?.path || !installed) return undefined
+  const older = (version: string | undefined) => (version !== undefined && compareVersions(version, installed) < 0 ? version : undefined)
+  if (binary.owner === 'managed') {
+    const kept = older(earlier.kept)
+    return kept ? { version: kept, kept: true } : undefined
+  }
+  const version = older(earlier.worked) ?? older(earlier.replaced)
+  if (!version) return undefined
+  const command = binary.owner ? driver.installVersionCommand?.(binary.owner, version, binary.package, binary.path) : undefined
+  return { version, ...(command ? { command } : {}), ...(command && binary.needsElevation ? { manual: true } : {}) }
 }
 
 function withDeadline<T>(work: Promise<T>, ms: number): Promise<{ value: T } | { timedOut: true }> {
@@ -121,11 +116,10 @@ export function sameBinary(a: BinaryFingerprint | undefined, b: BinaryFingerprin
   return Boolean(a && b && a.path === b.path && a.size === b.size && a.mtimeMs === b.mtimeMs)
 }
 
-/** What `probeVersion` found: the executable, whether it starts, its version and how that compares. */
+/** What `probeVersion` found: the executable, whether it starts and its version. */
 export interface VersionProbe {
   install: InstallState
   runs: ProbeResult['runs']
-  compatibility: ProbeResult['compatibility']
   binary?: InstanceBinary
   fingerprint?: BinaryFingerprint
   /** The install's receipt hash (a managed install's `ManagedInstall.receiptHash`). */
@@ -137,12 +131,11 @@ export interface VersionProbe {
 
 /**
  * Finds the executable an instance would run and reads its version: binary resolution, the version
- * flag (`versionArgs`, else `--version`), the fingerprint and the version against `COMPATIBILITY`.
- * It takes no runtime, so it cannot check a sign-in, start the agent or list models: the upkeep
- * script (`scripts/check-agent-versions.mjs`) runs it on its own, and `probeInstance` runs it first.
+ * flag (`versionArgs`, else `--version`) and the fingerprint. It takes no runtime, so it cannot
+ * check a sign-in, start the agent or list models: `probeInstance` runs it first.
  */
 export async function probeVersion(input: {
-  driver: Pick<HarnessDriver, 'kind' | 'label' | 'binaryNames' | 'canInstall' | 'testedVersions' | 'knownBroken' | 'versionArgs' | 'packageOf'>
+  driver: Pick<HarnessDriver, 'kind' | 'label' | 'binaryNames' | 'canInstall' | 'versionArgs' | 'packageOf'>
   env: InstanceEnv
   /** The explicit executable, when one is set. */
   override?: string
@@ -162,7 +155,6 @@ export async function probeVersion(input: {
     return {
       install: 'broken',
       runs: { state: 'no', failure: 'files_changed', message: `Installed files changed since install (${managed.broken}). Reinstall to run it.` },
-      compatibility: compatibilityOf(driver, managed.version),
       binary: { path: managed.path, source: 'managed', owner: 'managed', ...(managed.version ? { version: managed.version } : {}) },
       timedOut: false
     }
@@ -179,7 +171,6 @@ export async function probeVersion(input: {
     return {
       install: 'unknown',
       runs: { state: 'no', failure: 'override_not_found', message: `Mousse cannot run ${resolved.path}.` },
-      compatibility: compatibilityOf(driver, undefined),
       binary: { path: resolved.path, source: 'override' },
       timedOut: false
     }
@@ -192,7 +183,6 @@ export async function probeVersion(input: {
         failure: 'not_on_path',
         message: driver.canInstall ? `${driver.label} is not installed.` : "Mousse could not find this provider's command on PATH."
       },
-      compatibility: compatibilityOf(driver, undefined),
       timedOut: false
     }
   }
@@ -232,24 +222,15 @@ export async function probeVersion(input: {
       else runs = { state: 'yes', failure: 'bad_version', message: `Mousse could not read the ${driver.label} version.` }
     }
   }
-  // Without a version flag the version is unknown here, whatever the range says.
-  const compatibility = note ? { state: 'unknown' as const, ...(testedRange(driver) ? { testedRange: testedRange(driver) } : {}) } : compatibilityOf(driver, binary.version)
-  return { install, runs, compatibility, binary, ...(fingerprint ? { fingerprint } : {}), ...fromReceipt, timedOut, ...(note ? { note } : {}) }
-}
-
-/** The headline of a version with a known problem, for the card and the refusal alike. */
-export function knownProblemMessage(label: string, version: string | undefined, reason: string | undefined): string {
-  const text = reason?.trim() ?? ''
-  return `Known problem with ${label} ${version ?? 'this version'}${text ? `: ${/[.!?]$/.test(text) ? text.slice(0, -1) : text}` : ''}.`
+  return { install, runs, binary, ...(fingerprint ? { fingerprint } : {}), ...fromReceipt, timedOut, ...(note ? { note } : {}) }
 }
 
 /**
  * Checks one instance: which binary would run, whether it starts (its version flag, never a model
- * turn or the heavy runtime), its version against the tested range, and its sign-in. With
- * `handshake` (Add, Recheck, after install) a runtime that has one also runs its start-up check.
- * Each phase has a hard deadline; a version check that hangs is killed with its process tree. A
- * version with a known problem reports `runs: no` after its sign-in was read: the page can still
- * say who is signed in, and Update or allowing the version are the steps.
+ * turn or the heavy runtime), its version, and its sign-in. With `handshake` (Add, Recheck, after
+ * install) a runtime that has one also runs its start-up check. Each phase has a hard deadline; a
+ * version check that hangs is killed with its process tree. Mousse refuses no version up front: a
+ * version that lacks something Mousse needs fails its run with the agent's own error.
  */
 export async function probeInstance(input: {
   driver: HarnessDriver
@@ -271,14 +252,15 @@ export async function probeInstance(input: {
   const readAuth = (force: boolean): Promise<AuthReading> => (input.auth ? input.auth() : runtime.auth({ force }))
   const timeouts = { ...PROBE_TIMEOUTS, ...input.timeouts }
   const checkedAt = (input.now?.() ?? new Date()).toISOString()
-  const notChecked: AuthReading = { state: 'unknown', ...(driver.methodLabel ? { methodLabel: driver.methodLabel } : {}) }
+  const methodLabel = methodLabelOf(driver, input.config)
+  const notChecked: AuthReading = { state: 'unknown', ...(methodLabel ? { methodLabel } : {}) }
 
   // A runtime Mousse hosts itself (the pi loop) has no binary to find.
   if (!driver.binaryNames.length && !runtime.managed && !driver.canInstall && !input.override) {
     const reading = await withDeadline(readAuth(input.force), timeouts.authMs)
     const timedOut = 'timedOut' in reading
     const auth = timedOut ? { ...notChecked, message: 'The sign-in check did not finish.' } : reading.value
-    return { checkedAt, install: 'installed', runs: { state: 'yes' }, auth, compatibility: { state: 'tested' }, binary: { source: 'bundled' }, timedOut }
+    return { checkedAt, install: 'installed', runs: { state: 'yes' }, auth, binary: { source: 'bundled' }, timedOut }
   }
 
   // Recheck, Add and after install: every installed file against its install record. Hashing a
@@ -306,7 +288,7 @@ export async function probeInstance(input: {
   let { runs, timedOut } = found
   const install: InstallState = installing && found.install !== 'broken' ? 'installing' : found.install
   if (runs.state === 'no' && (runs.failure === 'files_changed' || runs.failure === 'override_not_found' || runs.failure === 'not_on_path'))
-    return { checkedAt, install, runs, auth: notChecked, compatibility: found.compatibility, ...(binary ? { binary } : {}), timedOut: false }
+    return { checkedAt, install, runs, auth: notChecked, ...(binary ? { binary } : {}), timedOut: false }
 
   const handshakeRan = runs.state !== 'no' && Boolean(input.handshake && runtime.handshake)
   if (handshakeRan && runtime.handshake) {
@@ -340,15 +322,11 @@ export async function probeInstance(input: {
       auth = { ...notChecked, message: error instanceof Error ? error.message : String(error) }
     }
   }
-  const compatibility = compatibilityOf(driver, binary?.version)
-  if (compatibility.state === 'known_broken' && runs.state !== 'no')
-    runs = { state: 'no', failure: 'known_broken', message: knownProblemMessage(driver.label, binary?.version, compatibility.knownProblem?.reason) }
   return {
     checkedAt,
     install,
     runs,
     auth,
-    compatibility,
     ...(binary ? { binary } : {}),
     ...(fingerprint ? { fingerprint } : {}),
     ...(found.receiptHash ? { receiptHash: found.receiptHash } : {}),

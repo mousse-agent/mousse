@@ -83,7 +83,12 @@ export class MmsWorkflowChatBridge implements WorkflowChatExecutor {
     const invocation = await this.options.resolver.resolve(input.content, { profileId: this.options.profileId })
     if (invocation.kind === 'text') return { ...input, content: invocation.text }
     if (invocation.kind === 'builtin') return input
-    if (invocation.kind === 'unknown') throw new DomainRpcError('unknown_command', 'Unknown workflow or skill: /' + invocation.name)
+    if (invocation.kind === 'unknown') {
+      // Only `/workflow <name>` must name a workflow. Any other `/word` that is no command (`/secform`, a path) goes to
+      // the agent as typed.
+      if (/^\/workflow(\s|$)/.test(input.content)) throw new DomainRpcError('unknown_command', 'Unknown workflow: /' + invocation.name)
+      return input
+    }
     if (invocation.kind === 'ambiguous') throw new DomainRpcError('ambiguous_command', 'Choose an explicit namespace: ' + invocation.choices.join(' or '))
     if (invocation.kind === 'skill') {
       const mode = await this.options.skillMode(invocation.name)

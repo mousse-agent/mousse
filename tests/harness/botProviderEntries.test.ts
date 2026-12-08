@@ -13,8 +13,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBotModelResolver } from '../../src/mms/bots/model/BotModelResolver'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { codexDriver } from '../../src/mms/harness/drivers/codex'
-import { CODEX_BOT_CHECKED_VERSIONS } from '../../src/mms/harness/vendors/codex/childPolicy'
-import { CODEX_BOT_RUNS_ON_TEXT } from '../../src/shared/harness/codexBotVersion'
 import { piDriver } from '../../src/mms/harness/drivers/pi'
 import { createHarnessGateway } from '../../src/mms/harness/gateway'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
@@ -54,7 +52,7 @@ function fakeClaude(version: string) {
   return { binary: script, setVersion: (next: string) => writeFileSync(versionFile, next) }
 }
 
-const botPolicy: RunPolicy = { mode: 'default', origin: 'bot', tools: { allow: ['Read'] }, approvals: 'grants', approve: 'host', authority: { kind: 'bot', digest: 'd' } }
+const botPolicy: RunPolicy = { origin: 'bot', tools: { allow: ['Read'] }, approvals: 'grants', approve: 'host', authority: { kind: 'bot', digest: 'd' } }
 
 function profile(options: { platform?: NodeJS.Platform; version?: string; owner?: 'subscription' | 'api_key' | 'signed_out'; stored?: (binary: string) => Record<string, unknown>; removed?: string[] } = {}) {
   const profileHome = tempDir('mousse-bot-entries-')
@@ -144,14 +142,8 @@ describe('bots run on the owner\'s own provider entries', () => {
     const codex = codexDriver({ builtIn: () => { throw new Error('unused') } })
     expect(codex.botAuthority?.({})).toBe(true)
     expect(codex.botApprovals?.({})).toBe(true)
-    for (const tool of NEUTRAL_TOOLS) expect(codex.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
-  })
-
-  it('Codex says in Runs on when its installed version hasn\'t been checked for bots, and nothing on a checked or unknown one', () => {
-    const codex = codexDriver({ builtIn: () => { throw new Error('unused') } })
-    expect(codex.botRunsOnNote?.({}, '0.999.0')).toMatchObject({ text: CODEX_BOT_RUNS_ON_TEXT, title: expect.stringContaining('Codex 0.999.0 is installed here') })
-    for (const version of CODEX_BOT_CHECKED_VERSIONS) expect(codex.botRunsOnNote?.({}, version), version).toBeUndefined()
-    expect(codex.botRunsOnNote?.({}, undefined)).toBeUndefined()
+    // Full commands is no runtime tool: it widens shell (FULL_COMMANDS_TOOL).
+    for (const tool of NEUTRAL_TOOLS.filter((name) => name !== 'shell_full')) expect(codex.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
   })
 })
 
@@ -165,17 +157,6 @@ describe('canHoldBot on a locked Claude Code entry with the recorded evidence (Â
       else expect(held, platform).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: ['toolControl'] } })
       // The owner's own entry holds it everywhere.
       expect(p.harness.canHoldBot('claude', botPolicy), platform).toEqual({ ok: true })
-    }
-  })
-
-  it('says a locked entry withholds commands without a proven sandbox, and the owner\'s entry withholds nothing', async () => {
-    for (const platform of ['linux', 'darwin'] as const) {
-      const p = profile({ platform, stored: withLocked })
-      await p.harness.instances.recheck(LOCKED)
-      // No sandbox evidence is recorded for any version yet, so a locked entry runs no commands (`claudeLockedTools`).
-      expect(p.harness.botWithheldTools(LOCKED), platform).toEqual(['shell'])
-      expect(p.harness.botWithheldTools('claude'), platform).toEqual([])
-      expect(p.harness.botWithheldTools('claude:unknown'), platform).toEqual([])
     }
   })
 

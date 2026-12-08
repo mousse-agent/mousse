@@ -4,7 +4,8 @@
  * daemon's own check takes it (edges compared long to long); an appearance change and a second window never read the
  * original again; a profile switch takes the wallpaper off and releases its URL; a kept copy that does not decode is
  * made again once and replaces the broken one. The contrast floor is measured against the page's own colours. Under
- * acrylic the layer is drawn see-through, with no solid colour, and its floor is measured for what shows through.
+ * acrylic the layer is drawn see-through, with no solid colour, and its floor is measured for what shows through; the
+ * dim slider's preview draws the same layer solid.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -36,7 +37,9 @@ it('makes the copy once from an EXIF-rotated original, reuses it, drops it on a 
     expect(evidence.copy).toEqual({ type: 'image/webp', width: 32, height: 64 })
     expect(evidence.copyAccepted).toEqual({ bucket: 1920, replace: false, accepted: true })
     // Half white under a dark theme: the floor raises the 10% dim; the scrim is the larger of the two.
-    expect(evidence.first).toMatchObject({ dim: 0.1, base: 'rgb(16 20 24)', fit: 'cover', url: true })
+    expect(evidence.first).toMatchObject({ dim: 0.1, base: 'rgb(16 20 24)', fit: 'cover', placement: 'chat', url: true })
+    // The theme's placement reaches the layer, which the rail pages read.
+    expect(evidence.placedOnPages).toBe('chat-and-pages')
     expect(evidence.first.floor).toBeGreaterThan(0.5)
     expect(evidence.first.scrim).toBe(evidence.first.floor)
     // The original is decoded once: not again for an appearance change, nor for a second window.
@@ -55,6 +58,13 @@ it('makes the copy once from an EXIF-rotated original, reuses it, drops it on a 
     expect(evidence.drawn.acrylicLayer.opacity).toBe(0.55)
     expect(evidence.drawn.acrylicLayer.floor).toBeGreaterThan(0)
     expect(evidence.drawn.acrylicLayer.floor).not.toBeCloseTo(evidence.drawn.solidFloor, 3)
+    // The dim slider's preview in Settings, under acrylic: nothing until the slider moves, then the same image and scrim
+    // on a solid base at full opacity, so the dim never shows the window behind; the chat stays see-through meanwhile.
+    expect(evidence.drawn.preview.before).toBeNull()
+    expect(evidence.drawn.preview.during).toEqual({ opacity: '1', backgroundColor: 'rgb(16, 20, 24)', image: true })
+    expect(evidence.drawn.preview.sameImageAndScrim).toBe(true)
+    expect(evidence.drawn.preview.chat).toEqual(evidence.drawn.acrylic)
+    expect(evidence.drawn.preview.after).toBeNull()
     // Acrylic off again: drawn as before.
     expect(evidence.drawn.offAgain).toEqual(evidence.drawn.solid)
   } finally {

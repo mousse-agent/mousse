@@ -4,18 +4,23 @@ import { randomUUID } from 'node:crypto'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
+import { currentLifecycleOperation } from '../../shared/resourceLifecycle'
 import type { Thread } from '../../shared/types'
-import { assertLifecyclePath, type ResourceLifecycleStore } from './ResourceLifecycleStore'
+import { assertLifecyclePath, isLifecycleIdentity, type ResourceLifecycleStore } from './ResourceLifecycleStore'
 import { withArchivedAt } from '../../shared/archivedAt'
 import type { ResourcePurgeService } from './ResourcePurgeService'
+import { deleteStep } from './deleteTiming'
 
 /**
  * Deleting a thread for good. A thread is archived first; deleting it moves it and its subagent threads through
  * the trash (which stops and fences them) and the reviewed purge (which removes exactly what its preview lists).
  * Only the threads go: their worktrees, branches, uncommitted files and Git refs stay where they are (`keepWork`), until
- * the person removes them. Only a thread's expiry takes its worktree with it. The trash is only a step of a delete: a
- * thread left there by a delete that was cut short is finished at the next start, as it was asked, or put back in
- * Archived when what it asked does not allow it.
+ * the person removes them. Only a thread's expiry takes its worktree with it.
+ *
+ * A delete answers once every member is in the trash with the delete recorded and every check that refuses it today
+ * has passed; the purge then runs in the background, owned by storage cleanup (`ThreadDeleteDeps.purgeLater`), which
+ * also finishes, at every pass and every start, any delete still in the trash (`finishPending`), as it was asked, or
+ * puts it back in Archived when what it asked does not allow it. Only an expiry purges before it answers.
  */
 
 export const ARCHIVE_BEFORE_DELETE = 'Archive the thread before deleting it.'
@@ -30,16 +35,41 @@ export interface DeleteIntent {
    * expiry's authority (`ResourcePurgeService.purge`), which holds only while that expiry has passed.
    */
   expiry?: true
-  /** Starts that tried to finish this delete and could not: after {@link CUT_SHORT_TRIES} it goes back to Archived. */
+  chatOnly?: true
+  /**
+   * Passes (the purge a delete started, a cleanup pass, a start) that tried to finish this delete and could not: after
+   * {@link CUT_SHORT_TRIES} it goes back to Archived. Recorded as `triedAtStart` by versions that tried only at start.
+   */
+  tries?: number
   triedAtStart?: number
 }
 
+/** What a pass did with one delete left in the trash (`ThreadDeleter.finishPending`). */
+export interface PendingDeleteOutcome {
+  taskId: string
+  /** `purged`: deleted for good. `archived`: put back in Archived (with `reason` when it gave up). `kept`: still in the trash, tried again later. */
+  outcome: 'purged' | 'archived' | 'kept'
+  reason?: string
+  /** A person asked for this delete: only then is the person told when it goes back to Archived. */
+  human?: true
+}
+
 /**
- * How many starts try to finish a delete left in the trash that keeps being refused (a blocker, a check that fails).
- * After that the thread goes back to Archived, where the person sees it again and a new Delete says why it is refused,
- * instead of it waiting in the trash and being tried at every start for good.
+ * How many passes try to finish a delete left in the trash that keeps being refused (a blocker, a check that fails,
+ * a file that stays in use). After that the thread goes back to Archived, where the person sees it again and a new
+ * Delete says why it is refused, instead of it waiting in the trash and being tried at every pass for good.
  */
 export const CUT_SHORT_TRIES = 3
+
+interface ChatDeleteMember { id: string; operationId: string; expectedGeneration?: number; wasTrashed?: true }
+interface ChatDeleteIntent { members: ChatDeleteMember[]; at: string; /** As `DeleteIntent.tries`. */ tries?: number }
+
+/** Whether two records of a chat delete are the same delete (the same operations), whatever their tries. */
+const samePlan = (a: ChatDeleteIntent | undefined, b: ChatDeleteIntent): boolean =>
+  Boolean(a) && a!.at === b.at && a!.members.map(({ id, operationId }) => `${id}:${operationId}`).join() === b.members.map(({ id, operationId }) => `${id}:${operationId}`).join()
+
+const triesOf = (intent: { tries?: number; triedAtStart?: number }): number => intent.tries ?? intent.triedAtStart ?? 0
+const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
 export interface ThreadDeleteDeps {
   store: ResourceLifecycleStore
@@ -47,7 +77,7 @@ export interface ThreadDeleteDeps {
   getThread(threadId: string): Thread | undefined
   listThreads(): Thread[]
   /** `keepWork`: the trash's inventory does not verify the worktrees the delete keeps. */
-  trash(threadId: string, operationId?: string, expectedGeneration?: number, keepWork?: boolean): Promise<TaskLifecycleRecord>
+  trash(threadId: string, operationId?: string, expectedGeneration?: number, keepWork?: boolean, chatOnly?: boolean): Promise<TaskLifecycleRecord>
   restore(threadId: string): Promise<unknown>
   /** Archives a thread a person started; a subagent thread or an owned thread is left as it is. */
   archive(threadId: string): void
@@ -79,6 +109,12 @@ export interface ThreadDeleteDeps {
    * and a window still shows the thread for a moment, so its reads of it keep arriving meanwhile.
    */
   settle?(threadId: string, budgetMs: number, options: { keepWork: boolean }): Promise<void>
+  /**
+   * Starts the purge of a delete that was just admitted (`threadIds`: its members, the thread first) in the
+   * background, and returns at once: storage cleanup owns it (`StorageCleanupService.purgeDeleted`), and calls
+   * `finishPending` with them. Without it a delete purges before it answers.
+   */
+  purgeLater?(threadIds: readonly string[]): void
 }
 
 /** How long a step refused for a passing reason is tried again; a refusal still there after it is reported. */
@@ -124,6 +160,33 @@ export class ThreadDeleter {
 
   /** Threads whose delete `stopBeforeDelete` already checked and stopped, with when: the delete does not stop them again. */
   private readonly prepared = new Map<string, number>()
+  private readonly chatDeletesRunning = new Set<string>()
+  /**
+   * Members of the delete requests still deciding (checking, trashing): a pass leaves them to the request, which may
+   * still put them back. Counted, as two requests may name the same thread.
+   */
+  private readonly requesting = new Map<string, number>()
+  /** Threads a pass is finishing now: a second pass, or Delete pressed again, leaves them to it. */
+  private readonly finishing = new Set<string>()
+
+  private async whileRequesting<T>(ids: readonly string[], work: () => Promise<T>): Promise<T> {
+    for (const id of ids) this.requesting.set(id, (this.requesting.get(id) ?? 0) + 1)
+    try { return await work() } finally {
+      for (const id of ids) {
+        const left = (this.requesting.get(id) ?? 1) - 1
+        if (left > 0) this.requesting.set(id, left)
+        else this.requesting.delete(id)
+      }
+    }
+  }
+
+  /** Whether a delete request or another pass is working on any of these threads now. */
+  private busyWith(ids: readonly string[]): boolean { return ids.some((id) => this.requesting.has(id) || this.finishing.has(id)) }
+
+  /** Refuses a delete of a thread a pass is purging now: that pass finishes it. */
+  private assertNotFinishing(ids: readonly string[], threadId: string): void {
+    if (ids.some((id) => this.finishing.has(id))) throw new DomainRpcError('thread_delete_pending', 'This thread is already being deleted.', { threadId })
+  }
 
   /**
    * Runs a step that refuses while the profile is busy once other requests settled, and again while it is refused for a
@@ -134,7 +197,7 @@ export class ThreadDeleter {
   private async whenSettled<T>(threadId: string, intent: DeleteIntent, step: (attempt: number) => Promise<T>): Promise<T> {
     const until = Date.now() + this.busyRetryMs
     for (let attempt = 0; ; attempt++) {
-      await this.deps.settle?.(threadId, Math.max(1, Math.min(2_000, until - Date.now())), { keepWork: keepsWork(intent) })
+      await deleteStep('settle', () => this.deps.settle?.(threadId, Math.max(1, Math.min(2_000, until - Date.now())), { keepWork: keepsWork(intent) }))
       try {
         return await step(attempt)
       } catch (error) {
@@ -146,7 +209,7 @@ export class ThreadDeleter {
 
   /** The members of `threadId`'s delete that are still listed (the thread first). */
   private liveMembers(threadId: string): string[] {
-    return [threadId, ...this.subagentsOf(threadId)].filter((id) => this.deps.getThread(id))
+    return [threadId, ...this.subagentsOf(threadId, false)].filter((id) => this.deps.getThread(id))
   }
 
   /**
@@ -159,18 +222,18 @@ export class ThreadDeleter {
     // Work that refuses it at once is found first; requests that may still settle are waited for, then all is checked again.
     this.deps.assertCanStop?.(members, { keepWork: keepsWork(intent) })
     if (this.deps.assertRequestsSettled) {
-      await this.deps.assertRequestsSettled(members, { keepWork: keepsWork(intent) })
+      await deleteStep('requestsSettled', () => this.deps.assertRequestsSettled!(members, { keepWork: keepsWork(intent) }))
       this.deps.assertCanStop?.(members, { keepWork: keepsWork(intent) })
     }
     // An expiry takes the thread's files with it as asked; a delete that keeps the work checks what would refuse it.
-    if (!intent.expiry && this.deps.precheck) {
+    if (!intent.expiry && !intent.chatOnly && this.deps.precheck) {
       const precheck = this.deps.precheck
       // Files that may be the only copy refuse only a delete that may not discard them.
       const soleCopies = !(intent.human && intent.discard)
-      const found = await Promise.all(members.map(async (id) => ({ id, ...await precheck(id, { soleCopies }) })))
+      const found = await deleteStep('precheck', () => Promise.all(members.map(async (id) => ({ id, ...await precheck(id, { soleCopies }) }))))
       for (const member of found) this.refuseFor(member.id, member.blockers, member.soleCopies.length > 0, intent)
     }
-    await this.deps.stopRuns?.(members)
+    await deleteStep('stopRuns', () => this.deps.stopRuns?.(members))
   }
 
   /** The refusals a preview, or the check before a Stop, can give. */
@@ -239,18 +302,17 @@ export class ThreadDeleter {
    * The subagent threads under `threadId`, deepest first, each deleted on its own: listed ones and ones a delete
    * cut short left in the trash. One whose lifecycle owner is in the family goes with its owner.
    */
-  subagentsOf(threadId: string): string[] {
-    const metas: ThreadMeta[] = [...this.deps.listThreads()]
-    const listed = new Set(metas.map((thread) => thread.id))
-    for (const record of this.deps.store.list()) {
-      if (listed.has(record.taskId) || (record.state !== 'trashed' && record.state !== 'purge-started')) continue
-      const meta = this.metaOf(record.taskId)
-      if (meta) metas.push(meta)
+  subagentsOf(threadId: string, includeTrashed = true): string[] {
+    const metas = this.deps.listThreads()
+    const parents = new Map(metas.map((meta) => [meta.id, meta.lineage?.parentThreadId]))
+    for (const record of includeTrashed ? this.deps.store.list() : []) {
+      if (parents.has(record.taskId) || (record.state !== 'trashed' && record.state !== 'purge-started')) continue
+      // Older, independently trashed subagents may have lineage only in their metadata.
+      parents.set(record.taskId, record.parentTaskId ?? this.metaOf(record.taskId)?.lineage?.parentThreadId)
     }
     const children = new Map<string, string[]>()
-    for (const meta of metas) {
-      const parent = meta.lineage?.parentThreadId
-      if (parent && parent !== meta.id) children.set(parent, [...(children.get(parent) ?? []), meta.id])
+    for (const [id, parent] of parents) {
+      if (parent && parent !== id) children.set(parent, [...(children.get(parent) ?? []), id])
     }
     const family = new Set([threadId]), order: string[] = []
     const visit = (id: string): void => {
@@ -277,7 +339,8 @@ export class ThreadDeleter {
     const listed = this.deps.getThread(threadId)
     if (!listed || !this.isArchived(listed)) return
     // A refusal is the delete's answer, with nothing stopped.
-    await this.checkThenStop(this.liveMembers(threadId), { human: options.human, discard: options.human && options.discard, at: new Date().toISOString() })
+    const chatOnly = options.human && options.discard
+    await this.checkThenStop(this.liveMembers(threadId), { human: options.human, discard: chatOnly, at: new Date().toISOString(), ...(chatOnly ? { chatOnly: true as const } : {}) })
     this.prepared.set(threadId, Date.now())
   }
 
@@ -288,15 +351,35 @@ export class ThreadDeleter {
    * A thread already in the trash (a delete cut short) is finished, so pressing Delete again works.
    */
   async delete(threadId: string, options: DeleteOptions): Promise<TaskLifecycleRecord> {
+    return this.whileRequesting([threadId], () => this.deleteRequested(threadId, options))
+  }
+
+  private async deleteRequested(threadId: string, options: DeleteOptions): Promise<TaskLifecycleRecord> {
     const record = this.deps.store.get(threadId)
     const listed = this.deps.getThread(threadId)
     const continuing = !listed && (record?.state === 'trashed' || record?.state === 'purge-started')
-    if (!listed && !continuing) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
     if (listed && options.internal && !options.expiry && !listed.archivedAt) this.deps.archive(threadId)
     // An expired thread is deleted where it is: it is never archived on its way out.
     if (listed && !options.expiry && !this.isArchived(this.deps.getThread(threadId) ?? listed)) throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
+    const pendingChats = this.readChatIntents()
+    const pendingRoot = Object.entries(pendingChats).find(([, pending]) => pending.members.some((member) => member.id === threadId))?.[0]
+    if (pendingRoot) {
+      if (pendingRoot !== threadId) throw new DomainRpcError('thread_delete_pending', 'This thread is already being deleted with its parent.')
+      const plan = pendingChats[pendingRoot]!
+      const ids = plan.members.map(({ id }) => id)
+      this.assertNotFinishing(ids, threadId)
+      return this.whileRequesting(ids, () => this.chatDeleteRequested(threadId, plan))
+    }
+    if (!listed && !continuing) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
     const intent: DeleteIntent = { human: options.human, discard: options.human && options.discard, at: new Date().toISOString(), ...(options.expiry ? { expiry: true as const } : {}) }
+    if (listed && intent.discard && !options.expiry && !options.internal)
+      return this.startChatDelete(threadId, options, intent)
     const members = [threadId, ...this.subagentsOf(threadId)]
+    this.assertNotFinishing(members, threadId)
+    return this.whileRequesting(members, () => this.deleteMembers(threadId, members, listed, continuing, intent, options))
+  }
+
+  private async deleteMembers(threadId: string, members: readonly string[], listed: Thread | undefined, continuing: boolean, intent: DeleteIntent, options: DeleteOptions): Promise<TaskLifecycleRecord> {
     const preparedAt = this.prepared.get(threadId)
     this.prepared.delete(threadId)
     const trashedHere: string[] = []
@@ -333,44 +416,202 @@ export class ThreadDeleter {
       }
       throw error
     }
+    // Admitted: every member is in the trash with its delete recorded. Storage cleanup purges them from here; an expiry,
+    // which nobody waits on, purges them before it answers.
+    if (this.deps.purgeLater && !intent.expiry) {
+      this.deps.purgeLater(members)
+      return this.deps.store.require(threadId)
+    }
     // Subagent threads first, deepest first; the thread itself last. A failure here leaves the rest in the trash
-    // with their intent: Delete again, or the next start, finishes them.
+    // with their intent: Delete again, or the next pass, finishes them.
     for (const id of [...members.slice(1), threadId]) await this.finish(id, intent)
     return this.deps.store.require(threadId)
   }
 
+  private get chatIntentsPath(): string { return join(this.deps.store.root, 'chat-delete-intents.json') }
+
+  private readChatIntents(): Record<string, ChatDeleteIntent> {
+    assertLifecyclePath(this.deps.store.root, this.chatIntentsPath)
+    if (!existsSync(this.chatIntentsPath)) return Object.create(null) as Record<string, ChatDeleteIntent>
+    const intents = JSON.parse(readFileSync(this.chatIntentsPath, 'utf8')) as Record<string, ChatDeleteIntent>
+    if (!intents || typeof intents !== 'object' || Array.isArray(intents)) throw new Error('Invalid pending chat deletion record.')
+    for (const [root, intent] of Object.entries(intents)) {
+      if (!isLifecycleIdentity(root) || !Array.isArray(intent?.members) || intent.members[0]?.id !== root
+          || intent.members.some((member) => !isLifecycleIdentity(member?.id) || typeof member.operationId !== 'string'
+            || member.wasTrashed !== undefined && (member.wasTrashed !== true || !Number.isSafeInteger(member.expectedGeneration)))
+          || new Set(intent.members.map((member) => member.id)).size !== intent.members.length
+          || !Number.isFinite(Date.parse(intent.at))) throw new Error('Invalid pending chat deletion record.')
+    }
+    return Object.assign(Object.create(null), intents) as Record<string, ChatDeleteIntent>
+  }
+
+  private storeChatIntent(root: string, intent?: ChatDeleteIntent): void {
+    this.deps.store.withGate('_chat-delete', () => {
+      const intents = this.readChatIntents()
+      if (intent) {
+        const ids = new Set(intent.members.map((member) => member.id))
+        if (Object.values(intents).some((pending) => pending.members.some((member) => ids.has(member.id))))
+          throw new DomainRpcError('thread_delete_pending', 'One of these threads is already being deleted.')
+        intents[root] = intent
+      } else delete intents[root]
+      atomicWriteJsonSync(this.chatIntentsPath, intents)
+    })
+  }
+
+  private async startChatDelete(threadId: string, options: DeleteOptions, intent: DeleteIntent): Promise<TaskLifecycleRecord> {
+    const ids = [threadId, ...this.subagentsOf(threadId)]
+    this.assertNotFinishing(ids, threadId)
+    return this.whileRequesting(ids, () => this.startChatDeleteRequested(threadId, ids, options, intent))
+  }
+
+  private async startChatDeleteRequested(threadId: string, ids: readonly string[], options: DeleteOptions, intent: DeleteIntent): Promise<TaskLifecycleRecord> {
+    const preparedAt = this.prepared.get(threadId)
+    this.prepared.delete(threadId)
+    if (!(preparedAt !== undefined && Date.now() - preparedAt < PREPARED_FOR_MS))
+      await this.checkThenStop(ids.filter((id) => this.deps.getThread(id)), { ...intent, chatOnly: true })
+    const listed = this.deps.getThread(threadId)
+    if (!listed || !this.isArchived(listed)) throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
+    const members = ids.map((id): ChatDeleteMember => {
+      const record = this.deps.store.get(id)
+      if (record?.state === 'purge-started')
+        throw new DomainRpcError('thread_delete_pending', 'A subagent chat is already being deleted. Retry after that deletion finishes.', { threadId: id })
+      return {
+        id, operationId: id === threadId && options.operationId ? options.operationId : randomUUID(),
+        expectedGeneration: (id === threadId ? options.expectedGeneration : undefined) ?? record?.generation,
+        ...(record?.state === 'trashed' ? { wasTrashed: true } : {})
+      }
+    })
+    const plan = { members, at: intent.at }
+    // Record the whole family before fencing any member, including descendants whose only link is lineage.
+    this.storeChatIntent(threadId, plan)
+    return this.chatDeleteRequested(threadId, plan)
+  }
+
+  /** A chat delete's request: fenced and checked here, then purged by storage cleanup (or here, without it). */
+  private async chatDeleteRequested(root: string, plan: ChatDeleteIntent): Promise<TaskLifecycleRecord> {
+    if (!this.deps.purgeLater) return this.finishChatDelete(root, plan)
+    const fenced = await this.finishChatDelete(root, plan, { purge: false })
+    this.deps.purgeLater(plan.members.map(({ id }) => id))
+    return fenced
+  }
+
+  /**
+   * Fences every member of a chat delete and checks the family, then (`purge`, the default) removes their conversation
+   * files. A refusal before removal puts the fenced members back in Archived.
+   */
+  private async finishChatDelete(root: string, plan: ChatDeleteIntent, options: { purge: boolean; inPass?: boolean } = { purge: true }): Promise<TaskLifecycleRecord> {
+    if (this.chatDeletesRunning.has(root)) throw new DomainRpcError('thread_delete_pending', 'This thread is already being deleted.')
+    this.chatDeletesRunning.add(root)
+    const intent: DeleteIntent = { human: true, discard: true, chatOnly: true, at: plan.at }
+    let allFenced = false
+    let checkedFamily = false
+    try {
+      for (const member of plan.members) {
+        const record = this.deps.store.get(member.id)
+        if (record?.state === 'purged') continue
+        if (member.wasTrashed) {
+          this.assertExistingTrashFence(member, record)
+          continue
+        }
+        if (record?.state === 'trashed' || record?.state === 'purge-started') {
+          const operation = currentLifecycleOperation(record)
+          if (!operation?.chatOnly || operation.id !== member.operationId) throw new Error('Another deletion owns this thread.')
+          continue
+        }
+        await this.whenSettled(member.id, intent, () => {
+          if (member.id === root && (!record || record.state === 'active')) {
+            const thread = this.deps.getThread(root)
+            if (!thread || !this.isArchived(thread)) throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId: root })
+          }
+          return this.deps.trash(member.id, member.operationId, member.expectedGeneration, true, true)
+        })
+      }
+      allFenced = true
+      // A refusal found in any separately fenced member must leave the entire family's chat data intact.
+      if (plan.members.length > 1) {
+        for (const { id } of plan.members) {
+          if (this.deps.store.get(id)?.state === 'trashed')
+            await this.whenSettled(id, intent, () => this.check(id, intent))
+        }
+      }
+      checkedFamily = true
+      if (!options.purge) return this.deps.store.require(root)
+      for (const member of [...plan.members.slice(1), plan.members[0]!]) {
+        await this.finish(member.id, intent, member.wasTrashed ? member : undefined)
+        if (member.wasTrashed) this.setIntent(member.id, undefined)
+      }
+      const result = this.deps.store.require(root)
+      this.dropChatIntent(root, plan)
+      return result
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? error.code : undefined
+      const ioBusy = code === 'EBUSY' || code === 'EPERM' || code === 'EACCES' || code === 'resource_purge_io_error'
+      const records = plan.members.map(({ id }) => this.deps.store.get(id))
+      // In a pass the family stays in the trash with its plan: the pass counts the try (`chatRefusedInPass`).
+      if (!options.inPass && (!checkedFamily && !(allFenced && ioBusy) || code === 'thread_delete_blocked')
+        && records.every((record) => !record || record.state === 'active' || record.state === 'trashed')) {
+        // A refusal before removal returns the fenced conversations to Archived.
+        const here = records.filter((record): record is TaskLifecycleRecord =>
+          record?.state === 'trashed' && currentLifecycleOperation(record)?.chatOnly === true
+          && plan.members.some((member) => !member.wasTrashed && member.id === record.taskId
+            && currentLifecycleOperation(record)?.id === member.operationId))
+        await this.putBack(here.map((record) => record.taskId))
+        if (here.every((record) => this.deps.store.get(record.taskId)?.state === 'active')) this.dropChatIntent(root, plan)
+      }
+      if (allFenced && ioBusy)
+        throw new DomainRpcError('thread_delete_pending', 'Some conversation files are in use. Close any apps using them; Mousse tries again at its next storage cleanup.', { threadId: root })
+      throw error
+    } finally { this.chatDeletesRunning.delete(root) }
+  }
+
+  private assertExistingTrashFence(member: ChatDeleteMember, record: TaskLifecycleRecord | undefined): void {
+    if (record?.state === 'trashed' && record.generation === member.expectedGeneration) return
+    if (record?.state === 'purge-started' && record.purge?.chatOnly && record.purge.operationId === member.operationId
+      && record.purge.generation === member.expectedGeneration) return
+    throw new DomainRpcError('thread_delete_blocked', 'A subagent chat changed since Delete started.', { threadId: member.id })
+  }
+
   /** Refuses what this delete may not do; the preview is read again right before the purge. */
   private async check(taskId: string, intent: DeleteIntent): Promise<Awaited<ReturnType<ThreadDeleteDeps['purge']['preview']>>> {
-    const preview = await this.deps.purge.preview(taskId, { keepWork: keepsWork(intent) })
+    const preview = await this.deps.purge.preview(taskId, { keepWork: keepsWork(intent), ...(intent.chatOnly ? { chatOnly: true as const } : {}) })
     this.refuseFor(taskId, preview.blockers, preview.items.some((item) => item.discardRequired), intent)
     return preview
   }
 
   /** Purges one trashed thread, or resumes a purge that started. */
-  private async finish(taskId: string, intent: DeleteIntent): Promise<void> {
+  private async finish(taskId: string, intent: DeleteIntent, existingTrash?: ChatDeleteMember): Promise<void> {
     const record = this.deps.store.get(taskId)
-    if (!record || record.state === 'purged') { this.setIntent(taskId, undefined); return }
+    if (record?.state !== 'purged' && existingTrash) this.assertExistingTrashFence(existingTrash, record)
+    if (!record || record.state === 'purged') {
+      if (!intent.chatOnly) this.setIntent(taskId, undefined)
+      return
+    }
     if (record.state === 'purge-started' && record.purge) {
       const purge = record.purge
       await this.whenSettled(taskId, intent, () => this.deps.purge.purge({ taskId, operationId: purge.operationId, keepWork: keepsWork(intent), ...(intent.expiry ? { authorization: 'expiry' as const } : {}) }))
+    } else if (intent.chatOnly) {
+      await this.whenSettled(taskId, intent, () => this.deps.purge.purge({
+        taskId, operationId: existingTrash?.operationId ?? randomUUID(), expectedGeneration: record.generation, human: true,
+        keepWork: true, ...(existingTrash ? { chatOnly: true as const } : {})
+      }))
     } else {
       await this.whenSettled(taskId, intent, async () => {
         const preview = await this.check(taskId, intent)
         await this.deps.purge.purge({ taskId, operationId: randomUUID(), expectedGeneration: preview.generation, previewDigest: preview.digest, discard: intent.discard, human: intent.human, keepWork: keepsWork(intent), ...(intent.expiry ? { authorization: 'expiry' as const } : {}) })
       })
     }
-    this.setIntent(taskId, undefined)
+    if (!intent.chatOnly) this.setIntent(taskId, undefined)
   }
 
   /**
    * A refused delete: these members go back where they were. One that cannot be put back keeps no consent to
-   * discard, so the next start never purges unpublished work the dialog said was kept.
+   * discard, so no later pass purges unpublished work the dialog said was kept.
    */
   private async putBack(members: readonly string[]): Promise<void> {
     for (const id of members) {
       if (this.deps.store.get(id)?.state === 'trashed') {
         await this.deps.restore(id).catch((error: unknown) => {
-          console.warn('a refused delete could not put a thread back; the next start tries again', { threadId: id, error: error instanceof Error ? error.message : String(error) })
+          console.warn('a refused delete could not put a thread back; the next pass tries again', { threadId: id, error: error instanceof Error ? error.message : String(error) })
         })
       }
       if (this.deps.store.get(id)?.state === 'trashed') this.withdrawConsent(id)
@@ -386,6 +627,9 @@ export class ThreadDeleter {
   /** A restored thread's delete is over: its recorded consent can never be used again. */
   forgetIntent(taskId: string): void {
     if (this.readIntents()[taskId]) this.setIntent(taskId, undefined)
+    const chat = this.readChatIntents()[taskId]
+    if (chat && !this.chatDeletesRunning.has(taskId) && chat.members.every(({ id }) => this.deps.store.get(id)?.state === 'active'))
+      this.storeChatIntent(taskId)
   }
 
   private dropIntentUnlessTrashed(taskId: string): void {
@@ -393,50 +637,119 @@ export class ThreadDeleter {
     if (state !== 'trashed' && state !== 'purge-started') this.forgetIntent(taskId)
   }
 
+  /** Changes the record of the chat delete `plan` in place (its tries); a record that is gone, or another delete's, stays as it is. */
+  private updateChatIntent(root: string, plan: ChatDeleteIntent, change: (intent: ChatDeleteIntent) => void): void {
+    this.deps.store.withGate('_chat-delete', () => {
+      const intents = this.readChatIntents()
+      const intent = intents[root]
+      if (!intent || !samePlan(intent, plan)) return
+      change(intent)
+      atomicWriteJsonSync(this.chatIntentsPath, intents)
+    })
+  }
+
+  /** Removes the record of the chat delete `plan`; a newer delete of the same thread keeps its own. */
+  private dropChatIntent(root: string, plan: ChatDeleteIntent): void {
+    this.deps.store.withGate('_chat-delete', () => {
+      const intents = this.readChatIntents()
+      if (!samePlan(intents[root], plan)) return
+      delete intents[root]
+      atomicWriteJsonSync(this.chatIntentsPath, intents)
+    })
+  }
+
   /**
-   * A start could not finish the delete of `taskId`, for `error`. It stays in the trash for the next start, until
-   * {@link CUT_SHORT_TRIES} starts have tried: then it goes back to Archived, and the reason is reported with it.
+   * A pass could not finish the delete of `taskId`, for `error`. It stays in the trash with its delete recorded for the
+   * next pass, until {@link CUT_SHORT_TRIES} passes have tried: then it goes back to Archived, and the reason is
+   * reported with it. One whose purge started cannot be put back: it is tried again at every pass.
    */
-  private async refusedAtStart(taskId: string, intent: DeleteIntent, error: unknown): Promise<{ taskId: string; outcome: 'archived' | 'kept'; reason: string }> {
-    const reason = error instanceof Error ? error.message : String(error)
-    const tried = (intent.triedAtStart ?? 0) + 1
+  private async refusedInPass(taskId: string, intent: DeleteIntent, error: unknown): Promise<PendingDeleteOutcome> {
+    const reason = messageOf(error)
+    const tried = triesOf(intent) + 1
     if (tried < CUT_SHORT_TRIES) {
       // The purge may have started meanwhile; the intent is still this delete's.
-      if (this.readIntents()[taskId]) this.setIntent(taskId, { ...this.readIntents()[taskId]!, triedAtStart: tried })
-      return { taskId, outcome: 'kept', reason: `${reason} (tried at ${tried} of ${CUT_SHORT_TRIES} starts; then it goes back to Archived)` }
+      const current = this.readIntents()[taskId]
+      if (current) this.setIntent(taskId, { ...current, tries: tried, triedAtStart: undefined })
+      return { taskId, outcome: 'kept', reason: `${reason} (tried ${tried} of ${CUT_SHORT_TRIES} times; then it goes back to Archived)` }
     }
-    // A purge that started can't be undone: it is finished at the next start, as before.
+    // A purge that started can't be undone: the next pass finishes it, as before.
     if (this.deps.store.get(taskId)?.state !== 'trashed') return { taskId, outcome: 'kept', reason }
     await this.putBack([taskId])
     if (this.deps.store.get(taskId)?.state !== 'active') return { taskId, outcome: 'kept', reason: `${reason} (and it could not be put back in Archived)` }
     try { this.deps.archive(taskId) } catch { /* It is listed again either way. */ }
-    return { taskId, outcome: 'archived', reason: `back in Archived after ${CUT_SHORT_TRIES} starts could not delete it: ${reason}` }
+    return { taskId, outcome: 'archived', reason: `${CUT_SHORT_TRIES} tries could not delete it: ${reason}` }
+  }
+
+  /** As {@link refusedInPass}, for a chat delete: its members fenced by this delete go back together. */
+  private async chatRefusedInPass(root: string, plan: ChatDeleteIntent, error: unknown): Promise<PendingDeleteOutcome> {
+    const reason = messageOf(error)
+    const tried = triesOf(plan) + 1
+    const records = plan.members.map(({ id }) => this.deps.store.get(id))
+    const nothingRemoved = records.every((record) => !record || record.state === 'active' || record.state === 'trashed')
+    if (tried < CUT_SHORT_TRIES || !nothingRemoved) {
+      this.updateChatIntent(root, plan, (intent) => { intent.tries = tried })
+      return { taskId: root, outcome: 'kept', reason: tried < CUT_SHORT_TRIES ? `${reason} (tried ${tried} of ${CUT_SHORT_TRIES} times; then it goes back to Archived)` : reason }
+    }
+    const fencedHere = records.filter((record): record is TaskLifecycleRecord =>
+      record?.state === 'trashed' && currentLifecycleOperation(record)?.chatOnly === true
+      && plan.members.some((member) => !member.wasTrashed && member.id === record.taskId && currentLifecycleOperation(record)?.id === member.operationId))
+    await this.putBack(fencedHere.map((record) => record.taskId))
+    if (fencedHere.every((record) => this.deps.store.get(record.taskId)?.state === 'active')) this.dropChatIntent(root, plan)
+    if (this.deps.store.get(root)?.state !== 'active') return { taskId: root, outcome: 'kept', reason: `${reason} (and it could not be put back in Archived)` }
+    try { this.deps.archive(root) } catch { /* It is listed again either way. */ }
+    return { taskId: root, outcome: 'archived', reason: `${CUT_SHORT_TRIES} tries could not delete it: ${reason}` }
   }
 
   /**
-   * At start: a thread in the trash with a recorded delete is a delete that was cut short. It is finished as it was
-   * asked; when that is not allowed (unpublished work without the person's consent) it goes back to Archived. A
-   * thread in the trash with no recorded delete (an older build's trash, one the move to Archived could not bring
-   * back) is never purged: it goes back to Archived, or stays where it is when it cannot. One with a blocker (a
-   * drive that is not connected) waits for the next start. `skip` names threads the move is still bringing back.
+   * Finishes the deletes left in the trash: the one a delete just admitted (`only`, its members), and at every
+   * storage cleanup pass and every start, any that are left (a purge that failed, a quit or crash in between). Each is
+   * finished as it was asked, with the consent it recorded and the checks it was admitted with, read again; when that
+   * is not allowed (unpublished work without the person's consent) it goes back to Archived. A delete still deciding,
+   * or one another pass is finishing, is left to it. `skip` names threads the move to Archived is still bringing back.
+   *
+   * `atStart`: a thread in the trash with no recorded delete (an older build's trash, one the move to Archived could not
+   * bring back) is never purged: it goes back to Archived, or stays where it is when it cannot. A pass leaves it for the
+   * start.
    */
-  async finishCutShort(skip: ReadonlySet<string> = new Set()): Promise<Array<{ taskId: string; outcome: 'purged' | 'archived' | 'kept'; reason?: string }>> {
-    const results: Array<{ taskId: string; outcome: 'purged' | 'archived' | 'kept'; reason?: string }> = []
+  async finishPending(options: { only?: ReadonlySet<string>; skip?: ReadonlySet<string>; atStart?: boolean } = {}): Promise<PendingDeleteOutcome[]> {
+    const results: PendingDeleteOutcome[] = []
+    const wanted = (id: string): boolean => !options.only || options.only.has(id)
+    const pendingChats = this.readChatIntents()
+    const chatMembers = new Set(Object.values(pendingChats).flatMap(({ members }) => members.map(({ id }) => id)))
+    for (const taskId of Object.keys(pendingChats)) {
+      // Read again: one before it in this pass may have taken a while, and this delete may have ended or been asked anew.
+      const plan = this.readChatIntents()[taskId]
+      if (!plan) continue
+      const ids = plan.members.map(({ id }) => id)
+      if (!ids.some(wanted) || ids.some((id) => options.skip?.has(id)) || this.chatDeletesRunning.has(taskId) || this.busyWith(ids)) continue
+      for (const id of ids) this.finishing.add(id)
+      try {
+        await this.finishChatDelete(taskId, plan, { purge: true, inPass: true })
+        results.push({ taskId, outcome: 'purged', human: true })
+      } catch (error) {
+        results.push({ ...await this.chatRefusedInPass(taskId, plan, error), human: true })
+      } finally {
+        for (const id of ids) this.finishing.delete(id)
+      }
+    }
     // Consent recorded for a delete that is over (the thread was restored, or is gone) is dropped.
-    const intents = this.readIntents()
-    for (const taskId of Object.keys(intents)) this.dropIntentUnlessTrashed(taskId)
-    const tried = new Set<string>(skip)
+    for (const taskId of Object.keys(this.readIntents())) if (wanted(taskId) && !this.busyWith([taskId])) this.dropIntentUnlessTrashed(taskId)
+    const tried = new Set<string>([...options.skip ?? [], ...chatMembers])
     for (let progress = true; progress;) {
       progress = false
       const records = this.deps.store.list()
       const byId = new Map(records.map((record) => [record.taskId, record]))
-      // An owner first: purging it detaches a child trashed on its own, which the next pass finishes.
-      const tops = records.filter((record) => record.state === 'trashed' && !tried.has(record.taskId) && byId.get(record.parentTaskId ?? '')?.state !== 'trashed')
+      // A purge that started and stopped (a file in use) is finished from its ledger, without a new check.
+      const started = (record: TaskLifecycleRecord): boolean => record.state === 'purge-started' && Boolean(this.readIntents()[record.taskId])
+      // An owner first: purging it detaches a child trashed on its own, which the next round finishes.
+      const tops = records.filter((record) => (record.state === 'trashed' || started(record)) && !tried.has(record.taskId) && byId.get(record.parentTaskId ?? '')?.state !== 'trashed')
       for (const record of tops) {
         tried.add(record.taskId)
         progress = true
+        if (!wanted(record.taskId) || this.busyWith([record.taskId])) continue
         const intent = this.readIntents()[record.taskId]
         if (!intent) {
+          if (!options.atStart) continue
           await this.putBack([record.taskId])
           if (this.deps.store.get(record.taskId)?.state === 'active') {
             try { this.deps.archive(record.taskId) } catch { /* It is listed again either way. */ }
@@ -444,26 +757,41 @@ export class ThreadDeleter {
           } else results.push({ taskId: record.taskId, outcome: 'kept', reason: 'no delete was asked for, and it could not be put back' })
           continue
         }
+        this.finishing.add(record.taskId)
         try {
-          await this.check(record.taskId, intent)
-        } catch (error) {
-          if (error instanceof DomainRpcError && error.code === 'thread_has_unpublished_work') {
-            await this.putBack([record.taskId])
-            if (this.deps.store.get(record.taskId)?.state === 'active') {
-              try { this.deps.archive(record.taskId) } catch { /* It is listed again either way. */ }
-              results.push({ taskId: record.taskId, outcome: 'archived' })
-            } else results.push({ taskId: record.taskId, outcome: 'kept', reason: 'could not be put back' })
-          } else results.push(await this.refusedAtStart(record.taskId, intent, error))
-          continue
-        }
-        try {
-          await this.finish(record.taskId, intent)
-          results.push({ taskId: record.taskId, outcome: 'purged' })
-        } catch (error) {
-          results.push(await this.refusedAtStart(record.taskId, intent, error))
+          results.push({ ...await this.finishOne(record, intent), ...(intent.human ? { human: true as const } : {}) })
+        } finally {
+          this.finishing.delete(record.taskId)
         }
       }
     }
     return results
+  }
+
+  /** One delete of `finishPending`: checked again (unless its purge started), then purged. */
+  private async finishOne(record: TaskLifecycleRecord, intent: DeleteIntent): Promise<PendingDeleteOutcome> {
+    const taskId = record.taskId
+    if (record.state === 'trashed') {
+      try {
+        await this.check(taskId, intent)
+      } catch (error) {
+        if (!(error instanceof DomainRpcError && error.code === 'thread_has_unpublished_work')) return this.refusedInPass(taskId, intent, error)
+        await this.putBack([taskId])
+        if (this.deps.store.get(taskId)?.state !== 'active') return { taskId, outcome: 'kept', reason: 'could not be put back' }
+        try { this.deps.archive(taskId) } catch { /* It is listed again either way. */ }
+        return { taskId, outcome: 'archived', reason: 'It has unpublished work, and its delete had no consent to discard it.' }
+      }
+    }
+    try {
+      await this.finish(taskId, intent)
+      return { taskId, outcome: 'purged' }
+    } catch (error) {
+      return this.refusedInPass(taskId, intent, error)
+    }
+  }
+
+  /** At start, after the move of the old trash to Archived: see {@link finishPending}. */
+  finishCutShort(skip: ReadonlySet<string> = new Set()): Promise<PendingDeleteOutcome[]> {
+    return this.finishPending({ skip, atStart: true })
   }
 }

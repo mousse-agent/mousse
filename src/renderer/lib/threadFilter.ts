@@ -1,15 +1,18 @@
 import type { Thread } from '../../shared/types'
+import { qualifyId } from '../../shared/threadRef'
 
 /**
  * The sidebar's thread filter (`ThreadFilterBar`): which threads its Projects and Threads tabs list.
  *
  * - `show`: My threads (not kept out of the sidebar by the agent or bot that started them, `Thread.hidden`), Bot threads
  *   (those one of the owner's bots started, hidden or not), or All (hidden threads too).
- * - `botId`: only the threads that bot started, hidden or not, whatever `show` says.
+ * - `botId`: only the threads that bot started, hidden or not, whatever `show` says, and those answered as it
+ *   (`Thread.answeredAs`: a Quick chat, Meeting notes). These are the owner's own threads, so Bot threads leaves them out.
  * - `projectId`: only the threads of that project group (`groupProjects`).
  * - `computerIds`: only the threads running on those computers (`LOCAL_COMPUTER_ID` for this computer, or node ids); empty keeps all.
  * - `archived`: the list holds archived threads instead of the others.
- * - `query`: each word must be in the thread's title, its project's name, its bot's name or its computer's name; or what
+ * - `query`: each word must be in the thread's title, its project's name, the name of the bot that started it or that it
+ *   is answered as, or its computer's name; or what
  *   is typed, as a whole, is in one of the thread's messages (`ThreadFilterContext.messageMatches`).
  */
 export type ThreadShow = 'mine' | 'bots' | 'all'
@@ -36,6 +39,8 @@ export interface ThreadFilterContext {
   botName(botId: string): string | undefined
   /** The computer a thread runs on; omitted when only this computer is in use. */
   computerName?(node: string | undefined): string | undefined
+  /** This computer's node, to name the bot of a thread of another computer as the Bots list does (`startedBotIdHere`). */
+  self?: string
   /** Threads with a message (one people typed, or an agent's reply) that holds the query; found by the service. */
   messageMatches?: ReadonlySet<string>
 }
@@ -45,11 +50,41 @@ export function queryWords(query: string): string[] {
   return query.toLowerCase().split(/\s+/).filter(Boolean)
 }
 
+/**
+ * A bot of the computer `node` (undefined: this one) as this computer's Bots list names it. The same rule as
+ * `botIdHere` in `computers.ts`, kept here so this module stays free of the stores.
+ */
+function botOn(node: string | undefined, botId: string, self: string | undefined): string {
+  return !node || node === self ? botId : qualifyId(node, botId)
+}
+
+type BotRow = Pick<Thread, 'node'> & { startedByBot?: { botId: string; node?: string }; answeredAs?: { botId: string } }
+
+/**
+ * The bot that started `thread`, as this computer's Bots list names it: its own id for a bot of this computer, else
+ * `<node>:<botId>`. The bot lives on the computer `startedByBot.node` names, else on the computer that runs the thread:
+ * a row of another computer names that computer's bot by its id there. Undefined when no bot started it, or the thread
+ * says only "a bot" (no id).
+ */
+export function startedBotIdHere(thread: BotRow, self: string | undefined): string | undefined {
+  const started = thread.startedByBot
+  return started?.botId ? botOn(started.node ?? thread.node, started.botId, self) : undefined
+}
+
+/** The bot a thread is answered as (`Thread.answeredAs`), a bot of the computer that runs it, as the Bots list names it. */
+export function answeredBotIdHere(thread: BotRow, self: string | undefined): string | undefined {
+  const answered = thread.answeredAs
+  return answered?.botId ? botOn(thread.node, answered.botId, self) : undefined
+}
+
 /** Whether a thread is in the filter's scope; `archived` is not looked at (the lists split on it themselves). */
 export function threadInFilter(thread: Thread, filter: ThreadFilter, context: ThreadFilterContext): boolean {
   const bot = thread.startedByBot
+  const answered = thread.answeredAs
+  const botId = startedBotIdHere(thread, context.self)
+  const answeredBotId = answeredBotIdHere(thread, context.self)
   if (filter.botId !== null) {
-    if (bot?.botId !== filter.botId) return false
+    if (botId !== filter.botId && answeredBotId !== filter.botId) return false
   } else if (filter.show === 'mine') {
     // A thread an agent or a bot keeps out of the sidebar is not listed, unless it is archived.
     if (thread.hidden && !thread.archivedAt) return false
@@ -66,7 +101,8 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
   const haystack = [
     thread.name,
     thread.projectId ? context.projectName(thread.projectId) : undefined,
-    bot ? (context.botName(bot.botId) ?? bot.name) : undefined,
+    bot ? ((botId && context.botName(botId)) || bot.name) : undefined,
+    answered ? ((answeredBotId && context.botName(answeredBotId)) || answered.name) : undefined,
     context.computerName?.(thread.node)
   ].filter(Boolean).join('\n').toLowerCase()
   return words.every((word) => haystack.includes(word)) || context.messageMatches?.has(thread.id) === true

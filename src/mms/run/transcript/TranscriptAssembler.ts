@@ -13,6 +13,7 @@ import {
   type ActivityStatus,
   type AgentActivityItem
 } from '../../../shared/agentActivity'
+import { isQuestionAskTool, isRelayedResult, RELAYED_RESULT_KEPT } from '../../../shared/ownerRelay'
 import { subagentToolName } from '../../../shared/subagentTools'
 import { parseProviderToolCall } from '../../../shared/toolCallDisplay'
 import type { ChatMessage, TurnPhase } from '../../../shared/types'
@@ -124,7 +125,7 @@ function shownToolName(message: ChatMessage): string {
   // A provider that names the server apart (Codex): `server` with the tool's own name.
   if (activity?.kind === 'generic' && activity.server) return mcpDisplayName(raw)
   if (!raw) return 'tool'
-  if (subagentToolName(raw)) return 'subagent'
+  if (subagentToolName(raw, message.toolCall?.input)) return 'subagent'
   const name = normalizeToolName(raw)
   return name === 'Generic' || name === 'Mcp' ? 'tool' : name
 }
@@ -134,7 +135,7 @@ function isBackgroundOrSubagent(message: ChatMessage): boolean {
   const activity = message.activity
   if (activity?.kind === 'subagent') return true
   if (activity && 'background' in activity && activity.background === true) return true
-  return subagentToolName(toolNameOf(message)) !== null
+  return subagentToolName(toolNameOf(message), message.toolCall?.input) !== null
 }
 
 /**
@@ -481,7 +482,7 @@ export class TranscriptAssembler {
       status: 'processing',
       ...(named ? { toolName: named } : {}),
       // Only a Mousse subagent call keeps its (bounded) record; any other arguments live on the item, capped.
-      ...(subagentToolName(toolName) && input ? { input } : {})
+      ...(subagentToolName(toolName, input) && input ? { input } : {})
     }
   }
 
@@ -491,8 +492,8 @@ export class TranscriptAssembler {
     existing: ChatMessage['toolCall'] | undefined
   ): NonNullable<ChatMessage['toolCall']> {
     const toolName = parsed.toolName ?? existing?.toolName ?? event.activity?.toolName
-    const subagent = subagentToolName(toolName ?? event.title)
     const input = event.input ? { ...existing?.input, ...event.input } : (existing?.input ?? parsed.input)
+    const subagent = subagentToolName(toolName ?? event.title, input)
     return {
       title: event.title,
       summary: event.summary,
@@ -524,13 +525,13 @@ export class TranscriptAssembler {
       ...(parentId ? { parentId } : {}),
       ...(runId ? { runId } : {})
     } as AgentActivityItem
-    return event.activity ? { ...mergeActivityPatch(item, withoutOutcome(event.activity)), status: 'running' } : item
+    return event.activity ? this.keptOutput({ ...mergeActivityPatch(item, withoutOutcome(event.activity)), status: 'running' }) : item
   }
 
   /** A repeated start of a running call: its arguments or typed fields arrived after it started. */
   private refillOpenTool(open: ChatMessage, event: StreamingLlmToolEvent): void {
     let activity = open.activity
-    if (activity && event.activity) activity = mergeActivityPatch(activity, withoutOutcome(event.activity))
+    if (activity && event.activity) activity = this.keptOutput(mergeActivityPatch(activity, withoutOutcome(event.activity)))
     if (activity && event.input && activity.kind === 'generic' && !event.activity?.input) {
       activity = { ...activity, input: capRecord({ ...activity.input, ...event.input }) }
     }
@@ -538,7 +539,7 @@ export class TranscriptAssembler {
     const parentId = activity && !activity.parentId && event.parentCallId ? this.callToMessage.get(event.parentCallId) : undefined
     if (activity && parentId && parentId !== activity.id) activity = { ...activity, parentId }
     const toolName = open.toolCall?.toolName ?? open.activity?.toolName ?? open.toolCall?.title ?? ''
-    const keepsInput = !activity || subagentToolName(toolName) !== null
+    const keepsInput = !activity || subagentToolName(toolName, event.input ?? open.toolCall?.input) !== null
     const updated: ChatMessage = {
       ...open,
       ...(activity ? { activity } : {}),
@@ -556,7 +557,7 @@ export class TranscriptAssembler {
     const messageId = event.callId ? this.state.activeToolCallMessageIds.get(event.callId) : undefined
     const existing = messageId ? this.hooks.getMessage(messageId) : undefined
     if (!messageId || !existing?.activity || !event.activity) return
-    const activity = mergeActivityPatch(existing.activity, withoutOutcome(event.activity), 'append')
+    const activity = this.keptOutput(mergeActivityPatch(existing.activity, withoutOutcome(event.activity), 'append'))
     const updated: ChatMessage = { ...existing, activity }
     this.hooks.updateMessage(updated)
     const stream = this.streams.get(messageId) ?? { lastEmit: 0, lastCheckpoint: Date.now() }
@@ -587,6 +588,27 @@ export class TranscriptAssembler {
     this.streams.delete(messageId)
   }
 
+  /**
+   * The rows of Mousse's `question_ask` calls whose result was known as relayed while it streamed, by row id: what
+   * streams into them after (the answers) is never kept either. Known by this call's own row, never by its text.
+   */
+  private readonly relayedRows = new Set<string>()
+
+  /**
+   * An item as the thread keeps it: an owner's answer a bot relayed (a relayed result of Mousse's `question_ask`) is kept
+   * in its answered row only, where Forget reaches it, never in a tool row's output (docs/plans/owner-answer-relay.md).
+   */
+  private keptOutput<T extends AgentActivityItem>(item: T): T {
+    if (!('output' in item) || typeof item.output !== 'string' || !isQuestionAskTool(item.toolName)) return item
+    if (!this.relayedRows.has(item.id)) {
+      if (!isRelayedResult(item.output)) return item
+      this.relayedRows.add(item.id)
+    }
+    if (item.output === RELAYED_RESULT_KEPT) return item
+    const { outputBytes: _bytes, outputTruncated: _truncated, ...rest } = item as T & { outputBytes?: number; outputTruncated?: boolean }
+    return { ...rest, output: RELAYED_RESULT_KEPT } as unknown as T
+  }
+
   /** The item once its call reported a result (or was closed by its provider). */
   private finishItem(started: AgentActivityItem, event: StreamingLlmToolEvent): AgentActivityItem {
     const patch = event.activity
@@ -601,6 +623,9 @@ export class TranscriptAssembler {
     if (event.input && item.kind === 'generic' && !patch?.input) {
       item = { ...item, input: capRecord({ ...item.input, ...event.input }) }
     }
+    item = this.keptOutput(item)
+    // The call has ended: nothing more streams into its row.
+    this.relayedRows.delete(item.id)
     if (patch?.status === 'interrupted') {
       const by = patch.interruptedBy ?? 'stop'
       return settleInterrupted(item, by, patch.summary ?? INTERRUPTED_SUMMARY[by], endedAt)
@@ -739,7 +764,7 @@ export class TranscriptAssembler {
    *
    * `asksPerson`: while the thread has a question pending that no provider call reported (`waitingOnPerson` only knows
    * the provider's own approvals and questions), the calls that may be the one asking it: Mousse's own tools that ask
-   * the person (`ask_user`, an approval). The steer answers such a question, as it answers the provider's.
+   * the person (`question_ask`, an approval). The steer answers such a question, as it answers the provider's.
    */
   foregroundTools(waitingOnPerson: ReadonlySet<string> = new Set(), asksPerson?: (toolName: string) => boolean): ForegroundTool[] {
     const tools: ForegroundTool[] = []

@@ -1,7 +1,7 @@
 import Editor, { type BeforeMount, type OnMount } from '@monaco-editor/react'
 import type { Monaco } from '@monaco-editor/react'
 import type { editor, IDisposable, languages } from 'monaco-editor'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react'
 import { applyEditorTheme, MOUSSE_EDITOR_THEME } from '../../utils/monacoTheme'
 import { useMonacoCodeFont } from '../../lib/monacoCodeFont'
 import { MarkdownPreview } from './MarkdownPreview'
@@ -37,8 +37,13 @@ export interface MarkdownDocumentEditorProps {
   autoFocus?: boolean
   /** Draw the Source/Preview switch above the document. Off when the owner puts its own switch elsewhere. */
   showViewTabs?: boolean
-  /** Wrap long source lines. */
+  /** Wrap long source lines, and long code lines in the preview. */
   wordWrap?: boolean
+  /** The preview's text size, 1 for normal. Ctrl and the mouse wheel over the preview step it with `onPreviewZoomStep`. */
+  previewZoom?: number
+  onPreviewZoomStep?: (direction: 1 | -1) => void
+  /** The space left and right of the preview's text, as a CSS length. */
+  previewMargin?: string
   /** Show the source editor's minimap. */
   minimap?: boolean
   className?: string
@@ -72,6 +77,9 @@ export function MarkdownDocumentEditor({
   autoFocus = false,
   showViewTabs = true,
   wordWrap = false,
+  previewZoom,
+  onPreviewZoomStep,
+  previewMargin,
   minimap = true,
   className,
   'aria-label': ariaLabel = 'Markdown document'
@@ -96,6 +104,9 @@ export function MarkdownDocumentEditor({
   const readOnlyRef = useRef(readOnly)
   const valueRef = useRef(value)
   valueRef.current = value
+  const previewRef = useRef<HTMLDivElement>(null)
+  const zoomStepRef = useRef(onPreviewZoomStep)
+  zoomStepRef.current = onPreviewZoomStep
 
   saveRef.current = onSave
   suggestionsRef.current = variableSuggestions
@@ -135,6 +146,25 @@ export function MarkdownDocumentEditor({
     },
     [onViewModeChange, viewMode]
   )
+
+  // Ctrl and the wheel (or a pinch) over the preview zooms its text, not the app. A wheel notch is about 100;
+  // a pinch sends many small deltas, so they add up to one step.
+  const zoomable = onPreviewZoomStep !== undefined
+  useEffect(() => {
+    const preview = previewRef.current
+    if (!preview || !zoomable) return
+    let pending = 0
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return
+      event.preventDefault()
+      pending += event.deltaY
+      if (Math.abs(pending) < 50) return
+      zoomStepRef.current?.(pending < 0 ? 1 : -1)
+      pending = 0
+    }
+    preview.addEventListener('wheel', onWheel, { passive: false })
+    return () => preview.removeEventListener('wheel', onWheel)
+  }, [zoomable])
 
   useEffect(() => {
     const updateTheme = () => monacoRef.current && applyEditorTheme(monacoRef.current)
@@ -306,7 +336,9 @@ export function MarkdownDocumentEditor({
           />
         </div>
         <div
+          ref={previewRef}
           id={previewPanelId}
+          className={`markdown-reading${wordWrap ? ' wrap' : ''}`}
           role={showViewTabs ? 'tabpanel' : undefined}
           aria-labelledby={showViewTabs ? previewTabId : undefined}
           aria-hidden={!isPreview}
@@ -316,8 +348,10 @@ export function MarkdownDocumentEditor({
             pointerEvents: isPreview ? 'auto' : 'none',
             zIndex: isPreview ? 1 : 0,
             minHeight: 0,
-            overflow: 'auto'
-          }}
+            overflow: 'auto',
+            ...(previewZoom !== undefined ? { '--markdown-reading-zoom': String(previewZoom) } : {}),
+            ...(previewMargin !== undefined ? { '--markdown-reading-margin': previewMargin } : {})
+          } as CSSProperties}
         >
           <MarkdownPreview value={value} />
         </div>

@@ -117,6 +117,23 @@ describe('the Usage rail page', () => {
     expect(layout()).toEqual(before)
   })
 
+  it('shows the plain page under a chat wallpaper, and the wallpaper when it is placed on pages too', async () => {
+    const { resetWallpapersForTests, showWallpaperLayerForTests } = await import('../../src/renderer/lib/wallpaper')
+    const layer = { url: 'blob:wallpaper', base: 'rgb(16 20 24)', fit: 'cover', position: 'center', dim: 0.4, floor: 0, scrim: 0.4, opacity: 1 } as const
+    const backdrop = () => host.querySelector('.usage-rail-page [data-mousse="wallpaper"]')
+    try {
+      act(() => showWallpaperLayerForTests({ ...layer, placement: 'chat' }))
+      act(() => root.render(createElement(App)))
+      await clickRail('Subscription usage')
+      expect(host.querySelector('[data-testid="usage-page"]')).not.toBeNull()
+      expect(backdrop()).toBeNull()
+      act(() => showWallpaperLayerForTests({ ...layer, placement: 'chat-and-pages' }))
+      expect(backdrop()).not.toBeNull()
+    } finally {
+      act(() => resetWallpapersForTests())
+    }
+  })
+
   it('keeps a collapsed sidebar and a closed panel area that way', async () => {
     useAppStore.setState({ threadsSidebarOpen: false, mainAreaOpen: false })
     act(() => root.render(createElement(App)))

@@ -1,5 +1,6 @@
 import { useSyncExternalStore, type ReactNode } from 'react'
 import type { InstanceSnapshot } from '../../shared/harness/status'
+import { MousseToolIcon } from '../chat/components/agent-elements/tools/mousse-tool-icon'
 import xaiLogo from '../assets/xai_logo.webp'
 import antgroupAsset from '../assets/provider-icons/antgroup-color.svg'
 import antigravityAsset from '../assets/provider-icons/antigravity-color.svg'
@@ -12,7 +13,6 @@ import cerebrasAsset from '../assets/provider-icons/cerebras-color.svg'
 import cloudflareAsset from '../assets/provider-icons/cloudflare-color.svg'
 import cohereAsset from '../assets/provider-icons/cohere-color.svg'
 import copilotAsset from '../assets/provider-icons/copilot-color.svg'
-import cursorAsset from '../assets/provider-icons/cursor.svg'
 import deepseekAsset from '../assets/provider-icons/deepseek-color.svg'
 import fireworksAsset from '../assets/provider-icons/fireworks-color.svg'
 import githubAsset from '../assets/provider-icons/github.svg'
@@ -40,6 +40,8 @@ interface ProviderIconProps {
   providerId: string
   size?: number
   className?: string
+  /** Initials telling apart instances that share a logo (`instanceBadges`), drawn on the icon's lower-right corner. */
+  badge?: string
   /**
    * An icon that came with what is shown (a registry search row), used when `providerId` has no
    * bundled logo. Same fields as on `RegistryAgentView` and `InstanceSnapshot`.
@@ -117,6 +119,9 @@ function OpencodeLogo({ size, className }: { size?: number; className?: string }
 const PROVIDER_ICONS: Record<string, (props: { size?: number; className?: string }) => ReactNode> = {
   opencode: ({ size, className }) => <OpencodeLogo size={size} className={className} />,
   'opencode-go': ({ size, className }) => <OpencodeLogo size={size} className={className} />,
+  // A local server is Mousse's own connection: it shows Mousse's mark, the one Mousse's own tools
+  // carry in the transcript, not a model maker's brand.
+  local: ({ size, className }) => <MousseToolIcon size={size} className={className} />,
   anthropic: ({ size, className }) => (
     <SvgIcon size={size} className={className} viewBox="0 0 92 64">
       <path d="M66.4915 0H52.5029L78.0115 64H92.0001L66.4915 0Z" />
@@ -179,7 +184,6 @@ const PROVIDER_ASSET_ICONS: Record<string, ProviderAsset> = {
   cloudflare: { src: cloudflareAsset },
   cohere: { src: cohereAsset },
   copilot: { src: copilotAsset },
-  cursor: { src: cursorAsset, monochrome: true },
   deepseek: { src: deepseekAsset },
   fireworks: { src: fireworksAsset },
   github: { src: githubAsset, monochrome: true },
@@ -446,7 +450,8 @@ export function providerMakerId(providerId: string): string {
  */
 const ACP_AGENT_BRANDS: Readonly<Record<string, string>> = {
   'antigravity-acp': 'antigravity',
-  cursor: 'cursor',
+  // Cursor's agent is now Grok Build.
+  cursor: 'xai',
   gemini: 'google',
   'github-copilot-cli': 'copilot',
   'glm-acp-agent': 'zhipu',
@@ -509,24 +514,35 @@ export function normalizeProviderId(providerId: string): string {
   if (id.includes('xiaomi')) return 'xiaomi'
   if (id.includes('zhipu') || id.includes('glm')) return 'zhipu'
   if (id === 'zai' || id.startsWith('zai-') || id.includes('z-ai')) return 'zai'
-  if (id === 'cursor' || id.includes('cursor')) return 'cursor'
+  // Cursor is now Grok Build, under the Grok mark.
+  if (id === 'cursor' || id.includes('cursor')) return 'xai'
   return id
 }
 
-export function ProviderIcon({ providerId, size = 14, className, icon }: ProviderIconProps) {
+export function ProviderIcon({ providerId, size = 14, className, badge, icon }: ProviderIconProps) {
   // Icons registered later (a snapshot or a search arriving) redraw every logo.
   useSyncExternalStore(subscribeIcons, iconVersionNow, iconVersionNow)
   const resolved = resolveProviderIcon(providerId, icon)
+  let glyph: ReactNode
   if (resolved.kind === 'registry') {
     // A one-ink mark follows the text colour (a mask); a mark of several colours is an image.
     const asset: ProviderAsset = { src: resolved.icon.dataUrl, monochrome: resolved.icon.monochrome }
-    return <ProviderAssetIcon asset={asset} size={size} className={className} iconKey={resolved.key} />
-  }
-  if (resolved.kind === 'bundled') {
+    glyph = <ProviderAssetIcon asset={asset} size={size} className={className} iconKey={resolved.key} />
+  } else if (resolved.kind === 'bundled') {
     const asset = PROVIDER_ASSET_ICONS[resolved.key]
-    if (asset) return <ProviderAssetIcon asset={asset} size={size} className={className} iconKey={resolved.key} />
-    const Icon = PROVIDER_ICONS[resolved.key]
-    if (Icon) return <Icon size={size} className={className} />
+    if (asset) glyph = <ProviderAssetIcon asset={asset} size={size} className={className} iconKey={resolved.key} />
+    else {
+      const Icon = PROVIDER_ICONS[resolved.key]
+      glyph = Icon ? <Icon size={size} className={className} /> : <GenericProviderIcon size={size} className={className} />
+    }
+  } else {
+    glyph = <GenericProviderIcon size={size} className={className} />
   }
-  return <GenericProviderIcon size={size} className={className} />
+  if (!badge) return glyph
+  return (
+    <span className="provider-icon-badged" data-size={size <= 12 ? 'sm' : undefined}>
+      {glyph}
+      <span className="provider-icon-badge" aria-hidden="true">{badge}</span>
+    </span>
+  )
 }

@@ -397,7 +397,9 @@ describe('RunEngine.runLocalAction (SPEC §16.3)', () => {
   }
 
   it('heartbeats through an action three heartbeat intervals long and completes', async () => {
-    const heartbeatMs = 40
+    // Long enough that a loaded machine's timer delay stays inside the stale window (2 intervals); the action still
+    // outlasts that window, so only the heartbeat keeps it alive.
+    const heartbeatMs = 200
     const { engine, reconciler } = setup(heartbeatMs)
     const stale: string[] = []
     const pass = setInterval(() => stale.push(...reconciler.runOnce().staleRuns), 10)
@@ -858,7 +860,8 @@ describe('RunEngine pause (SPEC §5)', () => {
       const run = await paused()
       const sent = await sendFrom('t1', 'queue:resume:now', 'resume_now', run.runId)
       if (sent.status !== 'accepted') throw new Error(`rejected: ${sent.reason}`)
-      expect(f!.store.getRun(sent.runId)!.outcome).toEqual({ continuationOf: run.runId, resumedFromPause: 'user' })
+      // The resume carries on the paused run's work, so it stays in that run's chain (#2018).
+      expect(f!.store.getRun(sent.runId)!.outcome).toEqual({ continuationOf: run.runId, resumedFromPause: 'user', agentChain: `chain:${run.runId}` })
       expect(f!.store.getRun(run.runId)!.outcome!.pause!.endedBy).toBe('resume_now')
     })
 
@@ -901,7 +904,7 @@ describe('RunEngine pause (SPEC §5)', () => {
       expect(f!.store.maxSeq('t1')).toBe(before)
     })
 
-    it("a parent's continue_subagent on a paused subagent waits: thread_paused, the count chain survives", async () => {
+    it("a parent's continue_subagent on a paused subagent waits behind the pause and never ends it; the count chain survives", async () => {
       fixture()
       const parent = await f!.runningRun('parent')
       const task = await f!.delegate(parent.runId, 'call-1')
@@ -917,10 +920,14 @@ describe('RunEngine pause (SPEC §5)', () => {
         delegation: { parentThreadId: 'parent', parentRunId: parent.runId, prompt: 'More', wake: 'always' }
       })
 
-      expect(result).toMatchObject({ status: 'rejected', reason: 'thread_paused' })
+      if (result.status !== 'accepted') throw new Error('follow-up rejected')
+      expect(result.heldByPause).toEqual({ runId: task.childRunId })
+      expect(result.endedPause).toBeUndefined()
       expect(f!.store.getRun(task.childRunId)!.status).toBe('paused')
       expect(resumeEffects(task.childRunId).map((effect) => effect.status)).toEqual(['pending'])
-      expect(f!.engine.delegations.listForChildThread('child-1')).toHaveLength(1)
+      // It never starts beside the pause.
+      expect(() => f!.engine.markStarting(result.runId)).toThrow(/is paused/)
+      expect(f!.store.getRun(task.childRunId)!.status).toBe('paused')
     })
   })
 
