@@ -11,6 +11,21 @@
       ],
       "claimedAt": "2026-12-08T18:54:59.093Z",
       "expiresAt": "2026-12-08T21:15:38.805Z"
+    },
+    {
+      "task": "pr-camo-images",
+      "session": "animatrix-k-8ff453",
+      "machine": "animatrix-k",
+      "branch": "pr-camo-images",
+      "paths": [
+        "src/mms/git/GitHubCodeHost.ts",
+        "src/shared/pullRequestText.ts",
+        "src/renderer/components/pullRequestPanelLogic.ts",
+        "tests/githubPullRequestDetail.test.ts",
+        "tests/pullRequestPanel.test.ts"
+      ],
+      "claimedAt": "2026-12-08T19:20:08.038Z",
+      "expiresAt": "2026-12-08T21:20:08.038Z"
     }
   ]
 }
