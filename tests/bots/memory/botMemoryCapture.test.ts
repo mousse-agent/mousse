@@ -75,6 +75,21 @@ describe('syncThread', () => {
     expect(fx.store.search('ada', { query: 'headlines', kinds: ['chat'] })).toEqual([])
   })
 
+  it('keeps a reply without its [ASK_COMPLETE] line, and keeps nothing of a reply that was only the marker', async () => {
+    const fx = memoryFixture()
+    const { t, journal } = setup(fx)
+    t.data.set('home-1', [
+      user('u1', 'A thread you handed work to finished.'),
+      assistant('a1', 'The audit is done.\n\nFull audit: [Audit PRs](mousse://thread/t-audit)\n\n[ASK_COMPLETE]\n', 1),
+      user('u2', 'Your background command exited.', 2),
+      assistant('a2', '[ASK_COMPLETE]', 3)
+    ])
+    await journal.syncThread({ botId: 'ada', threadId: 'home-1', lane: 'chat', activationId: 'act-1' })
+    expect(kinds(fx).filter(([kind]) => kind === 'bot_msg')).toEqual([
+      ['bot_msg', 'bot', 'The audit is done.\n\nFull audit: [Audit PRs](mousse://thread/t-audit)']
+    ])
+  })
+
   it('is idempotent, and its cursor copies only what is new', async () => {
     const fx = memoryFixture()
     const { t, journal } = setup(fx)
