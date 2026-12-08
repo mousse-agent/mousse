@@ -104,6 +104,23 @@ describe('thread blobs', () => {
     expect(blobFiles(dir).some((hash) => readFileSync(blobPath(dir, hash)).equals(jpeg))).toBe(true)
   })
 
+  it('reads a small image an older phone sent as a data: URL, kept in its row, back as its base64', () => {
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), randomBytes(200)]).toString('base64')
+    const notRaster = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64')
+    // Under the blob threshold, so the whole URL stays in the row. Data that is not an image's, and a URL whose
+    // bytes are no raster image, stay as they were.
+    store.save(dir, {
+      messages: [message('a', 'x', {
+        images: [{ name: 'a.png', mimeType: 'image/jpeg', data: `data:image/png;base64,${png}` }, { name: 'b.png', mimeType: 'image/png', data: `data:image/png;base64,${notRaster}` }],
+        toolCall: { details: { data: `data:image/png;base64,${png}` } }
+      })]
+    })
+    expect(blobFiles(dir)).toEqual([])
+    const loaded = new ThreadDbStore(client).load(dir).messages
+    expect(loaded[0]!.images).toEqual([{ name: 'a.png', mimeType: 'image/png', data: png }, { name: 'b.png', mimeType: 'image/png', data: `data:image/png;base64,${notRaster}` }])
+    expect((loaded[0] as unknown as { toolCall: { details: { data: string } } }).toolCall.details.data).toBe(`data:image/png;base64,${png}`)
+  })
+
   it('never reads an ordinary value as a blob reference', () => {
     const looksLikeRef = { $mousseBlob: 'sha256:' + 'a'.repeat(64), bytes: 10 }
     const messages = [message('a', '', { toolCall: { details: [looksLikeRef], response: '' } })]

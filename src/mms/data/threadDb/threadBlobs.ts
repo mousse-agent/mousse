@@ -218,6 +218,32 @@ function repairedImageAt(root: Skeleton, path: BlobKey[], text: string): Skeleto
 }
 
 /**
+ * A payload without blobs whose small images an older phone build sent as `data:` URLs (kept inline, under
+ * `BLOB_IMAGE_THRESHOLD`), with each repaired as `repairedImageAt` repairs a blob-backed one. Undefined when nothing
+ * changed; a payload that holds no `data:image/` text is not parsed.
+ */
+export function repairInlineImages(payload: string): string | undefined {
+  if (!payload.includes('"data:image/')) return undefined
+  let changed = false
+  const walk = (value: Skeleton): Skeleton => {
+    if (Array.isArray(value)) return value.map(walk)
+    if (!isObject(value)) return value
+    if (typeof value.mimeType === 'string' && typeof value.data === 'string') {
+      const repaired = repairedImageDataUrl(value.data)
+      if (repaired) {
+        changed = true
+        return { ...value, data: repaired.data, mimeType: repaired.mimeType }
+      }
+    }
+    const out: Record<string, Skeleton> = {}
+    for (const [key, child] of Object.entries(value)) out[key] = walk(child as Skeleton)
+    return out
+  }
+  const repaired = walk(JSON.parse(payload) as Skeleton)
+  return changed ? JSON.stringify(repaired) : undefined
+}
+
+/**
  * A row's payload with its blobs put back. A blob that is missing or damaged becomes its placeholder
  * (`missingPlaceholder`) and is reported, so the thread still opens.
  *

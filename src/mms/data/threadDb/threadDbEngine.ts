@@ -18,7 +18,7 @@ import { keepImagesWithin } from '../../protocol/transcriptPaging'
 import { ThreadIndex, type IndexHit, type IndexSearchRequest, type IndexTarget } from './threadIndex'
 import { estimateMessage, withoutMissingImages, type MessageEstimate } from '../../orchestrator/contextEstimate'
 import type { Message } from '../../../shared/transcript'
-import { collectBlobs, encodeRow, hydratePayload, parseBlobPaths, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
+import { collectBlobs, encodeRow, hydratePayload, parseBlobPaths, repairInlineImages, writeBlob, type BlobData, type BlobPath } from './threadBlobs'
 
 export const THREAD_DB_FILE = 'thread.db'
 export const THREAD_DB_FORMAT = 2
@@ -175,7 +175,7 @@ function readInfo(db: DatabaseSync): DbInfo {
 function hydrateRows(dir: string, raw: Array<DbRow & { blob_paths: string | null }>, options: { images?: boolean | 'presence' } = {}): DbRow[] {
   return raw.map((row) => {
     const base = { rid: row.rid, coll: row.coll, ord: row.ord, seq: row.seq }
-    if (!row.blob_paths) return { ...base, payload: row.payload }
+    if (!row.blob_paths) return { ...base, payload: repairInlineImages(row.payload) ?? row.payload }
     const hydrated = hydratePayload(dir, row.payload, row.blob_paths, options)
     return { ...base, payload: hydrated.payload, hasBlobs: true, ...(hydrated.missing.length ? { missing: hydrated.missing } : {}) }
   })
