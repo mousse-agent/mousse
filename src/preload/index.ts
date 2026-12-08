@@ -1247,9 +1247,21 @@ const api = {
     /**
      * Saves a copy of a handed file where the person picks, read a piece at a time, whatever its size; the path saved to,
      * or null when the dialog was closed. `shown`, the version a preview showed (with the hash of its bytes when it read them): refused when the file is no longer that version.
+     * `onProgress` hears the bytes written so far, once the person picked where.
      */
-    saveHandedFile: (threadId: string, messageId: string, fileId: string, name: string, shown?: { size: number; mtimeMs?: number; hash?: string }): Promise<string | null> =>
-      invoke('threads:saveHandedFile', threadId, messageId, fileId, name, shown),
+    saveHandedFile: async (threadId: string, messageId: string, fileId: string, name: string, shown?: { size: number; mtimeMs?: number; hash?: string }, onProgress?: (saved: number, size: number) => void): Promise<string | null> => {
+      if (!onProgress) return invoke('threads:saveHandedFile', threadId, messageId, fileId, name, shown)
+      const saveId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+      const handler = (_event: unknown, progress: { saveId: string; saved: number; size: number }) => {
+        if (progress?.saveId === saveId) onProgress(progress.saved, progress.size)
+      }
+      ipcRenderer.on('threads:saveProgress', handler)
+      try {
+        return await invoke('threads:saveHandedFile', threadId, messageId, fileId, name, shown, saveId)
+      } finally {
+        ipcRenderer.removeListener('threads:saveProgress', handler)
+      }
+    },
     /** Deletes an archived thread and its subagent threads for good; a thread that is not archived is refused. */
     delete: (threadId: string): Promise<void> => storageInvoke('threads:delete', threadId),
     rename: (threadId: string, name: string): Promise<Thread> =>

@@ -174,7 +174,7 @@ describe('a handed file of another computer\'s thread', () => {
     expect(dialog().textContent).toContain('Changed since it was handed over.')
     await act(async () => { saveButton()!.click() })
     // With the version it showed, so a file that changed since is not saved as if it were this one.
-    expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_notes.md', 'notes.md', { size: 32, mtimeMs: 5 })
+    expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_notes.md', 'notes.md', { size: 32, mtimeMs: 5 }, expect.any(Function))
   })
 
   it('shows code in the code editor, coloured by its own path\'s language', async () => {
@@ -213,7 +213,7 @@ describe('a handed file of another computer\'s thread', () => {
     expect(dialog().querySelector('video[aria-label="clip.mp4"]')?.getAttribute('src')).toBe('mousse-media://clip')
     expect(dialog().textContent).toContain('Changed since it was handed over.')
     await act(async () => { saveButton()!.click() })
-    expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_clip.mp4', 'clip.mp4', { size: 4096, mtimeMs: 9 })
+    expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_clip.mp4', 'clip.mp4', { size: 4096, mtimeMs: 9 }, expect.any(Function))
     await act(async () => { dialog().querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click() })
     expect(releaseMediaUrl).toHaveBeenCalledWith('mousse-media://clip')
   })
@@ -238,7 +238,7 @@ describe('a handed file of another computer\'s thread', () => {
     expect(dialog().querySelector('[role="alert"]')?.textContent).toBe('notes.md is too large to open here. Save a copy, or open it on Studio PC.')
     await act(async () => { saveButton()!.click() })
     // Nothing was shown, so no version goes with it. A computer from before Save as… read pieces refuses the file.
-    expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_notes.md', 'notes.md', undefined)
+    expect(saveHandedFile).toHaveBeenCalledWith(REMOTE, 'r', 'hf_notes.md', 'notes.md', undefined, expect.any(Function))
     expect(showToast).toHaveBeenCalledWith(expect.objectContaining({ tone: 'error', message: 'notes.md is too large to save from Studio PC until Mousse is updated there. Or save it on Studio PC.' }))
   })
 
