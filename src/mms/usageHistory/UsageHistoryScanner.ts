@@ -29,6 +29,10 @@ type Packed = [number, number, number, number, number, number, number, string, (
 
 interface FileEntry {
   agent: UsageAgentId
+  /** The `LineParser.version` that read the entry, and the offset it read to: a scanner without versions that read on keeps
+   * the version but moves `offset`, so the entry is read again from the start. */
+  parserVersion?: number
+  parsedOffset?: number
   size: number
   mtimeMs: number
   /** Where the next read starts: just after the last complete line. */
@@ -41,6 +45,8 @@ interface FileEntry {
   /** The folders the agent worked in, for the projects. */
   cwds: string[]
   recs: Packed[]
+  /** Other keys of calls in `recs` (`LogAlias`): a record elsewhere under such a key is the same call. */
+  aliases?: Record<string, string>
 }
 
 interface CacheFile {
@@ -123,7 +129,9 @@ async function readLines(path: string, entry: FileEntry, parser: LineParser, flo
           try {
             const found = parser.parse(data.toString('utf8', start, end), entry.state, path)
             for (const record of Array.isArray(found) ? found : found ? [found] : []) {
-              if (record.ts >= floor) {
+              if ('alias' in record) {
+                (entry.aliases ??= {})[record.alias] = record.of
+              } else if (record.ts >= floor) {
                 if (!record.cwd && sessionCwds) {
                   const cwd = sessionCwds.get(record.session)
                   if (cwd) record.cwd = cwd
@@ -296,21 +304,29 @@ export class UsageHistoryScanner {
       }
     })
     report.files = work.length
+    const parserVersion = source.parser.version
+    // An entry this parser version read to where it stands; one another scanner read on is read again.
+    const current = (cached: FileEntry | undefined): cached is FileEntry =>
+      !!cached && cached.parserVersion === parserVersion && (parserVersion === undefined || cached.parsedOffset === cached.offset)
     const toRead = work.filter(({ path, size, mtimeMs }) => {
       const cached = cache.files[path]
-      return !(cached && cached.size === size && cached.mtimeMs === mtimeMs)
+      return !(current(cached) && cached.size === size && cached.mtimeMs === mtimeMs)
     })
     const sessionCwds = toRead.length && source.agent === 'antigravity' ? await loadAntigravityCwds(found) : undefined
     await mapLimit(toRead, READ_CONCURRENCY, async ({ path, size, mtimeMs }) => {
       const cached = cache.files[path]
       try {
         let entry: FileEntry
-        if (cached && size > cached.size && cached.offset > 0 && (await guardOf(path, cached.offset)) === cached.guard) {
-          entry = { ...cached, recs: [...cached.recs], models: [...cached.models], sessions: [...cached.sessions], cwds: [...cached.cwds], state: structuredClone(cached.state) }
+        if (current(cached) && size > cached.size && cached.offset > 0 && (await guardOf(path, cached.offset)) === cached.guard) {
+          entry = {
+            ...cached, recs: [...cached.recs], models: [...cached.models], sessions: [...cached.sessions], cwds: [...cached.cwds],
+            state: structuredClone(cached.state), ...(cached.aliases ? { aliases: { ...cached.aliases } } : {})
+          }
         } else {
-          entry = { agent: source.agent, size, mtimeMs, offset: 0, guard: '', state: source.parser.initial(), models: [], sessions: [], cwds: [], recs: [] }
+          entry = { agent: source.agent, parserVersion, size, mtimeMs, offset: 0, guard: '', state: source.parser.initial(), models: [], sessions: [], cwds: [], recs: [] }
         }
         await readLines(path, entry, source.parser, floor, sessionCwds)
+        if (parserVersion !== undefined) entry.parsedOffset = entry.offset
         entry.size = size
         entry.mtimeMs = mtimeMs
         entry.guard = await guardOf(path, entry.offset)
@@ -423,14 +439,18 @@ export function aggregate(result: ScanResult, request: UsageHistoryRequest, now:
     : dayKeys.map((key) => Date.parse(`${key}T00:00:00`))
   const start = hourly ? firstHour : now - (dayCount + 1) * DAY
 
-  // The same call logged in several files counts once; the copy with the most output wins.
+  // The same call logged in several files counts once; the copy with the most output wins. A key an entry names as
+  // another key of one of its calls (`FileEntry.aliases`) counts as that call.
+  const aliases = new Map<string, string>()
+  for (const [, entry] of result.entries) for (const [alias, key] of Object.entries(entry.aliases ?? {})) aliases.set(alias, key)
   const calls = new Map<string, { agent: UsageAgentId; entry: FileEntry; rec: Packed }>()
   const present = new Set<UsageAgentId>()
   for (const [, entry] of result.entries) {
     for (const rec of entry.recs) {
       if (rec[0] < start) continue
-      const prior = calls.get(rec[7])
-      if (!prior || prior.rec[6] < rec[6]) calls.set(rec[7], { agent: entry.agent, entry, rec })
+      const key = aliases.get(rec[7]) ?? rec[7]
+      const prior = calls.get(key)
+      if (!prior || prior.rec[6] < rec[6]) calls.set(key, { agent: entry.agent, entry, rec })
     }
   }
 

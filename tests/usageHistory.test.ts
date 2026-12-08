@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -11,7 +11,7 @@ import { UsageHistoryReader } from '../src/mms/usageHistory/usageHistoryReader'
 import type { UsageHistoryResponse } from '../src/shared/usageHistory'
 
 // Log lines in each agent's own format, written by hand from real logs (Claude Code 2.x, Codex 0.6x, Grok, Pi, Antigravity).
-const NOW = Date.parse('2026-11-19T12:00:00Z')
+const NOW = Math.floor(Date.now() / 3_600_000) * 3_600_000
 const at = (hoursAgo: number) => new Date(NOW - hoursAgo * 3_600_000).toISOString()
 const claudeLine = (id: string, hoursAgo: number, usage: Record<string, number>, model = 'claude-opus-5-5') =>
   JSON.stringify({ type: 'assistant', sessionId: 's1', timestamp: at(hoursAgo), message: { id, model, usage, content: [{ type: 'text', text: 'x'.repeat(40) }] } })
@@ -22,6 +22,14 @@ const codexLines = (hoursAgo: number) => [
   // The same event again (Codex repeats it): the running total didn't move, so it isn't counted twice.
   JSON.stringify({ timestamp: at(hoursAgo), type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 1500 }, last_token_usage: { input_tokens: 1200, cached_input_tokens: 1000, output_tokens: 300 } } } })
 ]
+// Hand-authored Codex 0.172+ request and snapshot lines. A request can be logged without a snapshot.
+const codexUsage = (output: number) => ({ input_tokens: 100, cached_input_tokens: 60, cache_write_input_tokens: 10, output_tokens: output, total_tokens: 100 + output })
+const codexRequest = (hoursAgo: number, responseId: string | undefined, output: number) => JSON.stringify({
+  type: 'token_usage_record', timestamp: at(hoursAgo), payload: { response_id: responseId, usage: codexUsage(output) }
+})
+const codexSnapshot = (hoursAgo: number, total: number, output: number) => JSON.stringify({
+  type: 'event_msg', timestamp: at(hoursAgo), payload: { type: 'token_count', info: { total_token_usage: { total_tokens: total }, last_token_usage: codexUsage(output) } }
+})
 const grokLine = (hoursAgo: number) => JSON.stringify({ params: { sessionId: 'g1', _meta: { agentTimestampMs: NOW - hoursAgo * 3_600_000 }, update: { sessionUpdate: 'turn_completed', prompt_id: 'p1', usage: { modelUsage: { 'grok-code-fast': { inputTokens: 900, cachedReadTokens: 400, outputTokens: 50, costUsdTicks: 2_500_000_000 } } } } } })
 const piLines = (hoursAgo: number) => [
   JSON.stringify({ type: 'session', id: 'pi1' }),
@@ -42,7 +50,9 @@ let home: string
 let cachePath: string
 const write = (path: string, lines: string[]) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, lines.map((line) => `${line}\n`).join('')) }
 const claudeLog = () => join(home, '.claude', 'projects', 'repo', 'a.jsonl')
+const codexLog = () => join(home, '.codex', 'sessions', '2026', '11', 'r.jsonl')
 const scanner = () => new UsageHistoryScanner(cachePath, () => NOW)
+const codexHistory = (scan = scanner()) => scan.history({ range: '7d', timeZone: 'UTC', agent: 'codex' })
 const tokensOf = (history: UsageHistoryResponse, agent: string) => {
   const row = history.agents.find((entry) => entry.id === agent)
   return row ? row.tokens.input + row.tokens.cacheRead + row.tokens.cacheWrite + row.tokens.output : 0
@@ -59,7 +69,7 @@ beforeEach(() => {
     claudeLine('msg_1', 2, { input_tokens: 10, cache_read_input_tokens: 5000, cache_creation_input_tokens: 200, output_tokens: 40 }),
     JSON.stringify({ type: 'assistant', timestamp: at(1), message: { id: 'x', model: '<synthetic>', usage: { input_tokens: 999 } } })
   ])
-  write(join(home, '.codex', 'sessions', '2026', '11', 'r.jsonl'), codexLines(5))
+  write(codexLog(), codexLines(5))
   write(join(home, '.grok', 'sessions', 'g1', 'updates.jsonl'), [grokLine(3)])
   write(join(home, '.pi', 'agent', 'sessions', 'w', 'p.jsonl'), piLines(4))
 })
@@ -128,6 +138,105 @@ describe('usage history from the agents\' own logs', () => {
     expect([...history.agentIds].sort()).toEqual(['claude-code', 'codex', 'grok', 'pi'])
   })
 
+  it('counts standalone Codex requests once across repeated notifications and copied sessions', async () => {
+    const original = [
+      ...codexLines(8),
+      codexRequest(7, 'response-one', 10),
+      codexRequest(6, 'response-one', 10),
+      codexRequest(7, 'response-two', 10),
+      codexRequest(5, undefined, 15)
+    ]
+    write(codexLog(), original)
+    write(join(home, '.codex', 'archived_sessions', 'fork.jsonl'), [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'fork' } }),
+      ...original.slice(1), codexRequest(4, 'fork-response', 25)
+    ])
+
+    expect((await codexHistory()).totals).toEqual({ input: 320, cacheRead: 1240, cacheWrite: 40, output: 360 })
+  })
+
+  it('keeps counting Codex requests through resume and compaction rewinds and counts later snapshot-only turns', async () => {
+    const [meta, context] = codexLines(8)
+    write(codexLog(), [
+      meta!, context!, codexSnapshot(8, 1200, 20),
+      context!, codexRequest(7, 'resumed', 30), codexSnapshot(7, 630, 30),
+      codexSnapshot(6, 630, 30), // Rate-limit refresh after the rewind.
+      codexRequest(5, 'compaction', 40), // This call is missing from the next snapshot.
+      context!, codexSnapshot(4, 630, 99), // The new context size does not represent spending.
+      codexRequest(3, 'after-compaction', 50), codexSnapshot(3, 450, 50),
+      context!, codexSnapshot(2, 610, 60), codexSnapshot(1, 610, 60)
+    ])
+
+    expect((await codexHistory()).totals).toEqual({ input: 150, cacheRead: 300, cacheWrite: 50, output: 200 })
+  })
+
+  it('does not count a Codex snapshot appended after restarting with a cached request', async () => {
+    write(codexLog(), [...codexLines(8).slice(0, 2), codexRequest(7, 'response-one', 30)])
+    const first = await codexHistory()
+    expect(first.totals.output).toBe(30)
+    await expect.poll(() => existsSync(cachePath)).toBe(true)
+
+    appendFileSync(codexLog(), `${codexSnapshot(6, 130, 30)}\n${codexRequest(5, 'response-two', 40)}\n`)
+    const second = await codexHistory()
+    expect(second.totals.output).toBe(70)
+    expect(sourceOf(second, 'codex').readFiles).toBe(1)
+  })
+
+  it('rereads an unchanged Codex log after upgrading the parser and keeps cached history for deleted logs', async () => {
+    write(codexLog(), [...codexLines(8), codexRequest(7, 'missing-from-cache', 30)])
+    const { size, mtimeMs } = statSync(codexLog())
+    const oldEntry = {
+      agent: 'codex', size, mtimeMs, offset: size, guard: '',
+      state: { session: 'cx1', model: 'gpt-5.3-codex', total: 1500 },
+      models: ['gpt-5.3-codex'], sessions: ['cx1'], cwds: [],
+      recs: [[Date.parse(at(8)), 0, 0, 200, 1000, 0, 300, 'old-snapshot']]
+    }
+    write(cachePath, [JSON.stringify({ version: 2, files: {
+      [codexLog()]: oldEntry,
+      [join(dirname(codexLog()), 'deleted.jsonl')]: { ...oldEntry, recs: [[Date.parse(at(9)), 0, 0, 10, 0, 0, 5, 'deleted-snapshot']] }
+    } })])
+
+    const history = await codexHistory()
+    expect(history.totals.output).toBe(335)
+    expect(sourceOf(history, 'codex').readFiles).toBe(1)
+  })
+
+  it('counts a call once when Codex archived its log between the cached read and the upgrade', async () => {
+    // The cache from before the upgrade holds the call under its snapshot's key, read from the log Codex has since moved.
+    const [meta, context] = codexLines(8)
+    const legacyKey = `x:${Date.parse(at(6))}:100:25`
+    rmSync(codexLog())
+    write(cachePath, [JSON.stringify({ version: 2, files: {
+      [codexLog()]: {
+        agent: 'codex', size: 1, mtimeMs: NOW - 3_600_000, offset: 1, guard: '',
+        state: { session: 'cx1', model: 'gpt-5.3-codex', total: 125 },
+        models: ['gpt-5.3-codex'], sessions: ['cx1'], cwds: [],
+        recs: [[Date.parse(at(6)), 0, 0, 30, 60, 10, 25, legacyKey]]
+      }
+    } })])
+    write(join(home, '.codex', 'archived_sessions', 'r.jsonl'), [meta!, context!, codexRequest(6, 'archived-call', 25), codexSnapshot(6, 125, 25)])
+
+    expect((await codexHistory()).totals).toEqual({ input: 30, cacheRead: 60, cacheWrite: 10, output: 25 })
+  })
+
+  it('rereads a Codex log that a scanner without parser versions read on after the upgrade', async () => {
+    write(codexLog(), [...codexLines(8), codexRequest(7, 'response-one', 30)])
+    const first = await codexHistory()
+    expect(first.totals.output).toBe(330)
+    await expect.poll(() => existsSync(cachePath)).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    // An older scanner resumed the entry: it kept the version stamp, moved the offset and added its own record.
+    const saved = JSON.parse(readFileSync(cachePath, 'utf8')) as { files: Record<string, { offset: number; recs: unknown[][] }> }
+    const entry = saved.files[codexLog()]!
+    entry.offset += 1
+    entry.recs.push([Date.parse(at(6)), 0, 0, 0, 0, 0, 1000, 'older-writer'])
+    writeFileSync(cachePath, JSON.stringify(saved))
+
+    const second = await codexHistory()
+    expect(second.totals.output).toBe(330)
+    expect(sourceOf(second, 'codex').readFiles).toBe(1)
+  })
+
   // What can happen to a log between two reads, and what the history must then show.
   const changes: Array<[string, (scan: UsageHistoryScanner) => void, number, number]> = [
     // [change, apply, Claude Code tokens after, Claude logs read again]
@@ -173,7 +282,8 @@ describe('usage history from the agents\' own logs', () => {
     write(acpTranscript, [
       antigravityLine(1, 2, { model: 'claude-opus-5-5', input_tokens: 2000, cache_read_tokens: 10000, output_tokens: 500 })
     ])
-    writeAntigravitySummaries(profileAppDir, [['agy-acp-1', ['/work/mousse', '/home/me']]])
+    const workspace = join(home, 'work', 'mousse')
+    writeAntigravitySummaries(profileAppDir, [['agy-acp-1', [workspace, join(home, 'other')]]])
 
     const scan = scanner()
     const history = await scan.history({ range: '24h', timeZone: 'UTC', agent: 'antigravity' })
@@ -185,8 +295,8 @@ describe('usage history from the agents\' own logs', () => {
     expect(agy.costUsd).toBeGreaterThan(0)
     expect(history.models.find((m) => m.model === 'gemini-4-neon-high')).toMatchObject({ agent: 'antigravity', tokens: 2050, priced: false, costUsd: 0 })
     expect(history.models.find((m) => m.model === 'claude-opus-5-5')).toMatchObject({ agent: 'antigravity', tokens: 12500, priced: true })
-    expect(history.projects.find((p) => p.name === '/work/mousse')).toMatchObject({ tokens: 12500, sessions: 1 })
-    expect(history.topSessions[0]).toMatchObject({ agent: 'antigravity', session: 'agy-acp-1', project: '/work/mousse', tokens: 12500 })
+    expect(history.projects.find((p) => p.name === workspace)).toMatchObject({ tokens: 12500, sessions: 1 })
+    expect(history.topSessions[0]).toMatchObject({ agent: 'antigravity', session: 'agy-acp-1', project: workspace, tokens: 12500 })
     expect(history.agentIds).toContain('antigravity')
 
     // Appending a new step increments the cached Antigravity transcript without rereading the unchanged one.
@@ -241,11 +351,13 @@ describe('the usage history worker', () => {
   afterAll(() => rmSync(workerDir, { recursive: true, force: true }))
 
   it('answers on its own thread with the same history as a read in this process', async () => {
+    appendFileSync(codexLog(), `${codexRequest(4, 'worker-request', 30)}\n`)
     const reader = new UsageHistoryReader(cachePath, join(workerDir, 'usageHistoryWorker.js'))
     const [fromWorker, inProcess] = await Promise.all([
       reader.history({ range: '7d', timeZone: 'UTC' }),
       new UsageHistoryScanner(join(home, 'other-cache.json')).history({ range: '7d', timeZone: 'UTC' })
     ])
+    expect(fromWorker.agents.find((agent) => agent.id === 'codex')?.tokens.output).toBe(330)
     expect(fromWorker.totals).toEqual(inProcess.totals)
     expect(fromWorker.agents.map((agent) => agent.id)).toEqual(inProcess.agents.map((agent) => agent.id))
     // A second request reuses the running worker and its cache.

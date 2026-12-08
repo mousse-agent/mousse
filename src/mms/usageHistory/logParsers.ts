@@ -23,6 +23,15 @@ export interface LogRecord {
 }
 
 /**
+ * Another key the call already read under `of` was known by: the key an earlier parser gave it, so a record a
+ * deleted or moved log left in the cache under that key counts once with it.
+ */
+export interface LogAlias {
+  alias: string
+  of: string
+}
+
+/**
  * Reads one JSONL log line by line. Only lines holding one of `markers` are decoded, so the
  * large lines (tool output, file contents) are skipped without parsing. `state` carries what
  * earlier lines said (a session id, the current model) and is saved with the cache, so an
@@ -30,8 +39,10 @@ export interface LogRecord {
  */
 export interface LineParser<S = unknown> {
   markers: readonly string[]
+  /** Changing this rereads existing logs with obsolete parser state. */
+  version?: number
   initial(): S
-  parse(line: string, state: S, path: string): LogRecord[] | LogRecord | null
+  parse(line: string, state: S, path: string): Array<LogRecord | LogAlias> | LogRecord | LogAlias | null
 }
 
 export interface LogSource {
@@ -88,16 +99,26 @@ const claudeParser: LineParser<Record<string, never>> = {
   }
 }
 
-interface CodexState { session: string; model: string; total: number; tier?: string; cwd?: string }
+interface CodexState {
+  session: string
+  model: string
+  total: number
+  hasRequestRecord: boolean
+  /** The last request record whose snapshot has not come yet. */
+  lastRequest?: { key: string; rawInput: number; output: number }
+  tier?: string
+  cwd?: string
+}
 
 /**
- * Codex: `token_count` events carry the last request's usage and the session's running total. The
- * model comes from the latest `turn_context`, the speed from the latest applied thread settings (`priority` is
- * fast mode). A repeated running total is the same event again.
+ * Codex logs each request before its context snapshot. Request records include spending that the
+ * context counters can lose on resume or compaction. Turns without request records use the older
+ * `token_count` snapshots, with unchanged totals skipped as repeated notifications.
  */
 const codexParser: LineParser<CodexState> = {
-  markers: ['"session_meta"', '"turn_context"', '"token_count"', '"thread_settings_applied"'],
-  initial: () => ({ session: '', model: '', total: -1 }),
+  markers: ['"session_meta"', '"turn_context"', '"token_count"', '"token_usage_record"', '"thread_settings_applied"'],
+  version: 2,
+  initial: () => ({ session: '', model: '', total: -1, hasRequestRecord: false }),
   parse(line, state) {
     const entry = JSON.parse(line)
     const payload = entry?.payload
@@ -107,6 +128,7 @@ const codexParser: LineParser<CodexState> = {
       return null
     }
     if (entry?.type === 'turn_context') {
+      state.hasRequestRecord = false
       if (str(payload?.model)) state.model = str(payload.model)
       if (str(payload?.cwd)) state.cwd = str(payload.cwd)
       return null
@@ -116,22 +138,42 @@ const codexParser: LineParser<CodexState> = {
       if (tier) state.tier = tier
       return null
     }
-    if (payload?.type !== 'token_count' || !payload.info) return null
-    const last = payload.info.last_token_usage
-    const total = num(payload.info.total_token_usage?.total_tokens)
-    if (!last || !state.model) return null
-    if (total && total === state.total) return null
-    state.total = total
-    const cached = num(last.cached_input_tokens)
-    const cacheWrite = num(last.cache_write_input_tokens)
-    const input = Math.max(0, num(last.input_tokens) - cached - cacheWrite)
-    const output = num(last.output_tokens)
+    const request = entry?.type === 'token_usage_record'
+    const snapshot = payload?.type === 'token_count' ? payload.info : undefined
+    const usage = request ? payload?.usage : snapshot?.last_token_usage
+    if (!usage || !state.model) return null
+    if (!request) {
+      const total = num(snapshot.total_token_usage?.total_tokens)
+      if (total && total === state.total) return null
+      // Track even suppressed snapshots so a later turn can distinguish a refresh from new usage.
+      state.total = total
+    }
+    const rawInput = num(usage.input_tokens)
+    const cached = num(usage.cached_input_tokens)
+    const cacheWrite = num(usage.cache_write_input_tokens)
+    const input = Math.max(0, rawInput - cached - cacheWrite)
+    const output = num(usage.output_tokens)
     if (input + cached + cacheWrite + output === 0) return null
     const ts = tsOf(entry.timestamp)
     if (!ts) return null
-    // A forked session copies its parent's events with their times: the time and counts match.
+    // Forks copy events with the same response IDs, timestamps and counts. A snapshot's key is the one
+    // every call had before request records were read.
+    let key = `x:${ts}:${rawInput}:${output}`
+    if (!request && state.hasRequestRecord) {
+      // The request already counted this call. A cache from before then may hold it under the snapshot's key, from a
+      // log since deleted or moved (Codex archives rollouts): that key names the same call.
+      const last = state.lastRequest
+      state.lastRequest = undefined
+      return last && last.rawInput === rawInput && last.output === output ? { alias: key, of: last.key } : null
+    }
+    if (request) {
+      state.hasRequestRecord = true
+      const responseId = str(payload.response_id)
+      key = responseId ? `x:response:${responseId}` : `x:request:${ts}:${rawInput}:${cached}:${cacheWrite}:${output}`
+      state.lastRequest = { key, rawInput, output }
+    }
     const speed = state.tier === 'priority' ? 'fast' as const : state.tier ? 'standard' as const : undefined
-    return { ts, model: state.model, session: state.session, input, cacheRead: cached, cacheWrite, output, key: `x:${ts}:${num(last.input_tokens)}:${output}`, ...(speed ? { speed } : {}), ...(state.cwd ? { cwd: state.cwd } : {}) }
+    return { ts, model: state.model, session: state.session, input, cacheRead: cached, cacheWrite, output, key, ...(speed ? { speed } : {}), ...(state.cwd ? { cwd: state.cwd } : {}) }
   }
 }
 
