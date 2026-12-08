@@ -41,12 +41,6 @@ export interface AcpConnection {
   connection: AcpRpc
   /** Where the connection's `session/update` notifications go; set by the core. */
   onUpdate?: (update: unknown, sessionId?: string) => void
-  /**
-   * The error the agent recorded as the last step of session `sessionId` in its own files, when it ended its last
-   * prompt on one (Antigravity: an error step of its saved conversation). Read only after a reply that is a provider's
-   * notice, for what the notice leaves out (Google's verify link). Undefined when none or unreadable.
-   */
-  nativeError?: (sessionId: string) => string | undefined
 }
 
 /** Requests the agent sends to Mousse. The fs handlers exist only when Mousse offers client fs. */
