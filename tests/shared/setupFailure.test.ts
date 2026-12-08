@@ -30,13 +30,52 @@ describe('a folder Git refuses because another account owns it', () => {
   it('gives the command that trusts that folder', () => {
     expect(setupFailureFix(setupFailureDetail(gitSaid))).toEqual({
       path: 'C:/Users/me/Documents/Projects/repo',
+      shell: 'PowerShell',
       command: 'git config --global --add safe.directory C:/Users/me/Documents/Projects/repo'
     })
   })
 
-  it('quotes a folder with spaces so it stays one argument', () => {
-    expect(setupFailureFix("fatal: detected dubious ownership in repository at 'C:/Users/Jo Lee/My Repo'")?.command)
-      .toBe('git config --global --add safe.directory "C:/Users/Jo Lee/My Repo"')
+  it('writes the command for PowerShell on a Windows folder, and for a POSIX shell otherwise', () => {
+    expect(setupFailureFix(setupFailureDetail(gitSaid))?.shell).toBe('PowerShell')
+    expect(setupFailureFix("fatal: detected dubious ownership in repository at '/home/me/repo'")).toEqual({
+      path: '/home/me/repo', shell: 'Terminal', command: 'git config --global --add safe.directory /home/me/repo'
+    })
+  })
+
+  // Each shell expands something in a folder name: PowerShell and sh `$` and backticks, cmd `%VAR%`, sh `!` in some
+  // setups. Single quotes keep them all literal, so the command trusts the folder Git named and no other.
+  it.each([
+    ['C:/Projects/My $Team/Repo', "'C:/Projects/My $Team/Repo'"],
+    ['C:/Projects/100%USERNAME%/Repo', "'C:/Projects/100%USERNAME%/Repo'"],
+    ['C:/Projects/tick`n/Repo', "'C:/Projects/tick`n/Repo'"],
+    ["C:/Users/Pat/O'Brien/Repo", "'C:/Users/Pat/O''Brien/Repo'"],
+    ['C:/Users/Jo Lee/My Repo', "'C:/Users/Jo Lee/My Repo'"]
+  ])('quotes the Windows folder %s for PowerShell', (path, quoted) => {
+    expect(setupFailureFix(`fatal: detected dubious ownership in repository at '${path}'`)).toEqual({
+      path, shell: 'PowerShell', command: `git config --global --add safe.directory ${quoted}`
+    })
+  })
+
+  it.each([
+    ['/home/me/My $Team/repo', "'/home/me/My $Team/repo'"],
+    ['/home/me/tick`whoami`/repo', "'/home/me/tick`whoami`/repo'"],
+    ['/home/me/wow!/repo', "'/home/me/wow!/repo'"],
+    ["/home/pat/O'Brien/repo", "'/home/pat/O'\\''Brien/repo'"]
+  ])('quotes the folder %s for a POSIX shell', (path, quoted) => {
+    expect(setupFailureFix(`fatal: detected dubious ownership in repository at '${path}'`)).toEqual({
+      path, shell: 'Terminal', command: `git config --global --add safe.directory ${quoted}`
+    })
+  })
+
+  it('keeps an apostrophe in the folder: the path runs to the last quote of its line', () => {
+    const detail = "fatal: detected dubious ownership in repository at 'C:/Users/Pat/O'Brien/Repo'" + "\n" + "fatal: something else 'x'"
+    expect(setupFailureFix(detail)?.path).toBe("C:/Users/Pat/O'Brien/Repo")
+  })
+
+  it("recognizes Git 2.35.2's wording", () => {
+    const old = "fatal: unsafe repository ('C:/Users/Pat/O'Brien/Repo' is owned by someone else)"
+    expect(setupFailureReason(old)).toBe("Couldn't create the worktree: Git doesn't trust the project's folder.")
+    expect(setupFailureFix(setupFailureDetail(old))?.path).toBe("C:/Users/Pat/O'Brien/Repo")
   })
 
   it('gives no fix for any other failure', () => {
