@@ -1,4 +1,5 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
+import { googleAccountsUrl } from '../../../shared/harness/verification'
 import { GUARDRAIL_RANGES } from '../../../shared/settings'
 import { MAX_RELAY_NEWS_QUESTIONS } from '../../../shared/bots/personal/botMessages'
 import { BOT_OFFERS_REPORTED, MAX_OFFER_TO_CHARS, isBotOfferOutcome, isOfferId, isOffersTaken, isRunToken, offerCardFor, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
@@ -627,11 +628,16 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
   return p
 }
 
-/** A bot error as another device sees it: no instance id (its Sign in opens on the computer). */
+/**
+ * A bot error as another device sees it: no instance id (its Sign in opens on the computer). Its link (Google's page
+ * that verifies the account) opens on that device as here, so it goes along, only while it is a Google account page.
+ */
 export function remoteBotError(error: BotError): BotError {
+  const url = error.link ? googleAccountsUrl(error.link.url) : undefined
   return {
     text: error.text,
-    ...(error.action ? { action: { kind: error.action.kind, label: error.action.label } } : {})
+    ...(error.action ? { action: { kind: error.action.kind, label: error.action.label } } : {}),
+    ...(url ? { link: { label: error.link!.label, url } } : {})
   }
 }
 
