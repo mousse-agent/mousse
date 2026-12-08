@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   SYSTEMD_SERVICE_NAME,
   buildSystemctlDaemonReloadArgs,
@@ -6,7 +9,9 @@ import {
   buildSystemctlIsActiveArgs,
   buildSystemctlIsEnabledArgs,
   buildSystemdUnitContent,
-  getSystemdUnitPath
+  getSystemdUnitPath,
+  startLinuxSystemdService,
+  systemdUnitRunsHome
 } from '../src/mms/startup/linuxSystemd'
 import {
   MACOS_LABEL,
@@ -152,6 +157,49 @@ describe('linux systemd startup generation', () => {
     ])
     expect(buildSystemctlIsEnabledArgs()).toEqual(['--user', 'is-enabled', SYSTEMD_SERVICE_NAME])
     expect(buildSystemctlIsActiveArgs()).toEqual(['--user', 'is-active', SYSTEMD_SERVICE_NAME])
+  })
+})
+
+describe('whether the installed unit runs a home', () => {
+  let userHome: string
+  beforeEach(() => {
+    userHome = mkdtempSync(join(tmpdir(), 'systemd-unit-'))
+  })
+  afterEach(() => rmSync(userHome, { recursive: true, force: true }))
+
+  const install = (content: string) => {
+    const unit = getSystemdUnitPath(userHome)
+    mkdirSync(dirname(unit), { recursive: true })
+    writeFileSync(unit, content)
+  }
+
+  it.each([
+    { row: 'the home it was installed for', installed: '/home/a/.mousse', asked: '/home/a/.mousse', runs: true },
+    { row: 'the same home written another way', installed: '/home/a/.mousse/', asked: '/home/a/./.mousse', runs: true },
+    { row: 'a home with a space (quoted in the unit)', installed: '/home/a/My Mousse', asked: '/home/a/My Mousse', runs: true },
+    { row: 'another home', installed: '/home/a/.mousse', asked: '/tmp/mousse-test-home', runs: false }
+  ])('$row → $runs', async ({ installed, asked, runs }) => {
+    install(buildSystemdUnitContent('/home/a/.local/bin/mousse-cli', installed))
+    expect(await systemdUnitRunsHome(asked, userHome)).toBe(runs)
+  })
+
+  it('no unit, or one without MOUSSE_HOME, runs no home', async () => {
+    expect(await systemdUnitRunsHome('/home/a/.mousse', userHome)).toBe(false)
+    install('[Service]\nExecStart=/usr/bin/true\n')
+    expect(await systemdUnitRunsHome('/home/a/.mousse', userHome)).toBe(false)
+  })
+
+  it('starting the unit first lets one that failed too often start again', async () => {
+    const calls: string[][] = []
+    const run = async (_command: string, args: string[]) => {
+      calls.push(args)
+      return { stdout: '', stderr: args[1] === 'start' ? 'Job failed.' : '', code: args[1] === 'start' ? 1 : 0 }
+    }
+    expect(await startLinuxSystemdService(run)).toEqual({ ok: false, detail: 'Job failed.' })
+    expect(calls).toEqual([
+      ['--user', 'reset-failed', SYSTEMD_SERVICE_NAME],
+      ['--user', 'start', SYSTEMD_SERVICE_NAME]
+    ])
   })
 })
 

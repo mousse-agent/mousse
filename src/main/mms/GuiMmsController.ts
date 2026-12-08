@@ -27,6 +27,7 @@ import { resolveDaemonHostInvocation } from '../../cli/daemonHost'
 import { endDaemonProcess } from '../../cli/daemonExitWatchdog'
 import { rotateStartupLogSync, STARTUP_LOG_CAP_ENV, STARTUP_LOG_FILE, STARTUP_LOG_MAX_BYTES } from '../../cli/startupLog'
 import { daemonCommand } from './daemonCommand'
+import { startLinuxSystemdService, systemdUnitRunsHome } from '../../mms/startup/linuxSystemd'
 import { prepareOwnMacKeychainItem } from '../../mms/providers/secretCodec'
 import { ensureWindowsGit, withWindowsGitPath } from './windowsGit'
 import { nativeGitEnvironment, nativeGitInstaller, installNativeGit, type NativeGitInstaller } from './nativeGit'
@@ -192,6 +193,22 @@ export interface GuiMmsControllerOptions {
     /** `SERVICE_PROBE_TIMEOUT_MS` */
     probeTimeoutMs?: number
   }
+  /**
+   * Linux: the systemd user unit that runs this home's service (`mousse-cli service install`). When it does, a
+   * service that is not running is started through it rather than by this app; tests script it. Off Linux, none.
+   */
+  systemdService?: SystemdService | null
+}
+
+/** The systemd user unit, as the app sees it when no service runs (`startup/linuxSystemd.ts`). */
+export interface SystemdService {
+  runsHome(homeDir: string): Promise<boolean>
+  start(): Promise<{ ok: boolean; detail?: string }>
+}
+
+const LINUX_SYSTEMD_SERVICE: SystemdService = {
+  runsHome: (homeDir) => systemdUnitRunsHome(homeDir),
+  start: () => startLinuxSystemdService()
 }
 
 /** The service whose handshakes or probes have gone unanswered, every attempt since `since` (`noteUnanswered`). */
@@ -349,6 +366,8 @@ export class GuiMmsController extends EventEmitter {
   private disconnectUnsub: (() => void) | null = null
   /** When the person last pressed a key or clicked in each window (`notePersonInput`). */
   private readonly personInput = new Map<number, number>()
+  /** Linux: the user unit that may run this home's service (`GuiMmsControllerOptions.systemdService`). */
+  private readonly systemdService: SystemdService | null
 
   constructor(opts: GuiMmsControllerOptions = {}) {
     super()
@@ -371,6 +390,8 @@ export class GuiMmsController extends EventEmitter {
     this.endServiceProcess = opts.unresponsiveService?.endProcess ?? endDaemonProcess
     this.probeIdleMs = opts.unresponsiveService?.probeIdleMs ?? SERVICE_PROBE_IDLE_MS
     this.probeTimeoutMs = opts.unresponsiveService?.probeTimeoutMs ?? SERVICE_PROBE_TIMEOUT_MS
+    this.systemdService =
+      opts.systemdService !== undefined ? opts.systemdService : process.platform === 'linux' ? LINUX_SYSTEMD_SERVICE : null
   }
 
   /** The owner token of a service this controller started whose process has not exited. */
@@ -1558,6 +1579,8 @@ export class GuiMmsController extends EventEmitter {
 
     this.assertMayConnect()
     this.setState('starting_daemon')
+    const viaUnit = await this.startThroughSystemd()
+    if (viaUnit) return viaUnit
     const child = await this.spawnDaemon()
     const record = await this.waitForSpawnedDaemon(child)
     if (!record) {
@@ -1567,6 +1590,32 @@ export class GuiMmsController extends EventEmitter {
       )
     }
     return record
+  }
+
+  /**
+   * Linux: when the systemd user unit runs this home, the service starts through it. Started by this app instead, it
+   * would run with this app's environment (an app relaunched by an update may have lost some of the desktop's
+   * variables, and with them the keyring that opens the network key) while the unit, which systemd starts too, fails
+   * on the home being taken. Undefined when there is no such unit, or `systemctl` refused: this app starts it.
+   */
+  private async startThroughSystemd(): Promise<MmsRuntimeRecord | undefined> {
+    const unit = this.systemdService
+    if (!unit || !(await unit.runsHome(this.homeDir).catch(() => false))) return undefined
+    this.assertMayConnect()
+    const started = await unit.start()
+    this.log('service.systemd-start', { ok: started.ok, ...(started.detail ? { detail: started.detail } : {}) })
+    if (!started.ok) return undefined
+    const record = await pollUntilRuntimeReady(this.homeDir, {
+      timeoutMs: GUI_DAEMON_START_TIMEOUT_MS,
+      intervalMs: SERVICE_POLL_INTERVAL_MS,
+      isAborted: () => this.stopWaiting()
+    })
+    if (record) return record
+    this.assertMayConnect()
+    throw linkError('service_start_timeout',
+      `The Mousse service (systemd unit mousse-mms) did not become ready within ${GUI_DAEMON_START_TIMEOUT_MS}ms. ` +
+        'See journalctl --user -u mousse-mms.'
+    )
   }
 
   private async spawnDaemon(): Promise<ChildProcess> {

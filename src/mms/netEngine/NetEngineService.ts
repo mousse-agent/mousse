@@ -126,6 +126,9 @@ import type { SshRequestStore } from './ssh/requests'
 export const NON_KEEPER_MESSAGE =
   "This profile's network is managed by another computer. Turn its networking on, or Start over."
 
+export const KEY_LOCKED_MESSAGE =
+  "Can't open this computer's network key: the system keyring is locked or can't be reached. Networking starts once it opens."
+
 /** The relay lists the app reads from its helper (Phase 3): own relays, pairings' relay info, callers' entries. */
 type RelayList = 'relays' | 'peers' | 'grants'
 const RELAY_LISTS: readonly RelayList[] = ['relays', 'peers', 'grants']
@@ -2187,7 +2190,13 @@ export class NetEngineService implements EngineDirectoryPort {
     const { net } = this.options
     const rt = typeof net.ensureEngineRuntime === 'function' ? await net.ensureEngineRuntime() : net.runtime()
     if (!rt.identity.self()) await rt.identity.bootstrapAuthority(this.selfName())
+    // A key saved through the system keyring is read again: the keyring may have opened since this runtime began.
+    if (rt.keys.state() === 'locked' && !rt.keys.protectedByPassphrase()) await rt.keys.unlock('').catch(() => undefined)
     if (rt.identity.isKeeper()) this.renewOwn(rt)
+    // The key can't be read here (the keyring is locked or out of reach): whose network this is is unknown, so the
+    // engine waits for the key rather than calling the profile another computer's (`keyRetry`).
+    else if (rt.keys.state() === 'locked')
+      throw new NetError('keystore_locked', KEY_LOCKED_MESSAGE, { details: { reason: 'keystore_locked' } })
     // A profile that joined another computer's network cannot renew its own delegation: v1 renews it through
     // that computer, so the engine runs only while v1 is on.
     else if (!net.featureEnabled('netBridge'))
@@ -2528,13 +2537,17 @@ export class NetEngineService implements EngineDirectoryPort {
    * failure marks only this profile: `helperStatus` says "Couldn't start".
    */
   async startHelper(): Promise<void> {
+    this.clearKeyRetry()
     try {
       await this.start()
     } catch (error) {
-      this.problem = "Couldn't start"
+      const locked = error instanceof NetError && error.code === 'keystore_locked'
+      this.problem = locked ? KEY_LOCKED_MESSAGE : "Couldn't start"
+      if (locked) this.retryForKey()
       throw error
     }
     if (!this.started) return
+    this.keyRetries = 0
     this.problem = undefined
     this.supervisor ??= new HelperSupervisor({
       launch: () => (this.launcher ?? (() => this.launchBuilt()))(),
@@ -2555,6 +2568,35 @@ export class NetEngineService implements EngineDirectoryPort {
     })
     this.supervisor.onStatus(() => this.changed())
     this.supervisor.start()
+  }
+
+  /** The next try of a start that could not open the network key, while one waits. */
+  private keyRetry?: ReturnType<typeof setTimeout>
+  /** Tries in a row that could not open the key: each doubles the wait, up to `keyRetryMaxMs`. */
+  private keyRetries = 0
+
+  /**
+   * The network key could not be opened (the keyring locked at login, or not answering yet): the start is tried
+   * again, first after `keyRetryFirstMs`, then less often, until the key opens or the switch goes off. A window's
+   * switch or the next daemon start tries at once as before.
+   */
+  private retryForKey(): void {
+    const { keyRetryFirstMs, keyRetryMaxMs } = engineLimits()
+    const wait = Math.min(keyRetryMaxMs, keyRetryFirstMs * 2 ** Math.min(this.keyRetries, 30))
+    this.keyRetries++
+    this.keyRetry = setTimeout(() => {
+      this.keyRetry = undefined
+      if (!this.settings()?.enabled || this.started) return
+      this.startHelper()
+        .then(() => this.changed())
+        .catch(() => this.changed())
+    }, wait)
+    this.keyRetry.unref?.()
+  }
+
+  private clearKeyRetry(): void {
+    if (this.keyRetry) clearTimeout(this.keyRetry)
+    this.keyRetry = undefined
   }
 
   /** Where this profile's helper is, and what the switch shows. */
@@ -2623,6 +2665,8 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   async stop(): Promise<void> {
+    this.clearKeyRetry()
+    this.keyRetries = 0
     await this.starting?.catch(() => undefined)
     if (this.started) this.started.ending = true
     await this.cloudflare.useOrigin(undefined)

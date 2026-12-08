@@ -151,6 +151,51 @@ export async function installLinuxSystemdStartup(
   }
 }
 
+/**
+ * Whether the installed user unit runs the service of `homeDir`: its `Environment=` names that home, as
+ * `buildSystemdUnitContent` writes it. `userHome` is where `systemctl --user` reads the unit from.
+ */
+export async function systemdUnitRunsHome(homeDir: string, userHome: string = os.homedir()): Promise<boolean> {
+  let text: string
+  try {
+    text = await fs.readFile(getSystemdUnitPath(userHome), 'utf8')
+  } catch {
+    return false
+  }
+  const want = path.posix.resolve(homeDir)
+  return text.split(/\r?\n/u).some((entry) => {
+    const line = entry.trim()
+    if (!line.startsWith('Environment=')) return false
+    const setting = unquoteSystemdWord(line.slice('Environment='.length))
+    return setting?.startsWith('MOUSSE_HOME=') === true && path.posix.resolve(setting.slice('MOUSSE_HOME='.length)) === want
+  })
+}
+
+/** One `Environment=` setting as `systemdWord` wrote it: as it is when plain, else unquoted and unescaped. */
+function unquoteSystemdWord(value: string): string | undefined {
+  if (!value.startsWith('"')) return /\s/u.test(value) ? undefined : value
+  if (value.length < 2 || !value.endsWith('"')) return undefined
+  return value.slice(1, -1).replace(/\\([\\"])/gu, '$1').replace(/%%/gu, '%')
+}
+
+/**
+ * Starts the user unit, as the desktop app does when no service runs and the unit runs its home: the service then
+ * starts the way it always does (the unit's environment, its restarts), and never as a second copy of the app's own
+ * beside the unit's. A unit that stopped after failing too often is let start again first. False when `systemctl`
+ * refused or is missing.
+ */
+export async function startLinuxSystemdService(
+  run: typeof runCommand = runCommand
+): Promise<{ ok: boolean; detail?: string }> {
+  try {
+    await run('systemctl', ['--user', 'reset-failed', SYSTEMD_SERVICE_NAME]).catch(() => undefined)
+    const result = await run('systemctl', ['--user', 'start', SYSTEMD_SERVICE_NAME])
+    return result.code === 0 ? { ok: true } : { ok: false, detail: result.stderr.trim() || `exit ${result.code}` }
+  } catch (error) {
+    return { ok: false, detail: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 export async function uninstallLinuxSystemdStartup(homeDir: string): Promise<void> {
   await assertSystemdAvailable()
 
