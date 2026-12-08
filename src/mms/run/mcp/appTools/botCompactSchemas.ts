@@ -90,7 +90,7 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
   },
   wake: {
     grantInvariant: true,
-    description: () => `Wake up later here: at a time (inMinutes or at), on a pull request (pr; on: merged, checks or review) or when a thread is done (thread). For "tell me when X happens" and looking again later yourself; remind is only a note to the owner. brief: what you'll do then. Nothing new then: end with just [SILENT]. ${lookUp('wake', 'thread wakes, hours or asks')}`,
+    description: () => `Wake up later here: at a time (inMinutes or at), on a pull request (pr; on: merged, checks or review) or when a thread is done (thread). For "tell me when X happens" and looking again later yourself; remind is only a note to the owner. brief: what you'll do then. A checks wake shows GitHub's rollup, which can miss required checks: read the head commit before acting. Nothing new then: end with just [SILENT]. ${lookUp('wake', 'thread wakes, hours or asks')}`,
     keep: {
       brief: 'What you will do then, as a note to yourself.',
       inMinutes: '',

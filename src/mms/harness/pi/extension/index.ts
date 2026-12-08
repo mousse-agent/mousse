@@ -17,7 +17,7 @@ import {
   registerBuiltInApiProviders
 } from '@earendil-works/pi-ai/compat'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
-import { builtinDefinition, isSlimBuiltin } from './slimBuiltins'
+import { builtinDefinition, builtinOptionsOf, isSlimBuiltin } from './slimBuiltins'
 import { createBashToolDefinition, createLocalBashOperations, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { guardProvider, guardStreams, isGuarded, type GuardObserver, type RequestGate } from './guard'
 import { BUDGET_EXHAUSTED, GATE_REFUSALS, GATE_UNAVAILABLE, REQUEST_REFUSED } from './messages'
@@ -468,7 +468,8 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
     for (const name of slim ? active : [...slimmed.keys()]) {
       if (!isSlimBuiltin(name) || (slimmed.get(name) ?? false) === slim) continue
       slimmed.set(name, slim)
-      pi.registerTool(builtinDefinition(name, process.cwd(), slim) as never)
+      // Built as Pi builds its own (`images.autoResize` for `read`), so a full turn after a compact one runs the same.
+      pi.registerTool(builtinDefinition(name, process.cwd(), slim, builtinOptionsOf(pi.getSettings())) as never)
     }
   }
 

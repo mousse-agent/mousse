@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AdapterHost } from '../../src/mms/harness/adapter'
@@ -49,7 +50,7 @@ const toolNames = (request: RecordedRequest) => (body(request).tools ?? []).map(
 const toolResults = (request: RecordedRequest) => body(request).messages.filter((message) => message.role === 'tool').map((message) => String(message.content))
 
 /** compact: the chat lane (wake is the chat's) on the compact prompt profile. */
-async function world(opts: { compact?: boolean; shell?: boolean } = {}) {
+async function world(opts: { compact?: boolean; shell?: boolean; files?: string } = {}) {
   fx = delegationFixture()
   const runId = (await fx.runningRun(THREAD)).runId
   const fake = fakeAppToolHost({ botRole: () => 'activation' } as Partial<AppToolHost>)
@@ -73,8 +74,10 @@ async function world(opts: { compact?: boolean; shell?: boolean } = {}) {
     nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 }, botTools: { ...JOB, ...(opts.compact ? { frontDesk: true, subagents: false, promptProfile: 'compact' as const } : {}) }
   })
   if (!compiled.ok) throw new Error(compiled.error.message)
+  // A files folder the bot's file tools may use (`BotAuthority.piFileCall`).
+  const permissions = opts.files ? { ...compiled.permissions, workspace: { ...(compiled.permissions.workspace ?? { roots: [], access: 'read' as const, scratch: botScratch }), files: opts.files } } : compiled.permissions
   const authority = createBotAuthority({
-    files: NO_FILE_SCOPE, activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
+    files: NO_FILE_SCOPE, activationId: 'act-1', role: 'activation', permissions, waiting: () => false,
     counters: new RunCounters(), time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null,
     catalogueOff: () => new Set(['automation'])
   })
@@ -95,6 +98,7 @@ async function world(opts: { compact?: boolean; shell?: boolean } = {}) {
   cleanups.push(() => new Promise<void>((done) => server.close(() => done())))
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`
 
+  const ledger: string[] = []
   const turn = async (steps: Step[]) => {
     turns.dropRun(runId)
     turns.register(appTurn({ threadId: THREAD, runId, turnToken: 'tt-bot', projectPath: project, bot: authority, approvals: 'never', piTools: true }))
@@ -106,13 +110,15 @@ async function world(opts: { compact?: boolean; shell?: boolean } = {}) {
       bot: authority,
       tools: {
         resolveAppCall: (name, args) => registry.resolveCall(name, args, { threadId: THREAD, runId }),
-        catalogueAnswer: (name, kind) => registry.catalogueAnswer(name, kind, { threadId: THREAD, runId })
+        catalogueAnswer: (name, kind) => registry.catalogueAnswer(name, kind, { threadId: THREAD, runId }),
+        // The run's tool ledger a bot's built-in call is recorded in before it runs.
+        toolLedger: { start: (call: { id: string }) => `row-${call.id}`, commit: (row: string) => ledger.push(`commit ${row}`), failed: (row: string) => ledger.push(`failed ${row}`) } as never
       }
     })
     const outcome = await engine.startTurn(h.input, h.sink, h.ctl, h.host).then((result) => ({ result }), (error: unknown) => ({ error }))
     return { ...outcome, requests: recorder.requests.slice(before), events: h.events }
   }
-  return { turn, registry, runId, wakes }
+  return { turn, registry, runId, wakes, ledger }
 }
 
 describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
@@ -188,9 +194,14 @@ describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
     expect(fullRead.description).toBe(createReadToolDefinition(process.cwd()).description)
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
     fx?.dispose()
-    const { turn } = await world({ compact: true, shell: true })
+    const filesFolder = join(tmpdir(), `mousse-slim-files-${process.pid}-${Date.now()}`)
+    mkdirSync(filesFolder, { recursive: true })
+    cleanups.push(() => rmSync(filesFolder, { recursive: true, force: true }))
+    const note = join(filesFolder, 'note.md')
+    writeFileSync(note, 'slim read works\n')
+    const { turn, ledger } = await world({ compact: true, shell: true, files: filesFolder })
     const { result, requests } = await turn([
-      { tool: { name: 'read', args: { path: '/nonexistent/mousse-slim-read.txt' } } },
+      { tool: { name: 'read', args: { path: note } } },
       { tool: { name: 'read', args: {} } },
       { text: 'done' }
     ] as Step[])
@@ -204,9 +215,10 @@ describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
     expect(tools.read).toBeDefined()
     expect(JSON.stringify(tools.read!.parameters).length).toBeLessThan(JSON.stringify(fullRead.parameters).length)
     const ran = (request: RecordedRequest) => toolResults(request).at(-1)!
-    // A well-formed call passed Pi's check and ran (or was judged by the gate); one missing its path failed Pi's check.
-    expect(ran(requests[1]!)).not.toMatch(/Validation failed/)
-    expect(ran(requests[2]!)).toMatch(/Validation failed|path/i)
+    // The slim registration read the authorized file; a call without path failed Pi's own check.
+    expect(ran(requests[1]!)).toContain('slim read works')
+    expect(ledger).toEqual([expect.stringMatching(/^commit row-/)])
+    expect(ran(requests[2]!)).toMatch(/^Validation failed for tool "read"/)
     for (const request of requests.slice(1)) expect(JSON.stringify(body(request).tools)).toBe(JSON.stringify(body(requests[0]!).tools))
   }, 180_000)
 })

@@ -49,9 +49,19 @@ export function withoutFieldDescriptions<T>(schema: T, top = true): T {
   return copy as T
 }
 
-/** Pi's own definition of a file tool for `cwd`, slim (`slim`) or as Pi declares it. */
-export function builtinDefinition(name: SlimBuiltin, cwd: string, slim: boolean) {
-  const definition = FACTORIES[name](cwd)
+/** What Pi builds its file tools with from its settings (`AgentSession`): `read` resizes images as `images.autoResize` says. */
+export interface BuiltinOptions {
+  autoResizeImages: boolean
+}
+
+/** The options Pi builds its file tools with, from its effective settings (`images.autoResize`, true by default). */
+export function builtinOptionsOf(settings: { images?: { autoResize?: boolean } } | undefined): BuiltinOptions {
+  return { autoResizeImages: settings?.images?.autoResize ?? true }
+}
+
+/** Pi's own definition of a file tool for `cwd`, with Pi's options, slim (`slim`) or as Pi declares it. */
+export function builtinDefinition(name: SlimBuiltin, cwd: string, slim: boolean, options: BuiltinOptions = { autoResizeImages: true }) {
+  const definition = name === 'read' ? createReadToolDefinition(cwd, { autoResizeImages: options.autoResizeImages }) : FACTORIES[name](cwd)
   if (!slim) return definition
   return { ...definition, description: SLIM_BUILTIN_DESCRIPTIONS[name], parameters: withoutFieldDescriptions(definition.parameters) }
 }
