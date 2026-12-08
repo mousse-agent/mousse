@@ -34,6 +34,8 @@ export interface ImageCodec {
   size(file: Blob): Promise<{ width: number; height: number } | null>
   /** The decoded image (an animated GIF's first frame), or null when it cannot be read. */
   decode(file: Blob): Promise<DecodedImage | null>
+  /** Whether the file is whole and decodes, so it can be sent byte for byte. */
+  verify(file: Blob): Promise<boolean>
 }
 
 export interface ImageFitLimits {
@@ -141,7 +143,9 @@ async function fitOne(file: File, budget: number, codec: ImageCodec, maxEdge: nu
   const name = file.name || 'image'
   if (isInlineImageMimeType(type) && base64Chars(file.size) <= budget) {
     const size = await codec.size(file).catch(() => null)
-    if (!size || Math.max(size.width, size.height) <= maxEdge) {
+    // A damaged file can have a whole header: it is checked before it goes as it is, and one that fails goes as a file.
+    if (size && Math.max(size.width, size.height) <= maxEdge) {
+      if (!(await codec.verify(file).catch(() => false))) return { fail: 'unreadable' }
       return { image: { name, mimeType: type, data: await blobToBase64(file) }, changed: false }
     }
   }
@@ -315,6 +319,13 @@ export function workerImageCodec(): ImageCodec {
           return encoded.blob
         },
         close: () => { if (worker) worker.postMessage({ op: 'close', key }) }
+      }
+    },
+    verify: async (file) => {
+      try {
+        return (await ask({ op: 'verify', blob: file })).ok
+      } catch {
+        return false
       }
     }
   }

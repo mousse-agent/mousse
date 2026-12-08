@@ -3,6 +3,8 @@
  * under the request's id until `close`; `encode` draws it at a size and writes it as a type.
  */
 
+import { imageStructureOk } from './imageIntegrity'
+
 const decoded = new Map<number, ImageBitmap>()
 const reply = (message: unknown): void => (self as unknown as Worker).postMessage(message)
 /** The long edge the see-through check samples at: enough to find a transparent area, cheap to read back. */
@@ -29,8 +31,16 @@ async function handleMessage(event: MessageEvent): Promise<void> {
   }
   const id = message.id!
   try {
-    if (message.op === 'decode') {
-      const bitmap = await createImageBitmap(message.blob!)
+    if (message.op === 'decode' || message.op === 'verify') {
+      const blob = message.blob!
+      // A decoder can draw a damaged file without an error: its structure is checked first.
+      if (!imageStructureOk(new Uint8Array(await blob.arrayBuffer()), blob.type)) throw new Error('Damaged image')
+      const bitmap = await createImageBitmap(blob)
+      if (message.op === 'verify') {
+        bitmap.close()
+        reply({ id, ok: true })
+        return
+      }
       decoded.set(id, bitmap)
       reply({ id, ok: true, width: bitmap.width, height: bitmap.height, hasAlpha: hasAlpha(bitmap) })
       return
