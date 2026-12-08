@@ -1809,11 +1809,15 @@ export class AcpSessions {
       shownText = visible
       input.onText(visible)
     }
+    // Where the reply of the prompt now running starts in `text`: each prompt's reply is read on its own
+    // (`acpVerificationReply`), so a steer's prompt that answers with the notice alone is never an earlier answer's quote.
+    let promptTextStart = 0
     const appendTextSeparator = (): void => {
       if (!text) return
       showText(true)
       input.onTextSeparator?.(text.length, '\n\n')
       text += '\n\n'
+      promptTextStart = text.length
     }
     let turnUsage: AcpTurnUsage | undefined
     interface TrackedTool {
@@ -2454,7 +2458,7 @@ export class AcpSessions {
           // agy also ends a prompt normally whose reply is its notice that Google asks to verify the account: never an
           // answer (a bot would post it as its reply), the verification error, with Google's link from agy's own record.
           const prompted = active
-          const verify = holdsNotice ? acpVerificationReply(text, label, this.options.usageLimitProvider, () => prompted.nativeError?.(prompted.sessionId!)) : undefined
+          const verify = holdsNotice ? acpVerificationReply(text.slice(promptTextStart), label, this.options.usageLimitProvider, () => prompted.nativeError?.(prompted.sessionId!)) : undefined
           if (verify) throw verify
         }
         // An answer: what was held back is its own words.
