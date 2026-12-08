@@ -1130,7 +1130,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // With "Group by status" on, the threads at work (Working or Waiting, their subagents' too) fold into a Working
   // section under the others, so the list leads with the threads that are free for a next task. A thread moves back
   // up, to its own place in the order, as soon as its work ends.
-  const feedByStatus = useAppStore((s) => s.threadFeedByStatus)
+  const feedByStatus = useAppStore((s) => s.threadFeedGroupByStatus)
   const groupByStatus = feedByStatus && !filterArchived
   // A thread being renamed stays in the section it was in, so its row (and the text typed into it) is not remounted.
   const heldRenameId = renaming?.type === 'thread' && !renaming.inNeedsMe ? renaming.id : null
@@ -2185,7 +2185,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       </div>
 
       {contentView !== 'chats' && (
-        <ThreadFilterBar view={contentView} projectId={filterProjectId} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} byStatus={feedByStatus} onByStatusChange={(on) => useAppStore.getState().setThreadFeedByStatus(on)} />
+        <ThreadFilterBar view={contentView} projectId={filterProjectId} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} byStatus={feedByStatus} onByStatusChange={(on) => useAppStore.getState().setThreadFeedGroupByStatus(on)} />
       )}
 
       <div ref={scrollRef} className="threads-sidebar-scroll" data-view={contentView} data-fill={footerHidden || undefined} data-more-below={moreBelow || undefined}>
