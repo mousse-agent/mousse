@@ -3,6 +3,7 @@ import type { BotFileAccessChange, BotFileAccessView } from '../../../shared/bot
 import type { BotForwardChange, BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
+import type { BotOutboxItem, BotOutboxOutcome } from '../../../shared/bots/personal/botOutbox'
 import { PageChecks } from '../pageChecks'
 import { qualifyId } from '../../../shared/threadRef'
 import { botScheduleProblem } from '../../scheduled/botJobs'
@@ -829,8 +830,19 @@ export class BotChatService {
    * `bots.botMessage.send` from another computer: a message from one of the owner's bots there to bot `botId` here
    * (`BotEngine.receiveBotMessage`), held to that computer's limit (`from`). Answered once the message is kept.
    */
-  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn; origin?: 'webhook' | 'bot' }): Promise<{ replayed?: true }> {
-    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from, ...(input.origin ? { origin: input.origin } : {}) })
+  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn; origin?: 'webhook' | 'bot'; replyChannel?: true }): Promise<{ replayed?: true }> {
+    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from, ...(input.origin ? { origin: input.origin } : {}), ...(input.replyChannel ? { replyChannel: true as const } : {}) })
+  }
+
+  /** `bots.botMessage.outbox` from another computer: what bot `botId` keeps waiting for it (`BotEngine.outboxFor`). */
+  async botOutbox(input: { botId: string; node: string }): Promise<{ items: BotOutboxItem[]; more?: true }> {
+    return this.engine.outboxFor(input.botId, input.node)
+  }
+
+  /** `bots.botMessage.outboxOutcome` from another computer: what became of one it pulled (`BotEngine.outboxOutcome`). */
+  async botOutboxOutcome(input: { botId: string; node: string; id: string; state: BotOutboxOutcome; name?: string }): Promise<{ ok: true }> {
+    this.engine.outboxOutcome(input)
+    return { ok: true }
   }
 
   /**
@@ -1147,6 +1159,8 @@ export class BotChatService {
       throw new BotEngineError('bot_journal_failed', 'I can\'t save my work. Free some disk space.')
     }
     turnTimingBotMark(input.botId, 'saved')
+    // A tag of a bot this computer can't list waits for the owner's other computers (`BotEngine.queueOwnerTags`).
+    if (!tap) this.engine.queueOwnerTags(input.botId, messageId, text)
     // The bubbles of the questions it answered or moved past show it, in every window.
     for (const question of touched) for (const row of this.store.messagesForQuestion(question.id)) if (row.author === 'bot') this.engine.chat.republish(row.id)
     const message = this.engine.chat.toMessage(this.store.message(messageId)!)

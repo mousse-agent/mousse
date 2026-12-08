@@ -2,6 +2,7 @@ import type { NodeId } from '../../../shared/net'
 import { ROUTED_INLINE_MAX_BYTES } from './RoutedClient'
 import { qualifyId } from '../../../shared/threadRef'
 import type { OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
+import { BOT_REPLY_CHANNEL_VERSION } from '../../../shared/bots/personal/botOutbox'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import {
   OtherComputerBotRefusal,
@@ -92,14 +93,17 @@ export function otherComputersBots(options: {
       // Whether that computer takes the origin. Not knowing is no answer: nothing goes, so a webhook chain's message
       // never goes without it. An older computer gets a message as before, but never one of a webhook chain.
       let takesWebhook: boolean
+      let takesReplies: boolean
       try {
-        takesWebhook = ((await options.version?.(node as NodeId, BOT_MESSAGE_METHOD)) ?? 1) >= BOT_MESSAGE_WEBHOOK_VERSION
+        const version = (await options.version?.(node as NodeId, BOT_MESSAGE_METHOD)) ?? 1
+        takesWebhook = version >= BOT_MESSAGE_WEBHOOK_VERSION
+        takesReplies = version >= BOT_REPLY_CHANNEL_VERSION
       } catch {
         throw new OtherComputerBotRefusal('not_delivered', `${computer} did not say which messages it takes, so nothing was sent to ${bot.name}. Tell your owner instead.`)
       }
       if (message.webhookRooted && !takesWebhook) throw outdated({ name: bot.name, computer })
       try {
-        const result = await options.callBot(node as NodeId, BOT_MESSAGE_METHOD, paramsOf(botId, message, takesWebhook), { write: true, idem: message.messageId, deadlineMs: SEND_DEADLINE_MS })
+        const result = await options.callBot(node as NodeId, BOT_MESSAGE_METHOD, paramsOf(botId, message, takesWebhook, takesReplies), { write: true, idem: message.messageId, deadlineMs: SEND_DEADLINE_MS })
         return (result as { replayed?: unknown } | undefined)?.replayed === true ? { replayed: true } : {}
       } catch (error) {
         throw await refusalOf(error, { node: node as NodeId, name: bot.name, computer }, options.offers)
@@ -138,14 +142,16 @@ function threadParamsOf(botId: string, message: OtherComputerThreadMessage): Rec
   return { botId, thread: { id: message.threadId, title: message.title.slice(0, 200) }, message: message.message, clientRequestId: message.messageId, ...(message.from?.length ? { from: [...message.from] } : {}) }
 }
 
-function paramsOf(botId: string, message: OtherComputerBotMessage, takesWebhook: boolean): Record<string, unknown> {
+function paramsOf(botId: string, message: OtherComputerBotMessage, takesWebhook: boolean, takesReplies = false): Record<string, unknown> {
   return {
     botId,
     from: { botId: message.from.botId, name: message.from.name, chain: message.from.chain },
     message: message.message,
     clientRequestId: message.messageId,
     ...(message.since ? { since: message.since } : {}),
-    ...(takesWebhook ? { webhookRooted: message.webhookRooted === true } : {})
+    ...(takesWebhook ? { webhookRooted: message.webhookRooted === true } : {}),
+    // An older computer refuses keys it does not know: it gets no reply channel, and its bots answer as before.
+    ...(takesReplies && message.replyChannel ? { replyChannel: true } : {})
   }
 }
 

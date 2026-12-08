@@ -152,6 +152,7 @@ import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { BOT_MESSAGE_KEY_PREFIX, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
+import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REPLY_WINDOW_MS, hasUnknownTag, outboxOutcomeText, outboxTextBytes, outboxRowText, taggedMessageInput, taggedRowText, tagsName, type BotOutboxItem, type BotOutboxOutcome } from '../../../shared/bots/personal/botOutbox'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
 import { MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeDeadline, wakeEventLabel, wakeFiredLabel, wakeInput, pendingWakeKey, SILENT_REPLY, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired, WATCHER_TAIL_CHARS, WATCH_REQUEST_HELD, WATCH_REQUEST_OTHER_COMMAND } from '../../../shared/bots/personal/wakes'
@@ -11457,6 +11458,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         void this.deliverRelayNews(sender.botId, from, mark.turn, Math.max(1, sender.chain) + 1, newsId, news).catch(failed)
         continue
       }
+      // A bot not shared with this computer refuses news; it is answered through the outbox instead (`botOutbox.ts`).
+      if (this.replyRights(row.botId).some((right) => right.messageId === mark.messageId) && !this.otherBots(row.botId).some((bot) => bot.botId === sender.botId)) continue
       const port = this.host.otherComputersBots?.()
       if (port?.news) void port.news(elsewhere.node, elsewhere.id, { from, messageId: mark.messageId, newsId, news }).catch(failed)
     }
@@ -11499,7 +11502,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     try {
       const read = typeof value === 'string' ? JSON.parse(value) as Partial<RelaySent> : undefined
       return read && typeof read.node === 'string' && typeof read.to === 'string'
-        ? { node: read.node, to: read.to, ...(typeof read.turn === 'string' ? { turn: read.turn } : {}), chain: typeof read.chain === 'number' ? read.chain : 1, state: read.state === 'accepted' || read.state === 'failed' ? read.state : 'sending', at: typeof read.at === 'string' ? read.at : '' }
+        ? { node: read.node, to: read.to, ...(typeof read.turn === 'string' ? { turn: read.turn } : {}), chain: typeof read.chain === 'number' ? read.chain : 1, state: read.state === 'accepted' || read.state === 'failed' ? read.state : 'sending', at: typeof read.at === 'string' ? read.at : '',
+          ...(read.reply && Array.isArray(read.reply.replies) ? { reply: { replies: read.reply.replies.filter((id): id is string => typeof id === 'string') } } : {}) }
         : undefined
     } catch {
       return undefined
@@ -11523,6 +11527,346 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     // The answer is the next step of the exchange the message was part of.
     return this.deliverRelayNews(input.botId, { botId: qualifyId(input.from.node, input.from.botId), name: input.from.name, ...(computer ? { computer } : {}) }, sent.turn, sent.chain + 1, input.newsId, input.news)
+  }
+
+  // -- Replies and tags across computers (`botOutbox.ts`) ------------------------------------------------------------
+  //
+  // A bot here answers a bot of another computer that is not shared with this one, or messages a bot its owner tagged by
+  // name, through this computer's outbox: the message waits here, the bots feed tells the other computer how many wait
+  // for it, and that computer pulls them (`outboxFor`) and says what became of each (`outboxOutcome`). This computer
+  // never calls it. On the other side, `receiveOutboxItem` takes what was pulled, checked against its own records.
+
+  /** The name this computer knows `node` by, or undefined. */
+  private computerNameOf(node: string): string | undefined {
+    try {
+      return this.host.otherComputersBots?.()?.computerName(node) ?? this.host.deviceName?.(node)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Whether bot `botId` takes part in messages with bots of computers it is not shared with (its switch). */
+  private channelOpen(botId: string): boolean {
+    return this.host.offerAccess?.open(botId) === true
+  }
+
+  /** Keeps a reply right for bot `botId`, dropping its rights past the reply window. */
+  private replyRight(botId: string, right: ReplyRight): void {
+    this.store.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'reply-right:*' AND COALESCE(json_extract(value, '$.at'), '') < ?", botId, new Date(this.now() - REPLY_WINDOW_MS).toISOString())
+    this.store.run('INSERT OR IGNORE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `${REPLY_RIGHT_KEY}${right.messageId}`, JSON.stringify(right))
+  }
+
+  /** Bot `botId`'s reply rights still within the reply window, newest first. */
+  private replyRights(botId: string): ReplyRight[] {
+    const since = this.now() - REPLY_WINDOW_MS
+    const rows = this.store.all("SELECT value FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'reply-right:*'", botId) as Array<{ value: unknown }>
+    return rows.flatMap((row): ReplyRight[] => {
+      try {
+        const read = JSON.parse(String(row.value)) as Partial<ReplyRight>
+        if (typeof read.messageId !== 'string' || typeof read.node !== 'string' || typeof read.botId !== 'string' || typeof read.name !== 'string' || typeof read.at !== 'string') return []
+        return Date.parse(read.at) >= since ? [read as ReplyRight] : []
+      } catch {
+        return []
+      }
+    }).sort((a, b) => b.at.localeCompare(a.at))
+  }
+
+  /** How many replies to message `messageId` bot `botId` sent or keeps waiting (refused ones aside). */
+  private repliesTo(botId: string, messageId: string): number {
+    return this.outboxEntries(botId).filter((entry) => entry.kind === 'reply' && entry.replyTo === messageId && entry.state !== 'refused').length
+  }
+
+  /**
+   * The bots of other computers bot `botId` may answer now though they are not listed: one per bot, by its newest
+   * message with replies left, how many, and until when.
+   */
+  private replyTargets(botId: string, spent = false): Array<{ id: string; name: string; computer?: string; right: ReplyRight; left: number; until: string }> {
+    if (!this.channelOpen(botId)) return []
+    const seen = new Set<string>()
+    const out: Array<{ id: string; name: string; computer?: string; right: ReplyRight; left: number; until: string }> = []
+    for (const right of this.replyRights(botId)) {
+      const id = qualifyId(right.node, right.botId)
+      if (seen.has(id)) continue
+      const left = MAX_REPLIES_PER_MESSAGE - this.repliesTo(botId, right.messageId)
+      if (left <= 0 && !spent) continue
+      seen.add(id)
+      const computer = this.computerNameOf(right.node)
+      out.push({ id, name: right.name, ...(computer ? { computer } : {}), right, left, until: new Date(Date.parse(right.at) + REPLY_WINDOW_MS).toISOString() })
+    }
+    return out
+  }
+
+  /**
+   * Who turn `from` of bot `botId` may message as `named` though no listed bot has that name: a bot whose message it may
+   * answer (`replyTargets`), else a name its owner tagged (`@Name`) in the message that started the turn. Never from a
+   * webhook's chain, nor while the bot's switch is off.
+   */
+  private channelOf(botId: string, from: string, named: string): { kind: 'reply'; id: string; name: string; computer?: string; right: ReplyRight } | { kind: 'tag'; id: string; name: string } | undefined {
+    if (!this.channelOpen(botId)) return undefined
+    const row = this.store.activation(from)
+    if (!row || row.botId !== botId || this.webhookRooted(row)) return undefined
+    // One whose replies are spent is still named, so the bot is told why nothing went (`queueOutbox`).
+    const reply = (this.replyTargets(botId).find((target) => botNamed({ botId: target.id, name: target.name, ...(target.computer ? { computer: target.computer } : {}) }, named)) ? this.replyTargets(botId) : this.replyTargets(botId, true)).find((target) => botNamed({ botId: target.id, name: target.name, ...(target.computer ? { computer: target.computer } : {}) }, named))
+    if (reply) return { kind: 'reply', id: reply.id, name: reply.name, ...(reply.computer ? { computer: reply.computer } : {}), right: reply.right }
+    const name = named.startsWith('tag:') ? named.slice('tag:'.length) : named
+    const owner = row.lane === 'chat' ? this.ownerMessageOf(from) : undefined
+    const text = owner ? this.store.message(owner)?.text : undefined
+    if (!text || !tagsName(text, name)) return undefined
+    return { kind: 'tag', id: `tag:${name.replace(/\s+/g, ' ').trim()}`, name: name.replace(/\s+/g, ' ').trim() }
+  }
+
+  private outboxEntry(botId: string, id: string): OutboxEntry | undefined {
+    const value = this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `${OUTBOX_KEY}${id}`)?.value
+    return typeof value === 'string' ? this.outboxEntryOf(value) : undefined
+  }
+
+  private outboxEntryOf(value: string): OutboxEntry | undefined {
+    try {
+      const read = JSON.parse(value) as Partial<OutboxEntry>
+      if (typeof read.id !== 'string' || (read.kind !== 'reply' && read.kind !== 'tag') || typeof read.text !== 'string' || typeof read.at !== 'string') return undefined
+      const state = read.state === 'delivered' || read.state === 'refused' || read.state === 'expired' ? read.state : 'waiting'
+      return {
+        id: read.id, kind: read.kind, toName: typeof read.toName === 'string' ? read.toName : '', text: read.text, at: read.at, state,
+        declined: Array.isArray(read.declined) ? read.declined.filter((node): node is string => typeof node === 'string') : [],
+        ...(typeof read.node === 'string' ? { node: read.node } : {}),
+        ...(typeof read.to === 'string' ? { to: read.to } : {}),
+        ...(typeof read.replyTo === 'string' ? { replyTo: read.replyTo } : {}),
+        ...(typeof read.seq === 'number' ? { seq: read.seq } : {})
+      }
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Every message bot `botId` keeps in its outbox, oldest first. */
+  private outboxEntries(botId: string): OutboxEntry[] {
+    const rows = this.store.all("SELECT value FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'bot-outbox:*'", botId) as Array<{ value: unknown }>
+    return rows.flatMap((row) => {
+      const entry = typeof row.value === 'string' ? this.outboxEntryOf(row.value) : undefined
+      return entry ? [entry] : []
+    }).sort((a, b) => a.at.localeCompare(b.at) || (a.seq ?? 0) - (b.seq ?? 0))
+  }
+
+  private writeOutbox(botId: string, given: OutboxEntry): void {
+    const entry = given.seq !== undefined ? given : { ...given, seq: Math.max(0, ...this.outboxEntries(botId).map((other) => other.seq ?? 0)) + 1 }
+    this.store.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `${OUTBOX_KEY}${entry.id}`, JSON.stringify(entry))
+  }
+
+  /** Whether a waiting message is still to be offered: within its wait. */
+  private outboxLive(entry: OutboxEntry): boolean {
+    return entry.state === 'waiting' && Date.parse(entry.at) + OUTBOX_WAIT_MS > this.now()
+  }
+
+  /** Whether computer `node` may pull `entry`: a reply only the computer it waits for; a tag any that did not decline it. */
+  private outboxFor_(entry: OutboxEntry, node: string): boolean {
+    return entry.kind === 'reply' ? entry.node === node : !entry.declined.includes(node)
+  }
+
+  /**
+   * Marks the messages of bot `botId` past their wait as expired, each with a line in its chat; drops what settled more
+   * than a day before.
+   */
+  private expireOutbox(botId: string): void {
+    const now = this.now()
+    for (const entry of this.outboxEntries(botId)) {
+      if (entry.state === 'waiting' && Date.parse(entry.at) + OUTBOX_WAIT_MS <= now) {
+        this.store.db.transaction(() => {
+          this.writeOutbox(botId, { ...entry, state: 'expired' })
+          // The owner's own tag that no computer took names no bot of theirs: it ends quietly, as it waited.
+          if (entry.kind === 'tag' && !entry.toName) return
+          const computer = entry.node ? this.computerNameOf(entry.node) : undefined
+          this.chat.post({ id: `bm_botout_${entry.id}_expired`, botId, author: 'bot', kind: 'notice', text: outboxOutcomeText({ state: 'expired', kind: entry.kind, ...(entry.toName ? { toName: entry.toName } : {}), ...(computer ? { computer } : {}) }), lane: 'chat' })
+        })
+      } else if (entry.state !== 'waiting' && Date.parse(entry.at) + 2 * OUTBOX_WAIT_MS <= now) {
+        this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `${OUTBOX_KEY}${entry.id}`)
+      }
+    }
+  }
+
+  /**
+   * Turn `row` of bot `botId` messages a bot it may reach only through the outbox (`channelOf`): the message waits here,
+   * shown in this bot's chat, until that bot's computer picks it up. Refused, in words for the bot: too long, the same
+   * words to the same bot within the hour, a message past its replies, or a full outbox.
+   */
+  private queueOutbox(botId: string, row: BotActivationRow, target: NonNullable<ReturnType<BotEngine['channelOf']>>, message: string, messageId: string): { to: string; queued: { computer?: string } } {
+    if (outboxTextBytes(message) > MAX_OUTBOX_TEXT_BYTES) throw new BotEngineError('invalid_params', `A message to ${target.name} through your computer is at most ${MAX_OUTBOX_TEXT_BYTES / 1024} KiB. Shorten it; nothing was sent.`)
+    this.expireOutbox(botId)
+    const entries = this.outboxEntries(botId)
+    const live = entries.filter((entry) => this.outboxLive(entry))
+    if (live.length >= MAX_OUTBOX_WAITING) throw new BotEngineError('queue_full', `${live.length} of your messages already wait for your owner's other computers to pick them up. Nothing was sent: tell your owner instead.`)
+    const node = target.kind === 'reply' ? target.right.node : undefined
+    const to = target.kind === 'reply' ? target.right.botId : undefined
+    const repeatSince = this.now() - BOT_MESSAGE_REPEAT_WINDOW_MS
+    const same = (entry: OutboxEntry) => entry.state !== 'refused' && Date.parse(entry.at) >= repeatSince && entry.text === message &&
+      (target.kind === 'reply' ? entry.kind === 'reply' && entry.node === node && entry.to === to : entry.kind === 'tag' && entry.toName.toLowerCase() === target.name.toLowerCase())
+    if (entries.some(same)) throw new BotEngineError('bot_message_loop', `You already sent ${target.name} this same message within the hour. Nothing was sent: that would be a loop. Tell your owner where things stand instead.`)
+    if (target.kind === 'reply' && this.repliesTo(botId, target.right.messageId) >= MAX_REPLIES_PER_MESSAGE)
+      throw new BotEngineError('invalid_params', `You already answered ${target.name}'s message ${MAX_REPLIES_PER_MESSAGE} times. Nothing was sent: ${target.name} can write again, or tell your owner.`)
+    const entry: OutboxEntry = {
+      id: messageId, kind: target.kind, toName: target.name, text: message, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [],
+      ...(target.kind === 'reply' ? { node, to, replyTo: target.right.messageId } : {})
+    }
+    const computer = target.kind === 'reply' ? target.computer : undefined
+    this.store.db.transaction(() => {
+      this.writeOutbox(botId, entry)
+      this.chat.post({ id: `bm_botout_${entry.id}`, botId, author: 'bot', kind: 'notice', text: outboxRowText({ kind: target.kind, toName: target.name, ...(computer ? { computer } : {}), text: message }), activationId: row.id, lane: 'chat' })
+    })
+    this.changed({ botId })
+    return { to: target.name, queued: computer ? { computer } : {} }
+  }
+
+  /**
+   * The owner's message `messageId` in bot `botId`'s chat tags a bot this computer can't list (`@Name`, `hasUnknownTag`):
+   * it waits quietly for a computer of theirs that has a bot of that name to pick it up; this chat says so only once one
+   * delivered it, so an `@word` that names no bot (a handle, a package) leaves nothing behind. Never fails the owner's
+   * message.
+   */
+  queueOwnerTags(botId: string, messageId: string, text: string): void {
+    try {
+      if (!text.includes('@') || !this.channelOpen(botId)) return
+      const known = [this.botName(botId) ?? '', ...this.otherBots(botId).map((bot) => bot.name)]
+      if (!hasUnknownTag(text, known)) return
+      const id = uuidFrom(`owner-tag:${botId}:${messageId}`)
+      if (this.outboxEntry(botId, id)) return
+      if (outboxTextBytes(text) > MAX_OUTBOX_TEXT_BYTES || this.outboxEntries(botId).filter((entry) => this.outboxLive(entry)).length >= MAX_OUTBOX_WAITING) return
+      this.writeOutbox(botId, { id, kind: 'tag', toName: '', text, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [] })
+      this.changed({ botId })
+    } catch (error) {
+      console.warn("an owner's tag could not be kept for other computers", { botId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  /** How many messages bot `botId` keeps waiting for computer `node` (its bots feed tells that computer). */
+  outboxWaiting(botId: string, node: string): number {
+    try {
+      if (!this.channelOpen(botId)) return 0
+      return this.outboxEntries(botId).filter((entry) => this.outboxLive(entry) && this.outboxFor_(entry, node)).length
+    } catch {
+      return 0
+    }
+  }
+
+  /**
+   * `bots.botMessage.outbox`: the messages bot `botId` keeps waiting for computer `node` (as the link authenticated it),
+   * oldest first, as many as fit one answer (`more`: pull again). None while the bot's switch is off.
+   */
+  outboxFor(botId: string, node: string): { items: BotOutboxItem[]; more?: true } {
+    const registry = this.store.registry(botId)
+    if (!registry || registry.deletedAt) throw new BotEngineError('bot_not_found', 'That bot is gone.')
+    if (!this.channelOpen(botId)) return { items: [] }
+    this.expireOutbox(botId)
+    const name = this.botName(botId) ?? 'Your bot'
+    const waiting = this.outboxEntries(botId).filter((entry) => this.outboxLive(entry) && this.outboxFor_(entry, node))
+    const items: BotOutboxItem[] = []
+    let bytes = 0
+    for (const entry of waiting) {
+      const item: BotOutboxItem = { id: entry.id, kind: entry.kind, from: { botId, name }, text: entry.text, at: entry.at, ...(entry.kind === 'reply' ? { replyTo: entry.replyTo!, to: entry.to! } : entry.toName ? { toName: entry.toName } : {}) }
+      const size = Buffer.byteLength(JSON.stringify(item), 'utf8')
+      if (items.length && bytes + size > 48 * 1024) return { items, more: true }
+      items.push(item)
+      bytes += size
+    }
+    return { items }
+  }
+
+  /**
+   * `bots.botMessage.outboxOutcome`: computer `node` says what became of message `id` it pulled from bot `botId`. Only
+   * a computer the message waited for counts. A tag one computer has no bot for waits for the others.
+   */
+  outboxOutcome(input: { botId: string; node: string; id: string; state: BotOutboxOutcome; name?: string }): void {
+    const entry = this.outboxEntry(input.botId, input.id)
+    if (!entry || !this.outboxFor_(entry, input.node)) throw new BotEngineError('bot_not_found', 'No such message waits for this computer.')
+    if (entry.state !== 'waiting') return
+    if (entry.kind === 'tag' && input.state !== 'delivered') {
+      this.writeOutbox(input.botId, { ...entry, declined: [...entry.declined, input.node] })
+      this.changed({ botId: input.botId })
+      return
+    }
+    const state = input.state === 'delivered' ? 'delivered' as const : 'refused' as const
+    const computer = this.computerNameOf(input.node)
+    const toName = entry.kind === 'tag' ? input.name : entry.toName
+    this.store.db.transaction(() => {
+      this.writeOutbox(input.botId, { ...entry, state, ...(entry.kind === 'tag' && input.name ? { toName: input.name } : {}) })
+      this.chat.post({ id: `bm_botout_${entry.id}_${state}`, botId: input.botId, author: 'bot', kind: 'notice', text: outboxOutcomeText({ state, kind: entry.kind, ...(toName ? { toName } : {}), ...(computer ? { computer } : {}) }), lane: 'chat' })
+    })
+    this.changed({ botId: input.botId })
+  }
+
+  /**
+   * A message pulled from bot `from` on computer `node` (`bots.botMessage.outbox`), checked against this computer's own
+   * records and delivered as outside text, never as the owner's words:
+   * - a reply only to a message a bot here sent that bot there (`relaySent` asked for replies), within the reply window,
+   *   at most `MAX_REPLIES_PER_MESSAGE` per message;
+   * - a tag to each bot here whose name it tags (`tagsName`); `not_here` when none has.
+   * Refused while the bot here is paused or its switch is off. The same message again is delivered once. Each starts a
+   * chat turn of its own, which no exchange limit holds (`chain` 1): the owner's switch is how it stops.
+   */
+  async receiveOutboxItem(input: { node: string; from: { botId: string; name: string }; item: BotOutboxItem }): Promise<{ state: BotOutboxOutcome; name?: string }> {
+    const { node, item } = input
+    const senderId = qualifyId(node, input.from.botId)
+    const computer = this.computerNameOf(node)
+    const fromName = input.from.name
+    const usable = (botId: string): boolean => {
+      const registry = this.store.registry(botId)
+      return Boolean(registry && !registry.deletedAt && !registry.pausedReason && this.channelOpen(botId))
+    }
+    const deliver = async (to: string, messageId: string, tagged: boolean, inTx?: () => void): Promise<void> => {
+      const key = botMessageKey(senderId, messageId)
+      if (this.store.activationByKey(key)) return
+      const activationId = newActivationId()
+      const sender: BotMessageSender = { botId: senderId, name: fromName, chain: 1 }
+      const where = computer ? { computer } : {}
+      const text = tagged ? taggedMessageInput({ fromName, ...where, text: item.text }) : botMessageInput({ fromName, message: item.text, limit: this.guardrails().botExchangeLimit, ...where })
+      const refused = this.store.db.transaction(() => {
+        const error = this.queueChatInTx(to, key, text, activationId, { limit: 'ask' }, { fromBot: sender })
+        if (error) return error
+        this.chat.post({ id: tagged ? `bm_bottag_${senderId.replace(/[^\w-]/g, '_')}_${messageId}` : botMessageRowId(senderId, messageId), botId: to, author: 'bot', kind: 'notice', external: true, text: tagged ? taggedRowText({ fromName, ...where, text: item.text }) : botMessageRowText(fromName, item.text), lane: 'chat' })
+        inTx?.()
+        return undefined
+      })
+      if (refused) throw refused
+      this.changed({ botId: to })
+      void this.startQueuedChat(to, activationId).catch((error: unknown) => this.chatError(to, error instanceof Error ? error.message : String(error)))
+    }
+    if (item.kind === 'reply') {
+      const to = item.to
+      const sent = to && item.replyTo ? this.relaySent(to, item.replyTo) : undefined
+      if (!to || !sent || !sent.reply || sent.state === 'failed' || sent.node !== node || sent.to !== input.from.botId) return { state: 'refused' }
+      if (sent.reply.replies.includes(item.id)) return { state: 'delivered' }
+      if (Date.parse(sent.at) + REPLY_WINDOW_MS <= this.now() || sent.reply.replies.length >= MAX_REPLIES_PER_MESSAGE || !usable(to)) return { state: 'refused' }
+      try {
+        await deliver(to, item.id, false, () => {
+          // Counted again inside the delivery's transaction, from the record as it is now.
+          const current = this.relaySent(to, item.replyTo!)
+          const counted = current?.reply?.replies ?? []
+          if (!current?.reply || counted.length >= MAX_REPLIES_PER_MESSAGE) throw new BotEngineError('invalid_params', 'No more replies to that message.')
+          this.relaySent(to, item.replyTo!, { ...current, reply: { replies: [...counted, item.id] } })
+        })
+      } catch {
+        return { state: 'refused' }
+      }
+      return { state: 'delivered' }
+    }
+    // The bot the sending bot addressed by name, or each bot whose name the owner's message tags.
+    const key = (name: string) => name.replace(/\s+/g, ' ').trim().toLowerCase()
+    const named = this.store.listRegistry().filter((row) => !row.deletedAt).flatMap((row) => {
+      const name = this.botName(row.botId)
+      if (!name) return []
+      return (item.toName !== undefined ? key(item.toName) === key(name) : tagsName(item.text, name)) ? [{ botId: row.botId, name }] : []
+    })
+    if (!named.length) return { state: 'not_here' }
+    const open = named.filter((bot) => usable(bot.botId))
+    if (!open.length) return { state: 'refused' }
+    const delivered: string[] = []
+    for (const bot of open) {
+      try {
+        await deliver(bot.botId, uuidFrom(`tag:${item.id}:${bot.botId}`), item.toName === undefined)
+        delivered.push(bot.name)
+      } catch {
+        // Another bot tagged may still take it.
+      }
+    }
+    return delivered.length ? { state: 'delivered', name: delivered.join(', ').slice(0, 100) } : { state: 'refused' }
   }
 
   /**
@@ -12660,14 +13004,29 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       show: (botId, activationId, card) => this.showCard(botId, activationId, card)
     },
     bots: {
-      list: (botId) => this.otherBots(botId).map((bot) => ({
-        botId: bot.botId,
-        name: bot.name,
-        does: bot.does,
-        ...(bot.paused ? { paused: true as const } : {}),
-        ...(bot.elsewhere ? { computer: bot.elsewhere.computer, ...(bot.elsewhere.offline ? { offline: true as const } : {}) } : {})
-      })),
+      list: (botId) => {
+        const listed = this.otherBots(botId)
+        // The bots of other computers whose messages it may still answer, though they are not shared with this one.
+        const replyOnly = botId ? this.replyTargets(botId).filter((target) => !listed.some((bot) => bot.botId === target.id)) : []
+        return [...listed.map((bot) => ({
+          botId: bot.botId,
+          name: bot.name,
+          does: bot.does,
+          ...(bot.paused ? { paused: true as const } : {}),
+          ...(bot.elsewhere ? { computer: bot.elsewhere.computer, ...(bot.elsewhere.offline ? { offline: true as const } : {}) } : {})
+        })), ...replyOnly.map((target) => ({
+          botId: target.id,
+          name: target.name,
+          does: 'Not shared with this computer: you may answer its message (text only).',
+          ...(target.computer ? { computer: target.computer } : {}),
+          replyOnly: { left: target.left, until: target.until }
+        }))]
+      },
       elsewhere: () => this.computersElsewhere(),
+      channel: (botId, from, named) => {
+        const found = this.channelOf(botId, from, named)
+        return found ? { botId: found.id, name: found.name } : undefined
+      },
       send: (botId, from, input) => this.sendBotMessage(botId, from, input),
       offer: (botId, from, input) => this.offerBotMessage(botId, from, input)
     },
@@ -14309,11 +14668,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * guard: a retry, under `bot_send` or `thread_send` to `bot:<name>`, sends and holds nothing more and counts against no
    * limit. One to another bot under that key is `client_request_id_conflict`.
    */
-  async sendBotMessage(botId: string, from: string, input: { to: string; message: string; requestKey?: string; handoff?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true; joined?: true }> {
+  async sendBotMessage(botId: string, from: string, input: { to: string; message: string; requestKey?: string; handoff?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true; joined?: true; queued?: { computer?: string } }> {
     const row = this.store.activation(from)
     if (!row || row.botId !== botId || !turnRightsOf(row).botSend) throw new BotEngineError('invalid_params', "Only your chat, your work and your scheduled runs message your owner's other bots. Say in your report what you would have told it.")
     if (row.status !== 'running') throw new BotEngineError('invalid_params', 'This turn has ended; nothing was sent.')
     const messageId = input.requestKey ? requestedMessageId(`bot:${botId}:thread:${row.threadId ?? from}`, input.requestKey) : randomUUID()
+    const waiting = input.requestKey ? this.outboxEntry(botId, messageId) : undefined
+    if (waiting && waiting.text !== input.message.trim())
+      throw new BotEngineError('client_request_id_conflict', `This clientRequestId already sent ${waiting.toName || 'another bot'} a different message. Nothing more was sent: use a new clientRequestId for a new message.`)
+    if (waiting) return { to: waiting.toName, replayed: true, queued: waiting.node ? { computer: this.computerNameOf(waiting.node) ?? 'its computer' } : {} }
     const replayed = input.requestKey ? this.replayedBotMessage(botId, messageId, input.to, input.message.trim()) : undefined
     if (replayed) {
       // A handoff replays only the handoff it made: a key that sent a plain message never reads as having handed an ask.
@@ -14329,6 +14692,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const named = input.to.replace(/\s+/g, ' ').trim()
     const matches = others.filter((bot) => botNamed({ ...bot, computer: bot.elsewhere?.computer }, named))
     if (!matches.length) {
+      // A bot whose message this one may answer, or one the owner tagged by name: it waits here for its computer to pick
+      // it up (`botOutbox.ts`).
+      const channel = this.channelOf(botId, from, named)
+      if (channel) return this.queueOutbox(botId, row, channel, message, messageId)
       // Their other computers whose bots can't be messaged now say why, so a bot left out there is never just missing.
       const why = this.computersElsewhere().map((c) => ` ${c.note}`).join('')
       throw new BotEngineError('bot_not_found', others.length
@@ -14442,14 +14809,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!port) throw new BotEngineError('computer_offline', `${target.computer} can't be reached from here now. Nothing was sent: tell your owner instead.`)
     // Kept before it goes, so news from that bot there is taken however soon it comes (`receiveRelayNews`); then marked
     // with how the send went, so a send refused or cut off takes no news.
-    const sent: RelaySent = { node: target.node, to: target.botId, ...(turn ? { turn } : {}), chain: message.from.chain, state: 'sending', at: new Date(this.now()).toISOString() }
+    // That bot may answer through its own computer's outbox (`botOutbox.ts`), even when this bot is not shared with that
+    // computer: only while this bot's switch lets messages from other computers' bots in, and never for a webhook's chain.
+    const replies = !message.webhookRooted && this.host.offerAccess?.open(botId) === true
+    const sent: RelaySent = { node: target.node, to: target.botId, ...(turn ? { turn } : {}), chain: message.from.chain, state: 'sending', at: new Date(this.now()).toISOString(), ...(replies ? { reply: { replies: [] } } : {}) }
     this.relaySent(botId, message.messageId, sent)
     try {
-      const done = await port.send(target.node, target.botId, message)
-      this.relaySent(botId, message.messageId, { ...sent, state: 'accepted' })
+      const done = await port.send(target.node, target.botId, { ...message, ...(replies ? { replyChannel: true as const } : {}) })
+      // Read again: a reply may have been counted while the send was on its way.
+      this.relaySent(botId, message.messageId, { ...(this.relaySent(botId, message.messageId) ?? sent), state: 'accepted' })
       return done
     } catch (error) {
-      this.relaySent(botId, message.messageId, { ...sent, state: 'failed' })
+      // A send with replies counted already arrived, whatever its answer said.
+      const now = this.relaySent(botId, message.messageId) ?? sent
+      this.relaySent(botId, message.messageId, now.reply?.replies.length ? { ...now, state: 'accepted' } : { ...now, state: 'failed' })
       if (error instanceof OtherComputerBotRefusal) throw new BotEngineError(error.code, error.message)
       throw error
     }
@@ -14577,7 +14950,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * message came from (`origin`, sent from version 2 on): an older one can't say a webhook's chain sent it, so its
    * messages stay information, as before. `origin: 'webhook'`: the turn is held as that chain is, and is not the owner's.
    */
-  async receiveBotMessage(input: { botId: string; from: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; device: BotOwnerTurn; origin?: 'webhook' | 'bot' }): Promise<{ replayed?: true }> {
+  async receiveBotMessage(input: { botId: string; from: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; device: BotOwnerTurn; origin?: 'webhook' | 'bot'; replyChannel?: true }): Promise<{ replayed?: true }> {
     const registry = this.store.registry(input.botId)
     if (!registry) throw new BotEngineError('bot_not_found', 'This bot is gone.')
     const senderId = qualifyId(input.from.node, input.from.botId)
@@ -14598,7 +14971,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const activationId = newActivationId()
     const webhookRooted = input.origin === 'webhook'
     const ownerBot = input.origin === 'bot' && this.pairedNow(input.botId, input.from.node) ? {} : undefined
-    const refused = this.store.db.transaction(() => this.deliverBotMessageInTx(senderId, input.botId, sender, message, activationId, input.messageId, { device: input.device, ...(computer ? { computer } : {}), ...(webhookRooted ? { webhookRooted: true as const } : {}), ...(ownerBot ? { ownerBot } : {}) }))
+    const refused = this.store.db.transaction(() => {
+      const error = this.deliverBotMessageInTx(senderId, input.botId, sender, message, activationId, input.messageId, { device: input.device, ...(computer ? { computer } : {}), ...(webhookRooted ? { webhookRooted: true as const } : {}), ...(ownerBot ? { ownerBot } : {}) })
+      // The sender may be answered through this computer's outbox, for a while (`botOutbox.ts`); never a webhook's chain.
+      if (!error && input.replyChannel && !webhookRooted) this.replyRight(input.botId, { messageId: input.messageId, node: input.from.node, botId: input.from.botId, name: input.from.name, at: new Date(this.now()).toISOString() })
+      return error
+    })
     if (refused) throw new BotEngineError(refused.code, `${name} can't take messages now. Nothing was sent: tell your owner instead.`)
     this.changed({ botId: input.botId })
     // The sending computer waits for the message to be kept, not for the turn it starts.
@@ -16236,7 +16614,30 @@ const NEWS_DEPTH = 16
 const RELAY_SENT_KEPT_MS = 30 * 24 * HOUR_MS
 
 /** A message sent to a bot of another computer, as `relaySent` keeps it. */
-interface RelaySent { node: string; to: string; turn?: string; chain: number; state: 'sending' | 'accepted' | 'failed'; at: string }
+/** `reply`: the bot it went to may answer through its computer's outbox (`botOutbox.ts`); `replies`, those taken. */
+interface RelaySent { node: string; to: string; turn?: string; chain: number; state: 'sending' | 'accepted' | 'failed'; at: string; reply?: { replies: string[] } }
+/** A message from a bot of another computer that this bot may answer through this computer's outbox (`botOutbox.ts`). */
+interface ReplyRight { messageId: string; node: string; botId: string; name: string; at: string }
+/** A message this bot keeps waiting for another computer to pull (`botOutbox.ts`), in `bot_memory_state`. */
+interface OutboxEntry {
+  id: string
+  kind: 'reply' | 'tag'
+  /** `reply`: the computer it waits for, the bot there, and the message it answers. */
+  node?: string
+  to?: string
+  replyTo?: string
+  /** Who it is for, as the sending bot named it (a tag the owner wrote: empty). */
+  toName: string
+  text: string
+  at: string
+  state: 'waiting' | 'delivered' | 'refused' | 'expired'
+  /** `tag`: the computers that said they have no such bot. */
+  declined: string[]
+  /** Its place among the bot's messages: they go in the order they were written. */
+  seq?: number
+}
+const OUTBOX_KEY = 'bot-outbox:'
+const REPLY_RIGHT_KEY = 'reply-right:'
 
 /** A UUID fixed by `seed`: the same news of a bot's message is one message, however often it is sent. */
 function uuidFrom(seed: string): string {

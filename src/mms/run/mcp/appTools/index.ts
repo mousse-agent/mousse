@@ -155,6 +155,11 @@ function threadAddresses(host: AppToolHost, engine: RunEngine, bots: (() => BotA
       }
       const activation = deps?.host.activationOf(callerThreadId)
       return activation ? deps?.host.bots?.list(activation.botId).map(({ botId, name, computer }) => ({ botId, name, ...(computer ? { computer } : {}) })) ?? [] : []
+    },
+    botByChannel: (callerThreadId, name) => {
+      const deps = bots?.()
+      const activation = deps?.host.activationOf(callerThreadId)
+      return activation ? deps?.host.bots?.channel?.(activation.botId, activation.activationId, name) : undefined
     }
   }
   return {

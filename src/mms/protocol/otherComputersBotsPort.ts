@@ -37,6 +37,11 @@ export interface OtherComputerBotMessage {
    * (`bots.botMessage.send` version 2); an older one gets the message without it, as before.
    */
   webhookRooted?: true
+  /**
+   * The bot it goes to may answer through its own computer's outbox, even when the sender is not shared with that
+   * computer (`botOutbox.ts`). Sent only to a computer that takes it (`bots.botMessage.send` version 3).
+   */
+  replyChannel?: true
 }
 
 /** News for the bot of another computer that sent a bot here a message (`bots.botMessage.news` there). */

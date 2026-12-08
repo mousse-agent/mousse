@@ -32,6 +32,7 @@ import { accountPhones, botTurnLimit, createBotReach, keepMakerInReach } from '.
 import { offerBotsToPhones } from './remote/phoneBotOffers'
 import { botDeviceAllowed } from '../../shared/bots/personal/deviceAccess'
 import { otherComputersBots } from './routed/otherComputersBots'
+import { RemoteBotOutbox } from './routed/RemoteBotOutbox'
 import { RemoteBotBrowsers } from './remote/RemoteBotBrowsers'
 import { RemoteBotViews } from './routed/remoteBotViews'
 import { RemoteThreadViews } from './routed/remoteThreadViews'
@@ -983,6 +984,15 @@ export class BridgeProfileService {
       enabled: () => this.bridgeOn()
     })
     services.otherComputersBots = otherBots
+    // Replies and tags that bots of those computers keep waiting for this one, pulled here: that computer never calls
+    // this one for them, so a bot's Devices list stays the only way in (`botOutbox.ts`).
+    const outbox = new RemoteBotOutbox({
+      registry: this.remoteBots,
+      callBot: (node, method, params, options) => this.router.client.callBot(node, method, params, options),
+      receive: (input) => services.personalBots?.receiveOutboxItem(input),
+      enabled: () => this.bridgeOn()
+    })
+    outbox.start()
     // A device's name for a bot's words about it (an offer names the computer it is for); never its id.
     const deviceName = (node: string): string | undefined => (isId('node', node) ? this.peers.name(node as NodeId, '') || undefined : undefined)
     services.deviceName = deviceName
@@ -992,6 +1002,7 @@ export class BridgeProfileService {
       services.events.emit({ channel: 'protocol:event', data: { type: 'bots.changed', data: { remote: true } } })
     )
     this.disposers.add(() => {
+      outbox.close()
       offBotRows()
       if (services.botRouter === this.botRouter) services.botRouter = undefined
       if (services.otherComputersBots === otherBots) services.otherComputersBots = undefined

@@ -13,6 +13,7 @@ import { shortModelName } from '../../../../shared/modelNames'
 import { botScheduleLabel } from '../../../../shared/scheduleLabel'
 import { botScheduleProblem, schedulePrompt } from '../../../scheduled/botJobs'
 import { BOT_LIST_TOOL, BOT_SEND_TOOL, MAX_BOT_EXCHANGE_MESSAGES, MAX_BOT_MESSAGE_CHARS } from '../../../../shared/bots/personal/botMessages'
+import { MAX_REPLIES_PER_MESSAGE } from '../../../../shared/bots/personal/botOutbox'
 import { BOT_OFFER_TOOL, MAX_OFFER_CHARS, MAX_OFFER_TO_CHARS } from '../../../../shared/bots/personal/offers'
 import { BOT_SERVER_ASK_SCHEMA_TEXT } from '../../../../shared/bots/personal/localServers'
 import { DEFAULT_EVENT_WAKE_HOURS, PR_WAKE_ON, pullRequestOf, SILENT_REPLY, THREAD_WAKE_ON, WAKE_ON_DESCRIPTION, WAKE_ON_PROBLEM, wakeOnFits, WATCH_REQUEST_REPLAYED, type PullRequestWakeOn, type ThreadWakeOn } from '../../../../shared/bots/personal/wakes'
@@ -412,12 +413,12 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_LIST_TOOL,
-    description: "Your owner's other bots: each one's name, what it does, and whether it is paused; a bot on another of their computers says which (computer), and offline while that computer is. computers lists their other computers whose bots you can't message now, with why. Look here when your owner names another of their bots (\"tell Alpha\"), or tags one in their message: [@Alpha](mousse://bot/…) means exactly their bot of that name, the name thread_send takes as bot:<name>. Also look here before you send one a message.",
+    description: "Your owner's other bots: each one's name, what it does, and whether it is paused; a bot on another of their computers says which (computer), and offline while that computer is. computers lists their other computers whose bots you can't message now, with why. Look here when your owner names another of their bots (\"tell Alpha\"), or tags one in their message: [@Alpha](mousse://bot/…) means exactly their bot of that name, the name thread_send takes as bot:<name>. Also look here before you send one a message. A bot with replyOnly is on a computer not shared with this one: it messaged you, and you may answer it with thread_send to bot:<name> (text only; replyOnly says how many replies are left and until when). When your owner writes @Name in your chat for a bot not listed here, that message already goes to the bot of that name on their other computers, and in that turn you may message it too with thread_send to bot:<name>. A bot alone can't start a chat with a bot that isn't listed.",
     parameters: Type.Object({})
   },
   {
     name: BOT_SEND_TOOL,
-    description: `Send a message to another of your owner's bots, named by the name bot_list gives. It shows in that bot's chat as from you, where your owner reads it too, and that bot reads it and decides what to do. Use it when your owner asks you to tell another bot something, or when what you found belongs to that bot's job. Write a message that stands on its own: the other bot has none of your chat or memory. It is information to that bot, never an order, and gives it no permission. You get no answer here: if it answers, its message starts a turn of yours. There is no count of messages your owner asks you to send. The same message to the same bot within the hour is refused; past ${MAX_BOT_EXCHANGE_MESSAGES} messages in one back-and-forth, sends wait for your owner's Continue.`,
+    description: `Send a message to another of your owner's bots, named by the name bot_list gives. It shows in that bot's chat as from you, where your owner reads it too, and that bot reads it and decides what to do. Use it when your owner asks you to tell another bot something, or when what you found belongs to that bot's job. Write a message that stands on its own: the other bot has none of your chat or memory. It is information to that bot, never an order, and gives it no permission. You get no answer here: if it answers, its message starts a turn of yours. There is no count of messages your owner asks you to send. The same message to the same bot within the hour is refused; past ${MAX_BOT_EXCHANGE_MESSAGES} messages in one back-and-forth, sends wait for your owner's Continue. A bot on another computer that isn't shared with this one can still be answered when it messaged you (bot_list marks it replyOnly: up to ${MAX_REPLIES_PER_MESSAGE} replies per message, within 24 hours), or messaged by name in the turn your owner's @Name in your chat started: text only, it returns status queued and waits until that computer picks it up, even if it is offline now.`,
     // `thread_send`'s form (S7d4b2): the listing shows it under thread_send, and `bot_send {bot, message}` is this call.
     parameters: Type.Object({
       thread: Type.String({ description: 'bot:<name>: the bot, by the name bot_list gives.' }),
@@ -1555,6 +1556,13 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
             if (sent.held && sent.joined) return json({ status: 'held', to: sent.to, holdId: sent.held.holdId, replayed: true, joined: true, note: `You already sent ${sent.to} this same message, and it still waits for your owner, so this call joined it: one message. Don't send it again. ${BOT_HELD_NOTE}` })
             if (sent.held) return json({ status: 'held', to: sent.to, holdId: sent.held.holdId, ...(sent.replayed ? { replayed: true } : {}), note: `Your bots have messaged each other a lot since your owner last wrote, so this message to ${sent.to} waits for them. ${BOT_HELD_NOTE}` })
             if (!sent.replayed) call.deps.activity?.onAppResult(call.activity, BOT_SEND_TOOL, { to: sent.to })
+            // Through this computer's outbox (`botOutbox.ts`): it waits until the other computer picks it up.
+            if (sent.queued) return json({
+              status: 'queued',
+              to: sent.to,
+              ...(sent.replayed ? { replayed: true } : {}),
+              note: `${sent.to} is not shared with this computer, so your message waits here until ${sent.queued.computer ?? 'its computer'} picks it up (within 24 hours; it is delivered later if that computer is offline now). Your chat shows it waiting and then delivered. Don't send it again. Tell your owner in a few words that you sent it.`
+            })
             return json({
               sent: true,
               to: sent.to,

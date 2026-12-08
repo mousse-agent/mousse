@@ -56,6 +56,8 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.chat.send': { botId, text: 'Hi', clientRequestId: `send-${botId}` },
     'bots.botMessage.send': { botId, from: { botId: 'bot-0123456789ac', name: 'Loki', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' },
     'bots.botMessage.news': { botId, from: { botId: 'bot-0123456789ac', name: 'Loki' }, messageId: '00000000-0000-4000-8000-000000000000', clientRequestId: '00000000-0000-4000-8000-000000000002', state: 'done', text: 'Done.' },
+    'bots.botMessage.outbox': { botId },
+    'bots.botMessage.outboxOutcome': { botId, id: '00000000-0000-4000-8000-000000000000', state: 'delivered', clientRequestId: '00000000-0000-4000-8000-000000000003' },
     'bots.threadMessage.send': { botId, thread: { id: 'thread-1', title: 'Desk' }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000001' },
     'bots.chat.stop': { botId },
     'bots.work.stop': { botId, workId: WORK },

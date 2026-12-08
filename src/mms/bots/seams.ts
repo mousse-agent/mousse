@@ -217,7 +217,13 @@ export interface BotToolHost {
      * `botId`: what an address (`bot:<name>`) records, so a retry reaches the same bot after a rename; never shown to a
      * bot. A bot of another computer (`computer`) is named by its qualified id, and is `offline` while that computer is.
      */
-    list(botId: string): Array<{ botId: string; name: string; does: string; paused?: true; computer?: string; offline?: true }>
+    list(botId: string): Array<{ botId: string; name: string; does: string; paused?: true; computer?: string; offline?: true; replyOnly?: { left: number; until: string } }>
+    /**
+     * A bot `named` that turn `from` of bot `botId` may message though it is not listed: one whose message it may still
+     * answer (`replyOnly` in `list`), or one its owner tagged by name (`@Name`) in the message that started the turn,
+     * which a computer of theirs that has it picks up (`botOutbox.ts`). Absent, or undefined: none.
+     */
+    channel?(botId: string, from: string, named: string): { botId: string; name: string } | undefined
     /** The owner's other computers whose bots can't be messaged now, and why (`bot_list`). Absent: none are known. */
     elsewhere?(): Array<{ computer: string; status: OtherComputerBotsStatus; note: string }>
     /**
@@ -225,7 +231,7 @@ export interface BotToolHost {
      * id. `requestKey`: the call's key; a send under a key the sender used before returns what that one did
      * (`replayed`), whether it was delivered or held, and sends nothing.
      */
-    send(botId: string, from: string, input: { to: string; message: string; requestKey?: string; handoff?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true; joined?: true }>
+    send(botId: string, from: string, input: { to: string; message: string; requestKey?: string; handoff?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true; joined?: true; queued?: { computer?: string } }>
     /**
      * `bot_offer` (issue #2490): the chat turn `from`, started by the owner's message from another computer, offers a
      * message for a bot there, kept in this bot's chat for the owner to send from that computer. `computer`: its name.
