@@ -203,10 +203,13 @@ describe.skipIf(!chrome.ok)('atomic action execution', () => {
     expect(opened.ok, JSON.stringify(opened.error)).toBe(true)
     const payload = opened.result as { session: BrowserSessionRecord; observation: BrowserObservation }
     const going = named(payload.observation, 'Going soon')
-    // Removed 200 ms after Start is pressed, so the ref above is taken while the button is surely there.
+    // Removed 2.5 s after Start is pressed: the wait below starts, and is seen pending, while the button is still there.
     const started = await broker.call(workerRequest('profile_gone', 'act', actParams(payload.session, payload.observation, { type: 'click', target: { kind: 'ref', ref: named(payload.observation, 'Start removal').ref } }, 'gone_start')))
     expect(started.ok, JSON.stringify(started.error)).toBe(true)
-    const waited = await broker.call(workerRequest('profile_gone', 'wait', { sessionId: payload.session.id, observationId: payload.observation.observationId, condition: { type: 'element', ref: going.ref, state: 'hidden' }, timeoutMs: 5_000 }))
+    const waiting = broker.call(workerRequest('profile_gone', 'wait', { sessionId: payload.session.id, observationId: payload.observation.observationId, condition: { type: 'element', ref: going.ref, state: 'hidden' }, timeoutMs: 10_000 }))
+    const early = await Promise.race([waiting.then(() => 'settled'), new Promise((resolve) => setTimeout(() => resolve('pending'), 700))])
+    expect(early).toBe('pending')
+    const waited = await waiting
     expect(waited.ok, JSON.stringify(waited.error)).toBe(true)
     // Passed only once the button was gone, not because the ref was new.
     expect((waited.result as BrowserObservation).elements.some((element) => element.name === 'Going soon')).toBe(false)

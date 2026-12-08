@@ -682,6 +682,53 @@ describe('attached session fencing and parity with the managed browser', () => {
     await backend.shutdown()
   })
 
+  it('refuses the points of a screenshot written while the page changed route, and keeps its refs', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    const pair = registerPair(registry)
+    pair.page.screenshotSize = { width: 1280, height: 720 }
+    const root = makeAttachedTempRoot()
+    ownedRoots.push(root)
+    const real = createFilesystemArtifactPort(root)
+    let hold: { entered: () => void; release: Promise<void> } | undefined
+    const artifacts = {
+      ...real,
+      async write(input: Parameters<typeof real.write>[0]) {
+        if (hold) { hold.entered(); await hold.release }
+        return real.write(input)
+      }
+    }
+    const backend = new ElectronAttachedBrowserBackend({ registry, policy: createLoopbackAttachedPolicy(), journal: memoryJournal(), artifacts })
+    const opened = await openSession(backend)
+    const point = { x: 50, y: 52 } // on Save
+
+    let release!: () => void
+    let entered!: () => void
+    const writing = new Promise<void>((resolve) => { entered = resolve })
+    hold = { entered, release: new Promise<void>((resolve) => { release = resolve }) }
+    const observing = backend.call(req('observe', { sessionId: opened.session.id, includeScreenshot: true }))
+    await writing
+    pair.page.url = 'http://127.0.0.1:1/page.html#other-view'
+    pair.guest.navigateInPage(pair.page.url)
+    hold = undefined
+    release()
+    const raced = (await observing).result as BrowserObservation
+    expect(raced.warnings).toContain('route-changed-during-screenshot')
+    const byPoint = await backend.call(actReq(opened, raced, { type: 'click', target: { kind: 'image-point', point } }))
+    expect(byPoint.error?.code).toBe('stale_observation')
+    expect(pair.page.result).toBe('idle')
+    const byRef = await backend.call(actReq(opened, raced, { type: 'click', target: { kind: 'ref', ref: raced.elements.find((el) => el.name === 'Save')!.ref } }))
+    expect(byRef.ok, JSON.stringify(byRef.error)).toBe(true)
+
+    // A capture with no route change in between keeps its points.
+    pair.page.result = 'idle'
+    const plain = (await backend.call(req('observe', { sessionId: opened.session.id, includeScreenshot: true }))).result as BrowserObservation
+    expect(plain.warnings).not.toContain('route-changed-during-screenshot')
+    const clicked = await backend.call(actReq(opened, plain, { type: 'click', target: { kind: 'image-point', point } }))
+    expect(clicked.ok, JSON.stringify(clicked.error)).toBe(true)
+    expect(pair.page.result).toContain('saved:')
+    await backend.shutdown()
+  })
+
   it('refuses a key press made for the previous document', async () => {
     const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
     const pair = registerPair(registry)

@@ -158,6 +158,8 @@ interface TabState {
   frameId: string
   /** The last full navigation that replaced the document, and which signal reported it first (`invalidateDocument`). */
   lastNavigation?: { url: string; source: 'cdp' | 'guest'; at: number }
+  /** Counts the tab's navigations, hash routes included: a screenshot taken across one has no known geometry. */
+  routeSeq: number
 }
 
 /** A full navigation reported by one signal is the same one the other reports within this time. */
@@ -550,6 +552,7 @@ export class AttachedPageSession {
       } else {
         const clip = params.clip && typeof params.clip === 'object' ? params.clip as { x: number; y: number; width: number; height: number } : undefined
         let captured
+        const routeAtCapture = state.routeSeq
         const cdp = this.requireCdp(tab)
         // The scroll is read again as the picture is taken: a page that moved since it was read is pictured where it is now.
         const before = await readViewportScroll(cdp, ATTACHED_CDP_SESSION).catch(() => undefined)
@@ -578,6 +581,11 @@ export class AttachedPageSession {
             displayName: 'screenshot.png'
           })
           screenshot = { artifactId: written.artifactId, ...captured.screenshot }
+          // The page changed route while the picture was taken or written: it may show the old view, so its points are refused.
+          if (state.routeSeq !== routeAtCapture) {
+            captureScroll = undefined
+            warnings.push('route-changed-during-screenshot')
+          }
         }
       }
     }
@@ -1036,7 +1044,8 @@ export class AttachedPageSession {
         title: guest.guest.getTitle(),
         documentId: 'doc_' + randomUUID(),
         loaderId: '',
-        frameId: ''
+        frameId: '',
+        routeSeq: 0
       }
     }
     this.tabs.set(tab.state.publicId, tab)
@@ -1129,6 +1138,7 @@ export class AttachedPageSession {
     transport.on('Page.frameNavigated', (params) => this.handleFrameNavigated(tab, params))
     tab.stopNav = tab.guest.guest.onNavigated((url, inPage) => {
       tab.state.url = sanitizeUrl(url)
+      tab.state.routeSeq += 1
       // A hash or history change keeps the document, its refs, and the step running in it.
       if (inPage) {
         // Another view of the same document: refs stay, but an old screenshot's points may now land on other controls.
