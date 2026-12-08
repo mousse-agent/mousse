@@ -60,12 +60,22 @@ const RULES: ReadonlyArray<{ rule: string; phrase: string; lane?: 'chat' | 'run'
   { rule: 'quick-call budget', phrase: '15 seconds per call, 45 per turn', lane: 'chat' },
   { rule: 'chat work ends the turn, as thread_create says', phrase: 'thread_create (kind "subagent") with the facts you have, the owner\'s constraints and what the answer needs; it ends your turn', lane: 'chat' },
   { rule: 'notes to running work', phrase: 'thread_send intent "note" with its runId', lane: 'chat' },
-  { rule: 'a question is never a permission (chat)', phrase: 'A question never asks for a permission.', lane: 'chat' },
+  { rule: 'a question is never a permission (chat)', phrase: 'A question never asks for a permission;', lane: 'chat' },
   { rule: 'unattended chat turns are silent by default', phrase: 'A turn your owner didn\'t start (reply="if-needed") ends with exactly [SILENT] unless they must act or decide.', lane: 'chat' },
   { rule: 'a run reports once', phrase: 'end with your report, your only message to your owner', lane: 'run' },
   { rule: 'self-started work is silent by default', phrase: "Work you started yourself (a wake-up, a notice, another bot's message) ends with exactly [SILENT]", lane: 'run' },
   { rule: 'a run waits with work_wait', phrase: 'use work_wait and end your turn', lane: 'run' },
-  { rule: 'a question is never a permission (run)', phrase: 'a "yes" never grants a permission', lane: 'run' }
+  { rule: 'a question is never a permission (run)', phrase: 'a "yes" never grants a permission', lane: 'run' },
+  { rule: 'permission before hand-off', phrase: 'If the work needs a permission marked No, ask with permission_ask first and hand the work off only after the owner answers.', lane: 'chat' },
+  { rule: 'question after a pending permission', phrase: 'if you asked for a permission in this message, ask your question after the owner has answered it', lane: 'chat' },
+  { rule: 'closing items', phrase: 'close it only when done (merged or shipped; built or handed off is not done) or dropped' },
+  { rule: 'no sign-ins of its own', phrase: "You can't sign in to accounts yourself (that's what MCP servers are for); never ask your owner to sign in for you." },
+  { rule: 'pictures without make_image', phrase: 'Without make_image, say they can pick an image model in About → Runs on.' },
+  { rule: 'new results in the files folder', phrase: 'Keep new results in your files folder.' },
+  { rule: 'working folder emptied', phrase: 'Your working folder is emptied after each run.' },
+  { rule: 'groups without a permission need no asking', phrase: 'Groups that name no permission need no asking; ask only for what is marked No.' },
+  { rule: 'a run started by hand ends with its report', phrase: 'a run started by hand instead ends with its report and where it left off', lane: 'run' },
+  { rule: 'ask for nothing needless', phrase: "Ask for nothing you can't do without.", lane: 'run' }
 ]
 
 /** Each tool the compact turn does not declare, the words that send a bot to it, and the group those words name. */
@@ -142,6 +152,19 @@ describe('a power switched off is never offered or named', () => {
   })
 })
 
+describe('a project job goes to a thread in that project', () => {
+  const LINE = 'A job in one of your owner\'s projects goes to a thread there: thread_create kind "thread" with its projectId from thread_list.'
+  it.each([
+    ['chat, threads allowed', 'chat', EVERYTHING, undefined, true],
+    ['chat, no threads', 'chat', starter, undefined, false],
+    ['chat, threads switched off', 'chat', EVERYTHING, { threads: true }, false],
+    ['run, threads allowed', 'run', EVERYTHING, undefined, false]
+  ] as const)('%s', (_name, lane, grant, off, said) => {
+    const text = compact(lane, { ...botAllowedOf(grant), ...(off ? { off } : {}) })
+    expect(text.includes(LINE)).toBe(said)
+  })
+})
+
 describe('an owner\'s edit and the full profile', () => {
   it('an owner\'s edit of the chat text stands in for the compact base and chat text, with the generated parts kept', () => {
     const edited = 'Be brief. Always answer in French.'
@@ -200,13 +223,19 @@ describe('on the engine', () => {
     return { botId, packs }
   }
 
-  it.each(['compact', 'full'] as const)('on the %s profile, a wake-up\'s turn gets the whole if-needed rule in its preamble only when compact; an owner\'s turn never', async (profile) => {
+  // An owner's edit of the chat text stands as they wrote it: no Mousse rule is added to its preamble either.
+  it.each(['compact', 'full', 'compact, edited'] as const)('on the %s profile, a wake-up\'s turn gets the whole if-needed rule in its preamble only when compact and not edited; an owner\'s turn never', async (kind) => {
+    const profile = kind === 'full' ? 'full' : 'compact'
+    const edited = kind === 'compact, edited'
     const { botId, packs } = await setUp(profile)
     const fx = f!
+    if (edited) await fx.bots.service.systemInstructionsSet(botId, 'Be brief. Always answer in French.')
     await fx.bots.service.chatSend({ botId, text: 'Check the deploy in 20 minutes', clientRequestId: 'm1' })
     const own = fx.store.laneActivations(botId, 'chat', ['running'])[0]!
     const owner = await start(fx, own.id)
-    expect(owner.prepared.instructions!.startsWith(profile === 'compact' ? BOT_BASE_COMPACT : 'Your name is Pip.')).toBe(true)
+    expect(owner.prepared.instructions!.startsWith(edited ? 'Be brief.' : profile === 'compact' ? BOT_BASE_COMPACT : 'Your name is Pip.')).toBe(true)
+    // A compact turn's file guidance keeps the folder rules in fewer words.
+    if (profile === 'compact') for (const phrase of ['ask for the smallest folder that covers it', 'Never ask your owner to attach, copy or move a file for you.', "If they say no, don't ask again until they write."]) expect(owner.prepared.instructions).toContain(phrase)
     expect(owner.prepared.preamble ?? '').not.toContain(BOT_IF_NEEDED_RULE)
     expect(packs.at(-1)).toEqual(profile === 'compact' ? { compact: true } : {})
     const set = await fx.bots.tools.wakes!.add(botId, own.id, { brief: 'Check whether the deploy finished.', dueAt: new Date(fx.clock.now + 20 * MIN).toISOString() })
@@ -217,7 +246,7 @@ describe('on the engine', () => {
     const row = fx.store.listActivations(botId).find((entry) => entry.idempotencyKey === `wake:${set.wakeId}`)!
     const woke = await start(fx, row.id)
     expect(woke.prepared.prompt).toContain('reply="if-needed"')
-    if (profile === 'compact') expect(woke.prepared.preamble).toContain(BOT_IF_NEEDED_RULE)
+    if (profile === 'compact' && !edited) expect(woke.prepared.preamble).toContain(BOT_IF_NEEDED_RULE)
     else expect(woke.prepared.preamble ?? '').not.toContain(BOT_IF_NEEDED_RULE)
     // The system text is the same as the owner's turn: the turn's start changes only its preamble.
     expect(woke.prepared.instructions).toBe(owner.prepared.instructions)

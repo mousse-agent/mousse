@@ -340,11 +340,15 @@ describe('when the epoch ends (chatEpochEnd)', () => {
   const atSetting = () => contextBudget({ contextWindow: 200_000, context: on })
   // Auto on a 1M-token model: no fixed mark of its own folds a bot's chat early.
   const auto = () => contextBudget({ contextWindow: 1_000_000, context: { compactionEnabled: true, compactionTokens: 'model-max' } })
-  const rows: Array<[string, { epoch?: BotChatEpoch; selection?: typeof SEL; turns?: BotTurnUsageRow[]; digest?: BotChatDigestState; budget?: () => BotContextBudget }, BotChatEpochVerdict]> = [
+  const rows: Array<[string, { epoch?: BotChatEpoch; selection?: typeof SEL; turns?: BotTurnUsageRow[]; digest?: BotChatDigestState; budget?: () => BotContextBudget; compact?: boolean }, BotChatEpochVerdict]> = [
     ['no epoch yet', { epoch: undefined }, 'none'],
     ['an ended one', { epoch: { ...epoch, ended: 'failed' } }, 'failed'],
     ['another model', { selection: { ...SEL, model: 'claude-sonnet' } }, 'model'],
     ['another entry', { selection: { ...SEL, instanceId: 'codex' } }, 'model'],
+    // The prompt profile changed: the base's memory protocol (short or whole) must be the new profile's.
+    ['a full epoch, now compact', { compact: true }, 'model'],
+    ['a compact epoch, now full', { epoch: { ...epoch, compact: true }, compact: false }, 'model'],
+    ['a compact epoch, still compact', { epoch: { ...epoch, compact: true }, compact: true }, undefined],
     ['a runtime compaction', { turns: [usage(20_000), usage(30_000, 1)] }, 'compacted'],
     ['below the fold point', { turns: [usage(20_000), usage(P - 1)] }, undefined],
     ['at the fold point', { turns: [usage(20_000), usage(P)] }, 'full'],
@@ -362,7 +366,8 @@ describe('when the epoch ends (chatEpochEnd)', () => {
       selection: input.selection ?? SEL,
       turns: input.turns ?? [],
       budget: input.budget ?? atSetting,
-      ...(input.digest ? { digest: input.digest } : {})
+      ...(input.digest ? { digest: input.digest } : {}),
+      ...(input.compact !== undefined ? { compact: input.compact } : {})
     })).toBe(expected)
   })
 

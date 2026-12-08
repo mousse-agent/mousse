@@ -3,7 +3,7 @@
  * text. The claim: a compact turn declares only `BOT_COMPACT_CORE_TOOLS`, slim, in under 8,500 characters on each lane,
  * and the same bytes whatever the bot's grant (a starter bot, or one holding every power), so a grant change never
  * changes its declared tools; every tool a bot can hold is still a declared tool or in a catalogue group, on either
- * profile; its system text stays under 6,500 characters, and with the tools and the memory protocol under 15,500 in the
+ * profile; its system text stays under 7,400 characters, and with the tools and the memory protocol under 15,500 in the
  * chat and 16,500 in a run; two bots on one model share their tools and the static start of their system text.
  *
  * Inputs: the lane (chat, run) × the grant (starter, every power) × the profile (full, compact) × the bot (its name,
@@ -24,7 +24,9 @@ import { delegationFixture, type DelegationFixture } from '../run/delegationFixt
 const THREAD = 'bot-local'
 const CEILING = 8_500
 /** The compact system text's ceiling, and a turn's first request's: system text, declared tools and memory protocol. */
-const SYSTEM_CEILING = 6_500
+// The plan's 6,500 was met first; restoring rules a safety review found missing (project threads, permission before
+// hand-off, sign-ins, closing items, files, manual runs) brought the chat lane to about 7,345. Rules are not dropped to fit.
+const SYSTEM_CEILING = 7_400
 const TURN_ONE_CEILING = { chat: 15_500, run: 16_500 } as const
 
 const fixtures: DelegationFixture[] = []
@@ -73,7 +75,7 @@ function system(lane: 'chat' | 'run', grant: typeof starter, bot = { name: 'Pip'
   const files = `${bot.home}/.mousse/profiles/p/bots/files/bot-1`
   return botInstructions({
     name: bot.name, description: bot.description, filesFolder: files, homeFolder: bot.home, lane, profile: 'compact',
-    fileAccess: `Your files folder is ${files}. On this computer, you can also read ${bot.home}/Documents. Your commands reach only your files folder and working folder.\nFor another folder, call permission_ask with its full path and the access you need. Never ask your owner to attach, copy or move a file for you.`,
+    fileAccess: `Your files folder is ${files}. On this computer, you can also read ${bot.home}/Documents. Your commands reach only your files folder and working folder.\nFor another folder, call permission_ask with its full path and the access you need; ask for the smallest folder that covers it. Never ask your owner to attach, copy or move a file for you. If they say no, don't ask again until they write.`,
     identity: 'You look like a teal bot with a cap. get_profile has the rest about you.',
     allowed: { ...botAllowedOf(grant), sandboxLine: '- Commands run in a sandbox, without the network.' }
   })

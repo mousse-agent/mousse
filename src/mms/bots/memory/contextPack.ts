@@ -902,6 +902,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       startedAt: new Date(store.now()).toISOString(),
       instanceId: input.selection.instanceId,
       model: input.selection.model,
+      ...(input.compact ? { compact: true as const } : {}),
       deliveredSeq: store.lastSeq(botId),
       botMessageHistory: true,
       windowStart,

@@ -3327,7 +3327,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private epochEnd(row: BotActivationRow, selection: { instanceId: string; model: string }, epoch: BotChatEpoch | undefined, digest: BotChatDigestState): BotChatEpochVerdict {
     const settings = this.host.settings?.get()
     return chatEpochEnd({
-      epoch, selection, digest,
+      epoch, selection, digest, compact: this.compactPack(row),
       turns: epoch ? this.store.turnUsageOfContext(row.botId, 'chat', epoch.id) : [],
       budget: (last) => contextBudget({ contextWindow: last?.contextWindow ?? null, ...(settings ? { context: settings.context } : {}) })
     })
@@ -4142,8 +4142,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       'If your reply fully resolves the owner request, end it with [ASK_COMPLETE] on its own line. Leave that line out if work remains or you need anything further from the owner.'
     ])}` : this.promptNow(row, dispatch)
     const prompt = input.startsWith('/') ? ` ${input}` : input
-    // A compact chat's system text keeps one line on turns its owner did not start: such a turn gets the whole rule here.
-    const ifNeeded = profile === 'compact' && row.lane === 'chat' && IF_NEEDED_BLOCK.test(prompt) ? BOT_IF_NEEDED_TURN_NOTE : undefined
+    // A compact chat's system text keeps one line on turns its owner did not start: such a turn gets the whole rule here,
+    // unless the owner edited the chat text, which then stands as they wrote it.
+    const ifNeeded = profile === 'compact' && row.lane === 'chat' && IF_NEEDED_BLOCK.test(prompt) && !this.wordsNow(definition).systemText?.chat ? BOT_IF_NEEDED_TURN_NOTE : undefined
     const preamble = [pack, readOnlyThreads, ifNeeded, spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n') || undefined
     // What the turn costs and carries, kept with the dispatch (`bot_turn_usage`): measurements only.
     const meter = startTurnMeter({
@@ -5276,7 +5277,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A compact turn (`BotPromptProfile`): the same facts and the same folder rule, in fewer words.
     if (profile === 'compact') return [
       `Your files folder is ${this.filesFolder(botId)}.${also ? ` On ${computer}, you can also ${also}.` : ''} Your commands ${commands}.`,
-      'For another folder, call permission_ask with its full path and the access you need. Never ask your owner to attach, copy or move a file for you.'
+      'For another folder, call permission_ask with its full path and the access you need; ask for the smallest folder that covers it. Never ask your owner to attach, copy or move a file for you. If they say no, don\'t ask again until they write.'
     ].join('\n')
     return [
       `Your files folder is ${this.filesFolder(botId)}.${also ? ` On ${computer}, you can also ${also}.` : ''} Keep new results in your files folder unless your owner asks for another place.`,
