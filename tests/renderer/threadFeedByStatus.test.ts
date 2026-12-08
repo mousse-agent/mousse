@@ -41,7 +41,7 @@ function preload(): unknown {
   })
 }
 
-const appKeys = ['projects', 'threads', 'threadActivity', 'threadFeedOrder', 'activeThreadId', 'threadsSidebarView', 'sidebarMode', 'threadFeedByStatus', 'threadFeedWorkingOpen'] as const
+const appKeys = ['projects', 'threads', 'threadActivity', 'threadFeedOrder', 'activeThreadId', 'threadsSidebarView', 'sidebarMode', 'threadFeedGroupByStatus', 'threadFeedWorkingOpen'] as const
 const appInitial = useAppStore.getInitialState()
 const appOriginal = Object.fromEntries(appKeys.map((key) => [key, appInitial[key]]))
 
@@ -86,7 +86,7 @@ async function show(options: { view?: 'projects' | 'threads'; byStatus?: boolean
     activeThreadId: null,
     threadsSidebarView: options.view ?? 'threads',
     sidebarMode: 'projects',
-    threadFeedByStatus: options.byStatus ?? false,
+    threadFeedGroupByStatus: options.byStatus ?? false,
     threadFeedWorkingOpen: false
   })
   act(() => root.render(createElement(ThreadsSidebar)))
@@ -103,18 +103,22 @@ const working = () => host.querySelector<HTMLElement>('section.threads-sidebar-w
 const workingToggle = () => working()!.querySelector<HTMLButtonElement>('.threads-sidebar-heading-toggle')!
 
 describe('Group by status', () => {
+  it('is on by default', () => {
+    expect(appInitial.threadFeedGroupByStatus).toBe(true)
+  })
+
   it('is offered by a right-click on the swap button in the list, and turns on and off from there', async () => {
     await show()
     expect(working()).toBeNull()
     rightClick(swap())
     expect(groupItem()?.getAttribute('aria-checked')).toBe('false')
     act(() => groupItem()!.click())
-    expect(useAppStore.getState().threadFeedByStatus).toBe(true)
+    expect(useAppStore.getState().threadFeedGroupByStatus).toBe(true)
     expect(groupItem()).toBeUndefined()
     rightClick(swap())
     expect(groupItem()?.getAttribute('aria-checked')).toBe('true')
     act(() => groupItem()!.click())
-    expect(useAppStore.getState().threadFeedByStatus).toBe(false)
+    expect(useAppStore.getState().threadFeedGroupByStatus).toBe(false)
   })
 
   it('is not offered in the Projects tree', async () => {
@@ -166,6 +170,17 @@ describe('Group by status', () => {
     })
     act(() => useAppStore.setState({ threadActivity: { ...activity, build: 'completed' } }))
     expect(input()?.value).toBe('Build the installer')
+  })
+
+  it('keeps the open thread in the list while it starts work, and folds it away once another thread is opened', async () => {
+    await show({ byStatus: true })
+    act(() => useAppStore.setState({ activeThreadId: 'fix' }))
+    act(() => useAppStore.setState({ threadActivity: { ...activity, fix: 'processing' } }))
+    expect(titles(feedList())).toEqual(['Fix', 'Docs'])
+    expect(workingToggle().textContent).toBe('Working · 3')
+    act(() => useAppStore.setState({ activeThreadId: 'docs' }))
+    expect(titles(feedList())).toEqual(['Docs'])
+    expect(workingToggle().textContent).toBe('Working · 4')
   })
 
   it('shows no Working section when nothing works, and lists every thread as before while it is off', async () => {

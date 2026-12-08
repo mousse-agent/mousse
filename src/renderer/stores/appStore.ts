@@ -478,8 +478,8 @@ export interface AppState {
   threadFeedOrder: string[]
   setThreadFeedOrder: (ids: string[]) => void
   /** The Threads tab's "Group by status": working threads fold into a Working section under the others. */
-  threadFeedByStatus: boolean
-  setThreadFeedByStatus: (on: boolean) => void
+  threadFeedGroupByStatus: boolean
+  setThreadFeedGroupByStatus: (on: boolean) => void
   /** Whether that Working section is open; it starts closed. */
   threadFeedWorkingOpen: boolean
   setThreadFeedWorkingOpen: (open: boolean) => void
@@ -921,7 +921,7 @@ const personalWorkspaceKeys = [
   'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'chatMode',
   'openedSurfaceKinds', 'viewedPullRequest', 'sideCardCollapsed', 'chatsSidebarCollapsed',
   'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
-  'threadFeedByStatus', 'threadFeedWorkingOpen',
+  'threadFeedGroupByStatus', 'threadFeedWorkingOpen',
   'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'lastNewThreadNode', 'newThreadPicks', 'newProjectParent'
 ] as const
 let profileActivated = false
@@ -1013,7 +1013,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
     threadsSidebarView: 'projects' as SidebarTab,
     lastThreadListView: 'projects' as ThreadListTab,
     threadFeedOrder: [] as string[],
-    threadFeedByStatus: false,
+    threadFeedGroupByStatus: true,
     threadFeedWorkingOpen: false,
     sidebarAnimations: true,
     newChatAnimations: true,
@@ -1045,6 +1045,8 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
       const raw = window.localStorage.getItem(`mousse-profile-${profileId}-workspace`)
       if (raw) {
         const { panelThreadId, ...saved } = JSON.parse(raw)
+        // Saved as off for every profile before grouping by status became the default, so it is not read back.
+        delete saved.threadFeedByStatus
         const panels = saved.panelByThread as Record<string, SavedThreadPanel> | undefined
         if (typeof panelThreadId === 'string') {
           saved.panelByThread = {
@@ -1067,7 +1069,7 @@ function personalWorkspaceOf(profileId: string, threadId: string | null = null) 
         next = sanitizeSavedWorkspace({ ...next, ...saved })
       }
       if (!Array.isArray(next.threadFeedOrder)) next.threadFeedOrder = []
-      if (typeof next.threadFeedByStatus !== 'boolean') next.threadFeedByStatus = false
+      if (typeof next.threadFeedGroupByStatus !== 'boolean') next.threadFeedGroupByStatus = true
       if (typeof next.threadFeedWorkingOpen !== 'boolean') next.threadFeedWorkingOpen = false
       if (typeof next.lastNewThreadProjectId !== 'string') next.lastNewThreadProjectId = null
       if (typeof next.lastNewThreadNode !== 'string') next.lastNewThreadNode = null
@@ -1305,8 +1307,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   lastThreadListView: 'projects',
   threadFeedOrder: [],
   setThreadFeedOrder: (threadFeedOrder) => set({ threadFeedOrder }),
-  threadFeedByStatus: false,
-  setThreadFeedByStatus: (threadFeedByStatus) => set({ threadFeedByStatus }),
+  threadFeedGroupByStatus: true,
+  setThreadFeedGroupByStatus: (threadFeedGroupByStatus) => set({ threadFeedGroupByStatus }),
   threadFeedWorkingOpen: false,
   setThreadFeedWorkingOpen: (threadFeedWorkingOpen) => set({ threadFeedWorkingOpen }),
   sidebarAnimations: true,

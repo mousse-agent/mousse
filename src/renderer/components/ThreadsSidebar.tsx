@@ -1130,10 +1130,13 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // With "Group by status" on, the threads at work (Working or Waiting, their subagents' too) fold into a Working
   // section under the others, so the list leads with the threads that are free for a next task. A thread moves back
   // up, to its own place in the order, as soon as its work ends.
-  const feedByStatus = useAppStore((s) => s.threadFeedByStatus)
+  const feedByStatus = useAppStore((s) => s.threadFeedGroupByStatus)
   const groupByStatus = feedByStatus && !filterArchived
   // A thread being renamed stays in the section it was in, so its row (and the text typed into it) is not remounted.
   const heldRenameId = renaming?.type === 'thread' && !renaming.inNeedsMe ? renaming.id : null
+  // The open thread stays in its section too: a send from it does not fold it away into a closed Working section.
+  // It moves once another thread is opened.
+  const heldOpenId = openSubagentParentId ?? activeThreadId
   const lastWorkingIds = useRef<ReadonlySet<string>>(new Set())
   const { feedRows, workingRows } = useMemo(() => {
     const waiting = new Set(showNeedsMe ? needsMe.map((thread) => thread.id) : [])
@@ -1152,11 +1155,12 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     for (const thread of listed) {
       const activity = rolledUp[thread.id] ?? threadActivity[thread.id]
       const shown = activity === 'awaiting_input' && supervisedWaits.has(thread.id) ? 'processing' : activity
-      const atWork = thread.id === heldRenameId ? lastWorkingIds.current.has(thread.id) : threadAttention(shown) === 'working'
+      const held = thread.id === heldRenameId || thread.id === heldOpenId
+      const atWork = held ? lastWorkingIds.current.has(thread.id) : threadAttention(shown) === 'working'
       ;(atWork ? working : idle).push(thread)
     }
     return { feedRows: withUnsentChats(idle, unsentChats), workingRows: working }
-  }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats, groupByStatus, rolledUpActivity, threadActivity, supervisedWaits, threads, heldRenameId])
+  }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats, groupByStatus, rolledUpActivity, threadActivity, supervisedWaits, threads, heldRenameId, heldOpenId])
   useEffect(() => {
     lastWorkingIds.current = new Set(workingRows.map((thread) => thread.id))
   }, [workingRows])
@@ -2185,7 +2189,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       </div>
 
       {contentView !== 'chats' && (
-        <ThreadFilterBar view={contentView} projectId={filterProjectId} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} byStatus={feedByStatus} onByStatusChange={(on) => useAppStore.getState().setThreadFeedByStatus(on)} />
+        <ThreadFilterBar view={contentView} projectId={filterProjectId} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} byStatus={feedByStatus} onByStatusChange={(on) => useAppStore.getState().setThreadFeedGroupByStatus(on)} />
       )}
 
       <div ref={scrollRef} className="threads-sidebar-scroll" data-view={contentView} data-fill={footerHidden || undefined} data-more-below={moreBelow || undefined}>

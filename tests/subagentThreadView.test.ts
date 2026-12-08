@@ -17,7 +17,7 @@ const subagentOf = (parentThreadId: string, rootThreadId = parentThreadId): Thre
 
 type Patch = Partial<ReturnType<typeof useAppStore.getState>>
 const initial = useAppStore.getInitialState()
-const keys = ['threads', 'activeThreadId', 'threadActivity', 'subagentsByParent', 'threadsSidebarView'] as const
+const keys = ['threads', 'activeThreadId', 'threadActivity', 'subagentsByParent', 'threadsSidebarView', 'threadFeedGroupByStatus'] as const
 const original = Object.fromEntries(keys.map((key) => [key, initial[key]])) as Patch
 
 /** Server rendering reads the store's initial state, so patch both it and the live state. */
@@ -71,9 +71,10 @@ describe('SubagentParentBar', () => {
 })
 
 describe('ThreadsSidebar with subagents', () => {
-  // The Threads view lists every shown thread as a card (its cards render only while it shows).
+  // The Threads view lists every shown thread as a card (its cards render only while it shows), ungrouped so a
+  // working parent is not folded into the closed Working section.
   const render = () => {
-    setStore({ threadsSidebarView: 'threads' })
+    setStore({ threadsSidebarView: 'threads', threadFeedGroupByStatus: false })
     return renderToStaticMarkup(createElement(ThreadsSidebar))
   }
   const cardTitles = (html: string) => [...html.matchAll(/threads-sidebar-card-title">([^<]*)</g)].map((match) => match[1])
