@@ -1315,16 +1315,10 @@ html[data-frosted-composer='true'] .chat:not(.chat--empty) .an-message-list > di
   padding-bottom: calc(var(--chat-composer-stack, 160px) + 12px);
 }
 
-/* Full strength up to the composer; gone by its bottom edge, so nothing shows in the gap below it. */
+/* Full strength down to the bottom of the pane: the text shows in the gap below the composer too, so it reads as
+   passing underneath the glass rather than stopping at its edge. Only the top keeps its fade. */
 html[data-frosted-composer='true'] .chat:not(.chat--empty) .an-message-list {
-  --transcript-mask: linear-gradient(
-    to bottom,
-    transparent 0,
-    #000 28px,
-    #000 max(28px, calc(100% - var(--chat-composer-gap) - 16px)),
-    transparent max(28px, calc(100% - var(--chat-composer-gap))),
-    transparent 100%
-  );
+  --transcript-mask: linear-gradient(to bottom, transparent 0, #000 28px, #000 100%);
 }
 
 /* On the new-thread page there is no transcript: the glass frosts the glow behind the composer. */
