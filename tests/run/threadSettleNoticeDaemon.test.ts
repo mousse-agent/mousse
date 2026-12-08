@@ -598,6 +598,27 @@ describe('the settle notice: an agent that sends with notify is told when the wo
     expect(prompts.find((p) => p.includes('without notify'))).not.toContain(AGENT_MESSAGE_NOTIFY_HINT)
   })
 
+  it('tells a thread started by thread_create with notify, in its first message, that its final reply goes back', async () => {
+    const prompts = new Map<string, string>()
+    const w = world(async (input, mcp) => {
+      if (input.threadId !== w.parent.id) {
+        prompts.set(input.threadId, input.prompt)
+        return 'done'
+      }
+      if (input.prompt === GO) {
+        await call(mcp!, 'thread_create', { projectId: w.project.id, title: 'Started with notify', message: 'first with notify', notify: true, clientRequestId: 'c1' })
+        await call(mcp!, 'thread_create', { projectId: w.project.id, title: 'Started without notify', message: 'first without notify', clientRequestId: 'c2' })
+      }
+      return 'ok'
+    })
+    await w.attach()
+    await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+    await waitFor(() => prompts.size === 2, 'both first messages', 30_000)
+    const all = [...prompts.values()]
+    expect(all.find((p) => p.includes('first with notify'))).toContain(AGENT_MESSAGE_NOTIFY_HINT)
+    expect(all.find((p) => p.includes('first without notify'))).not.toContain(AGENT_MESSAGE_NOTIFY_HINT)
+  })
+
   it('carries the notify hint in the envelope when a held notify send is continued', async () => {
     const prompts: string[] = []
     let chainId = ''
