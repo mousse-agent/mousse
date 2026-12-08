@@ -91,6 +91,7 @@ import {
   turnAnswer,
   type AssistantToolItem,
   turnFoldParts,
+  wakeNoticeRuns,
   partWorkTimes,
   turnWaitSpans,
   activeMs,
@@ -3079,17 +3080,6 @@ const TurnRow = memo(function TurnRow({
                   ),
                 };
               }
-              const wake = wakeNotices[segmentIndex];
-              if (wake) {
-                if (wakeNotices[segmentIndex - 1]) return { fold, node: null };
-                const group = [wake];
-                for (let next = segmentIndex + 1; wakeNotices[next]; next++) {
-                  group.push(wakeNotices[next]!);
-                }
-                if (group.length > 1 || wake.items.length > 1) {
-                  return { fold, node: <WakeNoticeGroup key={msg.id} notices={group} /> };
-                }
-              }
               const notice = readSubagentNotice(msg);
               if (notice) {
                 return {
@@ -3193,6 +3183,16 @@ const TurnRow = memo(function TurnRow({
           const parts = turnFoldParts(foldRows);
           const folded = isTurnStreaming ? rows.map(() => false) : foldTurnWork(foldRows);
           const open = new Set(openFolds ? openFolds.split(",").map(Number) : []);
+          // Wake-ups with nothing in view between them draw as one collapsed row: in a finished turn the work each
+          // one started folds away, so they stay one row until that fold is opened.
+          const shownOpen = parts.flatMap(({ from, to }, k) => Array.from({ length: to - from }, () => open.has(k) || foldingIn));
+          const hiddenRows = rows.map((row, index) => row.node == null || (folded[index]! && !shownOpen[index]));
+          for (const run of wakeNoticeRuns(wakeNotices.map(Boolean), hiddenRows)) {
+            const group = run.map((index) => wakeNotices[index]!);
+            if (group.length === 1 && group[0]!.items.length === 1) continue;
+            rows[run[0]!]!.node = <WakeNoticeGroup key={group[0]!.id} notices={group} />;
+            for (const index of run.slice(1)) rows[index]!.node = null;
+          }
           const partFolds = parts.map(({ from, to }) => {
             let has = false;
             let replies = 0;
