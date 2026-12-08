@@ -191,6 +191,8 @@ describe('No project', () => {
     // Its one action is a new thread with no project, even when the last new thread was in a project.
     const newThread = group.querySelector('.threads-sidebar-project-new-chat')!
     expect(newThread.getAttribute('aria-label')).toBe('New thread')
+    // Its tooltip sits beside the sidebar, like a project row's, not over the rows above.
+    expect(newThread.closest('[data-tooltip-placement="outside-left"]')).toBe(newThread.closest('.threads-sidebar-project-row'))
     click(newThread)
     expect(actions.createAndSelectNoProjectThread).toHaveBeenCalled()
     expect(actions.createAndSelectThread).not.toHaveBeenCalled()
