@@ -15,7 +15,7 @@ import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
 import type { NativeLlmContext } from '../src/shared/types'
 import type { AppError } from '../src/shared/errors'
 import { VERIFICATION_REQUIRED_CODE } from '../src/shared/harness/verification'
-import { AGY_VERIFICATION_ERROR_TEXT, AGY_VERIFICATION_REPLY, VERIFY_URL } from './fixtures/agyVerification'
+import { AGY_VERIFICATION_REPLY, VERIFICATION_MESSAGE } from './fixtures/agyVerification'
 
 const homes: string[] = []
 const services: AntigravityProviderService[] = []
@@ -26,8 +26,7 @@ afterEach(() => {
 })
 
 /** `fail` may return the error a request rejects with; `kind` is the agent that runs once installed. */
-/** `nativeError` is what the process reads of a session's own record (`AcpConnection.nativeError`). */
-function fixture(blockMethod?: string, installed = false, fail?: (method: string) => unknown, kind: 'native' | 'legacy' = 'native', reply?: string, nativeError?: (sessionId: string) => string | undefined) {
+function fixture(blockMethod?: string, installed = false, fail?: (method: string) => unknown, kind: 'native' | 'legacy' = 'native', reply?: string) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-acp-lifecycle-'))
   homes.push(home)
   const processes: Array<ReturnType<typeof createProcess>> = []
@@ -72,8 +71,7 @@ function fixture(blockMethod?: string, installed = false, fail?: (method: string
           notify: vi.fn(async () => { finishPrompt?.(); blockMethod = undefined })
         }
       },
-      onUpdate: undefined as ((update: unknown) => void) | undefined,
-      nativeError
+      onUpdate: undefined as ((update: unknown) => void) | undefined
     }
     return active
   }
@@ -343,37 +341,31 @@ describe('Antigravity quota answers', () => {
 
 describe('Antigravity verification answers', () => {
   // agy 1.5 ends a prompt Google refused with 403 VALIDATION_REQUIRED normally, with its notice as the whole reply.
-  const verifyOutcome = async (extra: Record<string, unknown>, record: string | undefined) => {
-    const reads: string[] = []
-    const { service, input } = fixture(undefined, false, undefined, 'native', AGY_VERIFICATION_REPLY, (sessionId) => { reads.push(sessionId); return record })
+  const verifyOutcome = async (extra: Record<string, unknown>, reply = AGY_VERIFICATION_REPLY) => {
+    const { service, input } = fixture(undefined, false, undefined, 'native', reply)
     ;(service as unknown as { settings: unknown }).settings = { nativeSignedIn: true, models: [{ id: 'account-model', label: 'Account Model' }] }
     const shown: string[] = []
-    const error = await service.chat({ ...input, ...extra, onText: (text: string) => shown.push(text) }).then(() => undefined, (caught: unknown) => caught as AppError)
-    return { error, reads, service, shown }
+    const outcome = await service.chat({ ...input, ...extra, onText: (text: string) => shown.push(text) }).then((text) => ({ text }), (caught: unknown) => ({ error: caught as AppError }))
+    return { outcome, service, shown }
   }
 
   it.each([
     ['a thread turn', {}],
     ['a bot chat turn', { bot: true, botAuthority: { check: vi.fn() } }]
-  ])("fails %s with Google's verify link instead of answering with the notice", async (_, extra) => {
-    const { error, reads, service, shown } = await verifyOutcome(extra, AGY_VERIFICATION_ERROR_TEXT)
-    expect(error).toBeDefined()
-    expect(error).toMatchObject({ code: VERIFICATION_REQUIRED_CODE, details: { provider: 'antigravity', verifyUrl: VERIFY_URL } })
-    // The link is only in details: the words go to logs and a bot's next prompt.
-    expect(error!.message).toBe('Google asks you to verify the Google account Antigravity uses. Verify it, then retry.')
+  ])('fails %s with what to do instead of answering with the notice', async (_, extra) => {
+    const { outcome, service, shown } = await verifyOutcome(extra)
+    expect(outcome).toMatchObject({ error: { code: VERIFICATION_REQUIRED_CODE, message: VERIFICATION_MESSAGE, details: { provider: 'antigravity' } } })
     // The notice never streamed as the turn's text.
     expect(shown.join('')).not.toContain('Verification Required')
-    // The link comes from the record of the session the prompt ran in.
-    expect(reads).toEqual(['session-1'])
     // Signing in again does not clear it: the entry stays signed in.
     expect((service as unknown as { settings: { nativeSignedIn?: boolean } }).settings.nativeSignedIn).toBe(true)
   })
 
-  it("still fails, with no link, when agy's record has none", async () => {
-    const { error } = await verifyOutcome({}, undefined)
-    expect(error).toMatchObject({ code: VERIFICATION_REQUIRED_CODE })
-    expect(error!.message).toBe('Google asks you to verify the Google account Antigravity uses. Verify it, then retry.')
-    expect((error!.details as { verifyUrl?: string }).verifyUrl).toBeUndefined()
+  it('keeps an answer that quotes the notice after its own words', async () => {
+    const reply = `The page shows:\n${AGY_VERIFICATION_REPLY}`
+    const { outcome, shown } = await verifyOutcome({}, reply)
+    expect(outcome).toEqual({ text: reply })
+    expect(shown.at(-1)).toBe(reply)
   })
 })
 

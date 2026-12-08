@@ -15,7 +15,7 @@ import { ThreadRuntimeManager } from '../src/mms/runtime/ThreadRuntimeManager'
 import { BACKGROUND_SUMMARY } from '../src/shared/agentActivity'
 import { phase6Daemon, waitFor } from './run/phase6Fixture'
 import { VERIFICATION_REQUIRED_CODE } from '../src/shared/harness/verification'
-import { AGY_VERIFICATION_ERROR_TEXT, VERIFY_URL } from './fixtures/agyVerification'
+import { VERIFICATION_MESSAGE } from './fixtures/agyVerification'
 
 it('persists ACP replies and accepted steer in canonical context and forwards it on the next turn', async () => {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-acp-orchestrator-'))
@@ -447,11 +447,10 @@ it('shows Antigravity’s live context window and ignores samples from other ses
 
 // What agy 1.5 sends when Google answers 403 VALIDATION_REQUIRED, in the forms and pieces it may come in.
 it.each([
-  ['after a few words, in pieces', ['Reading the repository.\n\n', '\u26A0 Verif', 'ication Required']],
   ['alone, with a line break after it', ['\u26A0 Verification Required\n']],
   ['alone, with no space after the sign, in pieces', ['\u26A0Verif', 'ication Required']],
-  ['after a few words, with no space and a line break of its own', ['Reading the repository.\n\n', '\u26A0Verification Required', '\n']]
-])("never keeps agy's verification notice as the thread's reply (%s): the turn's error offers Google's verify page", async (_, chunks) => {
+  ['alone, in pieces', ['\u26A0 Verif', 'ication Required']]
+])("never keeps agy's verification notice as the thread's reply (%s): the turn fails with what to do", async (_, chunks) => {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-agy-verify-orch-'))
   const previousHome = process.env.MOUSSE_HOME
   process.env.MOUSSE_HOME = home
@@ -460,7 +459,6 @@ it.each([
   const settingsDir = join(home, 'providers', 'antigravity')
   mkdirSync(settingsDir, { recursive: true })
   writeFileSync(join(settingsDir, 'settings.json'), JSON.stringify({ nativeSignedIn: true, models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro' }] }))
-  // What agy 1.5 sends when Google answers 403 VALIDATION_REQUIRED: a few words, then its notice, with a normal end.
   const agent = inProcessAgent((app: AgentApp) => {
     app
       .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] }))
@@ -475,9 +473,8 @@ it.each([
         return { stopReason: 'end_turn' as const }
       })
   })
-  // The error agy saved for the session, as its connection reads it (`AcpConnection.nativeError`).
   const service = new AntigravityProviderService(home, home, new UserQuestionService(), undefined, {
-    connect: (request) => Object.assign(agent.connect(request), { nativeError: () => AGY_VERIFICATION_ERROR_TEXT }),
+    connect: agent.connect,
     findUserAgy: () => process.execPath
   })
   const d = phase6Daemon(home, [], { drivers: [antigravityDriver({ builtIn: () => service })] })
@@ -485,17 +482,13 @@ it.each([
   d.settings.provider = { ...d.settings.provider, llmProvider: 'antigravity', instanceId: 'antigravity', model: 'gemini-3-pro' }
   try {
     const project = d.projects.openProject(workspace)
-    const thread = d.store.createThread('Verify account', project.id, workspace)
+    const thread = d.store.createThread('Verification notice', project.id, workspace)
     await d.orch.send({ content: 'what changed?', mode: 'agent' }, false, { threadId: thread.id, clientRequestId: 'req-verify' })
     const messages = d.orch.getMessages(thread.id)
     // The notice is in no row: not as the reply, nor as the failed turn's incomplete words.
     expect(messages.filter((message) => message.content.includes('Verification Required'))).toEqual([])
-    if (chunks[0]!.startsWith('Reading')) expect(messages.some((message) => message.role === 'assistant' && message.content.includes('Reading the repository.'))).toBe(true)
     const failure = messages.find((message) => message.role === 'system' && message.error)
-    expect(failure?.error).toMatchObject({ code: VERIFICATION_REQUIRED_CODE, details: { verifyUrl: VERIFY_URL } })
-    // The link is the error's Verify account, never its words.
-    expect(failure?.content).not.toContain('accounts.google.com')
-    expect(failure?.error?.message).not.toContain('accounts.google.com')
+    expect(failure?.error).toMatchObject({ code: VERIFICATION_REQUIRED_CODE, message: VERIFICATION_MESSAGE })
   } finally {
     service.stop()
     await d.stop()

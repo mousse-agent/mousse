@@ -1,6 +1,6 @@
 import { AppError, knownAppError } from '../../../shared/errors'
 import { providerReportedError, usageLimitError } from '../../orchestrator/providerErrors'
-import { googleAccountsUrl, VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
+import { VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
 
 /**
  * How a prompt that the agent answered counts for the turn (ACP `stopReason`). `end_turn`, an
@@ -99,8 +99,11 @@ function quotaLimit(text: string, provider: string | undefined, cause: unknown, 
   }, cause, { status: 429 })
 }
 
-/** The notice agy writes as its reply, or as the reply's last line, when Google asks to verify the account (agy 1.5). */
-const VERIFICATION_NOTICE = /(?:^|\n)[^\S\n]*\u26A0\uFE0F?[^\S\n]*Verification Required\s*$/i
+/**
+ * agy's notice when Google asks to verify the account (agy 1.5), as a prompt's whole reply once trimmed: the sign
+ * (either form), then "Verification Required".
+ */
+const VERIFICATION_NOTICE = /^\u26A0\uFE0F?[^\S\n]*Verification Required$/i
 
 /** The start of the notice's line up to its words: whitespace, the sign (either form), whitespace (`VERIFICATION_NOTICE`). */
 const NOTICE_SIGN = /^[^\S\n]*\u26A0\uFE0F?[^\S\n]*/
@@ -120,8 +123,8 @@ function mayBecomeNotice(line: string): boolean {
 /**
  * Where the reply's text stops being safe to show while it streams. What follows the start of its last line with any
  * words in it waits when that line is, or may still become, agy's verification notice (trailing whitespace and line
- * breaks included); so does whitespace after the last line break, which the notice may follow. Nothing
- * `acpVerificationReply` would read as the notice is shown before the prompt ends.
+ * breaks included); so does whitespace after the last line break, which the notice may follow. A reply that is the
+ * notice alone is never shown before the prompt ends (`acpVerificationReply`); a notice after other words is shown then.
  */
 export function noticeTailStart(text: string): number {
   const end = text.trimEnd().length
@@ -134,93 +137,20 @@ export function noticeTailStart(text: string): number {
 
 /**
  * The error a turn ends with when Google asks to verify the account (403 `VALIDATION_REQUIRED`): never an answer, and
- * not a sign-out, since signing in again does not clear it. `verifyUrl`, Google's page that verifies it, is only in
- * `details.verifyUrl` (the transcript's and a bot's Verify account): the words reach logs and a bot's next prompt, and
- * the link carries a sign-in token.
+ * not a sign-out, since signing in again does not clear it.
  */
-export function verificationRequiredError(label: string, provider: string | undefined, verifyUrl?: string): AppError {
+export function verificationRequiredError(label: string, provider: string | undefined): AppError {
   return knownAppError({
     code: VERIFICATION_REQUIRED_CODE,
-    message: `Google asks you to verify the Google account ${label} uses. Verify it, then retry.`,
-    details: { ...(provider ? { provider } : {}), status: 403, ...(verifyUrl ? { verifyUrl } : {}) }
+    message: `Google asks you to verify the Google account ${label} uses. Open ${label} or sign in to that account in your browser, complete Google's check, then retry.`,
+    details: { ...(provider ? { provider } : {}), status: 403 }
   }, { category: 'denied', retryable: false })
 }
 
 /**
- * A prompt agy ended normally whose reply ends with its verification notice: never an answer, the verification error.
- * `nativeError` reads why agy ended it from its own files (`AcpConnection.nativeError`), for Google's verify link; it is
- * read only for such a reply. A reply that is the notice alone is the error on its own word; a notice after other text
- * is one only when agy's record says Google refused the prompt for verification (an answer may quote the notice last).
- * Undefined for any other reply.
+ * A prompt agy ended normally whose whole reply, trimmed, is its verification notice ("⚠ Verification Required"): never
+ * an answer, the verification error. A notice after other words is an answer that quotes it. Undefined for any other reply.
  */
-export function acpVerificationReply(reply: string, label: string, provider: string | undefined, nativeError?: () => string | undefined): AppError | undefined {
-  const notice = VERIFICATION_NOTICE.exec(reply)
-  if (!notice) return undefined
-  let refusal: { url?: string } | undefined
-  try {
-    refusal = googleValidationRefusal(nativeError?.() ?? '')
-  } catch {
-    refusal = undefined
-  }
-  if (reply.slice(0, notice.index).trim() && !refusal) return undefined
-  return verificationRequiredError(label, provider, refusal?.url)
-}
-
-/**
- * Google's refusal for verification in an error agy recorded: the HTTP body (JSON inside the text) is a 403 (status
- * `PERMISSION_DENIED` when it names one) whose `error.details` has a detail typed
- * `type.googleapis.com/google.rpc.ErrorInfo` with reason `VALIDATION_REQUIRED`. `url` is its `metadata.validation_url` when that
- * is an https link to Google's account pages. Undefined when the text holds no such refusal (the words alone, anywhere
- * in the text, are not one).
- */
-export function googleValidationRefusal(text: string): { url?: string } | undefined {
-  if (!text.includes('VALIDATION_REQUIRED')) return undefined
-  let found: { url?: string } | undefined
-  for (const match of text.matchAll(/\{\s*"error"\s*:/g)) {
-    const json = balancedObject(text, match.index)
-    if (!json) continue
-    let body: unknown
-    try {
-      body = JSON.parse(json)
-    } catch {
-      continue
-    }
-    // Google's 403: the code, and its status when the body names one.
-    const error = (body as { error?: { code?: unknown; status?: unknown; details?: unknown } } | null)?.error
-    if (error?.code !== 403 || (error.status !== undefined && error.status !== 'PERMISSION_DENIED')) continue
-    const details = error.details
-    if (!Array.isArray(details)) continue
-    for (const detail of details) {
-      if (!detail || typeof detail !== 'object') continue
-      const { reason, '@type': type, metadata } = detail as { reason?: unknown; '@type'?: unknown; metadata?: { validation_url?: unknown } }
-      if (reason !== 'VALIDATION_REQUIRED' || type !== 'type.googleapis.com/google.rpc.ErrorInfo') continue
-      const url = googleAccountsUrl(metadata?.validation_url)
-      if (url) return { url }
-      found ??= {}
-    }
-  }
-  return found
-}
-
-/** Google's verify link in an error agy recorded (`googleValidationRefusal`); undefined for anything else. */
-export function googleVerifyUrl(text: string): string | undefined {
-  return googleValidationRefusal(text)?.url
-}
-
-/** The JSON object that starts at `start` in `text`, by its balanced braces outside strings; undefined when it does not close. */
-function balancedObject(text: string, start: number): string | undefined {
-  let depth = 0
-  let inString = false
-  let escaped = false
-  for (let index = start; index < text.length; index += 1) {
-    const char = text[index]
-    if (inString) {
-      if (escaped) escaped = false
-      else if (char === '\\') escaped = true
-      else if (char === '"') inString = false
-    } else if (char === '"') inString = true
-    else if (char === '{') depth += 1
-    else if (char === '}' && --depth === 0) return text.slice(start, index + 1)
-  }
-  return undefined
+export function acpVerificationReply(reply: string, label: string, provider: string | undefined): AppError | undefined {
+  return VERIFICATION_NOTICE.test(reply.trim()) ? verificationRequiredError(label, provider) : undefined
 }

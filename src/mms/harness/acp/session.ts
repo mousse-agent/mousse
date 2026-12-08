@@ -2459,8 +2459,7 @@ export class AcpSessions {
           // This prompt's own reply, up to its answer, is read now: agy's notice as all of it fails the turn here, and
           // anything else is its words, shown with it (`appendTextSeparator`).
           if (holdsNotice && !cancelSent && !active.cancelRequested && !input.signal?.aborted) {
-            const prompted = active
-            const verify = acpVerificationReply(text.slice(promptTextStart, answeredAt), label, this.options.usageLimitProvider, () => prompted.nativeError?.(prompted.sessionId!))
+            const verify = acpVerificationReply(text.slice(promptTextStart, answeredAt), label, this.options.usageLimitProvider)
             if (verify) throw verify
           }
           const taken = riding
@@ -2488,9 +2487,8 @@ export class AcpSessions {
           const quota = this.options.usageLimitProvider ? acpQuotaReply(text, this.options.usageLimitProvider) : undefined
           if (quota) throw quota
           // agy also ends a prompt normally whose reply is its notice that Google asks to verify the account: never an
-          // answer (a bot would post it as its reply), the verification error, with Google's link from agy's own record.
-          const prompted = active
-          const verify = holdsNotice ? acpVerificationReply(text.slice(promptTextStart), label, this.options.usageLimitProvider, () => prompted.nativeError?.(prompted.sessionId!)) : undefined
+          // answer (a bot would post it as its reply), the verification error. This prompt's reply alone is read.
+          const verify = holdsNotice ? acpVerificationReply(text.slice(promptTextStart), label, this.options.usageLimitProvider) : undefined
           if (verify) throw verify
         }
         // An answer: what was held back is its own words.
@@ -2714,7 +2712,7 @@ export class AcpSessions {
       const quota = oneShotQuota(acpQuotaReply(text, this.options.usageLimitProvider), label)
       if (quota) throw quota
       // Nor is agy's notice that Google asks to verify the account ("⚠ Verification Required").
-      const verify = quirks.verificationNotice ? acpVerificationReply(text, label, this.options.usageLimitProvider, () => active.nativeError?.(active.sessionId!)) : undefined
+      const verify = quirks.verificationNotice ? acpVerificationReply(text, label, this.options.usageLimitProvider) : undefined
       if (verify) throw verify
       return text
     } catch (error) {
