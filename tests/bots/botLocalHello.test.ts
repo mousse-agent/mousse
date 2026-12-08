@@ -1,10 +1,13 @@
 /**
- * A bot's hello on a local model (`BotPromptProfile` `compact`): the tools a catalogue turn on Pi declares. The claim: a
- * compact turn declares only `BOT_COMPACT_CORE_TOOLS`, slim, in under 8,500 characters on each lane, and the same bytes
- * whatever the bot's grant (a starter bot, or one holding every power), so a grant change never changes its declared
- * tools; every tool a bot can hold is still a declared tool or in a catalogue group, on either profile.
+ * A bot's hello on a local model (`BotPromptProfile` `compact`): the tools a catalogue turn on Pi declares and its system
+ * text. The claim: a compact turn declares only `BOT_COMPACT_CORE_TOOLS`, slim, in under 8,500 characters on each lane,
+ * and the same bytes whatever the bot's grant (a starter bot, or one holding every power), so a grant change never
+ * changes its declared tools; every tool a bot can hold is still a declared tool or in a catalogue group, on either
+ * profile; its system text stays under 6,500 characters, and with the tools and the memory protocol under 15,500 in the
+ * chat and 16,500 in a run; two bots on one model share their tools and the static start of their system text.
  *
- * Inputs: the lane (chat, run) × the grant (starter, every power) × the profile (full, compact).
+ * Inputs: the lane (chat, run) × the grant (starter, every power) × the profile (full, compact) × the bot (its name,
+ * words, folders and grant).
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
@@ -12,12 +15,17 @@ import { botManifestDigest, compileBotThread, type CompileInput } from '../../sr
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { createAppToolRegistry, AppToolTurns, type AppToolHost, type AppToolTurn, type BotAppToolDeps } from '../../src/mms/run/mcp/appTools'
 import { BOT_COMPACT_CORE_TOOLS, botCatalogueGroups, botCoreTool, type BotPromptProfile } from '../../src/shared/bots/personal/catalogue'
+import { BOT_BASE_COMPACT, botAllowedOf, botInstructions } from '../../src/mms/bots/instructions'
+import { BOT_LOCAL_MEMORY_PROTOCOL } from '../../src/mms/bots/memory/contextPack'
 import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import { appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
 
 const THREAD = 'bot-local'
 const CEILING = 8_500
+/** The compact system text's ceiling, and a turn's first request's: system text, declared tools and memory protocol. */
+const SYSTEM_CEILING = 6_500
+const TURN_ONE_CEILING = { chat: 15_500, run: 16_500 } as const
 
 const fixtures: DelegationFixture[] = []
 afterEach(() => {
@@ -57,7 +65,41 @@ async function turnTools(lane: 'chat' | 'run', grant: typeof starter, profile: B
   return { usable: registry.usableNow(turn), all, declared, json: JSON.stringify(declared), chars: declared.reduce((sum, tool) => sum + tool.name.length + tool.description.length + JSON.stringify(tool.inputSchema).length, 0) }
 }
 
+/**
+ * A compact turn's system text for a bot, with what follows it as the engine fills it in: its files and commands (as
+ * `BotEngine.fileGuidance` writes them on a compact turn, with long Windows paths), its look and its sandbox line.
+ */
+function system(lane: 'chat' | 'run', grant: typeof starter, bot = { name: 'Pip', description: 'Help me with my day, my threads and my projects.', home: 'C:/Users/me' }) {
+  const files = `${bot.home}/.mousse/profiles/p/bots/files/bot-1`
+  return botInstructions({
+    name: bot.name, description: bot.description, filesFolder: files, homeFolder: bot.home, lane, profile: 'compact',
+    fileAccess: `Your files folder is ${files}. On this computer, you can also read ${bot.home}/Documents. Your commands reach only your files folder and working folder.\nFor another folder, call permission_ask with its full path and the access you need. Never ask your owner to attach, copy or move a file for you.`,
+    identity: 'You look like a teal bot with a cap. get_profile has the rest about you.',
+    allowed: { ...botAllowedOf(grant), sandboxLine: '- Commands run in a sandbox, without the network.' }
+  })
+}
+
 describe('a bot\'s hello on a local model (compact profile)', () => {
+  it.each(['chat', 'run'] as const)('on the %s lane, the system text is under its ceiling, and with the tools and memory protocol under the turn\'s, for a starter bot and one with every power', async (lane) => {
+    for (const grant of [starter, EVERYTHING]) {
+      const text = system(lane, grant)
+      const tools = (await turnTools(lane, grant, 'compact')).chars
+      expect(text.length).toBeLessThanOrEqual(SYSTEM_CEILING)
+      expect(text.length + tools + BOT_LOCAL_MEMORY_PROTOCOL.length).toBeLessThanOrEqual(TURN_ONE_CEILING[lane])
+    }
+  })
+
+  it.each(['chat', 'run'] as const)('on the %s lane, two different bots share their declared tools and the static start of their system text', async (lane) => {
+    const a = system(lane, starter)
+    const b = system(lane, EVERYTHING, { name: 'Alpha', description: 'Watch my servers.', home: 'D:/work/alpha' })
+    const shared = a.slice(0, a.indexOf('Your name is'))
+    expect(shared.startsWith(BOT_BASE_COMPACT)).toBe(true)
+    expect(b.startsWith(shared)).toBe(true)
+    // Most of the text is the shared part: the bot's own lines come last.
+    expect(shared.length / a.length).toBeGreaterThan(0.7)
+    expect((await turnTools(lane, EVERYTHING, 'compact')).json).toBe((await turnTools(lane, starter, 'compact')).json)
+  })
+
   it.each(['chat', 'run'] as const)('on the %s lane, declares only the compact core set, under the ceiling, the same for a starter bot and one with every power', async (lane) => {
     const few = await turnTools(lane, starter, 'compact')
     const every = await turnTools(lane, EVERYTHING, 'compact')

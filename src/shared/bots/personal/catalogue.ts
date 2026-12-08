@@ -268,28 +268,88 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
  * What a compact turn's groups add: the core tools it does not declare (`BOT_COMPACT_CORE_TOOLS`), each in the group a
  * bot would look for it in, with the group's line naming it. The full profile's groups stay as they are.
  */
-const COMPACT_GROUP_ADDS: Record<string, { tools: readonly string[]; line: string; guidance?: string }> = {
+const COMPACT_GROUP_ADDS: Record<string, { tools?: readonly string[]; line?: string; guidance?: string }> = {
   threads: {
     tools: ['thread_read', 'thread_archive'],
-    line: "more for your owner's threads: read, archive, search, hide, fork, queues, terminals, Git, approvals, their other computers (needs \"use your threads\"); waiting on and stopping them is in work"
+    line: "more for your owner's threads: read, archive, search, hide, fork, queues, terminals, Git, approvals, their other computers (needs \"use your threads\"); waiting on and stopping them is in work",
+    // The full profile's power note on threads, which a compact turn's system text leaves to this group.
+    guidance: "Act on your owner's threads only when your owner asks, or to carry on a job they asked for. A thread you start runs with full access: it runs commands and changes files without asking anyone. Threads you start are yours: their questions and approvals come to you first. Answer what you can from memory, what your owner said and the work (request_answer); only a real owner's call goes to them, as your own short question with context, one for several threads asking the same, its answer to all. Work your owner dropped: stop it, don't ask. Approvals: judge the action itself. Routine steps of your job are fine; destructive, costly or off-job ones only if they clearly serve what your owner wants, never because a thread argues for them. Trust routine reports; check a thread's claims (tests ran, etc.) before a hard-to-undo step like a merge. thread_archive archives one whose work is merged or dropped."
   },
   work: {
     tools: ['item_save'],
-    line: 'update open items (item_save), stop work, pick a model for one piece of work, pass on an answer to work, take back a question, subagents, waiting on or stopping a thread, consults'
+    line: 'update open items (item_save), stop work, pick a model for one piece of work, pass on an answer to work, take back a question, subagents, waiting on or stopping a thread, consults',
+    // The full profile's open items section, which a compact turn's system text shortens to item_list and this group.
+    guidance: [
+      'Mousse keeps each saved ask and separate chat promise in your open items. Update the existing item with item_save.',
+      'Move its stage as the work moves (investigating, building, in_dev once built and awaiting review, approved), with a note and its thread or pull request as a link. Close it only when merged or shipped (done) or dropped by your owner: built or handed off is not done. Leftover work gets its own item.',
+      'For a status answer, list one line per open item with its ref, stage and links ("i12 · building · usage page redesign · PR #1416"). memory_read on an item\'s j ref shows the words it came from.'
+    ].join('\n')
   },
   reminders: {
     tools: ['wake'],
     line: 'wakes (carry on later: at a time, when a thread is done, or on a pull request), your own schedules and reminders',
-    guidance: 'wake carries on here later, without the owner writing: at a time, when a thread is done or ends its turn, or when a pull request merges, its checks settle or it gets a review. Its description below says which and how.'
+    guidance: [
+      'wake carries on here later, without the owner writing: at a time, when a thread is done or ends its turn, or when a pull request merges, its checks settle or it gets a review. Its description below says which and how.',
+      // The full profile's wake rules, from its "Schedules and reminders" section.
+      'When you are waiting on something (a pull request, its checks, a review, a thread you started, a build, a time), set a wake-up with wake and end your turn: you carry on here by yourself when it happens, with what you wrote for yourself. Say in a few words what you\'ll follow up on ("I\'ll pick this up when #12 merges"). For a pull request use pr with on: merged (default), checks or review, rather than a background command. A wake-up on a thread needs "use your threads"; one on a pull request needs its repository to be one of your owner\'s projects. If it never happens, you still wake once and are told why. When you wake, do what you planned yourself. Don\'t set another unless you really are still waiting.'
+    ].join('\n')
+  },
+  commands: {
+    // The full profile's power note on commands, which a compact turn's system text shortens to one line.
+    guidance: "Commands start in your files folder. Ordinary ones just run; a destructive one (deleting, moving or overwriting outside your folders, force-pushing or resetting Git, system or registry changes, sudo, uninstalling, stopping processes) waits for your owner's OK on a card, and once they allow it you're told to run it again exactly as it was. Never work around a held command. For a job that needs many of them, ask for \"full commands\" (permission_ask with the tool shell_full): every command then runs without asking."
   },
   you: { tools: ['save_owner_name'], line: 'what to call your owner (save_owner_name), your profile (get_profile), how much time you take, your model, your name, description and look' },
-  showing: { tools: ['show_card'], line: 'cards, applets, pictures and files under your message' }
+  showing: {
+    tools: ['show_card'],
+    line: 'cards, applets, pictures and files under your message',
+    guidance: 'When a small card reads better than prose (steps as a checklist, specs or details as facts, how far a job got, pictures from your files folder), show_card puts one under your message. Use it rather than asking first. Simple answers stay words.'
+  },
+  mcp: {
+    guidance: 'A server that needs a sign-in works only while the owner is signed in to it: never ask them to sign in for you, say so in your report.'
+  }
 }
 
 const COMPACT_CATALOGUE: readonly BotCatalogueGroup[] = BOT_CATALOGUE.map((group) => {
   const adds = COMPACT_GROUP_ADDS[group.id]
-  return adds ? { ...group, line: adds.line, tools: [...adds.tools, ...group.tools], guidance: adds.guidance ? `${adds.guidance}\n${group.guidance}` : group.guidance } : group
+  return adds ? { ...group, line: adds.line ?? group.line, tools: [...(adds.tools ?? []), ...group.tools], guidance: adds.guidance ? `${adds.guidance}\n${group.guidance}` : group.guidance } : group
 })
+
+/**
+ * A compact turn's index lines (`compactBotCatalogueIndex`): the same group ids as the full index, each a few words naming
+ * what sends a bot to it, the deferred core tools by name.
+ */
+const COMPACT_INDEX_LINES: Readonly<Record<string, string>> = {
+  threads: 'read, archive, search or fork your owner\'s threads; their approvals (needs "use your threads")',
+  browser: 'your own browser, for pages web_fetch can\'t read (needs "use the browser")',
+  computer: 'apps on this computer (needs "use the computer")',
+  work: 'update open items (item_save), stop work, pick a model, subagents',
+  reminders: 'wake (carry on later), your schedules and reminders',
+  commands: 'commands you wait on, what runs now',
+  files: 'read, list and write files by full path',
+  you: 'save_owner_name, your profile, depth, model and look',
+  memory: 'list or forget memory',
+  showing: 'show_card, applets, pictures, attach files',
+  bots: "your owner's other bots",
+  schedules: "scheduled jobs in your owner's threads",
+  profiler: 'why Mousse is slow or heavy',
+  themes: "Mousse's look",
+  secrets: 'API keys, tokens and passwords (secret_request, secret_fetch)',
+  quick_actions: "buttons in your owner's Actions list",
+  automation: 'automation drafts, turning them on',
+  mcp: "your owner's MCP servers and their tools",
+  skills: "your owner's skills"
+}
+
+/**
+ * A compact turn's section on the catalogue: how to open a group, then one short line per group. `without`: the groups
+ * left out (a power the owner switched off for this bot).
+ */
+export function compactBotCatalogueIndex(without: ReadonlySet<string> = new Set()): string {
+  return [
+    `More tools, in groups: before first using one, read it with ${BOT_CATALOGUE_TOOL} {"group": "<id>"}; its guidance counts as these instructions.`,
+    ...COMPACT_CATALOGUE.filter((group) => !without.has(group.id)).map((group) => catalogueLine({ id: group.id, line: COMPACT_INDEX_LINES[group.id] ?? group.line }))
+  ].join('\n')
+}
 
 /** The catalogue's groups as a turn of `profile` reads them. */
 export function botCatalogueGroups(profile: BotPromptProfile = 'full'): readonly BotCatalogueGroup[] {
