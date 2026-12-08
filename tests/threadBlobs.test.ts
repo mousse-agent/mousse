@@ -121,6 +121,15 @@ describe('thread blobs', () => {
     expect((loaded[0] as unknown as { toolCall: { details: { data: string } } }).toolCall.details.data).toBe(`data:image/png;base64,${png}`)
   })
 
+  it('keeps a key named __proto__ when it repairs a small image in the same row', () => {
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), randomBytes(200)]).toString('base64')
+    const extra = JSON.parse('{"__proto__":{"important":1}}') as Record<string, unknown>
+    store.save(dir, { messages: [message('a', 'x', { images: [{ name: 'a.png', mimeType: 'image/png', data: `data:image/png;base64,${png}` }], meta: extra })] })
+    const loaded = new ThreadDbStore(client).load(dir).messages[0] as unknown as { images: Array<{ data: string }>; meta: object }
+    expect(loaded.images[0]!.data).toBe(png)
+    expect(Object.getOwnPropertyDescriptor(loaded.meta, '__proto__')?.value).toEqual({ important: 1 })
+  })
+
   it('never reads an ordinary value as a blob reference', () => {
     const looksLikeRef = { $mousseBlob: 'sha256:' + 'a'.repeat(64), bytes: 10 }
     const messages = [message('a', '', { toolCall: { details: [looksLikeRef], response: '' } })]

@@ -1703,8 +1703,8 @@ describe('the composer', () => {
     const face = () => host.querySelector('.bot-header-about .bot-face')!
     expect(face().getAttribute('data-state')).toBe('idle')
     await click(button('Voice chat'))
-    await settle()
-    expect(face().getAttribute('data-state')).toBe('listening')
+    // The voice session starts asynchronously; wait for it rather than for a fixed number of ticks.
+    await vi.waitFor(() => expect(face().getAttribute('data-state')).toBe('listening'))
     await act(async () => { await voice.options!.target.send('which emails need a reply?') })
     expect(vi.mocked(fake.client.send).mock.calls.map((call) => call[1])).toEqual(['which emails need a reply?'])
     expect(box().value).toBe('')

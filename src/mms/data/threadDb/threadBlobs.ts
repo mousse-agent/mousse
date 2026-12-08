@@ -13,7 +13,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import { repairedImageDataUrl } from '../../../shared/inlineImageData'
-import type { Skeleton } from './jsonSkeleton'
+import { setOwn, type Skeleton } from './jsonSkeleton'
 
 /** A text value longer than this (in UTF-16 units) is stored as a blob. */
 export const BLOB_TEXT_THRESHOLD = 64 * 1024
@@ -236,7 +236,7 @@ export function repairInlineImages(payload: string): string | undefined {
       }
     }
     const out: Record<string, Skeleton> = {}
-    for (const [key, child] of Object.entries(value)) out[key] = walk(child as Skeleton)
+    for (const [key, child] of Object.entries(value)) setOwn(out, key, walk(child as Skeleton))
     return out
   }
   const repaired = walk(JSON.parse(payload) as Skeleton)
