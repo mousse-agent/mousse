@@ -181,3 +181,91 @@ describe('a page whose layout could not be read keeps its form controls', () => 
     expect(observed.truncated).toBe(truncated)
   })
 })
+
+describe('an observation reads the whole page, at any device scale factor', () => {
+  type AxFixture = { nodeId: string; role: { value: string }; name?: { value: string }; value?: { value: string }; ignored?: boolean; backendDOMNodeId: number; properties?: Array<{ name: string; value: { value: unknown } }> }
+  /** A snapshot of `boxes` (backend id → [x, y, w, h] in snapshot units); `inputTypes` gives an input's type attribute. */
+  const snapshot = (boxes: Array<[number, [number, number, number, number]]>, content?: { width: number; height: number }, inputTypes: Record<number, string> = {}) => ({
+    strings: ['visible', 'block', '1', 'auto', 'DIV', 'type', 'password'],
+    documents: [{
+      ...(content ? { contentWidth: content.width, contentHeight: content.height } : {}),
+      nodes: { backendNodeId: boxes.map(([id]) => id), nodeName: boxes.map(() => 4), attributes: boxes.map(([id]) => inputTypes[id] ? [5, 6] : []) },
+      layout: { nodeIndex: boxes.map((_, index) => index), bounds: boxes.map(([, box]) => box), styles: boxes.map(() => [0, 1, 2, 3]) }
+    }]
+  })
+  const observe = (nodes: AxFixture[], snap: unknown, opts: { dsf?: number; scroll?: [number, number]; cssContent?: { width: number; height: number } } = {}, options: Parameters<typeof collectStructuredObservation>[2] = {}) => collectStructuredObservation(new ScriptedCdp({
+    'Page.getLayoutMetrics': () => ({ cssLayoutViewport: { clientWidth: 689, clientHeight: 947, pageX: opts.scroll?.[0] ?? 0, pageY: opts.scroll?.[1] ?? 0 }, ...(opts.cssContent ? { cssContentSize: opts.cssContent } : {}) }),
+    'Runtime.evaluate': (params) => ({ result: { value: params.expression === 'window.devicePixelRatio' ? opts.dsf ?? 1 : 'Inbox' } }),
+    'Page.getFrameTree': () => ({ frameTree: { frame: { id: 'main', loaderId: 'loader', url: 'https://fixture.test/inbox' } } }),
+    'Accessibility.getFullAXTree': () => ({ nodes }),
+    'DOMSnapshot.captureSnapshot': () => snap
+  }), 'tab', options)
+
+  it('leaves out unnamed wrappers, ignored or not, and keeps named, focused, checked and interactive ones', async () => {
+    const nodes: AxFixture[] = [
+      { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Inbox' }, backendDOMNodeId: 1 },
+      { nodeId: '2', role: { value: 'generic' }, backendDOMNodeId: 2 },
+      { nodeId: '3', role: { value: 'none' }, backendDOMNodeId: 3 },
+      { nodeId: '4', role: { value: 'generic' }, ignored: true, backendDOMNodeId: 4 },
+      { nodeId: '5', role: { value: 'generic' }, name: { value: 'Toolbar' }, backendDOMNodeId: 5 },
+      { nodeId: '6', role: { value: 'generic' }, backendDOMNodeId: 6, properties: [{ name: 'focused', value: { value: true } }] },
+      { nodeId: '7', role: { value: 'button' }, name: { value: 'Compose' }, backendDOMNodeId: 7 }
+    ]
+    const boxes = nodes.map((node, index): [number, [number, number, number, number]] => [node.backendDOMNodeId, index === 0 ? [0, 0, 689, 947] : [10, 10 + index * 40, 200, 30]])
+    const observed = await observe(nodes, snapshot(boxes))
+    expect(observed.elements.map((element) => `${element.role}:${element.name ?? ''}`)).toEqual(['RootWebArea:Inbox', 'generic:Toolbar', 'generic:', 'button:Compose'])
+  })
+
+  it.each([
+    ['1.25, told by the CSS content size', 1.25, { width: 689, height: 3000 }],
+    ['1.5, told by the CSS content size', 1.5, { width: 689, height: 3000 }],
+    ['1.25, told by the root box', 1.25, undefined],
+    ['1.5, told by the root box', 1.5, undefined]
+  ])('device-pixel boxes at scale %s: an element near the bottom right is on screen, in CSS pixels', async (_case, dsf, cssContent) => {
+    const nodes: AxFixture[] = [
+      { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Inbox' }, backendDOMNodeId: 1 },
+      { nodeId: '2', role: { value: 'button' }, name: { value: 'Send' }, backendDOMNodeId: 2 }
+    ]
+    // The button sits at CSS (600, 100+850) on a page scrolled by 100: 87% across, 90% down the viewport.
+    const css = { x: 600, y: 950, width: 60, height: 30 }
+    const device = (value: number) => value * dsf
+    const snap = snapshot([[1, [0, 0, device(689), device(3000)]], [2, [device(css.x), device(css.y), device(css.width), device(css.height)]]], { width: device(689), height: device(3000) })
+    const observed = await observe(nodes, snap, { dsf, scroll: [0, 100], cssContent })
+    const send = observed.elements.find((element) => element.name === 'Send')
+    expect(send?.bounds).toEqual({ x: 600, y: 850, width: 60, height: 30 })
+  })
+
+  it('at scale 1.5, CSS-pixel boxes are left as they are', async () => {
+    const nodes: AxFixture[] = [{ nodeId: '2', role: { value: 'button' }, name: { value: 'Send' }, backendDOMNodeId: 2 }]
+    const observed = await observe(nodes, snapshot([[1, [0, 0, 689, 3000]], [2, [600, 900, 60, 30]]], { width: 689, height: 3000 }), { dsf: 1.5, cssContent: { width: 689, height: 3000 } })
+    expect(observed.elements[0]?.bounds).toEqual({ x: 600, y: 900, width: 60, height: 30 })
+  })
+
+  it('with match, finds a dialog button at the end of a page too big for one observation', async () => {
+    const filler: AxFixture[] = Array.from({ length: 600 }, (_, index) => ({ nodeId: `f${index}`, role: { value: 'link' }, name: { value: `Message ${index} from someone with a long subject line` }, backendDOMNodeId: 100 + index }))
+    const nodes: AxFixture[] = [
+      ...filler,
+      { nodeId: 'd', role: { value: 'dialog' }, name: { value: 'Confirm' }, backendDOMNodeId: 900, properties: [{ name: 'modal', value: { value: true } }] },
+      { nodeId: 'c', role: { value: 'checkbox' }, name: { value: 'Do not ask again' }, backendDOMNodeId: 901 },
+      { nodeId: 'b', role: { value: 'button' }, name: { value: 'Discard draft' }, backendDOMNodeId: 902 }
+    ]
+    const snap = snapshot(nodes.map((node, index) => [node.backendDOMNodeId, [10, 10 + (index % 20) * 40, 300, 30]]))
+    const unfiltered = await observe(nodes, snap)
+    expect(unfiltered.truncated).toBe(true)
+    expect(unfiltered.elements.some((element) => element.name === 'Discard draft')).toBe(false)
+    const byName = await observe(nodes, snap, {}, { match: { role: 'button', name: 'discard' } })
+    expect(byName.elements.map((element) => element.name)).toEqual(['Discard draft'])
+    expect(byName.truncated).toBe(false)
+    const byText = await observe(nodes, snap, {}, { match: { role: 'checkbox', text: 'ask again' } })
+    expect(byText.elements.map((element) => element.name)).toEqual(['Do not ask again'])
+  })
+
+  it('a password field never reads out its value, and match cannot find it by that value', async () => {
+    const nodes: AxFixture[] = [{ nodeId: '2', role: { value: 'textbox' }, name: { value: 'Passcode' }, value: { value: 'hunter2' }, backendDOMNodeId: 2 }]
+    const snap = snapshot([[2, [10, 10, 200, 30]]], undefined, { 2: 'password' })
+    const observed = await observe(nodes, snap)
+    expect(JSON.stringify(observed.elements)).not.toContain('hunter2')
+    expect(observed.elements[0]?.states).toContain('secret')
+    expect((await observe(nodes, snap, {}, { match: { text: 'hunter2' } })).elements).toEqual([])
+  })
+})

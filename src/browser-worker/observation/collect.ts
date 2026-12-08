@@ -69,7 +69,33 @@ function intersectsViewport(bounds: BrowserBounds, viewport: BrowserViewport): b
   return bounds.x < viewport.cssWidth && bounds.y < viewport.cssHeight && bounds.x + bounds.width > 0 && bounds.y + bounds.height > 0 && bounds.width > 0 && bounds.height > 0
 }
 
-function parseSnapshot(snapshot: Record<string, unknown>): Map<number, LayoutBox> {
+/**
+ * How many snapshot units make one CSS pixel. With Zoom-for-DSF (HiDPI Electron, for one) Chromium's
+ * DOMSnapshot reports layout boxes in device pixels while the layout viewport is in CSS pixels; the
+ * document's size (or the root box) tells which one this snapshot used.
+ */
+export function snapshotScale(snapshot: Record<string, unknown>, metrics: Record<string, unknown>, cssWidth: number, deviceScaleFactor: number): number {
+  if (!(deviceScaleFactor > 0) || Math.abs(deviceScaleFactor - 1) < 0.01) return 1
+  const documents = Array.isArray(snapshot.documents) ? snapshot.documents as Array<Record<string, unknown>> : []
+  const first = documents[0]
+  if (!first) return 1
+  const pairs: Array<[number, number]> = []
+  const cssContent = metrics.cssContentSize as { width?: number; height?: number } | undefined
+  if (cssContent) {
+    pairs.push([Number(first.contentWidth), Number(cssContent.width)], [Number(first.contentHeight), Number(cssContent.height)])
+  }
+  const rootBox = ((first.layout as Record<string, unknown> | undefined)?.bounds as number[][] | undefined)?.[0]
+  if (rootBox && rootBox.length >= 4) pairs.push([rootBox[2], cssWidth])
+  for (const [measured, css] of pairs) {
+    if (!(measured > 0) || !(css > 0)) continue
+    const ratio = measured / css
+    // Closer to the device scale factor than to 1: the snapshot is in device pixels.
+    return Math.abs(ratio - deviceScaleFactor) < Math.abs(ratio - 1) ? deviceScaleFactor : 1
+  }
+  return 1
+}
+
+function parseSnapshot(snapshot: Record<string, unknown>, scale = 1): Map<number, LayoutBox> {
   const out = new Map<number, LayoutBox>()
   const strings = Array.isArray(snapshot.strings) ? snapshot.strings as string[] : []
   const documents = Array.isArray(snapshot.documents) ? snapshot.documents as Array<Record<string, unknown>> : []
@@ -105,7 +131,7 @@ function parseSnapshot(snapshot: Record<string, unknown>): Map<number, LayoutBox
         if (offset < styleNames.length) style[styleNames[offset]] = strings[stringIndex] ?? ''
       })
       out.set(id, {
-        bounds: { x: box[0], y: box[1], width: box[2], height: box[3] },
+        bounds: { x: box[0] / scale, y: box[1] / scale, width: box[2] / scale, height: box[3] / scale },
         display: style.display,
         visibility: style.visibility,
         opacity: style.opacity ? Number(style.opacity) : undefined,
@@ -130,6 +156,16 @@ function translateBounds(bounds: BrowserBounds, offset?: BrowserPoint): BrowserB
 /** An element `collectStructuredObservation` would offer, as its `include` sees it (bounds in the tab's viewport). */
 export interface ObservationCandidate { backendNodeId: number; frameId: string; bounds?: BrowserBounds }
 
+/** What a caller looks for (case-insensitive; `name` and `text` match a part). Every field given must match. */
+export interface ObservationMatch { role?: string; name?: string; text?: string }
+
+function matches(match: ObservationMatch, role: string, name: string, text: string): boolean {
+  if (match.role && role.toLowerCase() !== match.role.toLowerCase()) return false
+  if (match.name && !name.toLowerCase().includes(match.name.toLowerCase())) return false
+  if (match.text && !text.toLowerCase().includes(match.text.toLowerCase()) && !name.toLowerCase().includes(match.text.toLowerCase())) return false
+  return true
+}
+
 /** Where a page's layout viewport is scrolled, in CSS pixels. */
 export interface ViewportScroll { scrollX: number; scrollY: number }
 
@@ -152,6 +188,8 @@ export async function collectStructuredObservation(
     viewportOffset?: BrowserPoint
     /** Keeps only the elements it accepts (an observation narrowed to one element): no other is counted, budgeted or given a ref. */
     include?: (node: ObservationCandidate) => boolean
+    /** Looks through the whole tree for these elements: others are not counted, budgeted or given a ref. */
+    match?: ObservationMatch
   }
 ): Promise<CollectedObservation> {
   const warnings: string[] = []
@@ -190,7 +228,7 @@ export async function collectStructuredObservation(
       includePaintOrder: true,
       includeDOMRects: true
     }, { sessionId: cdpSessionId })
-    layout = parseSnapshot(snapshot)
+    layout = parseSnapshot(snapshot, snapshotScale(snapshot, metrics, viewport.cssWidth, deviceScaleFactor))
     await cdp.send('DOMSnapshot.disable', {}, { sessionId: cdpSessionId }).catch(() => undefined)
   } catch {
     warnings.push('layout-snapshot-unavailable')
@@ -228,27 +266,30 @@ export async function collectStructuredObservation(
   for (const node of ax.nodes) {
     const role = axRole(node)
     if (!node.backendDOMNodeId) continue
-    if (node.ignored && SKIP_ROLES.has(role) && !axString(node.name) && !axString(node.value)) continue
+    const focused = axProperty(node, 'focused') === true
+    const modal = axProperty(node, 'modal') === true
+    const checked = axProperty(node, 'checked')
+    // Unnamed structural wrappers say nothing and would use up the budget, ignored or not.
+    if (SKIP_ROLES.has(role) && !axString(node.name) && !axString(node.value) && !axString(node.description)
+      && !focused && !modal && checked === undefined) continue
     const name = boundText(axString(node.name), MAX_NAME)
     const box = layout.get(node.backendDOMNodeId)
     const isPassword = SECRET_TYPES.has((box?.inputType ?? '').toLowerCase()) || role === 'textbox' && /password/i.test(name)
     const hiddenProp = axProperty(node, 'hidden') === true || box?.hiddenAttr || box?.display === 'none' || box?.visibility === 'hidden' || box?.opacity === 0
     const disabled = axProperty(node, 'disabled') === true
     const readonly = axProperty(node, 'readonly') === true
-    const focused = axProperty(node, 'focused') === true
-    const modal = axProperty(node, 'modal') === true
-    const checked = axProperty(node, 'checked')
     const localBounds = box ? toViewportBounds(box.bounds, viewport) : undefined
     if (visibleOnly && (hiddenProp || (localBounds && !intersectsViewport(localBounds, viewport)))) continue
     if (visibleOnly && !localBounds && !['dialog', 'alert', 'heading'].includes(role) && !(layoutMissing && INTERACTIVE_ROLES.has(role))) continue
     const bounds = localBounds ? translateBounds(localBounds, options.viewportOffset) : undefined
     if (options.include && !options.include({ backendNodeId: node.backendDOMNodeId, frameId: node.frameId || main.id, ...(bounds ? { bounds } : {}) })) continue
+    const typeUnknown = !box && TEXT_ENTRY_ROLES.has(role)
+    const text = isPassword || typeUnknown ? undefined : boundText(axString(node.value) || axString(node.description), MAX_TEXT)
+    if (options.match && !matches(options.match, role, name, text ?? '')) continue
     seen += 1
     if (seen <= offset) continue
     // A text control with no layout box has no known input type: it may be a password field whatever
     // its name says, so its value and description are never read out.
-    const typeUnknown = !box && TEXT_ENTRY_ROLES.has(role)
-    const text = isPassword || typeUnknown ? undefined : boundText(axString(node.value) || axString(node.description), MAX_TEXT)
     const states: string[] = []
     // Without any layout, nothing says a control is on screen: it is not called visible, only hidden when it is.
     if (hiddenProp) states.push('hidden')
