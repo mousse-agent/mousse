@@ -175,6 +175,9 @@ describe('Pi compacts to a full summary', () => {
     expect(after).toContain(`FILE-${kept}`)
     for (const name of FILES.slice(0, summaryAt - 1)) expect(after).not.toContain(`FILE-${name.toUpperCase()}`)
     expect(after.length).toBeLessThan(recorder.requests[summaryAt - 1].body.length)
+    // The files read last come back after the checkpoint: here as paths, since each is larger than a 32K window allows.
+    expect(after).toContain('## Restored after compaction')
+    expect(after).toContain(`${FILES[summaryAt - 2]}.txt (read): read it again`)
   }, 90_000)
 
   it('with compaction turned off, Pi’s threshold compacts nothing: no summary request, every read reaches the model', async () => {
