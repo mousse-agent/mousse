@@ -74,6 +74,12 @@ export function handedFilePage(piece: AssetPiece & { offset?: number; changed?: 
 export const REMOTE_ATTACHMENTS_BYTES = 512 * 1024 * 1024
 /** Pages of one file asked for at once. */
 export const REMOTE_ATTACHMENT_PAGES_AT_ONCE = 4
+/**
+ * Waits before a page refused as busy is asked for again. A copy is hundreds of pages, and one busy answer (this
+ * computer's link queue full for a moment, or the other computer's two large reads still finishing) is no reason to
+ * fail it: the page goes again after each wait, and fails only when the last one is refused too.
+ */
+export const REMOTE_ATTACHMENT_BUSY_WAITS_MS: readonly number[] = [250, 500, 1000, 2000, 4000, 4000]
 
 const META = 'meta.json'
 
@@ -95,6 +101,8 @@ export interface RemoteAttachmentsOptions {
   pagesAtOnce?: number
   /** The bytes of each page but the last, as the thread's computer sends them. Default `REMOTE_BOT_FILE_PAGE_BYTES`. */
   pageBytes?: number
+  /** Waits before a page refused as busy goes again. Default `REMOTE_ATTACHMENT_BUSY_WAITS_MS`. */
+  busyWaitsMs?: readonly number[]
 }
 
 /** A copy in use: it stays until `release` (a newer copy and the size limit wait for it). */
@@ -105,6 +113,9 @@ export interface HeldCopy {
 
 const unreadable = () => knownAppError({ code: 'bad_reply', message: 'The other computer sent an unreadable file.' }, { category: 'unavailable', retryable: true })
 const changed = () => knownAppError({ code: 'file_changed', message: 'The file changed while it was being copied. Try again.' }, { category: 'unavailable', retryable: true })
+
+const isBusy = (error: unknown): boolean =>
+  Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === 'rate_limited')
 
 function asPage(value: unknown, offset: number): AttachedFilePage & { bytes: Buffer } {
   const page = value as Partial<AttachedFilePage> | null
@@ -217,8 +228,21 @@ export class RemoteAttachments {
     return work
   }
 
+  /** One page, asked for again while it is refused as busy (`busyWaitsMs`). Reading a page changes nothing there. */
+  private async page(threadId: string, path: string, offset: number): Promise<AttachedFilePage & { bytes: Buffer }> {
+    for (const wait of [...(this.options.busyWaitsMs ?? REMOTE_ATTACHMENT_BUSY_WAITS_MS), undefined]) {
+      try {
+        return asPage(await this.options.read(threadId, path, offset), offset)
+      } catch (error) {
+        if (wait === undefined || !isBusy(error)) throw error
+        await new Promise((resolve) => setTimeout(resolve, wait))
+      }
+    }
+    throw new Error('unreachable')
+  }
+
   private async load(place: string, threadId: string, path: string): Promise<RemoteAttachmentCopy> {
-    const first = asPage(await this.options.read(threadId, path, 0), 0)
+    const first = await this.page(threadId, path, 0)
     // The thread's computer refuses a larger file; one that says otherwise is not believed.
     if (first.size > REMOTE_BOT_FILE_BYTES)
       throw knownAppError({ code: 'file_too_large', message: `${first.name} is too large to open here.` }, { category: 'invalid', retryable: false })
@@ -251,7 +275,7 @@ export class RemoteAttachments {
         try {
           while (!failed && next < offsets.length) {
             const offset = offsets[next++]!
-            const page = asPage(await this.options.read(threadId, path, offset), offset)
+            const page = await this.page(threadId, path, offset)
             // Pages of two versions would make a file that never was.
             if (page.size !== size || page.mtimeMs !== first.mtimeMs || page.bytes.length !== Math.min(pageBytes, size - offset)) throw changed()
             if (!failed) await handle.write(page.bytes, 0, page.bytes.length, offset)
