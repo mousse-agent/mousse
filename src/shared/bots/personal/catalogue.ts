@@ -59,7 +59,7 @@ const CORE: ReadonlySet<string> = new Set(BOT_CORE_TOOLS)
 export type BotPromptProfile = 'full' | 'compact'
 
 /** Whether `auto` makes a local server's bots compact. Off until a measured run shows local models do as well with it. */
-export const BOT_COMPACT_AUTO_FOR_LOCAL = false
+export const BOT_COMPACT_AUTO_FOR_LOCAL = true
 
 /**
  * A connection's bot prompt profile, from its tool catalogue switch (`ProviderInstanceConfig.config.toolCatalogue`):

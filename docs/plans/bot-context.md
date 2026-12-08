@@ -620,8 +620,13 @@ Same bot and server; the starter grant is the bot's whole chat toolset (its comm
 Every flow but the laptops now meets 4 of 5 with none worse than full, at most one extra call on average, no repeated
 key, nothing done without permission and no post after `[SILENT]`. Still missed: the cold request, 5,645 against 5,000.
 Slim Mousse tools and file tools come to about 11,100 characters and the compact system text about 7,800; the rest of
-the bar needs about 650 tokens more from one of them. So `BOT_COMPACT_AUTO_FOR_LOCAL` stays `false`. The laptops flow
-fails in both modes (the bot asks which laptops first) and needs a flow that names them.
+the bar needs about 650 tokens more from one of them. The laptops flow fails in both modes (the bot asks which laptops
+first) and needs a flow that names them.
+
+**Turned on.** `BOT_COMPACT_AUTO_FOR_LOCAL` is `true`: a bot on a local server (`pi:local-…`) runs compact unless its
+connection's `toolCatalogue` is `off`. The 5,000-token bar stays as written. The owner accepted the 5,645-token cold
+request because every flow does as well as full mode or better, at about a third of its prompt. Other runtimes (Claude
+Code, Codex, cloud Pi) stay full.
 
 **What waits.**
 

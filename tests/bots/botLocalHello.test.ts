@@ -14,7 +14,7 @@ import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { botManifestDigest, compileBotThread, type CompileInput } from '../../src/mms/bots/grants/compile'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { createAppToolRegistry, AppToolTurns, type AppToolHost, type AppToolTurn, type BotAppToolDeps } from '../../src/mms/run/mcp/appTools'
-import { BOT_COMPACT_CORE_TOOLS, botCatalogueGroups, botCoreTool, type BotPromptProfile } from '../../src/shared/bots/personal/catalogue'
+import { BOT_COMPACT_CORE_TOOLS, botCatalogueGroups, botCoreTool, botPromptProfile, type BotPromptProfile } from '../../src/shared/bots/personal/catalogue'
 import { BOT_BASE_COMPACT, botAllowedOf, botInstructions } from '../../src/mms/bots/instructions'
 import { BOT_LOCAL_MEMORY_PROTOCOL } from '../../src/mms/bots/memory/contextPack'
 import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
@@ -144,5 +144,15 @@ describe('a bot\'s hello on a local model (compact profile)', () => {
     const compact = await turnTools('chat', EVERYTHING, 'compact')
     expect(compact.usable.filter((name) => !BOT_COMPACT_CORE_TOOLS.includes(name))).toEqual([])
     expect((await turnTools('chat', EVERYTHING, 'full')).usable).toEqual(expect.arrayContaining(['wake', 'thread_read', 'save_owner_name']))
+  })
+})
+
+describe('the default profile', () => {
+  it('is compact on a local server unless its switch is off, and full anywhere else', () => {
+    expect(botPromptProfile(undefined, 'pi:local-llamacpp')).toBe('compact')
+    expect(botPromptProfile({ toolCatalogue: 'off' }, 'pi:local-llamacpp')).toBe('full')
+    expect(botPromptProfile(undefined, 'codex')).toBe('full')
+    expect(botPromptProfile(undefined, 'claude')).toBe('full')
+    expect(botPromptProfile(undefined, 'pi:openrouter')).toBe('full')
   })
 })

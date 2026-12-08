@@ -114,16 +114,19 @@ function bare(node: unknown): unknown {
 
 describe('the switch', () => {
   it.each([
-    ['on', 'pi-local:x', 'compact'],
-    ['off', 'pi-local:x', 'full'],
-    [undefined, 'pi-local:x', BOT_COMPACT_AUTO_FOR_LOCAL ? 'compact' : 'full'],
-    ['auto', 'codex', 'full']
+    ['on', 'pi:local-x', 'compact'],
+    ['off', 'pi:local-x', 'full'],
+    [undefined, 'pi:local-x', 'compact'],
+    ['auto', 'pi:local-x', 'compact'],
+    ['auto', 'codex', 'full'],
+    [undefined, 'claude', 'full'],
+    [undefined, 'pi:openrouter', 'full']
   ] as const)('toolCatalogue %s on %s is %s', (value, instanceId, profile) => {
     expect(botPromptProfile(value ? { toolCatalogue: value } : {}, instanceId)).toBe(profile)
   })
 
-  it('stays off by default for local servers', () => {
-    expect(BOT_COMPACT_AUTO_FOR_LOCAL).toBe(false)
+  it('is on by default for local servers', () => {
+    expect(BOT_COMPACT_AUTO_FOR_LOCAL).toBe(true)
   })
 })
 
