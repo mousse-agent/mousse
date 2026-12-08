@@ -10,7 +10,7 @@ import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import { prepareActionableTarget } from '../src/browser-worker/action/actionability'
 import type { CdpTransport } from '../src/browser-worker/cdp/transport'
-import { collectStructuredObservation } from '../src/browser-worker/observation/collect'
+import { collectStructuredObservation, snapshotScale } from '../src/browser-worker/observation/collect'
 import { captureViewportScreenshot } from '../src/browser-worker/observation/screenshot'
 import type { BrowserViewport } from '../src/shared/browser/types'
 
@@ -267,5 +267,17 @@ describe('an observation reads the whole page, at any device scale factor', () =
     expect(JSON.stringify(observed.elements)).not.toContain('hunter2')
     expect(observed.elements[0]?.states).toContain('secret')
     expect((await observe(nodes, snap, {}, { match: { text: 'hunter2' } })).elements).toEqual([])
+  })
+})
+
+describe('snapshotScale calls a snapshot device pixels only when every measurement agrees', () => {
+  const snap = (contentWidth: number, contentHeight: number, rootWidth: number) => ({ documents: [{ contentWidth, contentHeight, layout: { bounds: [[0, 0, rootWidth, contentHeight]] } }] })
+  const metrics = { cssContentSize: { width: 800, height: 3000 } }
+  it.each([
+    ['content width grew to 1.5x while height and root box stay in CSS pixels', snap(1200, 3000, 800), 1],
+    ['every measurement is in device pixels', snap(1200, 4500, 1200), 1.5],
+    ['every measurement is in CSS pixels', snap(800, 3000, 800), 1]
+  ])('%s', (_case, snapshot, scale) => {
+    expect(snapshotScale(snapshot, metrics, 800, 1.5)).toBe(scale)
   })
 })

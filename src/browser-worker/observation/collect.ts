@@ -86,13 +86,16 @@ export function snapshotScale(snapshot: Record<string, unknown>, metrics: Record
   }
   const rootBox = ((first.layout as Record<string, unknown> | undefined)?.bounds as number[][] | undefined)?.[0]
   if (rootBox && rootBox.length >= 4) pairs.push([rootBox[2], cssWidth])
+  // Device pixels only when every measurement agrees: a page that resized between the two reads
+  // can make one pair look scaled, and a wrong guess hides elements that are on screen.
+  let device = 0
   for (const [measured, css] of pairs) {
     if (!(measured > 0) || !(css > 0)) continue
     const ratio = measured / css
-    // Closer to the device scale factor than to 1: the snapshot is in device pixels.
-    return Math.abs(ratio - deviceScaleFactor) < Math.abs(ratio - 1) ? deviceScaleFactor : 1
+    if (Math.abs(ratio - deviceScaleFactor) < Math.abs(ratio - 1)) device += 1
+    else return 1
   }
-  return 1
+  return device > 0 ? deviceScaleFactor : 1
 }
 
 function parseSnapshot(snapshot: Record<string, unknown>, scale = 1): Map<number, LayoutBox> {
