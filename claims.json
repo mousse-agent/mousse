@@ -19,13 +19,16 @@
       "branch": "pr-camo-images",
       "paths": [
         "src/mms/git/GitHubCodeHost.ts",
-        "src/shared/pullRequestText.ts",
+        "src/renderer/components/PullRequestMarkdown.tsx",
         "src/renderer/components/pullRequestPanelLogic.ts",
         "tests/githubPullRequestDetail.test.ts",
-        "tests/pullRequestPanel.test.ts"
+        "tests/pullRequestPanel.test.ts",
+        "tests/fixtures/github",
+        "package.json",
+        "package-lock.json"
       ],
       "claimedAt": "2026-12-08T19:20:08.038Z",
-      "expiresAt": "2026-12-08T21:20:08.038Z"
+      "expiresAt": "2026-12-08T21:42:27.154Z"
     }
   ]
 }
