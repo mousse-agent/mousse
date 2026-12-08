@@ -39,26 +39,6 @@
       "expiresAt": "2026-12-08T22:46:38.164Z"
     },
     {
-      "task": "fix-main-thread-sqlite-stalls",
-      "session": "animatrix-k-08434d",
-      "machine": "animatrix-k",
-      "branch": "fix-main-thread-sqlite-stalls",
-      "paths": [
-        "src/mms/net/store/streams.ts",
-        "src/mms/bridge/remote/ThreadStreamAdapter.ts",
-        "src/mms/bridge/remote/MmsListsSource.ts",
-        "src/mms/bridge/BridgeProfileService.ts",
-        "src/mms/bridge/routed/privateSources.ts",
-        "src/mms/run/Reconciler.ts",
-        "src/mms/run/EffectOutbox.ts",
-        "src/mms/run/delegation/wake.ts",
-        "src/mms/run/mcp/McpCredentials.ts",
-        "src/mms/run/db/migrations.ts"
-      ],
-      "claimedAt": "2026-12-08T19:49:13.259Z",
-      "expiresAt": "2026-12-08T21:49:13.259Z"
-    },
-    {
       "task": "fix/browser-action-keys-and-validation",
       "session": "animatrix-k-08434d",
       "machine": "animatrix-k",
