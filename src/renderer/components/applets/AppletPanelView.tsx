@@ -57,7 +57,10 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
     restart,
     bot: conversation?.bot
   })
-  const { error, setError, ready, conversationInput, setConversationInput } = applet
+  const { setError, ready, conversationInput, setConversationInput } = applet
+  // The preview's own failure, and its Retry, show only with the preview: Source closes the page, and opening the
+  // preview again starts it anew.
+  const error = sourceOpen && applet.previewFailed ? null : applet.error
   // A remote applet whose computer is away, or shown from the copy here, can't be repaired from here.
   const away = Boolean(conversation?.bot?.offline || applet.readOnly)
 

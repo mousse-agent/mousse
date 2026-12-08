@@ -239,6 +239,26 @@ describe('an applet card', () => {
     expect(webview()?.getAttribute('src')).toBe('mousse-applet://runtime/1')
   })
 
+  it('shows a failed preview and its Retry only while the side panel shows the preview, and loads again on return', async () => {
+    useAppStore.setState({ activeThreadId: remoteThread })
+    setOnline(true)
+    api.mount.mockRejectedValueOnce(offline)
+    api.get.mockImplementation(async () => ({ source: { html: '<p>Hi</p>', css: '', js: '' } }))
+    const tab = { id: 'tab-1', applet: { threadId: remoteThread, profileId: 'profile-1', reference } } as unknown as Parameters<typeof AppletPanelView>[0]['tab']
+    await act(async () => root.render(createElement(AppletPanelView, { tab, tabs: null })))
+    await near(true)
+    expect(app.querySelector('[role="alert"] button')?.textContent).toBe('Retry')
+    const toggle = (label: string) => act(async () => (app.querySelector(`button[aria-label="${label}"]`) as HTMLElement).click())
+    await toggle('Source')
+    expect(app.textContent).toContain('<p>Hi</p>')
+    expect(app.querySelector('[role="alert"]')).toBeNull()
+    await toggle('Preview')
+    await near(true)
+    expect(api.mount).toHaveBeenCalledTimes(2)
+    expect(app.querySelector('[role="alert"]')).toBeNull()
+    expect(webview()?.getAttribute('src')).toBe('mousse-applet://runtime/1')
+  })
+
   it('ignores what another applet reported', async () => {
     await renderCard()
     await near(true)
