@@ -557,8 +557,10 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
   })
 
   // Every compaction (Pi's threshold, an overflow, `/compact <focus>`) is Mousse's full summary (`compaction.ts`);
-  // Pi's own runs only when that summary fails.
-  pi.on('session_before_compact', (event, ctx: ExtensionContext) => mousseCompaction(event, ctx, undefined, hidden))
+  // Pi's own runs only when that summary fails. With compaction turned off, Pi's threshold compacts nothing (the turn
+  // fetched last says so; Pi compacts before a prompt, ahead of `before_agent_start`).
+  pi.on('session_before_compact', (event, ctx: ExtensionContext) =>
+    event.reason === 'threshold' && turn?.compactionOff ? { cancel: true } : mousseCompaction(event, ctx, undefined, hidden))
 
   // A second layer only: the request wrapper is what refuses.
   pi.on('before_provider_headers', (event) => {

@@ -122,32 +122,40 @@ afterEach(async () => {
 const FILES = ['a', 'b', 'c', 'd']
 const SUMMARY_MARK = 'write a checkpoint of this whole conversation'
 
+/**
+ * A run that reads the four files on a 32K model: past Pi's threshold (32,000 − 16,384 tokens) after the third or
+ * fourth read. Tool-output clearing keeps the four most recent results, so it clears nothing here.
+ */
+async function readFourFiles(compactionOff = false) {
+  const { engine, recorder, project } = await setupEngine(cleanups, {
+    models: (url) => [{ id: 'mock-model', name: 'Mock model', api: 'openai-completions', provider: 'mock', baseUrl: `${url}/v1`, reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32_000, maxTokens: 2048, compat: { supportsStore: false, supportsDeveloperRole: false } }]
+  })
+  for (const name of FILES) writeFileSync(join(project, `${name}.txt`), `${`FILE-${name.toUpperCase()} `.repeat(10)}\n`.repeat(225))
+  let step = 0
+  recorder.respond((request: RecordedRequest, res: ServerResponse) => {
+    const usage = { prompt_tokens: Math.ceil(request.body.length / 4), completion_tokens: 5, total_tokens: Math.ceil(request.body.length / 4) + 5 }
+    const summary = request.body.includes(SUMMARY_MARK)
+    const current = summary ? -1 : step++
+    const delta = summary
+      ? { role: 'assistant', content: '## Goal\nCHECKPOINT-TEXT read the four files' }
+      : current < FILES.length
+        ? { tool_calls: [{ index: 0, id: `call_${current}`, type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: join(project, `${FILES[current]}.txt`) }) } }] }
+        : { role: 'assistant', content: 'done' }
+    const finish = 'tool_calls' in delta ? 'tool_calls' : 'stop'
+    const chunks = [{ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta }] }, { id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: finish }], usage }]
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end(`${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('')}data: [DONE]\n\n`)
+  })
+  const turn = harness(project, { prompt: 'Read the four files' })
+  if (compactionOff) turn.host.context = { ...turn.host.context, compactionOff: true }
+  const result = await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
+  return { recorder, result }
+}
+
 describe('Pi compacts to a full summary', () => {
   it('past Pi’s threshold in a run: the summary request extends the last request, and the next request holds the checkpoint, the user’s message and the step in progress only', async () => {
-    // A 32K model: Pi compacts past 32,000 − 16,384 tokens. Clearing is off, so only the compaction changes the context.
-    const { engine, recorder, project } = await setupEngine(cleanups, {
-      models: (url) => [{ id: 'mock-model', name: 'Mock model', api: 'openai-completions', provider: 'mock', baseUrl: `${url}/v1`, reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32_000, maxTokens: 2048, compat: { supportsStore: false, supportsDeveloperRole: false } }]
-    })
-    for (const name of FILES) writeFileSync(join(project, `${name}.txt`), `${`FILE-${name.toUpperCase()} `.repeat(10)}\n`.repeat(225))
-    let step = 0
-    recorder.respond((request: RecordedRequest, res: ServerResponse) => {
-      const usage = { prompt_tokens: Math.ceil(request.body.length / 4), completion_tokens: 5, total_tokens: Math.ceil(request.body.length / 4) + 5 }
-      const summary = request.body.includes(SUMMARY_MARK)
-      const current = summary ? -1 : step++
-      const delta = summary
-        ? { role: 'assistant', content: '## Goal\nCHECKPOINT-TEXT read the four files' }
-        : current < FILES.length
-          ? { tool_calls: [{ index: 0, id: `call_${current}`, type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: join(project, `${FILES[current]}.txt`) }) } }] }
-          : { role: 'assistant', content: 'done' }
-      const finish = 'tool_calls' in delta ? 'tool_calls' : 'stop'
-      const chunks = [{ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta }] }, { id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: finish }], usage }]
-      res.writeHead(200, { 'content-type': 'text/event-stream' })
-      res.end(`${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('')}data: [DONE]\n\n`)
-    })
-    const turn = harness(project, { prompt: 'Read the four files' })
-    turn.host.context = { ...turn.host.context, compactionOff: true }
-    const res = await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
-    expect(res.text).toBe('done')
+    const { recorder, result } = await readFourFiles()
+    expect(result.text).toBe('done')
 
     const bodies = recorder.requests.map((request) => JSON.parse(request.body) as { messages: unknown[]; tools?: unknown[] })
     const summaryAt = recorder.requests.findIndex((request) => request.body.includes(SUMMARY_MARK))
@@ -167,5 +175,15 @@ describe('Pi compacts to a full summary', () => {
     expect(after).toContain(`FILE-${kept}`)
     for (const name of FILES.slice(0, summaryAt - 1)) expect(after).not.toContain(`FILE-${name.toUpperCase()}`)
     expect(after.length).toBeLessThan(recorder.requests[summaryAt - 1].body.length)
+  }, 90_000)
+
+  it('with compaction turned off, Pi’s threshold compacts nothing: no summary request, every read reaches the model', async () => {
+    const { recorder, result } = await readFourFiles(true)
+    expect(result.text).toBe('done')
+    expect(recorder.requests.some((request) => request.body.includes(SUMMARY_MARK))).toBe(false)
+    // Neither Pi's own summary ran.
+    expect(recorder.requests).toHaveLength(FILES.length + 1)
+    const last = recorder.requests.at(-1)!.body
+    for (const name of FILES) expect(last).toContain(`FILE-${name.toUpperCase()}`)
   }, 90_000)
 })

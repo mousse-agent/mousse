@@ -103,6 +103,11 @@ export interface PiTurnResponse {
    * it is smaller than the model's window. Absent: compaction is off, and every result stays.
    */
   toolOutputClearing?: { sizeTokens?: number }
+  /**
+   * The user turned compaction off: Pi does not compact when its threshold is passed. An overflow and `/compact` still
+   * compact.
+   */
+  compactionOff?: true
 }
 
 /**
