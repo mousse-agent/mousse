@@ -183,7 +183,7 @@ export function SetupRow({
       <SettingsRow
         title="Status"
         anchor="providers-status"
-        description={withError(progress ?? <StatusLine status={updateRow ? withoutUpdateDetail(status, snapshot) : status} title={accountLine || undefined} account={email && <HiddenEmail email={email} />} />, error)}
+        description={withError(progress ?? <StatusLine status={updateRow ? withoutUpdateDetail(status, snapshot) : status} title={accountLine || undefined} account={email && <HiddenEmail key={email} email={email} />} />, error)}
         control={
           <>
             {usage}

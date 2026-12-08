@@ -331,7 +331,7 @@ function AgentRow({ snapshot }: { snapshot: InstanceSnapshot }) {
     const account = snapshot.auth.account?.label
     // An email shows hidden until clicked, as on the provider's Status row.
     const email = accountEmail(account)
-    description = <span className="onb-ok"><Check size={13} strokeWidth={2.4} />{email ? <>Signed in · <HiddenEmail email={email} /></> : account ? `Signed in · ${account}` : 'Ready'}</span>
+    description = <span className="onb-ok"><Check size={13} strokeWidth={2.4} />{email ? <>Signed in · <HiddenEmail key={email} email={email} /></> : account ? `Signed in · ${account}` : 'Ready'}</span>
   } else if (step?.action === 'sign_in' && step.command && snapshot.auth.canSignIn !== true) {
     description = 'Not signed in · run this in a terminal'
     control = <CommandBox command={step.command} label="Copy sign-in command" onCopy={() => watchPendingSignIn(snapshot.instanceId)} />
