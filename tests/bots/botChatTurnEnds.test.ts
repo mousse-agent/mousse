@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
+import { VERIFICATION_REQUIRED_CODE } from '../../src/shared/harness/verification'
+import { AGY_VERIFICATION_REPLY, VERIFY_URL } from '../fixtures/agyVerification'
 
 let f: BotFixture
 let botId: string
@@ -61,6 +63,29 @@ describe('a chat turn that ends without its reply', () => {
 
     const pack = await nextPack()
     expect(pack).toMatch(/\] Owner: What came in today\?\n\[j\d+ · [^\]]+\] Mousse: Your turn failed before it finished: \[provider_error\] 529 Overloaded/)
+  })
+
+  it("a turn Google refused until the account is verified shows the error with Verify account, never agy's notice as the reply", async () => {
+    const activation = await send('What came in today?', 'm1')
+    const { payload } = await start(f, activation)
+    // The run failed with the harness's verification error (`acpVerificationReply`), after agy streamed its notice.
+    const error = `[${VERIFICATION_REQUIRED_CODE}] Google asks you to verify your Antigravity account. Open the link to verify, then retry: ${VERIFY_URL}`
+    await finish(f, payload, 'failed', { text: AGY_VERIFICATION_REPLY, outcome: { error } })
+
+    const chat = chatOf(f, botId)
+    expect(chat.some((message) => message.author === 'bot' && message.kind === 'text' && message.text.includes('Verification Required'))).toBe(false)
+    const shown = chat.at(-1)
+    expect(shown).toMatchObject({ kind: 'error', error: { text: 'Google asks you to verify your Antigravity account. Open the link to verify, then retry.', action: { kind: 'open_link', label: 'Verify account', url: VERIFY_URL } } })
+  })
+
+  it('a verification error without a link says what to do, with no action', async () => {
+    const activation = await send('What came in today?', 'm1')
+    const { payload } = await start(f, activation)
+    const words = 'Google asks you to verify your Antigravity account. Sign in to that Google account in your browser and complete the verification Google asks for, then retry.'
+    await finish(f, payload, 'failed', { outcome: { error: `[${VERIFICATION_REQUIRED_CODE}] ${words}` } })
+    const shown = chatOf(f, botId).at(-1)
+    expect(shown).toMatchObject({ kind: 'error', error: { text: words } })
+    expect(shown!.error!.action).toBeUndefined()
   })
 
   it('an interrupted turn leaves one line saying so', async () => {

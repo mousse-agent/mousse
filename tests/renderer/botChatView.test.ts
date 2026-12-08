@@ -1011,6 +1011,19 @@ describe('the transcript', () => {
     expect(['b1', 'b2', 'b3'].map(hasTime)).toEqual([true, false, true])
   })
 
+  it("Verify account opens Google's verify page, and never resumes the bot", async () => {
+    const opened = vi.fn()
+    vi.stubGlobal('open', opened)
+    const url = 'https://accounts.google.com/v3/signin/continue?plt=TEST-token&flowName=GlifWebSignIn'
+    const text = 'Google asks you to verify your Antigravity account. Open the link to verify, then retry.'
+    fake.chats.inbox = [message(1, { kind: 'error', text: '', error: { text, action: { kind: 'open_link', label: 'Verify account', url } } })]
+    await open()
+    expect(transcript().textContent).toContain(text)
+    await click(button('Verify account', transcript().querySelector('article')!))
+    expect(opened).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer')
+    expect(fake.calls).not.toContainEqual(['resume', 'inbox'])
+  })
+
   it('Pick a model opens About with Runs on open, though the owner had it closed', async () => {
     window.localStorage.removeItem('mousse-profile-default-mousse:bot-about-open')
     fake.chats.inbox = [message(1, { kind: 'error', text: 'Pick a model so I can work.', error: { text: 'Pick a model so I can work.', action: { kind: 'pick_model', label: 'Pick a model' } } })]

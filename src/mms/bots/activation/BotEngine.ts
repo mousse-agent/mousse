@@ -177,6 +177,7 @@ import { chipCallOf } from '../activity/BotActivitySink'
 import { botFilesFolder, botManifestDigest, compileBotThread, subagentManifest, type BotPermissions, type CompileInput } from '../grants/compile'
 import { shortModelName } from '../../../shared/modelNames'
 import { isCodexBotRefusal } from '../../../shared/harness/codexBotRefusals'
+import { splitVerifyUrl, VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
 import { BOT_RUN_REPORT_LINE, usableToolsSignature } from '../memory/contextPack'
 import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT } from '../../../shared/bots/personal/memory'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
@@ -3783,7 +3784,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * bot's stuck error). Run failures count toward the failure streak; chat failures never do.
    */
   private failActivation(row: BotActivationRow, reason: string, stuck?: BotStoredError): void {
-    const error = stuck?.error ?? { text: failureText(reason) }
+    const error = stuck?.error ?? failureError(reason)
     const ended = this.recorded(row, () => {
       if (!this.store.moveActivation(row.id, ['running', 'queued'], 'failed', { endReason: reason })) return false
       this.store.closeEscalations(row.id, 'cancelled')
@@ -17141,6 +17142,8 @@ export function failureText(reason: string): string {
   const code = coded?.[1]
   const said = coded ? coded[2]! : trimmed
   if (isCodexBotRefusal(said)) return said
+  // What to do is the whole line (the link it ends with is the line's Verify account): never capped, never "failed".
+  if (code === VERIFICATION_REQUIRED_CODE) return splitVerifyUrl(said).text
   if (code?.startsWith('provider_')) return `The provider failed, so I stopped: ${failureWords(said)}`
   const key = code ?? said
   const line = Object.hasOwn(FAILURE_LINES, key) ? FAILURE_LINES[key] : undefined
@@ -17148,6 +17151,17 @@ export function failureText(reason: string): string {
   if (!said) return 'I hit an error, so I stopped. Try again.'
   if (!coded && BARE_CODE.test(said)) return said.startsWith('provider_') ? 'The provider failed, so I stopped. Try again.' : `I hit an error (${said}), so I stopped. Try again.`
   return `I hit an error, so I stopped: ${failureWords(said)}`
+}
+
+/**
+ * The chat's error line for a failed activation: `failureText`, with the provider's page that fixes it as the line's
+ * action when the error names one (Google's verify link of a `provider_verification_required` failure).
+ */
+export function failureError(reason: string): BotError {
+  const text = failureText(reason)
+  const coded = CODED_FAILURE.exec(reason.trim())
+  const url = coded?.[1] === VERIFICATION_REQUIRED_CODE ? splitVerifyUrl(coded[2]!).url : undefined
+  return url ? { text, action: { kind: 'open_link', label: 'Verify account', url } } : { text }
 }
 
 /** An ask in plain words where no card title was stored (rows of an older build). */

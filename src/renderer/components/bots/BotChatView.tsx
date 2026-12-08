@@ -13,6 +13,8 @@ import { botFaceState, botsClient, useBotsStore } from '../../stores/botsStore'
 import { errorText } from '../../services/personalBotsClient'
 import { BotChatGrantButton, BotChatGrantNotice, useChatGrant } from './BotChatGrant'
 import { openProvider, openProvidersOf, openSettingsSection } from '../../lib/settingsNavigation'
+import { openExternalUrl } from '../PullRequestMarkdown'
+import { googleAccountsUrl } from '../../../shared/harness/verification'
 import { providerComputers } from '../../lib/netDevices'
 import { useComputersStore } from '../../lib/computers'
 import { showToast } from '../ui/Toast'
@@ -1500,6 +1502,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     // A picked model that can't run (#673): About opens at its model rows (a bot of another computer's, which says why
     // they can't be changed from here at Use).
     else if (action.kind === 'pick_model') useBotsStore.setState({ aboutOpen: true, aboutFocus: 'runs-on' })
+    // A provider's own page that fixes the failure (Google's account verification): only a link to Google's account pages.
+    else if (action.kind === 'open_link') { const url = googleAccountsUrl(action.url); if (url) openExternalUrl(url) }
     else void store().resume(bot.id)
   }, [bot.id, home, store])
   const retry = useCallback(() => { if (retryOn) void store().retry(bot.id, retryOn) }, [bot.id, retryOn, store])

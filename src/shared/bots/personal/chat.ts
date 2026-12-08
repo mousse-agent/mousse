@@ -27,8 +27,11 @@ export interface BotError {
   text: string
   /** The lane that produced an error row. Older services omit this. */
   lane?: BotLane
-  /** `pick_model` opens About → Runs on (#673: a picked model that can't run). */
-  action?: { kind: 'sign_in' | 'open_providers' | 'resume' | 'retry' | 'pick_model'; label: string; instanceId?: string }
+  /**
+   * `pick_model` opens About → Runs on (#673: a picked model that can't run). `open_link` opens `url`, a provider's own
+   * page that fixes the failure (Google's account verification).
+   */
+  action?: { kind: 'sign_in' | 'open_providers' | 'resume' | 'retry' | 'pick_model' | 'open_link'; label: string; instanceId?: string; url?: string }
 }
 
 export type BotChipIcon = 'search' | 'web' | 'read' | 'edit' | 'schedule' | 'memory' | 'ask' | 'think' | 'name' | 'warning'
