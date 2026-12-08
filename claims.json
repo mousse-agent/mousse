@@ -22,17 +22,6 @@
       "expiresAt": "2026-12-08T21:49:13.259Z"
     },
     {
-      "task": "fix-main-window-focus-steal",
-      "session": "Aeonix-573879",
-      "machine": "Aeonix",
-      "branch": "fix-main-window-focus-steal",
-      "paths": [
-        "src/main/index.ts"
-      ],
-      "claimedAt": "2026-12-08T19:34:31.673Z",
-      "expiresAt": "2026-12-08T21:34:31.673Z"
-    },
-    {
       "task": "pr-camo-images",
       "session": "animatrix-k-8ff453",
       "machine": "animatrix-k",
