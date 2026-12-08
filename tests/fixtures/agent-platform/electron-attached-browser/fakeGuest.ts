@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import type { GuestDebuggerHandle, GuestWebContentsHandle } from '../../../../src/main/browser/automation/guestHandle'
 
-interface FakeNode {
+export interface FakeNode {
   backendNodeId: number
   role: string
   name: string
@@ -11,6 +11,8 @@ interface FakeNode {
   y: number
   width: number
   height: number
+  /** What a click on it writes to `page.result`. */
+  clickResult?: string
 }
 
 export interface FakePageState {
@@ -23,7 +25,17 @@ export interface FakePageState {
   destroyed: boolean
   loaderId: string
   frameId: string
+  /** Elements the test adds after the fixed form (removing one makes it disappear from the page). */
+  extraNodes?: FakeNode[]
+  /** Size of the PNG a screenshot returns (CSS 1280×720 at a pixel ratio of 1 by default). */
+  screenshotSize?: { width: number; height: number }
+  /** Where the page is scrolled, in CSS pixels (0 by default). */
+  scrollY?: number
+  /** `document.readyState` (`complete` by default). */
+  readyState?: string
 }
+
+let nextLoader = 1
 
 export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
   attached = false
@@ -33,6 +45,9 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
   hold = new Map<string, { promise: Promise<void>; release: () => void; entered: Promise<void>; markEntered: () => void }>()
   private page: FakePageState
   private focused = 2
+  /** Tells a load waiter that subscribes after `Page.navigate` that the page loaded (otherwise it waits its full time). */
+  replayLoad = false
+  private loadPending = false
   readonly objects = new Map<string, number>()
 
   constructor(page: FakePageState) {
@@ -107,7 +122,8 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
       { backendNodeId: 2, role: 'textbox', name: 'Name', tag: 'INPUT', type: 'text', x: 10, y: 10, width: 120, height: 24 },
       { backendNodeId: 3, role: 'button', name: 'Save', tag: 'BUTTON', type: '', x: 10, y: 40, width: 80, height: 24 },
       { backendNodeId: 4, role: 'button', name: 'Submit once', tag: 'BUTTON', type: '', x: 10, y: 70, width: 120, height: 24 },
-      { backendNodeId: 5, role: 'generic', name: this.page.result, tag: 'P', type: '', x: 10, y: 100, width: 200, height: 20 }
+      { backendNodeId: 5, role: 'generic', name: this.page.result, tag: 'P', type: '', x: 10, y: 100, width: 200, height: 20 },
+      ...(this.page.extraNodes ?? [])
     ]
   }
 
@@ -118,14 +134,19 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
       case 'Runtime.enable':
       case 'Accessibility.enable':
       case 'Page.setLifecycleEventsEnabled':
+        if (method === 'Page.setLifecycleEventsEnabled' && this.loadPending) {
+          this.loadPending = false
+          setTimeout(() => this.emitEvent('Page.lifecycleEvent', { name: 'load' }), 0)
+        }
+        return {}
       case 'DOMSnapshot.enable':
       case 'DOMSnapshot.disable':
       case 'DOM.scrollIntoViewIfNeeded':
         return {}
       case 'Page.getLayoutMetrics':
         return {
-          cssLayoutViewport: { clientWidth: 1280, clientHeight: 720, pageX: 0, pageY: 0 },
-          cssVisualViewport: { clientWidth: 1280, clientHeight: 720, pageX: 0, pageY: 0, scale: 1 }
+          cssLayoutViewport: { clientWidth: 1280, clientHeight: 720, pageX: 0, pageY: this.page.scrollY ?? 0 },
+          cssVisualViewport: { clientWidth: 1280, clientHeight: 720, pageX: 0, pageY: this.page.scrollY ?? 0, scale: 1 }
         }
       case 'Page.getFrameTree':
         return {
@@ -138,12 +159,13 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
         const expression = String(params.expression ?? '')
         if (expression.includes('devicePixelRatio')) return { result: { value: 1 } }
         if (expression.includes('document.title')) return { result: { value: this.page.title } }
+        if (expression.includes('document.readyState')) return { result: { value: this.page.readyState ?? 'complete' } }
         return { result: { value: null } }
       }
       case 'Accessibility.getFullAXTree':
         return {
           nodes: [
-            { nodeId: '1', role: { value: 'WebArea' }, name: { value: this.page.title }, backendDOMNodeId: 1, childIds: ['2', '3', '4', '5'] },
+            { nodeId: '1', role: { value: 'WebArea' }, name: { value: this.page.title }, backendDOMNodeId: 1, childIds: this.nodes().map((_node, index) => String(index + 2)) },
             ...this.nodes().map((node, index) => ({
               nodeId: String(index + 2),
               role: { value: node.role },
@@ -193,6 +215,8 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
       case 'DOM.getNodeForLocation': {
         const x = Number(params.x)
         const y = Number(params.y)
+        // Chromium takes whole CSS pixels here and refuses anything else.
+        if (!Number.isInteger(x) || !Number.isInteger(y)) throw new Error('Invalid parameters')
         const hit = this.nodes().find((node) => x >= node.x && x <= node.x + node.width && y >= node.y && y <= node.y + node.height)
         return hit ? { backendNodeId: hit.backendNodeId } : {}
       }
@@ -262,12 +286,20 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
             this.page.cookie = 'recovery=kept'
             this.page.result = 'submitted'
           }
+          if (hit?.clickResult && type === 'mouseReleased') this.page.result = hit.clickResult
         }
         return {}
       }
       case 'Page.navigate': {
-        this.page.url = String(params.url ?? this.page.url)
-        this.page.loaderId = 'ldr_nav'
+        const target = String(params.url ?? this.page.url)
+        if (sameDocument(this.page.url, target)) {
+          // A hash change: the document, its loader and its fields stay.
+          this.page.url = target
+          this.emitEvent('Page.navigatedWithinDocument', { frameId: this.page.frameId, url: target })
+          return { frameId: this.page.frameId }
+        }
+        this.page.url = target
+        this.page.loaderId = 'ldr_nav_' + nextLoader++
         this.page.frameId = 'frm_nav'
         this.page.title = 'Navigated'
         this.page.nameValue = ''
@@ -275,13 +307,19 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
           frame: { id: this.page.frameId, loaderId: this.page.loaderId, url: this.page.url }
         })
         this.emitEvent('Page.lifecycleEvent', { name: 'load' })
-        return { frameId: this.page.frameId }
+        this.loadPending = this.replayLoad
+        return { frameId: this.page.frameId, loaderId: this.page.loaderId }
       }
       case 'Page.captureScreenshot': {
         const png = Buffer.from(
           'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
           'base64'
         )
+        // Only the header's size is read back: it stands for a picture of that many pixels.
+        if (this.page.screenshotSize) {
+          png.writeUInt32BE(this.page.screenshotSize.width, 16)
+          png.writeUInt32BE(this.page.screenshotSize.height, 20)
+        }
         return { data: png.toString('base64') }
       }
       case 'Page.reload':
@@ -290,6 +328,19 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
       default:
         return {}
     }
+  }
+}
+
+function sameDocument(from: string, to: string): boolean {
+  try {
+    const a = new URL(from)
+    const b = new URL(to)
+    if (!b.hash) return false
+    a.hash = ''
+    b.hash = ''
+    return a.href === b.href
+  } catch {
+    return false
   }
 }
 
@@ -306,7 +357,7 @@ export class FakeWebContents implements GuestWebContentsHandle {
   partition: string
   private readonly host: FakeWebContents | null
   private readonly destroyedListeners: Array<() => void> = []
-  private readonly navListeners: Array<(url: string) => void> = []
+  private readonly navListeners: Array<(url: string, inPage?: boolean) => void> = []
 
   constructor(options: {
     url: string
@@ -365,7 +416,7 @@ export class FakeWebContents implements GuestWebContentsHandle {
     }
   }
 
-  onNavigated(listener: (url: string) => void): () => void {
+  onNavigated(listener: (url: string, inPage?: boolean) => void): () => void {
     this.navListeners.push(listener)
     return () => {
       const index = this.navListeners.indexOf(listener)
@@ -380,7 +431,13 @@ export class FakeWebContents implements GuestWebContentsHandle {
 
   navigate(url: string): void {
     this.url = url
-    for (const listener of [...this.navListeners]) listener(url)
+    for (const listener of [...this.navListeners]) listener(url, false)
+  }
+
+  /** A hash or history change of the main frame (`did-navigate-in-page`). */
+  navigateInPage(url: string): void {
+    this.url = url
+    for (const listener of [...this.navListeners]) listener(url, true)
   }
 }
 

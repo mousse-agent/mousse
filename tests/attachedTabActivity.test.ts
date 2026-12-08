@@ -585,8 +585,8 @@ describe('one step at a time, and only in the session\'s own tabs', () => {
     release()
     expect((await reopening).ok).toBe(true)
     const filled = await filling
-    // It ran after the new page came: its observation was of the old one.
-    expect(filled.error?.code).toBe('stale_generation')
+    // It ran after the new page came: its observation was of the old document.
+    expect(filled.error?.code).toBe('stale_observation')
     expect(h.sent.get('uitab_a')).not.toContain('Input.insertText')
     await h.backend.shutdown()
   })

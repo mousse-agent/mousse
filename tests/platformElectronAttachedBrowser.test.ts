@@ -441,15 +441,17 @@ describe('ElectronAttachedBrowserBackend fake-port races', () => {
     const response = await action
     expect(response.ok).toBe(true)
     expect((response.result as BrowserActionResult).outcome).toBe('unknown-effect')
-    // The new document is a new generation: a step made for the old page is refused. The control lease is unchanged
-    // (only a change of control replaces it), so the agent's next step from a fresh observation works.
+    // What stopped it is reported as it was: the new document cancelled the step, the debugger did not go away.
+    expect((response.result as BrowserActionResult).code).toBe('cancelled')
+    // A step made for the old document is refused; the generation and the control lease are unchanged (only a change
+    // of control moves them), so the agent's next step from a fresh observation works.
     const stale = await backend.call(req('act', {
       requestId: 'after-navigation', sessionId: opened.session.id, tabId: opened.observation.tabId,
       generation: opened.session.generation, observationId: opened.observation.observationId,
       controlLeaseId: opened.session.controlLeaseId,
       action: { type: 'click', target: { kind: 'ref', ref: opened.observation.elements.find((element) => element.name === 'Save')!.ref } }
     }))
-    expect(stale.error?.code).toBe('stale_generation')
+    expect(stale.error?.code).toBe('stale_observation')
     expect(journal.records).toContainEqual(expect.objectContaining({
       requestId: 'navigate-during-input', phase: 'outcome', outcome: 'unknown-effect'
     }))
@@ -523,6 +525,275 @@ describe('ElectronAttachedBrowserBackend fake-port races', () => {
     await backend.shutdown({ timeoutMs: 2_000 })
     expect(backend.getActiveCount()).toBe(0)
     expect(pair.guest.isDestroyed()).toBe(false)
+  })
+})
+
+function actReq(opened: { session: BrowserSessionRecord }, observation: { tabId: string; observationId: string; generation?: number }, action: Record<string, unknown>, requestId = 'act_' + randomUUID()) {
+  return req('act', {
+    requestId,
+    sessionId: opened.session.id,
+    tabId: observation.tabId,
+    generation: observation.generation ?? opened.session.generation,
+    observationId: observation.observationId,
+    controlLeaseId: opened.session.controlLeaseId,
+    action
+  })
+}
+
+function attachedBackend(registry: TrustedGuestRegistry, artifacts = false) {
+  let artifactPort
+  if (artifacts) {
+    const root = makeAttachedTempRoot()
+    ownedRoots.push(root)
+    artifactPort = createFilesystemArtifactPort(root)
+  }
+  return new ElectronAttachedBrowserBackend({
+    registry,
+    policy: createLoopbackAttachedPolicy(),
+    journal: memoryJournal(),
+    ...(artifactPort ? { artifacts: artifactPort } : {})
+  })
+}
+
+describe('attached session fencing and parity with the managed browser', () => {
+  it('keeps the generation and refs across a hash change, invalidates a real navigation once, and moves the generation only on takeover', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    const pair = registerPair(registry)
+    const backend = attachedBackend(registry)
+    const opened = await openSession(backend)
+    const save = opened.observation.elements.find((el) => el.name === 'Save')!
+
+    pair.page.url = 'http://127.0.0.1:1/page.html#section'
+    pair.guest.navigateInPage('http://127.0.0.1:1/page.html#section')
+    const clicked = await backend.call(actReq(opened, opened.observation, { type: 'click', target: { kind: 'ref', ref: save.ref } }))
+    expect(clicked.ok, JSON.stringify(clicked.error)).toBe(true)
+    const afterHash = (clicked.result as BrowserActionResult).observation!
+    expect(afterHash.generation).toBe(opened.session.generation)
+    expect(afterHash.url).toContain('#section')
+
+    // One navigation, reported by the debugger and by the guest: the document changes once.
+    pair.page.loaderId = 'ldr_other'
+    pair.debugger.emitEvent('Page.frameNavigated', { frame: { id: pair.page.frameId, loaderId: 'ldr_other', url: 'http://127.0.0.1:1/other.html' } })
+    const between = await backend.call(req('observe', { sessionId: opened.session.id }))
+    expect(between.ok).toBe(true)
+    const betweenObservation = between.result as BrowserObservation
+    pair.guest.navigate('http://127.0.0.1:1/other.html')
+    const fresh = betweenObservation.elements.find((el) => el.name === 'Save')!
+    const afterNav = await backend.call(actReq(opened, betweenObservation, { type: 'click', target: { kind: 'ref', ref: fresh.ref } }))
+    expect(afterNav.ok, JSON.stringify(afterNav.error)).toBe(true)
+    expect((afterNav.result as BrowserActionResult).observation!.generation).toBe(opened.session.generation)
+    // The old document's refs are refused.
+    const stale = await backend.call(actReq(opened, afterHash, { type: 'click', target: { kind: 'ref', ref: afterHash.elements.find((el) => el.name === 'Save')!.ref } }))
+    expect(stale.error?.code).toBe('stale_observation')
+
+    const taken = await backend.call(req('control.take', { sessionId: opened.session.id, owner: 'agent' }))
+    expect(taken.ok).toBe(true)
+    expect((taken.result as { generation: number }).generation).toBe(opened.session.generation + 1)
+    await backend.shutdown()
+  })
+
+  it('runs distinct navigations and hash routes without no_progress, finishes a hash route at once, and still stops repeated no-ops', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    registerPair(registry).debugger.replayLoad = true
+    const backend = attachedBackend(registry)
+    const opened = await openSession(backend)
+    let observation = opened.observation
+    const urls = ['http://127.0.0.1:1/a.html', 'http://127.0.0.1:1/b.html', 'http://127.0.0.1:1/b.html#one', 'http://127.0.0.1:1/b.html#two', 'http://127.0.0.1:1/c.html']
+    for (const url of urls) {
+      const startedAt = Date.now()
+      const response = await backend.call(actReq(opened, observation, { type: 'navigate', url }))
+      expect(response.ok, `${url}: ${JSON.stringify(response.error)}`).toBe(true)
+      observation = (response.result as BrowserActionResult).observation!
+      expect(observation.url).toBe(url)
+      if (url.includes('#')) expect(Date.now() - startedAt).toBeLessThan(1_000)
+    }
+
+    const same = 'http://127.0.0.1:1/c.html'
+    const results = []
+    for (let index = 0; index < 4; index += 1) {
+      const response = await backend.call(actReq(opened, observation, { type: 'navigate', url: same }))
+      if (response.ok) observation = (response.result as BrowserActionResult).observation!
+      results.push(response)
+    }
+    // The first of these is the same as the last distinct one: five identical navigations in all, the fourth repeat stops.
+    expect(results.slice(0, 2).every((response) => response.ok)).toBe(true)
+    expect(results.at(-1)!.ok).toBe(false)
+    expect(results.at(-1)!.error?.code).toBe('no_progress')
+    await backend.shutdown()
+  }, 30_000)
+
+  it('clicks an image point of a screenshot taken before a find, at a pixel ratio of 1.25', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    const pair = registerPair(registry)
+    pair.page.screenshotSize = { width: 1600, height: 900 }
+    pair.page.extraNodes = [{ backendNodeId: 20, role: 'button', name: 'Wide', tag: 'BUTTON', type: '', x: 200, y: 210, width: 60, height: 30, clickResult: 'wide-clicked' }]
+    const backend = attachedBackend(registry, true)
+    const opened = await openSession(backend)
+    const shot = await backend.call(req('observe', { sessionId: opened.session.id, includeScreenshot: true }))
+    expect(shot.ok, JSON.stringify(shot.error)).toBe(true)
+    const screenshot = shot.result as BrowserObservation
+    expect(screenshot.screenshot?.cssToImageScaleX).toBe(1.25)
+    const found = await backend.call(req('find', { sessionId: opened.session.id, name: 'Wide' }))
+    expect(found.ok).toBe(true)
+    const result = found.result as { generation: number; controlLeaseId: string; elements: unknown[] }
+    expect(result.generation).toBe(opened.session.generation)
+    expect(result.controlLeaseId).toBe(opened.session.controlLeaseId)
+    expect(result.elements).toHaveLength(1)
+    // (265, 282) in the picture is (212, 225.6) in CSS pixels: CDP is asked for whole pixels only.
+    const clicked = await backend.call(actReq(opened, screenshot, { type: 'click', target: { kind: 'image-point', point: { x: 265, y: 282 } } }))
+    expect(clicked.ok, JSON.stringify(clicked.error)).toBe(true)
+    expect((clicked.result as BrowserActionResult).outcome).toBe('verified')
+    expect(pair.page.result).toBe('wide-clicked')
+
+    const plain = await backend.call(req('observe', { sessionId: opened.session.id }))
+    const noShot = await backend.call(actReq(opened, plain.result as BrowserObservation, { type: 'click', target: { kind: 'image-point', point: { x: 265, y: 282 } } }))
+    expect(noShot.error?.code).toBe('stale_observation')
+    expect(noShot.error?.message).toMatch(/no screenshot/)
+    await backend.shutdown()
+  })
+
+  it('refuses an image point after the page scrolled or changed route, while refs keep working', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    const pair = registerPair(registry)
+    pair.page.screenshotSize = { width: 1280, height: 720 }
+    const backend = attachedBackend(registry, true)
+    const opened = await openSession(backend)
+    const point = { x: 50, y: 52 } // on Save
+    const shoot = async () => (await backend.call(req('observe', { sessionId: opened.session.id, includeScreenshot: true }))).result as BrowserObservation
+
+    const shot = await shoot()
+    pair.page.scrollY = 40
+    const scrolled = await backend.call(actReq(opened, shot, { type: 'click', target: { kind: 'image-point', point } }))
+    expect(scrolled.error?.code).toBe('stale_observation')
+    expect(pair.page.result).toBe('idle')
+    const byRef = await backend.call(actReq(opened, shot, { type: 'click', target: { kind: 'ref', ref: shot.elements.find((el) => el.name === 'Save')!.ref } }))
+    expect(byRef.ok, JSON.stringify(byRef.error)).toBe(true)
+
+    pair.page.result = 'idle'
+    const second = await shoot()
+    pair.page.url = 'http://127.0.0.1:1/page.html#other-view'
+    pair.guest.navigateInPage(pair.page.url)
+    const routed = await backend.call(actReq(opened, second, { type: 'click', target: { kind: 'image-point', point } }))
+    expect(routed.error?.code).toBe('stale_observation')
+    expect(pair.page.result).toBe('idle')
+    const refAfterRoute = await backend.call(actReq(opened, second, { type: 'click', target: { kind: 'ref', ref: second.elements.find((el) => el.name === 'Save')!.ref } }))
+    expect(refAfterRoute.ok, JSON.stringify(refAfterRoute.error)).toBe(true)
+    expect((refAfterRoute.result as BrowserActionResult).observation!.generation).toBe(opened.session.generation)
+    await backend.shutdown()
+  })
+
+  it('refuses the points of a screenshot written while the page changed route, and keeps its refs', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    const pair = registerPair(registry)
+    pair.page.screenshotSize = { width: 1280, height: 720 }
+    const root = makeAttachedTempRoot()
+    ownedRoots.push(root)
+    const real = createFilesystemArtifactPort(root)
+    let hold: { entered: () => void; release: Promise<void> } | undefined
+    const artifacts = {
+      ...real,
+      async write(input: Parameters<typeof real.write>[0]) {
+        if (hold) { hold.entered(); await hold.release }
+        return real.write(input)
+      }
+    }
+    const backend = new ElectronAttachedBrowserBackend({ registry, policy: createLoopbackAttachedPolicy(), journal: memoryJournal(), artifacts })
+    const opened = await openSession(backend)
+    const point = { x: 50, y: 52 } // on Save
+
+    let release!: () => void
+    let entered!: () => void
+    const writing = new Promise<void>((resolve) => { entered = resolve })
+    hold = { entered, release: new Promise<void>((resolve) => { release = resolve }) }
+    const observing = backend.call(req('observe', { sessionId: opened.session.id, includeScreenshot: true }))
+    await writing
+    pair.page.url = 'http://127.0.0.1:1/page.html#other-view'
+    pair.guest.navigateInPage(pair.page.url)
+    hold = undefined
+    release()
+    const raced = (await observing).result as BrowserObservation
+    expect(raced.warnings).toContain('route-changed-during-screenshot')
+    const byPoint = await backend.call(actReq(opened, raced, { type: 'click', target: { kind: 'image-point', point } }))
+    expect(byPoint.error?.code).toBe('stale_observation')
+    expect(pair.page.result).toBe('idle')
+    const byRef = await backend.call(actReq(opened, raced, { type: 'click', target: { kind: 'ref', ref: raced.elements.find((el) => el.name === 'Save')!.ref } }))
+    expect(byRef.ok, JSON.stringify(byRef.error)).toBe(true)
+
+    // A capture with no route change in between keeps its points.
+    pair.page.result = 'idle'
+    const plain = (await backend.call(req('observe', { sessionId: opened.session.id, includeScreenshot: true }))).result as BrowserObservation
+    expect(plain.warnings).not.toContain('route-changed-during-screenshot')
+    const clicked = await backend.call(actReq(opened, plain, { type: 'click', target: { kind: 'image-point', point } }))
+    expect(clicked.ok, JSON.stringify(clicked.error)).toBe(true)
+    expect(pair.page.result).toContain('saved:')
+    await backend.shutdown()
+  })
+
+  it('refuses a key press made for the previous document', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    const pair = registerPair(registry)
+    const backend = attachedBackend(registry)
+    const opened = await openSession(backend)
+    pair.guest.navigate('http://127.0.0.1:1/next.html')
+    const stale = await backend.call(actReq(opened, opened.observation, { type: 'key', key: 'Enter' }))
+    expect(stale.error?.code).toBe('stale_observation')
+    const fresh = (await backend.call(req('observe', { sessionId: opened.session.id }))).result as BrowserObservation
+    const pressed = await backend.call(actReq(opened, fresh, { type: 'key', key: 'Enter' }))
+    expect(pressed.ok, JSON.stringify(pressed.error)).toBe(true)
+    await backend.shutdown()
+  })
+
+  it('scopes observe, find and extract to the element a ref names and what it holds', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    const pair = registerPair(registry)
+    pair.page.extraNodes = [
+      { backendNodeId: 30, role: 'region', name: 'Panel', tag: 'DIV', type: '', x: 300, y: 300, width: 300, height: 120 },
+      { backendNodeId: 31, role: 'button', name: 'Inner action', tag: 'BUTTON', type: '', x: 310, y: 310, width: 100, height: 24 },
+      { backendNodeId: 32, role: 'generic', name: 'Inner text', tag: 'P', type: '', x: 310, y: 350, width: 200, height: 20 }
+    ]
+    const backend = attachedBackend(registry)
+    const opened = await openSession(backend)
+    const panel = opened.observation.elements.find((el) => el.name === 'Panel')!
+    expect(opened.observation.warnings).not.toContain('oopif-unsupported')
+
+    const observed = await backend.call(req('observe', { sessionId: opened.session.id, ref: panel.ref }))
+    expect(observed.ok, JSON.stringify(observed.error)).toBe(true)
+    expect((observed.result as BrowserObservation).elements.map((el) => el.name).sort()).toEqual(['Inner action', 'Inner text', 'Panel'])
+
+    const found = await backend.call(req('find', { sessionId: opened.session.id, ref: panel.ref, role: 'button' }))
+    expect(found.ok, JSON.stringify(found.error)).toBe(true)
+    expect((found.result as { elements: BrowserObservation['elements'] }).elements.map((el) => el.name)).toEqual(['Inner action'])
+
+    const extracted = await backend.call(req('extract', { sessionId: opened.session.id, ref: panel.ref }))
+    expect(extracted.ok, JSON.stringify(extracted.error)).toBe(true)
+    const text = (extracted.result as { text: string }).text
+    expect(text).toContain('Inner action')
+    expect(text).toContain('Inner text')
+    expect(text).not.toContain('Save')
+    await backend.shutdown()
+  })
+
+  it('waits for an element to disappear instead of passing at once, and checks the document is ready', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    const pair = registerPair(registry)
+    pair.page.extraNodes = [{ backendNodeId: 40, role: 'button', name: 'Going', tag: 'BUTTON', type: '', x: 10, y: 200, width: 80, height: 24 }]
+    const backend = attachedBackend(registry)
+    const opened = await openSession(backend)
+    const going = opened.observation.elements.find((el) => el.name === 'Going')!
+    const startedAt = Date.now()
+    setTimeout(() => { pair.page.extraNodes = [] }, 400)
+    const waited = await backend.call(req('wait', { sessionId: opened.session.id, observationId: opened.observation.observationId, condition: { type: 'element', ref: going.ref, state: 'hidden' }, timeoutMs: 3_000 }))
+    expect(waited.ok, JSON.stringify(waited.error)).toBe(true)
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(350)
+    expect((waited.result as BrowserObservation).elements.some((el) => el.name === 'Going')).toBe(false)
+
+    pair.page.readyState = 'loading'
+    const notReady = await backend.call(req('wait', { sessionId: opened.session.id, condition: { type: 'document-ready' }, timeoutMs: 300 }))
+    expect(notReady.error?.code).toBe('timeout')
+    pair.page.readyState = 'interactive'
+    const ready = await backend.call(req('wait', { sessionId: opened.session.id, condition: { type: 'document-ready' }, timeoutMs: 1_000 }))
+    expect(ready.ok, JSON.stringify(ready.error)).toBe(true)
+    await backend.shutdown()
   })
 })
 
