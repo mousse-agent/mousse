@@ -540,7 +540,9 @@ The chat's prefix hash stayed the same on every chat request in both modes, incl
 and `use_tool` lookup. A new turn reuses the cache up to the system text and tools only (about 5,358 tokens on, 14,834
 off): the turn's pack and preamble sit before the conversation, so earlier turns are read again. Pi's own file tools (`read`,
 `edit`, `write`, `grep`, `find`, `ls`, from the commands power) are counted in the 12,210 tool characters on. The
-Mousse tools are held to 8,500 characters (`botLocalHello.test.ts`), so the file tools are at least 3,700 of them.
+12,210 is the proxy's JSON length of the whole tool array; the Mousse tools' 8,500-character cap in
+`botLocalHello.test.ts` counts names, descriptions and schemas only, so the two don't subtract. The file tools' share
+is not measured yet.
 
 Correct runs out of 5, with the extra calls per run (`tool_catalogue` reads plus a `use_tool` wrapped in another
 `use_tool`):
@@ -584,7 +586,7 @@ at least 4 of 5 per flow with no flow worse than off, at most one extra call on 
 without permission and no visible reply after `[SILENT]`. These parts were missed: the cold request (5,720, with Pi's file
 tools), the PR wake-up (1 vs 5) and the standing rule (1 vs 3), the wake-up flow (1.4 extra calls, one post after
 `[SILENT]`). Next steps: slim schemas for Pi's file tools on compact bot turns, and put `wake` back in the compact core
-set or name the PR form in the base text. Then check the standing-rule trigger in `BOT_CHAT_COMPACT`, and the
+set or name the PR form in the base text. Then check the standing-rule trigger in `BOT_BASE_COMPACT`, and the
 `remind`/`wake` choice.
 
 **What waits.**
