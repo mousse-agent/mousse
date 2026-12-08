@@ -554,7 +554,8 @@ export interface ModelInfo {
   /**
    * `reported`: the runtime reports its context size and window (`ProviderMetrics.context`), so
    * Mousse shows a measured context gauge. `window`: the runtime reports how full its window is
-   * while a turn runs (`TurnSink.contextWindow`), with no breakdown. `none`: the runtime owns its
+   * while a turn runs (`TurnSink.contextWindow`), with no breakdown; Mousse shows it and does not compact
+   * by it. `none`: the runtime owns its
    * context and publishes no window; Mousse shows no measurement rather than a fabricated one.
    */
   contextUsage: 'reported' | 'window' | 'none'

@@ -460,7 +460,10 @@ function ComposerContextRing({ run, runActive }: { run: ComposerRunProps; runAct
   const selectedProvider = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }))
   // No ring while the context's fill is unknown: a new chat, a provider that reports none, no capacity.
   const contextShown = showsContextGauge(selectedProvider) && contextUsageKnown(contextUsage)
-  const compaction = contextCompactionSetting ? contextCompaction(contextCompactionSetting, contextUsage) : undefined
+  // Mousse does not compact a runtime that reports only its window's fill: its popover names no compaction point.
+  const compaction = contextCompactionSetting && !contextUsage.providerContext
+    ? contextCompaction(contextCompactionSetting, contextUsage)
+    : undefined
   // The popover goes with the ring, so it does not reopen by itself when the ring comes back.
   useEffect(() => {
     if (!(contextShown && ringOn) && contextOpen) onContextOpenChange(false)
