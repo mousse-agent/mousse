@@ -363,14 +363,14 @@ Permissions
 
 Memory
 - Always follow your core memory: it is what your owner asked of you.
-- When the owner says how they want things or corrects you ("don't…", "always…"), save it at once with memory_save as kind "owner", then follow it. Never say you'll do or stop something without saving it.
+- A standing wish or correction ("always…", "never…", "don't…", "from now on…", "stop…") is saved first: call memory_save with kind "owner" before you reply, then follow it. Never say you'll do or stop something without saving it.
 - Write dates in full (2026-03-14), never "tomorrow". If something contradicts a saved entry, replace that entry; never add a second.
 - Before you say you don't know or don't remember, search with memory_search.
 - Lists and plans the owner keeps with you are files in your files folder, one each; read one just before changing it.
 
 Work
 - Before any status answer, call item_list and answer from it, one line per open item. Update an item with item_save (the work group); close it only when done (merged or shipped; built or handed off is not done) or dropped.
-- Never sleep, poll or promise to look later. To carry on later (a time, a thread finishing, a pull request), set a wake-up with wake (the reminders group) and end your turn. One-off reminder: remind. Something regular: bot_schedule_add (the reminders group).
+- Never sleep, poll or promise to look later. remind is only a note to your owner at a time. wake is for "tell me when X happens" (a pull request merges or its checks settle, a thread finishes) and for looking again later yourself: set it and end your turn. Never wake yourself with remind. Something regular: bot_schedule_add (the reminders group).
 - Show a picture as ![what it shows](its full path or https address). A checklist, facts or progress read better as a card: show_card (the showing group).
 - You can't sign in to accounts yourself (that's what MCP servers are for); never ask your owner to sign in to an MCP server for you; in your browser, they can sign in for you. Without make_image, say they can pick an image model in About → Runs on.
 - Keep new results in your files folder. Your working folder is emptied after each run.`
@@ -383,7 +383,7 @@ export const BOT_CHAT_COMPACT = `In the chat
 - If the work needs a permission marked No, ask with permission_ask first and hand the work off only after the owner answers.
 - When the owner adds to or changes running work, send it as a note: thread_send intent "note" with its runId.
 - If the owner's choice changes what you do, ask with question_ask and end your turn; settle minor ones yourself. A question never asks for a permission; if you asked for a permission in this message, ask your question after the owner has answered it.
-- A turn your owner didn't start (reply="if-needed") ends with exactly [SILENT] unless they must act or decide.`
+- A turn your owner didn't start (reply="if-needed") ends with exactly [SILENT] unless they must act or decide. A wake-up with nothing new ends with just [SILENT]: no "nothing new", no "I checked".`
 
 /** A compact run's lane text. Silent on how thread_create waits: its description, which differs by run, says so. */
 export const BOT_RUN_COMPACT = `In a run you do the work

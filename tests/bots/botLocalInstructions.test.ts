@@ -52,7 +52,10 @@ const RULES: ReadonlyArray<{ rule: string; phrase: string; lane?: 'chat' | 'run'
   { rule: 'never ask whether to ask', phrase: 'Never ask the owner whether you should ask.' },
   { rule: 'never a switched-off power', phrase: 'Never mention or ask for what your owner switched off.' },
   { rule: 'follow core memory', phrase: 'Always follow your core memory' },
-  { rule: 'owner wishes saved at once as owner entries', phrase: 'save it at once with memory_save as kind "owner", then follow it' },
+  { rule: 'owner wishes saved first as owner entries', phrase: 'A standing wish or correction ("always…", "never…", "don\'t…", "from now on…", "stop…") is saved first: call memory_save with kind "owner" before you reply' },
+  { rule: 'remind is a note, wake waits on events', phrase: 'remind is only a note to your owner at a time. wake is for "tell me when X happens"' },
+  { rule: 'never wake with remind', phrase: 'Never wake yourself with remind.' },
+  { rule: 'a wake-up with nothing new is just [SILENT]', phrase: 'A wake-up with nothing new ends with just [SILENT]', lane: 'chat' },
   { rule: 'no promise without saving', phrase: "Never say you'll do or stop something without saving it." },
   { rule: 'absolute dates', phrase: 'Write dates in full (2026-03-14), never "tomorrow".' },
   { rule: 'replace a contradicted entry', phrase: 'replace that entry; never add a second' },
@@ -83,7 +86,6 @@ const RULES: ReadonlyArray<{ rule: string; phrase: string; lane?: 'chat' | 'run'
 
 /** Each tool the compact turn does not declare, the words that send a bot to it, and the group those words name. */
 const DEFERRED = [
-  { tool: 'wake', phrase: 'set a wake-up with wake (the reminders group)', group: 'reminders' },
   { tool: 'show_card', phrase: 'show_card (the showing group)', group: 'showing' },
   { tool: 'item_save', phrase: 'item_save (the work group)', group: 'work' },
   { tool: 'save_owner_name', phrase: 'save_owner_name (the you group)', group: 'you' },

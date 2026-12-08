@@ -19,6 +19,8 @@ import { RunCounters } from '../../src/mms/harness/budget'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
 import { harness, script, setup, type Step } from './piRpcEngineFixture'
+import { createReadToolDefinition } from '@earendil-works/pi-coding-agent'
+import { SLIM_BUILTIN_DESCRIPTIONS } from '../../src/mms/harness/pi/extension/slimBuiltins'
 import type { RecordedRequest } from './piRpcFixture'
 
 // A personal bot's tool catalogue on the real pinned Pi child (docs/plans/bot-context.md §15): the tools it holds beyond
@@ -47,7 +49,7 @@ const toolNames = (request: RecordedRequest) => (body(request).tools ?? []).map(
 const toolResults = (request: RecordedRequest) => body(request).messages.filter((message) => message.role === 'tool').map((message) => String(message.content))
 
 /** compact: the chat lane (wake is the chat's) on the compact prompt profile. */
-async function world(opts: { compact?: boolean } = {}) {
+async function world(opts: { compact?: boolean; shell?: boolean } = {}) {
   fx = delegationFixture()
   const runId = (await fx.runningRun(THREAD)).runId
   const fake = fakeAppToolHost({ botRole: () => 'activation' } as Partial<AppToolHost>)
@@ -64,7 +66,8 @@ async function world(opts: { compact?: boolean } = {}) {
   })
   const botScratch = join(scratch, 'bot-scratch')
   mkdirSync(botScratch, { recursive: true })
-  const starter = botStarterManifest()
+  const base = botStarterManifest()
+  const starter = opts.shell ? { ...base, tools: [...base.tools, 'shell'] } : base
   const compiled = compileBotThread({
     grant: starter, digest: botManifestDigest(starter), thread: {}, scratch: botScratch, profileHome: scratch,
     nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 }, botTools: { ...JOB, ...(opts.compact ? { frontDesk: true, subagents: false, promptProfile: 'compact' as const } : {}) }
@@ -147,9 +150,9 @@ describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
     expect(titles).not.toContain('Tool use_tool')
   }, 120_000)
 
-  // The compact profile (`BotPromptProfile`) declares a smaller core set: wake is not declared, yet the bot still reaches
-  // it both ways, and nothing it looks up or calls changes what a request declares or its instructions.
-  it('on a compact turn, wake is undeclared yet runs directly and through tool_catalogue then use_tool, with every request the same', async () => {
+  // The compact profile (`BotPromptProfile`) declares a smaller core set; wake stays in it, slim. The bot reaches it
+  // directly and through its group, and nothing it looks up or calls changes what a request declares or its instructions.
+  it('on a compact turn, wake is declared slim and runs directly and through tool_catalogue then use_tool, with every request the same', async () => {
     const { turn, wakes } = await world({ compact: true })
     const { result, requests } = await turn([
       { tool: { name: 'wake', args: { inMinutes: 30, brief: 'Check the build.' } } },
@@ -159,7 +162,7 @@ describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
     ] as Step[])
     expect(result).toMatchObject({ text: 'done' })
     expect(requests).toHaveLength(4)
-    expect(toolNames(requests[0]!)).not.toContain('wake')
+    expect(toolNames(requests[0]!)).toContain('wake')
     const ran = (request: RecordedRequest) => toolResults(request).at(-1)!
     // The direct call ran: neither Pi nor the gate refused it.
     expect(ran(requests[1]!)).not.toMatch(/no tool named|not found|invalid_arguments|isError/i)
@@ -174,5 +177,36 @@ describe("a bot's tool catalogue on Pi (real pinned Pi child)", () => {
       expect(system(request)).toBe(system(requests[0]!))
     }
   }, 120_000)
-})
 
+  // Pi's file tools (the commands power) are declared slim on a compact turn and as Pi declares them on a full one; Pi
+  // still checks and runs a call with its own definition.
+  it("declares Pi's file tools slim on a compact turn only, and Pi still checks their calls", async () => {
+    const declared = (request: RecordedRequest) => Object.fromEntries(((body(request).tools ?? []) as Array<{ function: { name: string; description: string; parameters: unknown } }>).map((tool) => [tool.function.name, tool.function]))
+    const full = await world({ shell: true })
+    const fullTurn = await full.turn([{ text: 'done' }] as Step[])
+    const fullRead = declared(fullTurn.requests[0]!).read!
+    expect(fullRead.description).toBe(createReadToolDefinition(process.cwd()).description)
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+    fx?.dispose()
+    const { turn } = await world({ compact: true, shell: true })
+    const { result, requests } = await turn([
+      { tool: { name: 'read', args: { path: '/nonexistent/mousse-slim-read.txt' } } },
+      { tool: { name: 'read', args: {} } },
+      { text: 'done' }
+    ] as Step[])
+    expect(result).toMatchObject({ text: 'done' })
+    const tools = declared(requests[0]!)
+    for (const name of ['read', 'edit', 'write', 'grep', 'find', 'ls']) {
+      if (!tools[name]) continue
+      expect(tools[name]!.description, name).toBe(SLIM_BUILTIN_DESCRIPTIONS[name as keyof typeof SLIM_BUILTIN_DESCRIPTIONS])
+      expect(JSON.stringify(tools[name]!.parameters), name).not.toContain('"description"')
+    }
+    expect(tools.read).toBeDefined()
+    expect(JSON.stringify(tools.read!.parameters).length).toBeLessThan(JSON.stringify(fullRead.parameters).length)
+    const ran = (request: RecordedRequest) => toolResults(request).at(-1)!
+    // A well-formed call passed Pi's check and ran (or was judged by the gate); one missing its path failed Pi's check.
+    expect(ran(requests[1]!)).not.toMatch(/Validation failed/)
+    expect(ran(requests[2]!)).toMatch(/Validation failed|path/i)
+    for (const request of requests.slice(1)) expect(JSON.stringify(body(request).tools)).toBe(JSON.stringify(body(requests[0]!).tools))
+  }, 180_000)
+})

@@ -73,13 +73,13 @@ export function botPromptProfile(config: Record<string, unknown> | undefined, in
 }
 
 /**
- * The tools a compact catalogue turn (`BotPromptProfile` `compact`) declares, when it holds them: the core set less six
- * that are long and seldom called (`wake`, `show_card`, `item_save`, `save_owner_name`, `thread_read`,
- * `thread_archive`). Those sit in a catalogue group instead (`botCatalogueGroups`), and a call by name still runs: the
+ * The tools a compact catalogue turn (`BotPromptProfile` `compact`) declares, when it holds them: the core set less five
+ * that are long and seldom called (`show_card`, `item_save`, `save_owner_name`, `thread_read`, `thread_archive`).
+ * `wake` stays, slim: "tell me when it merges" is everyday chat. Those sit in a catalogue group instead (`botCatalogueGroups`), and a call by name still runs: the
  * turn registers every tool it holds, declared or not.
  */
 export const BOT_COMPACT_CORE_TOOLS: readonly string[] = [
-  'memory_save', 'memory_search', 'memory_read', 'item_list', 'asks_save', 'remind', 'permission_ask', 'question_ask',
+  'memory_save', 'memory_search', 'memory_read', 'item_list', 'asks_save', 'remind', 'wake', 'permission_ask', 'question_ask',
   'thread_list', 'thread_send', 'thread_create', 'web_search', 'web_fetch', BOT_CHAT_ATTACHMENT_TOOL,
   'run_report', 'work_wait', 'schedule_done', BOT_CATALOGUE_TOOL, BOT_USE_TOOL
 ]

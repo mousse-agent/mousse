@@ -92,6 +92,11 @@ export interface PiTurnResponse {
    * a call Pi refuses before the gate is charged (`/pi/charge`) and its text answered by the catalogue.
    */
   catalogue?: true
+  /**
+   * A compact bot turn (docs/plans/bot-context.md §15): Pi's file tools are declared slim (`slimBuiltins.ts`), each
+   * still checked and run by Pi's own definition. Absent: Pi's own declarations.
+   */
+  slimBuiltins?: true
 }
 
 /**

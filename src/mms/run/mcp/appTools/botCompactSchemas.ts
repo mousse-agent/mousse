@@ -88,6 +88,18 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     description: () => `Remind the owner once, inMinutes from now or at a local date and time. text is what you will say then; add work (title, brief) to do something at that time (from the chat only: a run's reminder only says its text). Confirm the time in words.`,
     keep: { text: '', inMinutes: '', at: 'Like 2026-11-14T09:00.', work: { loose: { type: 'object', required: ['title', 'brief'], description: '{title, brief}: both required.' } } }
   },
+  wake: {
+    grantInvariant: true,
+    description: () => `Wake up later here: at a time (inMinutes or at), on a pull request (pr; on: merged, checks or review) or when a thread is done (thread). For "tell me when X happens" and looking again later yourself; remind is only a note to the owner. brief: what you'll do then. Nothing new then: end with just [SILENT]. ${lookUp('wake', 'thread wakes, hours or asks')}`,
+    keep: {
+      brief: 'What you will do then, as a note to yourself.',
+      inMinutes: '',
+      at: 'Like 2026-11-14T09:00.',
+      pr: '"owner/repo#12" or its link.',
+      thread: 'A thread\'s id.',
+      on: { loose: { type: 'string' } }
+    }
+  },
   memory_search: {
     description: () => 'Search what you and the owner said, your runs, tool results and memory; refs like j123 and m12. No query lists the latest. Search before saying you don\'t know.',
     keep: { query: '', kinds: '', since: '', until: '', limit: '' }
