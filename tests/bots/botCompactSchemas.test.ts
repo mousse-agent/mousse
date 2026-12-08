@@ -295,6 +295,12 @@ describe('slim descriptions keep their variant\'s rules', () => {
     expect(text).not.toContain('Before you report')
   })
 
+  it('the chat\'s wake says a checks wake-up reports only what reported, never all passed, required checks unknown', async () => {
+    const text = (await world({ chat: true, compact: true })).declared().find((tool) => tool.name === 'wake')!.description
+    expect(text).toContain("On a checks wake-up, report only the checks that reported and their commit; GitHub's rollup can miss required checks, so never call checks complete or all passed (required ones: status unknown).")
+    expect(text).not.toContain('read the head commit')
+  })
+
   // That its declaration is the same with or without the owner's threads is botLocalHello.test.ts's.
   it('thread_send to the owner\'s threads points to its full declaration, and a direct send with queue passes Pi\'s check and the full one', async () => {
     const wide = await world({ wide: true, compact: true })
