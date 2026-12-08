@@ -15,7 +15,8 @@ export function googleAccountsUrl(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 1024 || /\s/.test(value)) return undefined
   try {
     const url = new URL(value)
-    return url.origin === GOOGLE_ACCOUNTS_ORIGIN && !url.username && !url.password ? url.href : undefined
+    // `blob:https://accounts.google.com/…` has that origin too: only an https address is a page to open.
+    return url.protocol === 'https:' && url.origin === GOOGLE_ACCOUNTS_ORIGIN && !url.username && !url.password ? url.href : undefined
   } catch {
     return undefined
   }
