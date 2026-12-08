@@ -2,6 +2,22 @@
   "version": 1,
   "claims": [
     {
+      "task": "fix-keyring-network-start",
+      "session": "LAPTOP-HIEROJK7-8428ad",
+      "machine": "LAPTOP-HIEROJK7",
+      "branch": "fix-keyring-network-start",
+      "paths": [
+        "src/cli/electronContext.ts",
+        "src/cli/passwordStore.ts",
+        "src/mms/providers/secretCodec.ts",
+        "src/main/mms/GuiMmsController.ts",
+        "src/mms/netEngine/NetEngineService.ts",
+        "src/mms/startup/linuxSystemd.ts"
+      ],
+      "claimedAt": "2026-12-08T05:21:02.188Z",
+      "expiresAt": "2026-12-08T07:21:02.188Z"
+    },
+    {
       "task": "issue-2885-data-url-image-guard",
       "session": "animatrix-k-0e0e2d",
       "machine": "animatrix-k",
