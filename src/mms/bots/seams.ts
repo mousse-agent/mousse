@@ -393,7 +393,8 @@ export type BotDispatchEnd = 'settled' | 'wall' | 'reload' | 'stopped' | 'failed
  */
 export interface BotContextProvider {
   /** The chat pack, placed in `turnPreamble` right after `clearConversationContext(homeThreadId)`. */
-  chatPreamble(input: { botId: string; activationId: string }): Promise<string>
+  /** `compact`: a compact turn's (`BotPromptProfile`), with the short memory protocol (`BOT_LOCAL_MEMORY_PROTOCOL`). */
+  chatPreamble(input: { botId: string; activationId: string; compact?: true }): Promise<string>
   /**
    * With chat epochs on (docs/plans/bot-context.md §14): the chat turn's pack, the base of a new epoch (`fresh`: the
    * engine clears the home context first) or the delta of the running one (the turn resumes the thread's conversation).
@@ -403,7 +404,7 @@ export interface BotContextProvider {
    * The whole chat pack, built now and not frozen: what a turn on a running epoch is given again after its runtime
    * compacted the conversation (its own pack holds only what was new).
    */
-  chatPackNow?(input: { botId: string; activationId: string }): string
+  chatPackNow?(input: { botId: string; activationId: string; compact?: true }): string
   /**
    * Ends a side's chat epoch (`BotChatEpochSide`), or both when `side` is absent: that side's next turn starts from a
    * cleared context (`/clear`, a runtime compaction).
@@ -412,7 +413,7 @@ export interface BotContextProvider {
   /** The list of Mousse tools the running chat epoch `epochId` holds: a later turn of it lists them only when they changed. */
   epochTools?(botId: string, epochId: string): BotEpochTools | undefined
   /** The run brief. `scheduleId` absent: a manual run. */
-  runPreamble(input: { botId: string; activationId: string; scheduleId?: string; input: string }): Promise<string>
+  runPreamble(input: { botId: string; activationId: string; scheduleId?: string; input: string; compact?: true }): Promise<string>
   /**
    * After every dispatch, including one ended by a wall or a reload. It runs capture for the dispatch's
    * thread and moves the chat window and summary. If it throws `bot_journal_failed`, the engine fails

@@ -2,7 +2,7 @@ import { secretFetchAction } from '../actions/secretFetchAction'
 import { ChatQuickCalls, type ChatQuickCallsOptions } from './chatQuickCalls'
 import { BotAlone } from '../actions/BotAlone'
 import { asksFirstFor } from '../../../shared/bots/personal/asksFirst'
-import { BOT_ASKS_FIRST_INSTRUCTIONS, BOT_ASKS_FIRST_CHAT_INSTRUCTIONS, BOT_ASKS_FIRST_SCHEDULE_INSTRUCTIONS, BOT_CHAT_MOUSSE_TEXT, botMousseText, botMousseTextHash } from '../instructions'
+import { BOT_ASKS_FIRST_INSTRUCTIONS, BOT_ASKS_FIRST_CHAT_INSTRUCTIONS, BOT_ASKS_FIRST_SCHEDULE_INSTRUCTIONS, BOT_CHAT_MOUSSE_TEXT, BOT_IF_NEEDED_TURN_NOTE, botMousseText, botMousseTextHash } from '../instructions'
 import { dataFrame } from '../../../shared/bots/personal/dataFrames'
 import { pageChangePath, writePageChange, removePageChange } from '../pageChangeFiles'
 import { PageChecks, pageSetting, type PageSetting } from '../pageChecks'
@@ -191,6 +191,13 @@ import { statusLineOf } from '../activity/statusLine'
 import type { ChatMessage } from '../../../shared/types'
 import type { WebPictures } from '../../webPictures/WebPictures'
 import { BOT_COMPACTION_HOLD_MS, BotReloadAbort, BotRoomAbort, BotWallAbort, type BotBrowserHost, type BotTurnDispatcher, type BotTurnSteer, type PreparedBotTurn } from './dispatcher'
+
+/**
+ * The chat turns Mousse starts with a `reply="if-needed"` block, by their stored start (`BotActivationProvenance`): a
+ * wake-up, a job's or a thread's notice, another bot's message. A job turn that carries work's reply (`workReply`) asks
+ * `reply="required"` and is left out where it is read.
+ */
+const IF_NEEDED_STARTS: ReadonlySet<string> = new Set(['wake', 'job', 'threadmsg', 'botmsg'])
 
 /**
  * The personal bot engine (PR 6 §4, unit 6c-1): one-time approval with the subset rule, manual
@@ -1121,6 +1128,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly fileReads = new Map<string, Map<string, BotFileReadState>>()
   /** Each activation's context pack as its latest main dispatch read it (frozen by the provider, bot-context.md §5). */
   private readonly packs = new Map<string, string>()
+  /** The prompt profile each activation's pack was built for: its dispatch's instructions and tools use the same one. */
+  private readonly packProfiles = new Map<string, BotPromptProfile>()
   /** With chat epochs on: the epoch each chat activation's pack belongs to, and whether it starts it (`fresh`). */
   private readonly chatEpochs = new Map<string, { id: string; fresh: boolean }>()
   /**
@@ -2227,6 +2236,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /** Whether the activation's packs are a compact turn's (`BotPromptProfile`): on its chosen model's connection now. */
+  private compactPack(row: BotActivationRow): boolean {
+    const selection = this.store.activation(row.id)?.selection ?? row.selection
+    return Boolean(selection) && this.promptProfileOf(selection!.instanceId) === 'compact'
+  }
+
   /** How a main turn on `instanceId` reaches the tool catalogue (`BotEngineHost.toolCatalogue`). */
   private catalogueOf(instanceId: string): 'search' | 'use_tool' {
     try {
@@ -3299,6 +3314,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   private dropPack(activationId: string): void {
     this.packs.delete(activationId)
+    this.packProfiles.delete(activationId)
     this.chatEpochs.delete(activationId)
   }
 
@@ -3315,10 +3331,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Whether the chat's epoch goes on for this turn, from what its turns sent (`bot_turn_usage`), the owner's Compact
    * context setting (the same one threads compact by) and whether the digest of its fold is ready.
    */
-  private epochEnd(row: BotActivationRow, selection: { instanceId: string; model: string }, epoch: BotChatEpoch | undefined, digest: BotChatDigestState): BotChatEpochVerdict {
+  private epochEnd(row: BotActivationRow, selection: { instanceId: string; model: string }, epoch: BotChatEpoch | undefined, digest: BotChatDigestState, compact: boolean): BotChatEpochVerdict {
     const settings = this.host.settings?.get()
     return chatEpochEnd({
-      epoch, selection, digest,
+      epoch, selection, digest, compact,
       turns: epoch ? this.store.turnUsageOfContext(row.botId, 'chat', epoch.id) : [],
       budget: (last) => contextBudget({ contextWindow: last?.contextWindow ?? null, ...(settings ? { context: settings.context } : {}) })
     })
@@ -3377,13 +3393,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (this.host.context) {
       try {
         const selection = this.store.activation(row.id)?.selection ?? row.selection
+        // A compact turn's pack carries the short memory protocol (`BOT_LOCAL_MEMORY_PROTOCOL`). The profile is read once
+        // here: the dispatch's instructions and tools use the one its pack was built for (`packProfiles`).
+        const profile: BotPromptProfile = this.compactPack(row) ? 'compact' : 'full'
+        const compact = profile === 'compact' ? { compact: true as const } : {}
         if (this.epochsFor(row, selection)) {
           const chosen = { instanceId: selection!.instanceId, model: selection!.model }
           const context = await this.host.context.chatContext!({
-            botId: row.botId, activationId: row.id, start: dispatch.kind === 'start', selection: chosen, side: chatSideOf(row),
-            keep: (epoch, digest) => this.epochEnd(row, chosen, epoch, digest)
+            botId: row.botId, activationId: row.id, start: dispatch.kind === 'start', selection: chosen, side: chatSideOf(row), ...compact,
+            keep: (epoch, digest) => this.epochEnd(row, chosen, epoch, digest, profile === 'compact')
           })
           this.packs.set(row.id, context.text)
+          this.packProfiles.set(row.id, profile)
           this.chatEpochs.set(row.id, { id: context.epochId, fresh: context.fresh })
           // A fold leaves one quiet line in the chat (docs/plans/bot-context.md §14); its details are on hover. Folds with
           // nothing said between them (the owner's and the notices' sides, one after the other) share one line.
@@ -3396,9 +3417,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           }
         } else {
           const pack = row.lane === 'chat'
-            ? await this.host.context.chatPreamble({ botId: row.botId, activationId: row.id })
-            : await this.host.context.runPreamble({ botId: row.botId, activationId: row.id, ...(row.trigger.kind === 'schedule' ? { scheduleId: row.trigger.scheduleId } : {}), input: row.trigger.input })
+            ? await this.host.context.chatPreamble({ botId: row.botId, activationId: row.id, ...compact })
+            : await this.host.context.runPreamble({ botId: row.botId, activationId: row.id, ...(row.trigger.kind === 'schedule' ? { scheduleId: row.trigger.scheduleId } : {}), input: row.trigger.input, ...compact })
           this.packs.set(row.id, pack)
+          this.packProfiles.set(row.id, profile)
           this.chatEpochs.delete(row.id)
         }
       } catch (error) {
@@ -3966,6 +3988,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Work time has no limit: each turn gets the same window, and one that reaches it goes on in a fresh turn.
     const remainingMs = BOT_TURN_WINDOW_MS
     const scratch = row.scratch ?? join(this.store.directory, 'scratch', row.id)
+    // One prompt profile for the whole dispatch: the one its pack was built for, else the connection's now.
+    const profile = this.packProfiles.get(row.id) ?? this.promptProfileOf(selection.instanceId)
     const rights = turnRightsOf(row)
     // A start no build names (a newer build's row, or a provenance on the wrong lane): what it may do is not known, so it
     // does not run, and the chat or the run's end says what could not be read. It is never run with fewer rights instead.
@@ -3992,7 +4016,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // needs a grant.
       // A run's main turn holds what its start allows (`BOT_TURN_KINDS`): reminders and background commands (detached),
       // asking, waiting and messaging other bots, each as its row says.
-      botTools: { workWaiting: row.lane === 'run' && rights.workWait, escalate: true, consult: definition.context.length > 0, memory: true, scheduled: row.lane === 'run' && row.trigger.kind === 'schedule', frontDesk: row.lane === 'chat', viewAttachments: row.lane === 'chat' && this.host.harness.catalog?.toolImages(selection.instanceId, selection.model), watcherStart: row.lane === 'chat' || rights.watchStart, timers: row.lane === 'run' && rights.remind, threads: 'all', profiler: true, themes: true, owner: true, images: this.imagePick(row.botId) !== null, applets: true, subagents: row.lane === 'run' && rights.subagents, workStart: row.lane === 'run' && rights.workStart && !this.webhookRooted(row), questions: row.lane === 'chat' || rights.asksOwner, cards: true, bots: row.lane === 'chat' || rights.botSend, catalogue: this.catalogueOf(selection.instanceId), ...(this.promptProfileOf(selection.instanceId) === 'compact' ? { promptProfile: 'compact' as const } : {}) }
+      botTools: { workWaiting: row.lane === 'run' && rights.workWait, escalate: true, consult: definition.context.length > 0, memory: true, scheduled: row.lane === 'run' && row.trigger.kind === 'schedule', frontDesk: row.lane === 'chat', viewAttachments: row.lane === 'chat' && this.host.harness.catalog?.toolImages(selection.instanceId, selection.model), watcherStart: row.lane === 'chat' || rights.watchStart, timers: row.lane === 'run' && rights.remind, threads: 'all', profiler: true, themes: true, owner: true, images: this.imagePick(row.botId) !== null, applets: true, subagents: row.lane === 'run' && rights.subagents, workStart: row.lane === 'run' && rights.workStart && !this.webhookRooted(row), questions: row.lane === 'chat' || rights.asksOwner, cards: true, bots: row.lane === 'chat' || rights.botSend, catalogue: this.catalogueOf(selection.instanceId), ...(profile === 'compact' ? { promptProfile: 'compact' as const } : {}) }
     })
     const compiled = compileWith(effective, grant.digest)
     if (!compiled.ok) return this.block(row, 'policy_unenforceable', compiled.error.reason ?? compiled.error.message)
@@ -4091,7 +4115,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // its preamble: the system text stays the same on every turn, so a runtime keeps its thread and cache.
     const readOnlyThreads = row.lane === 'chat' && compiled.permissions.threads !== undefined && !this.threadsActFor(row) ? BOT_THREADS_READ_ONLY_TURN_NOTE : undefined
     const spoken = dispatch.kind === 'start' && row.lane === 'chat' && row.trigger.kind === 'manual' && row.trigger.spoken
-    const preamble = [pack, readOnlyThreads, spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n') || undefined
     // A later turn of a running chat epoch is not sent the list of Mousse tools again when its conversation holds it.
     const epochTools = epoch ? this.host.context?.epochTools?.(row.botId, epoch.id) : undefined
     const usableToolsHeld = epochTools ? (names: readonly string[]): boolean => {
@@ -4111,7 +4134,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       secretFetchOffered: Boolean(authority.secretFetch),
       allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), ...(compiled.permissions.appTools.includes(BOT_IMAGE_TOOL) ? { images: true } : {}), sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : this.withServersLine(row.botId, botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer, this.sandboxAllowances(row.botId))) },
       ...(row.lane !== 'chat' && compiled.permissions.browser && !browser ? { browserOffline: true } : {})
-    })
+    }, profile)
     // A leading `/` never runs a command: the trigger is text for the model.
     const managedReply = row.trigger.kind === 'manual' ? row.trigger.workReply : undefined
     const workSource = managedReply ? this.workReplySource(row) : undefined
@@ -4131,6 +4154,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       'If your reply fully resolves the owner request, end it with [ASK_COMPLETE] on its own line. Leave that line out if work remains or you need anything further from the owner.'
     ])}` : this.promptNow(row, dispatch)
     const prompt = input.startsWith('/') ? ` ${input}` : input
+    // A compact chat's system text keeps one line on turns its owner did not start: such a turn (a wake-up, a notice,
+    // another bot's message: by how it started, never by what its text says) gets the whole rule here, unless the owner
+    // edited the chat text, which then stands as they wrote it.
+    const ifNeeded = profile === 'compact' && row.lane === 'chat' && IF_NEEDED_STARTS.has(row.provenance) && !managedReply && !ownerChatTurn(row) && !this.wordsNow(definition).systemText?.chat ? BOT_IF_NEEDED_TURN_NOTE : undefined
+    const preamble = [pack, readOnlyThreads, ifNeeded, spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n') || undefined
     // What the turn costs and carries, kept with the dispatch (`bot_turn_usage`): measurements only.
     const meter = startTurnMeter({
       row, n: dispatch.n, fresh: dispatch.kind === 'start' && (cleared || row.lane !== 'chat'), contextGen: epoch?.id ?? row.id, prompt,
@@ -4377,7 +4405,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     let whole: string | undefined
     if (epoch && !epoch.fresh && this.host.context?.chatPackNow) {
       try {
-        whole = this.host.context.chatPackNow({ botId: row.botId, activationId: row.id })
+        whole = this.host.context.chatPackNow({ botId: row.botId, activationId: row.id, ...((this.packProfiles.get(row.id) ?? (this.compactPack(row) ? 'compact' : 'full')) === 'compact' ? { compact: true as const } : {}) })
       } catch (error) {
         console.warn('the whole pack of a chat turn could not be read after a compaction', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
       }
@@ -4459,7 +4487,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * prompt edit applies at the next turn, while a turn already running keeps the text it was given.
    */
 
-  private instructionsOf(definition: BotDefinition, thread: BotThreadSpec, lane?: BotLane, permissions?: { allowed: BotAllowed; canAskMcp?: boolean; scheduled?: boolean; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[] }): { instructions?: string } {
+  private instructionsOf(definition: BotDefinition, thread: BotThreadSpec, lane?: BotLane, permissions?: { allowed: BotAllowed; canAskMcp?: boolean; scheduled?: boolean; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[] }, profile: BotPromptProfile = 'full'): { instructions?: string } {
+    // Only a main turn is compact: a consult and a subagent keep the full text.
+    if (!lane || permissions?.subagent) profile = 'full'
     if (permissions) {
       const off = this.switchedOff(definition.id)
       if (Object.keys(off).length) permissions = { ...permissions, allowed: { ...permissions.allowed, off } }
@@ -4481,7 +4511,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     let system: string | undefined
     try {
-      system = this.host.instructions?.({ name: words.name, description: words.description, filesFolder: this.filesFolder(definition.id), fileAccess: this.fileGuidance(definition.id), ...(lane ? { lane } : {}), ...permissions, ...(promptChanged ? { promptChanged: true as const } : {}), ...(identity ? { identity } : {}), ...(words.systemText ? { systemText: words.systemText } : {}) })
+      system = this.host.instructions?.({ name: words.name, description: words.description, filesFolder: this.filesFolder(definition.id), fileAccess: this.fileGuidance(definition.id, profile), ...(lane ? { lane } : {}), ...permissions, ...(promptChanged ? { promptChanged: true as const } : {}), ...(identity ? { identity } : {}), ...(words.systemText ? { systemText: words.systemText } : {}), ...(profile === 'compact' ? { profile } : {}) })
     } catch {
       system = undefined
     }
@@ -4490,7 +4520,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const disabled = this.store.disabledPermissions(definition.id).flatMap((off) => { const item = switchedOffPermission(off); return item ? [askText(item).title] : [] })
     const offNote = disabled.length ? `Your owner has switched off for now: ${disabled.join(', ')}. These are not offered and you must not ask for them. Carry on without them.` : undefined
     const asksFirst = botAsksFirst(this.host.settings?.get())
-      ? lane === 'chat' ? permissions?.allowed.mcp?.length || permissions?.canAskMcp ? BOT_ASKS_FIRST_CHAT_INSTRUCTIONS : undefined
+      // A compact chat is told only when it holds an MCP server now: one it could ask for later is told then.
+      ? lane === 'chat' ? permissions?.allowed.mcp?.length || (profile === 'full' && permissions?.canAskMcp) ? BOT_ASKS_FIRST_CHAT_INSTRUCTIONS : undefined
         : lane === 'run' && (!permissions?.subagent || permissions.allowed.mcp?.length) ? BOT_ASKS_FIRST_INSTRUCTIONS : undefined
       : undefined
     const parts = [system?.trim(), role, own?.trim(), offNote, asksFirst, asksFirst && permissions?.scheduled ? BOT_ASKS_FIRST_SCHEDULE_INSTRUCTIONS : undefined].filter((part): part is string => Boolean(part))
@@ -5245,7 +5276,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** The bot's guidance on its files on this computer (docs/bots.md "File access"), built from its state now. */
-  fileGuidance(botId: string): string {
+  fileGuidance(botId: string, profile: BotPromptProfile = 'full'): string {
     const reach = this.fileAccess.reach(botId)
     const computer = this.sandboxComputer()
     const list = (paths: string[]) => paths.length > 1 ? `${paths.slice(0, -1).join(', ')} and ${paths.at(-1)}` : paths[0] ?? ''
@@ -5256,6 +5287,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const commands = lines.length > 1
       ? `${botCommandReachForBot(lines[0]!.reach)} (background and secret commands ${botCommandReachForBot(lines[1]!.reach)})`
       : botCommandReachForBot(lines[0]!.reach)
+    // A compact turn (`BotPromptProfile`): the same facts and the same folder rule, in fewer words.
+    if (profile === 'compact') return [
+      `Your files folder is ${this.filesFolder(botId)}.${also ? ` On ${computer}, you can also ${also}.` : ''} Your commands ${commands}.`,
+      'For another folder, call permission_ask with its full path and the access you need; ask for the smallest folder that covers it. Never ask your owner to attach, copy or move a file for you. If they say no, don\'t ask again until they write.'
+    ].join('\n')
     return [
       `Your files folder is ${this.filesFolder(botId)}.${also ? ` On ${computer}, you can also ${also}.` : ''} Keep new results in your files folder unless your owner asks for another place.`,
       "When a task needs another folder, call permission_ask with its full path, the access you need, and one sentence on why. Ask for the smallest folder that covers it. Never ask your owner to attach, copy or move a file so you can reach it. If they say no, carry on with what you can do, and don't ask again until they write.",
