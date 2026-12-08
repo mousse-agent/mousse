@@ -234,18 +234,25 @@ describe('a bot on Antigravity', () => {
       call('mousse-relay', 'github__send'),
       call('elsewhere', 'thread_create'),
       call('mousse', 'Not_A_Tool'),
-      // Only agy's MCP call carries its server in its arguments: a command that says the same is still a command.
-      call('mousse', 'thread_create', 'execute', 'run_command')
+      // Only agy's MCP call carries its server in its arguments: a command that says the same is still a command, and
+      // so is one the runtime names nothing at all.
+      call('mousse', 'thread_create', 'execute', 'run_command'),
+      { kind: 'execute', title: 'MCP Tool thread_create', rawInput: { ServerName: 'mousse', ToolName: 'thread_create', Arguments: {} } }
     ])
     const { bot, checked } = botAllowing(cwd)
     const noCommands: Pick<BotAuthority, 'check' | 'sandbox'> = {
       ...bot,
-      check: (asked) => asked.kind === 'builtin' && asked.tool === 'shell' ? { ok: false, refused: { text: 'Your work already has this; the chat does not use it.', askId: '' } } : bot.check(asked)
+      check: (asked) => {
+        if (asked.kind !== 'builtin' || asked.tool !== 'shell') return bot.check(asked)
+        checked.push(asked)
+        return { ok: false, refused: { text: 'Your work already has this; the chat does not use it.', askId: '' } }
+      }
     }
     await botTurn(agent, noCommands, cwd, true)
     // The Mousse server checks each call against the bot's grant itself; the relay was not attached, so its call is refused.
-    expect(agent.outcomes).toEqual(['yes', 'yes', 'yes', 'no', 'no', 'no', 'no'])
-    expect(checked).toEqual([])
+    expect(agent.outcomes).toEqual(['yes', 'yes', 'yes', 'no', 'no', 'no', 'no', 'no'])
+    // Both commands were checked as commands, by the bot's command policy.
+    expect(checked.map((asked) => asked.kind === 'builtin' ? asked.tool : asked.kind)).toEqual(['shell', 'shell'])
   })
 
   it("writes a file the bot may change without asking, and refuses one it may not", async () => {
