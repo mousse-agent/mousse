@@ -27,14 +27,17 @@ export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe,
     const completed = new Set<string>()
     if (initial.settledTurnId) completed.add(initial.settledTurnId)
     const visible = new Map<string, string>()
+    /** Rows already handed to a listener; a turn's rows that land after it settled are spoken once, late. */
+    const emitted = new Set<string>()
     let active = initial.activeTurnId
     unsubscribe = subscribe(() => {
       const next = read()
       const ended = new Map<string, string | undefined>()
       if (active && active !== next.activeTurnId && !completed.has(active)) ended.set(active, undefined)
       if (next.settledTurnId && !completed.has(next.settledTurnId)) ended.set(next.settledTurnId, undefined)
-      // Drain the previous turn's final rows before speaking the next turn.
-      const fresh = next.rows.filter((row) => !history.has(row.rowId) && !completed.has(row.turnId))
+      // Drain the previous turn's final rows before speaking the next turn. A short reply can reach the transcript
+      // after its turn settled: its rows were never emitted, so they still count and end that turn again.
+      const fresh = next.rows.filter((row) => !history.has(row.rowId) && (!completed.has(row.turnId) || !emitted.has(row.rowId)))
       for (const row of fresh) {
         if (row.turnId !== next.activeTurnId) ended.set(row.turnId, undefined)
       }
@@ -46,6 +49,7 @@ export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe,
       const emit = (row: VoiceReply): void => {
         if (visible.get(row.rowId) === row.text) return
         visible.set(row.rowId, row.text)
+        emitted.add(row.rowId)
         for (const listener of replyListeners) listener(row)
       }
       active = next.activeTurnId

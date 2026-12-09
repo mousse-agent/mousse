@@ -86,6 +86,23 @@ it('starts Quick chat on the first send and ends even a turn with no reply text'
   replies.stop()
 })
 
+it('speaks a reply whose message lands after its turn already settled', async () => {
+  const old = assistant('old', 'previous', 'Old answer.')
+  useAppStore.setState({ activeThreadId: 'thread', messages: [old], turnStates: { thread: turn('previous', 'completed') } })
+  const replies = read(createThreadVoiceTarget('thread', async () => {}))
+  useAppStore.setState({ turnStates: { thread: turn('fast', 'thinking') } })
+  // A short reply with no tool calls: the turn settles before its message reaches the transcript.
+  useAppStore.setState({ turnStates: { thread: turn('fast', 'completed') } })
+  expect(replies.texts()).toEqual(['end fast'])
+  const answer = assistant('answer', 'fast', 'Here is a reply.')
+  useAppStore.setState({ messages: [old, answer] })
+  expect(replies.texts()).toEqual(['end fast', 'Here is a reply.', 'end fast'])
+  // Later edits to a row already spoken stay quiet.
+  useAppStore.setState({ messages: [old, { ...answer, content: 'Here is a reply, edited.' }] })
+  expect(replies.texts()).toEqual(['end fast', 'Here is a reply.', 'end fast'])
+  replies.stop()
+})
+
 it.each(['idle', 'bot-message'] as const)('matches an owner’s voice reply to the posted answer when the chat changes to %s', async (next) => {
   const idle = summary('bot', { homeThreadId: 'home', work: [] })
   const service = fakeBots({ bots: [idle] })
