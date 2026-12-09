@@ -26,6 +26,11 @@ export type QuotedMessage = {
   messageId: string;
   /** The quote is the message's opening (a reply to the whole message): the message is shown, no words in it. */
   whole: boolean;
+  /**
+   * Only the quote's opening lines are in it, at its end: text selected from there on into the messages after it. A
+   * message holding the whole quote, in an earlier page of a long thread, comes first.
+   */
+  partial: boolean;
 };
 
 /** Words compared loosely: every run of white space as one space, letter case ignored. */
@@ -74,9 +79,26 @@ function match(message: UIMessage, quote: { words: string; cut: boolean }): { wh
 }
 
 /**
+ * Whether `message` ends with the opening lines of `lines` (at least the first): text selected from there across into
+ * the messages after it. A message where the first line goes on with other words is not where the quote began.
+ */
+function endsWithOpening(message: UIMessage, lines: readonly string[]): { whole: boolean } | null {
+  const words = wordsOf(message);
+  if (!words) return null;
+  for (let count = lines.length - 1; count >= 1; count -= 1) {
+    const opening = loose(lines.slice(0, count).join(" "));
+    if (words.written.endsWith(opening) || words.shown.endsWith(opening)) {
+      return { whole: words.written === opening || words.shown === opening };
+    }
+  }
+  return null;
+}
+
+/**
  * The message a quote points to among `turns`: the one with `messageId` when given, else the nearest before `before`
  * (the message that quotes it; from the end when it is not among them) whose words hold the quote. Text selected across
- * messages is in none whole: then the message its first line is in. Null when no message holds the quote.
+ * messages is in none whole: then the nearest message that ends with the quote's opening lines, as `partial`. Null when
+ * no message holds the quote.
  */
 export function findQuotedMessage(
   turns: readonly FindTurn[],
@@ -91,22 +113,38 @@ export function findQuotedMessage(
   if (quote.messageId) {
     const found = messages.find((entry) => entry.message.id === quote.messageId);
     if (!found) return null;
-    return { turnIndex: found.turnIndex, messageId: found.message.id, whole: match(found.message, words)?.whole ?? true };
+    return { turnIndex: found.turnIndex, messageId: found.message.id, whole: match(found.message, words)?.whole ?? true, partial: false };
   }
   if (!words.words) return null;
   const at = quote.before ? messages.findIndex((entry) => entry.message.id === quote.before) : -1;
   const end = at < 0 ? messages.length : at;
-  const firstLine = quote.text.trim().split("\n")[0]!;
-  const tries = firstLine.trim() === quote.text.trim() ? [words] : [words, { words: loose(firstLine), cut: false }];
-  for (const attempt of tries) {
-    if (!attempt.words) continue;
-    for (let index = end - 1; index >= 0; index -= 1) {
-      const { turnIndex, message } = messages[index]!;
-      const found = match(message, attempt);
-      if (found) return { turnIndex, messageId: message.id, whole: found.whole };
-    }
+  for (let index = end - 1; index >= 0; index -= 1) {
+    const { turnIndex, message } = messages[index]!;
+    const found = match(message, words);
+    if (found) return { turnIndex, messageId: message.id, whole: found.whole, partial: false };
+  }
+  const lines = quote.text.split("\n").map((line) => line.trim()).filter(Boolean);
+  if (lines.length < 2) return null;
+  for (let index = end - 1; index >= 0; index -= 1) {
+    const { turnIndex, message } = messages[index]!;
+    const found = endsWithOpening(message, lines);
+    if (found) return { turnIndex, messageId: message.id, whole: found.whole, partial: true };
   }
   return null;
+}
+
+/**
+ * One range over the quoted words `ranges` (`quoteRanges`), from the first's start to the last's end, to bring into
+ * view; null when there are none.
+ */
+export function quoteSpan(ranges: readonly Range[]): Range | null {
+  const first = ranges[0];
+  const last = ranges.at(-1);
+  if (!first || !last) return null;
+  const span = document.createRange();
+  span.setStart(first.startContainer, first.startOffset);
+  span.setEnd(last.endContainer, last.endOffset);
+  return span;
 }
 
 /**

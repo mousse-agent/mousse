@@ -25,8 +25,8 @@ const turns = [
 ]
 
 describe('the message a quote points to', () => {
-  // Rows: [what, the quote, its message's id or the quoting message, the message found (null: none), whole].
-  const rows: Array<[string, { text: string; messageId?: string; before?: string }, string | null, boolean?]> = [
+  // Rows: [what, the quote, its message's id or the quoting message, the message found (null: none), whole, partial].
+  const rows: Array<[string, { text: string; messageId?: string; before?: string }, string | null, boolean?, boolean?]> = [
     ['a reply to a whole answer quotes its opening as written, Markdown and all', { text: replyOpening(ANSWER), before: 'u3' }, 'a0', true],
     ['a reply to a long answer quotes its opening cut with …', { text: replyOpening(LONG), before: 'u3' }, 'a2', true],
     ['selected words quote the text as shown, without the Markdown', { text: 'the deploy script reads the wrong region', before: 'u1' }, 'a0', false],
@@ -36,19 +36,42 @@ describe('the message a quote points to', () => {
     ['a message after the quoting one is not its source', { text: 'us-east-1', before: 'u1' }, null],
     ["a reply's own quote of the words is not their source", { text: 'reads the wrong region', before: 'u2' }, 'a0', false],
     ['a message steered into a reply', { text: 'eu-west-1 instead', before: 'u3' }, 's2', false],
-    ['text selected across two messages: the one its first line is in', { text: 'Which one?\nIt reads us-east-1', before: 'u3' }, 'u1', true],
+    ['text selected across two messages: the one that ends with its first line', { text: 'Which one?\nIt reads us-east-1', before: 'u3' }, 'u1', true, true],
     ['words no message holds (the message was deleted)', { text: 'words nobody wrote', before: 'u3' }, null],
     ['a quoting message not among them (queued) looks from the end', { text: 'the wrong region', before: 'queued-1' }, 'a1', false],
     ['by id, a reply picked here', { text: replyOpening('It reads us-east-1, the wrong region.'), messageId: 'a1' }, 'a1', true],
     ['by id, a message no longer here', { text: 'Done.', messageId: 'gone' }, null]
   ]
-  it.each(rows)('%s', (_what, quote, messageId, whole) => {
+  it.each(rows)('%s', (_what, quote, messageId, whole, partial = false) => {
     const found = findQuotedMessage(turns, quote)
     expect(found?.messageId ?? null).toBe(messageId)
     if (found) {
       expect(found.whole).toBe(whole)
+      expect(found.partial).toBe(partial)
       expect(turns[found.turnIndex]!.key).toBe(turns.find((turn) => turn.userMsg.id === messageId || turn.assistantMsgs.some((message) => message.id === messageId))!.key)
     }
+  })
+})
+
+describe('text selected across messages', () => {
+  const QUOTE = { text: 'Start here\nActual source continuation', before: 'u3' }
+  const source = { key: 't0', userMsg: user('u0', 'Where do I start?'), assistantMsgs: [reply('a0', 'Start here\n\nActual source continuation')] }
+  // The same first line, going on with other words: not where the quote began.
+  const nearMiss = { key: 't1', userMsg: user('u1', 'And then?'), assistantMsgs: [reply('a1', 'Start here\n\nUnrelated continuation')] }
+  // Ends with the first line: the quote may have begun here and run on into the next message.
+  const endsWithIt = { key: 't2', userMsg: user('u2', 'Anything else?'), assistantMsgs: [reply('a2', 'Read the notes first. Start here')] }
+  const quoting = { key: 't3', userMsg: user('u3', '> Start here\n> Actual source continuation\n\nWhich one?'), assistantMsgs: [] }
+
+  it('a message with the whole quote comes before nearer ones with only its first line', () => {
+    expect(findQuotedMessage([source, nearMiss, endsWithIt, quoting], QUOTE)).toMatchObject({ messageId: 'a0', partial: false })
+  })
+
+  it('without one, the nearest message that ends with the first line, as partial (an earlier page may still hold the whole quote)', () => {
+    expect(findQuotedMessage([nearMiss, endsWithIt, quoting], QUOTE)).toMatchObject({ messageId: 'a2', partial: true })
+  })
+
+  it('a message where the first line goes on differently is never taken: with only that, nothing is found', () => {
+    expect(findQuotedMessage([nearMiss, quoting], QUOTE)).toBeNull()
   })
 })
 

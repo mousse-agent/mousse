@@ -52,6 +52,11 @@ function stubBridge(): void {
   })
 }
 
+/** Waits `count` animation frames: a jump lands and lights its message within a few. */
+async function frames(count = 10): Promise<void> {
+  for (let i = 0; i < count; i++) await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))) })
+}
+
 async function settle(rounds = 10): Promise<void> {
   for (let i = 0; i < rounds; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 }
@@ -209,31 +214,63 @@ describe('Reply in a thread', () => {
 
 describe('A quote in a sent message', () => {
   const highlights = new Map<string, { ranges: Range[] }>()
-  const firstTurn = (at: string) => [
-    { id: 'u-1', role: 'user', content: 'Fix the staging deploy', timestamp: at, turnId: 'run-1' },
-    { id: 'a-1', role: 'assistant', content: ANSWER, timestamp: at, turnId: 'run-1' }
+  const minuteAgo = () => new Date(Date.now() - 60_000).toISOString()
+  const firstTurn = (at: string, { prompt = 'Fix the staging deploy', answer = ANSWER } = {}) => [
+    { id: 'u-1', role: 'user', content: prompt, timestamp: at, turnId: 'run-1' },
+    { id: 'a-1', role: 'assistant', content: answer, timestamp: at, turnId: 'run-1' }
   ]
-  /** The thread with a second turn whose message quotes `quote`; only that turn is loaded when `paged`. */
-  async function quoting(quote: string, { paged = false } = {}): Promise<void> {
+  interface Thread {
+    /** Only the second and third turns are loaded: the first is in the page before them. */
+    paged?: boolean
+    /** The first turn's prompt and answer. */
+    prompt?: string
+    answer?: string
+    /** The second turn's answer, between the first turn and the quote. */
+    between?: string
+  }
+  /** A thread of three turns: the third one's message quotes `quote`. */
+  async function quoting(quote: string, { paged = false, prompt, answer, between = 'Checking the config now.' }: Thread = {}): Promise<void> {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     const now = Date.now()
     const at = (seconds: number) => new Date(now - 60_000 + seconds * 1000).toISOString()
-    const second = [
-      { id: 'u-2', role: 'user', content: `> ${quote}\n\nWhich one?`, timestamp: at(10), turnId: 'run-2' },
-      { id: 'a-2', role: 'assistant', content: 'The one in deploy.yml.', timestamp: at(11), turnId: 'run-2' }
+    const later = [
+      { id: 'u-m', role: 'user', content: 'Where do I start?', timestamp: at(5), turnId: 'run-2' },
+      { id: 'a-m', role: 'assistant', content: between, timestamp: at(6), turnId: 'run-2' },
+      { id: 'u-2', role: 'user', content: `> ${quote.replace(/\n/g, '\n> ')}\n\nWhich one?`, timestamp: at(10), turnId: 'run-3' },
+      { id: 'a-2', role: 'assistant', content: 'The one in deploy.yml.', timestamp: at(11), turnId: 'run-3' }
     ]
     useAppStore.setState({
-      turnStates: { 'thread-a': { threadId: 'thread-a', phase: 'completed', turnId: 'run-2', updatedAt: at(11) } } as never,
-      messages: (paged ? second : [...firstTurn(at(0)), ...second]) as never,
-      earlierByThread: paged ? { 'thread-a': { before: 'u-2' } } as never : {}
+      turnStates: { 'thread-a': { threadId: 'thread-a', phase: 'completed', turnId: 'run-3', updatedAt: at(11) } } as never,
+      messages: (paged ? later : [...firstTurn(at(0), { prompt, answer }), ...later]) as never,
+      earlierByThread: paged ? { 'thread-a': { before: 'u-m' } } as never : {}
     })
   }
   const pill = () => host.querySelector<HTMLButtonElement>('[data-message-id="u-2"] button.sent-quote-pill')
   const answer = () => host.querySelector('[data-message-id="a-1"]')
   const lit = () => [...host.querySelectorAll(`.${QUOTE_SHOWN_CLASS}`)].map((element) => element.getAttribute('data-message-id'))
+  const list = () => host.querySelector<HTMLElement>('.an-message-list')!
+  /** Where a range sits on the page; jsdom lays nothing out, so every range is at the top unless a test says otherwise. */
+  let rangeTop = (_range: Range) => 0
+
+  /** The first page of the thread, loaded by `loadEarlier`, while the view is taller than its messages (so the transcript does not page by itself). */
+  async function withEarlierPage(page: ReturnType<typeof firstTurn>, test: () => Promise<void>): Promise<void> {
+    threads.loadEarlier = vi.fn(async () => ({ messages: page, earlier: undefined }))
+    const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) { return this.matches('.an-message-list') ? 5000 : 0 }
+    })
+    try {
+      await test()
+    } finally {
+      if (height) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', height)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+    }
+  }
 
   beforeEach(() => {
     highlights.clear()
+    rangeTop = () => 0
     vi.stubGlobal('CSS', { highlights })
     vi.stubGlobal('Highlight', class {
       ranges: Range[]
@@ -241,6 +278,14 @@ describe('A quote in a sent message', () => {
         this.ranges = ranges
       }
     })
+    ;(Range.prototype as { getBoundingClientRect?: () => DOMRect }).getBoundingClientRect = function (this: Range) {
+      const top = rangeTop(this)
+      return { top, bottom: top + 20, height: 20, left: 0, right: 200, width: 200, x: 0, y: top, toJSON: () => ({}) } as DOMRect
+    }
+  })
+
+  afterEach(() => {
+    delete (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect
   })
 
   it('of a whole answer: its pill takes the reader to the answer, which blinks', async () => {
@@ -261,11 +306,36 @@ describe('A quote in a sent message', () => {
     expect(lit()).toEqual(['a-1'])
   })
 
+  it('of words near the end of a tall prompt: the words come into view, not the top of the prompt', async () => {
+    const prompt = `Fix the staging deploy.\n${'Another line of the long report.\n'.repeat(120)}Then move the logs to the backup bucket.`
+    await quoting('move the logs to the backup bucket', { prompt })
+    await openThread()
+    // A 500px view, the prompt 3000px tall from 100px down the transcript, the quoted words 2800px into it.
+    const view = list()
+    view.getBoundingClientRect = () => ({ top: 0, bottom: 500, height: 500, left: 0, right: 600, width: 600, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    const text = host.querySelector<HTMLElement>('[data-message-id="u-1"]')!
+    text.getBoundingClientRect = () => {
+      const top = 100 - view.scrollTop
+      return { top, bottom: top + 3000, height: 3000, left: 0, right: 600, width: 600, x: 0, y: top, toJSON: () => ({}) } as DOMRect
+    }
+    rangeTop = (range) => (text.contains(range.startContainer) ? 2900 - view.scrollTop : -view.scrollTop)
+    view.scrollTop = 0
+
+    await act(async () => pill()!.click())
+    await vi.waitFor(() => expect(lit()).toEqual(['u-1']))
+    const shown = highlights.get(QUOTE_HIGHLIGHT_NAME)!.ranges[0]!
+    expect(String(shown)).toBe('move the logs to the backup bucket')
+    const top = rangeTop(shown)
+    expect(top).toBeGreaterThanOrEqual(0)
+    expect(top + 20).toBeLessThanOrEqual(500)
+  })
+
   it('whose message is gone shows nothing and leaves nothing waiting; the next quote still works', async () => {
     await quoting('words nobody wrote')
     await openThread()
     await act(async () => pill()!.click())
     await settle()
+    await frames()
     expect(useChatNavigationStore.getState().quote).toBeNull()
     expect(lit()).toEqual([])
 
@@ -274,31 +344,48 @@ describe('A quote in a sent message', () => {
     await vi.waitFor(() => expect(lit()).toEqual(['a-1']))
   })
 
+  it('of text across messages whose message is gone does not light a message where its first line goes on differently', async () => {
+    await quoting('Start here\nActual source continuation', { answer: ANSWER, between: 'Start here\n\nUnrelated continuation' })
+    await openThread()
+    await act(async () => pill()!.click())
+    await settle()
+    await frames()
+    expect(useChatNavigationStore.getState().quote).toBeNull()
+    expect(lit()).toEqual([])
+  })
+
   it('of a message in an earlier page of a long thread: the page loads, then the message blinks', async () => {
-    let loaded = 0
-    threads.loadEarlier = vi.fn(async () => {
-      loaded += 1
-      return { messages: firstTurn(new Date(Date.now() - 60_000).toISOString()), earlier: undefined }
-    })
-    // The view is taller than its messages here, so the transcript does not page by itself.
-    const list = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
-    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
-      configurable: true,
-      get(this: HTMLElement) { return this.matches('.an-message-list') ? 5000 : 0 }
-    })
-    try {
+    await withEarlierPage(firstTurn(minuteAgo()), async () => {
       await quoting('reads the wrong region', { paged: true })
       await openThread()
-      expect(loaded).toBe(0)
+      expect(threads.loadEarlier).not.toHaveBeenCalled()
       expect(answer()).toBeNull()
       await act(async () => pill()!.click())
       await vi.waitFor(() => expect(answer()?.classList.contains(QUOTE_SHOWN_CLASS)).toBe(true))
-      expect(threads.loadEarlier).toHaveBeenCalledWith('thread-a', 'u-2')
-      expect(loaded).toBe(1)
-    } finally {
-      if (list) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', list)
-      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
-    }
+      expect(threads.loadEarlier).toHaveBeenCalledExactlyOnceWith('thread-a', 'u-m')
+    })
+  })
+
+  it("loads the earlier page that holds the whole quote rather than light a nearer message with only its first line", async () => {
+    const source = 'Start here\n\nActual source continuation'
+    await withEarlierPage(firstTurn(minuteAgo(), { answer: source }), async () => {
+      await quoting('Start here\nActual source continuation', { paged: true, between: 'Start here\n\nUnrelated continuation' })
+      await openThread()
+      await act(async () => pill()!.click())
+      await vi.waitFor(() => expect(lit()).toEqual(['a-1']))
+      expect(threads.loadEarlier).toHaveBeenCalledOnce()
+    })
+  })
+
+  it('loads the earlier page that holds the whole quote rather than light a nearer message that only ends with its first line', async () => {
+    const source = 'Start here\n\nActual source continuation'
+    await withEarlierPage(firstTurn(minuteAgo(), { answer: source }), async () => {
+      await quoting('Start here\nActual source continuation', { paged: true, between: 'Read the notes first. Start here' })
+      await openThread()
+      await act(async () => pill()!.click())
+      await vi.waitFor(() => expect(lit()).toEqual(['a-1']))
+      expect(threads.loadEarlier).toHaveBeenCalledOnce()
+    })
   })
 })
 

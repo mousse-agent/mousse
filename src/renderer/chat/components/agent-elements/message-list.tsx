@@ -136,8 +136,8 @@ import { FindRailButton } from "./find/FindRailButton";
 import { cappedWords, markdownPreviewText } from "./utils/preview-text";
 import { formatMessageTime } from "./utils/message-time";
 import { flashLocated, messageElement, revealMessage } from "./reveal-message";
-import { findQuotedMessage, quoteRanges, showQuoted } from "./quote-jump";
-import { FIND_REVEAL_EVENT } from "./find/reveal";
+import { findQuotedMessage, quoteRanges, quoteSpan, showQuoted } from "./quote-jump";
+import { revealMatch } from "./find/reveal";
 import { isStale, useChatNavigationStore } from "../../../stores/chatNavigationStore";
 import "../../../styles/prompt-visibility.css";
 
@@ -2293,11 +2293,11 @@ export const MessageList = memo(function MessageList({
 
   // `showQuote` from a reply's quote (a sent message's quote pill, the composer's reply): this thread's transcript
   // finds the message quoted (`quote-jump.ts`), loading a long thread's earlier pages while it is not among the loaded
-  // ones, lands its turn, centres the quoted words (else the message) and makes the message blink twice.
+  // ones, lands its turn, brings the quoted words (else the message) into view and makes the message blink twice.
   const quoteRequest = useChatNavigationStore((state) => state.quote);
   const loadEarlier = turnActionsForEdit?.loadEarlier;
-  // The quote request a page of earlier messages is loading for; a page that came in looks again (`quotePass`).
-  const quotePageRef = useRef<{ seq: number; pages: number; loading: boolean } | null>(null);
+  // The quote request pages of earlier messages are loading for; a page that came in looks again (`quotePass`).
+  const quotePageRef = useRef<{ seq: number; pages: number; loading: boolean; done: boolean } | null>(null);
   const [quotePass, setQuotePass] = useState(0);
   useEffect(() => {
     if (!quoteRequest) return;
@@ -2312,57 +2312,83 @@ export const MessageList = memo(function MessageList({
     const virtualization = virtualizationRef.current;
     if (!container || !rows || !virtualization) return;
     const { seq, text } = quoteRequest;
+    if (quotePageRef.current?.seq !== seq) quotePageRef.current = { seq, pages: 0, loading: false, done: false };
+    const paging = quotePageRef.current;
+    if (paging.loading) return;
     const found = findQuotedMessage(findTurns, quoteRequest);
-    if (!found) {
-      if (quotePageRef.current?.seq !== seq) quotePageRef.current = { seq, pages: 0, loading: false };
-      const paging = quotePageRef.current;
-      if (paging.loading) return;
+    // Not here whole: an earlier page of a long thread may hold it, and a message there with the whole quote comes
+    // before one here that only ends with its opening lines.
+    if (!found || found.partial) {
+      if (loadEarlier && !paging.done && paging.pages < QUOTE_MAX_PAGES) {
+        paging.loading = true;
+        paging.pages += 1;
+        void loadEarlier()
+          .catch(() => false)
+          .then((more) => {
+            paging.loading = false;
+            if (!more) paging.done = true;
+            setQuotePass((pass) => pass + 1);
+          });
+        return;
+      }
       // Gone (deleted, compacted away) or never here: nothing is shown.
-      if (!loadEarlier || paging.pages >= QUOTE_MAX_PAGES) {
+      if (!found) {
         settleQuote(seq);
         return;
       }
-      paging.loading = true;
-      paging.pages += 1;
-      void loadEarlier()
-        .catch(() => false)
-        .then((more) => {
-          paging.loading = false;
-          if (more) setQuotePass((pass) => pass + 1);
-          else settleQuote(seq);
-        });
-      return;
     }
     settleQuote(seq);
     dispatchFollow({ type: "navigate" });
     const navigation = virtualization.beginNavigation();
     const { messageId, whole } = found;
-    const rowOf = (root: HTMLElement) => messageElement(root, messageId)?.closest<HTMLElement>("[data-turn-key]") ?? null;
-    // The line the quoted words start on; a folded prompt opens on it, as on a find match.
-    const wordsLine = (root: HTMLElement): HTMLElement | null => {
-      const row = whole ? null : rowOf(root);
-      const start = row ? quoteRanges(row, messageId, text)[0]?.startContainer : undefined;
-      const line = start ? (start instanceof HTMLElement ? start : start.parentElement) : null;
-      line?.dispatchEvent(new Event(FIND_REVEAL_EVENT, { bubbles: true }));
-      return line;
-    };
-    void revealMessage(
-      { turnKey: findTurns[found.turnIndex]!.key, messageId, element: wordsLine },
-      navigation,
-      {
-        container,
-        rows,
-        scrollToKey: windowed ? (key, target) => virtualization.scrollToKey(key, target, navigation) : undefined,
-        onProgrammaticScroll: markProgrammaticScroll,
-      },
-    ).then((element) => {
-      if (!element) return;
-      const row = rowOf(rows);
+    const turnKey = findTurns[found.turnIndex]!.key;
+    const turnRow = () =>
+      Array.from(rows.children).find(
+        (child): child is HTMLElement => child instanceof HTMLElement && child.dataset.turnKey === turnKey,
+      ) ?? null;
+    const light = () => {
+      const row = turnRow();
       const ranges = row && !whole ? quoteRanges(row, messageId, text) : [];
       // The part of the message the words are in (a reply can have several), else the message.
       const first = ranges[0]?.startContainer;
       const part = (first instanceof Element ? first : first?.parentElement)?.closest<HTMLElement>("[data-find-text]");
-      showQuoted(part ?? messageElement(rows, messageId) ?? element, ranges);
+      const element = part ?? messageElement(rows, messageId) ?? row;
+      if (element) showQuoted(element, ranges);
+    };
+    const scrollToKey = windowed
+      ? (key: string, target: { align: "start" }) => virtualization.scrollToKey(key, target, navigation)
+      : undefined;
+    if (whole) {
+      void revealMessage({ turnKey, messageId }, navigation, {
+        container,
+        rows,
+        scrollToKey,
+        onProgrammaticScroll: markProgrammaticScroll,
+      }).then((element) => {
+        if (element) light();
+      });
+      return;
+    }
+    // The quoted words are brought into view by their own place, as a find match is: a tall message does not show its
+    // top instead, and a folded prompt opens on them. Words not found in the page fall back to the message.
+    const words = (): Range | null => {
+      const row = turnRow();
+      if (!row) return null;
+      const span = quoteSpan(quoteRanges(row, messageId, text));
+      if (span) return span;
+      const element = messageElement(row, messageId);
+      if (!element) return null;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range;
+    };
+    void revealMatch({ turnKey, messageId, partIndex: 0, ordinal: 0 }, navigation, {
+      container,
+      painter: { row: turnRow, locate: words, locateFirstInPart: () => null, setActive: () => {} },
+      scrollToKey: scrollToKey ?? (async () => true),
+      onProgrammaticScroll: markProgrammaticScroll,
+    }).then((result) => {
+      if (result === "revealed") light();
     });
   }, [quoteRequest, quotePass, threadId, findTurns, loadEarlier, windowed, dispatchFollow, markProgrammaticScroll]);
 
