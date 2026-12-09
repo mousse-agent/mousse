@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
-import { Activity, Bell, ChevronDown, ChevronRight, ChevronUp, Clock, Repeat, Stop, Terminal, X } from '../lib/icons'
+import { Activity, Bell, ChevronDown, ChevronRight, ChevronUp, Clock, Pause, Repeat, Stop, Terminal, X } from '../lib/icons'
 import { ProviderIcon } from '../lib/providerIcons'
 import { scaleMotionMs, useMotionScale } from '../lib/motion'
 import { Turning } from '../lib/turning'
@@ -7,6 +7,7 @@ import { formatElapsed } from '../chat/components/agent-elements/tools/subagent-
 import { CopyIconButton } from '../chat/components/agent-elements/tools/copy-icon-button'
 import type { BackgroundLine, BackgroundMarkKind } from './BackgroundWorkRow'
 import { BackgroundCommandBlock } from './BackgroundCommand'
+import type { IslandNotice } from '../stores/islandNoticeStore'
 import './backgroundWorkIsland.css'
 
 /** How long the closed island shows one line before the next. */
@@ -82,6 +83,8 @@ const MOST_DOTS = 5
 export const SUBAGENTS_TURN = 'subagents'
 /** The key of the closed island's turn for the subagents that ask a question: while there is one, it stays on it. */
 export const ASKING_TURN = 'asking'
+/** The key of the closed island's turn for the subagents its notice is about: while there is one, it stays on it. */
+export const NOTICE_TURN = 'notice'
 
 const isAgent = (line: BackgroundLine): boolean => line.mark.kind === 'avatar'
 const needsYou = (line: BackgroundLine): boolean => line.asks === true
@@ -91,7 +94,7 @@ export function agentsNeedingYouFirst(agents: readonly BackgroundLine[]): Backgr
   return [...agents].sort((a, b) => Number(needsYou(b)) - Number(needsYou(a)))
 }
 
-/** One turn of the closed island: a line, all the subagents together, or those that ask a question. */
+/** One turn of the closed island: a line, all the subagents together, those that ask a question, or the notice's. */
 export interface IslandTurn {
   key: string
   lines: BackgroundLine[]
@@ -102,7 +105,10 @@ export interface IslandTurn {
  * so twenty subagents add one turn and one dot, not twenty. Subagents that ask a question come first, in a turn of
  * their own.
  */
-export function islandTurns(lines: readonly BackgroundLine[]): IslandTurn[] {
+export function islandTurns(lines: readonly BackgroundLine[], notice = false): IslandTurn[] {
+  const noticed = notice ? lines.filter((line) => line.noticed) : []
+  // A notice about subagents that are not listed (none should be) still holds the island: it is said about them all.
+  if (notice) return [{ key: NOTICE_TURN, lines: noticed.length ? noticed : lines.filter(isAgent) }, ...islandTurns(lines.filter((line) => !line.noticed))]
   const asking = lines.filter(needsYou)
   const agents = lines.filter(isAgent)
   const rest = agents.length < 2
@@ -173,6 +179,34 @@ function SubagentsShown({ agents, asking, now }: { agents: readonly BackgroundLi
       </span>
       <span className="bgi-shown-title">{agents.length} subagents</span>
       <span className="bgi-shown-note">{asking ? 'Have questions' : waiting ? questionsText(waiting) : 'Working'}</span>
+    </>
+  )
+}
+
+/** "QUIC consultant", "2 subagents": who the island's notice is about. */
+function noticedName(agents: readonly BackgroundLine[]): string {
+  return agents.length === 1 ? agents[0]!.title : agents.length ? `${agents.length} subagents` : 'Subagents'
+}
+
+/**
+ * The closed island's turn for its notice: the subagents it is about (a logo and name, or a few logos and how many),
+ * then the notice in its colour, with a pause glyph while it waits.
+ */
+function NoticeShown({ agents, notice, now }: { agents: readonly BackgroundLine[]; notice: IslandNotice; now: number }) {
+  return (
+    <>
+      {agents.length === 1
+        ? <WorkRing line={agents[0]!} size={26} now={now} still />
+        : agents.length > 1 && (
+          <span className="bgi-stack" aria-hidden="true">
+            {agents.slice(0, 3).map((line) => <WorkRing key={line.key} line={line} size={22} now={now} still />)}
+          </span>
+        )}
+      <span className="bgi-shown-title">{noticedName(agents)}</span>
+      <span className="bgi-shown-note bgi-notice-text">
+        {notice.tone === 'warning' && <Pause size={12} strokeWidth={2.2} aria-hidden="true" />}
+        <span>{notice.text}</span>
+      </span>
     </>
   )
 }
@@ -269,6 +303,11 @@ interface BackgroundWorkIslandProps {
   onStopAll?: () => void
   /** Current time, for running times and countdowns. */
   now: number
+  /**
+   * A notice about some of its subagents (a usage limit paused them): the closed island holds on them, says the
+   * notice in its warning colour, and offers its action (Try now), in place of a row of its own above the composer.
+   */
+  notice?: IslandNotice
 }
 
 /**
@@ -280,7 +319,7 @@ interface BackgroundWorkIslandProps {
  * other work; each line opens its subagent, copies its command or stops it, and Stop all stops everything, as the
  * thread's Stop.
  */
-export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, onToggle, onClose, onStopAll, now }: BackgroundWorkIslandProps) {
+export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, onToggle, onClose, onStopAll, now, notice }: BackgroundWorkIslandProps) {
   const islandRef = useRef<HTMLDivElement>(null)
   const size = useRef<{ open: boolean; width: number; height: number } | null>(null)
   const resize = useRef<Animation | null>(null)
@@ -290,9 +329,10 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
   // The one line showing its whole command, if any.
   const [expanded, setExpanded] = useState<string | null>(null)
   const moving = useMotionScale() > 0
-  const turns = islandTurns(lines)
-  // A question holds the closed island on it until it is answered.
-  const asking = turns[0]?.key === ASKING_TURN
+  const turns = islandTurns(lines, Boolean(notice))
+  // A notice holds the closed island on it until it resolves, and a question until it is answered.
+  const noticed = turns[0]?.key === NOTICE_TURN ? turns[0] : null
+  const asking = noticed !== null || turns[0]?.key === ASKING_TURN
   const turning = !open && !held && moving && !asking && turns.length > 1
 
   // A new report shows first again.
@@ -388,20 +428,21 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
   const shown = asking ? turns[0]! : turns[(start + turn) % turns.length]!
   const single = shown.lines.length === 1 ? shown.lines[0]! : null
   // Something waits on you: the pill is about that alone. One question opens where it is answered in one click; the
-  // arrow beside it still opens the list. Several open the list, those first.
-  const answer = asking && single?.open ? single : null
+  // arrow beside it still opens the list. Several open the list, those first. A notice's pill opens the list, and its
+  // action is a button of its own.
+  const answer = !noticed && asking && single?.open ? single : null
   const time = turns.length === 1 && single ? lineTime(single, now) : null
   const agents = agentsNeedingYouFirst(lines.filter(isAgent))
   const listedAgents = allAgents ? agents : agents.slice(0, ISLAND_AGENTS_SHOWN)
   const moreAgents = agents.length - listedAgents.length
   const askers = lines.filter(needsYou)
-  const announced = askers.length === 1 ? `${askers[0]!.title} has a question` : askers.length > 1 ? `${askers.length} subagents have questions` : ''
+  const announced = noticed && notice ? `${noticedName(noticed.lines)}: ${notice.text}` : askers.length === 1 ? `${askers[0]!.title} has a question` : askers.length > 1 ? `${askers.length} subagents have questions` : ''
 
   return (
     <div className="bgi-slot">
-      {/* Says a new question to a screen reader, politely; the closed island's turns stay out of it, or every turn would be read. */}
+      {/* Says a notice or a new question to a screen reader, politely; the closed island's turns stay out of it, or every turn would be read. */}
       <span className="sr-only" role="status">{announced}</span>
-      <div ref={islandRef} className="bgi" role="group" aria-label="Background work" data-open={open || undefined}>
+      <div ref={islandRef} className="bgi" role="group" aria-label="Background work" data-open={open || undefined} data-notice={(noticed && notice?.tone) || undefined}>
         {open && (
           <div className="bgi-panel">
             <div className="bgi-head">
@@ -445,8 +486,10 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
           <button
             type="button"
             className="bgi-bar"
-            {...(answer ? { 'aria-label': `${answer.title}: ${islandNote(answer)}. Open it to answer` } : { 'aria-expanded': false, 'aria-label': `${headline}. Show details` })}
-            title={answer ? answer.tooltip : headline}
+            {...(answer
+              ? { 'aria-label': `${answer.title}: ${islandNote(answer)}. Open it to answer` }
+              : { 'aria-expanded': false, 'aria-label': `${noticed && notice ? `${noticedName(noticed.lines)}: ${notice.text}. ` : `${headline}. `}Show details` })}
+            title={answer ? answer.tooltip : noticed && notice ? notice.tooltip : headline}
             onClick={answer ? answer.open : onToggle}
             onPointerEnter={() => setHeld(true)}
             onPointerLeave={() => setHeld(false)}
@@ -454,7 +497,7 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
             onBlur={() => setHeld(false)}
           >
             <span key={shown.key} className="bgi-shown">
-              {single ? (
+              {noticed && notice ? <NoticeShown agents={noticed.lines} notice={notice} now={now} /> : single ? (
                 <>
                   <WorkRing line={single} size={26} now={now} still />
                   <span className="bgi-shown-title">{single.title}</span>
@@ -475,6 +518,25 @@ export function BackgroundWorkIsland({ headline, count, lines, firstKey, open, o
               </span>
             ) : time && <span className="bgi-time">{time}</span>}
           </button>
+          {noticed && notice && (
+            <span className="bgi-notice-actions">
+              <button
+                type="button"
+                className="bgi-notice-btn"
+                title={notice.action.title}
+                aria-disabled={notice.action.blocked || undefined}
+                aria-busy={notice.action.busy || undefined}
+                onClick={() => { if (!notice.action.blocked) notice.action.onClick() }}
+              >
+                {notice.action.label}
+              </button>
+              {notice.onDismiss && (
+                <button type="button" className="bgi-icon-btn" aria-label="Dismiss" title="Dismiss" onClick={notice.onDismiss}>
+                  <X size={13} aria-hidden="true" />
+                </button>
+              )}
+            </span>
+          )}
           {answer && (
             <button type="button" className="bgi-expand" aria-expanded="false" aria-label={`${headline}. Show details`} title="Show all background work" onClick={onToggle}>
               <ChevronUp size={14} aria-hidden="true" />

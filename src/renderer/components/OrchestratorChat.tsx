@@ -2890,6 +2890,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         <ComposerNoticeSource notice={queue.error ? { tone: 'error', title: queue.error, onDismiss: queue.clearError } : null} />
         <ComposerNoticeSource notice={queue.draftMoved ? { tone: 'info', title: QUEUE_DRAFT_MOVED_NOTICE, shortTitle: 'Your edit is in the composer', onDismiss: queue.dismissDraftMoved } : null} />
         <ComposerNoticeSource notice={queue.notice ? { tone: 'info', title: queue.notice, onDismiss: queue.clearNotice } : null} />
+        {/* Background work: a capsule floating just above the composer, and above its notice, so it never covers one;
+            it takes no room in the stack. It carries its subagents' own notice (a usage limit paused them) itself. */}
+        {!newChat && activeThreadId && (
+          <BackgroundWorkRow key={activeThreadId} threadId={activeThreadId} subagents={threadSubagents} work={backgroundWork} onStopAll={() => void handleStop()} {...(remoteNode ? {} : { openJob: openAutomationRuns })} />
+        )}
         {/* The dock on the composer's top edge: the top notice, one at a time. */}
         <ComposerNoticeSlot />
 
@@ -2917,10 +2922,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             onOpenProject={openProjectForDraft}
             onError={setSendError}
           />
-        )}
-        {/* Background work: a capsule floating just above the composer; it takes no room in the stack. */}
-        {!newChat && activeThreadId && (
-          <BackgroundWorkRow key={activeThreadId} threadId={activeThreadId} subagents={threadSubagents} work={backgroundWork} onStopAll={() => void handleStop()} {...(remoteNode ? {} : { openJob: openAutomationRuns })} />
         )}
             <ChatComposer
               connecting={threadLoading || undefined}
