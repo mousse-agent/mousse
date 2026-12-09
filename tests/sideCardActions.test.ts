@@ -294,13 +294,14 @@ describe('moving a window’s own actions into the service', () => {
     expect(quickActionsMoved('alice')).toBe(true)
   })
 
-  it('still reads the service’s list when the move is refused, keeping the window’s copy', async () => {
+  // Too large for a request, or a newer Mousse's list in the service (read but never changed).
+  it.each(['platform_params_too_large', 'read_only'])('still reads the service’s list when the move is refused (%s), keeping the window’s copy', async (code) => {
     const service = fakeService()
     saveQuickActions([action('qa-lint', 'Lint')], 'alice')
     const request = service.request.getMockImplementation()!
     service.request.mockImplementation(async (method: string, params: Record<string, unknown> = {}) => {
       if (method === 'quickActions.change' && (params.change as { op: string }).op === 'adopt')
-        throw Object.assign(new Error('Platform parameters exceed the size limit'), { code: 'platform_params_too_large' })
+        throw Object.assign(new Error('The service refused the list'), { code })
       return request(method, params)
     })
     expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
