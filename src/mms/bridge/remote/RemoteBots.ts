@@ -198,7 +198,7 @@ const imagePickOf = (value: unknown): boolean =>
  * the wire, and the device says it in its own words ("Allow this on <computer>.").
  */
 const fullAccessNeeded = () => new NetError('forbidden', 'Allow this on the computer.', { details: { reason: 'full_access_needed' } })
-/** An ask only this computer can answer (an automation let alone with a tool). */
+/** An ask a person answers, here or on a phone (an automation let alone with a tool), asked by another computer. */
 const onComputerOnly = () => new NetError('forbidden', 'Answer this on the computer.', { details: { reason: 'answer_on_computer' } })
 
 /** Exact keys and bounded values; anything else is `bad_request`. */
@@ -1613,8 +1613,10 @@ export function remoteBotMethods(options: {
       },
       first((p, port, context) => {
         const kind = port.askKind(botId(p), p.askId as string)
-        // Letting an automation call a tool without asking is answered on this computer.
-        if (kind === 'let_alone') throw onComputerOnly()
+        // Letting an automation call a tool without asking is a person's answer: on this computer, or from a phone, which
+        // carries only its person (no agent runs on a phone). Another computer's call may come from its command line,
+        // which an agent there can run, and this row carries no window's mark (`BOT_PERSON_KEY`).
+        if (kind === 'let_alone' && !phone(context)) throw onComputerOnly()
         // "Use your threads" starts threads that run with full access: only a device this computer lets run Full access
         // may allow it. Not now works from any device.
         if (kind === 'threads' && p.answer === 'allow' && limitOf(context) !== 'full') throw fullAccessNeeded()

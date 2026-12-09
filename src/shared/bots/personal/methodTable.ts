@@ -90,8 +90,8 @@ const chats = (required: readonly string[], optional?: readonly string[], versio
 const acts = (required: readonly string[], optional?: readonly string[]): BotMethodRemote => ({ capability: 'write', mutating: false, required, ...(optional ? { optional } : {}) })
 /**
  * The key a device's router adds to a person's answer from a Mousse window (`bots.chainHold.answer`), always `person`. The
- * bot's computer takes the answer only with it; a window never sets it itself. The same word as the routed thread rows'
- * `ROUTED_SEND_WINDOW_KEY`.
+ * bot's computer takes the answer only with it; a window never sets it itself. A phone sets it on its own calls: it
+ * carries only its person, and no agent runs on it. The same word as the routed thread rows' `ROUTED_SEND_WINDOW_KEY`.
  */
 export const BOT_PERSON_KEY = 'window'
 /** A bot's system instructions are read and edited in a Mousse window only. */

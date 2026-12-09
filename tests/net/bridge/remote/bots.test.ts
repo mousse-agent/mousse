@@ -591,7 +591,7 @@ describe('bot methods on a real bot', () => {
     expect(f.store.activeGrant(botId)!.digest).toBe(before)
   })
 
-  it('refuses a let-alone answer on a phone without changing authority', async () => {
+  it('refuses a let-alone answer from another computer without changing authority, and takes it from a phone', async () => {
     await f.bots.service.chatSend({ botId, text: 'Ask', clientRequestId: 'alone' })
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     const { payload, prepared } = await start(f, activation.id)
@@ -604,6 +604,13 @@ describe('bot methods on a real bot', () => {
     expect(error).toMatchObject({ code: 'forbidden', message: 'Answer this on the computer.', details: { reason: 'answer_on_computer' } })
     expect(f.store.escalation(ask.id)?.status).toBe('open')
     expect(f.store.all('SELECT * FROM bot_memory_state')).toEqual(before)
+    // A phone carries only its person: its answer is taken, as one on this computer is.
+    const phone = { caller: { node: 'phone', user: 'u' } } as unknown as RpcContext
+    const fromPhone = remoteBotMethods({ bots: () => f.bots.service, reach: { canReach: () => true, level: () => 'full', isPhone: (node: string) => node === 'phone' } })
+    const answered = vi.spyOn(f.bots.service, 'answer')
+    await call(fromPhone, 'bots.asks.answer', { botId, askId: ask.id, answer: 'not_now' }, phone)
+    expect(answered).toHaveBeenCalledWith(botId, ask.id, 'not_now')
+    expect(f.store.escalation(ask.id)?.status).not.toBe('open')
   })
 
   it('"use your threads" from a device: its message holds the turn to its own limit, and only a Full access device may Allow the card', async () => {
