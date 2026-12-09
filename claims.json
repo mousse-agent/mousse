@@ -152,7 +152,7 @@
         "src/mms/run/mcp/instructions.ts"
       ],
       "claimedAt": "2026-12-09T19:06:28.020Z",
-      "expiresAt": "2026-12-10T01:06:28.020Z"
+      "expiresAt": "2026-12-10T01:37:18.049Z"
     },
     {
       "task": "speed-up-nightly-packaging",
