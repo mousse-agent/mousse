@@ -821,8 +821,13 @@ function BotTurnBody({ botId, botName, live, onSize, follow }: { botId: string; 
   // Work's bubble writes nothing: the chat turn's reply streams into the chat's own bubble only.
   const streamed = useBotLiveReply(botId)
   const reply = live.work ? undefined : streamed
-  // Each reply of the turn is paced from its own start.
-  const shown = useFlowingText(reply?.text ?? '', true, reply?.messageId ?? '')
+  // Each reply of the turn is paced from its own start. Until the next reply's first word is whole, the words before it
+  // stay: once words show, the bubble never goes back to the dots while the turn writes.
+  const flowing = useFlowingText(reply?.text ?? '', true, reply?.messageId ?? '')
+  const before = useRef('')
+  if (!reply) before.current = ''
+  else if (flowing) before.current = flowing
+  const shown = flowing || before.current
   const writing = shown !== ''
   const scale = useMotionScale()
   useLayoutEffect(() => {

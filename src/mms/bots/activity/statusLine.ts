@@ -2,8 +2,9 @@ import type { ChatMessage } from '../../../shared/types'
 
 /**
  * A bot's status line: what it said it is doing now, its latest words before a step of its turn ("Checking prices at
- * Indian stores now"). The app shows it beside the bot's typing dots until the reply comes. Its reply is written after
- * its last step, so it is never a status line.
+ * Indian stores now"). The app shows it beside the bot's typing dots until the reply comes: in a work's bubble, and in
+ * the chat's when those words never showed there as the turn wrote them (once shown, they stay as written). Its reply is
+ * written after its last step, so it is never a status line.
  */
 
 /** The steps of a turn: a status line is the bot's words before one. */
