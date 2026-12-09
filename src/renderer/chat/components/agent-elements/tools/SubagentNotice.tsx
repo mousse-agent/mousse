@@ -27,6 +27,10 @@ function NoticeMark({ icon: Icon, tone }: { icon: IconComponent; tone: string })
   return <Icon size={13} strokeWidth={2} className="subagent-notice-icon" data-tone={tone} aria-hidden="true" />;
 }
 
+/** Said in a status word's tooltip, and to screen readers, when the agent got only part of what came back. */
+const PARTIAL_RESULT = "The agent got part of the result";
+const PARTIAL_REPLY = "The agent got part of the reply";
+
 /** A subagent row's leading mark: the subagent's provider logo, or a bot while its thread is not listed here. */
 function SubagentMark({ threadId }: { threadId: string }) {
   const thread = useAppStore((state) => state.threads.find((entry) => entry.id === threadId));
@@ -69,7 +73,10 @@ export function SubagentNoticeView({ items, onOpen }: SubagentNoticeViewProps) {
           >
             <SubagentMark threadId={item.childThreadId} />
             <span className="subagent-notice-name">{name}</span>
-            <span className="subagent-notice-detail" data-tone={tone} title={item.fullyShown ? undefined : "The agent got part of the result"}>{verb}</span>
+            <span className="subagent-notice-detail" data-tone={tone} title={item.fullyShown ? undefined : PARTIAL_RESULT}>
+              {verb}
+              {!item.fullyShown && <span className="sr-only">, {PARTIAL_RESULT.toLowerCase()}</span>}
+            </span>
             <Repeats count={item.repeats} />
           </button>
         );
@@ -192,7 +199,10 @@ export function SettleNotice({ items }: { items: readonly ShownSettleItem[] }) {
         return (
           <span key={`${item.watchId}:${item.event}`} className="subagent-notice-row">
             <ThreadChip threadId={item.threadId} label={settleNoticeName(item)} modelIcon />
-            <span className="subagent-notice-detail" data-tone={tone} title={item.cut ? "The agent got part of the reply" : undefined}>{verb}</span>
+            <span className="subagent-notice-detail" data-tone={tone} title={item.cut ? PARTIAL_REPLY : undefined}>
+              {verb}
+              {item.cut && <span className="sr-only">, {PARTIAL_REPLY.toLowerCase()}</span>}
+            </span>
             <Repeats count={item.repeats} />
           </span>
         );

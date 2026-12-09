@@ -3208,9 +3208,11 @@ const TurnRow = memo(function TurnRow({
           // Notices with nothing in view between them draw as one block, so their rows keep the notice's own tight
           // spacing instead of the gap between turn rows. A part's start and a change of fold end the block.
           const partStarts = new Set(parts.map(({ from }) => from));
+          // Rows a wake-up group took in draw nothing now, so they part no blocks.
+          const unseenRows = rows.map((row, index) => hiddenRows[index]! || row.node == null);
           const noticeRows = segments.map((segment, index) => segment.kind === "message" && rows[index]!.node != null && isResultNotice(answerMsgs[segment.msgIndex]!));
           const rowMsgId = (index: number) => { const segment = segments[index]!; return segment.kind === "message" ? answerMsgs[segment.msgIndex]!.id : ""; };
-          for (const run of wakeNoticeRuns(noticeRows, hiddenRows)) {
+          for (const run of wakeNoticeRuns(noticeRows, unseenRows)) {
             let block: number[] = [];
             const close = () => {
               // A single notice is wrapped too, so the block keeps its first row's element as more notices join it.
@@ -3225,7 +3227,7 @@ const TurnRow = memo(function TurnRow({
               block = [];
             };
             for (const index of run) {
-              if (hiddenRows[index]) continue;
+              if (unseenRows[index]) continue;
               if (block.length > 0 && (partStarts.has(index) || folded[index] !== folded[block[0]!])) close();
               block.push(index);
             }
