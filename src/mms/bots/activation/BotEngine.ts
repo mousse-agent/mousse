@@ -14584,7 +14584,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const now = this.sandboxSetting(botId)
       if (now.revision !== revision || now.sandbox !== 'on' || !now.allowances?.some((kept) => kept.id === allowance.id)) {
         this.dropHeldWatcher(launchId, 'held_changed')
-        throw new BotEngineError('stale', 'The sandbox setting changed again before this command started, so it was dropped.', { setting: now })
+        // The allowance was saved all the same (`allowanceSaved`): not a refusal that changed nothing.
+        throw new BotEngineError('stale', 'The sandbox setting changed again before this command started, so it was dropped.', { setting: now, ...(saved ? {} : { allowanceSaved: true }) })
       }
       // Paused, or Run commands taken away, while the allowance was saved: it doesn't start (the allowance stays).
       if (this.store.registry(botId)?.pausedReason) {

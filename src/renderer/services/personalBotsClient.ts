@@ -148,7 +148,8 @@ export interface PersonalBotsClient {
   /** The Mousse-written part of the bot's chat system text, and whether the owner's edit stands in for it. */
   systemInstructions(botId: string): Promise<BotsPersonalV2Result<'bots.systemInstructions.get'>>
   /** Keeps the owner's edit of it, or (null) goes back to Mousse's text. */
-  setSystemInstructions(botId: string, text: string | null): Promise<BotsPersonalV2Result<'bots.systemInstructions.set'>>
+  /** `expectedRevision`: the revision the text was read at; a save from instructions changed since is refused as `stale`. */
+  setSystemInstructions(botId: string, text: string | null, expectedRevision?: string): Promise<BotsPersonalV2Result<'bots.systemInstructions.set'>>
   /** The bot's command sandbox setting and what its commands run with now; `recheck` starts the sandbox again first. */
   sandbox(botId: string, recheck?: boolean): Promise<BotsPersonalV2Result<'bots.sandbox.get'>>
   /** Changes the sandbox or network switch (a Mousse window only). */
@@ -203,7 +204,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
       (await call('bots.create', { look, description, clientRequestId, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(sandbox ? { sandbox } : {}), ...(node ? { node } : {}), ...(extensions?.length ? { extensions } : {}) })).bot,
     get: (botId) => call('bots.get', { botId }),
     systemInstructions: (botId) => call('bots.systemInstructions.get', { botId }),
-    setSystemInstructions: (botId, text) => call('bots.systemInstructions.set', { botId, text }),
+    setSystemInstructions: (botId, text, expectedRevision) => call('bots.systemInstructions.set', { botId, text, ...(expectedRevision ? { expectedRevision } : {}) }),
     sandbox: (botId, recheck) => call('bots.sandbox.get', { botId, ...(recheck ? { recheck: true } : {}) }),
     setSandbox: (botId, change) => call('bots.sandbox.set', { botId, ...change }),
     sandboxInstall: (botId, entry) => call('bots.sandbox.install', { botId, ...(entry !== undefined ? { entry } : {}) }),

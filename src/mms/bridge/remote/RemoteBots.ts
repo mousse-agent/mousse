@@ -15,7 +15,7 @@ import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_REMOT
 import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
 import { BOT_SANDBOX_LAUNCH_ANSWERS, isBotSandboxNetwork, isNewBotSandbox, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type NewBotSandbox } from '../../../shared/bots/personal/sandbox'
 import { fileAccessChangeProblem, type BotFileAccessChange } from '../../../shared/bots/personal/fileAccess'
-import { forwardChangeProblem, isBotSandboxServers, type BotForwardChange, type BotSandboxServers } from '../../../shared/bots/personal/localServers'
+import { forwardChangeProblem, isBotSandboxServers, isBotSettingRefusalReason, type BotForwardChange, type BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotChatService } from '../../bots/chat/BotChatService'
@@ -953,10 +953,11 @@ function refusing<T>(check: () => T): T {
  * elsewhere, a server that can't be opened. Thrown as the call runs, each is a refusal with its reason (`RpcRefusal`),
  * never an uncertain outcome, so the device reads the setting again. Anything else is refused as before (`refusal`).
  */
-const SETTING_REFUSALS: ReadonlySet<string> = new Set(['stale', 'launch_gone', 'ask_answered', 'ask_changed', 'port_in_use', 'forward_failed', 'forward_unavailable'])
 function settingRefusal(error: unknown): never {
   const code = (error as { code?: unknown } | undefined)?.code
-  if (!(error instanceof NetError) && typeof code === 'string' && SETTING_REFUSALS.has(code)) throw new RpcRefusal('conflict', code)
+  // Keep allowing that saved its allowance before the command was dropped changed something: not a plain refusal.
+  const applied = (error as { details?: { allowanceSaved?: unknown } } | undefined)?.details?.allowanceSaved === true
+  if (!(error instanceof NetError) && !applied && isBotSettingRefusalReason(code)) throw new RpcRefusal('conflict', code)
   refusal(error)
 }
 

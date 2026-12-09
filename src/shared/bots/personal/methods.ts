@@ -260,7 +260,7 @@ export interface BotsPersonalV2Api {
    * Mousse's text. Only from a Mousse window; an older service lacks both.
    */
   'bots.systemInstructions.get': { params: { botId: string }; result: BotSystemInstructions }
-  'bots.systemInstructions.set': { params: { botId: string; text: string | null }; result: BotSystemInstructions }
+  'bots.systemInstructions.set': { params: { botId: string; text: string | null; expectedRevision?: string }; result: BotSystemInstructions }
   /**
    * About → Can use → Sandbox commands (docs/plans/bot-sandbox-setting.md): the owner's setting and what the bot's work
    * commands run with now on its computer. `recheck`: start the sandbox again now (after Install what's missing), and

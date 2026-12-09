@@ -644,6 +644,9 @@ export class BotRouter implements BotRouterPort {
     let given = sending ? Object.fromEntries(Object.entries(params).filter(([key]) => key !== 'attachments')) : params
     // A picture drawn as wide as its box only from a computer that draws one (version 2); an older one gets the picture.
     if (method === 'bots.chat.webPicture' && given.width !== undefined && ((await this.options.client.botVersions(node))?.[method] ?? 1) < BOT_FILE_PICTURES_VERSION) given = withoutKey(given, 'width')
+    // The revision a save of the system instructions was made from, only to a computer that checks it (version 2); an
+    // older one refuses the key, and saves as before without it.
+    if (method === 'bots.systemInstructions.set' && given.expectedRevision !== undefined && ((await this.options.client.botVersions(node))?.[method] ?? 1) < 2) given = withoutKey(given, 'expectedRevision')
     // A person's call: marked here, for a window's call only (the command line answers no held chain and reads or edits no
     // bot's system instructions), and never taken from the caller.
     const person = PERSON_METHODS.has(method)

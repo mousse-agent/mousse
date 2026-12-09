@@ -539,6 +539,11 @@ describe('bot methods on a real bot', () => {
     const { setting } = (await call(methods, 'bots.sandbox.get', { botId })) as { setting: { revision: number } }
     await expect(handle('bots.sandbox.set', { botId, window: 'person', sandbox: 'off', expectedRevision: setting.revision + 1 })).rejects.toSatisfy((error: unknown) => error instanceof RpcRefusal && error.reason === 'stale')
     await expect(handle('bots.sandbox.forward', { botId, window: 'person', change: { open: { port: 3000, to: 'browser' } }, expectedRevision: setting.revision + 1 })).rejects.toSatisfy((error: unknown) => error instanceof RpcRefusal && error.reason === 'stale')
+    // A server another device closed already: that refusal is known too.
+    await expect(handle('bots.sandbox.forward', { botId, window: 'person', change: { close: 'fwd_gone' }, expectedRevision: setting.revision })).rejects.toSatisfy((error: unknown) => error instanceof RpcRefusal && error.reason === 'forward_not_found')
+    // Keep allowing that saved its allowance before the command was dropped changed something: never a plain refusal.
+    vi.spyOn(f.bots.service, 'sandboxLaunch').mockRejectedValueOnce(Object.assign(new Error('The sandbox setting changed again before this command started, so it was dropped.'), { code: 'stale', details: { allowanceSaved: true } }))
+    await expect(handle('bots.sandbox.launch', { botId, window: 'person', launchId: 'rem_1', answer: 'keep_allowing', expectedRevision: setting.revision })).rejects.toSatisfy((error: unknown) => !(error instanceof RpcRefusal))
   })
 
   it('saves a memory export into a folder here another computer could make a project, then answers its ask', async () => {

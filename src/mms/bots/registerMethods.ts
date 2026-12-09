@@ -139,6 +139,7 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
     case 'bots.systemInstructions.set':
       // Text, or null for Mousse's own; its length is checked once its line endings are made `\n` (`setSystemInstructions`).
       if (p.text !== null && (typeof p.text !== 'string' || p.text.length > MAX_BOT_SYSTEM_TEXT_BYTES)) throw new DomainRpcError('invalid_params', 'The instructions are text, or null')
+      if (p.expectedRevision !== undefined && !text(p.expectedRevision, 64)) throw new DomainRpcError('invalid_params', 'expectedRevision is the revision the instructions were read at')
       break
     case 'bots.chat.list':
       if (p.beforeSeq !== undefined && !whole(p.beforeSeq, 1)) throw new DomainRpcError('invalid_params', 'beforeSeq must be a positive whole number')
@@ -294,7 +295,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.get': return bots.get(botId)
     case 'bots.update': return bots.update(botId, { ...(p.name !== undefined ? { name: p.name as string } : {}), ...(p.look !== undefined ? { look: p.look as BotLook } : {}), ...(p.description !== undefined ? { description: p.description as string | null } : {}) })
     case 'bots.systemInstructions.get': return bots.systemInstructionsGet(botId)
-    case 'bots.systemInstructions.set': return bots.systemInstructionsSet(botId, p.text as string | null)
+    case 'bots.systemInstructions.set': return bots.systemInstructionsSet(botId, p.text as string | null, typeof p.expectedRevision === 'string' ? p.expectedRevision : undefined)
     case 'bots.sandbox.get': return bots.sandboxGet(botId, p.recheck === true)
     case 'bots.sandbox.set': return bots.sandboxSet(botId, { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.servers !== undefined ? { servers: p.servers as BotSandboxServers } : {}), ...(p.removeAllowance !== undefined ? { removeAllowance: p.removeAllowance as string } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
     case 'bots.sandbox.forward': return bots.sandboxForward(botId, p.change as BotForwardChange, p.expectedRevision as number, typeof p.askId === 'string' ? p.askId : undefined)

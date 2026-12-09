@@ -706,7 +706,7 @@ describe("the bot's system instructions in About", () => {
     expect(dialogButton('Save')!.disabled).toBe(true)
     await type(`${FAKE_MOUSSE_TEXT}\n- Always answer in French.`)
     await click(dialogButton('Save'))
-    expect(fake.calls.filter(([name]) => name === 'setSystemInstructions')).toEqual([['setSystemInstructions', 'b1', `${FAKE_MOUSSE_TEXT}\n- Always answer in French.`]])
+    expect(fake.calls.filter(([name]) => name === 'setSystemInstructions')).toEqual([['setSystemInstructions', 'b1', `${FAKE_MOUSSE_TEXT}\n- Always answer in French.`, 'rev-0']])
     await waitClosed()
     // The service reports the bot changed: the line says Edited.
     await act(async () => fake.emit.changed('b1'))
@@ -716,8 +716,21 @@ describe("the bot's system instructions in About", () => {
     expect(field()!.value).toBe(`${FAKE_MOUSSE_TEXT}\n- Always answer in French.`)
     await click(dialogButton('Reset to default'))
     expect(field()!.value).toBe(FAKE_MOUSSE_TEXT)
-    expect(fake.calls.at(-1)).toEqual(['setSystemInstructions', 'b1', null])
+    expect(fake.calls.at(-1)).toEqual(['setSystemInstructions', 'b1', null, 'rev-1'])
     expect(dialogButton('Reset to default')!.disabled).toBe(true)
+  })
+
+  it('keeps a draft made from instructions edited since on another device, and says so instead of saving over them', async () => {
+    await mount()
+    await click(line())
+    await type(`${FAKE_MOUSSE_TEXT}\n- Keep it short.`)
+    // A phone saves its own edit meanwhile.
+    fake.systemText.b1 = `${FAKE_MOUSSE_TEXT}\n- Answer in Spanish.`
+    fake.systemRevision.b1 = 1
+    await click(dialogButton('Save'))
+    await vi.waitFor(() => expect(host.ownerDocument.body.textContent).toContain('changed on another device'))
+    expect(field()!.value).toBe(`${FAKE_MOUSSE_TEXT}\n- Keep it short.`)
+    expect(fake.systemText.b1).toBe(`${FAKE_MOUSSE_TEXT}\n- Answer in Spanish.`)
   })
 
   // A bot of another computer that can't be set up from here gets About to read (`BotAboutRead`): nothing to open.

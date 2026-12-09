@@ -48,6 +48,8 @@ export interface FakeBots {
   allComputers?: BotComputerChoice[]
   /** Each bot's edit of Mousse's text (About → System instructions); absent: Mousse's text, `FAKE_MOUSSE_TEXT`. */
   systemText: Record<string, string>
+  /** How many times each bot's system instructions were saved: its revision is `rev-<n>`. */
+  systemRevision: Record<string, number>
   /** Each bot's command sandbox (`bots.sandbox.get`); absent: the service has no sandbox switch (an older one). */
   sandboxes: Record<string, BotSandboxView>
   /** Each bot's file access on its computer (`bots.fileAccess.get`); absent: the service has none (an older one). */
@@ -89,6 +91,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     marks: { ...(initial.marks ?? {}) },
     remoteComputers: [],
     systemText: {},
+    systemRevision: {},
     sandboxes: {},
     fileAccess: {},
     grants: {},
@@ -391,7 +394,10 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       fake.sandboxes[botId] = after
       return structuredClone(after)
     })),
-    setSystemInstructions: vi.fn((botId, text) => record('setSystemInstructions', [botId, text], () => {
+    setSystemInstructions: vi.fn((botId, text, expectedRevision) => record('setSystemInstructions', [botId, text, expectedRevision], () => {
+      if (expectedRevision !== undefined && expectedRevision !== systemOf(botId).revision)
+        throw Object.assign(new Error('These instructions changed on another device. Look again, then save.'), { code: 'stale' })
+      fake.systemRevision[botId] = (fake.systemRevision[botId] ?? 0) + 1
       if (text === null || text === FAKE_MOUSSE_TEXT) delete fake.systemText[botId]
       else fake.systemText[botId] = text
       const { systemEdited: _edited, ...rest } = find(botId)
@@ -411,7 +417,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     if (!view) throw Object.assign(new Error('Unknown method'), { code: 'method_not_found' })
     return view
   }
-  const systemOf = (botId: string) => ({ text: fake.systemText[botId] ?? FAKE_MOUSSE_TEXT, edited: botId in fake.systemText, behind: false, maxBytes: 40_000 })
+  const systemOf = (botId: string) => ({ text: fake.systemText[botId] ?? FAKE_MOUSSE_TEXT, edited: botId in fake.systemText, behind: false, maxBytes: 40_000, revision: `rev-${fake.systemRevision[botId] ?? 0}` })
   return fake
 }
 
