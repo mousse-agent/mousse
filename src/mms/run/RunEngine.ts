@@ -1553,6 +1553,9 @@ un_time_limits). */
     const ignored = { status: 'ignored' as const, replayed: false, threadId, threads: [threadId], generations: {}, activeRuns: [], cancelledRuns: [], delegations: [], acknowledgedRows: [] }
     if (!run || run.threadId !== threadId) return { ...ignored, reason: 'run_not_found' }
     if (ACTIVE_STATUSES.has(run.status) || run.status === 'paused') return null
+    // A run admitted to start (its `turn.start` waiting or claimed, while its folder or worktree is set up) is the turn a
+    // person sees starting: a Stop that names it stops it. A run that ended is still refused.
+    if (run.status === 'queued' && this.outbox.listForRun(runId).some((effect) => effect.kind === 'turn.start' && (effect.status === 'pending' || effect.status === 'running'))) return null
     return {
       ...ignored,
       runId,

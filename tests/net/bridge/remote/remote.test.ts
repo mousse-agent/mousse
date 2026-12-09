@@ -189,7 +189,7 @@ describe('P3 real MMS remote Bridge', () => {
     expect(exposed.filter((method) => /permission/i.test(method))).toEqual([])
   })
 
-  it('never exposes Send now: a phone steers or stops only its own runs, which never hold a steer', () => {
+  it('never exposes Send now: a phone steers only its own runs, which never hold a steer', () => {
     expect(Object.keys(BRIDGE_REMOTE_METHODS)).not.toContain('orchestrator.steerNow')
   })
 
@@ -460,6 +460,39 @@ describe('P3 real MMS remote Bridge', () => {
       () => {
         expect(calls[0].signal.aborted).toBe(true)
         expect(p.mms.orchestrator.getOrCreateSession(thread.id).turnAdmitted).toBe(false)
+      },
+      { timeout: 3000 }
+    )
+  })
+
+  it('a paired device\'s Stop ends a turn the desktop user started, as the window\'s Stop does', async () => {
+    const p = await setup(),
+      thread = p.mms.threads.createThread('Desktop turn'),
+      calls: Array<{ signal: AbortSignal }> = []
+    const pi = piAdapter(async ({ signal }) => {
+      calls.push({ signal })
+      if (!signal.aborted)
+        await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+      return 'partial fixture output'
+    })
+    p.mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: p.mms.getProfileHomeDir() }))
+    p.mms.settings.set({ provider: { llmProvider: 'openai', model: 'fixture' } })
+    p.mms.orchestrator.enqueueAndDrain(thread.id, { content: 'Desktop prompt', mode: 'agent' }, 'gui')
+    await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 5000 })
+    expect(p.mms.runEngine.listRuns(thread.id)[0]).toMatchObject({ source: 'gui' })
+    const { b } = await p.connect()
+    // The device has no run of its own here: its Stop names a fresh id, and still stops the thread.
+    expect(
+      await b.rpc(
+        'orchestrator.abort',
+        { threadId: thread.id, run: newId('rpc') },
+        { id: newId('rpc'), idem: 'desktop-stop', deadlineMs: 2000 }
+      )
+    ).toEqual({ ok: true })
+    await vi.waitFor(
+      () => {
+        expect(calls[0].signal.aborted).toBe(true)
+        expect(p.mms.orchestrator.isTurnActive(thread.id)).toBe(false)
       },
       { timeout: 3000 }
     )

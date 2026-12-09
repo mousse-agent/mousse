@@ -168,8 +168,8 @@ export class RemoteAgentCalls {
     const thread = services.threads.getThread(threadId)
     if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
     const launchedBySender = launchedBy(thread, call.node, call.mark.thread)
-    // A Stop reaches only runs this device's agents started, whatever the reach: an agent may always stop its own work,
-    // and learn what became of its own message.
+    // A Stop weighs the reach itself (below): an agent may always stop its own work, and learn what became of its own
+    // message.
     if (method !== 'orchestrator.abort' && method !== ROUTED_HELD_SEND_METHOD) this.assertReach(thread, call.node, policy.agentReach)
     switch (method) {
       case 'threads.setModel':
@@ -276,7 +276,17 @@ export class RemoteAgentCalls {
       case 'orchestrator.abort': {
         const key = this.requestKey(call, params, 'clientRequestId')
         const actor = this.actor(call, mode, 1)
-        const stopped = await services.orchestrator.stopForRemoteAgent(threadId, typeof params.runId === 'string' ? params.runId : undefined, { clientRequestId: key, actor })
+        const runId = typeof params.runId === 'string' ? params.runId : undefined
+        // A Stop that names the run (`thread_stop` names the run it read) on a thread this computer lets that one's agents
+        // change stops it whoever started it, as a person's Stop here does. One that names no run (a launcher's Stop
+        // reaching what it launched, which here too leaves a thread a person took over), or one on any other thread,
+        // stops only work that computer's agents started (even after agents there were turned off). Every Stop ends what
+        // runs below the thread too, so it stops nothing while a person's work runs below in a thread they may not change.
+        const reaches = (id: string): boolean => {
+          const target = id === threadId ? thread : services.threads.getThread(id)
+          return target !== null && target !== undefined && this.reaches(target, call.node, policy.agentReach)
+        }
+        const stopped = await services.orchestrator.stopForRemoteAgent(threadId, runId, { clientRequestId: key, actor, anyRun: runId !== undefined, reaches })
         return { ok: true, ...stopped }
       }
     }
@@ -348,9 +358,13 @@ export class RemoteAgentCalls {
     return { threadId: forked.threadId, transferId: forked.transferId, replayed: forked.replayed, permissionMode: services.orchestrator.threadPermissionMode(forked.threadId) }
   }
 
+  /** Whether agents of `node` may change `thread` here, by the reach this computer's person gave that computer. */
+  private reaches(thread: Thread, node: NodeId, reach: AgentReach): boolean {
+    return reach === 'all' || (reach === 'launched' && thread.startedFrom?.node === node && Boolean(thread.startedFrom.agent))
+  }
+
   private assertReach(thread: Thread, node: NodeId, reach: AgentReach): void {
-    if (reach === 'all') return
-    if (reach === 'launched' && thread.startedFrom?.node === node && thread.startedFrom.agent) return
+    if (this.reaches(thread, node, reach)) return
     throw new DomainRpcError(
       'agent_reach',
       reach === 'none'

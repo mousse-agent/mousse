@@ -134,6 +134,11 @@ describe('remote composer methods', () => {
       mode: { type: 'skill', skillId: 'review' }
     })
     bad('orchestrator.send', { threadId: 't', content: 'hi', mode: 'yolo' })
+    // A Stop may name the run the device saw; an older device sends none.
+    ok('orchestrator.abort', { threadId: 't', run: newId('rpc') })
+    ok('orchestrator.abort', { threadId: 't', run: newId('rpc'), runId: 'run-1' })
+    bad('orchestrator.abort', { threadId: 't', run: newId('rpc'), runId: 5 })
+    bad('orchestrator.abort', { threadId: 't', run: newId('rpc'), runId: '' })
     bad('orchestrator.send', { threadId: 't', content: 'hi', mode: { type: 'skill', skillId: '' } })
     bad('orchestrator.send', { threadId: 't', content: 'hi', attachments: [] })
     bad('orchestrator.send', { threadId: 't', content: 'hi', attachments: ['../x'] })
@@ -395,9 +400,8 @@ describe('remote composer methods', () => {
     const runContext = context()
     const entry = api.methods().find((row) => row.method === 'orchestrator.send')!
     const pending = Promise.resolve(entry.handle({ threadId: 'thread-2', content: 'work' }, runContext))
-    // Another caller cannot stop it.
-    const stranger = { node: newId('node') as NodeId, user: newId('user') as UserId }
-    await expect(call(api, 'orchestrator.abort', { threadId: 'thread-2', run: runContext.id }, stranger)).rejects.toMatchObject({ code: 'forbidden' })
+    // A run id names a run of one thread: paired with another thread it is no Stop.
+    await expect(call(api, 'orchestrator.abort', { threadId: 'thread-3', run: runContext.id })).rejects.toMatchObject({ code: 'forbidden' })
     expect(stopped).toEqual([])
     expect(await call(api, 'orchestrator.abort', { threadId: 'thread-2', run: runContext.id })).toEqual({ ok: true })
     expect(stopped).toEqual(['thread-2'])
@@ -437,13 +441,12 @@ describe('remote composer methods', () => {
     const runContext = context()
     const entry = guarded.methods().find((row) => row.method === 'orchestrator.send')!
     const running = Promise.resolve(entry.handle({ threadId: 'busy', content: 'work' }, runContext)).catch((error: unknown) => error)
-    const stranger = { node: newId('node') as NodeId, user: newId('user') as UserId }
-    await expect(call(guarded, 'orchestrator.abort', { threadId: 'busy', run: newId('rpc') }, stranger)).rejects.toMatchObject({ code: 'forbidden' })
-    expect(owned).toEqual([])
-    // The owner's own Stop with a fresh id, and anyone's Stop of a thread nobody runs remotely, still work.
-    expect(await call(guarded, 'orchestrator.abort', { threadId: 'busy', run: newId('rpc') })).toEqual({ ok: true })
-    expect(await call(guarded, 'orchestrator.abort', { threadId: 'idle', run: newId('rpc') }, stranger)).toEqual({ ok: true })
-    expect(owned).toEqual(['busy', 'idle'])
+    // Another device's Stop of that thread stops it as the window's Stop does, with its own run id or that run's.
+    const other = { node: newId('node') as NodeId, user: phone.user }
+    expect(await call(guarded, 'orchestrator.abort', { threadId: 'busy', run: newId('rpc') }, other)).toEqual({ ok: true })
+    expect(await call(guarded, 'orchestrator.abort', { threadId: 'busy', run: runContext.id }, other)).toEqual({ ok: true })
+    expect(await call(guarded, 'orchestrator.abort', { threadId: 'idle', run: newId('rpc') }, other)).toEqual({ ok: true })
+    expect(owned).toEqual(['busy', 'busy', 'idle'])
     await call(guarded, 'orchestrator.abort', { threadId: 'busy', run: runContext.id })
     await running
     // A backend without the hook answers as before.
@@ -847,19 +850,46 @@ describe('remote composer methods on a real profile', () => {
     expect(messages[0].images[0].data).toHaveLength(REMOTE_MESSAGE_IMAGES_MAX_CHARS)
   })
 
-  it('a remote Stop with no run of its own does not end a turn someone else is running', async () => {
-    const stopped: string[] = []
-    let active = true
-    const backend: RemoteBackendPort = { ...idleBackend, isActive: () => active, stop: async (threadId) => { stopped.push(threadId); return { ok: true } } }
+  it('a remote Stop with no run of its own ends a turn someone else is running, as the window\'s Stop does', async () => {
+    const stopped: Array<[string, unknown]> = []
+    const backend: RemoteBackendPort = { ...idleBackend, stop: async (threadId, options) => { stopped.push([threadId, options]); return { ok: true } } }
     const api = new RemoteApi(backend, clock)
     resources.push(() => api.close())
-    // The desktop user's (or a CLI's, channel's, schedule's) turn is live: a remote caller's Stop is refused like a steer.
-    expect(await call(api, 'orchestrator.abort', { threadId: 'busy', run: newId('rpc') })).toEqual({ ok: false })
-    expect(stopped).toEqual([])
-    // The thread itself is idle (an idle parent whose subagents work): the Stop goes through.
-    active = false
+    // The desktop user's (or a CLI's, channel's, schedule's) turn is live: the device's Stop stops the thread all the same.
     expect(await call(api, 'orchestrator.abort', { threadId: 'busy', run: newId('rpc') })).toEqual({ ok: true })
-    expect(stopped).toEqual(['busy'])
+    // A device that names the run it saw stops that run alone.
+    const seen = context()
+    const entry = api.methods().find((row) => row.method === 'orchestrator.abort')!
+    expect(await entry.handle({ threadId: 'busy', run: newId('rpc'), runId: 'run-seen' }, seen)).toEqual({ ok: true })
+    expect(stopped).toEqual([['busy', undefined], ['busy', { runId: 'run-seen', key: seen.id }]])
+  })
+
+  it('a late Stop of a remote run that has ended leaves a turn started since, and still stops an idle thread\'s work', async () => {
+    const stopped: string[] = []
+    let active = false
+    const backend: RemoteBackendPort = {
+      ...idleBackend,
+      run: (_threadId, _content, control) => new Promise((resolve) => control.signal.addEventListener('abort', () => resolve({ text: '', silent: true, aborted: true }), { once: true })),
+      stop: async (threadId) => { stopped.push(threadId); return { ok: true } },
+      isActive: () => active
+    }
+    const api = new RemoteApi(backend, clock)
+    resources.push(() => api.close())
+    const runContext = context()
+    const entry = api.methods().find((row) => row.method === 'orchestrator.send')!
+    const pending = Promise.resolve(entry.handle({ threadId: 'thread-4', content: 'work' }, runContext)).catch((error: unknown) => error)
+    expect(await call(api, 'orchestrator.abort', { threadId: 'thread-4', run: runContext.id })).toEqual({ ok: true })
+    await pending
+    // A turn started since (the desktop user's): the same Stop again ends nothing.
+    active = true
+    expect(await call(api, 'orchestrator.abort', { threadId: 'thread-4', run: runContext.id })).toEqual({ ok: false })
+    expect(stopped).toEqual(['thread-4'])
+    // A Stop with a run id of its own is a Stop of the thread, whoever runs it.
+    expect(await call(api, 'orchestrator.abort', { threadId: 'thread-4', run: newId('rpc') })).toEqual({ ok: true })
+    // With nothing running, the late Stop still stops what the thread left going.
+    active = false
+    expect(await call(api, 'orchestrator.abort', { threadId: 'thread-4', run: runContext.id })).toEqual({ ok: true })
+    expect(stopped).toEqual(['thread-4', 'thread-4', 'thread-4'])
   })
 
   it('a profile backend says a thread is active while any turn of it is live', async () => {
@@ -870,6 +900,10 @@ describe('remote composer methods on a real profile', () => {
     const turn = vi.spyOn(mms.orchestrator, 'isTurnActive').mockReturnValue(true)
     expect(backend.isActive(thread.id)).toBe(true)
     turn.mockRestore()
+    // A run paused by a usage limit is still the thread's turn: it goes on by itself.
+    const paused = vi.spyOn(mms.runEngine.store, 'getPausedRun').mockReturnValue({ runId: 'paused-run' } as never)
+    expect(backend.isActive(thread.id)).toBe(true)
+    paused.mockRestore()
   })
 
   it('a thread whose turn is admitted or claimed but not running yet is active too', async () => {
@@ -897,7 +931,45 @@ describe('remote composer methods on a real profile', () => {
     const backend = new MmsRemoteBackend(mms)
     await expect(backend.stop('no-such-thread')).rejects.toMatchObject({ code: 'stream_unknown' })
     const thread = mms.threads.createThread('Stoppable')
+    // A device's Stop is a person's, as the window's is.
+    const stop = vi.spyOn(mms.orchestrator, 'stopThread')
     await expect(backend.stop(thread.id)).resolves.toMatchObject({ status: 'stopped' })
+    expect(stop).toHaveBeenCalledWith(thread.id, 'user')
+  })
+
+  it('a device\'s Stop of the run it saw ends that run, and a run started since is left', async () => {
+    const { mms } = await profile()
+    const backend = new MmsRemoteBackend(mms)
+    const thread = mms.threads.createThread('Seen run')
+    expect((backend.snapshot(thread.id) as { activeTurn: { runId?: string } }).activeTurn.runId).toBeUndefined()
+    const sent = await mms.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'seen-run', source: 'gui' })
+    if (sent.status !== 'accepted') throw new Error('send rejected')
+    mms.runEngine.markStarting(sent.runId)
+    mms.runEngine.markRunning(sent.runId)
+    // The snapshot names the run, for the device's Stop.
+    expect((backend.snapshot(thread.id) as { activeTurn: { runId?: string } }).activeTurn.runId).toBe(sent.runId)
+    // A Stop of a run the thread no longer runs (it ended, and this one started since) stops nothing, not even its goal.
+    const goal = vi.spyOn(mms.orchestrator.goals, 'stopped')
+    await expect(backend.stop(thread.id, { runId: 'run-gone', key: 'stop-gone' })).resolves.toEqual({ ok: false })
+    expect(mms.runEngine.getRun(sent.runId)!.outcome?.stopRequested).toBeFalsy()
+    expect(goal).not.toHaveBeenCalled()
+    await expect(backend.stop(thread.id, { runId: sent.runId, key: 'stop-seen' })).resolves.toEqual({ ok: true })
+    expect(mms.runEngine.getRun(sent.runId)!.outcome?.stopRequested).toBe(true)
+    expect(goal).toHaveBeenCalledWith(thread.id)
+  })
+
+  it('a device\'s Stop of the run it saw being set up stops it; one that only waits in the queue is no such run', async () => {
+    const { mms } = await profile()
+    const backend = new MmsRemoteBackend(mms)
+    const thread = mms.threads.createThread('Being set up')
+    const sent = await mms.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'setting-up', source: 'gui' })
+    if (sent.status !== 'accepted') throw new Error('send rejected')
+    // Only waiting: no start asked for yet.
+    await expect(backend.stop(thread.id, { runId: sent.runId, key: 'stop-waiting' })).resolves.toEqual({ ok: false })
+    // Admitted to start, its folder still being set up.
+    mms.runEngine.outbox.enqueue({ threadId: thread.id, runId: sent.runId, kind: 'turn.start', payload: { threadId: thread.id, runId: sent.runId } })
+    expect(mms.runEngine.getRun(sent.runId)!.status).toBe('queued')
+    await expect(backend.stop(thread.id, { runId: sent.runId, key: 'stop-setting-up' })).resolves.toEqual({ ok: true })
   })
 
   it('sets one thread model without changing the computer default', async () => {

@@ -448,7 +448,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     await call('threads.setPermissionMode', { threadId: id, mode: 'accept_edits' })
   }, 120_000)
 
-  it('steers only a run no looser than the sender, and a Stop ends only what that device\'s agents started', async () => {
+  it('steers only a run no looser than the sender; a Stop of a named run ends it while the agent may change the thread', async () => {
     standInForTurns()
     const id = await launched()
     // A turn a person started is running, in Auto-accept edits; the sender runs in Ask.
@@ -462,11 +462,39 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect(await refusal(call('orchestrator.steer', { threadId: id, text: 'go on', runId: person.runId, clientRequestId: 's-0', agent: mark({ mode: 'full' }) }))).toBe('questions_pending')
     pending.mockRestore()
     expect(await refusal(call('orchestrator.steer', { threadId: id, text: 'faster', runId: person.runId, clientRequestId: 's-1', agent: mark({ mode: 'ask' }) }))).toBe('ceiling_exceeded')
-    // The person took the thread over: the agent's Stop leaves their turn running.
+    // The person took the thread over. A Stop that names no run (a launcher's Stop) leaves their turn, as a launcher's
+    // Stop here does; outside the agents' reach a named one does too.
     const stop = vi.spyOn(t.owner.orchestrator, 'stopThread')
-    const left = await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-1', agent: mark() })
-    expect(left).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
+    expect(await call('orchestrator.abort', { threadId: id, clientRequestId: 'a-0', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
+    policy.set(t.callerNode, { agentReach: 'none' })
+    expect(await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-1', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
     expect(stop).not.toHaveBeenCalled()
+    // A queued run is no run a Stop ends: nothing is touched (its goal, a compaction).
+    policy.set(t.callerNode, { agentReach: 'launched' })
+    const queued = await t.owner.runEngine.dispatch({ kind: 'send', threadId: id, clientRequestId: 'person-queued', source: 'gui' })
+    if (queued.status !== 'accepted') throw new Error('not accepted')
+    const goal = vi.spyOn(t.owner.orchestrator.goals, 'stopped')
+    expect(await call('orchestrator.abort', { threadId: id, runId: queued.runId, clientRequestId: 'a-q', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'run_not_active' })
+    expect(goal).not.toHaveBeenCalled()
+    // A person's run in a thread below it that the agents may not change is not ended through it.
+    const below = t.owner.threads.createThread('Below')
+    const theirs = await t.owner.runEngine.dispatch({ kind: 'send', threadId: below.id, clientRequestId: 'person-below', source: 'gui' })
+    if (theirs.status !== 'accepted') throw new Error('not accepted')
+    t.owner.runEngine.markStarting(theirs.runId)
+    t.owner.runEngine.markRunning(theirs.runId)
+    const subtree = vi.spyOn(t.owner.runEngine, 'subtreeDepths').mockReturnValue(new Map([[id, 0], [below.id, 1]]))
+    expect(await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-b', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
+    // So is a Stop of a run that device's own agents started, named or not: it would end that person's run too.
+    const own = vi.spyOn(t.owner.orchestrator as unknown as { runStartedByAgentOf: () => boolean }, 'runStartedByAgentOf').mockReturnValue(true)
+    expect(await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-o', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
+    expect(await call('orchestrator.abort', { threadId: id, clientRequestId: 'a-o2', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
+    expect(stop).not.toHaveBeenCalled()
+    own.mockRestore()
+    subtree.mockRestore()
+    // A thread the agents may change, with nothing of a person's below it: the Stop of the run it names ends it, whoever
+    // started it.
+    expect(await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-2', agent: mark() })).toMatchObject({ ok: true, stopped: true, runId: person.runId })
+    expect(stop).toHaveBeenCalledWith(id, 'agent', expect.objectContaining({ runId: person.runId }))
   }, 120_000)
 
   it('is taken away with the device when it is blocked', async () => {

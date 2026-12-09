@@ -5052,18 +5052,23 @@ export class OrchestratorService extends EventEmitter {
       if (await this.runEngine?.stopBotWork(threadId, { runId: opts.runId, clientRequestId: opts.clientRequestId }) === 'stopped')
         return { ok: true, status: 'stopped', replayed: false, threadId, threads: [threadId], activeRuns: [], cancelledRuns: [], delegations: [] }
     }
-    // A `/compact` the thread runs stops with it; the full history stays.
-    const compactionStopped = this.stopCompaction(threadId)
-    // A goal stops with its thread, and the goal turn waiting in the queue goes.
-    try {
-      this.goals.stopped(threadId)
-    } catch (error) {
-      console.warn('the goal of a stopped thread could not be stopped', { threadId, error: error instanceof Error ? error.message : String(error) })
+    // A `/compact` the thread runs stops with it; the full history stays. A goal stops with its thread, and the goal turn
+    // waiting in the queue goes. With a run engine, only once it took the Stop: a Stop it refuses (a run that already
+    // ended) changes nothing.
+    const stopCompactionAndGoal = (): boolean => {
+      const stopped = this.stopCompaction(threadId)
+      try {
+        this.goals.stopped(threadId)
+      } catch (error) {
+        console.warn('the goal of a stopped thread could not be stopped', { threadId, error: error instanceof Error ? error.message : String(error) })
+      }
+      return stopped
     }
     // A person's Stop, or the cascade of one to the threads it launched; its end is not news to that person.
     const stoppedBy = !opts.actor && !opts.byAgent && (reason === 'user' || reason === LAUNCHER_STOP_REASON) ? 'person' : 'agent'
     const engine = this.runEngine
     if (!engine) {
+      const compactionStopped = stopCompactionAndGoal()
       // Without a run engine there is only the local turn and its queue.
       const ended = this.endFolderWaits([threadId])
       const setupsEnded = this.endTurnSetups([threadId])
@@ -5075,6 +5080,7 @@ export class OrchestratorService extends EventEmitter {
     }
     const result = engine.stopSubtree({ threadId, reason, ...opts })
     if (result.status !== 'stopped') return { ok: false, ...result }
+    const compactionStopped = stopCompactionAndGoal()
     // Work still waiting for its folder's volume (a pending macOS permission prompt) never starts, nor does a turn still
     // waiting to be set up (its repository held by another operation).
     // And what they left running in the background (monitors, background commands, keep_working holds).
@@ -7386,7 +7392,8 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * A person's Stop, the deletion or the expiry of these threads reaches the threads they launched on other computers: a
-   * marked Stop there, which stops only runs this computer's agents started. Kept until it is delivered (or a day passed).
+   * marked Stop there that names no run, which stops only runs this computer's agents started (a thread a person there
+   * took over is left, as here). Kept until it is delivered (or a day passed).
    */
   stopRemoteLaunches(launcherThreadIds: readonly string[], reason: 'stopped' | 'deleted' | 'expired', only?: LaunchedFilter): void {
     try {
@@ -8270,23 +8277,40 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * A routed `orchestrator.abort` marked as an agent's: it stops only a run an agent of the calling computer started (an
-   * agent's run that records that computer), and leaves anything else, such as the turn of a person who took the thread
-   * over, as it is. Leaving it is no failure: the answer says what was stopped.
+   * A routed `orchestrator.abort` marked as an agent's. A run an agent of the calling computer started (an agent's run
+   * that records that computer) is stopped; any other only with `anyRun` (a Stop of a named run) on a thread `reaches`
+   * lets the calling computer's agents change. Either way the Stop ends everything below the thread too, so every thread
+   * there where a person's work runs must be one `reaches` lets them change. Anything else, such as a person's turn, is
+   * left as it is. Leaving it is no failure: the answer says what was stopped. Only a run the engine would stop (running
+   * or paused) is aimed at, so a Stop that stops nothing touches nothing (a goal, a compaction).
    */
   async stopForRemoteAgent(
     threadId: string,
     runId: string | undefined,
-    options: { clientRequestId: string; actor: AgentActor }
+    options: { clientRequestId: string; actor: AgentActor; anyRun?: boolean; reaches?: (threadId: string) => boolean }
   ): Promise<{ stopped: boolean; runId?: string; left?: 'run_not_active' | 'not_started_by_this_computer' }> {
     const remote = options.actor.remote
     if (!remote) throw new Error('stopForRemoteAgent needs an agent on another computer.')
     const engine = this.requireRunEngine()
     const run = runId ? engine.getRun(runId) : engine.getActiveRun(threadId) ?? engine.store.getPausedRun(threadId)
-    if (!run || run.threadId !== threadId || TERMINAL_RUN_STATUSES.has(run.status)) return { stopped: false, left: 'run_not_active' }
-    if (!this.runStartedByAgentOf(run, remote.node)) return { stopped: false, runId: run.runId, left: 'not_started_by_this_computer' }
+    if (!run || run.threadId !== threadId || !(run.status === 'paused' || engine.getActiveRun(threadId)?.runId === run.runId)) return { stopped: false, left: 'run_not_active' }
+    const reaches = options.reaches ?? (() => false)
+    const mayStopThread = this.runStartedByAgentOf(run, remote.node) || (options.anyRun === true && reaches(threadId))
+    if (!mayStopThread || !this.reachesBelow(engine, threadId, reaches))
+      return { stopped: false, runId: run.runId, left: 'not_started_by_this_computer' }
     const result = await this.stopThread(threadId, 'agent', { runId: run.runId, clientRequestId: options.clientRequestId, actor: options.actor })
     return { stopped: result.status === 'stopped', runId: run.runId }
+  }
+
+  /**
+   * Whether every thread below `threadId` that its Stop reaches (`RunEngine.stopSubtree`) and that runs a person's work (a
+   * run that is not an agent's, and that a Stop ends: running or paused) is one `reaches` lets the agent change. Work an
+   * agent started there is part of what the Stop is for.
+   */
+  private reachesBelow(engine: RunEngine, threadId: string, reaches: (threadId: string) => boolean): boolean {
+    const subtree = engine.subtreeDepths(threadId)
+    return engine.store.listNonTerminalRuns().every((run) =>
+      run.threadId === threadId || !subtree.has(run.threadId) || run.status === 'queued' || run.outcome?.sentByAgent === true || reaches(run.threadId))
   }
 
   /** Whether an agent's message from computer `node` started the run: the run is an agent's and records that computer. */

@@ -1,5 +1,7 @@
 import { checkoutLinkWithinPermission, readCheckoutLink } from '../../../shared/projectCheckoutLink'
 import { realpathSync, statSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { turnRunOf } from './turnRun'
 import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { currentFolderEnvironment, type FolderRuleEnvironment } from '../../files/sensitiveFolders'
@@ -775,6 +777,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         activeTurn: {
           active: s.orchestrator.isTurnActive(threadId),
           running: s.orchestrator.isActiveTurnRunning(threadId),
+          // The run the turn is, for a Stop of that run alone (`orchestrator.abort`'s `runId`). Absent while none is.
+          ...turnRunOf(s.runEngine, threadId),
           // A run that hit a usage limit: when it resets and whether it continues by itself. Absent otherwise.
           ...(pause ? { paused: { runId: pause.runId, until: pause.until, estimated: pause.estimated, autoResume: pause.autoResume, ...(pause.stale ? { stale: true } : {}), ...(pause.limitKind ? { limitKind: pause.limitKind } : {}) } } : {})
         },
@@ -793,15 +797,23 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       o.isTurnActive(threadId) ||
       o.isActiveTurnRunning(threadId) ||
       engine.getActiveRun(threadId) !== null ||
+      // A run paused by a usage limit is still the turn that runs: it goes on by itself.
+      engine.store.getPausedRun(threadId) != null ||
       engine.store.listQueuedRuns(threadId).some((run) => engine.outbox.listForRun(run.runId).some((effect) => effect.kind === 'turn.start' && effect.status === 'running'))
     )
   }
-  async stop(threadId: string): Promise<unknown> {
+  async stop(threadId: string, options: { runId?: string; key?: string } = {}): Promise<unknown> {
     // The same inventory check as `execute`: a remote caller reaches only this profile's threads.
     if (!this.remoteThread(threadId))
       throw new NetError('stream_unknown', 'Thread is outside this profile inventory.')
     try {
-      return await this.services.orchestrator.stopThread(threadId, 'remote')
+      // A person's Stop on a device, as one in the window (`orchestrator.abort`): with the run the device saw, that run
+      // alone (one that ended or was replaced is left, `ok: false`); without, the thread.
+      if (options.runId) {
+        const result = await this.services.orchestrator.abortRun(options.runId, options.key ?? randomUUID(), threadId)
+        return { ok: result.status === 'accepted' }
+      }
+      return await this.services.orchestrator.stopThread(threadId, 'user')
     } catch (error) {
       // The remote run was aborted already; a failure to reach the subagents is not the caller's error.
       console.warn('remote stop could not reach the subagents of a thread', { threadId, error: error instanceof Error ? error.message : String(error) })
@@ -846,3 +858,4 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     )
   }
 }
+

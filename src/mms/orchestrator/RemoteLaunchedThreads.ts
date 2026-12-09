@@ -725,8 +725,9 @@ export class RemoteLaunchedThreads {
   }
 
   /**
-   * `thread_stop`: a marked `orchestrator.abort` there. That computer stops the run only when an agent of this
-   * computer started it; a thread a person took over is left as it is, and the answer says so.
+   * `thread_stop`: a marked `orchestrator.abort` there. A Stop that names the run stops it whoever started it on a
+   * thread that computer lets this one's agents change; one that names none (a launcher's Stop), or one on any other
+   * thread, stops it only when an agent of this computer started it. A run left running is said so in the answer.
    */
   async interrupt(target: RemoteTarget, runId: string | undefined, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'stopped' | 'left'; runId?: string; left?: string } | RemoteUncertain> {
     // An agent may always stop work it launched, even after the user turned agents on that computer off; any other
@@ -970,7 +971,7 @@ export class RemoteLaunchedThreads {
         const target: RemoteTarget = { ok: true, record: row, node: row.node, remoteThreadId: row.remoteThreadId!, computer: row.computerName, threadId: qualifyId(row.node, row.remoteThreadId!) }
         const done = await this.interrupt(target, undefined, { clientRequestId: stop.key, mark: { ...row.mark, hops: 1 } })
         if (done.status === 'uncertain') throw new DomainRpcError('outcome_uncertain', done.message)
-        const said = done.status === 'stopped' ? `stopped run ${done.runId ?? ''}`.trim() : done.left === 'not_started_by_this_computer' ? 'left alone: a person there took the thread over' : 'nothing was running'
+        const said = done.status === 'stopped' ? `stopped run ${done.runId ?? ''}`.trim() : done.left === 'not_started_by_this_computer' ? 'left alone: a person there works in it or below it' : 'nothing was running'
         this.deps.records.settleStop(row.creationKey, stop.key, 'sent', said)
         // The launcher was told the Stop had not arrived: it is told when it does.
         if (stop.reason === 'stopped' && stop.result?.startsWith('undelivered'))
