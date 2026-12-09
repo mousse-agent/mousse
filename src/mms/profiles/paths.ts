@@ -68,6 +68,8 @@ export interface ProfilePaths {
   readonly presentationDir: string
   readonly mcpOAuthDir: string
   readonly agentConfigsDir: string
+  /** Everything Mousse Extensions keeps for this profile: registries, catalog cache, package blobs, state, sessions. */
+  readonly extensionsDir: string
   readonly lineEditsJson: string
   /** HomeDir argument for existing ControlStore(homeDir) which joins `control`. */
   readonly controlStoreHome: string
@@ -146,6 +148,7 @@ export function createProfilePaths(installation: InstallationPaths, profileId: s
     presentationDir: join(root, 'presentation'),
     mcpOAuthDir: join(root, 'secrets', 'mcp-oauth'),
     agentConfigsDir: join(root, 'agent-configs'),
+    extensionsDir: join(root, 'extensions'),
     lineEditsJson: join(root, 'line-edits.json'),
     controlStoreHome: root,
     threadStorageHome: root

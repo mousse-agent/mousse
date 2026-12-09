@@ -24,6 +24,8 @@ export type McpConfigSource =
   | 'codex-project'
   | 'opencode-project'
   | 'generated-agent'
+  /** Declared by an installed Mousse extension; served from its verified package, never from a config file. */
+  | 'extension'
 
 export type McpServerStatus =
   | 'disabled'
@@ -158,6 +160,8 @@ export type SkillSource =
   | 'mousse-profile'
   | 'mousse-project'
   | 'mousse-project-external'
+  /** Bundled in an installed Mousse extension; ids are extension-qualified (`ext:<extensionId>:<skillId>`). */
+  | 'extension'
 
 export interface SkillDescriptor {
   id: string

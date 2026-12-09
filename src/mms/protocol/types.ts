@@ -8,6 +8,7 @@ import { IMAGE_MAX_DATA_CHARS, MESSAGE_IMAGES_MAX_DATA_CHARS, MESSAGE_MAX_IMAGES
 
 import type { BrowserWorkerRequest, BrowserWorkerResponse } from '../../shared/browser/types'
 import type { Thread, ThreadListVersion } from '../../shared/types'
+import { EXTENSION_PANEL_EVENT_MAX_BYTES, EXTENSION_PANEL_SNAPSHOT_MAX_BYTES } from '../../shared/extensions/types'
 
 export const MMS_PROTOCOL_CHUNK_CAPABILITY = 'envelope-chunks.v1'
 /**
@@ -165,10 +166,35 @@ export interface ProtocolEvent {
 
 /**
  * What a connection event can carry: bridge display, MCP sign-in, the live output of the Git action this socket started,
- * and the pictures of a bot's browser, or of a thread's browser without a window, this socket watches.
+ * the pictures of a bot's browser, or of a thread's browser without a window, this socket watches, and extension panel
+ * traffic for the one window holding a panel's attachment lease (`extension.panelCommand` opens, focuses or closes a
+ * panel; `extension.panelEvent` carries a live event from the extension's MCP server to the attached panel).
  */
-export type ProtocolConnectionEventType = 'bridge.hub.thread' | 'mcp.auth-url' | 'git.operation' | 'bots.browser.frame' | 'browser.view.frame' | 'speech.remote.progress'
-export const PROTOCOL_CONNECTION_EVENT_TYPES: readonly ProtocolConnectionEventType[] = ['bridge.hub.thread', 'mcp.auth-url', 'git.operation', 'bots.browser.frame', 'browser.view.frame', 'speech.remote.progress']
+export type ProtocolConnectionEventType =
+  | 'bridge.hub.thread'
+  | 'mcp.auth-url'
+  | 'git.operation'
+  | 'bots.browser.frame'
+  | 'browser.view.frame'
+  | 'speech.remote.progress'
+  | 'extension.panelCommand'
+  | 'extension.panelEvent'
+export const PROTOCOL_CONNECTION_EVENT_TYPES: readonly ProtocolConnectionEventType[] = [
+  'bridge.hub.thread',
+  'mcp.auth-url',
+  'git.operation',
+  'bots.browser.frame',
+  'browser.view.frame',
+  'speech.remote.progress',
+  'extension.panelCommand',
+  'extension.panelEvent'
+]
+
+/**
+ * Data of `extension.panelCommand` (`ExtensionPanelCommand`), `extension.panelEvent` (`ExtensionPanelEvent`) and the
+ * profile-sequenced `extensions.changed` (`ExtensionsChangedEventData`).
+ */
+export type { ExtensionPanelCommand, ExtensionPanelEvent, ExtensionsChangedEventData } from '../../shared/extensions/types'
 
 /** Granted to every session: it may receive `git.operation` events for the Git actions it starts. */
 export const GIT_OPERATIONS_CAPABILITY = 'git.operations.v1'
@@ -220,9 +246,16 @@ export const MMS_PROTOCOL_MAX_CONNECTION_EVENT_BYTES = 64 * 1024
  * browser worker keeps each picture under 900,000 base64 characters (`MAX_PICTURE_CHARS`), so the event stays under this.
  */
 export const MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES = 1024 * 1024
+/**
+ * An extension panel event: its payload (`EXTENSION_PANEL_EVENT_MAX_BYTES`) and an optional snapshot
+ * (`EXTENSION_PANEL_SNAPSHOT_MAX_BYTES`), with room for the envelope.
+ */
+export const MMS_PROTOCOL_MAX_EXTENSION_PANEL_EVENT_BYTES = EXTENSION_PANEL_EVENT_MAX_BYTES + EXTENSION_PANEL_SNAPSHOT_MAX_BYTES + 16 * 1024
 /** The largest connection event of a type. */
 export function maxConnectionEventBytes(type: ProtocolConnectionEventType): number {
-  return type === 'bots.browser.frame' || type === 'browser.view.frame' ? MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES : MMS_PROTOCOL_MAX_CONNECTION_EVENT_BYTES
+  if (type === 'bots.browser.frame' || type === 'browser.view.frame') return MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES
+  if (type === 'extension.panelEvent' || type === 'extension.panelCommand') return MMS_PROTOCOL_MAX_EXTENSION_PANEL_EVENT_BYTES
+  return MMS_PROTOCOL_MAX_CONNECTION_EVENT_BYTES
 }
 
 export interface ProtocolTransportError {
@@ -731,6 +764,7 @@ export type ProtocolEventType =
   | 'providers.operation'
   | 'providers.usage'
   | 'mcp.changed'
+  | 'extensions.changed'
   | 'turn.interrupted'
   | 'turn.aborted'
   | 'turn.steered'
