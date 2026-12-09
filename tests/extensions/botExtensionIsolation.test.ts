@@ -454,6 +454,7 @@ describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)',
   function setup(threadPolicy: 'all' | 'off') {
     const installed = record(threadPolicy)
     const store = {
+      isLoaded: () => true,
       listInstalled: () => [installed],
       getInstalled: (id: string) => (id === EXT ? installed : undefined),
       readConnections: async () => ({ overrides: {}, mutes: { muted: [EXT] } }),
