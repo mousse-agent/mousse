@@ -89,7 +89,7 @@ import type { ChildTurnPolicy } from '../../adapter'
 import type { ContinuationInfo, OneShotSpec, ProviderTaskEnd } from '../../driver'
 import { claudeHomeOf, cutBefore, cutRefused, KEPT_TURNS, sessionEnd, type SessionTurn } from './sessionCuts'
 import { claudeMaskedToolOutput } from './secretOutput'
-import { prepareSteerImages, sendWithPreparedImages, type PrepareImages } from '../../steerImages'
+import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import type { SecretMasker } from '../../../secrets/secretMasking'
 
 /**
@@ -3870,6 +3870,8 @@ export class ClaudeSubscriptionProviderService {
         input.returnSteer?.(entry.text, entry.token)
       }
     }
+    // Serializes live steer preparation + dispatch in drain order whenever an image steer is being prepared.
+    let liveSteerChain: Promise<void> | undefined
     const collectSteer = () => {
       if (controller.signal.aborted) return
       if (liveRun && (liveRun.settled || liveRun.abandoned || liveRun.resultSeen)) return
@@ -3904,7 +3906,7 @@ export class ClaudeSubscriptionProviderService {
         }
         const liveSession = live
         const run = liveRun
-        void sendWithPreparedImages(input.prepareImages, images, (prepared) => liveSession.steer(run, steerContent(steer, prepared), pushed, {
+        const dispatch = (prepared: readonly ChatImageAttachment[]): Promise<void> => liveSession.steer(run, steerContent(steer, prepared), pushed, {
           forced,
           subagents: frames.foregroundSubagents(),
           // Moved once: a later steer does not ask again.
@@ -3917,9 +3919,18 @@ export class ClaudeSubscriptionProviderService {
           },
           mayCut,
           foreground: () => frames.foregroundCalls()
-        })).then((id) => {
+        }).then((id) => {
           if (id === false) input.returnSteer?.(steer, drained?.token)
         }, () => cancel())
+        if (liveSteerChain || (input.prepareImages && images.length)) {
+          const prev = liveSteerChain ?? Promise.resolve()
+          const tail = prev.then(() => prepareSteerImages(input.prepareImages, images)).then(dispatch).finally(() => {
+            if (liveSteerChain === tail) liveSteerChain = undefined
+          })
+          liveSteerChain = tail
+        } else {
+          void dispatch(images)
+        }
         return
       }
       // The check at dispatch, right before the interrupt that cuts: a tool announced meanwhile keeps the steer waiting.

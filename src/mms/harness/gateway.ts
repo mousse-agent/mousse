@@ -1706,13 +1706,14 @@ export class Harness implements HarnessGateway {
           ...base,
           prepareImages: base.prepareImages ?? (async (images) => {
             if (!images.length) return []
-            const prepared = await prepareImagesForDelivery(
+            // Reserve this batch's count synchronously before awaiting so overlapping steers see the updated total.
+            const batchPrior = priorImageCount
+            priorImageCount += images.length
+            return await prepareImagesForDelivery(
               images,
-              { ...deliveryTarget, priorImageCount, incomingImageCount: images.length },
+              { ...deliveryTarget, priorImageCount: batchPrior, incomingImageCount: images.length },
               this.imageDeliveryCache
             )
-            priorImageCount += prepared.length
-            return prepared
           }),
           ...(minted ? { bridge: minted.bridge } : {}),
           ...(spec.app?.definition ? { definition: spec.app.definition } : {}),

@@ -174,6 +174,35 @@ describe('Harness gateway image delivery', () => {
     expect(pictureInfoOfBytes(Buffer.from(steerDelivered![0]!.data, 'base64'))).toMatchObject({ width: 2000, height: 1000 })
   })
 
+  it('reserves overlapping steer batch counts before awaiting so the 21st image clamps to 2000 px', async () => {
+    let first: ChatImageAttachment[] | undefined
+    let second: ChatImageAttachment[] | undefined
+    const imgA = await makeImage(3200, 1600, 'png', 'a.png')
+    const imgB = await makeImage(3200, 1600, 'png', 'b.png')
+    const harness = makeHarness('claude', 'claude', [{ id: 'opus', images: true }], async (_input, host) => {
+      ;[first, second] = await Promise.all([host.prepareImages!([imgA]), host.prepareImages!([imgB])])
+    })
+
+    const priorMessages = [
+      { role: 'user', content: Array.from({ length: 19 }, () => ({ type: 'image', data: '', mimeType: 'image/png' })), timestamp: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: 'seen' }], timestamp: 2 },
+      { role: 'user', content: 'now', timestamp: 3 }
+    ] as unknown as Message[]
+
+    const resolved = harness.resolveStored({ instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }, { purpose: 'chat' })
+    const binding = await harness.bind(resolved, { policy: { permissionMode: 'full', approvals: 'ask' } })
+    await harness.startTurn({
+      binding,
+      input: makeTurnInput('claude', 'opus', [], binding.policy.permissionMode ?? 'ask', priorMessages),
+      sink,
+      control,
+      host: {}
+    }).result
+
+    expect(pictureInfoOfBytes(Buffer.from(first![0]!.data, 'base64'))).toMatchObject({ width: 2576, height: 1288 })
+    expect(pictureInfoOfBytes(Buffer.from(second![0]!.data, 'base64'))).toMatchObject({ width: 2000, height: 1000 })
+  })
+
   it('downscales oversized one-shot images to 1024 px without mutating caller attachments', async () => {
     let wireSent: OneShotWireRequest | undefined
     const harness = makeHarness('claude', 'claude', [{ id: 'haiku', images: true }], undefined, (wire) => {

@@ -970,7 +970,7 @@ export class CursorSessions {
       carried = pendingSteers.splice(0)
       prompt = carried.map((entry) => entry.text).join('\n')
       // The run a steer becomes carries its images.
-      images = (await prepareSteerImages(input.prepareImages, carried.flatMap((entry) => entry.images ?? []))).map((image) => ({ data: image.data, mimeType: image.mimeType }))
+      images = (await stoppable(prepareSteerImages(input.prepareImages, carried.flatMap((entry) => entry.images ?? [])), stop)).map((image) => ({ data: image.data, mimeType: image.mimeType }))
     }
   }
 

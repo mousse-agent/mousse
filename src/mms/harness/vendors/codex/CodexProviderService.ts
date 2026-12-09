@@ -4488,8 +4488,13 @@ export class CodexProviderService {
             return
           }
           try {
+            const preparedInput = await steerInput([entry], input.prepareImages)
+            if (!current.turnOpen || !current.turnId || signal.aborted) {
+              hold(entry)
+              return
+            }
             this.assertAccount(conn)
-            await conn.request('turn/steer', { threadId: codexThreadId, expectedTurnId: current.turnId, input: await steerInput([entry], input.prepareImages) }, { signal })
+            await conn.request('turn/steer', { threadId: codexThreadId, expectedTurnId: current.turnId, input: preparedInput }, { signal })
           } catch (error) {
             // A Stop or a dead process: the entry stays in flight, and the chat's end hands it back.
             if (!(error instanceof CodexRpcError)) throw error
