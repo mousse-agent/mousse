@@ -41,3 +41,6 @@ export function settleNoticeOutcome(item: Pick<SettleNoticeItem, 'event' | 'stat
 export function settleNoticeName(item: Pick<SettleNoticeItem, 'title'>): string {
   return item.title?.replace(/\s+/g, ' ').trim() || 'Untitled thread'
 }
+
+/** A notice item as a row draws it: `repeats` counts the notices about the same thread it stands for. */
+export type ShownSettleItem = SettleNoticeItem & { repeats?: number }

@@ -139,6 +139,38 @@ export function collapseMonitorRepeats(notices: ReadonlyArray<readonly SubagentN
   })
 }
 
+/**
+ * Keep one row per thread across a turn's notices: the latest thing that thread reported, carrying how many rows it
+ * stands for ("Reviewer finished ×3" instead of three rows). `threadOf` names an item's thread, or undefined for an
+ * item that is not about one (a note, a monitor), which stays as it is. Returns, per notice, the items it still
+ * draws (empty: nothing).
+ */
+export function collapseThreadRepeats<T extends { repeats?: number }>(
+  notices: ReadonlyArray<readonly T[] | null>,
+  threadOf: (item: T) => string | undefined,
+): Array<T[] | null> {
+  const counts = new Map<string, number>()
+  const last = new Map<string, string>()
+  notices.forEach((items, index) => items?.forEach((item, at) => {
+    const thread = threadOf(item)
+    if (thread === undefined) return
+    counts.set(thread, (counts.get(thread) ?? 0) + (item.repeats ?? 1))
+    last.set(thread, `${index}:${at}`)
+  }))
+  return notices.map((items, index) => items && items.flatMap((item, at) => {
+    const thread = threadOf(item)
+    if (thread === undefined) return [item]
+    if (last.get(thread) !== `${index}:${at}`) return []
+    const repeats = counts.get(thread) ?? 1
+    return [repeats > 1 ? { ...item, repeats } : item]
+  }))
+}
+
+/** The subagent a notice item reports on: a result, a question or a stop; notes, monitors, wake-ups and answers stay. */
+export function noticeItemThread(item: SubagentNoticeItem): string | undefined {
+  return item.event === undefined || item.event === 'question' || item.event === 'stopped' ? item.childThreadId : undefined
+}
+
 // `relay`: Mousse's own quiet note, such as what became of a held message.
 const NOTE_FROM_WORDS = { parent: 'Parent', ancestor: 'Agent above', subagent: 'Subagent', sibling: 'Sibling subagent', bot: 'Bot', relay: 'Mousse' } as const
 
