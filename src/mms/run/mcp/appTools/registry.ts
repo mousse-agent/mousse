@@ -209,7 +209,7 @@ export interface LacksReport {
 export interface UserMcpProxy {
   list(projectPath: string | undefined, actor: IntegrationActor): Promise<McpToolDescriptor[]>
   allowed(providerName: string, projectPath: string | undefined, actor: IntegrationActor): Promise<{ allowed: boolean; reason?: string }>
-  call(providerName: string, args: Record<string, unknown>, projectPath: string | undefined, signal: AbortSignal, actor: IntegrationActor): Promise<McpToolCallResult>
+  call(providerName: string, args: Record<string, unknown>, projectPath: string | undefined, signal: AbortSignal, actor: IntegrationActor, options?: Pick<import('../../../integrations/mcp/McpManager').McpCallOptions, 'assertDispatchActive'>): Promise<McpToolCallResult>
 }
 
 /** `UserMcpProxy` over the profile's MCP manager. */
@@ -217,7 +217,7 @@ export function userMcpProxy(manager: Pick<McpManager, 'getEnabledTools' | 'isTo
   return {
     list: (projectPath, actor) => manager.getEnabledTools(projectPath, actor),
     allowed: (name, projectPath, actor) => manager.isToolCallAllowed(name, projectPath, actor),
-    call: (name, args, projectPath, signal, actor) => manager.callTool(name, args, projectPath, signal, actor)
+    call: (name, args, projectPath, signal, actor, options) => manager.callTool(name, args, projectPath, signal, actor, undefined, options)
   }
 }
 
@@ -1685,9 +1685,15 @@ export class ToolRegistry {
     let outcome: ToolOutcome
     try {
       // The caller's run rides on the actor, so an extension server learns the caller's session (`_meta["mousse/session"]`).
-      outcome = userMcpOutcome(await proxy.call(name, checked, turn.projectPath, request.signal, { ...turn.actor, runId: active }))
+      // R1 & R10: carry the live caller policy into McpManager's final pre-send dispatch fence too.
+      outcome = userMcpOutcome(await proxy.call(name, checked, turn.projectPath, request.signal, { ...turn.actor, runId: active }, {
+        assertDispatchActive: () => {
+          if (this.serverHidden(at.threadId, tool)) throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
+        }
+      }))
     } catch (error) {
       if (ledgerId) ledger?.failed(ledgerId)
+      if (error instanceof McpToolError) throw error
       return { text: error instanceof Error ? error.message : String(error), isError: true }
     }
     if (ledgerId) {

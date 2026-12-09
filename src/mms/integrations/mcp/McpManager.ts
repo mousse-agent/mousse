@@ -127,6 +127,8 @@ export interface McpCallOptions {
    * other server). Absent: the extension session resolver may supply one for the actor.
    */
   extensionSession?: ExtensionMcpSession
+  /** A synchronous fence after all asynchronous authorization and connection setup, immediately before dispatch. */
+  assertDispatchActive?: () => void
 }
 
 /** The method an extension MCP server pushes live panel events with. */
@@ -722,6 +724,8 @@ export class McpManager {
       if (signal?.aborted) throw Object.assign(new Error('MCP call cancelled before dispatch.'), { category: 'cancelled' })
       expected.assertDispatchActive?.()
     }
+    // Caller-aware dispatch fence (e.g. live Bot disconnect or Thread mute during connect/auth wait).
+    options?.assertDispatchActive?.()
     const timeoutMs = options?.timeoutMs ?? CALL_TOOL_TIMEOUT_MS
     connection.inFlight += 1
     try {

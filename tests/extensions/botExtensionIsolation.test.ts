@@ -541,4 +541,59 @@ describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)',
     expect((await call('own', 'r-own', 'to', echoTool)).isError).toBeFalsy()
     expect(actors.at(-1)).toMatchObject({ kind: 'main', runId: 'r-own' })
   })
+
+  it('R1 & R10: mid-connect mute or bot disconnect aborts inside McpManager before sending the tool call', async () => {
+    const { bridge, orchestrator } = setup('all')
+    await bridge.refreshConnections()
+    const settings = settingsStore((value) => {
+      value.integrations.mcp.enabled = true
+      value.integrations.mcp.enableForMainAgent = true
+      value.integrations.mcp.enabledServers = [EXT_SERVER]
+    })
+    const configs = [testServerConfig({ id: EXT_SERVER, installationId: EXT_SERVER, name: 'render', source: 'extension' })]
+    let sentCalls = 0
+    let connectIntercepted = false
+    let onConnect: (() => void) | undefined
+    const clientFactory = {
+      connect: async () => {
+        onConnect?.()
+        return {
+          listTools: async () => ({ tools: [{ name: 'echo', description: 'echo', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] }),
+          callTool: async () => {
+            sentCalls += 1
+            return { content: [{ type: 'text', text: 'sent' }] }
+          },
+          close: async () => {}
+        }
+      }
+    }
+    const manager = new McpManager({ discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) } as never, settings as never, async () => {}, { clientFactory })
+    const turns = new AppToolTurns()
+    const registry = new ToolRegistry({
+      activeRunId: (threadId: string) => (threadId === 'own' ? 'r-own' : undefined),
+      turns,
+      userMcp: userMcpProxy(manager),
+      hiddenServer: (threadId, installationId) => orchestrator.relayServerHidden(threadId, installationId)
+    })
+    turns.register(appTurn({ threadId: 'own', runId: 'r-own', turnToken: 'to' }))
+    const offered = await registry.userMcpForTurn('own', 'r-own')
+    const extTool = offered.find((tool) => tool.installationId === EXT_SERVER)!.providerName
+    await manager.closeExtensionConnections([])
+    // Simulate policy flip (mute/disconnect) arriving while McpManager.connect() is awaiting setup.
+    onConnect = () => {
+      connectIntercepted = true
+      threads.set('own', { id: 'own', projectId: PROJECT, startedByBot: { botId: 'plain' } })
+    }
+    try {
+      await expect(registry.call(extTool, { text: 'hi', [TURN_TOKEN_KEY]: 'to' }, {
+        credential: { threadId: 'own', runId: 'r-own', provider: 'pi', binding: 'per_call', current: () => true },
+        toolCallId: 'mcp:c2',
+        signal: new AbortController().signal
+      })).rejects.toMatchObject({ code: 'mousse_unknown_tool' })
+    } finally {
+      threads.set('own', { id: 'own', projectId: PROJECT })
+    }
+    expect(connectIntercepted).toBe(true)
+    expect(sentCalls).toBe(0)
+  })
 })

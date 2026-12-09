@@ -131,9 +131,12 @@ export class RelayHandler {
       // waits for it nor is refused by it, while a delete of this thread still is.
       // The caller's run rides on the actor: an extension server learns the caller's session (`_meta["mousse/session"]`).
       const actor = { ...turn.actor, runId: active }
-      // The caller-aware extension policy, read again right before the call is sent (a mute or disconnect while asked).
-      if (this.host.hiddenServer?.(threadId, tool.installationId)) throw unknownTool(name)
-      const result = await runInWorkScope(threadScope(threadId), () => this.host.manager.callTool(tool.providerName, args, turn.projectPath, request.signal, actor, undefined, { timeoutMs: RELAY_CALL_TIMEOUT_MS }))
+      // The caller-aware extension policy, read again right before the call is sent (and again inside McpManager right before wire dispatch).
+      const assertVisible = () => {
+        if (this.host.hiddenServer?.(threadId, tool.installationId)) throw unknownTool(name)
+      }
+      assertVisible()
+      const result = await runInWorkScope(threadScope(threadId), () => this.host.manager.callTool(tool.providerName, args, turn.projectPath, request.signal, actor, undefined, { timeoutMs: RELAY_CALL_TIMEOUT_MS, assertDispatchActive: assertVisible }))
       outcome = capped(userMcpOutcome(result))
     } catch (error) {
       if (ledgerId) ledger?.failed(ledgerId)
