@@ -152,7 +152,7 @@ describe("the user's MCP servers on Pi's agent (real pinned Pi child)", () => {
     const { result, offered, answered, calls, ledger } = await run()
     expect(result.text).toBe('done')
     expect(offered).toContain(SEARCH.providerName)
-    expect(calls).toEqual([{ name: SEARCH.providerName, args: { query: 'flaky' }, actor: { kind: 'main' } }])
+    expect(calls).toEqual([{ name: SEARCH.providerName, args: { query: 'flaky' }, actor: { kind: 'main', runId: 'r1' } }])
     expect(answered).toContain('found 3 issues')
     expect(ledger).toEqual([`start:${SEARCH.providerName}`, 'commit'])
   }, 120_000)
