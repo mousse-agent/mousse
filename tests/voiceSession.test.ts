@@ -274,6 +274,20 @@ it.each(['thread', 'bot chat'] as const)('sends the spoken option from the sessi
   }
 })
 
+it('speaks a short reply whose message reaches the thread after its turn settled', async () => {
+  useAppStore.setState({ activeThreadId: 'thread', messages: [], turnStates: {} })
+  session = new VoiceSession({ target: createThreadVoiceTarget('thread', vi.fn(async () => undefined)), settings: {}, onChange: vi.fn() })
+  await expect(session.start()).resolves.toBe(true)
+  const turn = (phase: 'thinking' | 'completed') => ({ thread: { threadId: 'thread', turnId: 'fast', phase, updatedAt: '2026-01-01T00:00:00.000Z' } })
+  useAppStore.setState({ turnStates: turn('thinking') })
+  useAppStore.setState({ turnStates: turn('completed') })
+  expect(mocks.startStreamingSpeaker).not.toHaveBeenCalled()
+  useAppStore.setState({ messages: [{ id: 'answer', turnId: 'fast', role: 'assistant', content: 'Here is a reply.', timestamp: '2026-01-01T00:00:00.000Z' }] })
+  expect(mocks.startStreamingSpeaker).toHaveBeenCalledWith('voice:fast', 'thread', expect.anything())
+  expect(appendAudio).toHaveBeenCalledWith('Here is a reply.')
+  expect(finishAudio).toHaveBeenCalledOnce()
+})
+
 it('ignores a short noise during playback, then interrupts only the audio after 250 ms of speech', async () => {
   const session = await start(true)
   chat.reply('An answer.')

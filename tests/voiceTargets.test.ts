@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMessage, TurnState } from '../src/shared/types'
 import { clearBotLiveReplies, noteThreadMessage } from '../src/renderer/stores/botLiveReplies'
 import { useAppStore } from '../src/renderer/stores/appStore'
@@ -7,6 +7,7 @@ import { applyStreamedUpdates, clearAllLiveText } from '../src/renderer/stores/l
 import { createBotVoiceTarget } from '../src/renderer/voice/botVoiceTarget'
 import { createQuickChatVoiceTarget, createThreadVoiceTarget, type VoiceThreadSnapshot } from '../src/renderer/voice/threadVoiceTarget'
 import type { VoiceReply, VoiceTarget } from '../src/renderer/voice/voiceTarget'
+import { withVoiceToast } from '../src/renderer/pill/pillBotVoice'
 import { AT, fakeBots, message, summary } from './renderer/fakeBotsClient'
 
 const assistant = (id: string, turnId: string, content: string, streaming = false): ChatMessage =>
@@ -86,21 +87,54 @@ it('starts Quick chat on the first send and ends even a turn with no reply text'
   replies.stop()
 })
 
-it('speaks a reply whose message lands after its turn already settled', async () => {
+describe('a reply that lands after its turn settled', () => {
   const old = assistant('old', 'previous', 'Old answer.')
-  useAppStore.setState({ activeThreadId: 'thread', messages: [old], turnStates: { thread: turn('previous', 'completed') } })
-  const replies = read(createThreadVoiceTarget('thread', async () => {}))
-  useAppStore.setState({ turnStates: { thread: turn('fast', 'thinking') } })
-  // A short reply with no tool calls: the turn settles before its message reaches the transcript.
-  useAppStore.setState({ turnStates: { thread: turn('fast', 'completed') } })
-  expect(replies.texts()).toEqual(['end fast'])
-  const answer = assistant('answer', 'fast', 'Here is a reply.')
-  useAppStore.setState({ messages: [old, answer] })
-  expect(replies.texts()).toEqual(['end fast', 'Here is a reply.', 'end fast'])
-  // Later edits to a row already spoken stay quiet.
-  useAppStore.setState({ messages: [old, { ...answer, content: 'Here is a reply, edited.' }] })
-  expect(replies.texts()).toEqual(['end fast', 'Here is a reply.', 'end fast'])
-  replies.stop()
+  function open(settled = 'previous') {
+    useAppStore.setState({ activeThreadId: 'thread', messages: [old], turnStates: { thread: turn(settled, 'completed') } })
+    return read(createThreadVoiceTarget('thread', async () => {}))
+  }
+  const settle = (id: string) => {
+    useAppStore.setState({ turnStates: { thread: turn(id, 'thinking') } })
+    useAppStore.setState({ turnStates: { thread: turn(id, 'completed') } })
+  }
+
+  it('is spoken once and ends its turn again; later edits stay quiet', () => {
+    const replies = open()
+    settle('fast')
+    expect(replies.texts()).toEqual(['end fast'])
+    const answer = assistant('answer', 'fast', 'Here is a reply.')
+    useAppStore.setState({ messages: [old, answer] })
+    expect(replies.texts()).toEqual(['end fast', 'Here is a reply.', 'end fast'])
+    useAppStore.setState({ messages: [old, { ...answer, content: 'Here is a reply, edited.' }] })
+    useAppStore.setState({ messages: [old, { ...answer, content: 'Here is a reply, edited.' }, assistant('more', 'fast', 'More.')] })
+    expect(replies.texts()).toEqual(['end fast', 'Here is a reply.', 'end fast'])
+    replies.stop()
+  })
+
+  it('is dropped once a newer turn started', () => {
+    const replies = open()
+    settle('fast')
+    useAppStore.setState({ turnStates: { thread: turn('next', 'thinking') } })
+    useAppStore.setState({ messages: [old, assistant('answer', 'fast', 'Stale reply.')] })
+    expect(replies.texts()).toEqual(['end fast'])
+    replies.stop()
+  })
+
+  it('is dropped for a turn that already spoke, so an interrupted reply does not resume', () => {
+    const replies = open()
+    useAppStore.setState({ turnStates: { thread: turn('spoke', 'streaming') }, messages: [old, assistant('first', 'spoke', 'First.')] })
+    useAppStore.setState({ turnStates: { thread: turn('spoke', 'completed') } })
+    useAppStore.setState({ messages: [old, assistant('first', 'spoke', 'First.'), assistant('second', 'spoke', 'Second.')] })
+    expect(replies.texts()).toEqual(['First.', 'end spoke'])
+    replies.stop()
+  })
+
+  it('is dropped for a turn that settled before voice chat opened', () => {
+    const replies = open('before')
+    useAppStore.setState({ messages: [old, assistant('answer', 'before', 'Not for voice.')] })
+    expect(replies.texts()).toEqual([])
+    replies.stop()
+  })
 })
 
 it.each(['idle', 'bot-message'] as const)('matches an owner’s voice reply to the posted answer when the chat changes to %s', async (next) => {
@@ -197,4 +231,34 @@ it('keeps the spoken turn open when unrelated bot work fails', async () => {
   })
   expect(ended).toHaveBeenCalledExactlyOnceWith('chat', undefined)
   stop()
+})
+
+it('keeps a late reply to an earlier turn out of the toast of a question queued after it', async () => {
+  const replies = new Set<(row: VoiceReply) => void>()
+  const ends = new Set<(turnId: string) => void>()
+  const inner: VoiceTarget = {
+    send: async () => {},
+    onReply: (listener) => { replies.add(listener); return () => replies.delete(listener) },
+    onTurnEnd: (listener) => { ends.add(listener); return () => ends.delete(listener) },
+    conversation: () => null
+  }
+  const toast = { show: vi.fn(), reply: vi.fn(), end: vi.fn() }
+  const target = withVoiceToast(inner, toast)
+  const stop = [target.onReply(() => {}), target.onTurnEnd(() => {})]
+  await target.send('First question')
+  await target.send('Queued question')
+  const end = (turnId: string) => { for (const listener of ends) listener(turnId) }
+  const reply = (turnId: string, text: string) => { for (const listener of replies) listener({ turnId, rowId: turnId, text }) }
+  // Turn A settles before its short reply arrives, then the late reply ends A again.
+  end('a')
+  expect(toast.show).toHaveBeenLastCalledWith('Queued question')
+  reply('a', 'Answer to the first.')
+  end('a')
+  expect(toast.reply).not.toHaveBeenCalled()
+  expect(toast.end).not.toHaveBeenCalled()
+  reply('b', 'Answer to the queued one.')
+  end('b')
+  expect(toast.reply).toHaveBeenLastCalledWith('Answer to the queued one.')
+  expect(toast.end).toHaveBeenCalledOnce()
+  for (const off of stop) off()
 })

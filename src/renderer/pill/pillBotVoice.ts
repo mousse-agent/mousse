@@ -56,6 +56,8 @@ export function withVoiceToast(target: VoiceTarget, toast: VoiceToastSink): Voic
   /** The turn the toast answers: null until its first reply row names it. */
   let current: { turnId: string | null; rows: Map<string, string> } | null = null
   const waiting: string[] = []
+  /** Turns already ended: a reply that lands after its turn settled must not fill or close a later turn's toast. */
+  const ended = new Set<string>()
   let users = 0
   let unwatch: (() => void) | undefined
 
@@ -64,13 +66,15 @@ export function withVoiceToast(target: VoiceTarget, toast: VoiceToastSink): Voic
     toast.show(question)
   }
   const onReply = (row: VoiceReply) => {
-    if (!current || row.kind === 'tool') return
+    if (!current || row.kind === 'tool' || ended.has(row.turnId)) return
     current.turnId ??= row.turnId
     if (row.turnId !== current.turnId) return
     current.rows.set(row.rowId, row.text)
     toast.reply([...current.rows.values()].filter((text) => text.trim()).join('\n\n'))
   }
   const onTurnEnd = (turnId: string, error?: string) => {
+    if (ended.has(turnId)) return
+    ended.add(turnId)
     if (!current || (current.turnId !== null && current.turnId !== turnId)) return
     const next = waiting.shift()
     if (next !== undefined) {

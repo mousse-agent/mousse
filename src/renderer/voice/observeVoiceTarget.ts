@@ -27,17 +27,25 @@ export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe,
     const completed = new Set<string>()
     if (initial.settledTurnId) completed.add(initial.settledTurnId)
     const visible = new Map<string, string>()
-    /** Rows already handed to a listener; a turn's rows that land after it settled are spoken once, late. */
-    const emitted = new Set<string>()
+    /** Turns that handed at least one row to a listener. */
+    const emittedTurns = new Set<string>()
+    /**
+     * The last turn that ended here with no row: a short reply can reach the transcript after its turn settled. Its
+     * rows arriving before another turn starts are still spoken, once. A turn settled before voice chat opened, or
+     * one that already spoke (and may have been interrupted), never counts.
+     */
+    let silentlyEnded: string | null = null
     let active = initial.activeTurnId
     unsubscribe = subscribe(() => {
       const next = read()
       const ended = new Map<string, string | undefined>()
       if (active && active !== next.activeTurnId && !completed.has(active)) ended.set(active, undefined)
       if (next.settledTurnId && !completed.has(next.settledTurnId)) ended.set(next.settledTurnId, undefined)
-      // Drain the previous turn's final rows before speaking the next turn. A short reply can reach the transcript
-      // after its turn settled: its rows were never emitted, so they still count and end that turn again.
-      const fresh = next.rows.filter((row) => !history.has(row.rowId) && (!completed.has(row.turnId) || !emitted.has(row.rowId)))
+      // Drain the previous turn's final rows before speaking the next turn. Late rows of a turn that ended silently
+      // are delivered once, and end that turn again so the session finishes them.
+      if (silentlyEnded && next.activeTurnId) silentlyEnded = null
+      const late = silentlyEnded
+      const fresh = next.rows.filter((row) => !history.has(row.rowId) && (!completed.has(row.turnId) || row.turnId === late))
       for (const row of fresh) {
         if (row.turnId !== next.activeTurnId) ended.set(row.turnId, undefined)
       }
@@ -49,7 +57,7 @@ export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe,
       const emit = (row: VoiceReply): void => {
         if (visible.get(row.rowId) === row.text) return
         visible.set(row.rowId, row.text)
-        emitted.add(row.rowId)
+        emittedTurns.add(row.turnId)
         for (const listener of replyListeners) listener(row)
       }
       active = next.activeTurnId
@@ -59,6 +67,8 @@ export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe,
           emit(row)
           visible.delete(row.rowId)
         }
+        if (turnId === late) silentlyEnded = null
+        else if (!completed.has(turnId)) silentlyEnded = emittedTurns.has(turnId) ? null : turnId
         completed.add(turnId)
         for (const listener of endListeners) listener(turnId, error)
       }
