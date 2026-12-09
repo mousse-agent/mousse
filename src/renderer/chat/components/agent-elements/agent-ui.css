@@ -1055,6 +1055,44 @@ html[data-theme="high-contrast"] .permission-request-btn-primary {
   }
 }
 
+/* The message a reply's quote took the reader to (quote-jump.ts): it blinks twice, stays lit about a second and fades,
+   as in a bot chat (bots.css), while the quoted words in it are lit. With motion off it is lit, still, for that time. */
+.an-message-list .is-quote-shown {
+  border-radius: var(--ui-control-radius);
+  animation: chat-quote-shown calc(1.9s * var(--ui-motion-scale, 1)) ease-out;
+}
+
+@keyframes chat-quote-shown {
+  0%,
+  100% {
+    background-color: transparent;
+  }
+  8%,
+  26%,
+  72% {
+    background-color: rgba(var(--accent-rgb), 0.2);
+  }
+  17% {
+    background-color: rgba(var(--accent-rgb), 0.07);
+  }
+}
+
+[data-motion='off'] .an-message-list .is-quote-shown {
+  background-color: rgba(var(--accent-rgb), 0.2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .an-message-list .is-quote-shown {
+    animation: none;
+    background-color: rgba(var(--accent-rgb), 0.2);
+  }
+}
+
+::highlight(mousse-quote) {
+  background-color: rgba(var(--accent-rgb), 0.28);
+  color: inherit;
+}
+
 /* An image in a reply that can't be shown (gone, unreadable, an SVG, a share): its name, quiet (thread-images.tsx). */
 .an-md-image-blocked {
   display: inline-flex;

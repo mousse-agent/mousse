@@ -92,7 +92,7 @@ import { useTurnSenders } from '../hooks/useTurnSenders'
 import { usePermissionRequests } from '../hooks/usePermissionRequests'
 import { usePendingQuestions } from '../hooks/usePendingQuestions'
 import { isWaitingPermissionRequest } from '../chat/components/agent-elements/tools/permission-request'
-import { scrollToMessage, usePendingRequestFocus } from '../stores/chatNavigationStore'
+import { showQuote, usePendingRequestFocus } from '../stores/chatNavigationStore'
 import { clearSentReply, composerReplyFor, replyOpening, restoreUnsentReply, setComposerReply, useComposerReply, withReplyQuote, type ComposerReply } from '../lib/composerReply'
 import { ApprovalNotice, DENY_AND_SEND_LABEL } from './ApprovalNotice'
 import {
@@ -121,7 +121,7 @@ import { ThreadComputerBar } from './ThreadComputerBar'
 import { ThreadOpeningView, useOpenFailedShown, useThreadLoadingShown } from './ThreadOpening'
 import { ThreadStartedByBar } from './ThreadStartedByBar'
 import { ThreadModeBar } from './ThreadModeBar'
-import { EarlierMessagesBar } from './EarlierMessagesBar'
+import { EarlierMessagesBar, loadEarlierPage } from './EarlierMessagesBar'
 import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, missingImages, withAllImageBytes } from '../lib/messageImages'
 import { isOutcomeUncertain, nextChanceOn, settleUncertainSend } from '../lib/uncertainSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
@@ -1762,9 +1762,20 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           setComposerReply(activeThreadId, { messageId, text: opening })
           setReplyFocusKey((count) => count + 1)
         }
-      })
+      }),
+      // A reply's quote of an older message of a long thread loads the pages before the loaded ones, one at a time.
+      // The thread pane's store keeps no pages of its own.
+      ...(pane === useAppStore ? {
+        loadEarlier: async () => {
+          const state = useAppStore.getState()
+          const earlier = state.activeThreadId === activeThreadId ? state.earlierByThread[activeThreadId] : undefined
+          if (!earlier) return false
+          await loadEarlierPage(activeThreadId, earlier.before)
+          return true
+        }
+      } : {})
     }
-  }, [activeThreadId, resendBusy, sendMessage, chatMode, rollback, watchOnly])
+  }, [activeThreadId, resendBusy, sendMessage, chatMode, rollback, watchOnly, pane])
 
   // Compact now (the composer's chip, the context popover): it starts at once and runs while the person types.
   // Until the daemon's compaction row arrives, and while the request is out, the chip reads Compacting….
@@ -3000,7 +3011,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               reply={composerReply && activeThreadId && !composerHeld ? {
                 text: composerReply.text,
                 onCancel: () => setComposerReply(activeThreadId, null),
-                onShow: () => scrollToMessage(composerReply.messageId)
+                onShow: () => showQuote({ threadId: activeThreadId, messageId: composerReply.messageId, text: composerReply.text })
               } : undefined}
             />
         {newThreadSettings && (

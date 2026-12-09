@@ -34,6 +34,11 @@ export type TurnActions = {
    */
   reply?: (target: { messageId: string; text: string }) => void;
   /**
+   * Loads the page of messages before the loaded ones (a long thread opens at its newest), for a reply's quote whose
+   * message is older; resolves false when there is none. Absent where the transcript is always whole.
+   */
+  loadEarlier?: () => Promise<boolean>;
+  /**
    * Sends an edited version of the prompt with this message id (turn `turnId`): the conversation continues from
    * before that turn on a new branch, and the original stays a version to switch back to.
    */

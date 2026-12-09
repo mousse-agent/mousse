@@ -10,7 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
 import { createTurnActions, TurnActionsContext } from '../../src/renderer/chat/components/agent-elements/turn-actions'
 import { mousseToUIMessages } from '../../src/renderer/chat/adapters/mousseToUI'
-import { resetComposerRepliesForTest } from '../../src/renderer/lib/composerReply'
+import { replyOpening, resetComposerRepliesForTest } from '../../src/renderer/lib/composerReply'
+import { QUOTE_HIGHLIGHT_NAME, QUOTE_SHOWN_CLASS } from '../../src/renderer/chat/components/agent-elements/quote-jump'
+import { useChatNavigationStore } from '../../src/renderer/stores/chatNavigationStore'
 import type { ChatMessage } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -22,6 +24,7 @@ const ANSWER = 'The deploy script reads the wrong region. Change it in deploy.ym
 let root: Root
 let host: HTMLElement
 let orchestrator: Record<string, unknown>
+let threads: Record<string, unknown>
 
 function stubBridge(): void {
   const pending = () => new Promise(() => undefined)
@@ -36,6 +39,7 @@ function stubBridge(): void {
     })
   const sections: Record<string, unknown> = {
     orchestrator: section(orchestrator),
+    threads: section(threads),
     skills: section({ list: () => Promise.resolve({ skills: [] }) }),
     queue: section({ list: async () => [] })
   }
@@ -81,6 +85,7 @@ beforeEach(async () => {
   localStorage.clear()
   resetComposerRepliesForTest()
   orchestrator = { isTurnActive: vi.fn(async () => false) }
+  threads = {}
   const now = new Date().toISOString()
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   // A thread with one finished turn: the person's prompt and the agent's answer.
@@ -192,13 +197,108 @@ describe('Reply in a thread', () => {
     expect(barText()).toBe(ANSWER)
   })
 
-  it('shows the replied message when its quote is clicked', async () => {
+  it('shows the replied message when its quote is clicked: it blinks twice, as a quote in a sent message does', async () => {
     await openThread()
     await act(async () => replyOn('answer')!.click())
     await act(async () => bar()!.querySelector<HTMLButtonElement>('button.composer-reply-quote')!.click())
     // The transcript centres the message over animation frames before it highlights it, so wait for the highlight
     // rather than a count of timer ticks (which pass much faster than frames on Linux).
-    await vi.waitFor(() => expect(host.querySelector('[data-message-id="a-1"]')?.classList.contains('is-located')).toBe(true))
+    await vi.waitFor(() => expect(host.querySelector('[data-message-id="a-1"]')?.classList.contains(QUOTE_SHOWN_CLASS)).toBe(true))
+  })
+})
+
+describe('A quote in a sent message', () => {
+  const highlights = new Map<string, { ranges: Range[] }>()
+  const firstTurn = (at: string) => [
+    { id: 'u-1', role: 'user', content: 'Fix the staging deploy', timestamp: at, turnId: 'run-1' },
+    { id: 'a-1', role: 'assistant', content: ANSWER, timestamp: at, turnId: 'run-1' }
+  ]
+  /** The thread with a second turn whose message quotes `quote`; only that turn is loaded when `paged`. */
+  async function quoting(quote: string, { paged = false } = {}): Promise<void> {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const now = Date.now()
+    const at = (seconds: number) => new Date(now - 60_000 + seconds * 1000).toISOString()
+    const second = [
+      { id: 'u-2', role: 'user', content: `> ${quote}\n\nWhich one?`, timestamp: at(10), turnId: 'run-2' },
+      { id: 'a-2', role: 'assistant', content: 'The one in deploy.yml.', timestamp: at(11), turnId: 'run-2' }
+    ]
+    useAppStore.setState({
+      turnStates: { 'thread-a': { threadId: 'thread-a', phase: 'completed', turnId: 'run-2', updatedAt: at(11) } } as never,
+      messages: (paged ? second : [...firstTurn(at(0)), ...second]) as never,
+      earlierByThread: paged ? { 'thread-a': { before: 'u-2' } } as never : {}
+    })
+  }
+  const pill = () => host.querySelector<HTMLButtonElement>('[data-message-id="u-2"] button.sent-quote-pill')
+  const answer = () => host.querySelector('[data-message-id="a-1"]')
+  const lit = () => [...host.querySelectorAll(`.${QUOTE_SHOWN_CLASS}`)].map((element) => element.getAttribute('data-message-id'))
+
+  beforeEach(() => {
+    highlights.clear()
+    vi.stubGlobal('CSS', { highlights })
+    vi.stubGlobal('Highlight', class {
+      ranges: Range[]
+      constructor(...ranges: Range[]) {
+        this.ranges = ranges
+      }
+    })
+  })
+
+  it('of a whole answer: its pill takes the reader to the answer, which blinks', async () => {
+    await quoting(replyOpening(ANSWER))
+    await openThread()
+    await act(async () => pill()!.click())
+    await vi.waitFor(() => expect(answer()?.classList.contains(QUOTE_SHOWN_CLASS)).toBe(true))
+    // The whole message is what was quoted: no words in it are picked out.
+    expect(highlights.has(QUOTE_HIGHLIGHT_NAME)).toBe(false)
+  })
+
+  it('of selected words: the answer blinks and the quoted words in it light up', async () => {
+    await quoting('reads the wrong region')
+    await openThread()
+    await act(async () => pill()!.click())
+    await vi.waitFor(() => expect(answer()?.classList.contains(QUOTE_SHOWN_CLASS)).toBe(true))
+    expect(highlights.get(QUOTE_HIGHLIGHT_NAME)?.ranges.map(String)).toEqual(['reads the wrong region'])
+    expect(lit()).toEqual(['a-1'])
+  })
+
+  it('whose message is gone shows nothing and leaves nothing waiting; the next quote still works', async () => {
+    await quoting('words nobody wrote')
+    await openThread()
+    await act(async () => pill()!.click())
+    await settle()
+    expect(useChatNavigationStore.getState().quote).toBeNull()
+    expect(lit()).toEqual([])
+
+    await act(async () => replyOn('answer')!.click())
+    await act(async () => host.querySelector<HTMLButtonElement>('button.composer-reply-quote')!.click())
+    await vi.waitFor(() => expect(lit()).toEqual(['a-1']))
+  })
+
+  it('of a message in an earlier page of a long thread: the page loads, then the message blinks', async () => {
+    let loaded = 0
+    threads.loadEarlier = vi.fn(async () => {
+      loaded += 1
+      return { messages: firstTurn(new Date(Date.now() - 60_000).toISOString()), earlier: undefined }
+    })
+    // The view is taller than its messages here, so the transcript does not page by itself.
+    const list = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) { return this.matches('.an-message-list') ? 5000 : 0 }
+    })
+    try {
+      await quoting('reads the wrong region', { paged: true })
+      await openThread()
+      expect(loaded).toBe(0)
+      expect(answer()).toBeNull()
+      await act(async () => pill()!.click())
+      await vi.waitFor(() => expect(answer()?.classList.contains(QUOTE_SHOWN_CLASS)).toBe(true))
+      expect(threads.loadEarlier).toHaveBeenCalledWith('thread-a', 'u-2')
+      expect(loaded).toBe(1)
+    } finally {
+      if (list) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', list)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+    }
   })
 })
 
