@@ -42,6 +42,7 @@ env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
 jobs:
+  # Both callers gate publication on Static checks, which typechecks this commit.
   # Ubuntu 22.04 runners: the native helpers link the runner's glibc, and Ubuntu 22.04 LTS (glibc 2.35) must run
   # them. scripts/glibc-floor.mjs fails the job when one needs more.
   linux:
@@ -122,7 +123,9 @@ jobs:
         with:
           path: native/sandbox-helpers/target/downloads
           key: sandbox-helper-sources-${{ hashFiles('scripts/build-sandbox-helpers.mjs') }}
-      - run: npm run dist:linux
+      - uses: ./.github/actions/cache-net-helper
+        if: github.ref == 'refs/heads/master' && contains(inputs.version, '-nightly.')
+      - run: npm run dist:linux:package
       - name: Check the package carries the input helper
         run: test -x "$UNPACKED/resources/input-helper/mousse-input"
       - name: Check the package carries the voice engine
@@ -272,12 +275,14 @@ jobs:
           key: sshd-helper-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/sshd-helper/Cargo.lock', 'native/sshd-helper/Cargo.toml', 'native/sshd-helper/src/**') }}
           restore-keys: sshd-helper-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.part == 'app'
         with:
           path: native/voice-engine/target
           key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
           restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
-      # The CI Static checks job typechecks the same commit, and publishing waits for it.
-      - run: npm run dist:win:prep
+      - uses: ./.github/actions/cache-net-helper
+        if: matrix.part == 'app' && github.ref == 'refs/heads/master' && contains(inputs.version, '-nightly.')
+      - run: npm run ${{ matrix.part == 'cli' && 'dist:win:cli:prep' || 'dist:win:prep' }}
       # Setup unpacks the app with the Nsis7z 19.00 plugin, which cannot read 7-Zip's ARM64 filter;
       # the 7-Zip electron-builder packs with picks that filter for arm64 programs, and Setup then
       # installs no Mousse.exe. The x86 BCJ filter is one that plugin reads. x64 keeps the default.
@@ -410,9 +415,10 @@ jobs:
             native/voice-engine/target
           key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
           restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
-      - run: npm run dist:mac -- "--$ARCH"
+      - uses: ./.github/actions/cache-net-helper
+        if: github.ref == 'refs/heads/master' && contains(inputs.version, '-nightly.')
+      - run: npm run dist:mac:package -- "--$ARCH"
         env:
-          # The Intel runner's default Node heap is too small for the packaging typecheck.
           NODE_OPTIONS: --max-old-space-size=4096
       - name: Check the signature and that the bundled CLI reports the version
         run: |

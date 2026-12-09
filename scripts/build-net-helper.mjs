@@ -20,6 +20,7 @@
 // is not passed to the build: a package says what it was built from. When the built helper runs here, its
 // `--version` must name `<ENGINE_COMMIT>+release` and no must-fail control, or the build stops. A helper for another
 // architecture is checked where it runs, by `scripts/check-packaged-net-helper.mjs`.
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -147,14 +148,33 @@ if (triple.endsWith('-windows-msvc')) {
   const variable = `CARGO_TARGET_${triple.toUpperCase().replace(/-/g, '_')}_RUSTFLAGS`
   env[variable] = [process.env[variable], '-C target-feature=+crt-static'].filter(Boolean).join(' ')
 }
-const built = run('cargo', ['build', '--release', '--locked', '--target', triple, '-p', 'mousse-helper'], {
-  cwd: source,
-  stdio: 'inherit',
-  env
-})
-if (built.status !== 0) stop('the build failed')
-const output = join(targetDir, triple, 'release', name)
-if (!existsSync(output)) stop(`the build left no ${output}`)
+const cacheMode = process.env.MOUSSE_NIGHTLY_HELPER_CACHE
+const cacheDir = join(folder, 'target', 'nightly-cache', commit, triple)
+const cached = join(cacheDir, name)
+const checksum = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
+let output = join(targetDir, triple, 'release', name)
+if (
+  cacheMode === 'restore' &&
+  existsSync(cached) &&
+  existsSync(cached + '.sha256') &&
+  checksum(cached) === readFileSync(cached + '.sha256', 'utf8').trim()
+) {
+  output = cached
+  console.log(`net helper: restored ${triple} at ${commit}`)
+} else {
+  const built = run('cargo', ['build', '--release', '--locked', '--target', triple, '-p', 'mousse-helper'], {
+    cwd: source,
+    stdio: 'inherit',
+    env
+  })
+  if (built.status !== 0) stop('the build failed')
+  if (!existsSync(output)) stop(`the build left no ${output}`)
+  if (cacheMode === 'save') {
+    mkdirSync(cacheDir, { recursive: true })
+    copyFileSync(output, cached)
+    writeFileSync(cached + '.sha256', checksum(cached) + '\n')
+  }
+}
 
 mkdirSync(packageDir, { recursive: true })
 copyFileSync(output, join(packageDir, name))

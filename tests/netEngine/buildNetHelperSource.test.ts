@@ -78,10 +78,10 @@ const rows: Array<{
   { state: 'nothing extra', prepare: (s) => join(s, 'kept.txt'), stops: false }
 ]
 
-function file(source: string, relative: string): string {
+function file(source: string, relative: string, contents = "someone's work\n"): string {
   const path = join(source, relative)
   mkdirSync(join(path, '..'), { recursive: true })
-  writeFileSync(path, 'someone\'s work\n')
+  writeFileSync(path, contents)
   return path
 }
 
@@ -106,3 +106,41 @@ describe('the net helper build and its source checkout', () => {
     }
   })
 })
+
+it.runIf(process.platform !== 'win32' && spawnSync('cargo', ['--version']).status === 0)(
+  'restores a verified nightly helper on a clean runner and rebuilds a damaged cache entry',
+  () => {
+    const { source } = project('cache')
+    const folder = resolve(source, '../../..')
+    file(source, 'Cargo.toml', '[package]\nname = "mousse-helper"\nversion = "0.1.0"\nedition = "2021"\n')
+    file(source, 'Cargo.lock', 'version = 3\n[[package]]\nname = "mousse-helper"\nversion = "0.1.0"\n')
+    file(source, 'build.rs', `fn main() {
+      let pin = std::process::Command::new("git").args(["rev-parse", "HEAD"]).output().unwrap();
+      println!("cargo:rustc-env=PIN={}", String::from_utf8(pin.stdout).unwrap().trim());
+    }`)
+    file(source, 'src/main.rs', 'fn main() { println!("mousse-helper 0.1.0 build {}+release control none", env!("PIN")); }')
+    git(source, 'add', '.')
+    git(source, 'commit', '-qm', 'buildable helper')
+    const pin = git(source, 'rev-parse', 'HEAD')
+    const native = join(folder, 'native', 'net-helper')
+    writeFileSync(join(native, 'ENGINE_COMMIT'), pin)
+    const pkg = join(native, 'target', 'package')
+    const compile = (mode: string, targetDir: string) => {
+      const result = spawnSync(process.execPath, [join(folder, 'scripts', 'build-net-helper.mjs'), '--require'], {
+        encoding: 'utf8',
+        env: { ...process.env, MOUSSE_NIGHTLY_HELPER_CACHE: mode, CARGO_TARGET_DIR: targetDir, CARGO_NET_OFFLINE: 'true' }
+      })
+      expect(result.status, result.stdout + result.stderr).toBe(0)
+      return readFileSync(join(pkg, 'mousse-helper'))
+    }
+
+    const original = compile('save', join(folder, 'cold'))
+    const warm = join(folder, 'warm')
+    expect(compile('restore', warm).equals(original)).toBe(true)
+    expect(existsSync(warm)).toBe(false)
+    const triple = readFileSync(join(pkg, 'TARGET'), 'utf8').trim()
+    writeFileSync(join(native, 'target', 'nightly-cache', pin, triple, 'mousse-helper'), 'damaged')
+    compile('restore', warm)
+    expect(existsSync(join(warm, triple, 'release', 'mousse-helper'))).toBe(true)
+  }
+)
