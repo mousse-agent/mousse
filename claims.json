@@ -41,27 +41,6 @@
       "expiresAt": "2026-12-09T07:52:31.930Z"
     },
     {
-      "task": "mousse/fix-chat-quote-jump-highlight",
-      "session": "animatrix-k-634cf9",
-      "machine": "animatrix-k",
-      "branch": "mousse/fix-chat-quote-jump-highlight",
-      "paths": [
-        "src/renderer/components/QuotePill.tsx",
-        "src/renderer/chat/components/agent-elements/reveal-message.ts",
-        "src/renderer/chat/components/agent-elements/quote-source.ts",
-        "src/renderer/chat/components/agent-elements/user-message.tsx",
-        "src/renderer/chat/components/agent-elements/message-list.tsx",
-        "src/renderer/chat/components/agent-elements/agent-ui.css",
-        "src/renderer/stores/chatNavigationStore.ts",
-        "src/renderer/chat/components/agent-elements/turn-actions.ts",
-        "src/renderer/components/OrchestratorChat.tsx",
-        "src/renderer/styles/app.css",
-        "tests/renderer/threadReply.test.ts"
-      ],
-      "claimedAt": "2026-12-09T19:56:19.774Z",
-      "expiresAt": "2026-12-09T22:32:09.214Z"
-    },
-    {
       "task": "needs-me-open-questions",
       "session": "animatrix-k-1a7316",
       "machine": "animatrix-k",
