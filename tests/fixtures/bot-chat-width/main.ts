@@ -8,13 +8,19 @@ const directory = process.env.MOUSSE_BOT_CHAT_WIDTH_DIRECTORY!
 app.setPath('userData', join(directory, 'electron-user-data'))
 runWithoutGpu({ app, BrowserWindow })
 app.on('window-all-closed', () => {})
-setTimeout(() => app.exit(1), 40000).unref()
+setTimeout(() => app.exit(1), 60000).unref()
 const delay = (ms: number) => new Promise(done => setTimeout(done, ms))
 
 /** The two replies whose bubbles fill their width, and the pane widths: narrow, and wide enough for the tools. */
 const WIDE = ['m2', 'm4']
 const NARROW = 600
 const ROOMY = 1000
+/** A wide window's chat, as the owner saw it, and two long status lines: prose, and one unbroken path. */
+const WIDE_PANE = 1900
+const STATUSES = {
+  prose: "The existing docx doesn't have a logo in it. I'll try installing a small PDF library, or extend the docx builder and convert it with LibreOffice so the quote has the logo.",
+  path: 'Moving /home/owner/.mousse/profiles/93102e05-b47d-43e6-9521-178d230e953c/bots/files/bot-06656a985448/attachments/2026-12-09/rfq_preview_with_a_very_long_name_that_does_not_break.png'
+}
 
 async function main() {
   await app.whenReady()
@@ -26,7 +32,7 @@ async function main() {
     response.end(asset ? readFileSync(join(directory, asset)) : '<!doctype html><html data-theme="dark"><meta charset="utf-8"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/entry.css"><style>body{margin:0}</style><div id="root"></div><script src="/entry.js"></script></html>')
   })
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
-  const window = new BrowserWindow({ show: false, width: ROOMY, height: 760, useContentSize: true, webPreferences: { offscreen: true, backgroundThrottling: false, contextIsolation: true, nodeIntegration: false, sandbox: true } })
+  const window = new BrowserWindow({ show: false, width: WIDE_PANE, height: 760, useContentSize: true, webPreferences: { offscreen: true, backgroundThrottling: false, contextIsolation: true, nodeIntegration: false, sandbox: true } })
   const rendererErrors: string[] = []
   window.webContents.on('console-message', event => { if (event.level === 'error') rendererErrors.push(event.message) })
   const execute = async <T,>(code: string): Promise<T> => {
@@ -110,8 +116,43 @@ async function main() {
     await execute(`qa.remount(${ROOMY})`)
     await settle()
     const appletRoomy = await execute('qa.applet()')
+    // The chat's turn running with a long status line beside the typing dots, prose and one long path, at each width: the
+    // shimmer that crosses the words, one width either side of them, stays inside them.
+    // Motion on for it (the window starts with the OS reduced-motion setting on), so the shimmer runs.
+    await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+    const typing: Record<string, unknown> = {}
+    for (const [kind, status] of Object.entries(STATUSES)) {
+      for (const px of [NARROW, WIDE_PANE]) {
+        await execute(`qa.remount(${px})`)
+        await execute(`qa.typing(${JSON.stringify(status)})`)
+        let shown = false
+        for (let index = 0; index < 150 && !shown; index++) {
+          shown = await execute<string | null>('qa.status()') === status
+          if (!shown) await delay(20)
+        }
+        // Across the shimmer's first cycle and a half (it starts about half a second in, then takes 1.2 s), at many points of it.
+        const samples: unknown[] = []
+        for (let index = 0; index < 16; index++) { await delay(110); samples.push(await execute('qa.measure()')) }
+        typing[`${kind} at ${px}`] = { shown, samples, notice: await execute('qa.notice()') }
+        // Scrolled sideways as far as it goes, so a picture shows any overflow (the window draws no scrollbars).
+        if (process.env.MOUSSE_BOT_CHAT_WIDTH_CAPTURE) {
+          // The shimmer held near the end of its pass, its band outlined in red, the transcript scrolled as far right as it goes.
+          await execute(`(() => {
+            const glint = document.querySelector('.bot-typing-glint')
+            for (const animation of glint ? glint.getAnimations() : []) { animation.pause(); animation.currentTime = animation.effect.getTiming().delay + 1100 }
+            for (const animation of glint && glint.firstElementChild ? glint.firstElementChild.getAnimations() : []) { animation.pause(); animation.currentTime = animation.effect.getTiming().delay + 1100 }
+            const lane = document.querySelector('.bot-conversation .chat-transcript')
+            lane.scrollLeft = 1e6
+            if (glint) { const box = glint.getBoundingClientRect(); const mark = document.createElement('div'); mark.dataset.mark = ''; mark.style.cssText = 'position:fixed;pointer-events:none;border:2px solid red;z-index:99;left:' + box.left + 'px;top:' + box.top + 'px;width:' + box.width + 'px;height:' + box.height + 'px'; document.body.append(mark) }
+          })()`)
+          await execute('qa.frames(2)')
+          writeFileSync(join(directory, `typing-${kind}-${px}.png`), (await window.webContents.capturePage()).toPNG())
+          await execute("document.querySelectorAll('[data-mark]').forEach((mark) => mark.remove())")
+        }
+      }
+    }
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ hidden, quickReactions, allReactions, appletNarrow, appletRoomy, hover, afterHover, keyboard, roomy, narrowed, pageErrors: await execute('qa.errors()'), rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ typing, hidden, quickReactions, allReactions, appletNarrow, appletRoomy, hover, afterHover, keyboard, roomy, narrowed, pageErrors: await execute('qa.errors()'), rendererErrors }))
   } finally {
     window.destroy()
     server.close()

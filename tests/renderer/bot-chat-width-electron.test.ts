@@ -3,7 +3,8 @@
  * transcript a sideways scrollbar. Their tools (reactions, Read aloud, Copy, Reply) hang off the bubble's right edge;
  * hidden they take no width, and shown (a real pointer on the reply, or Tab through them to Copy and Reply) they sit inside the
  * transcript, also when it narrows while they are open. The reaction row they open is drawn over the messages below it:
- * each emoji is what the pointer finds at its centre.
+ * each emoji is what the pointer finds at its centre. A long status beside the typing dots, and the shimmer that crosses
+ * it, stay inside the transcript too.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -22,7 +23,7 @@ const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
   builder.onLoad({ filter: /.*/, namespace: 'no-microphone' }, () => ({ contents: 'export function openMicrophone() { throw new Error("no microphone in this test") }', loader: 'js' }))
 } }
 
-type Measured = { width: number; scrollWidth: number; clientWidth: number; open?: boolean; over?: number }
+type Measured = { width: number; scrollWidth: number; clientWidth: number; chatScrollWidth: number; chatClientWidth: number; open?: boolean; over?: number }
 type AppletWidth = { reply: number; applet: number; bubble: number; tableReply: number; table: number }
 type Hits = { total: number; overLater: number; misses: string[] }
 type Evidence = {
@@ -30,9 +31,10 @@ type Evidence = {
   keyboard: Record<string, { focused: boolean; reached: string[]; measured: Record<string, Measured> }>
   roomy: Measured; narrowed: Measured; pageErrors: string[]; rendererErrors: string[]
   appletNarrow: AppletWidth; appletRoomy: AppletWidth; quickReactions: Hits; allReactions: Hits
+  typing: Record<string, { shown: boolean; samples: Measured[]; notice: { text: string; scrollWidth: number; clientWidth: number } | null }>
 }
 
-it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by pointer or keyboard, open while it narrows), opens the reaction row above the messages below, with applets across the whole reply', async () => {
+it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by pointer or keyboard, open while it narrows), opens the reaction row above the messages below, with applets across the whole reply, and a long typing status inside it', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-bot-chat-width-'))
   let child: ChildProcess | undefined
   let exited: Promise<number | null> | undefined
@@ -53,7 +55,11 @@ it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by poin
     const all = JSON.stringify(evidence)
     expect(evidence.pageErrors).toEqual([])
 
-    const noSidewaysScroll = (measured: Measured, where: string) => expect(measured.scrollWidth, `${where}: ${all}`).toBeLessThanOrEqual(measured.clientWidth)
+    const noSidewaysScroll = (measured: Measured, where: string) => {
+      expect(measured.scrollWidth, `${where}: ${all}`).toBeLessThanOrEqual(measured.clientWidth)
+      // Nor the chat around it, with its composer.
+      expect(measured.chatScrollWidth, `${where}, the chat: ${all}`).toBeLessThanOrEqual(measured.chatClientWidth)
+    }
     // Nothing hovered or focused.
     noSidewaysScroll(evidence.hidden, 'tools hidden')
     // Tab walks each reply's tools to Copy, then Reply.
@@ -98,6 +104,16 @@ it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by poin
     expect(evidence.appletRoomy.applet, all).toBeGreaterThan(evidence.appletNarrow.applet)
     // A reply with a wide table takes the whole width, so the table shows more columns before it scrolls sideways.
     expect(evidence.appletNarrow.table, `table, narrow: ${all}`).toBeGreaterThanOrEqual(evidence.appletNarrow.tableReply - 1)
+
+    // A long status beside the typing dots (prose, or one long path), narrow and wide, all through the shimmer's cycle.
+    expect(Object.keys(evidence.typing)).toHaveLength(4)
+    // Above it, an answered ask's quiet line that names one long path wraps inside its own pill.
+    for (const [where, { shown, samples, notice }] of Object.entries(evidence.typing)) {
+      expect(shown, `typing ${where}: ${all}`).toBe(true)
+      expect(notice?.text, `notice ${where}: ${all}`).toContain('You let alpha run')
+      expect(notice!.scrollWidth, `notice ${where}: ${all}`).toBeLessThanOrEqual(notice!.clientWidth)
+      for (const measured of samples) noSidewaysScroll(measured, `typing ${where}`)
+    }
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM')
