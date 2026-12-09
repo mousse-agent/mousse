@@ -119,12 +119,18 @@ describe('the @ list after the window reconnects', () => {
     installPreload(fake)
     let up = false
     const view = { bots: [{ id: LOKI_ID, name: 'Loki', computer: 'animatrix-k' }], sent: [] }
-    const client = { ...fake.client, reach: async () => { if (!up) throw new Error('disconnected'); return view } }
+    const down = () => { if (!up) throw new Error('disconnected') }
+    const client = {
+      ...fake.client,
+      messages: async (...args: Parameters<typeof fake.client.messages>) => { down(); return fake.client.messages(...args) },
+      reach: async () => { down(); return view }
+    }
     setBotsClient(client)
     useBotsStore.getState().activate('p1')
     // Both first reads fail: no chat and no list are kept.
     await useBotsStore.getState().loadChat('orthivo').catch(() => undefined)
     await useBotsStore.getState().loadReach('orthivo')
+    expect(useBotsStore.getState().chats.orthivo).toBeUndefined()
     expect(useBotsStore.getState().reach.orthivo).toBeUndefined()
     up = true
     fake.emit.reread()
