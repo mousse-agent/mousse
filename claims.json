@@ -69,21 +69,6 @@
       "expiresAt": "2026-12-09T13:34:44.811Z"
     },
     {
-      "task": "owner-tag-mentions-across-computers",
-      "session": "animatrix-k-42c35e",
-      "machine": "animatrix-k",
-      "branch": "owner-tag-mentions-across-computers",
-      "paths": [
-        "src/shared/bots/personal/botOutbox.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/renderer/lib/composerBotChips.ts",
-        "src/renderer/components/bots",
-        "src/renderer/components/ChatComposer.tsx"
-      ],
-      "claimedAt": "2026-12-09T11:50:34.786Z",
-      "expiresAt": "2026-12-09T13:50:34.786Z"
-    },
-    {
       "task": "phone-answers-bot-asks",
       "session": "animatrix-k-20b04e",
       "machine": "animatrix-k",
