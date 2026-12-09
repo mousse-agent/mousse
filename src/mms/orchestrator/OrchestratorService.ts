@@ -3273,9 +3273,11 @@ export class OrchestratorService extends EventEmitter {
     this.phaseBeforeInput.delete(threadId)
     const existing = this.turnStates.get(threadId)
     if (existing?.phase !== 'awaiting_input') return
+    const session = this.sessions.get(threadId)
+    const admittedRun = Boolean(session?.turnAdmitted && session.admissionRunId && existing.turnId === session.admissionRunId)
     // Asked from a phase that was not a running turn's (a turn's end can leave its session's turn set a moment longer).
     const askedInTurn = !before || isTurnActivePhase(before.phase)
-    if (!askedInTurn || !existing.turnId || !this.sessions.get(threadId)?.activeTurn) {
+    if (!askedInTurn || !existing.turnId || (!session?.activeTurn && !admittedRun)) {
       if (!before || before.phase === 'completed' || before.phase === 'idle' || isTurnActivePhase(before.phase)) {
         this.setTurnPhase(threadId, 'idle')
         return
@@ -3294,12 +3296,13 @@ export class OrchestratorService extends EventEmitter {
       return
     }
     const same = before && isTurnActivePhase(before.phase) && before.turnId === existing.turnId
-    this.setTurnPhase(threadId, same ? before.phase : 'thinking', {
+    this.setTurnPhase(threadId, same ? before.phase : (admittedRun ? 'queued' : 'thinking'), {
       leaveInput: true,
       ...(same && before.turnId ? { turnId: before.turnId } : {}),
       ...(same && before.activeMessageId ? { activeMessageId: before.activeMessageId } : {}),
       ...(same && blockedOnWait ? { blockedOnWait: true } : {}),
-      ...(same && before.opensTurn ? { opensTurn: true } : {})
+      ...(same && before.opensTurn ? { opensTurn: true } : {}),
+      ...(same && before.step ? { step: before.step } : {})
     })
   }
 

@@ -441,6 +441,15 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     internal.clearTurnAdmission(session, 'run:aborted-setup', false)
     w.d.orch.inputAnswered(idleThread.id)
     expect(w.d.orch.getTurnState(idleThread.id).phase).toBe('idle')
+
+    // While turn admission still holds (setup in progress), answering restores queued with the admitted turnId.
+    session.turnAdmitted = true
+    internal.publishTurnAdmission(session, 'run:in-setup')
+    w.d.orch.setAwaitingInput(idleThread.id)
+    w.d.orch.inputAnswered(idleThread.id)
+    expect(w.d.orch.getTurnState(idleThread.id)).toMatchObject({ phase: 'queued', turnId: 'run:in-setup' })
+    internal.clearTurnAdmission(session, 'run:in-setup', false)
+
     const requestId = w.d.questions.listPendingForThread(idleThread.id)[0]!.requestId
     w.d.questions.settle(requestId, { q1: 'a' }, { kind: 'user' })
     await waiter
