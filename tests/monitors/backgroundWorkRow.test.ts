@@ -452,13 +452,13 @@ describe('the island', () => {
 describe('the island carries the notice of its paused subagents', () => {
   let host: HTMLDivElement
   let root: Root
-  // t1 ── a (working), t1 ── b (paused), t1 ── c (working) ── g (paused); x is a thread of its own.
+  // t1 ── a (working), t1 ── b (paused), t1 ── c (working) ── g, h, i (paused); x is a thread of its own.
   const sub = (id: string, parentThreadId: string) => ({ id, lineage: { parentThreadId, rootThreadId: 't1', relationship: 'subagent' } })
-  const threads = [{ id: 't1' }, sub('a', 't1'), sub('b', 't1'), sub('c', 't1'), sub('g', 'c'), { id: 'x' }]
+  const threads = [{ id: 't1' }, sub('a', 't1'), sub('b', 't1'), sub('c', 't1'), sub('g', 'c'), sub('h', 'c'), sub('i', 'c'), { id: 'x' }]
   const reset = new Date(Date.now() + 2 * 3_600_000).toISOString()
-  const pausedTurn = (threadId: string): TurnState => ({
+  const pausedTurn = (threadId: string, estimated = false): TurnState => ({
     threadId, turnId: `run:${threadId}`, phase: 'paused', updatedAt: new Date().toISOString(),
-    pause: { runId: `run:${threadId}`, until: reset, estimated: false, autoResume: true, provider: 'claude', limitKind: 'five_hour' }
+    pause: { runId: `run:${threadId}`, until: reset, estimated, autoResume: true, provider: 'claude', limitKind: 'five_hour' }
   })
   const setPaused = (...ids: string[]) => act(() => { useAppStore.setState({ threads: threads as never, turnStates: Object.fromEntries(ids.map((id) => [id, pausedTurn(id)])) }) })
   const client = { resumeNow: vi.fn(async () => undefined), cancel: vi.fn(async () => undefined) }
@@ -535,6 +535,28 @@ describe('the island carries the notice of its paused subagents', () => {
     const chat = readFileSync(resolve('src/renderer/components/OrchestratorChat.tsx'), 'utf8')
     expect(chat.indexOf('<BackgroundWorkRow ')).toBeGreaterThan(0)
     expect(chat.indexOf('<BackgroundWorkRow ')).toBeLessThan(chat.indexOf('<ComposerNoticeSlot />'))
+  })
+
+  it('keeps the notice when one of several paused below the same subagent continues and the words stay the same', async () => {
+    const setEstimated = (...ids: string[]) => act(() => { useAppStore.setState({ threads: threads as never, turnStates: Object.fromEntries(ids.map((id) => [id, pausedTurn(id, true)])) }) })
+    setEstimated('g', 'h', 'i')
+    await show(true)
+    expect(bar().textContent).toBe('Sub cHit a usage limit · reset time unknown')
+    setEstimated('h', 'i')
+    expect(bar().textContent).toBe('Sub cHit a usage limit · reset time unknown')
+    expect(tryNow()).not.toBeNull()
+    expect(rows()).toEqual([])
+  })
+
+  it('shows why Try now failed in the tooltip, as the line may be cut', async () => {
+    client.resumeNow.mockRejectedValueOnce(new Error('offline'))
+    setPaused('b')
+    await show(true)
+    act(() => { tryNow().click() })
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    expect(host.querySelector<HTMLElement>('.bgi')!.dataset.notice).toBe('error')
+    const text = host.querySelector('.bgi-notice-text')!.textContent!
+    expect(bar().title.startsWith(`${text}. Hit a usage limit`)).toBe(true)
   })
 
   it('keeps every other notice on its row, and the row comes back when no island shows', async () => {

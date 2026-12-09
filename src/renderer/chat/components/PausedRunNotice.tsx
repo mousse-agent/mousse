@@ -118,7 +118,7 @@ export function pausedIslandNotice(input: Omit<PausedRunNoticeInput, 'onEndPause
     threadIds,
     tone: error ? 'error' : 'warning',
     text: error ?? line,
-    tooltip: error ? `${line}. ${pausedRunTooltip(text, pause)}` : pausedRunTooltip(text, pause),
+    tooltip: error ? `${error}. ${line}. ${pausedRunTooltip(text, pause)}` : pausedRunTooltip(text, pause),
     action: {
       label: busy === 'resume' ? 'Resuming…' : 'Try now',
       title: subagents === 1 ? 'Resume the paused subagent now' : 'Resume the paused subagents now',
@@ -272,7 +272,8 @@ export function PausedRunNotice({ threadId, client }: { threadId?: string | null
       action: { ...notice.action, onClick: () => latest.current?.action.onClick() },
       ...(notice.onDismiss ? { onDismiss: () => latest.current?.onDismiss?.() } : {})
     })
-  }, [threadId, islandKey])
+    // runId too: the cleanup below takes the notice away when the runs change, even when the words stay the same.
+  }, [threadId, islandKey, runId])
   useEffect(() => {
     if (!threadId || !onIsland || !runId) return
     return () => setIslandNotice(threadId, null)
