@@ -92,7 +92,7 @@ export async function rehydrationSection(branch: readonly SessionEntry[], window
     const [tasks, running, subagents] = await Promise.all(['task_list', 'running_list', 'list_subagents'].map((name) => sources.mousseTool!(name).catch(() => undefined)))
     if (tasks?.trim() && tasks.trim() !== '[]') parts.push(`### The thread's tasks (task_list)\n${cut(tasks.trim(), MOUSSE_TOOL_TOKENS)}`)
     if (running?.trim()) parts.push(`### Running now (running_list)\n${cut(running.trim(), MOUSSE_TOOL_TOKENS)}`)
-    if (subagents?.trim() && subagents.trim() !== '[]') parts.push(`### Subagents (list_subagents)\n${cut(subagents.trim(), MOUSSE_TOOL_TOKENS)}`)
+    if (subagents?.trim() && subagents.trim() !== '[]') parts.push(`### Subagents (thread_list with scope "family")\n${cut(subagents.trim(), MOUSSE_TOOL_TOKENS)}`)
   }
 
   const files = recentFiles(branch, sources.cwd)
