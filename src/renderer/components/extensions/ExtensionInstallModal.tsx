@@ -93,11 +93,17 @@ export function ExtensionInstallModal({ target, onClose, onDone }: {
           source: 'local',
           path: target.path,
           approvedAuthority: review.authority,
+          expectedSha256: target.inspected.sha256,
           ...(target.inspected.claimedByRegistries.length > 0 ? { developerOverride: true } : {})
         })
         onDone?.(target.inspected.manifest.id)
       } else {
-        await update({ extensionId: target.summary.record.extensionId, expectedGeneration: target.summary.record.generation, approvedAuthority: review.authority })
+        await update({
+          extensionId: target.summary.record.extensionId,
+          expectedGeneration: target.summary.record.generation,
+          approvedAuthority: review.authority,
+          ...(target.summary.record.pendingUpdate?.sha256 ? { expectedSha256: target.summary.record.pendingUpdate.sha256 } : {})
+        })
         onDone?.(target.summary.record.extensionId)
       }
       onClose()

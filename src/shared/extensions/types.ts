@@ -595,6 +595,8 @@ export type ExtensionInstallRequest =
       /** Absolute path of a `.mousse-ext` archive, or an unpacked folder in developer mode. */
       path: string
       approvedAuthority: EffectiveAuthority
+      /** Digest the user inspected in the preview modal; install refuses if the file changed since preview. */
+      expectedSha256?: string
       /** Confirmed takeover of an id a registry owns. */
       developerOverride?: boolean
     }
@@ -604,6 +606,8 @@ export interface ExtensionUpdateRequest {
   expectedGeneration: number
   /** Required when the update widens authority. */
   approvedAuthority?: EffectiveAuthority
+  /** Digest of the pending update the user reviewed; refuses if a different release staged meanwhile. */
+  expectedSha256?: string
 }
 
 export interface ExtensionSetEnabledRequest {

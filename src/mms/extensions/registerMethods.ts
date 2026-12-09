@@ -235,14 +235,16 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
     method: 'extensions.install',
     write: true,
     validate: (params): ExtensionInstallRequest => {
-      const p = domainObject(params, ['profileId', 'source', 'registryId', 'extensionId', 'version', 'approvedAuthority', 'path', 'developerOverride'])
+      const p = domainObject(params, ['profileId', 'source', 'registryId', 'extensionId', 'version', 'approvedAuthority', 'path', 'expectedSha256', 'developerOverride'])
       if (p.source === 'registry') {
-        if (p.path !== undefined || p.developerOverride !== undefined) throw new DomainRpcError('invalid_params', 'A registry install takes no path')
+        if (p.path !== undefined || p.developerOverride !== undefined || p.expectedSha256 !== undefined) throw new DomainRpcError('invalid_params', 'A registry install takes no path')
         return { source: 'registry', registryId: text(p.registryId, 'registryId')!, extensionId: extensionId(p.extensionId), version: text(p.version, 'version', { optional: true, max: 128 }), approvedAuthority: authority(p.approvedAuthority) }
       }
       if (p.source === 'local') {
         if (p.registryId !== undefined || p.extensionId !== undefined || p.version !== undefined) throw new DomainRpcError('invalid_params', 'A local install takes only a path')
-        return { source: 'local', path: text(p.path, 'path')!, approvedAuthority: authority(p.approvedAuthority), ...(p.developerOverride !== undefined ? { developerOverride: bool(p.developerOverride, 'developerOverride') } : {}) }
+        const expectedSha256 = text(p.expectedSha256, 'expectedSha256', { optional: true, max: 64 })
+        if (expectedSha256 !== undefined && !/^[0-9a-f]{64}$/.test(expectedSha256)) throw new DomainRpcError('invalid_params', 'expectedSha256 must be a 64-character hex digest')
+        return { source: 'local', path: text(p.path, 'path')!, approvedAuthority: authority(p.approvedAuthority), ...(expectedSha256 !== undefined ? { expectedSha256 } : {}), ...(p.developerOverride !== undefined ? { developerOverride: bool(p.developerOverride, 'developerOverride') } : {}) }
       }
       throw new DomainRpcError('invalid_params', 'source must be registry or local')
     },
@@ -252,8 +254,10 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
     method: 'extensions.update',
     write: true,
     validate: (params) => {
-      const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'approvedAuthority'])
-      return { extensionId: extensionId(p.extensionId), expectedGeneration: generation(p.expectedGeneration), ...(p.approvedAuthority !== undefined ? { approvedAuthority: authority(p.approvedAuthority) } : {}) }
+      const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'approvedAuthority', 'expectedSha256'])
+      const expectedSha256 = text(p.expectedSha256, 'expectedSha256', { optional: true, max: 64 })
+      if (expectedSha256 !== undefined && !/^[0-9a-f]{64}$/.test(expectedSha256)) throw new DomainRpcError('invalid_params', 'expectedSha256 must be a 64-character hex digest')
+      return { extensionId: extensionId(p.extensionId), expectedGeneration: generation(p.expectedGeneration), ...(p.approvedAuthority !== undefined ? { approvedAuthority: authority(p.approvedAuthority) } : {}), ...(expectedSha256 !== undefined ? { expectedSha256 } : {}) }
     },
     handle: (services, params) => services.installer.update(params)
   })
