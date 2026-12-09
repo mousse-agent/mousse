@@ -163,6 +163,12 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
     guidance: ''
   },
   {
+    id: 'extensions',
+    line: "side panels of installed extensions beside this conversation",
+    tools: ['extension_panel_list', 'extension_panel_open'],
+    guidance: ''
+  },
+  {
     id: 'mousse',
     line: "a bug report about Mousse; why Mousse is slow or uses a lot of memory; Mousse's own window in development builds",
     tools: ['report_bug', ...PROFILER_TOOL_NAMES, ...DEV_GUI_TOOL_NAMES],
