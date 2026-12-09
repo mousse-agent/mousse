@@ -1,7 +1,8 @@
 /**
  * The user's dictation vocabulary: names local dictation should write when it hears them. Each
  * term may list spellings the model tends to write instead ("sounds like"). The list is per profile
- * (Settings, Speech); Parakeet models rescore words that look or sound like a term on the same
+ * (Settings, Speech). Every dictation model writes a term in place of its "sounds like"
+ * spellings (`src/renderer/dictation/postProcess.ts`); Parakeet models also rescore words that look or sound like a term on the same
  * audio and write the term only when it fits (`src/renderer/dictation/vocabularyRescoring.ts`).
  */
 export interface DictationVocabularyTerm {
@@ -13,7 +14,7 @@ export interface DictationVocabularyTerm {
 /** Most terms a list keeps. */
 export const MAX_VOCABULARY_TERMS = 500
 /** Most terms a transcription uses; the first ones in the list. */
-export const MAX_RESCORED_TERMS = 64
+export const MAX_RESCORED_TERMS = 128
 export const MAX_TERM_LENGTH = 64
 export const MAX_SOUNDS_LIKE = 16
 

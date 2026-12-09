@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DictationSelection } from '../../src/shared/dictation'
 import type { DictationVocabularyTerm } from '../../src/shared/dictationVocabulary'
-import { VocabularySetting, usesVocabulary, vocabularyFromDrafts } from '../../src/renderer/speech/VocabularySetting'
+import { VocabularySetting, rescoresVocabulary, usesVocabulary, vocabularyFromDrafts } from '../../src/renderer/speech/VocabularySetting'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -73,11 +73,13 @@ describe('Settings, Speech: Vocabulary', () => {
 })
 
 describe('which models use the vocabulary', () => {
-  it('is the local Parakeet models only', () => {
-    expect(usesVocabulary(parakeet)).toBe(true)
-    expect(usesVocabulary(whisper)).toBe(false)
-    expect(usesVocabulary({ source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' })).toBe(false)
+  it('is every chosen model, local or provider; only Parakeet also weighs terms while decoding', () => {
+    const provider: DictationSelection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
+    const cohere: DictationSelection = { source: 'local', modelId: 'cohere-transcribe-2-nano', label: 'Cohere' }
+    for (const selection of [parakeet, whisper, provider, cohere]) expect(usesVocabulary(selection)).toBe(true)
     expect(usesVocabulary(null)).toBe(false)
+    expect(rescoresVocabulary(parakeet)).toBe(true)
+    for (const selection of [whisper, provider, cohere, null]) expect(rescoresVocabulary(selection)).toBe(false)
   })
 
   it('merges rows typed twice', () => {

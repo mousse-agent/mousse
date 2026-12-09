@@ -3,6 +3,7 @@ import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { serveModelFiles } from '../speechModels/pageSupport'
 import { MIN_SEGMENT_SECONDS, decodeRecording, isSilent, splitIntoSegments } from './audio'
 import { frameAudioForModel } from './audioFraming'
+import { joinTranscriptParts } from './postProcess'
 import type { LocalSttWorkerEvent, LocalSttWorkerRequest } from './workerProtocol'
 
 interface Pending {
@@ -26,6 +27,14 @@ let vocabulary: readonly DictationVocabularyTerm[] = []
 /** Sets the terms local transcriptions use from now on; speech preferences call this. */
 export function setLocalDictationVocabulary(terms: readonly DictationVocabularyTerm[]): void {
   vocabulary = terms
+}
+
+/** Spoken language (`null` lets the model detect it), sent with every transcription (Settings, Speech). */
+let language: string | null = null
+
+/** Sets the language local transcriptions use from now on; `'auto'` lets the model detect it. */
+export function setLocalDictationOptions(options: { language: string }): void {
+  language = options.language === 'auto' ? null : options.language
 }
 
 function createWorker(model: LocalSttModel): Worker {
@@ -155,11 +164,13 @@ export function createLocalEngine() {
       .finally(release)
   }
 
+  // Cohere always transcribes verbatim, so it never drops or rephrases words on its own; fillers are
+  // removed afterwards by `postProcessTranscript` when the user asks for it.
   function transcribeSegment(model: LocalSttModel, samples: Float32Array): Promise<string> {
     // Framing always returns a fresh buffer: segments are views of one large buffer, and
     // transferring a view would detach all of it.
     const copy = frameAudioForModel(model, samples)
-    return ask(model, (id) => ({ type: 'transcribe', id, samples: copy, vocabulary }), [copy.buffer])
+    return ask(model, (id) => ({ type: 'transcribe', id, samples: copy, vocabulary, language, cohereStyle: 'verbatim' }), [copy.buffer])
   }
 
   /**
@@ -209,7 +220,7 @@ export function createLocalEngine() {
         const text = await transcribeSegment(model, segment)
         if (text) {
           parts.push(text)
-          if (!signal?.aborted) onPartial?.(parts.join(' '))
+          if (!signal?.aborted) onPartial?.(joinTranscriptParts(parts))
         }
       }
       signal?.throwIfAborted()
@@ -219,7 +230,7 @@ export function createLocalEngine() {
         `[dictation] ${model.label}: ${seconds} s of audio, decoded in ${Math.round(decoded - started)} ms, ` +
           `${segments} segment(s) in ${Math.round(performance.now() - decoded)} ms, model was ${state}`
       )
-      return parts.join(' ')
+      return joinTranscriptParts(parts)
     } finally {
       release()
     }

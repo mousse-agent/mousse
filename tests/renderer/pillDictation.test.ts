@@ -29,6 +29,8 @@ const mocks = vi.hoisted(() => ({
   openMicrophone: vi.fn(),
   startLiveTranscription: vi.fn(),
   transcribeRecording: vi.fn(),
+  /** This computer's clean-up of a finished live transcript; it passes text through as is. */
+  postProcessDictation: vi.fn((text: string) => text),
   transcribeOnRemoteComputer: vi.fn(),
   warmLocalEngine: vi.fn(),
   setVocabulary: vi.fn(),
@@ -41,7 +43,10 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({
   finishMicrophone: (microphone: { drain: () => Promise<void> }) => microphone.drain()
 }))
 vi.mock('../../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscription: mocks.startLiveTranscription }))
-vi.mock('../../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
+vi.mock('../../src/renderer/dictation/transcribe', () => ({
+  transcribeRecording: mocks.transcribeRecording,
+  postProcessDictation: mocks.postProcessDictation
+}))
 vi.mock('../../src/renderer/speech/remoteSpeechClient', () => ({ transcribeOnRemoteComputer: mocks.transcribeOnRemoteComputer }))
 vi.mock('../../src/renderer/dictation/localEngine', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/renderer/dictation/localEngine')>()
@@ -392,6 +397,7 @@ describe('starting dictation', () => {
 
 describe('finishing dictation', () => {
   it('shows Transcribing…, then types the text into the app in front and says Typed, with Undo', async () => {
+    mocks.postProcessDictation.mockClear()
     await mount()
     await dictate()
     await bridge.action('dictate')
@@ -401,6 +407,8 @@ describe('finishing dictation', () => {
     await act(async () => { live.text('  Hi Priya, the deck is ready.  ') })
     await settle()
     expect(bridge.pill.deliverText).toHaveBeenCalledWith('Hi Priya, the deck is ready.')
+    // A live transcript is cleaned up once, here; a recording is cleaned up inside `transcribeRecording`.
+    expect(mocks.postProcessDictation).toHaveBeenCalledExactlyOnceWith('  Hi Priya, the deck is ready.  ', LOCAL)
     expect(usePillStore.getState().mode).toBe('rest')
     expect(toastText()).toContain('Typed')
     expect(bridge.pill.focusForTyping).not.toHaveBeenCalled()
@@ -564,12 +572,14 @@ describe('finishing dictation', () => {
     }
     vi.stubGlobal('MediaRecorder', FakeRecorder)
     mocks.transcribeRecording.mockResolvedValue('From the provider.')
+    mocks.postProcessDictation.mockClear()
     await mount()
     await dictate()
     expect(mocks.startLiveTranscription).not.toHaveBeenCalled()
     await bridge.action('dictate')
     await vi.waitFor(() => expect(bridge.pill.deliverText).toHaveBeenCalledWith('From the provider.'))
     expect(mocks.transcribeRecording).toHaveBeenCalledWith(expect.any(Blob), PROVIDER)
+    expect(mocks.postProcessDictation).not.toHaveBeenCalled()
     released()
   })
 
@@ -622,6 +632,7 @@ describe('finishing dictation', () => {
     }
     vi.stubGlobal('MediaRecorder', FakeRecorder)
     mocks.transcribeOnRemoteComputer.mockResolvedValue('From the studio.')
+    mocks.postProcessDictation.mockClear()
     await mount()
     await dictate()
     expect(toastText()).not.toContain('needs a dictation model')
@@ -630,6 +641,8 @@ describe('finishing dictation', () => {
     await vi.waitFor(() => expect(bridge.pill.deliverText).toHaveBeenCalledWith('From the studio.'))
     expect(mocks.transcribeOnRemoteComputer).toHaveBeenCalledWith('studio', expect.any(Blob))
     expect(mocks.transcribeRecording).not.toHaveBeenCalled()
+    // The serving computer cleaned the text up with its own preferences; it is not cleaned again here.
+    expect(mocks.postProcessDictation).not.toHaveBeenCalled()
     released()
   })
 })

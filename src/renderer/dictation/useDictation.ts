@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { DictationSelection } from '../../shared/dictation'
 import type { AppErrorShape } from '../../shared/errors'
 import { useAppStore } from '../stores/appStore'
 import { normalizeTranscriptionError, normalizeVoiceError } from '../utils/voiceErrors'
@@ -11,7 +12,7 @@ import { finishMicrophone, openMicrophone, type Microphone } from './microphone'
 import type { AudioLevels } from '../speech/audioLevels'
 import { startLiveTranscription, type LiveTranscription } from './liveTranscription'
 import { warmLocalEngine } from './localEngine'
-import { transcribeRecording } from './transcribe'
+import { postProcessDictation, transcribeRecording } from './transcribe'
 
 const NOTICE_VISIBLE_MS = 4000
 export const NO_SPEECH_MESSAGE = 'No speech was recognized'
@@ -31,6 +32,8 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   /** A local model's recording, transcribed while the user speaks; providers use the recorder. */
   const liveRef = useRef<LiveTranscription | null>(null)
+  /** The model the live recording runs on, so its text is cleaned up for that model even if the choice changes. */
+  const liveSelectionRef = useRef<DictationSelection | null>(null)
   /** A local model's recording in its tail after the stop: Cancel or unmount drops it before it is finished. */
   const tailRef = useRef<(() => void) | null>(null)
   const recordingChunksRef = useRef<Blob[]>([])
@@ -220,6 +223,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
         }
         if (live) {
           liveRef.current = live
+          liveSelectionRef.current = selection
           startTimer()
           return
         }
@@ -300,6 +304,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
 
   const stop = () => {
     const live = liveRef.current
+    const liveSelection = liveSelectionRef.current
     if (live) {
       liveRef.current = null
       stopRequestedRef.current = performance.now()
@@ -326,7 +331,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       stopRecordingTimer()
       setIsRecording(false)
       setLevels(null)
-      void transcribe(() => finished.then(({ text }) => text), ticket)
+      void transcribe(() => finished.then(({ text }) => text).then((text) => postProcessDictation(text, liveSelection)), ticket)
       return
     }
     const recorder = mediaRecorderRef.current

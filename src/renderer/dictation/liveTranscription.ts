@@ -1,3 +1,4 @@
+import { joinTranscriptParts } from './postProcess'
 import { findLocalSttModel, type LocalSttModelId } from '../../shared/dictation'
 import { isSilent, MIN_SEGMENT_SECONDS } from './audio'
 import { DICTATION_CHUNKS, LiveChunker, type LiveChunkOptions } from './liveChunker'
@@ -71,7 +72,7 @@ export async function startLiveTranscription(
         const text = await transcribeLocalSamples(model.id, piece)
         if (cancelled || turn.discarded || !text) return
         turn.parts.push(text)
-        onPartial?.(turn.parts.join(' '), turn === current)
+        onPartial?.(joinTranscriptParts(turn.parts), turn === current)
       } catch (error) {
         turn.failure = error instanceof Error ? error : new Error(errorText(error))
       }
@@ -97,7 +98,7 @@ export async function startLiveTranscription(
       current = freshTurn()
       await queue
       if (turn.failure) throw turn.failure
-      return turn.parts.join(' ')
+      return joinTranscriptParts(turn.parts)
     },
     discard: () => {
       current.discarded = true
@@ -119,7 +120,7 @@ export async function startLiveTranscription(
           `[dictation] ${model.label} live: ${(recordedSamples / model.sampleRate).toFixed(1)} s of audio in ${pieces} piece(s), ` +
             `the last ${(tail.length / model.sampleRate).toFixed(1)} s done ${Math.round(performance.now() - stopped)} ms after the stop`
         )
-        return current.parts.join(' ')
+        return joinTranscriptParts(current.parts)
       })
       return { captured, text }
     },

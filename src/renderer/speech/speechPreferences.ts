@@ -1,8 +1,10 @@
 import { create } from 'zustand'
+import { COHERE_LANGUAGES, findLocalSttModel } from '../../shared/dictation'
 import { normalizeVocabulary, type DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { findLocalTtsModel, resolveProviderTtsVoice, type ReadAloudSelection } from '../../shared/readAloud'
 import { SPEECH_SPEEDS } from '../../shared/speechRelay'
-import { setLocalDictationVocabulary } from '../dictation/localEngine'
+import { setLocalDictationOptions, setLocalDictationVocabulary } from '../dictation/localEngine'
+import type { PostProcessOptions } from '../dictation/postProcess'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import { useAppStore } from '../stores/appStore'
 
@@ -25,8 +27,12 @@ export interface SpeechPreferences {
   dictationReduceNoise: boolean
   /** Dictation on this computer turns other people's voices down. Off by default, for when others talk nearby. */
   dictationIsolateVoice: boolean
-  /** Names local dictation should write when it hears them. */
+  /** Names dictation should write when it hears them. */
   vocabulary: DictationVocabularyTerm[]
+  /** Language local dictation listens for: `'auto'` lets the model detect it, else a code from `DICTATION_LANGUAGES`. */
+  dictationLanguage: string
+  /** Dictation drops English hesitations ("um", "uh") when the language is English or detected. */
+  dictationCleanUp: boolean
   /** Whether this computer serves TTS and STT requests from other connected computers and phones. */
   serveRemoteSpeech: boolean
   /** Node id of another computer to run Read aloud (TTS) on, or null to run on this computer. */
@@ -43,12 +49,59 @@ export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
   dictationReduceNoise: false,
   dictationIsolateVoice: false,
   vocabulary: [],
+  dictationLanguage: 'auto',
+  dictationCleanUp: true,
   serveRemoteSpeech: true,
   readAloudNode: null,
   dictationNode: null
 }
 
 const PREFERENCE_NAME = 'speech'
+
+/** Language codes dictation can be set to, besides `'auto'`. */
+export const DICTATION_LANGUAGES: readonly string[] = COHERE_LANGUAGES.map((entry) => entry.code)
+
+function parseDictationLanguage(value: unknown): string {
+  return typeof value === 'string' && DICTATION_LANGUAGES.includes(value) ? value : 'auto'
+}
+
+/** A dictation model choice, local or not; only a local one's model is looked up. */
+type DictationChoice = { source: string; modelId?: string } | null | undefined
+
+function localModel(selection: DictationChoice) {
+  return selection?.source === 'local' && selection.modelId ? findLocalSttModel(selection.modelId) : undefined
+}
+
+/** Whether the chosen model takes a spoken language: local Cohere and Whisper models do. */
+export function supportsDictationLanguage(selection: DictationChoice): boolean {
+  const runtime = localModel(selection)?.runtime
+  return runtime === 'cohere-asr' || runtime === 'whisper'
+}
+
+/** Whether the chosen model knows English only, so everything it writes is English. */
+export function isEnglishOnlyDictation(selection: DictationChoice): boolean {
+  const languages = localModel(selection)?.compare?.languages
+  return languages?.count === 1
+}
+
+/**
+ * How finished dictation text is cleaned up. Fillers go only when the text is surely English: an
+ * English-only model, or English chosen. A word such as "er" is real in German and Dutch.
+ */
+export function dictationPostProcessOptions(
+  preferences: Pick<SpeechPreferences, 'vocabulary' | 'dictationLanguage' | 'dictationCleanUp'>,
+  selection?: DictationChoice
+): PostProcessOptions {
+  // The saved language counts only for a model that takes it: Parakeet v3 ignores it and may hear German.
+  const english = isEnglishOnlyDictation(selection) || (supportsDictationLanguage(selection) && preferences.dictationLanguage === 'en')
+  return { vocabulary: preferences.vocabulary, stripFillers: preferences.dictationCleanUp && english }
+}
+
+/** Sends the parts of `preferences` the local speech engine uses to it. */
+function syncLocalEngine(preferences: SpeechPreferences): void {
+  setLocalDictationVocabulary(preferences.vocabulary)
+  setLocalDictationOptions({ language: preferences.dictationLanguage })
+}
 
 function parseNodeId(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null
@@ -78,6 +131,8 @@ export function parseSpeechPreferences(value: unknown): SpeechPreferences {
     dictationReduceNoise: flag('dictationReduceNoise'),
     dictationIsolateVoice: flag('dictationIsolateVoice'),
     vocabulary: normalizeVocabulary(record.vocabulary),
+    dictationLanguage: parseDictationLanguage(record.dictationLanguage),
+    dictationCleanUp: typeof record.dictationCleanUp === 'boolean' ? record.dictationCleanUp : DEFAULT_SPEECH_PREFERENCES.dictationCleanUp,
     serveRemoteSpeech,
     readAloudNode: parseNodeId(record.readAloudNode),
     dictationNode: parseNodeId(record.dictationNode)
@@ -125,6 +180,8 @@ interface SpeechPreferencesState {
   setDictationReduceNoise: (dictationReduceNoise: boolean) => void
   setDictationIsolateVoice: (dictationIsolateVoice: boolean) => void
   setVocabulary: (vocabulary: readonly DictationVocabularyTerm[]) => void
+  setDictationLanguage: (dictationLanguage: string) => void
+  setDictationCleanUp: (dictationCleanUp: boolean) => void
   setServeRemoteSpeech: (serveRemoteSpeech: boolean) => void
   setReadAloudNode: (node: string | null) => void
   setDictationNode: (node: string | null) => void
@@ -137,7 +194,7 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
     const preferences = { ...get().preferences, ...change }
     save(profileId, preferences)
     set({ preferences })
-    setLocalDictationVocabulary(preferences.vocabulary)
+    syncLocalEngine(preferences)
   }
 
   return {
@@ -147,7 +204,7 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
       if (get().profileId === profileId) return
       const preferences = load(profileId)
       set({ profileId, preferences })
-      setLocalDictationVocabulary(preferences.vocabulary)
+      syncLocalEngine(preferences)
     },
     setSpeed: (speed) => update({ speed }),
     setVoice: (selection, voice) => update({ voices: { ...get().preferences.voices, [readAloudVoiceKey(selection)]: voice } }),
@@ -156,6 +213,8 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
     setDictationReduceNoise: (dictationReduceNoise) => update({ dictationReduceNoise }),
     setDictationIsolateVoice: (dictationIsolateVoice) => update({ dictationIsolateVoice }),
     setVocabulary: (vocabulary) => update({ vocabulary: normalizeVocabulary(vocabulary) }),
+    setDictationLanguage: (dictationLanguage) => update({ dictationLanguage: parseDictationLanguage(dictationLanguage) }),
+    setDictationCleanUp: (dictationCleanUp) => update({ dictationCleanUp }),
     setServeRemoteSpeech: (serveRemoteSpeech) => update({ serveRemoteSpeech }),
     setReadAloudNode: (readAloudNode) => update({ readAloudNode: parseNodeId(readAloudNode) }),
     setDictationNode: (dictationNode) => update({ dictationNode: parseNodeId(dictationNode) })
@@ -170,7 +229,7 @@ if (typeof window !== 'undefined') {
     if (!profileId || event.key !== profilePreferenceKey(profileId, PREFERENCE_NAME)) return
     const preferences = load(profileId)
     useSpeechPreferences.setState({ preferences })
-    setLocalDictationVocabulary(preferences.vocabulary)
+    syncLocalEngine(preferences)
   })
 }
 
