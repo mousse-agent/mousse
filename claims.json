@@ -2,17 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "antigravity-no-self-update",
-      "session": "Aeonix-d9ab92",
-      "machine": "Aeonix",
-      "branch": "antigravity-no-self-update",
-      "paths": [
-        "src/mms/harness/acp/presets/antigravity"
-      ],
-      "claimedAt": "2026-12-09T20:57:36.348Z",
-      "expiresAt": "2026-12-09T22:57:36.348Z"
-    },
-    {
       "task": "bot-chat-work-bubble-alone-after-handoff",
       "session": "animatrix-k-8f1767",
       "machine": "animatrix-k",
