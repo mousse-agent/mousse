@@ -834,6 +834,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (event?.reread) for (const botId of event.botId ? [event.botId] : Object.keys(get().chats)) if (get().chats[botId]) void get().loadChat(botId)
         // A connection opened again let go of the other computers' chats this window showed: it holds them again.
         if (event?.reread && !event.botId) for (const botId of focusedRemote.keys()) void bots().focus(botId, true).catch(() => undefined)
+        // What a chat here may tag on other computers (`reach`) is read again too, after a reconnect.
+        if (event?.reread && !event.botId) for (const botId of Object.keys(get().reach)) void get().loadReach(botId)
       }),
       events.onReply?.((event) => noteBotReply(event)),
       events.onUsage?.((event) => {
