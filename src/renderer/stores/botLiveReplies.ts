@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { BotChatMessage, BotSummary } from '../../shared/bots/personal/chat'
 import type { BotReplyEvent } from '../../shared/bots/personal/methods'
-import { liveSilentText } from '../../shared/bots/personal/wakes'
+import { liveSilentText, readSilentReply } from '../../shared/bots/personal/wakes'
 import { withoutNameQuestion } from '../../shared/ownerAddress'
 import type { ChatMessage } from '../../shared/types'
 import { assistantDisplayText } from '../chat/adapters/mousseToUI'
@@ -20,8 +20,9 @@ import { assistantDisplayText } from '../chat/adapters/mousseToUI'
  * What counts as the reply: the latest plain text of the chat's turn. Once its words show they stay until the turn's
  * next text takes their place or its message is posted: a step (a tool call) after them, or the owner writing again (a
  * steer, which reaches the turn through its runtime and cuts the words where they stood), never takes the chat back to
- * the typing dots. A new message in the turn's thread (its turn starting) ends it. A reply older than a bot message the
- * chat already holds is never shown: it was posted already.
+ * the typing dots. A new message in the turn's thread (its turn starting) ends it, and so does a later message of the
+ * turn that is the silent marker, whole: the turn posts nothing. A reply older than a bot message the chat already
+ * holds is never shown: it was posted already.
  *
  * How it ends:
  * - its message is posted (a bot message of the same activation, after the reply began): it goes at once, even when
@@ -45,6 +46,8 @@ interface LiveReply {
   fromBot?: true
   /** The newest chat message held when it began: its own message comes after it. */
   afterSeq: number
+  /** When its message was written in the turn's thread (that thread's clock), when known. */
+  writtenAt?: string
   /** The chat's turn has ended and its message has not come yet. */
   ended?: boolean
   /** This window asked the bot to stop while it was being written. */
@@ -73,7 +76,7 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>()
  * Text updates held for the next frame, by bot. Each keeps the chat as it stood when its words came (the newest seq,
  * the turn): its message, if it is posted before the frame, comes after that and still ends it.
  */
-type ReplyUpdate = Pick<LiveReply, 'messageId' | 'text' | 'afterSeq' | 'activationId' | 'fromBot'>
+type ReplyUpdate = Pick<LiveReply, 'messageId' | 'text' | 'afterSeq' | 'activationId' | 'fromBot' | 'writtenAt'>
 const held = new Map<string, ReplyUpdate>()
 // A bot-message reply can advance on the notices thread while the owner’s turn is shown.
 const botMessageReplies = new Map<string, ReplyUpdate>()
@@ -131,6 +134,18 @@ interface ReplyNote {
 
 function isReplyText(message: ReplyNote): boolean {
   return message.role === 'assistant' && !message.hidden && (message.kind === undefined || message.kind === 'message')
+}
+
+/**
+ * Whether `message` says its turn ends with nothing to post, after the words `reply` showed: the silent marker, whole
+ * (`readSilentReply`), in a message of that thread written since. Its first characters as they are written (`[SIL`) are
+ * not, since a reply may begin with "[", nor is a late update of an earlier one.
+ */
+function endsSilent(message: ReplyNote, reply: Pick<ReplyUpdate, 'writtenAt'> | undefined): boolean {
+  const read = readSilentReply(assistantDisplayText(message.content))
+  if (!read.marked || !read.silent) return false
+  const at = Date.parse(message.timestamp ?? ''), since = Date.parse(reply?.writtenAt ?? '')
+  return Number.isNaN(at) || Number.isNaN(since) || at >= since
 }
 
 /** The newest seq held in `botId`'s chat. */
@@ -227,11 +242,17 @@ function noteBotMessageReply(bot: BotSummary, activationId: string, message: Rep
   if (sources.messages(bot.id).some((row) => row.activationId === activationId && row.author === 'bot' && row.kind !== 'error' && Date.parse(row.at) > at)) return
   const text = liveReplyText(message.content)
   if (!text) {
-    if (prior?.messageId === message.id) botMessageReplies.delete(bot.id)
-    if (showing && (replies.get(bot.id)?.messageId === message.id || held.get(bot.id)?.messageId === message.id)) drop(bot.id)
+    // Its words became nothing to show, or a later message of the turn is the silent marker: what it showed goes.
+    const own = prior?.activationId === activationId ? prior : undefined
+    const silent = own !== undefined && own.messageId !== message.id && endsSilent(message, own)
+    if (prior?.messageId === message.id || silent) botMessageReplies.delete(bot.id)
+    if (showing && (silent || replies.get(bot.id)?.messageId === message.id || held.get(bot.id)?.messageId === message.id)) drop(bot.id)
     return
   }
-  const update: ReplyUpdate = { messageId: message.id, text, afterSeq: prior?.messageId === message.id ? prior.afterSeq : lastSeq(bot.id), activationId, fromBot: true }
+  const update: ReplyUpdate = {
+    messageId: message.id, text, afterSeq: prior?.messageId === message.id ? prior.afterSeq : lastSeq(bot.id), activationId, fromBot: true,
+    ...(message.timestamp ? { writtenAt: message.timestamp } : {})
+  }
   botMessageReplies.set(bot.id, update)
   if (showing) {
     held.set(bot.id, update)
@@ -249,8 +270,10 @@ function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
   if (!chatTurnShown(bot)) return
   const text = liveReplyText(message.content)
   if (!text) {
-    // Its words became nothing to show (the silent marker): what it showed goes.
-    if (replies.get(bot.id)?.messageId === message.id || held.get(bot.id)?.messageId === message.id) drop(bot.id)
+    // Its words became nothing to show (the silent marker): what it showed goes. So do the words before a step when the
+    // turn's message after it is the silent marker.
+    const shown = [held.get(bot.id), replies.get(bot.id)]
+    if (shown.some((reply) => reply && (reply.messageId === message.id || endsSilent(message, reply)))) drop(bot.id)
     return
   }
   if (finished.get(bot.id)?.includes(message.id)) return
@@ -262,7 +285,7 @@ function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
     return
   }
   const since = prior?.messageId === message.id ? prior : { afterSeq: lastSeq(bot.id), activationId: bot.chat?.activationId }
-  held.set(bot.id, { ...since, messageId: message.id, text })
+  held.set(bot.id, { ...since, messageId: message.id, text, ...(message.timestamp ? { writtenAt: message.timestamp } : {}) })
   schedule()
 }
 

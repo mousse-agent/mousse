@@ -1608,6 +1608,40 @@ describe('a reply as it is written', () => {
     expect(transcript().querySelector('.bot-typing')).toBeNull()
   })
 
+  // The turn's next message after a step, as it is written. Only the silent marker, whole, says the turn ends with
+  // nothing to post; its first characters, an empty message and a reply that starts with "[" never take the words away.
+  const before = '2026-11-07T08:59:58.000Z'
+  const afterStep: Array<[string, Array<{ content: string; timestamp?: string }>, string | null]> = [
+    ['the silent marker, whole', [{ content: '[' }, { content: '[SIL' }, { content: '[SILENT]' }], null],
+    ['the silent marker on its own line after a few words', [{ content: 'Nothing to add.\n\n[SILENT]' }], null],
+    ['the first characters of the marker', [{ content: '[SIL' }], 'Let me check the prices.'],
+    ['an empty message', [{ content: '' }], 'Let me check the prices.'],
+    ['a reply that starts with "["', [{ content: '[' }, { content: '[Docs](https://example.com/docs) have the prices.\n\n' }], 'Docs have the prices.'],
+    ['a late update of an earlier turn’s silent marker', [{ content: '[SILENT]', timestamp: before }], 'Let me check the prices.']
+  ]
+  it.each(afterStep)('after a step, words already shown go only when the turn’s next message is the silent marker: %s', async (_what, next, shown) => {
+    await openWriting()
+    await write('Let me check the prices.\n\n')
+    await add({ id: 't1', role: 'assistant', kind: 'tool_call', content: '', timestamp: AT })
+    for (const update of next) await write(update.content, { id: 'r2', timestamp: update.timestamp ?? AT })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1000)) })
+    if (shown === null) expect(live()).toBeNull()
+    else expect(live()?.textContent).toBe(shown)
+  })
+
+  it.each([
+    ['the silent marker, whole', '[SILENT]', null],
+    ['the first characters of the marker', '[SIL', 'Asking the other bot first.']
+  ])('a reply to another bot: after a step, its words go only when its next message is %s', async (_what, content, shown) => {
+    await openWriting({ ...writer, chat: { activationId: 'act_notice', fromBot: true, threadId: 'notices1' } })
+    await writeBotMessageReply('Asking the other bot first.\n\n')
+    await act(async () => fake.emit.reply({ botId: 'inbox', botMessageActivationId: 'act_notice', messageId: 'notice-step', role: 'assistant', kind: 'tool_call', text: '', added: true, timestamp: AT }))
+    await act(async () => fake.emit.reply({ botId: 'inbox', botMessageActivationId: 'act_notice', messageId: 'notice-silent', role: 'assistant', text: content, added: true, timestamp: AT }))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1000)) })
+    if (shown === null) expect(live()).toBeNull()
+    else expect(live()?.textContent).toBe(shown)
+  })
+
   it('as the next reply of the turn begins, the words before it stay until its first whole word: no dots between', async () => {
     act(() => setAnimationSpeed('normal'))
     await openWriting()
