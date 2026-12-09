@@ -100,6 +100,9 @@ async function startVoiceChat() {
   await act(async () => root.render(createElement(OrchestratorChat)))
   await settle()
   await act(async () => { button('Voice chat')!.click() })
+  // The session's code loads on the first click, after voice chat already shows as started: in a busy test worker
+  // that takes longer than a few ticks (as in newChatVoiceChat.test.ts).
+  await vi.waitFor(() => expect(fake.options).not.toBeNull(), { timeout: 15_000 })
   await settle()
   expect(button('End voice chat')).not.toBeNull()
   return fake.options!.target
