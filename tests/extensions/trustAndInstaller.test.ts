@@ -326,6 +326,13 @@ describe('installer (real ZIP packages)', () => {
       h.installer.update({ extensionId: EXT_ID, expectedGeneration: installed.generation, approvedAuthority: v2.authority, expectedSha256: v2Sha }),
       'digest_conflict'
     )
+    // Even if a later v4 narrows back to v1's grants while v3 (with different authority) is pending, a stale v2 approval must not fall through and install v4.
+    const v4 = release('4.0.0')
+    await h.publish([v1, v2, v3, v4])
+    await rejectsWithCode(
+      h.installer.update({ extensionId: EXT_ID, expectedGeneration: installed.generation, approvedAuthority: v2.authority, expectedSha256: v2Sha }),
+      'digest_conflict'
+    )
     expect(h.store.getInstalled(EXT_ID)?.version).toBe('1.0.0')
   })
 

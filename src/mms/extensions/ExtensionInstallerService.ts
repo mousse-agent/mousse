@@ -501,17 +501,37 @@ export class ExtensionInstallerService {
     if (current.status === 'revoked') throw new ExtensionInstallError('revoked', `${current.extensionId} was revoked and cannot be updated.`)
 
     // Approving an update that is already downloaded and waiting.
-    if (current.pendingUpdate && request.approvedAuthority && sameAuthority(current.pendingUpdate.approvedAuthority, request.approvedAuthority)) {
+    // R18: when the caller binds approval to a reviewed `expectedSha256`, never fall through to installing a newer release.
+    if (request.expectedSha256 !== undefined) {
       const pending = current.pendingUpdate
-      // R18: bind approval to the exact pending digest the user saw so a newer pending release with the same authority cannot slip in.
-      if (request.expectedSha256 && request.expectedSha256 !== pending.sha256) {
+      if (!pending || pending.sha256 !== request.expectedSha256) {
         throw new ExtensionInstallError('digest_conflict', 'A different update is waiting now. Review the new update before installing.')
+      }
+      if (!request.approvedAuthority || !sameAuthority(pending.approvedAuthority, request.approvedAuthority)) {
+        throw new ExtensionInstallError('authority_mismatch', 'The waiting update asks for different access than you approved. Review it again.')
       }
       const resolved = await this.catalog.findRelease(current.source.registryId, current.extensionId, pending.version)
       this.assertReleaseInstallable(resolved)
       if (resolved.artifact.sha256 !== pending.sha256) throw new ExtensionInstallError('digest_conflict', 'The waiting update no longer matches the catalog. Check for updates again.')
-      return this.switchGeneration(request.extensionId, request.expectedGeneration, 'updated', async () => {
-        const manifest = await this.verifyBlob(pending.sha256, current.extensionId, pending.version)
+      return this.switchGeneration(request.extensionId, request.expectedGeneration, 'updated', async (locked) => {
+        if (!locked.pendingUpdate || locked.pendingUpdate.sha256 !== pending.sha256 || !sameAuthority(locked.pendingUpdate.approvedAuthority, pending.approvedAuthority)) {
+          throw new ExtensionInstallError('digest_conflict', 'A different update is waiting now. Review the new update before installing.')
+        }
+        const manifest = await this.verifyBlob(pending.sha256, locked.extensionId, pending.version)
+        return { ref: pending, manifest }
+      })
+    }
+
+    if (current.pendingUpdate && request.approvedAuthority && sameAuthority(current.pendingUpdate.approvedAuthority, request.approvedAuthority)) {
+      const pending = current.pendingUpdate
+      const resolved = await this.catalog.findRelease(current.source.registryId, current.extensionId, pending.version)
+      this.assertReleaseInstallable(resolved)
+      if (resolved.artifact.sha256 !== pending.sha256) throw new ExtensionInstallError('digest_conflict', 'The waiting update no longer matches the catalog. Check for updates again.')
+      return this.switchGeneration(request.extensionId, request.expectedGeneration, 'updated', async (locked) => {
+        if (!locked.pendingUpdate || locked.pendingUpdate.sha256 !== pending.sha256 || !sameAuthority(locked.pendingUpdate.approvedAuthority, pending.approvedAuthority)) {
+          throw new ExtensionInstallError('digest_conflict', 'A different update is waiting now. Review the new update before installing.')
+        }
+        const manifest = await this.verifyBlob(pending.sha256, locked.extensionId, pending.version)
         return { ref: pending, manifest }
       })
     }
