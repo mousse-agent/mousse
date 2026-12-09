@@ -20,7 +20,8 @@ const actions = vi.hoisted(() => ({
 // Archive runs the real archiveThread, so the test still sees the archive call it makes.
 vi.mock('../../src/renderer/lib/threadActions', async (importOriginal) => ({
   ...actions,
-  archiveThread: (await importOriginal<typeof import('../../src/renderer/lib/threadActions')>()).archiveThread
+  archiveThread: (await importOriginal<typeof import('../../src/renderer/lib/threadActions')>()).archiveThread,
+  openStartedThread: (await importOriginal<typeof import('../../src/renderer/lib/threadActions')>()).openStartedThread
 }))
 // Neighbours that read the daemon and are not what these tests are about.
 vi.mock('../../src/renderer/components/profiles/ProfileSwitcher', () => ({ ProfileSwitcher: () => null }))
@@ -33,6 +34,7 @@ const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useSidebarOpenStore } = await import('../../src/renderer/lib/sidebarOpen')
 const { archiveTime } = await import('../../src/renderer/lib/archiveBlockers')
 const { takePendingSettingsProject, takePendingSettingsSection } = await import('../../src/renderer/lib/settingsNavigation')
+const { regenerateOpenThreadTitle } = await import('../../src/renderer/lib/titleRegeneration')
 
 const at = '2026-11-05T10:00:00.000Z'
 const project = (id: string, name: string): Project => ({ id, name, path: `/p/${name}`, createdAt: at, order: 0 })
@@ -245,6 +247,24 @@ describe('regenerating a title', () => {
     })
     expect(row('a').textContent).toContain('OAuth callback loop')
     expect(row('a').textContent).not.toContain('Fix the OAuth callback loop')
+    expect(progress()).toBeNull()
+  })
+
+  it('shows progress and disables the menu item while the Regenerate title command runs for the open thread', async () => {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    threadsApi.regenerateTitle.mockReturnValueOnce(promise)
+    show([thread('a', 'Existing title')], 'threads')
+    act(() => useAppStore.setState({ activeThreadId: 'a' }))
+
+    act(() => void regenerateOpenThreadTitle())
+    expect(threadsApi.regenerateTitle.mock.calls).toEqual([['a']])
+    expect(progress()).not.toBeNull()
+    openMenu()
+    expect(menuItem('Regenerate title').getAttribute('aria-disabled')).toBe('true')
+    click(menuItem('Regenerate title'))
+    expect(threadsApi.regenerateTitle).toHaveBeenCalledTimes(1)
+
+    await act(async () => resolve())
     expect(progress()).toBeNull()
   })
 
