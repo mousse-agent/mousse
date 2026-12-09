@@ -17,9 +17,11 @@ import { assistantDisplayText } from '../chat/adapters/mousseToUI'
  * the readers at most once per animation frame, and only the live bubble reads the text, so the chat around it never
  * renders for a token.
  *
- * What counts as the reply: the latest plain text of the chat's turn. A step (a tool call) after it makes it the bot's
- * status line instead (`statusLineOf`), so it leaves; a new message to the bot (its turn starting, a steer) does too.
- * A reply older than a bot message the chat already holds is never shown: it was posted already.
+ * What counts as the reply: the latest plain text of the chat's turn. Once its words show they stay until the turn's
+ * next text takes their place or its message is posted: a step (a tool call) after them, or the owner writing again (a
+ * steer, which reaches the turn through its runtime and cuts the words where they stood), never takes the chat back to
+ * the typing dots. A new message in the turn's thread (its turn starting) ends it. A reply older than a bot message the
+ * chat already holds is never shown: it was posted already.
  *
  * How it ends:
  * - its message is posted (a bot message of the same activation, after the reply began): it goes at once, even when
@@ -60,8 +62,6 @@ export interface BotCutReply {
 /** How long after its chat turn ended a reply waits for its message before it is shown as stopped. */
 export const SETTLE_MS = 3000
 
-/** Every step a turn takes in its thread: what a status line is the bot's words before (`statusLine.ts`). */
-const STEP_KINDS: ReadonlySet<string> = new Set(['tool_call', 'mcp_tool_call', 'build_tool_call'])
 /** What Claude Code writes when it resumes a session a steer cut: never the bot's words (`RUNTIME_PLACEHOLDER_REPLY`). */
 const RUNTIME_PLACEHOLDER = /^no response requested\.?$/i
 
@@ -216,7 +216,7 @@ export function noteBotReply(event: BotReplyEvent | undefined): void {
 function noteBotMessageReply(bot: BotSummary, activationId: string, message: ReplyNote, added: boolean): void {
   if (message.hidden) return
   const showing = bot.chat?.activationId === activationId
-  if (added && (message.role === 'user' || (message.kind !== undefined && STEP_KINDS.has(message.kind)))) {
+  if (added && message.role === 'user') {
     if (botMessageReplies.get(bot.id)?.activationId === activationId) botMessageReplies.delete(bot.id)
     if (showing) drop(bot.id)
     return
@@ -240,7 +240,7 @@ function noteBotMessageReply(bot: BotSummary, activationId: string, message: Rep
 }
 
 function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
-  if (added && (message.role === 'user' || (message.kind !== undefined && STEP_KINDS.has(message.kind)))) {
+  if (added && message.role === 'user') {
     drop(bot.id)
     return
   }
