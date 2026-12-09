@@ -140,7 +140,7 @@ export function newBotStepForFailure(cause: unknown, current: NewBotStep): NewBo
 const failureCode = (cause: unknown): string => (cause && typeof cause === 'object' && 'code' in cause ? String((cause as { code: unknown }).code) : '')
 
 /** What New bot sends to make a bot: `node` is the other computer it lives on (Lives on), absent for this computer. */
-export interface NewBotCreateInput { look: BotLook; name?: string; description: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string }
+export interface NewBotCreateInput { look: BotLook; name?: string; description: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string; /** Installed extensions to connect at once (this computer only). */ extensions?: string[] }
 
 /**
  * A create that was sent and never confirmed (#2746): the answer was lost, timed out or the computer went away with it

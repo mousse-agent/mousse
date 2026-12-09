@@ -20,6 +20,10 @@ import { BotDeviceSwitches, accessOf } from './BotDevices'
 import { BotSandboxControls } from './BotSandboxSettings'
 import { OWNER_NAME_MAX, ownerNameFieldDue } from '../../../shared/ownerAddress'
 import { claimOwnerNameField, ownerNameRefusal, saveSetupOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
+import { useExtensionsStore } from '../../stores/extensionsStore'
+import { Check } from '../../lib/icons'
+import { Puzzle } from '../extensions/extensionIcons'
+import '../extensions/extensionPanels.css'
 import '../../styles/chats.css'
 import '../../styles/bots.css'
 
@@ -58,6 +62,12 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   // Which New bot sends a create (#2746): App's own is one New bot however often it opens; each one opened for an
   // automation is its own, so a bot confirmed later goes back only to the automation it was made for.
   const [from] = useState(() => (onCreated ? `${NEW_BOT_HOST}:${crypto.randomUUID()}` : NEW_BOT_HOST))
+  // Extensions to connect at once: ready ones installed in this profile, for a bot made on this computer.
+  const installedExtensions = useExtensionsStore((s) => s.installed)
+  const readyExtensions = installedExtensions.filter((summary) => summary.record.status === 'ready')
+  const [pickedExtensions, setPickedExtensions] = useState<string[]>([])
+  const toggleExtension = (extensionId: string) => setPickedExtensions((picked) =>
+    picked.includes(extensionId) ? picked.filter((id) => id !== extensionId) : [...picked, extensionId])
   const created = useRef(onCreated)
   created.current = onCreated
   const made = useRef<string | null>(null)
@@ -258,7 +268,9 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
       const refused = ownerNameRefusal(failure)
       nameNotSaved = refused ? `: ${refused}` : ''
     })
-    const bot = await state.create({ look: state.newBotDraft.look ?? look, description, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(sandbox ? { sandbox } : {}), ...(dest ? { node: dest } : {}) }, from)
+    const ready = new Set(useExtensionsStore.getState().installed.filter((summary) => summary.record.status === 'ready').map((summary) => summary.record.extensionId))
+    const extensions = dest ? [] : pickedExtensions.filter((id) => ready.has(id))
+    const bot = await state.create({ look: state.newBotDraft.look ?? look, description, ...(name ? { name } : {}), ...(extensions.length ? { extensions } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(sandbox ? { sandbox } : {}), ...(dest ? { node: dest } : {}) }, from)
     // Refused because a pick is gone: the store returns to Runs on, whose choices are read again (`newBotRefusals`).
     if (bot) await finish(bot)
     if (bot && nameNotSaved !== undefined) useBotsStore.setState({ error: `What bots call you wasn't saved${nameNotSaved}. Set it in Settings → General.`, errorBotId: bot.id })
@@ -281,6 +293,18 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
           <label className="bot-new-label" htmlFor="bot-new-text">What should it do?</label>
           <textarea id="bot-new-text" className="bot-new-text" maxLength={500} value={draft.description} placeholder="For example: every morning, tell me which emails need a reply."
             onChange={(event) => editDraft({ description: event.target.value })} />
+          {!node && readyExtensions.length > 0 && <>
+            <span className="bot-new-label bot-new-label-gap" id="bot-new-extensions-label">Extensions</span>
+            <div className="bot-new-extensions" role="group" aria-labelledby="bot-new-extensions-label">
+              {readyExtensions.map(({ record }) => {
+                const on = pickedExtensions.includes(record.extensionId)
+                return <button key={record.extensionId} type="button" className="bot-new-extension-chip" aria-pressed={on} disabled={busy}
+                  title={record.manifest.description ?? record.manifest.name} onClick={() => toggleExtension(record.extensionId)}>
+                  {on ? <Check size={14} aria-hidden /> : <Puzzle size={14} aria-hidden />}{record.manifest.name}
+                </button>
+              })}
+            </div>
+          </>}
           {askName && <>
             <label className="bot-new-label bot-new-label-gap" htmlFor="bot-new-owner-name">What should bots call you?</label>
             <input id="bot-new-owner-name" className="bot-new-name" maxLength={OWNER_NAME_MAX} spellCheck={false} value={draft.ownerName}
