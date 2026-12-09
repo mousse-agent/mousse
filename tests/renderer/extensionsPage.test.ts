@@ -296,4 +296,53 @@ describe('Marketplace sync', () => {
     expect(api.catalog).toHaveBeenCalled()
     expect(api.syncCatalog).not.toHaveBeenCalled()
   })
+
+  it('shows extension logos, Marketplace preview thumbnails, and opens the listing detail gallery + lightbox', async () => {
+    const logoUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    const shotUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mP8z8BQzwAEjDAGACdaBAZ2vJ4GAAAAAElFTkSuQmCC'
+    const listingWithMedia: ExtensionCatalogListing = {
+      ...cutterListing,
+      iconDataUrl: logoUrl,
+      entry: {
+        ...cutterListing.entry,
+        iconUrl: 'https://cdn.cutter.dev/logo.png',
+        screenshots: [
+          { url: 'https://cdn.cutter.dev/timeline.png', alt: 'Live timeline preview' },
+          { url: 'https://cdn.cutter.dev/export.png', alt: 'Export presets' }
+        ]
+      }
+    }
+    const api = fakeExtensions([studio()])
+    api.catalog.mockResolvedValue({ listings: [listingWithMedia], staleRegistryIds: [] })
+    const media = vi.fn().mockResolvedValue({
+      iconDataUrl: logoUrl,
+      screenshots: [
+        { dataUrl: shotUrl, alt: 'Live timeline preview' },
+        { dataUrl: shotUrl, alt: 'Export presets' }
+      ]
+    })
+    ;(api as Record<string, unknown>).media = media
+    disconnect = connectExtensionsStore()
+    await act(async () => root.render(createElement(ExtensionsPage)))
+    await flush()
+    // Installed row without iconDataUrl falls back to the puzzle glyph.
+    expect(host.querySelector('[data-extension-id="acme.studio"] [data-has-logo="false"]')).not.toBeNull()
+
+    // Switch to Marketplace: logo and preview thumbnail strip load.
+    await click(radio('Marketplace'))
+    for (let i = 0; i < 4; i += 1) await flush()
+    const logoImg = host.querySelector<HTMLImageElement>('[data-listing-id="acme.cutter"] img.extension-logo-img')
+    expect(logoImg?.getAttribute('src')).toBe(logoUrl)
+    expect(media).toHaveBeenCalledWith({ extensionId: 'acme.cutter', registryId: 'official' })
+    expect(host.querySelectorAll('[data-extension-previews="acme.cutter"] .extension-thumb')).toHaveLength(2)
+
+    // Open the Marketplace listing detail view and inspect the gallery + lightbox.
+    await click(host.querySelector('[data-listing-id="acme.cutter"] .extension-row-open')!)
+    await flush()
+    expect(host.querySelector('[data-listing-detail="acme.cutter"]')).not.toBeNull()
+    expect(host.querySelector('[data-extension-gallery="acme.cutter"] .extension-gallery-hero img')?.getAttribute('src')).toBe(shotUrl)
+    await click(host.querySelector('[data-extension-gallery="acme.cutter"] .extension-gallery-hero')!)
+    await flush()
+    expect(dialog()?.querySelector('.extension-lightbox-img')?.getAttribute('src')).toBe(shotUrl)
+  })
 })

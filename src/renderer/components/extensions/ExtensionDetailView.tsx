@@ -8,7 +8,8 @@ import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { ExtensionInstallModal } from './ExtensionInstallModal'
-import { describeAuthority, describeContributions, ExtensionGlyph, statusLabel, TrustBadge } from './extensionUi'
+import { ExtensionScreenshotStrip } from './ExtensionScreenshots'
+import { describeAuthority, describeContributions, ExtensionLogo, statusLabel, TrustBadge } from './extensionUi'
 
 const THREAD_POLICY_OPTIONS: Array<{ value: ExtensionThreadPolicy; label: string }> = [
   { value: 'all', label: 'All threads' },
@@ -41,7 +42,7 @@ export function ExtensionDetailView({ summary, onBack }: { summary: ExtensionSum
   return <div className="extension-detail" data-extension-detail={extensionId}>
     <button type="button" className="settings-btn extension-back" onClick={onBack}><ArrowLeft size={14} />Extensions</button>
     <header className="extension-detail-head">
-      <ExtensionGlyph />
+      <ExtensionLogo src={summary.iconDataUrl} size="lg" name={record.manifest.name} />
       <div className="extension-detail-title">
         <h2 className="settings-page-title">{record.manifest.name}</h2>
         <span className="extension-detail-meta">
@@ -59,6 +60,12 @@ export function ExtensionDetailView({ summary, onBack }: { summary: ExtensionSum
       </div>
     </header>
     {record.manifest.description && <p className="extension-detail-desc">{record.manifest.description}</p>}
+    <ExtensionScreenshotStrip
+      extensionId={extensionId}
+      name={record.manifest.name}
+      expectedCount={summary.screenshotCount ?? record.manifest.screenshots?.length ?? 0}
+      flush
+    />
     {error && <p className="settings-status-bad" role="alert">{error}</p>}
 
     <ConnectionsGroup extensionId={extensionId} />

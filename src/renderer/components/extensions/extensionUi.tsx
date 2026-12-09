@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import type {
   EffectiveAuthority,
   EffectiveAuthorityDiff,
@@ -28,9 +29,22 @@ export function TrustBadge({ tier }: { tier: ExtensionTrustTier }) {
   return <span className={`extension-trust extension-trust-${tier}`} data-trust={tier}>{TRUST_LABELS[tier]}</span>
 }
 
-/** The glyph that identifies an extension row. Package icons are not loaded into the app page. */
+/** The extension's validated logo (`data:` URL from MMS), falling back to the Mousse puzzle glyph. */
+export function ExtensionLogo({ src, size = 'sm', name }: { src?: string; size?: 'sm' | 'lg'; name?: string }) {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => setFailed(false), [src])
+  const showImage = Boolean(src && src.startsWith('data:image/') && !failed)
+  const glyphSize = size === 'lg' ? 20 : 16
+  return <span className={`extension-glyph extension-logo-${size}${showImage ? ' has-logo' : ''}`} data-has-logo={showImage ? 'true' : 'false'}>
+    {showImage
+      ? <img src={src} alt={name ? `${name} logo` : ''} className="extension-logo-img" draggable={false} onError={() => setFailed(true)} />
+      : <Puzzle size={glyphSize} strokeWidth={1.6} />}
+  </span>
+}
+
+/** Alias kept for compact callers without a logo URL. */
 export function ExtensionGlyph() {
-  return <span className="extension-glyph"><Puzzle size={16} strokeWidth={1.6} /></span>
+  return <ExtensionLogo />
 }
 
 /** Status word for the Installed list; nothing when the extension simply works. */

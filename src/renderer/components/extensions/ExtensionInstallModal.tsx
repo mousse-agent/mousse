@@ -3,7 +3,7 @@ import type { EffectiveAuthority, ExtensionCatalogListing, ExtensionSummary, Ext
 import { AlertTriangle, CircleAlert } from '../../lib/icons'
 import { extensionErrorText, useExtensionsStore, type InspectedLocalPackage } from '../../stores/extensionsStore'
 import { Modal } from '../ui/Modal'
-import { describeAuthority, describeAuthorityDiff, ExtensionGlyph, TrustBadge, type AuthorityLine } from './extensionUi'
+import { describeAuthority, describeAuthorityDiff, ExtensionLogo, TrustBadge, type AuthorityLine } from './extensionUi'
 
 /** What the review sheet is for: a marketplace install, a sideloaded package, or an update that asks for more. */
 export type ExtensionInstallTarget =
@@ -16,6 +16,7 @@ interface Review {
   publisher: string
   tier: ExtensionTrustTier
   version: string
+  iconDataUrl?: string
   /** Exactly what the confirm button approves. */
   authority: EffectiveAuthority
   lines: AuthorityLine[]
@@ -32,6 +33,7 @@ function reviewOf(target: ExtensionInstallTarget): Review | null {
       publisher: target.listing.publisher.displayName,
       tier: target.listing.publisher.trustTier,
       version: resolved.version,
+      iconDataUrl: target.listing.iconDataUrl,
       authority: resolved.effectiveAuthority,
       lines: describeAuthority(resolved.effectiveAuthority),
       confirmLabel: 'Install'
@@ -44,6 +46,7 @@ function reviewOf(target: ExtensionInstallTarget): Review | null {
       publisher: manifest.publisher,
       tier: 'local',
       version: manifest.version,
+      iconDataUrl: target.inspected.iconDataUrl,
       authority: effectiveAuthority,
       lines: describeAuthority(effectiveAuthority),
       note: claimedByRegistries.length > 0 ? 'Replaces the marketplace version of this extension on this computer.' : undefined,
@@ -58,6 +61,7 @@ function reviewOf(target: ExtensionInstallTarget): Review | null {
     publisher: record.manifest.publisher,
     tier: record.trustTier,
     version: pending.version,
+    iconDataUrl: target.summary.iconDataUrl,
     authority: pending.approvedAuthority,
     lines: describeAuthorityDiff(pending.authorityDiff),
     confirmLabel: 'Approve update'
@@ -122,7 +126,7 @@ export function ExtensionInstallModal({ target, onClose, onDone }: {
     </> : undefined}>
     {!review ? <p className="settings-muted">Nothing here fits this computer.</p> : <>
       <div className="extension-review-head">
-        <ExtensionGlyph />
+        <ExtensionLogo src={review.iconDataUrl} size="lg" name={review.name} />
         <div className="extension-review-title">
           <span className="extension-review-name">{review.name}</span>
           <span className="extension-review-meta">{review.publisher} <TrustBadge tier={review.tier} /> · {review.version}</span>

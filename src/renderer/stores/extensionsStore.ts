@@ -5,6 +5,8 @@ import type {
   ExtensionConnectionsView,
   ExtensionInstallRequest,
   ExtensionManifest,
+  ExtensionMediaRequest,
+  ExtensionMediaResponse,
   ExtensionMutationResponse,
   ExtensionPanelCommand,
   ExtensionPanelOwnerKind,
@@ -41,7 +43,13 @@ export interface InspectedLocalPackage {
   target: ExtensionPlatformTarget
   /** Registries whose catalogs list this id: installing it takes the id over (`developerOverride`). */
   claimedByRegistries: string[]
+  /** Validated logo data URL read from the local package when present. */
+  iconDataUrl?: string
 }
+
+/** Cache key for `media`: `registry:<registryId>:<extensionId>` or `installed:<extensionId>`. */
+export const extensionMediaKey = (extensionId: string, registryId?: string): string =>
+  registryId ? `registry:${registryId}:${extensionId}` : `installed:${extensionId}`
 
 /** One registry the catalog sync could not read. */
 export interface ExtensionCatalogSyncError {
@@ -97,6 +105,7 @@ export interface ExtensionsState {
   selectedExtensionId: string | null
   connections: Record<string, ExtensionConnectionsView>
   settings: Record<string, ExtensionSettingsView>
+  media: Record<string, ExtensionMediaResponse>
   openSessions: ExtensionPanelSessionSnapshot[]
   activePanelSessionByOwner: Record<string, string>
 
@@ -115,6 +124,7 @@ export interface ExtensionsState {
   loadConnections: (extensionId: string) => Promise<ExtensionConnectionsView>
   setConnection: (request: ExtensionSetConnectionRequest) => Promise<ExtensionConnectionsView>
   loadSettings: (extensionId: string) => Promise<ExtensionSettingsView>
+  loadMedia: (request: ExtensionMediaRequest) => Promise<ExtensionMediaResponse>
   updateSettings: (request: ExtensionSettingsUpdateRequest) => Promise<ExtensionSettingsView>
   setSecret: (extensionId: string, slot: string, value: string) => Promise<void>
   deleteSecret: (extensionId: string, slot: string) => Promise<void>
@@ -139,6 +149,7 @@ let catalogSeq = 0
 let sessionsSeq = 0
 let syncSeq = 0
 let lastCatalogQuery: string | undefined
+const mediaInFlight = new Map<string, Promise<ExtensionMediaResponse>>()
 
 function withoutOwnersOf(active: Record<string, string>, sessionKeys: ReadonlySet<string>): Record<string, string> {
   let changed = false
@@ -179,6 +190,7 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
     selectedExtensionId: null,
     connections: {},
     settings: {},
+    media: {},
     openSessions: [],
     activePanelSessionByOwner: {},
 
@@ -277,6 +289,29 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
       const view = await api().settings({ extensionId })
       set((state) => ({ settings: { ...state.settings, [extensionId]: view } }))
       return view
+    },
+    loadMedia: (request) => {
+      const key = extensionMediaKey(request.extensionId, request.registryId)
+      const cached = get().media[key]
+      if (cached) return Promise.resolve(cached)
+      const pending = mediaInFlight.get(key)
+      if (pending) return pending
+      const mediaApi = api().media
+      if (typeof mediaApi !== 'function') {
+        const empty: ExtensionMediaResponse = { screenshots: [] }
+        return Promise.resolve(empty)
+      }
+      const run = mediaApi(request)
+        .then((result) => {
+          set((state) => ({ media: { ...state.media, [key]: result } }))
+          return result
+        })
+        .catch(() => ({ screenshots: [] as ExtensionMediaResponse['screenshots'] }))
+        .finally(() => {
+          if (mediaInFlight.get(key) === run) mediaInFlight.delete(key)
+        })
+      mediaInFlight.set(key, run)
+      return run
     },
     updateSettings: async (request) => {
       const view = await api().updateSettings(request)
@@ -392,10 +427,11 @@ export function connectExtensionsStore(): () => void {
     sessionsSeq += 1
     syncSeq += 1
     lastCatalogQuery = undefined
+    mediaInFlight.clear()
     useExtensionsStore.setState({
       installed: [], registries: [], catalogListings: [], staleRegistryIds: [], loaded: false, loading: false, catalogLoading: false,
       syncing: false, syncErrors: [],
-      error: null, selectedExtensionId: null, connections: {}, settings: {}, openSessions: [], activePanelSessionByOwner: {}
+      error: null, selectedExtensionId: null, connections: {}, settings: {}, media: {}, openSessions: [], activePanelSessionByOwner: {}
     })
   }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ExtensionCatalogListing, ExtensionSummary } from '../../../shared/extensions/types'
-import { CircleCheck, RefreshCw } from '../../lib/icons'
+import { AlertTriangle, ArrowLeft, CircleCheck, RefreshCw, Shield } from '../../lib/icons'
 import { useAppStore } from '../../stores/appStore'
 import { extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
 import { RowMenu } from '../integrations/RowMenu'
@@ -10,7 +10,8 @@ import { DelayedLoader } from '../ui/DelayedLoader'
 import { ExtensionDetailView } from './ExtensionDetailView'
 import { ExtensionInstallModal, type ExtensionInstallTarget } from './ExtensionInstallModal'
 import { ExtensionRegistriesModal } from './ExtensionRegistriesModal'
-import { ExtensionGlyph, matchesQuery, statusLabel, TrustBadge } from './extensionUi'
+import { ExtensionScreenshotGallery, ExtensionScreenshotStrip } from './ExtensionScreenshots'
+import { describeAuthority, ExtensionLogo, matchesQuery, statusLabel, TrustBadge } from './extensionUi'
 import '../../styles/settings.css'
 import '../../styles/extensions.css'
 
@@ -48,6 +49,7 @@ export function ExtensionsPage() {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<string | null>(null)
   const [installTarget, setInstallTarget] = useState<ExtensionInstallTarget | null>(null)
+  const [selectedListingKey, setSelectedListingKey] = useState<string | null>(null)
   const [registriesOpen, setRegistriesOpen] = useState(false)
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -74,6 +76,7 @@ export function ExtensionsPage() {
       : `${syncErrors.length} sources could not be refreshed.`
 
   const selected = selectedId ? installed.find((summary) => summary.record.extensionId === selectedId) : undefined
+  const selectedListing = selectedListingKey ? listings.find((listing) => `${listing.registryId}:${listing.entry.id}` === selectedListingKey) : undefined
   const installedIds = useMemo(() => new Set(installed.map((summary) => summary.record.extensionId)), [installed])
   const categories = useMemo(() => [...new Set(listings.flatMap((listing) => listing.entry.categories ?? []))].sort(), [listings])
   const shownInstalled = installed
@@ -116,6 +119,28 @@ export function ExtensionsPage() {
     </section>
   }
 
+  if (selectedListing) {
+    return <section className="extensions-page settings-scope" aria-label="Extensions">
+      <div className="extensions-page-body">
+        <div className="extensions-content">
+          <ExtensionListingView
+            key={`${selectedListing.registryId}:${selectedListing.entry.id}`}
+            listing={selectedListing}
+            installed={installedIds.has(selectedListing.entry.id)}
+            stale={staleRegistryIds.includes(selectedListing.registryId)}
+            onBack={() => setSelectedListingKey(null)}
+            onInstall={() => setInstallTarget({ kind: 'registry', listing: selectedListing })}
+            onOpenInstalled={() => {
+              setSelectedListingKey(null)
+              selectExtension(selectedListing.entry.id)
+            }}
+          />
+        </div>
+      </div>
+      {installTarget && <ExtensionInstallModal target={installTarget} onClose={() => setInstallTarget(null)} />}
+    </section>
+  }
+
   const shownError = error ?? storeError
   return <section className="extensions-page settings-scope" aria-label="Extensions">
     <div className="extensions-page-body">
@@ -155,6 +180,7 @@ export function ExtensionsPage() {
               : shownListings.length === 0 ? <p className="settings-muted extension-group-line">{query || category ? 'Nothing matches.' : 'Nothing listed yet.'}</p>
                 : shownListings.map((listing) => <ListingRow key={`${listing.registryId}:${listing.entry.id}`} listing={listing}
                   installed={installedIds.has(listing.entry.id)} stale={staleRegistryIds.includes(listing.registryId)}
+                  onOpen={() => setSelectedListingKey(`${listing.registryId}:${listing.entry.id}`)}
                   onInstall={() => setInstallTarget({ kind: 'registry', listing })} />)}
           </SettingsGroup>
         </>}
@@ -187,7 +213,7 @@ function InstalledList({ loaded, summaries, filtered, pending, onOpen, onToggle,
       const on = record.status !== 'disabled'
       const description = record.manifest.description ?? record.manifest.publisher
       return <SettingsRow key={record.extensionId} className="extension-row" data-extension-id={record.extensionId}
-        leading={<ExtensionGlyph />}
+        leading={<ExtensionLogo src={summary.iconDataUrl} name={record.manifest.name} />}
         title={<button type="button" className="extension-row-open" onClick={() => onOpen(record.extensionId)}>
           {record.manifest.name}
           {status && <span className={`settings-status-${status.tone} extension-status`} title={record.failure?.message ?? record.revocation?.reason}>
@@ -202,24 +228,85 @@ function InstalledList({ loaded, summaries, filtered, pending, onOpen, onToggle,
   </SettingsGroup>
 }
 
-function ListingRow({ listing, installed, stale, onInstall }: {
+function ListingRow({ listing, installed, stale, onOpen, onInstall }: {
   listing: ExtensionCatalogListing
   installed: boolean
   stale: boolean
+  onOpen: () => void
   onInstall: () => void
 }) {
   const { entry, publisher } = listing
   const unavailable = listing.revoked || !listing.resolved || stale
-  return <SettingsRow className="extension-row" data-listing-id={entry.id}
-    leading={<ExtensionGlyph />}
-    title={entry.name}
-    description={<span className="extension-line" title={entry.summary}>
-      {publisher.displayName} <TrustBadge tier={publisher.trustTier} /> · {entry.summary}
-    </span>}
-    control={installed
-      ? <CircleCheck size={16} className="settings-status-ok" aria-label="Installed" />
-      : <button type="button" className="settings-btn" data-action="install" disabled={unavailable}
-        title={listing.revoked ? 'Withdrawn by its source' : !listing.resolved ? 'Not available for this computer' : undefined}
-        aria-label={`Install ${entry.name}`} onClick={onInstall}>Install</button>}
-  />
+  const screenshotCount = entry.screenshots?.length ?? 0
+  return <div className="extension-listing-block" data-listing-id={entry.id}>
+    <SettingsRow className="extension-row"
+      leading={<ExtensionLogo src={listing.iconDataUrl} name={entry.name} />}
+      title={<button type="button" className="extension-row-open" onClick={onOpen}>{entry.name}</button>}
+      description={<span className="extension-line" title={entry.summary}>
+        {publisher.displayName} <TrustBadge tier={publisher.trustTier} /> · {entry.summary}
+      </span>}
+      control={installed
+        ? <CircleCheck size={16} className="settings-status-ok" aria-label="Installed" />
+        : <button type="button" className="settings-btn" data-action="install" disabled={unavailable}
+          title={listing.revoked ? 'Withdrawn by its source' : !listing.resolved ? 'Not available for this computer' : undefined}
+          aria-label={`Install ${entry.name}`} onClick={onInstall}>Install</button>}
+    />
+    {screenshotCount > 0 && (
+      <ExtensionScreenshotStrip
+        extensionId={entry.id}
+        registryId={listing.registryId}
+        name={entry.name}
+        expectedCount={screenshotCount}
+      />
+    )}
+  </div>
+}
+
+/** Marketplace preview page for one listing: logo, summary, preview screenshots and requested permissions. */
+function ExtensionListingView({ listing, installed, stale, onBack, onInstall, onOpenInstalled }: {
+  listing: ExtensionCatalogListing
+  installed: boolean
+  stale: boolean
+  onBack: () => void
+  onInstall: () => void
+  onOpenInstalled: () => void
+}) {
+  const { entry, publisher, resolved } = listing
+  const unavailable = listing.revoked || !resolved || stale
+  const permissions = resolved ? describeAuthority(resolved.effectiveAuthority) : []
+  return <div className="extension-detail" data-listing-detail={entry.id}>
+    <button type="button" className="settings-btn extension-back" onClick={onBack}><ArrowLeft size={14} />Marketplace</button>
+    <header className="extension-detail-head">
+      <ExtensionLogo src={listing.iconDataUrl} size="lg" name={entry.name} />
+      <div className="extension-detail-title">
+        <h2 className="settings-page-title">{entry.name}</h2>
+        <span className="extension-detail-meta">
+          {publisher.displayName} <TrustBadge tier={publisher.trustTier} />
+          {resolved ? ` · ${resolved.version}` : ''}
+          {entry.license ? ` · ${entry.license}` : ''}
+        </span>
+      </div>
+      <div className="extension-detail-actions">
+        {installed
+          ? <button type="button" className="settings-btn" onClick={onOpenInstalled}>Manage</button>
+          : <button type="button" className="settings-btn" data-action="install" disabled={unavailable}
+            title={listing.revoked ? 'Withdrawn by its source' : !resolved ? 'Not available for this computer' : undefined}
+            onClick={onInstall}>Install</button>}
+      </div>
+    </header>
+    <p className="extension-detail-desc">{entry.summary}</p>
+    <ExtensionScreenshotGallery
+      extensionId={entry.id}
+      registryId={listing.registryId}
+      name={entry.name}
+      expectedCount={entry.screenshots?.length ?? 0}
+    />
+    {permissions.length > 0 && <SettingsGroup title="Permissions" icon={Shield}>
+      {permissions.map((line) => <SettingsRow key={line.key} data-authority={line.key}
+        title={<span className={line.tone === 'danger' ? 'settings-status-bad extension-danger-line' : undefined}>
+          {line.tone === 'danger' && <AlertTriangle size={14} aria-hidden="true" />}{line.text}
+        </span>}
+        description={line.detail ? <span className="extension-line" title={line.detail}>{line.detail}</span> : undefined} />)}
+    </SettingsGroup>}
+  </div>
 }
