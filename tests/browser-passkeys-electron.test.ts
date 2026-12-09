@@ -9,9 +9,9 @@ import { expect, it } from 'vitest'
 /**
  * A page of the in-app browser, in real Chromium: Electron has no passkey window on Linux and macOS, so the page is
  * told that phone sign-in and passkey autofill are not available (and sites offer another way at once instead of a
- * request that waits minutes with nothing on screen). Its very first script, and its pop-ups, see the same. A page of a
- * session without the browser preload still gets Chromium's own answers, and capabilities the preload does not correct
- * stay Chromium's.
+ * request that waits minutes with nothing on screen). Its very first script, the frames inside it (a sign-in in an
+ * iframe, of the same site or another) and its pop-ups see the same. A page of a session without the browser preload
+ * still gets Chromium's own answers, and capabilities the preload does not correct stay Chromium's.
  */
 it('tells in-app browser pages that phone sign-in and passkey autofill are not available', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-browser-passkeys-'))
@@ -31,7 +31,8 @@ it('tells in-app browser pages that phone sign-in and passkey autofill are not a
     const evidence = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8'))
 
     expect(evidence.registered).toEqual(['mousse-browser-guest'])
-    for (const page of [evidence.corrected, evidence.popup]) {
+    expect(Object.keys(evidence.correctedFrames).sort()).toEqual(['/other-site-frame', '/same-site-frame'])
+    for (const page of [evidence.corrected, ...Object.values(evidence.correctedFrames) as typeof evidence.corrected[], evidence.popup]) {
       expect(page.early).toBe(false)
       expect(page.conditional).toBe(false)
       expect(page.capabilities).toMatchObject({
@@ -44,6 +45,7 @@ it('tells in-app browser pages that phone sign-in and passkey autofill are not a
     }
     // Chromium's own answers where the preload was not registered; the rest passes through unchanged.
     expect(evidence.plain.conditional).toBe(true)
+    expect(Object.values(evidence.plainFrames).map((frame) => (frame as { conditional: boolean }).conditional)).toEqual([true, true])
     const untouched = (capabilities: Record<string, boolean>) => Object.fromEntries(Object.entries(capabilities).filter(([name]) =>
       !['hybridTransport', 'conditionalGet', 'conditionalCreate', 'immediateGet', 'passkeyPlatformAuthenticator'].includes(name)))
     expect(untouched(evidence.corrected.capabilities)).toEqual(untouched(evidence.plain.capabilities))

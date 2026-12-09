@@ -5,12 +5,13 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 import { exitWithParent } from '../fullShellWindow.mjs'
-import { registerBrowserGuestPreload } from '../../../src/main/browser/browserGuestPreload'
+import { BROWSER_GUEST_FRAMES, registerBrowserGuestPreload } from '../../../src/main/browser/browserGuestPreload'
 
 /**
  * What a page of the in-app browser is told about passkeys, in real Chromium: a `<webview>` whose session gets the
- * browser preload in `will-attach-webview` as the app's window does, its pop-up, and a `<webview>` of a session
- * without it. Each page records what its own first script saw and what it sees once loaded.
+ * browser preload in `will-attach-webview` as the app's window does, the frames inside it (one of the same site, one
+ * of another), its pop-up, and a `<webview>` of a session without it. Each page records what its own first script saw
+ * and what it sees once loaded.
  */
 const directory = process.env.MOUSSE_BROWSER_PASSKEYS_DIRECTORY!
 app.setPath('userData', join(directory, 'electron-user-data'))
@@ -19,10 +20,14 @@ exitWithParent()
 app.on('window-all-closed', () => {})
 setTimeout(() => app.exit(1), 40000).unref()
 
-const PAGE = `<!doctype html><title>page</title><script>
+const FIRST_SCRIPT = `<script>
   // The page's first script: it must already see the corrected answers.
   window.early = PublicKeyCredential.isConditionalMediationAvailable()
-</script><body>page</body>`
+</script>`
+const page = (port: number) => `<!doctype html><title>page</title>${FIRST_SCRIPT}<body>page
+  <iframe src="http://localhost:${port}/same-site-frame"></iframe>
+  <iframe src="http://127.0.0.1:${port}/other-site-frame" allow="publickey-credentials-get *"></iframe>
+</body>`
 
 const READ = `(async () => ({
   early: await window.early,
@@ -31,14 +36,21 @@ const READ = `(async () => ({
   capabilities: await PublicKeyCredential.getClientCapabilities()
 }))()`
 
+/** What the page's frames see once loaded, by their address (a frame of another site is read in its own process). */
+async function frames(contents: WebContents): Promise<Record<string, unknown>> {
+  const seen: Record<string, unknown> = {}
+  for (const frame of contents.mainFrame.frames) seen[new URL(frame.url).pathname] = await frame.executeJavaScript(READ)
+  return seen
+}
+
 function loaded(contents: WebContents): Promise<void> {
   return new Promise((done) => (contents.isLoading() ? contents.once('did-finish-load', () => done()) : done()))
 }
 
 app.whenReady().then(async () => {
-  const server = createServer((_req, res) => {
+  const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html')
-    res.end(PAGE)
+    res.end(req.url?.endsWith('-frame') ? `<!doctype html>${FIRST_SCRIPT}<body>frame</body>` : page((server.address() as AddressInfo).port))
   })
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
   // localhost is a secure context, so the page has PublicKeyCredential.
@@ -53,10 +65,11 @@ app.whenReady().then(async () => {
       if (webPreferences.partition === corrected) registerBrowserGuestPreload(session.fromPartition(corrected), process.env.MOUSSE_BROWSER_PASSKEYS_PRELOAD!, 'linux')
       webPreferences.sandbox = true
       webPreferences.contextIsolation = true
+      Object.assign(webPreferences, BROWSER_GUEST_FRAMES)
     })
     host.webContents.on('did-attach-webview', (_event, guest) => {
       guests.set(guest.session === session.fromPartition(corrected) ? corrected : plain, guest)
-      guest.setWindowOpenHandler(() => ({ action: 'allow', overrideBrowserWindowOptions: { show: false, webPreferences: { session: guest.session, sandbox: true, contextIsolation: true } } }))
+      guest.setWindowOpenHandler(() => ({ action: 'allow', overrideBrowserWindowOptions: { show: false, webPreferences: { session: guest.session, sandbox: true, contextIsolation: true, ...BROWSER_GUEST_FRAMES } } }))
       if (guests.size === 2) done()
     })
   })
@@ -67,6 +80,7 @@ app.whenReady().then(async () => {
   for (const [name, guest] of guests) {
     await loaded(guest)
     evidence[name === corrected ? 'corrected' : 'plain'] = await guest.executeJavaScript(READ)
+    evidence[name === corrected ? 'correctedFrames' : 'plainFrames'] = await frames(guest)
   }
 
   const correctedGuest = guests.get(corrected)!

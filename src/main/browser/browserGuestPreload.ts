@@ -4,6 +4,12 @@ import { passkeysNeedHonestReport } from '../../shared/browser/passkeyCapabiliti
 
 const BROWSER_GUEST_PRELOAD_ID = 'mousse-browser-guest'
 
+/**
+ * Part of the web preferences of every in-app browser page and pop-up: the frames inside a page (a sign-in in an
+ * iframe) run the session's preloads too. A frame gets no Node either way, with `sandbox` on and `nodeIntegration` off.
+ */
+export const BROWSER_GUEST_FRAMES = { nodeIntegrationInSubFrames: true } as const
+
 /** Where the build writes the in-app browser's preload (`src/preload/browserGuest.ts`). */
 export function browserGuestPreloadPath(): string {
   return join(__dirname, '../preload/browserGuest.cjs')

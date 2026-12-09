@@ -41,7 +41,7 @@ import { refreshWindowChrome } from './windowsChrome'
 import { MAC_VIBRANCY, windowsBackgroundMaterial } from './windowMaterial'
 import { BrowserViewManager } from './browser/BrowserViewManager'
 import { AttachedBrowserHost } from './browser/AttachedBrowserHost'
-import { registerBrowserGuestPreload } from './browser/browserGuestPreload'
+import { BROWSER_GUEST_FRAMES, registerBrowserGuestPreload } from './browser/browserGuestPreload'
 import {
   browserCompatibleUserAgent,
   isAllowedBrowserPopupUrl,
@@ -98,7 +98,8 @@ function configureBrowserPopupPolicy(contents: WebContents, parent: BrowserWindo
           session: contents.session,
           nodeIntegration: false,
           contextIsolation: true,
-          sandbox: true
+          sandbox: true,
+          ...BROWSER_GUEST_FRAMES
         }
       }
     }
@@ -538,6 +539,7 @@ function startGuiApp(): void {
       webPreferences.nodeIntegration = false
       webPreferences.contextIsolation = true
       webPreferences.sandbox = true
+      Object.assign(webPreferences, BROWSER_GUEST_FRAMES)
       const guestSession = session.fromPartition(webPreferences.partition)
       // The app's own preload for browser pages, on the session: pages learn which passkey sign-ins can work here.
       registerBrowserGuestPreload(guestSession)
