@@ -181,7 +181,9 @@ export function claudeActivityStart(name: string, input: unknown, isRoot: boolea
   const isAgent = name === 'Agent' || name === 'Task'
   if (!args) return isAgent ? { kind: 'subagent' } : undefined
   switch (name) {
-    case 'Bash': {
+    // Claude Code's PowerShell tool (on Windows) takes its command the way Bash does.
+    case 'Bash':
+    case 'PowerShell': {
       const command = str(args.command)
       if (command !== undefined) return { kind: 'command', command }
       break
