@@ -68,25 +68,31 @@ function hasRecordedSize(path: string, record: VerifiedRecord): boolean {
 /**
  * An `agy` started before launches told it not to update itself (`AGY_NO_SELF_UPDATE`) may have written a newer
  * release over the verified one, keeping that as `<executable>.<n>.old`. The verified one goes back in place and the
- * replacement is removed (left as `<executable>.replaced` while it still runs). False when no kept file has the
- * recorded size, or the files cannot be moved.
+ * replacement is removed. A replacement that still runs cannot be removed on Windows: it waits as
+ * `<executable>.<id>.replaced`, a name of its own, and a later restore removes it. False when no kept file has the
+ * recorded size, or the files cannot be moved; whatever was in place then stays in place.
  */
 function restoreReplacedExecutable(dir: string, record: VerifiedRecord): boolean {
   const binary = join(dir, record.executable)
   const prefix = `${record.executable}.`
-  let kept: string | undefined
-  try {
-    kept = readdirSync(dir).find((name) => name.startsWith(prefix) && /^\d+\.old$/.test(name.slice(prefix.length)) && hasRecordedSize(join(dir, name), record))
-  } catch { return false }
+  let names: string[]
+  try { names = readdirSync(dir) } catch { return false }
+  for (const name of names) {
+    if (name.startsWith(prefix) && name.endsWith('.replaced')) try { rmSync(join(dir, name), { force: true }) } catch { /* still runs */ }
+  }
+  const kept = names.find((name) => name.startsWith(prefix) && /^\d+\.old$/.test(name.slice(prefix.length)) && hasRecordedSize(join(dir, name), record))
   if (!kept) return false
-  const replaced = `${binary}.replaced`
+  const parked = `${binary}.${randomUUID()}.replaced`
+  let moved = false
   try {
-    rmSync(replaced, { force: true })
-    if (existsSync(binary)) renameSync(binary, replaced)
+    if (existsSync(binary)) { renameSync(binary, parked); moved = true }
     renameSync(join(dir, kept), binary)
-  } catch { return false }
-  // A replacement that still runs (a turn started on it) cannot be removed on Windows; the next restore removes it.
-  try { rmSync(replaced, { force: true }) } catch { /* kept until then */ }
+  } catch {
+    // Another reader restored it first (the kept file is gone): what was in place goes back.
+    if (moved && !existsSync(binary)) try { renameSync(parked, binary) } catch { /* nothing more to try */ }
+    return hasRecordedSize(binary, record)
+  }
+  if (moved) try { rmSync(parked, { force: true }) } catch { /* still runs: a later restore removes it */ }
   return hasRecordedSize(binary, record)
 }
 

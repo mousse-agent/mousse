@@ -259,6 +259,17 @@ describe('installing the native CLI', () => {
     expect(readdirSync(join(one.binary, '..')).filter((name) => name.endsWith('.old') || name.endsWith('.replaced'))).toEqual([])
   })
 
+  it('restores again after a second self-update, past a replacement left from the first', async () => {
+    const home = newHome()
+    const one = await install(home, release, payload)
+    writeFileSync(`${one.binary}.0f3c.replaced`, 'a replacement that ran during the first restore')
+    writeFileSync(`${one.binary}.2.old`, payload)
+    writeFileSync(one.binary, Buffer.concat([payload, Buffer.from('yet another agy')]))
+    expect(activeNativeRuntime(home, target)).toEqual(one)
+    expect(readFileSync(one.binary)).toEqual(payload)
+    expect(readdirSync(join(one.binary, '..')).filter((name) => name.endsWith('.old') || name.endsWith('.replaced'))).toEqual([])
+  })
+
   it.each([
     ['nothing is kept', () => undefined],
     ['the kept file is not the verified size', (binary: string) => writeFileSync(`${binary}.1.old`, 'short')],
