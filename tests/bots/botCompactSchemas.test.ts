@@ -217,10 +217,11 @@ describe('advanced forms on a compact turn', () => {
 })
 
 describe('the full profile', () => {
-  // The default branch's at d65d3f656, platform-neutral (`platformNeutralDigest`): the full profile declares exactly what it did.
+  // The default branch's at 195f35b21 (#2935 reworded thread_create's kinds), platform-neutral (`platformNeutralDigest`):
+  // the full profile declares exactly what it did.
   const GOLDEN = {
-    starter: 'ab88288fd794ccb0ff938e7659ab4d6a4029d4d2ddbe5120de5c00d47e070d04',
-    wide: '264ede6096d1332fff4e013630d316005f63332cd044dd01843100aeb2aa5309'
+    starter: 'c95bec71246364125abcd1ec1b0ff81d061d3b37fd6ac9b00a4b892c07054e71',
+    wide: '8ca5a888d0c2cc9bfcfbd3a6cdc09966fdcffff70c5359877b3e0185a7521135'
   }
   it.each([false, true])('declares exactly what it did (wide powers: %s)', async (wide) => {
     const w = await world({ wide })

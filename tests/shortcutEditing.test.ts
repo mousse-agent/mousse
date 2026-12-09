@@ -194,7 +194,7 @@ describe('the list', () => {
     const rows = (category: string) => groups.find((group) => group.category === category)!.rows.map((row) => row.command.id)
     expect(rows('Go').slice(0, 3)).toEqual(['palette.open', 'thread.back', 'thread.forward'])
     expect(rows('Composer')).toEqual(['composer.focus', 'composer.dictate', 'composer.steer', 'composer.switchSendMode', 'run.stop', 'approval.allow', 'approval.deny'])
-    expect(rows('Threads')).toHaveLength(10)
+    expect(rows('Threads')).toHaveLength(11)
   })
 
   it('keeps who runs on a shared chord: the table order, not the listing order, decides', () => {
