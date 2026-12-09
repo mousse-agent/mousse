@@ -855,6 +855,64 @@ describe('remote composer methods on a real profile', () => {
     expect(stopped).toEqual(['busy'])
   })
 
+  it('a late Stop of a remote run that has ended leaves a turn started since, and still stops an idle thread\'s work', async () => {
+    const stopped: string[] = []
+    let active = false
+    const backend: RemoteBackendPort = {
+      ...idleBackend,
+      run: (_threadId, _content, control) => new Promise((resolve) => control.signal.addEventListener('abort', () => resolve({ text: '', silent: true, aborted: true }), { once: true })),
+      stop: async (threadId) => { stopped.push(threadId); return { ok: true } },
+      isActive: () => active
+    }
+    const api = new RemoteApi(backend, clock)
+    resources.push(() => api.close())
+    const runContext = context()
+    const entry = api.methods().find((row) => row.method === 'orchestrator.send')!
+    const pending = Promise.resolve(entry.handle({ threadId: 'thread-4', content: 'work' }, runContext)).catch((error: unknown) => error)
+    expect(await call(api, 'orchestrator.abort', { threadId: 'thread-4', run: runContext.id })).toEqual({ ok: true })
+    await pending
+    // A turn started since (the desktop user's): the same Stop again ends nothing.
+    active = true
+    expect(await call(api, 'orchestrator.abort', { threadId: 'thread-4', run: runContext.id })).toEqual({ ok: false })
+    expect(stopped).toEqual(['thread-4'])
+    // A Stop with a run id of its own is a Stop of the thread, whoever runs it.
+    expect(await call(api, 'orchestrator.abort', { threadId: 'thread-4', run: newId('rpc') })).toEqual({ ok: true })
+    // With nothing running, the late Stop still stops what the thread left going.
+    active = false
+    expect(await call(api, 'orchestrator.abort', { threadId: 'thread-4', run: runContext.id })).toEqual({ ok: true })
+    expect(stopped).toEqual(['thread-4', 'thread-4', 'thread-4'])
+  })
+
+  it('a profile backend says a thread is active while any turn of it is live', async () => {
+    const { mms } = await profile()
+    const backend = new MmsRemoteBackend(mms)
+    const thread = mms.threads.createThread('Active')
+    expect(backend.isActive(thread.id)).toBe(false)
+    const turn = vi.spyOn(mms.orchestrator, 'isTurnActive').mockReturnValue(true)
+    expect(backend.isActive(thread.id)).toBe(true)
+    turn.mockRestore()
+  })
+
+  it('a thread whose turn is admitted or claimed but not running yet is active too', async () => {
+    const { mms } = await profile()
+    const backend = new MmsRemoteBackend(mms)
+    const admitted = mms.threads.createThread('Admitted')
+    expect(backend.isActive(admitted.id)).toBe(false)
+    // Admission, queue promotion and workspace setup happen before the run is marked starting.
+    mms.orchestrator.getOrCreateSession(admitted.id).turnAdmitted = true
+    expect(backend.isActive(admitted.id)).toBe(true)
+    mms.orchestrator.getOrCreateSession(admitted.id).turnAdmitted = false
+
+    const claimed = mms.threads.createThread('Claimed')
+    const sent = await mms.runEngine.dispatch({ kind: 'send', threadId: claimed.id, clientRequestId: 'send-claimed', source: 'gui' })
+    if (sent.status !== 'accepted') throw new Error('send rejected')
+    mms.runEngine.outbox.enqueue({ threadId: claimed.id, runId: sent.runId, kind: 'turn.start', payload: { threadId: claimed.id, runId: sent.runId } })
+    expect(backend.isActive(claimed.id)).toBe(false)
+    expect(mms.runEngine.outbox.claimNext(mms.runEngine.leaseOwner, new Date().toISOString(), { lanes: ['turn'] })).not.toBeNull()
+    expect(mms.runEngine.getRun(sent.runId)!.status).toBe('queued')
+    expect(backend.isActive(claimed.id)).toBe(true)
+  })
+
   it('a remote Stop reaches only the threads of this profile', async () => {
     const { mms } = await profile()
     const backend = new MmsRemoteBackend(mms)

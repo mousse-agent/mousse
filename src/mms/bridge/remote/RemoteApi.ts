@@ -52,6 +52,8 @@ export interface RemoteBackendPort {
   steerRefusal?(threadId: string, caller: NodeId): string | undefined
   /** A remote Stop stops the thread and every subagent below it, whoever runs its turn (the run's own signal ends only the turn it carries). */
   stop?(threadId: string): Promise<unknown>
+  /** Whether the thread has a turn running that is not a remote run (the desktop's, the CLI's, a channel's, a schedule's). */
+  isActive?(threadId: string): boolean
 }
 
 /** Messages in a phone's page of older messages when it does not say. */
@@ -103,8 +105,12 @@ interface OwnedRun {
   pending: Array<{ text: string; spoken?: true }>
   bytes: number
 }
+/** How many ended remote runs are remembered, so a late Stop naming one never ends later work (oldest go first). */
+const ENDED_RUNS_KEPT = 512
 export class RemoteApi {
   private runs = new Map<RpcId, OwnedRun>()
+  /** Remote runs that have ended, by their send's id: the thread each ran on. Memory only. */
+  private ended = new Map<RpcId, string>()
   /** Images staged chunk by chunk, keyed by caller node and upload id; memory only. */
   private uploads = new Map<string, StagedUpload>()
   private sweepTimer: { cancel(): void } | undefined
@@ -284,6 +290,8 @@ export class RemoteApi {
         timer.cancel()
         context.signal.removeEventListener('abort', stop)
         this.runs.delete(context.id)
+        this.ended.set(context.id, threadId)
+        if (this.ended.size > ENDED_RUNS_KEPT) this.ended.delete(this.ended.keys().next().value!)
       }
     }
     if (method === 'orchestrator.abort') {
@@ -298,6 +306,9 @@ export class RemoteApi {
       const own = run !== undefined && run.caller === context.caller.node && run.user === context.caller.user
       // The caller's own remote turn ends with its signal.
       if (own) run.abort.abort()
+      // A late Stop of a remote run that has ended (sent before it ended, or again after) leaves a turn started since; with
+      // none running it still stops what the thread left going (an idle parent's subagents).
+      else if (!run && this.ended.get(params.run as RpcId) === threadId && this.backend.isActive?.(threadId)) return { ok: false }
       const stopped = (await this.backend.stop?.(threadId)) as { ok?: boolean } | undefined
       return { ok: own || stopped?.ok === true }
     }
