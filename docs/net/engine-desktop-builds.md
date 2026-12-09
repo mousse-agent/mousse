@@ -100,18 +100,19 @@ the switch turns off and reads "Networking helper doesn't match this app".
 
 Mousse Plus over the engine (Phase 4) is off by default and stays on the old networking; `MOUSSE_NET_ENGINE_PLUS=1` turns it on.
 
-Direct QUIC (Phase 7, engine v1.4.1) is on: the service starts the helper with `MOUSSE_NET_QUIC=1`, so a session that
-starts through a relay can move to a UDP path punched through both routers, and the device's row then reads "over
-Direct QUIC". It stays wire minor 4, so older peers keep working on the relay. It punches between the owner's own
-devices only, and over the local network too, whatever Settings → Reach says about LAN: Reach decides only what TCP
-listens on. The kill switch is `MOUSSE_NET_QUIC=0` in the environment of the Mousse service, which starts the helper
-(not only a window's: a window may attach to a service already running, or one a login entry started with its own
-environment). It applies from the service's next start: the helper then gets no other `MOUSSE_NET_QUIC_*` variable
-and opens no UDP socket, which `ss -lunp` (Linux), `lsof -nP -iUDP` (macOS) or `netstat -ano -p udp` (Windows) shows
-for `mousse-helper`. Punching
-from mobile data needs a relay that offers relay version 2 with UDP observation (`mousse-relay run --udp-port`). A
-helper built before v1.4.1 refuses to start with `MOUSSE_NET_QUIC` set, so a source checkout rebuilds its helper
-(`node scripts/build-net-helper.mjs`) after this engine bump.
+Direct QUIC (Phase 7) is on: from engine v1.4.2 the helper runs it by default, and the service starts the helper with
+no `MOUSSE_NET_QUIC`. A session that starts through a relay can then move to a UDP path punched through both routers,
+over IPv4 or IPv6, and the device's row then reads "over Direct QUIC". It stays wire minor 4, so older peers keep
+working on the relay. It punches between the owner's own devices only, and over the local network too, whatever
+Settings → Reach says about LAN: Reach decides only what TCP listens on. The kill switch is `MOUSSE_NET_QUIC=0` in the
+environment of the Mousse service, which starts the helper (not only a window's: a window may attach to a service
+already running, or one a login entry started with its own environment). It applies from the service's next start:
+the helper then gets no other `MOUSSE_NET_QUIC_*` variable and opens no UDP socket, which `ss -lunp` (Linux),
+`lsof -nP -iUDP` (macOS) or `netstat -ano -p udp` (Windows) shows for `mousse-helper`. Punching from mobile data
+needs a relay that offers relay version 2 with UDP observation, which `mousse-relay` from v1.4.2 runs by default on
+the UDP port with its TCP port's number. A source checkout rebuilds its helper (`node scripts/build-net-helper.mjs`)
+after this engine bump: a v1.4.1 helper leaves Direct QUIC off without `MOUSSE_NET_QUIC=1`, and one built before
+v1.4.1 refuses to start with the kill switch set.
 
 ## Native phones
 

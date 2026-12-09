@@ -1,6 +1,6 @@
 /**
- * Direct QUIC is on: the network helper starts with `MOUSSE_NET_QUIC=1` (wire minor 4, so older peers keep working).
- * The hidden kill switch is `MOUSSE_NET_QUIC=0` in the app's environment: the helper then gets no
+ * Direct QUIC is on: the network helper (engine v1.4.2) runs it by default, so it starts with no `MOUSSE_NET_QUIC`
+ * (wire minor 4, so older peers keep working). The hidden kill switch is `MOUSSE_NET_QUIC=0` in the app's environment: the helper then gets no
  * `MOUSSE_NET_QUIC_*` variable either, and opens no UDP socket. A punched path the helper reports
  * (`conn.up.route.kind` `quic`) reads as Direct QUIC on the device's row.
  */
@@ -21,11 +21,12 @@ const quic = (env: NodeJS.ProcessEnv) =>
     .map((name) => `${name}=${env[name]}`)
 
 describe("the helper's environment", () => {
-  it('turns Direct QUIC on by default, keeping any QUIC tuning set for the app', () => {
-    expect(quic(helperEnv({ PATH: '/bin' }))).toEqual(['MOUSSE_NET_QUIC=1'])
-    expect(quic(helperEnv({ MOUSSE_NET_QUIC: '1', MOUSSE_NET_QUIC_LAN: '0' }))).toEqual(['MOUSSE_NET_QUIC=1', 'MOUSSE_NET_QUIC_LAN=0'])
-    // Anything but 0 is not the kill switch.
-    expect(quic(helperEnv({ MOUSSE_NET_QUIC: '' }))).toEqual(['MOUSSE_NET_QUIC=1'])
+  it('leaves Direct QUIC on, the helper\'s default, keeping any QUIC tuning set for the app', () => {
+    expect(quic(helperEnv({ PATH: '/bin' }))).toEqual([])
+    expect(quic(helperEnv({ MOUSSE_NET_QUIC: '1', MOUSSE_NET_QUIC_LAN: '0' }))).toEqual(['MOUSSE_NET_QUIC_LAN=0'])
+    // Anything but 0 is not the kill switch, and never reaches the helper.
+    expect(quic(helperEnv({ MOUSSE_NET_QUIC: '' }))).toEqual([])
+    expect(quic(helperEnv({ MOUSSE_NET_QUIC: 'yes' }))).toEqual([])
     expect(helperEnv({ PATH: '/bin' }).PATH).toBe('/bin')
   })
 
@@ -68,9 +69,9 @@ describe.skipIf(process.platform === 'win32')('a started helper', () => {
   const service = () =>
     new NetEngineService({ profileDir: folder, profileId: 'p1', net: { onSetAside: () => undefined } as never, bridge: () => undefined })
 
-  it('the service starts the helper with Direct QUIC on', async () => {
-    expect(await said(launchHelper(fake, join(folder, 'state'), true))).toBe('quic:MOUSSE_NET_QUIC=1')
-    expect(await said(await service().launchBuilt())).toBe('quic:MOUSSE_NET_QUIC=1')
+  it('the service starts the helper with Direct QUIC left on (no QUIC variable)', async () => {
+    expect(await said(launchHelper(fake, join(folder, 'state'), true))).toBe('quic:')
+    expect(await said(await service().launchBuilt())).toBe('quic:')
     await expect(initEndpoint(fake, join(folder, 'state'), 'p', true)).resolves.toBeUndefined()
   })
 
