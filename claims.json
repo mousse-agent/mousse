@@ -16,25 +16,6 @@
       "expiresAt": "2026-12-09T00:38:39.483Z"
     },
     {
-      "task": "feat/provider-image-delivery",
-      "session": "animatrix-k-4c98df",
-      "machine": "animatrix-k",
-      "branch": "feat/provider-image-delivery",
-      "paths": [
-        "src/mms/pictures/pictureCodec.ts",
-        "src/mms/harness/imageDelivery.ts",
-        "src/mms/harness/gateway.ts",
-        "src/mms/harness/adapter.ts",
-        "src/mms/harness/pi/engine.ts",
-        "src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService.ts",
-        "src/mms/harness/vendors/codex/CodexProviderService.ts",
-        "src/mms/harness/acp/session.ts",
-        "src/mms/harness/cursor/session.ts"
-      ],
-      "claimedAt": "2026-12-09T05:54:42.023Z",
-      "expiresAt": "2026-12-09T07:54:42.023Z"
-    },
-    {
       "task": "fix-question-awaiting-input",
       "session": "animatrix-k-9ae6de",
       "machine": "animatrix-k",
