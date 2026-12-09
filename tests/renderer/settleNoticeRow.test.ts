@@ -74,7 +74,7 @@ describe('a settle notice in the sender\'s chat', () => {
     expect(openLinkedThread).toHaveBeenCalledWith('t3')
   })
 
-  it('shows each thread once per turn, with its latest report and a count, as one block of rows with the thread\'s logo', () => {
+  it('shows each thread once per turn, with its latest report and how many times it said that, as one block of rows with the thread\'s logo', () => {
     useAppStore.setState({
       threads: [
         { id: 't2', name: 'Fix build', projectId: 'p1', createdAt: at(0), updatedAt: at(0), modelOverride: { llmProvider: 'codex', model: 'gpt' } },
@@ -97,7 +97,8 @@ describe('a settle notice in the sender\'s chat', () => {
     expect(blocks).toHaveLength(1)
     const rows = [...blocks[0]!.querySelectorAll<HTMLElement>('.subagent-notice-row')]
     const line = (row: HTMLElement) => [row.querySelector('.thread-chip-title')!.textContent, ...[...row.querySelectorAll('.subagent-notice-detail')].map((el) => el.textContent)].join(' ')
-    expect(rows.map(line)).toEqual(['Release notes is waiting for a person', 'Fix build finished ×3'])
+    // The failure in between is not counted as a finish.
+    expect(rows.map(line)).toEqual(['Release notes is waiting for a person', 'Fix build finished ×2'])
     // The thread that runs on a picked model leads with that provider's logo; one on the default agent keeps the link icon.
     expect(rows[1]!.querySelector('.thread-chip-icon .threads-sidebar-model-icon')).not.toBeNull()
     expect(rows[0]!.querySelector('.thread-chip-icon .threads-sidebar-model-icon')).toBeNull()

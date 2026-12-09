@@ -64,8 +64,8 @@ import { BackgroundNotice, SettleNotice, SubagentNotice, WakeNoticeGroup } from 
 import { SteerGroup } from "./steer-group";
 import { isRunningSubagent } from "../../../../shared/subagents";
 import { useSubagentCards } from "./tools/subagent-cards-context";
-import { collapseMonitorRepeats, collapseThreadRepeats, isMonitorOnlyNotice, noticeItemThread, readSubagentNotice } from "../../adapters/subagentNotice";
-import { readSettleNoticeMeta, type ShownSettleItem } from "../../adapters/settleNotice";
+import { collapseMonitorRepeats, collapseThreadRepeats, isMonitorOnlyNotice, noticeItemThread, noticeOutcome, readSubagentNotice } from "../../adapters/subagentNotice";
+import { readSettleNoticeMeta, settleNoticeOutcome, type ShownSettleItem } from "../../adapters/settleNotice";
 import { collapseBackgroundRepeats, readBackgroundNotice } from "../../adapters/nativeSubagents";
 import { openThread } from "../../../lib/openThread";
 import { normalizeAssistantToolParts } from "./utils/tool-part-normalizer";
@@ -2943,8 +2943,8 @@ const TurnRow = memo(function TurnRow({
           const keptNotices = collapseThreadRepeats(collapsedNotices.map((notice) => notice && notice.filter((item) =>
             item.event === "note" || item.event === "monitor" || item.event === "wake" ? true
               : item.delegationId ? !cardedSubagents.has(item.delegationId) : !cardedThreads.has(item.childThreadId),
-          )), noticeItemThread);
-          const keptSettled = collapseThreadRepeats<ShownSettleItem>(replyMessages.map((msg) => readSettleNoticeMeta(msg)), (item) => item.threadId);
+          )), noticeItemThread, (item) => noticeOutcome(item).verb);
+          const keptSettled = collapseThreadRepeats<ShownSettleItem>(replyMessages.map((msg) => readSettleNoticeMeta(msg)), (item) => item.threadId, (item) => settleNoticeOutcome(item).verb);
           const turnMsgs = settleEarlierThoughts(replyMessages.flatMap((msg, msgIndex) => {
             const background = collapsedBackground[msgIndex];
             if (background) {
