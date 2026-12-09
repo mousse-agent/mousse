@@ -7,7 +7,7 @@
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotTag } from '../../src/renderer/components/bots/BotTag'
 import { tagDeliveryMark } from '../../src/renderer/components/bots/botChatShape'
 import { botChipTokenFor, chipTypedBotNames, expandBotChips, findBotChips, tagTypedBots, type BotChipEntry, type BotChipRegistry, type TaggableBot } from '../../src/renderer/lib/composerBotChips'
@@ -108,5 +108,27 @@ describe('delivery, on the owner\'s message', () => {
 
   it.each(['refused', 'expired'] as const)('%s shows a quiet "Not delivered"', (state) => {
     expect(tagDeliveryMark({ state, name: 'Loki', computer: 'animatrix-k' })?.text).toBe('Not delivered')
+  })
+})
+
+describe('the @ list after the window reconnects', () => {
+  it('is read again even when the first read failed while disconnected', async () => {
+    const { fakeBots, installPreload, summary } = await import('./fakeBotsClient')
+    const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
+    const fake = fakeBots({ bots: [summary('orthivo')] })
+    installPreload(fake)
+    let up = false
+    const view = { bots: [{ id: LOKI_ID, name: 'Loki', computer: 'animatrix-k' }], sent: [] }
+    const client = { ...fake.client, reach: async () => { if (!up) throw new Error('disconnected'); return view } }
+    setBotsClient(client)
+    useBotsStore.getState().activate('p1')
+    // Both first reads fail: no chat and no list are kept.
+    await useBotsStore.getState().loadChat('orthivo').catch(() => undefined)
+    await useBotsStore.getState().loadReach('orthivo')
+    expect(useBotsStore.getState().reach.orthivo).toBeUndefined()
+    up = true
+    fake.emit.reread()
+    await vi.waitFor(() => expect(useBotsStore.getState().reach.orthivo?.bots).toEqual(view.bots))
+    setBotsClient(null)
   })
 })
