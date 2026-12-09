@@ -16,6 +16,23 @@
       "expiresAt": "2026-12-09T00:38:39.483Z"
     },
     {
+      "task": "fix-full-suite-on-master",
+      "session": "animatrix-k-e0319d",
+      "machine": "animatrix-k",
+      "branch": "fix-full-suite-on-master",
+      "paths": [
+        "tests/test-lanes.json",
+        "tests/electronFixturesWithoutGpu.test.ts",
+        "tests/contractVersions.test.ts",
+        "src/shared/privacy/outbound.ts",
+        "src/mms/harness/pi/extension/rehydrate.ts",
+        "tests/renderer",
+        "tests/known-failures.json"
+      ],
+      "claimedAt": "2026-12-09T08:38:30.933Z",
+      "expiresAt": "2026-12-09T10:38:30.933Z"
+    },
+    {
       "task": "issue-888-regenerate-title-command",
       "session": "animatrix-k-93bf96",
       "machine": "animatrix-k",
