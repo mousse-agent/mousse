@@ -37,6 +37,10 @@ describe('thread activity ownership', () => {
     expect(deriveThreadActivity('waiting', running)).toBe('waiting')
     // A question wins over background work.
     expect(deriveThreadActivity('awaiting_input', running, true)).toBe('awaiting_input')
+    // A pending blocking question also wins over active processing/waiting updates, but not terminal states.
+    expect(deriveThreadActivity('processing', running, false, false, true)).toBe('awaiting_input')
+    expect(deriveThreadActivity('waiting', running, false, false, true)).toBe('awaiting_input')
+    expect(deriveThreadActivity('idle', [], false, false, true)).toBe('idle')
   })
 
   it('derives waiting after the turn while delegated tasks run', () => {

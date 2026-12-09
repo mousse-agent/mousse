@@ -1153,8 +1153,10 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     for (const thread of listed) {
       const activity = rolledUp[thread.id] ?? threadActivity[thread.id]
       const shown = activity === 'awaiting_input' && supervisedWaits.has(thread.id) ? 'processing' : activity
-      const held = thread.id === heldRenameId || thread.id === heldOpenId
-      const atWork = held ? lastWorkingIds.current.has(thread.id) : threadAttention(shown) === 'working'
+      const attention = threadAttention(shown)
+      const needsInput = attention === 'needs-me' || Boolean(thread.archiveKept)
+      const held = thread.id === heldRenameId || (thread.id === heldOpenId && !needsInput)
+      const atWork = held ? lastWorkingIds.current.has(thread.id) : !needsInput && attention === 'working'
       ;(atWork ? working : idle).push(thread)
     }
     return { feedRows: withUnsentChats(idle, unsentChats), workingRows: working }

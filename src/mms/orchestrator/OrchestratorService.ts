@@ -3038,26 +3038,41 @@ export class OrchestratorService extends EventEmitter {
   private queueHoldClock: () => number = () => Date.now()
 
   /** The turn state a thread was in when it asked the person something (`setAwaitingInput`, `inputAnswered`). */
-  private readonly phaseBeforeInput = new Map<string, TurnState>()
+  private readonly phaseBeforeInput = new Map<string, { state: TurnState; blockedOnWait?: boolean }>()
 
   /** `blockedOnWait`: every running tool call only waits, so the thread shows Waiting. */
 
-  private setTurnPhase(threadId: string, phase: TurnPhase, patch?: Partial<Pick<TurnState, 'turnId' | 'activeMessageId' | 'error' | 'errorDescriptor' | 'pause' | 'step' | 'uncertain' | 'opensTurn'>> & { blockedOnWait?: boolean }): void {
+  private setTurnPhase(
+    threadId: string,
+    phase: TurnPhase,
+    patch?: Partial<Pick<TurnState, 'turnId' | 'activeMessageId' | 'error' | 'errorDescriptor' | 'pause' | 'step' | 'uncertain' | 'opensTurn'>> & {
+      blockedOnWait?: boolean
+      leaveInput?: boolean
+    }
+  ): void {
     // A stopped turn that is still ending already shows stopped (`showStopped`): what its provider sent before it let go
     // (a last delta, a tool event, a question) does not make the thread look busy again.
     if (this.isStopping(threadId) && isTurnStoppable({ phase, turnId: 'any' })) return
     const now = new Date().toISOString()
     const existing = this.turnStates.get(threadId)
+    // While waiting on the person, active stream events from the same turn (or while a blocking question is open)
+    // must not overwrite awaiting_input back to Working; keep the latest active state so `inputAnswered` restores it.
+    const holdAwaitingInput =
+      !patch?.leaveInput &&
+      existing?.phase === 'awaiting_input' &&
+      isTurnActivePhase(phase) &&
+      (patch?.turnId === undefined || patch.turnId === existing.turnId || this.questions.listPendingForThread(threadId).length > 0)
+    const base = holdAwaitingInput ? (this.phaseBeforeInput.get(threadId)?.state ?? existing) : existing
     const state: TurnState = {
       threadId,
-      turnId: patch?.turnId !== undefined ? patch.turnId : (existing?.turnId ?? null),
+      turnId: patch?.turnId !== undefined ? patch.turnId : (base?.turnId ?? null),
       phase,
       updatedAt: now,
-      ...(existing?.startedAt ? { startedAt: existing.startedAt } : phase !== 'idle' ? { startedAt: now } : {}),
-      ...(patch?.activeMessageId !== undefined ? { activeMessageId: patch.activeMessageId } : existing?.activeMessageId ? { activeMessageId: existing.activeMessageId } : {}),
-      ...(patch?.error ? { error: patch.error } : existing?.error && phase === 'failed' ? { error: existing.error } : {}),
+      ...(base?.startedAt ? { startedAt: base.startedAt } : phase !== 'idle' ? { startedAt: now } : {}),
+      ...(patch?.activeMessageId !== undefined ? { activeMessageId: patch.activeMessageId } : base?.activeMessageId ? { activeMessageId: base.activeMessageId } : {}),
+      ...(patch?.error ? { error: patch.error } : base?.error && phase === 'failed' ? { error: base.error } : {}),
     } as TurnState
-    if (patch?.turnId !== undefined && patch.turnId !== existing?.turnId) state.startedAt = now
+    if (patch?.turnId !== undefined && patch.turnId !== base?.turnId) state.startedAt = now
     if (phase !== 'streaming' && phase !== 'tool_running') delete state.activeMessageId
     if (phase === 'idle') { state.turnId = null; delete state.startedAt }
     if (phase !== 'failed') { delete state.error; delete state.errorDescriptor }
@@ -3070,15 +3085,30 @@ export class OrchestratorService extends EventEmitter {
     // A step is only part of the phase it was given with (`setTurnStep`).
     if (patch?.step && isTurnActivePhase(phase)) state.step = patch.step
     // A held steer stays shown through the turn's phases (a tool ends, the model writes) until its hold changes.
-    if (existing?.heldSteer && isTurnActivePhase(phase) && state.turnId === existing.turnId) state.heldSteer = existing.heldSteer
+    if (base?.heldSteer && isTurnActivePhase(phase) && state.turnId === base.turnId) state.heldSteer = base.heldSteer
     // Whether this run opens a new transcript turn stays attached to the run across its active phases.
-    if (isTurnActivePhase(phase) && (patch?.opensTurn || (existing?.opensTurn && state.turnId === existing.turnId))) {
+    if (isTurnActivePhase(phase) && (patch?.opensTurn || (base?.opensTurn && state.turnId === base.turnId))) {
       state.opensTurn = true
     }
     // A chain's held messages wait for the person whatever the thread's own turn does (`showChainHold`).
     if (existing?.chainHold) state.chainHold = existing.chainHold
-    if ((phase === 'queued' || phase === 'thinking') && !existing?.startedAt) state.startedAt = now
-    if (phase !== 'idle' && !state.startedAt) state.startedAt = existing?.startedAt ?? now
+    if ((phase === 'queued' || phase === 'thinking') && !base?.startedAt) state.startedAt = now
+    if (phase !== 'idle' && !state.startedAt) state.startedAt = base?.startedAt ?? now
+    if (holdAwaitingInput) {
+      this.phaseBeforeInput.set(threadId, { state, ...(patch?.blockedOnWait !== undefined ? { blockedOnWait: patch.blockedOnWait } : {}) })
+      // If a newer turn started while awaiting a pending question, bind the held awaiting_input state to it so Stop,
+      // heartbeats and `inputAnswered` follow the live turn.
+      if (state.turnId && state.turnId !== existing.turnId) {
+        const bound: TurnState = { ...existing, turnId: state.turnId, startedAt: state.startedAt ?? existing.startedAt, updatedAt: now }
+        this.turnStates.set(threadId, bound)
+        this.emit('turn-state', bound)
+      }
+      if (HEARTBEAT_TURN_PHASES.has(phase)) this.heartbeatRun(state.turnId ?? existing.turnId)
+      return
+    }
+    if (phase !== 'awaiting_input') {
+      this.phaseBeforeInput.delete(threadId)
+    }
     this.turnStates.set(threadId, state)
     if (HEARTBEAT_TURN_PHASES.has(phase)) this.heartbeatRun(state.turnId)
     else if (existing?.turnId) this.runHeartbeats.delete(existing.turnId)
@@ -3124,6 +3154,8 @@ export class OrchestratorService extends EventEmitter {
     this.setupSteps.delete(threadId)
     const current = this.turnStates.get(threadId)
     if (abandoned && current?.phase === 'queued' && current.turnId === entry.turnId && current.step?.kind === 'preparing') this.setTurnPhase(threadId, 'idle')
+    const saved = this.phaseBeforeInput.get(threadId)?.state
+    if (abandoned && saved?.phase === 'queued' && saved.turnId === entry.turnId && saved.step?.kind === 'preparing') this.phaseBeforeInput.delete(threadId)
   }
 
   /**
@@ -3221,7 +3253,7 @@ export class OrchestratorService extends EventEmitter {
 
   setAwaitingInput(threadId: string): void {
     const existing = this.turnStates.get(threadId)
-    if (existing && existing.phase !== 'awaiting_input') this.phaseBeforeInput.set(threadId, existing)
+    if (existing && existing.phase !== 'awaiting_input') this.phaseBeforeInput.set(threadId, { state: existing })
     this.setTurnPhase(threadId, 'awaiting_input')
   }
 
@@ -3235,14 +3267,18 @@ export class OrchestratorService extends EventEmitter {
    * A finished turn comes back quiet, not Done: the person has just been in the thread.
    */
   inputAnswered(threadId: string): void {
-    const before = this.phaseBeforeInput.get(threadId)
+    const saved = this.phaseBeforeInput.get(threadId)
+    const before = saved?.state
+    const blockedOnWait = saved?.blockedOnWait
     this.phaseBeforeInput.delete(threadId)
     const existing = this.turnStates.get(threadId)
     if (existing?.phase !== 'awaiting_input') return
+    const session = this.sessions.get(threadId)
+    const admittedRun = Boolean(session?.turnAdmitted && session.admissionRunId && existing.turnId === session.admissionRunId)
     // Asked from a phase that was not a running turn's (a turn's end can leave its session's turn set a moment longer).
     const askedInTurn = !before || isTurnActivePhase(before.phase)
-    if (!askedInTurn || !existing.turnId || !this.sessions.get(threadId)?.activeTurn) {
-      if (!before || before.phase === 'completed' || before.phase === 'idle') {
+    if (!askedInTurn || !existing.turnId || (!session?.activeTurn && !admittedRun)) {
+      if (!before || before.phase === 'completed' || before.phase === 'idle' || isTurnActivePhase(before.phase)) {
         this.setTurnPhase(threadId, 'idle')
         return
       }
@@ -3260,7 +3296,14 @@ export class OrchestratorService extends EventEmitter {
       return
     }
     const same = before && isTurnActivePhase(before.phase) && before.turnId === existing.turnId
-    this.setTurnPhase(threadId, same ? before.phase : 'thinking', same && before.activeMessageId ? { activeMessageId: before.activeMessageId } : undefined)
+    this.setTurnPhase(threadId, same ? before.phase : (admittedRun ? 'queued' : 'thinking'), {
+      leaveInput: true,
+      ...(same && before.turnId ? { turnId: before.turnId } : {}),
+      ...(same && before.activeMessageId ? { activeMessageId: before.activeMessageId } : {}),
+      ...(same && blockedOnWait ? { blockedOnWait: true } : {}),
+      ...(same && before.opensTurn ? { opensTurn: true } : {}),
+      ...(same && before.step ? { step: before.step } : {})
+    })
   }
 
   private get session(): ThreadSession {
@@ -13378,6 +13421,8 @@ export class OrchestratorService extends EventEmitter {
     session.admissionRunId = undefined
     const state = this.turnStates.get(session.threadId)
     if (runId && state?.phase === 'queued' && state.turnId === runId) this.setTurnPhase(session.threadId, 'idle')
+    const saved = this.phaseBeforeInput.get(session.threadId)?.state
+    if (runId && saved?.phase === 'queued' && saved.turnId === runId) this.phaseBeforeInput.delete(session.threadId)
 
     if (this.threadStore && session.threadId !== '__unbound__' && (runId || legacyIds.length)) {
       try {

@@ -183,6 +183,35 @@ describe('Group by status', () => {
     expect(workingToggle().textContent).toBe('Working · 4')
   })
 
+  it('moves an open working thread out of Working when it asks for input while a filter hides Needs me', async () => {
+    await show({ byStatus: true })
+    // Open a thread that is already in Working, with a project filter active so Needs me is hidden.
+    act(() => {
+      useThreadFilterStore.setState({ projectId: 'p1' })
+      useAppStore.setState({ activeThreadId: 'build' })
+    })
+    expect(workingToggle().textContent).toBe('Working · 3')
+    act(() => useAppStore.setState({ threadActivity: { ...activity, build: 'awaiting_input' } }))
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    expect(titles(feedList())).toContain('Build')
+    expect(workingToggle().textContent).toBe('Working · 2')
+  })
+
+  it('moves an open archiveKept thread out of Working while a filter hides Needs me', async () => {
+    const kept = thread('watch', 'Watch', { archiveKept: { at, blockers: [{ kind: 'command', label: 'npm test' }] } })
+    await show({ byStatus: true })
+    act(() => {
+      useThreadFilterStore.setState({ projectId: 'p1' })
+      useAppStore.setState({ activeThreadId: 'watch' })
+    })
+    expect(workingToggle().textContent).toBe('Working · 3')
+    act(() => {
+      useAppStore.setState({ threads: threads.map((entry) => (entry.id === 'watch' ? kept : entry)) })
+    })
+    expect(titles(feedList())).toContain('Watch')
+    expect(workingToggle().textContent).toBe('Working · 2')
+  })
+
   it('shows no Working section when nothing works, and lists every thread as before while it is off', async () => {
     await show({ byStatus: true, activity: { fix: 'completed' } })
     expect(working()).toBeNull()

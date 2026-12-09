@@ -474,6 +474,30 @@ describe('ThreadRuntime over the protocol', () => {
     await c.close()
   })
 
+  it('keeps awaiting_input while a blocking question is open and leaves non-blocking questions working', async () => {
+    const t = mms.threads.createThread('Ask')
+    mms.threadRuntimes.setActivity(t.id, 'processing')
+
+    // Non-blocking question (wait: false): thread keeps working and does not enter awaiting_input.
+    const openId = mms.questions.ask([{ id: 'q0', prompt: 'Note', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }], t.id, null)
+    expect(mms.threadRuntimes.getActivity(t.id)).toBe('processing')
+    expect(mms.threadRuntimes.getOrHydrate(t.id).pendingQuestionIds.has(openId)).toBe(false)
+
+    // Blocking question: stays awaiting_input even if an active processing/waiting update arrives while open.
+    const waiter = mms.questions.requestAnswers([{ id: 'q1', prompt: 'Choose', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }], t.id).catch(() => undefined)
+    expect(mms.threadRuntimes.getActivity(t.id)).toBe('awaiting_input')
+    mms.threadRuntimes.setActivity(t.id, 'processing')
+    expect(mms.threadRuntimes.getActivity(t.id)).toBe('awaiting_input')
+    mms.threadRuntimes.setActivity(t.id, 'waiting')
+    expect(mms.threadRuntimes.getActivity(t.id)).toBe('awaiting_input')
+
+    // Answering the blocking question clears awaiting_input.
+    const requestId = mms.questions.listPendingForThread(t.id)[0]!.requestId
+    mms.questions.settle(requestId, { q1: 'a' }, { kind: 'user' })
+    await waiter
+    expect(mms.threadRuntimes.getActivity(t.id)).not.toBe('awaiting_input')
+  })
+
   describe('saved approval requests (SPEC §17)', () => {
     const approvalQuestion = [{ id: 'permission', prompt: 'Allow Claude Code to run a command (Bash)?\nnpm test', options: [{ id: 'allow', label: 'Allow once' }, { id: 'reject', label: 'Reject' }] }]
     const approvalTag = {

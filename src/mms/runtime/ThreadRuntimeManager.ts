@@ -34,8 +34,10 @@ export function deriveThreadActivity(
   turnActivity: ThreadActivityState,
   agents: ReadonlyArray<Pick<Agent, 'status'>>,
   hasPendingDelegations = false,
-  hasBackgroundWork = false
+  hasBackgroundWork = false,
+  hasPendingQuestions = false
 ): ThreadActivityState {
+  if (hasPendingQuestions && (turnActivity === 'processing' || turnActivity === 'waiting')) return 'awaiting_input'
   if (turnActivity !== 'idle' && turnActivity !== 'completed') return turnActivity
   return hasPendingDelegations || hasBackgroundWork || agents.some((agent) => BUSY_AGENT_STATUSES.has(agent.status))
     ? 'waiting'
@@ -320,11 +322,13 @@ export class ThreadRuntimeManager extends EventEmitter {
     rt: ThreadRuntime,
     force = false
   ): void {
+    const hasPendingQuestions = rt.pendingQuestionIds.size > 0 || (this.questions?.listPendingForThread(threadId).length ?? 0) > 0
     const state = this.settling(threadId, rt, deriveThreadActivity(
       this.turnActivity.get(threadId) ?? rt.activity,
       rt.agents.list(),
       this.pendingDelegations.has(threadId),
-      this.pendingBackgroundWork.has(threadId) || this.pendingMonitors.has(threadId) || this.pendingWakes.has(threadId)
+      this.pendingBackgroundWork.has(threadId) || this.pendingMonitors.has(threadId) || this.pendingWakes.has(threadId),
+      hasPendingQuestions
     ))
     if (!force && state === rt.activity) return
     if (state !== rt.activity) rt.setActivity(state)
