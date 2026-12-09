@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   openMicrophone: vi.fn(),
   startLiveTranscription: vi.fn(),
   transcribeRecording: vi.fn(),
+  /** This computer's clean-up of a finished live transcript; it passes text through as is. */
+  postProcessDictation: vi.fn((text: string) => text),
   claimMicrophone: vi.fn(),
   releaseMicrophone: vi.fn(),
   warmLocalEngine: vi.fn(),
@@ -18,7 +20,10 @@ const mocks = vi.hoisted(() => ({
 // The tail after a stop is covered in `speech/microphoneIsolation.test.ts`; here a stop waits for the drain alone.
 vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone, finishMicrophone: mocks.finishMicrophone }))
 vi.mock('../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscription: mocks.startLiveTranscription }))
-vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
+vi.mock('../src/renderer/dictation/transcribe', () => ({
+  transcribeRecording: mocks.transcribeRecording,
+  postProcessDictation: mocks.postProcessDictation
+}))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ warmLocalEngine: mocks.warmLocalEngine, disposeLocalEngine: vi.fn() }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true, dictationReduceNoise: false, dictationIsolateVoice: true }) }))
 vi.mock('../src/renderer/stores/appStore', () => ({ useAppStore: { getState: () => ({ profileId: 'profile' }) } }))
@@ -148,6 +153,7 @@ describe('the composer microphone', () => {
     let captured!: () => void
     const finish = vi.fn(() => ({ captured: new Promise<void>((resolve) => (captured = resolve)), text: Promise.resolve(' Hello there. ') }))
     mocks.startLiveTranscription.mockResolvedValue({ finish, cancel: vi.fn() })
+    mocks.postProcessDictation.mockClear()
 
     await act(async () => dictation.start())
     // Dictation's own filters, not voice chat's.
@@ -160,6 +166,7 @@ describe('the composer microphone', () => {
     await act(async () => dictation.stop())
     expect(finish).toHaveBeenCalledTimes(1)
     expect(transcripts).toEqual(['Hello there.'])
+    expect(mocks.postProcessDictation).toHaveBeenCalledExactlyOnceWith(' Hello there. ')
     // The microphone stays open until the audio up to the stop is in.
     expect(mocks.microphone.stop).not.toHaveBeenCalled()
     expect(mocks.releaseMicrophone).not.toHaveBeenCalled()

@@ -11,8 +11,13 @@ interface DraftRow {
   soundsLike: string
 }
 
-/** Whether dictation with `selection` writes vocabulary terms: only local Parakeet models do. */
+/** Whether dictation with `selection` writes vocabulary terms: every model does once one is picked. */
 export function usesVocabulary(selection: DictationSelection | null): boolean {
+  return selection !== null
+}
+
+/** Whether `selection` also weighs vocabulary terms against the audio while decoding: local Parakeet models do. */
+export function rescoresVocabulary(selection: DictationSelection | null): boolean {
   if (selection?.source !== 'local') return false
   return findLocalSttModel(selection.modelId)?.runtime === 'nemo-transducer'
 }
@@ -32,9 +37,12 @@ export function vocabularyFromDrafts(rows: readonly Pick<DraftRow, 'term' | 'sou
  */
 export function VocabularySetting({
   vocabulary,
-  onChange
+  onChange,
+  rescores = false
 }: {
   vocabulary: readonly DictationVocabularyTerm[]
+  /** The selected model also weighs the terms against the audio (`rescoresVocabulary`). */
+  rescores?: boolean
   onChange: (vocabulary: DictationVocabularyTerm[]) => void
 }) {
   const [rows, setRows] = useState<DraftRow[] | null>(null)
@@ -68,7 +76,11 @@ export function VocabularySetting({
       <SettingsRow
         title="Vocabulary"
         anchor="speech-vocabulary"
-        description="Names dictation should spell right."
+        description={
+          rescores
+            ? 'Names dictation should spell right. This model also listens for them as it transcribes.'
+            : 'Names dictation should spell right, written in place of their “sounds like” spellings.'
+        }
         control={
           <button type="button" className="settings-btn" title="Edit vocabulary" onClick={open}>
             {vocabularyCountLabel(vocabulary.length)}
@@ -86,7 +98,7 @@ export function VocabularySetting({
           </button>
         }
       >
-        <p className="speech-vocab-intro">Dictation writes a term when what it heard sounds like it.</p>
+        <p className="speech-vocab-intro">Dictation writes a term in place of its “sounds like” spellings. Parakeet models also write it when what they heard sounds like it.</p>
         <div className="speech-vocab-list" role="table" aria-label="Vocabulary terms">
           <div className="speech-vocab-head" role="row">
             <span id={termHeaderId} role="columnheader">

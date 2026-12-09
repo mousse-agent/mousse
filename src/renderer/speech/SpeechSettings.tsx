@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type KeyboardEvent } from 'react'
-import { LOCAL_STT_MODELS, RECOMMENDED_STT_MODEL_ID, sttModelsFromProviders } from '../../shared/dictation'
+import { COHERE_LANGUAGES, LOCAL_STT_MODELS, RECOMMENDED_STT_MODEL_ID, sttModelsFromProviders } from '../../shared/dictation'
 import {
   LOCAL_TTS_MODELS,
   RECOMMENDED_TTS_MODEL_ID,
@@ -31,7 +31,7 @@ import { dictationComparison, readAloudComparison } from '../speechModels/modelC
 import { useAppStore } from '../stores/appStore'
 import { RemoteSpeechSettings, type SpeechComputer } from './RemoteSpeechSettings'
 import { SPEECH_SPEEDS, useSpeechPreferences, voiceFor } from './speechPreferences'
-import { VocabularySetting, usesVocabulary } from './VocabularySetting'
+import { VocabularySetting, rescoresVocabulary, usesVocabulary } from './VocabularySetting'
 import '../styles/speech.css'
 
 const READ_ALOUD_COMPARISON = readAloudComparison(RECOMMENDED_TTS_MODEL_ID)
@@ -422,6 +422,12 @@ function ReadAloudSpeechSettings({
   )
 }
 
+/** Dictation's language choices: detection first, then each language by name. */
+const DICTATION_LANGUAGE_OPTIONS = [
+  { value: 'auto', label: 'Auto-detect' },
+  ...[...COHERE_LANGUAGES].sort((a, b) => a.label.localeCompare(b.label)).map((entry) => ({ value: entry.code, label: entry.label }))
+]
+
 function DictationSpeechSettings({
   computers,
   onOpenComputer
@@ -432,6 +438,8 @@ function DictationSpeechSettings({
   const serviceSelectId = useId()
   const noiseSwitchId = useId()
   const voiceSwitchId = useId()
+  const languageSelectId = useId()
+  const cleanUpSwitchId = useId()
   const profileId = useAppStore((state) => state.profileId)
   const selection = useDictationStore((state) => state.selection)
   const setSelection = useDictationStore((state) => state.setSelection)
@@ -444,6 +452,10 @@ function DictationSpeechSettings({
   const setIsolateVoice = useSpeechPreferences((state) => state.setDictationIsolateVoice)
   const vocabulary = useSpeechPreferences((state) => state.preferences.vocabulary)
   const setVocabulary = useSpeechPreferences((state) => state.setVocabulary)
+  const language = useSpeechPreferences((state) => state.preferences.dictationLanguage)
+  const setLanguage = useSpeechPreferences((state) => state.setDictationLanguage)
+  const cleanUp = useSpeechPreferences((state) => state.preferences.dictationCleanUp)
+  const setCleanUp = useSpeechPreferences((state) => state.setDictationCleanUp)
   const remoteNode = useSpeechPreferences((state) => state.preferences.dictationNode)
   const setDictationNode = useSpeechPreferences((state) => state.setDictationNode)
   const providerModels = useProviderSpeechModels(sttModelsFromProviders)
@@ -456,14 +468,11 @@ function DictationSpeechSettings({
   const remoteComputer = remoteNode ? computers.find((entry) => entry.node === remoteNode) : undefined
   const showServiceSelector = computers.length > 0 || remoteNode !== null
 
-  // Vocabulary only applies where the model's runtime uses it; saved terms stay either way.
+  // Every model writes vocabulary terms once one is picked; Parakeet also weighs them while decoding.
   const vocabularyApplies = usesVocabulary(selection)
-  const modelDescription =
-    selection && !vocabularyApplies && vocabulary.length > 0
-      ? "Doesn't use your vocabulary. Parakeet models do."
-      : remoteNode
-        ? 'Used when your other computers dictate with this computer. Phones follow Run on.'
-        : 'Turns speech into text when you press the microphone in the message box.'
+  const modelDescription = remoteNode
+    ? 'Used when your other computers dictate with this computer. Phones follow Run on.'
+    : 'Turns speech into text when you press the microphone in the message box.'
 
   return (
     <SettingsGroup anchor="speech-dictation" title="Dictation" icon={Mic}>
@@ -524,7 +533,27 @@ function DictationSpeechSettings({
           localApi={dictationLocalApi}
           comparison={DICTATION_COMPARISON}
         />
-        {vocabularyApplies && <VocabularySetting vocabulary={vocabulary} onChange={setVocabulary} />}
+        {vocabularyApplies && (
+          <VocabularySetting vocabulary={vocabulary} onChange={setVocabulary} rescores={rescoresVocabulary(selection)} />
+        )}
+        {selection?.source === 'local' && (
+          <SettingsRow
+            title="Language"
+            anchor="speech-dictation-language"
+            description="The language you speak. Models that know only English ignore this."
+            htmlFor={languageSelectId}
+            control={<Select id={languageSelectId} value={language} onChange={setLanguage} options={DICTATION_LANGUAGE_OPTIONS} />}
+          />
+        )}
+        {selection && (
+          <SettingsRow
+            title="Remove filler words"
+            anchor="speech-dictation-clean-up"
+            description='Removes hesitations like "um" and "uh" from English dictation.'
+            htmlFor={cleanUpSwitchId}
+            control={<Switch id={cleanUpSwitchId} checked={cleanUp} onChange={setCleanUp} />}
+          />
+        )}
       {(selection || remoteNode) && (
         <SettingsRow
           title="Reduce background noise"

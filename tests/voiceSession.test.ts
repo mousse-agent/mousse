@@ -189,7 +189,7 @@ it('shows live words, sends a completed turn, and streams and finishes just its 
   const session = await start()
   frames(405, 0.9)
   expect(session.snapshot.state).toBe('hearing')
-  await vi.waitFor(() => expect(session.snapshot.partial).toBe('  Hello there. '))
+  await vi.waitFor(() => expect(session.snapshot.partial).toBe('Hello there.'))
   frames(25, 0)
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
   expect(vi.mocked(chat.target.send).mock.calls[0]?.[0]).toMatch(/^Hello there\./)

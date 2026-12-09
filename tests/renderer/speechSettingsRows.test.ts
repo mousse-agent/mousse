@@ -64,16 +64,23 @@ describe('Settings, Speech: rows that need a model', () => {
     expect(html.indexOf('Vocabulary')).toBeLessThan(html.indexOf('Reduce background noise'))
   })
 
-  it('does not offer the vocabulary for a model that ignores it, and says so when terms are saved', () => {
-    const saved = render({ dictation: whisper, terms: 2 })
-    expect(saved).not.toContain('Vocabulary')
-    expect(saved).toContain('use your vocabulary. Parakeet models do.')
-    expect(saved).toContain('Reduce background noise')
-    // The saved terms are untouched.
-    expect(useSpeechPreferences.getInitialState().preferences.vocabulary).toHaveLength(2)
+  it('offers the vocabulary for every dictation model, local or provider', () => {
+    const provider: DictationSelection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
+    for (const dictation of [whisper, provider, { source: 'local', modelId: 'cohere-transcribe-2-nano', label: 'Cohere' } as const]) {
+      const html = render({ dictation, terms: 2 })
+      expect(html).toContain('Vocabulary')
+      expect(html).toContain('2 terms')
+      expect(html).not.toContain('Parakeet models do')
+    }
+  })
 
-    const none = render({ dictation: whisper })
-    expect(none).not.toContain('Vocabulary')
-    expect(none).not.toContain('use your vocabulary')
+  it('offers the language for local models only, and filler removal for every model', () => {
+    const local = render({ dictation: whisper })
+    expect(local).toContain('Language')
+    expect(local).toContain('Remove filler words')
+    const provider = render({ dictation: { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' } })
+    expect(provider).not.toContain('>Language<')
+    expect(provider).toContain('Remove filler words')
+    expect(render()).not.toContain('Remove filler words')
   })
 })

@@ -69,4 +69,20 @@ describe('transcribeWhisper', () => {
     expect(generate.encoder_outputs).toBe(encoderOutputs)
     expect(calls[4][1]).toEqual({ tokens: ['tokens'], options: { skip_special_tokens: true } })
   })
+
+  it('uses an explicit language as is, with no detection step', async () => {
+    const { parts, calls } = fakeParts([0, 0, 0, 0.1, 0.9, 0.2, 0.1])
+    await transcribeWhisper(parts, new Float32Array(16000), 'en')
+    expect(calls.map(([name]) => name)).toEqual(['processor', 'encode', 'generate', 'decode'])
+    expect(calls[2][1]).toMatchObject({ language: 'en' })
+  })
+
+  it('detects the language when the chosen one is unknown to the model or left to detection', async () => {
+    for (const language of ['zz', null, undefined]) {
+      const { parts, calls } = fakeParts([0, 0, 0, 0.1, 0.9, 0.2, 0.1])
+      await transcribeWhisper(parts, new Float32Array(16000), language)
+      expect(calls.map(([name]) => name)).toContain('detect')
+      expect(calls.find(([name]) => name === 'generate')?.[1]).toMatchObject({ language: 'fr' })
+    }
+  })
 })

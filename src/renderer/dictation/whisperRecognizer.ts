@@ -41,8 +41,11 @@ export function detectWhisperLanguage(logits: ArrayLike<number>, langToId: Reado
   return best?.code
 }
 
-/** Transcribes up to 30 s of 16 kHz audio in the language it is spoken in; plain text, no timestamps. */
-export async function transcribeWhisper(parts: WhisperParts, samples: Float32Array): Promise<string> {
+/**
+ * Transcribes up to 30 s of 16 kHz audio; plain text, no timestamps. An explicit `language` the
+ * model knows is used as is; otherwise the language it is spoken in is detected first.
+ */
+export async function transcribeWhisper(parts: WhisperParts, samples: Float32Array, language?: string | null): Promise<string> {
   const { model, processor, tokenizer } = parts
   const { input_features: features } = await processor(samples)
   const { encoder_outputs: encoderOutputs } = await model._prepare_encoder_decoder_kwargs_for_generation({
@@ -52,16 +55,20 @@ export async function transcribeWhisper(parts: WhisperParts, samples: Float32Arr
     generation_config: {}
   })
 
-  const { logits } = await model.forward({
-    encoder_outputs: encoderOutputs,
-    decoder_input_ids: parts.startTokens(model.generation_config.decoder_start_token_id)
-  })
-  const language = detectWhisperLanguage(logits.data as ArrayLike<number>, model.generation_config.lang_to_id)
+  const code = language?.trim().toLowerCase().split(/[-_]/)[0]
+  let spoken = code && `<|${code}|>` in model.generation_config.lang_to_id ? code : undefined
+  if (!spoken) {
+    const { logits } = await model.forward({
+      encoder_outputs: encoderOutputs,
+      decoder_input_ids: parts.startTokens(model.generation_config.decoder_start_token_id)
+    })
+    spoken = detectWhisperLanguage(logits.data as ArrayLike<number>, model.generation_config.lang_to_id)
+  }
 
   const tokens = await model.generate({
     inputs: features,
     encoder_outputs: encoderOutputs,
-    language,
+    language: spoken,
     task: 'transcribe',
     return_timestamps: false
   })

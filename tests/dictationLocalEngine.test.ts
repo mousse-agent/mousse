@@ -21,6 +21,8 @@ class FakeWorker extends EventTarget {
   readonly sent: string[] = []
   /** The samples of every transcribe request, in order. */
   readonly samples: Float32Array[] = []
+  /** Every transcribe request as sent, for its options. */
+  readonly transcribes: Array<Record<string, unknown>> = []
   terminated = false
   constructor() {
     super()
@@ -29,7 +31,10 @@ class FakeWorker extends EventTarget {
   postMessage(message: { type: string; id: number; samples?: Float32Array }): void {
     this.sent.push(message.type)
     if (message.samples) this.samples.push(message.samples)
-    if (message.type === 'transcribe') this.requests.push({ id: message.id })
+    if (message.type === 'transcribe') {
+      this.requests.push({ id: message.id })
+      this.transcribes.push(message)
+    }
     if (message.type === 'warm') this.warms.push({ id: message.id })
   }
   terminate(): void {
@@ -118,6 +123,30 @@ describe('local dictation that the phone cancels', () => {
       FakeWorker.all[0].answer(index, `part${index}`)
     }
     expect(await done).toBe('part0 part1 part2')
+  })
+
+  it('joins segment text without a space before punctuation that starts a segment', async () => {
+    decodeRecording.mockResolvedValue(new Float32Array(41 * SAMPLE_RATE).fill(0.2))
+    const done = engine.transcribeWithLocalModel('moonshine-base', new Blob([new Uint8Array([1])]))
+    for (const [index, text] of ['Hello', ', world.'].entries()) {
+      await vi.waitFor(() => expect(FakeWorker.all[0]?.requests).toHaveLength(index + 1))
+      FakeWorker.all[0].answer(index, text)
+    }
+    expect(await done).toBe('Hello, world.')
+  })
+
+  it('sends the chosen language and the verbatim Cohere style with every segment', async () => {
+    decodeRecording.mockResolvedValue(new Float32Array(2 * SAMPLE_RATE).fill(0.2))
+    for (const [choice, sent] of [['de', 'de'], ['en', 'en'], ['auto', null]] as const) {
+      engine.setLocalDictationOptions({ language: choice })
+      const done = engine.transcribeWithLocalModel('cohere-transcribe-2-nano', new Blob([new Uint8Array([1])]))
+      const worker = FakeWorker.all[0]
+      const index = worker ? worker.requests.length : 0
+      await vi.waitFor(() => expect(FakeWorker.all[0]?.requests).toHaveLength(index + 1))
+      FakeWorker.all[0].answer(index, 'ok')
+      await done
+      expect(FakeWorker.all[0].transcribes[index]).toMatchObject({ language: sent, cohereStyle: 'verbatim' })
+    }
   })
 
   it('skips silent segments and sends Parakeet framed audio', async () => {

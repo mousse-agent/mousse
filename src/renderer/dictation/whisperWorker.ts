@@ -21,6 +21,6 @@ serveSttWorker(['whisper'], (model) => {
     warm: async () => {
       await load()
     },
-    transcribe: async (samples) => transcribeWhisper(await load(), samples)
+    transcribe: async (samples, _vocabulary, { language }) => transcribeWhisper(await load(), samples, language)
   }
 })

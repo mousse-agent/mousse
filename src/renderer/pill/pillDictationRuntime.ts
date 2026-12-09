@@ -2,7 +2,7 @@ import { useDictationStore } from '../dictation/dictationStore'
 import { startLiveTranscription } from '../dictation/liveTranscription'
 import { warmLocalEngine } from '../dictation/localEngine'
 import { finishMicrophone, openMicrophone, type Microphone } from '../dictation/microphone'
-import { transcribeRecording } from '../dictation/transcribe'
+import { postProcessDictation, transcribeRecording } from '../dictation/transcribe'
 import type { AudioLevels } from '../speech/audioLevels'
 import { claimMicrophone } from '../speech/microphoneClaim'
 import { transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
@@ -94,7 +94,7 @@ export async function openDictationCapture(
               if (cancelled) return ''
               const { captured, text } = live.finish()
               void captured.then(stop, stop)
-              return text
+              return text.then(postProcessDictation)
             }),
           cancel: () => {
             cancelled = true

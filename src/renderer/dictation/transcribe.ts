@@ -1,20 +1,33 @@
 import type { DictationSelection } from '../../shared/dictation'
+import { currentSpeechPreferences, dictationPostProcessOptions } from '../speech/speechPreferences'
 import { transcribeWithLocalModel } from './localEngine'
+import { postProcessTranscript } from './postProcess'
 import { transcribeWithProvider } from './providerEngine'
 
 /**
- * Turns a recording into text with the model the user picked for dictation. Local models report
- * the text so far through `onPartial` as they go; provider models answer once. Aborting `signal`
- * stops a local transcription between segments; a provider request already sent runs to its end.
+ * The finished transcript after this computer's clean-up: credits, fillers (when on) and
+ * vocabulary. Runs once per dictation, on the computer that transcribed it: here for a recording
+ * or a live capture, and on the serving computer for dictation sent to another computer.
  */
-export function transcribeRecording(
+export function postProcessDictation(text: string): string {
+  return postProcessTranscript(text, dictationPostProcessOptions(currentSpeechPreferences()))
+}
+
+/**
+ * Turns a recording into cleaned-up text with the model the user picked for dictation. Local models
+ * report the raw text so far through `onPartial` as they go; provider models answer once. Aborting
+ * `signal` stops a local transcription between segments; a provider request already sent runs to its end.
+ */
+export async function transcribeRecording(
   recording: Blob,
   selection: DictationSelection,
   onPartial?: (text: string) => void,
   signal?: AbortSignal
 ): Promise<string> {
   signal?.throwIfAborted()
-  return selection.source === 'local'
-    ? transcribeWithLocalModel(selection.modelId, recording, onPartial, signal)
-    : transcribeWithProvider(selection.providerId, selection.modelId, recording)
+  const text =
+    selection.source === 'local'
+      ? await transcribeWithLocalModel(selection.modelId, recording, onPartial, signal)
+      : await transcribeWithProvider(selection.providerId, selection.modelId, recording)
+  return postProcessDictation(text)
 }

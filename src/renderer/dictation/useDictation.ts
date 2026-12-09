@@ -11,7 +11,7 @@ import { finishMicrophone, openMicrophone, type Microphone } from './microphone'
 import type { AudioLevels } from '../speech/audioLevels'
 import { startLiveTranscription, type LiveTranscription } from './liveTranscription'
 import { warmLocalEngine } from './localEngine'
-import { transcribeRecording } from './transcribe'
+import { postProcessDictation, transcribeRecording } from './transcribe'
 
 const NOTICE_VISIBLE_MS = 4000
 export const NO_SPEECH_MESSAGE = 'No speech was recognized'
@@ -326,7 +326,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       stopRecordingTimer()
       setIsRecording(false)
       setLevels(null)
-      void transcribe(() => finished.then(({ text }) => text), ticket)
+      void transcribe(() => finished.then(({ text }) => text).then(postProcessDictation), ticket)
       return
     }
     const recorder = mediaRecorderRef.current

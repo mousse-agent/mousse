@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { KOKORO_82M, providerTtsVoice, providerTtsVoices, resolveProviderTtsVoice } from '../src/shared/readAloud'
 import {
   DEFAULT_SPEECH_PREFERENCES,
+  dictationPostProcessOptions,
   parseSpeechPreferences,
   readAloudVoiceKey,
   voiceFor
@@ -10,10 +11,24 @@ import {
 const local = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' } as const
 const openai = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'GPT-4o mini TTS' } as const
 
+describe('dictationPostProcessOptions', () => {
+  const vocabulary = [{ term: 'Mousse', soundsLike: ['moose'] }]
+  it('removes fillers only when clean-up is on and the language is English or detected', () => {
+    const options = (dictationLanguage: string, dictationCleanUp: boolean) =>
+      dictationPostProcessOptions({ vocabulary, dictationLanguage, dictationCleanUp })
+    expect(options('auto', true)).toEqual({ vocabulary, stripFillers: true })
+    expect(options('en', true)).toEqual({ vocabulary, stripFillers: true })
+    // "er" may be a real word in a language the user picked.
+    expect(options('de', true)).toEqual({ vocabulary, stripFillers: false })
+    expect(options('ja', true).stripFillers).toBe(false)
+    expect(options('en', false).stripFillers).toBe(false)
+  })
+})
+
 describe('parseSpeechPreferences', () => {
   it('fills in defaults for missing or malformed values', () => {
     expect(parseSpeechPreferences(null)).toEqual(DEFAULT_SPEECH_PREFERENCES)
-    expect(parseSpeechPreferences({ speed: 9, voices: { a: 3, b: 'x' }, reduceNoise: 'no', isolateVoice: 'off', serveRemoteSpeech: 'yes', readAloudNode: '   ', dictationNode: 12 })).toEqual({
+    expect(parseSpeechPreferences({ speed: 9, voices: { a: 3, b: 'x' }, reduceNoise: 'no', isolateVoice: 'off', serveRemoteSpeech: 'yes', readAloudNode: '   ', dictationNode: 12, dictationLanguage: 'xx', dictationCleanUp: 'no' })).toEqual({
       speed: 1,
       voices: { b: 'x' },
       reduceNoise: true,
@@ -21,6 +36,8 @@ describe('parseSpeechPreferences', () => {
       dictationReduceNoise: false,
       dictationIsolateVoice: false,
       vocabulary: [],
+      dictationLanguage: 'auto',
+      dictationCleanUp: true,
       serveRemoteSpeech: true,
       readAloudNode: null,
       dictationNode: null
@@ -36,6 +53,8 @@ describe('parseSpeechPreferences', () => {
         isolateVoice: false,
         dictationReduceNoise: true,
         dictationIsolateVoice: true,
+        dictationLanguage: 'de',
+        dictationCleanUp: false,
         serveRemoteSpeech: false,
         readAloudNode: 'node_tts_1',
         dictationNode: 'node_stt_2'
@@ -48,6 +67,8 @@ describe('parseSpeechPreferences', () => {
       dictationReduceNoise: true,
       dictationIsolateVoice: true,
       vocabulary: [],
+      dictationLanguage: 'de',
+      dictationCleanUp: false,
       serveRemoteSpeech: false,
       readAloudNode: 'node_tts_1',
       dictationNode: 'node_stt_2'
