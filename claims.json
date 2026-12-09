@@ -48,6 +48,18 @@
       "expiresAt": "2026-12-09T23:14:29.267Z"
     },
     {
+      "task": "dictation-silero-vad-gating",
+      "session": "animatrix-k-aa99b4",
+      "machine": "animatrix-k",
+      "branch": "dictation-silero-vad-gating",
+      "paths": [
+        "src/renderer/dictation/speechGate.ts",
+        "src/renderer/dictation/sttWorkerHost.ts"
+      ],
+      "claimedAt": "2026-12-09T21:14:32.487Z",
+      "expiresAt": "2026-12-09T23:14:32.487Z"
+    },
+    {
       "task": "issue-888-regenerate-title-command",
       "session": "animatrix-k-93bf96",
       "machine": "animatrix-k",
