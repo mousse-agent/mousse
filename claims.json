@@ -49,6 +49,17 @@
       "expiresAt": "2026-12-09T08:21:04.074Z"
     },
     {
+      "task": "fix-thread-vs-subagent-misuse",
+      "session": "animatrix-k-70ee78",
+      "machine": "animatrix-k",
+      "branch": "fix-thread-vs-subagent-misuse",
+      "paths": [
+        "src/mms/run/mcp/appTools/thread.ts"
+      ],
+      "claimedAt": "2026-12-09T06:29:03.602Z",
+      "expiresAt": "2026-12-09T08:29:03.602Z"
+    },
+    {
       "task": "issue-888-regenerate-title-command",
       "session": "animatrix-k-93bf96",
       "machine": "animatrix-k",
