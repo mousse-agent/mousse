@@ -12,6 +12,7 @@ import { userMcpOutcome } from '../../run/mcp/appTools/registry'
 import type { ToolOutcome } from '../../run/mcp/appTools/types'
 import type { RelayCatalog } from '../../run/mcp/relay/catalog'
 import { keepToolImages } from '../chat/toolImages'
+import { extensionServerOf } from '../authority/botAuthority'
 
 /**
  * A personal bot's use of its owner's MCP servers (docs/bots.md, "Use your MCP tools"). Every call a bot makes goes
@@ -97,7 +98,11 @@ export interface BotMcpHost {
   /** Reads the servers again when the listing is cold or old, waiting at most `BOT_MCP_WARM_MS`. Never throws. */
   warm(): Promise<void>
   refresh?(serverId: string, toolName?: string): Promise<boolean>
-  servers(): BotMcpServer[]
+  /**
+   * The owner's servers a bot may hold tools of. Extension servers (`ext:<id>:<server>`) are never among them, except
+   * with `botId`: then those of extensions connected to that bot now are added (Mousse Extensions Rule 7).
+   */
+  servers(botId?: string): BotMcpServer[]
   /** Whether the servers were read since Mousse started: before that, `servers()` says nothing of a server being gone. */
   listed?(): boolean
   inputSchema?(tool: BotMcpTool): unknown
@@ -105,13 +110,21 @@ export interface BotMcpHost {
   configurationDigest?(serverId: string): string | undefined
   binding?(tool: BotMcpTool): { serverId: string; tool: string; configDigest: string; schemaDigest: string } | undefined
   call?: BotMcp['call']
-  /** The granted tools (`<server id>::<tool>`) of servers set up now. */
-  offered(granted: ReadonlySet<string>): BotMcpTool[]
+  /**
+   * The granted tools (`<server id>::<tool>`) of servers set up now; with `botId`, also every tool of the extension
+   * servers connected to that bot now (the connection is their grant).
+   */
+  offered(granted: ReadonlySet<string>, botId?: string): BotMcpTool[]
+  /** Who answers whether an extension is connected to a bot now (`BotStore.botExtensionConnected`). */
+  setExtensionConnectionChecker?(checker: BotExtensionConnectionChecker | undefined): void
   /** Where a granted server id stands now; undefined while the servers were not read yet. */
   where?(serverId: string): BotMcpWhere | undefined
   /** Called whenever the servers or their tools change (each server's answer included); returns the unsubscribe. */
   onChange?(listener: () => void): () => void
 }
+
+/** Whether `extensionId` is connected to `botId` and switched on now. Must not throw. */
+export type BotExtensionConnectionChecker = (botId: string, extensionId: string) => boolean
 
 export interface BotMcpDeps {
   catalog: Pick<RelayCatalog, 'ensure' | 'servers' | 'listing'> & Partial<Pick<RelayCatalog, 'listed' | 'configured' | 'onPublished' | 'refreshServer' | 'serverRefreshedAt' | 'serverRefreshedWallAt'>>
@@ -119,6 +132,8 @@ export interface BotMcpDeps {
   /** MCP is on in Settings. */
   enabled(): boolean
   callMs?: number
+  /** Whether an extension is connected to a bot now; absent: no extension server reaches any bot (fail closed). */
+  extensionConnected?: BotExtensionConnectionChecker
 }
 
 /** A name or text of a server's, on one plain line of at most `max` characters. */
@@ -229,7 +244,24 @@ export function failureText(serverName: string, error: unknown, signal?: AbortSi
 export type BotMcpCallOutcome = ToolOutcome & { callState?: 'failed' | 'uncertain'; toolReportedError?: true; notSentInTime?: true }
 
 export class BotMcp implements BotMcpHost {
-  constructor(private readonly deps: BotMcpDeps) {}
+  private extensionConnected?: BotExtensionConnectionChecker
+
+  constructor(private readonly deps: BotMcpDeps) {
+    this.extensionConnected = deps.extensionConnected
+  }
+
+  setExtensionConnectionChecker(checker: BotExtensionConnectionChecker | undefined): void {
+    this.extensionConnected = checker
+  }
+
+  /** Whether `extensionId` is connected to `botId` now; false when nobody can tell (fail closed). */
+  private connected(botId: string, extensionId: string): boolean {
+    try {
+      return this.extensionConnected?.(botId, extensionId) === true
+    } catch {
+      return false
+    }
+  }
 
   async warm(): Promise<void> {
     if (!this.deps.enabled()) return
@@ -272,14 +304,20 @@ export class BotMcp implements BotMcpHost {
     }) ?? (() => undefined)
   }
 
-  servers(): BotMcpServer[] {
+  servers(botId?: string): BotMcpServer[] {
     if (!this.deps.enabled()) return []
     const relayNames = new Map(this.deps.catalog.listing(undefined).map((tool) => [`${tool.installationId}\u0000${tool.toolName}`, tool.name]))
     return this.deps.catalog.servers(undefined)
-      .filter((entry) => mcpGrantable(entry.installationId) && !looksLikeMousse(entry.serverName))
+      .filter((entry) => {
+        // An extension's server is never one of the owner's default servers: only a bot it is connected to sees it.
+        const extensionId = extensionServerOf(entry.installationId)
+        if (extensionId !== undefined) return botId !== undefined && this.connected(botId, extensionId)
+        return mcpGrantable(entry.installationId) && !looksLikeMousse(entry.serverName)
+      })
       .map((entry): BotMcpServer => {
         const identified = (entry as { identity?: string }).identity
-        const serverId = identified && mcpGrantable(`${entry.installationId}.${identified}`) ? `${entry.installationId}.${identified}` : entry.installationId
+        const extension = extensionServerOf(entry.installationId) !== undefined
+        const serverId = !extension && identified && mcpGrantable(`${entry.installationId}.${identified}`) ? `${entry.installationId}.${identified}` : entry.installationId
         const tools: BotMcpServerTool[] = []
         const unusable: string[] = []
         for (const tool of entry.tools) {
@@ -344,11 +382,13 @@ export class BotMcp implements BotMcpHost {
     return { state: 'gone' }
   }
 
-  offered(granted: ReadonlySet<string>): BotMcpTool[] {
-    if (!granted.size) return []
-    return this.servers().flatMap((server) => server.tools.flatMap((tool) => {
-      // The pair as the grant holds it: the server as it is now, or (a grant made before identities) its installation.
-      const held = granted.has(`${server.serverId}::${tool.tool}`) ? server.serverId
+  offered(granted: ReadonlySet<string>, botId?: string): BotMcpTool[] {
+    if (!granted.size && botId === undefined) return []
+    return this.servers(botId).flatMap((server) => server.tools.flatMap((tool) => {
+      // An extension's server (listed only for a bot it is connected to): its connection grants every tool of it.
+      const held = extensionServerOf(server.serverId) !== undefined ? server.serverId
+        // The pair as the grant holds it: the server as it is now, or (a grant made before identities) its installation.
+        : granted.has(`${server.serverId}::${tool.tool}`) ? server.serverId
         : server.serverId !== server.installationId && granted.has(`${server.installationId}::${tool.tool}`) ? server.installationId
           : undefined
       if (!held) return []
@@ -363,6 +403,15 @@ export class BotMcp implements BotMcpHost {
         inputSchema: boundedSchema(tool.inputSchema)
       }]
     }))
+  }
+
+  /** Whether an extension server's tool is still in the listing as it was offered (its connection is checked apart). */
+  private extensionToolListed(tool: BotMcpTool): boolean {
+    if (!this.deps.enabled()) return false
+    const relayed = this.deps.catalog.listing(undefined).some((entry) => entry.installationId === tool.server && entry.toolName === tool.tool && entry.name === tool.name)
+    const entry = this.deps.catalog.servers(undefined).find((server) => server.installationId === tool.server)
+    const listed = entry?.tools.find((candidate) => candidate.toolName === tool.tool)
+    return Boolean(relayed && listed && listed.providerName === tool.providerName && !listed.schemaError)
   }
 
   /**
@@ -383,7 +432,7 @@ export class BotMcp implements BotMcpHost {
    * sign-in, and its result is framed as data from the server (`images`: the turn's model can see images). A failure is
    * a plain result, never a throw; its raw text goes to the owner's log only.
    */
-  async call(tool: BotMcpTool, args: Record<string, unknown>, signal: AbortSignal, options: { images?: boolean; heldAction?: boolean; assertDispatchActive?: () => void; sanitizeResult?: (result: ToolOutcome) => ToolOutcome; keepImages?: (images: NonNullable<ToolOutcome['images']>) => string | undefined } = {}): Promise<BotMcpCallOutcome> {
+  async call(tool: BotMcpTool, args: Record<string, unknown>, signal: AbortSignal, options: { images?: boolean; heldAction?: boolean; assertDispatchActive?: () => void; extensionLive?: (extensionId: string) => boolean; sanitizeResult?: (result: ToolOutcome) => ToolOutcome; keepImages?: (images: NonNullable<ToolOutcome['images']>) => string | undefined } = {}): Promise<BotMcpCallOutcome> {
     const certainty = options.heldAction ? { callState: 'failed' as const } : {}
     if (signal.aborted) return { ...certainty, text: `The call to ${tool.serverName} was stopped.`, isError: true }
     if (!this.deps.enabled()) return { ...certainty, text: `MCP is turned off in Mousse's Settings now, so ${tool.serverName}'s tools can't be used. Carry on without it, and say so in your report.`, isError: true }
@@ -395,7 +444,12 @@ export class BotMcp implements BotMcpHost {
     // Whether the call passed its last check (the pin's `assertDispatchActive`): only then may the server have seen it.
     // A held call stopped before that (retired, refused, or its deadline first) settles `failed`, whatever stopped it.
     let passedLastCheck = false
-    const listedNow = (): boolean => this.offered(new Set([`${tool.server}::${tool.tool}`])).some(t => t.providerName === tool.providerName)
+    // An extension's tool is listed only while its extension is still connected to the calling bot (`extensionLive`,
+    // read again right before the call is sent): a disconnect mid-turn refuses it here. Without a reader: never listed.
+    const extensionId = extensionServerOf(tool.server)
+    const listedNow = (): boolean => extensionId !== undefined
+      ? options.extensionLive?.(extensionId) === true && this.extensionToolListed(tool)
+      : this.offered(new Set([`${tool.server}::${tool.tool}`])).some(t => t.providerName === tool.providerName)
     const descriptor = this.deps.catalog.servers(undefined).find(s => s.installationId === installationOf(tool.server))?.tools.find(t => t.toolName === tool.tool)
     const pin: McpToolExecutionPin | undefined = descriptor?.configRevision && listedNow() ? {
       installationId: installationOf(tool.server), toolName: tool.tool, configRevision: descriptor.configRevision,
@@ -516,7 +570,7 @@ export function mcpAskFor(servers: readonly BotMcpServer[], named: { serverId?: 
  */
 export async function callForBot(input: {
   /** `activationId` and `workspace`: where a result's pictures are kept for the owner (`keepToolImages`); absent: nowhere. */
-  bot: Pick<BotAuthority, 'check' | 'mcpTools' | 'time'> & Partial<Pick<BotAuthority, 'activationId' | 'workspace' | 'holdMcp' | 'mcpHeldNow' | 'quickCalls' | 'allows' | 'callRuns'>>
+  bot: Pick<BotAuthority, 'check' | 'mcpTools' | 'time'> & Partial<Pick<BotAuthority, 'activationId' | 'workspace' | 'holdMcp' | 'mcpHeldNow' | 'quickCalls' | 'allows' | 'callRuns' | 'extensionLive'>>
   /** The name the runtime called: the relay's on Claude Code and Codex, the provider name on Pi. */
   name: string
   args: Record<string, unknown>
@@ -564,6 +618,8 @@ export async function callForBot(input: {
     return input.mcp.call(offered, input.args, signal, {
       images: input.images === true,
       assertDispatchActive: fence,
+      // An extension's tool: its connection is read again right before the call is sent.
+      ...(input.bot.extensionLive ? { extensionLive: (extensionId: string) => input.bot.extensionLive!(extensionId) } : {}),
       ...(input.heldAction ? { heldAction: true, sanitizeResult: input.sanitizeResult } : {}),
       keepImages: (images) => keepToolImages({ activationId, filesFolder: workspace?.files, source: `${offered.serverName}-${offered.tool}`, images })
     })

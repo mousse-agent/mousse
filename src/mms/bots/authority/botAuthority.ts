@@ -79,6 +79,12 @@ export interface BotAuthorityInput {
   commandApproved?(command: string, cwd: string | undefined, callId?: string): boolean
   /** The owner's home folder, for `~` in a command. Absent: the service's own. */
   home?: string
+  /**
+   * Whether `extensionId` is still connected to the bot and switched on, read on every call of one of its skills or MCP
+   * tools (`BotStore.botExtensionConnected`), so a disconnect refuses the next call of a turn already running. Absent:
+   * no extension call is ever allowed (fail closed).
+   */
+  extensionLive?(extensionId: string): boolean
   /** The catalogue groups switched off for this bot now (`BotAuthority.catalogueOff`). */
   catalogueOff?(): ReadonlySet<string>
 }
@@ -90,6 +96,16 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
   const appTools: ReadonlySet<string> = new Set(permissions.appTools)
   const skills: ReadonlySet<string> = new Set(permissions.skills)
   const mcp: ReadonlySet<`${string}::${string}`> = new Set(permissions.mcp)
+  const extensions: ReadonlySet<string> = new Set(permissions.extensions ?? [])
+  // An extension reaches the turn only when the turn holds it and it is still connected now (fail closed without a reader).
+  const extensionAllowed = (extensionId: string): boolean => {
+    if (!extensions.has(extensionId)) return false
+    try {
+      return input.extensionLive?.(extensionId) === true
+    } catch {
+      return false
+    }
+  }
   // Without per-folder access every root has the workspace's access. The files folder is one more
   // writable root, granted with the bot itself.
   const workspace = permissions.workspace ? workspaceWithFiles(permissions.workspace) : null
@@ -103,6 +119,8 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
     appTools,
     skills,
     ...(permissions.allSkills ? { allSkills: true as const } : {}),
+    ...(extensions.size ? { extensions } : {}),
+    ...(input.extensionLive ? { extensionLive: (extensionId: string) => extensionAllowed(extensionId) } : {}),
     mcp,
     ...(permissions.catalogue ? { catalogue: permissions.catalogue } : {}),
     ...(permissions.promptProfile === 'compact' ? { promptProfile: 'compact' as const } : {}),
@@ -184,13 +202,22 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
     if (ended) return { ok: false, wall: ended }
     if (input.waiting()) return { ok: false, wall: { kind: 'waiting' } }
     switch (call.kind) {
-      case 'skill':
+      case 'skill': {
+        // An extension's skill: only through its connection, never `allSkills` (Mousse Extensions Rule 7).
+        const fromExtension = extensionSkillOf(call.skill)
+        if (fromExtension !== undefined) return extensionAllowed(fromExtension) ? { ok: true } : { ok: false, refused: { text: extensionOffText(fromExtension), askId: '' } }
         return permissions.allSkills || skills.has(call.skill) ? { ok: true } : { ok: false, wall: { kind: 'skill', skill: call.skill } }
-      case 'mcp':
+      }
+      case 'mcp': {
+        // An extension's MCP server (`ext:<id>:<server>`): every tool of it while the extension is connected, nothing else.
+        const fromExtension = extensionServerOf(call.server)
+        if (fromExtension !== undefined)
+          return !call.tool.includes(':') && extensionAllowed(fromExtension) ? { ok: true } : { ok: false, refused: { text: extensionOffText(fromExtension), askId: '' } }
         // Granted parts never hold `:`, so a call whose parts do can never match another pair.
         return !call.server.includes(':') && !call.tool.includes(':') && mcp.has(`${call.server}::${call.tool}`)
           ? { ok: true }
           : { ok: false, wall: { kind: 'mcp', server: call.server, tool: call.tool, ...(call.serverName ? { serverName: call.serverName } : {}) } }
+      }
       case 'app':
         return appTools.has(call.tool) ? { ok: true } : { ok: false, wall: { kind: 'tool', tool: call.tool } }
       case 'builtin':
@@ -446,4 +473,20 @@ function readCoverage(file: FileObservation, args: Record<string, unknown>, resu
   const through = contiguous ? Math.max(same?.through ?? 0, end) : same?.through ?? 0
   return { version: file.version, through, whole: same?.whole === true || (contiguous && eof),
     tooLong: truncated || same?.tooLong === true || file.bytes > 50 * 1024 || (file.lines ?? 0) > 2000 }
+}
+
+/** An extension skill id (`ext:<extensionId>:<skillId>`, `extensionQualifiedSkillId`): its extension, else undefined. */
+export function extensionSkillOf(skillId: string): string | undefined {
+  return EXTENSION_QUALIFIED.exec(skillId)?.[1]
+}
+
+/** An extension MCP server id (`ext:<extensionId>:<serverId>`, with or without an identity suffix): its extension. */
+export function extensionServerOf(serverId: string): string | undefined {
+  return EXTENSION_QUALIFIED.exec(serverId)?.[1]
+}
+
+const EXTENSION_QUALIFIED = /^ext:([a-z0-9][a-z0-9.-]{1,126}[a-z0-9]):[^:]+$/
+
+function extensionOffText(extensionId: string): string {
+  return `The extension ${extensionId} is not connected to you now, so this was not run. Do not ask for it: your owner connects extensions on the Extensions page. Carry on without it and say what you skipped.`
 }

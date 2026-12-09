@@ -121,7 +121,7 @@ import {
   MAX_BOT_SYSTEM_TEXT_BYTES,
   botSystemTextSize
 } from '../../../shared/bots/personal/definition'
-import { addedPermissions, BOT_FULL_TRUST_PERMISSION, intersectManifest, manifestSubset, mcpIdentity, narrowManifest, withFullTrust } from '../../../shared/bots/personal/manifest'
+import { addedPermissions, BOT_EXTENSION_SWITCH, BOT_FULL_TRUST_PERMISSION, botExtensionIdValid, botExtensionSwitch, intersectManifest, isBotExtensionSwitch, manifestSubset, mcpIdentity, narrowManifest, normalizeBotExtensions, withFullTrust } from '../../../shared/bots/personal/manifest'
 import { allPinned, copyPick, customSlotsOf, imagePickOf, isPinned, limitFamilyOf, limitOnPick, pickProblemText, plainLabel, rowName, samePick, samePickTarget, sameStoredPick, slotsOf, slotsWith, startDepthOf, stuckRowsOf, turnModelOf, UNPICKED_SLOTS, withCustomSlot, withImagePick, withSlots, type BotPickMiss, type BotStuckEntry, type BotTurnModel } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelOption, BotSystemInstructions } from '../../../shared/bots/personal/methods'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
@@ -167,7 +167,7 @@ import type { BotSubagentOutcome } from '../../run/delegation/botPort'
 import { botWorkProjections, endMissingBotWork, projectBotWork } from '../../run/delegation/botWork'
 import { readRunResultText } from '../../run/delegation/hold'
 import { priceFor } from '../../usageHistory/pricing'
-import { createBotAuthority, runtimeExpandedPath, type BotFileReadState } from '../authority/botAuthority'
+import { createBotAuthority, extensionServerOf, runtimeExpandedPath, type BotFileReadState } from '../authority/botAuthority'
 import { type BotChatImages, BotChatService, chatInput, messageInput } from '../chat/BotChatService'
 import { BotTransferService } from '../transfer/BotTransferService'
 import { askFingerprintOf, BotChatProjection, clockTime, starterManifest } from '../chat/projection'
@@ -1299,6 +1299,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private runnerHelperPath: string | null | undefined
 
   constructor(private readonly host: BotEngineHost) {
+    // An extension's MCP servers reach a bot only while it is connected to it (`BotStore`, the one owner of connections).
+    host.mcp?.setExtensionConnectionChecker?.((botId, extensionId) => host.store.botExtensionConnected(botId, extensionId))
     // A message from one of the owner's own bots reads as the owner's message while Mousse's mark on it holds, checked
     // again on every read of the turn (`ownerBotTrusted`).
     host.store.ownerBotTrust = (row) => this.ownerBotTrusted(row)
@@ -4105,7 +4107,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       controller, deadline, counters: counterScope, spend: spendScope,
       contexts: definition.context.map((thread) => ({ key: thread.key, title: thread.title })),
       dispatchId: dispatch.clientRequestId,
-      mcpTools: this.offeredMcp(compiled.permissions.mcp),
+      mcpTools: this.offeredMcp(compiled.permissions.mcp, row.botId, compiled.permissions.extensions),
       countsAppCalls: accounting.countsAppCalls,
       sandbox: this.sandboxOf(row, selection.instanceId, row.lane === 'chat' ? 'chat' : 'work'),
       permissionsNow: (now) => {
@@ -4660,9 +4662,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** `manifest` less every permission the owner switched off for the bot in About (a default's switch is `withDefaults`'). */
   private lessSwitchedOff(botId: string, manifest: BotManifest): BotManifest {
+    const extensionsOff = new Set<string>()
     for (const off of this.store.disabledPermissions(botId)) {
+      // An extension switched off (`extension:<id>`): its skills and MCP servers are not given; the grant keeps naming it.
+      if (isBotExtensionSwitch(off.id)) {
+        extensionsOff.add(off.id.slice(BOT_EXTENSION_SWITCH.length))
+        continue
+      }
       const permission = switchedOffPermission(off)
       if (permission) manifest = withoutPermission(manifest, permission)
+    }
+    if (extensionsOff.size && manifest.extensions?.length) {
+      const { extensions, ...rest } = manifest
+      const kept = normalizeBotExtensions(extensions.filter((id) => !extensionsOff.has(id)))
+      manifest = kept ? { ...rest, extensions: kept } : rest
     }
     return manifest
   }
@@ -5491,9 +5504,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** The owner's MCP servers set up now, as the listing has them; none while it can't be read. */
-  private mcpServersNow(): BotMcpServer[] {
+  private mcpServersNow(botId?: string): BotMcpServer[] {
     try {
-      return this.host.mcp?.servers() ?? []
+      return this.host.mcp?.servers(botId) ?? []
     } catch {
       return []
     }
@@ -5517,9 +5530,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
       }
     }
+    const baseAppTools = off.automations ? manifest.appTools.filter((tool) => !isBotAutomationTool(tool)) : [...new Set([...manifest.appTools, ...BOT_AUTOMATION_APP_TOOLS])]
+    const connectedExtensions = this.store.botExtensions(botId)
+    const appTools = connectedExtensions.length > 0
+      ? [...new Set([...baseAppTools, 'extension_panel_list', 'extension_panel_open'])]
+      : baseAppTools
     return {
       ...manifest,
-      appTools: off.automations ? manifest.appTools.filter((tool) => !isBotAutomationTool(tool)) : [...new Set([...manifest.appTools, ...BOT_AUTOMATION_APP_TOOLS])],
+      appTools,
       mcp: [...pairs.values()],
       skills: off.skills ? [] : manifest.skills
     }
@@ -5580,10 +5598,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** The granted MCP tools (`<server id>::<tool>`) a turn is offered: of servers set up for the whole profile now. */
-  private offeredMcp(pairs: readonly string[]): BotMcpTool[] {
-    if (!this.host.mcp || !pairs.length) return []
+  private offeredMcp(pairs: readonly string[], botId?: string, extensions: readonly string[] = []): BotMcpTool[] {
+    if (!this.host.mcp || (!pairs.length && !extensions.length)) return []
     try {
-      return this.host.mcp.offered(new Set(pairs))
+      // An extension's servers only for the extensions this turn holds (connected, narrowed by revision and thread).
+      const held = new Set(extensions)
+      return this.host.mcp.offered(new Set(pairs), extensions.length ? botId : undefined).filter((tool) => {
+        const extensionId = extensionServerOf(tool.server)
+        return extensionId === undefined || held.has(extensionId)
+      })
     } catch (error) {
       console.warn('a bot turn starts without its MCP tools: they could not be listed', { error: error instanceof Error ? error.message : String(error) })
       return []
@@ -5823,13 +5846,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
         regranted = {
           digest: grant.digest,
-          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, sandbox: input.sandbox, files: this.fileAccess.scopeOf(row.botId), waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd, callId) => this.commandApproved(row.botId, row.id, command, cwd, callId) })
+          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, extensionLive: (extensionId) => this.store.botExtensionConnected(row.botId, extensionId), sandbox: input.sandbox, files: this.fileAccess.scopeOf(row.botId), waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd, callId) => this.commandApproved(row.botId, row.id, command, cwd, callId) })
         }
       }
       return { authority: regranted.authority }
     }
     const base = createBotAuthority({
       fileReads,
+      // An extension's skills and MCP tools: its connection is read again at every call (a disconnect refuses the next).
+      extensionLive: (extensionId) => this.store.botExtensionConnected(row.botId, extensionId),
       catalogueOff: () => catalogueWithout(this.switchedOff(row.botId)),
       activationId: row.id,
       role: input.role,
@@ -7536,6 +7561,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.definitionOf(botId)
     if (id === BOT_FULL_TRUST_PERMISSION) return this.setFullTrust(botId, enabled)
     if (isBotDefaultSwitch(id)) return this.setDefault(botId, id, enabled)
+    if (isBotExtensionSwitch(id)) return this.setExtensionConnection(botId, id.slice(BOT_EXTENSION_SWITCH.length), enabled)
     const grant = this.store.activeGrant(botId)
     const off = this.store.disabledPermissions(botId).find((item) => item.id === id)
     // A permission only "Allow everything" gives (About lists each as its own row) is switched as one the grant names.
@@ -7632,8 +7658,89 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return item(`${BOT_MCP_SERVER_SWITCH}${server.installationId}`, `use your ${server.name} tools`, note, !off.servers.has(server.installationId), { under: BOT_MCP_SWITCH, ...(asks ? { asksFirst: true as const, mark: 'Asks first' } : {}) })
       })),
       item(BOT_SKILLS_SWITCH, 'use your skills', 'Every skill you have in Mousse, without asking.', !off.skills),
-      item(BOT_AUTOMATIONS_SWITCH, 'use the automation tools', 'Drafts automations you turn on yourself, and lists, changes and pauses yours.', !off.automations)
+      item(BOT_AUTOMATIONS_SWITCH, 'use the automation tools', 'Drafts automations you turn on yourself, and lists, changes and pauses yours.', !off.automations),
+      // Connected extensions (opt-in): each its own switch; off keeps the connection in the grant.
+      ...this.extensionItems(botId)
     ]
+  }
+
+  /** About → Can use's rows of the extensions the bot's grant connects, each switched on or off. */
+  private extensionItems(botId: string): BotPermissionItem[] {
+    const grant = this.store.activeGrant(botId)
+    const named = grant?.manifest.extensions ?? []
+    if (!grant || !named.length) return []
+    const on = new Set(this.store.botExtensions(botId))
+    return named.map((extensionId) => ({
+      id: botExtensionSwitch(extensionId),
+      title: `use the ${extensionId} extension`,
+      note: on.has(extensionId) ? "Its skills and MCP tools, in this bot's work and chat." : "Switched off for this bot: its skills and MCP tools are not offered.",
+      grantedAt: grant.approvedAt,
+      enabled: on.has(extensionId),
+      builtIn: true
+    }))
+  }
+
+  /**
+   * Connects an installed extension to the bot, or disconnects it (Mousse Extensions Rule 7; the extension page's Bots
+   * switch, About → Can use, `extensions.setConnection` with `kind: 'bot'`). Off keeps an `extension:<id>` row beside the
+   * grant (`BotStore.setBotExtensionConnection`): the grant and its digest stay, and the very next skill load or MCP call
+   * of a running turn is refused. On: forgets that row when the grant already names it; otherwise the owner's own action
+   * adds it to the published revision and approves the wider grant at once, as an owner's Allow does.
+   */
+  /** Every live bot's connection state for one extension, read straight from `BotStore` / `BotManifest.extensions`. */
+  extensionConnections(extensionId: string): Array<{ botId: string; name: string; connected: boolean; disabled: boolean }> {
+    const rows: Array<{ botId: string; name: string; connected: boolean; disabled: boolean }> = []
+    for (const bot of this.service.list().bots) {
+      const grant = this.store.activeGrant(bot.id)
+      const inGrant = grant?.manifest.extensions?.includes(extensionId) === true
+      const connected = inGrant && this.store.botExtensionConnected(bot.id, extensionId)
+      rows.push({ botId: bot.id, name: bot.name, connected, disabled: inGrant && !connected })
+    }
+    return rows
+  }
+
+  setExtensionConnection(botId: string, extensionId: string, connected: boolean): void {
+    this.definitionOf(botId)
+    if (!botExtensionIdValid(extensionId)) throw new BotEngineError('invalid_params', 'An extension id is invalid.')
+    if (!this.store.activeGrant(botId)) throw new BotEngineError('bot_approval_required', 'Approve this bot\'s permissions first.')
+    const result = this.store.db.transaction(() => {
+      const switched = this.store.setBotExtensionConnection(botId, extensionId, connected)
+      if (switched.needsGrant) this.widenGrant(botId, (manifest) => ({ ...manifest, extensions: normalizeBotExtensions([...(manifest.extensions ?? []), extensionId]) }))
+      else if (!connected && switched.changed) this.actions.withdrawChanged(botId)
+      return switched
+    })
+    if (!result.changed && !result.needsGrant) return
+    // Its chat's warm process was started with what it is offered: the next chat turn starts afresh.
+    this.releaseChatProcess(botId)
+    this.store.db.transaction(() => this.chat.post({ id: `bm_permission_${randomUUID()}`, botId, author: 'bot', kind: 'notice', text: connected ? `I can use the ${extensionId} extension now.` : `I can't use the ${extensionId} extension for now.` }))
+    this.changed({ botId })
+  }
+
+  /**
+   * The owner's own widening (an extension connected from its page): the published revision and the active grant both
+   * get `widen`, the wider grant is approved at once and the activations move to it, as an owner's Allow does
+   * (`allowForBot`). The draft follows when it was the published revision.
+   */
+  private widenGrant(botId: string, widen: (manifest: BotManifest) => BotManifest): void {
+    const entry = this.entry(botId)
+    const published = entry.published
+    const grant = this.store.activeGrant(botId)
+    if (!published || !grant) throw new BotEngineError('bot_approval_required', 'Approve this bot\'s permissions first.')
+    const wider = widen(grant.manifest)
+    const problem = manifestProblem(wider)
+    if (problem) throw new BotEngineError('invalid_answer', problem)
+    const next: BotDefinition = { ...published, permissions: widen(published.permissions) }
+    const revision = this.definitionCall(() => this.host.definitions.publishRevision(next))
+    const digest = botManifestDigest(wider)
+    this.store.setPublished(botId, revision.revision!)
+    this.store.approve(botId, digest, wider)
+    this.store.regrant(botId, grant.digest, digest, revision.revision!)
+    try {
+      const draft = entry.draftHash === published.revision ? next : { ...entry.draft, permissions: widen(entry.draft.permissions) }
+      this.host.definitions.save(draft, entry.draftHash)
+    } catch (error) {
+      console.warn('the bot draft was left as it was', { botId, error: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   /**
@@ -9621,7 +9728,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       controller: main.controller, deadline: main.deadline, counters: main.counters, spend, contexts: [],
       // Its calls are chips of the work's message.
       dispatchId: main.dispatchId, callDispatchId: dispatchId,
-      mcpTools: this.offeredMcp(compiled.permissions.mcp),
+      mcpTools: this.offeredMcp(compiled.permissions.mcp, row.botId, compiled.permissions.extensions),
       countsAppCalls: accounting.countsAppCalls,
       sandbox: this.sandboxOf(row, spec.selection.instanceId, 'subagent'),
       threadsReadOnly: delegation.bot.readOnly,

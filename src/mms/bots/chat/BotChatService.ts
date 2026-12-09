@@ -17,7 +17,10 @@ import { BOT_BASE_SLOT_NAMES, BOT_MODEL_SLOT_KEYS, DEFAULT_BOT_MODEL, ENDED_ACTI
 import { normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
 import { isSpecialAsk } from '../../../shared/bots/personal/escalation'
 import { plainCards, type BotCard } from '../../../shared/bots/personal/cards'
-import { BOT_THREADS_PERMISSION, botGrantTool, withFullTrust } from '../../../shared/bots/personal/manifest'
+import { BOT_THREADS_PERMISSION, botExtensionIdValid, botGrantTool, normalizeBotExtensions, withFullTrust } from '../../../shared/bots/personal/manifest'
+
+/** Most extensions New bot connects at once. */
+const MAX_NEW_BOT_EXTENSIONS = 64
 import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import type { BotRelayNews } from '../../../shared/bots/personal/botMessages'
 import type { PermissionMode } from '../../../shared/permissionMode'
@@ -621,7 +624,12 @@ export class BotChatService {
    * outside it never lists the bot, not even for a moment; a repeat that finds the bot made changes nothing. `sandbox`: New
    * bot's Sandbox step, written with the bot, before its first turn; absent, the default.
    */
-  async create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox }): Promise<{ bot: BotSummary }> {
+  async create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; extensions?: string[] }): Promise<{ bot: BotSummary }> {
+    // New bot's Extensions step (opt-in, Mousse Extensions Rule 7): installed extensions the owner ticked, approved with
+    // the bot's first grant. None ticked: the grant has no `extensions` and hashes as every bot's did before.
+    if (input.extensions !== undefined && (!Array.isArray(input.extensions) || input.extensions.length > MAX_NEW_BOT_EXTENSIONS || !input.extensions.every((id) => typeof id === 'string' && botExtensionIdValid(id))))
+      throw new BotEngineError('invalid_params', 'An extension id is invalid.')
+    const extensions = normalizeBotExtensions(input.extensions)
     const access = input.access ? newBotAccessOf(input.access) : DEFAULT_BOT_DEVICE_ACCESS
     if (input.access) {
       const problem = botDeviceAccessProblem(access)
@@ -681,7 +689,7 @@ export class BotChatService {
       // The rows as About's picker saves them (`setOwnerSlots`), at the default depth.
       main: withImagePick(withSlots({ key: 'main', title: 'Main', agent: { instructions: '' }, model: { ...DEFAULT_BOT_MODEL } }, slots), image ?? null),
       context: [],
-      permissions: starterManifest(),
+      permissions: { ...starterManifest(), ...(extensions ? { extensions } : {}) },
       triggers: { manual: true }
     }
     // A duplicate create in flight at the same time found nothing yet: the first one wins.
@@ -1504,6 +1512,26 @@ export class BotChatService {
   filesFolderOf(botId: string): string {
     this.engine.definitionOf(botId)
     return this.engine.filesFolder(botId)
+  }
+
+  /**
+   * Connects an installed extension to the bot, or disconnects it (`BotEngine.setExtensionConnection`): the extension
+   * page's Bots switch and About → Can use's extension row.
+   */
+  setExtensionConnection(botId: string, extensionId: string, connected: boolean): BotDetail {
+    this.engine.setExtensionConnection(botId, extensionId, connected)
+    return this.detailOf(botId)
+  }
+
+  /** Every bot connected to `extensionId` (its grant names it), and whether it is switched on now. */
+  listExtensionConnections(extensionId: string): Array<{ botId: string; name: string; connected: boolean }> {
+    return this.store.listExtensionConnections(extensionId).flatMap((entry) => {
+      try {
+        return [{ ...entry, name: this.engine.definitionOf(entry.botId).name }]
+      } catch {
+        return []
+      }
+    })
   }
 
   /** `bots.permissions.revoke`: About → Can use → Remove narrows the grant (no consent needed). */

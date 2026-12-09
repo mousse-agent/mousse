@@ -123,7 +123,8 @@ export const BOT_METHODS = {
   'bots.personal.list': { level: 'use', local: chat([]) },
   'bots.create': {
     level: 'full',
-    local: chat(['look', 'name', 'description', 'clientRequestId', 'model', 'slots', 'image', 'access', 'sandbox']),
+    // `extensions`: New bot's Extensions step (installed extensions to connect), on this computer only.
+    local: chat(['look', 'name', 'description', 'clientRequestId', 'model', 'slots', 'image', 'access', 'sandbox', 'extensions']),
     // 2: `reach` (`RemoteBotReach`). 3: the rows, the Images row and the Devices step of New bot "Lives on" (`slots`,
     // `image`, `access`), each as the bot's computer offers them. 4: its Sandbox step (`sandbox`).
     remote: writes(['look', 'description', 'clientRequestId'], ['name', 'reach', 'slots', 'image', 'access', 'sandbox'], 4)

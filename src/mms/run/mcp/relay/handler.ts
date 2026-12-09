@@ -24,6 +24,11 @@ export interface RelayHost {
   projectPathFor(threadId: string): string | undefined
   /** A read-only (`shared`) delegated child lists no relayed tools and may call none. */
   readOnlyThread?(threadId: string): boolean
+  /**
+   * Whether a server is hidden from the thread (Mousse Extensions Rule 7): an extension's server on a thread one of the
+   * owner's bots launched when that extension is not connected to the bot. Hidden servers are neither listed nor called.
+   */
+  hiddenServer?(threadId: string, installationId: string): boolean
   /** The permission mode the caller's run enforces. */
   permissionModeFor?(runId: string): PermissionMode | undefined
   /** Asks the thread's user before a relayed tool runs (`relay.approvals: 'mousse'`). */
@@ -82,6 +87,7 @@ export class RelayHandler {
     if (bot) return bot.lane === 'chat' && bot.catalogue === 'use_tool' ? [] : (bot.mcpTools ?? []).map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
     return this.host.catalog
       .listing(this.host.projectPathFor(credential.threadId))
+      .filter((tool) => !this.host.hiddenServer?.(credential.threadId, tool.installationId))
       .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
   }
 
@@ -102,7 +108,7 @@ export class RelayHandler {
     if (turn.definition) throw new McpToolError('mousse_scope_denied', 'A definition run cannot call relayed MCP tools.')
     if (this.host.readOnlyThread?.(threadId)) throw new McpToolError('mousse_read_only', `${name} is a relayed MCP tool; a read-only subagent cannot call it.`)
     const tool = this.host.catalog.resolve(this.host.projectPathFor(threadId), name)
-    if (!tool) throw unknownTool(name)
+    if (!tool || this.host.hiddenServer?.(threadId, tool.installationId)) throw unknownTool(name)
     const allowed = await this.host.manager.isToolCallAllowed(tool.providerName, turn.projectPath, turn.actor)
     if (!allowed.allowed) return { text: allowed.reason ?? 'MCP tool is not enabled for this actor.', isError: true }
 

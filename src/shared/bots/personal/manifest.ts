@@ -340,6 +340,9 @@ export const BOT_GROUP_PERMISSIONS: ReadonlySet<string> = new Set([BOT_BROWSER_P
  * one permission each. Delegation is not one: a bot's work has subagents of its own (`BOT_SUBAGENT_TOOLS`), held to the
  * grant. Consults (6c-2) are the way a bot uses its own threads. The skill tools come with skills.
  */
+/** Extension panel tools granted dynamically to a bot only while it has at least one connected extension. */
+export const BOT_EXTENSION_PANEL_TOOLS: ReadonlySet<string> = new Set(['extension_panel_list', 'extension_panel_open'])
+
 export const BOT_APP_TOOLS: ReadonlySet<string> = new Set([...BOT_DEFAULT_APP_TOOLS, ...BOT_AUTOMATION_APP_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, ...BOT_GROUP_PERMISSIONS])
 
 /**
@@ -536,8 +539,48 @@ export function canonicalManifest(manifest: BotManifest): BotManifest {
     budget,
     audience: manifest.audience,
     // Only when true: a grant without it keeps the digest it was approved under.
-    ...(manifest.fullTrust === true ? { fullTrust: true as const } : {})
+    ...(manifest.fullTrust === true ? { fullTrust: true as const } : {}),
+    // Only when non-empty: a grant without connected extensions keeps the digest it was approved under.
+    ...withExtensions(manifest.extensions)
   }
+}
+
+/** Sorted unique extension ids, or undefined when there are none (`BotManifest.extensions` is then left out). */
+export function normalizeBotExtensions(extensions: readonly string[] | undefined): string[] | undefined {
+  if (!extensions || extensions.length === 0) return undefined
+  const ids = sorted(extensions, (id) => id)
+  return ids.length ? ids : undefined
+}
+
+/** `{ extensions }` when there are any, else nothing: spread into a manifest. */
+function withExtensions(extensions: readonly string[] | undefined): { extensions?: string[] } {
+  const ids = normalizeBotExtensions(extensions)
+  return ids ? { extensions: ids } : {}
+}
+
+/** An extension connection's switch id (`BotStore.disabledPermissions`): `extension:<extensionId>`. */
+export const BOT_EXTENSION_SWITCH = 'extension:'
+
+/** The switch id that turns `extensionId` off for a bot. */
+export function botExtensionSwitch(extensionId: string): string {
+  return `${BOT_EXTENSION_SWITCH}${extensionId}`
+}
+
+/** Whether `id` is an extension connection switch. */
+export function isBotExtensionSwitch(id: string): boolean {
+  return id.startsWith(BOT_EXTENSION_SWITCH) && id.length > BOT_EXTENSION_SWITCH.length
+}
+
+/**
+ * A Mousse extension id, as `EXTENSION_ID_PATTERN` (`src/shared/extensions/manifest.ts`) requires: dotted lower-case
+ * labels. Repeated here so this module, which the renderer loads, never pulls in the extension manifest's validator.
+ */
+const EXTENSION_ID_LABEL = '[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?'
+const EXTENSION_ID = new RegExp(`^(?=.{3,128}$)${EXTENSION_ID_LABEL}(?:\\.${EXTENSION_ID_LABEL})+$`)
+
+/** Whether `id` can be a connected extension id (`BotManifest.extensions`). */
+export function botExtensionIdValid(id: string): boolean {
+  return EXTENSION_ID.test(id)
 }
 
 /**
@@ -564,7 +607,7 @@ export function manifestProblem(value: unknown): string | undefined {
   if (manifest.tools.includes('shell_full') && !manifest.tools.includes('shell')) return 'Full commands needs Run commands.'
   if (!strings(manifest.appTools)) return 'An app tool name is invalid.'
   // A grant an older build approved may name a tool by its old name (`canonicalGrantName`): it is that tool (or, for a variant, that variant).
-  const refusedApp = (manifest.appTools as string[]).find((tool) => !BOT_APP_TOOLS.has(canonicalGrantName(tool)) && !BOT_RETIRED_APP_TOOLS.has(tool))
+  const refusedApp = (manifest.appTools as string[]).find((tool) => !BOT_APP_TOOLS.has(canonicalGrantName(tool)) && !BOT_EXTENSION_PANEL_TOOLS.has(tool) && !BOT_RETIRED_APP_TOOLS.has(tool))
   if (refusedApp !== undefined) return `A bot can't be given the Mousse tool ${refusedApp}: it would reach other threads, act in your name or ask you, outside the bot's permissions.`
   if (!strings(manifest.skills)) return 'A skill id is invalid.'
   if (!Array.isArray(manifest.mcp) || !manifest.mcp.every((pair) => pair && typeof pair === 'object' && typeof pair.serverId === 'string' && typeof pair.tool === 'string' && MCP_PART.test(pair.serverId) && MCP_PART.test(pair.tool))) return 'An MCP tool is invalid.'
@@ -591,6 +634,7 @@ export function manifestProblem(value: unknown): string | undefined {
   }
   if (manifest.audience !== 'owner') return 'Bots for other people are not available yet.'
   if (manifest.fullTrust !== undefined && manifest.fullTrust !== true) return 'Allow everything is on, or left out.'
+  if (manifest.extensions !== undefined && (!Array.isArray(manifest.extensions) || !manifest.extensions.every((id) => typeof id === 'string' && EXTENSION_ID.test(id)))) return 'An extension id is invalid.'
   return undefined
 }
 
@@ -644,6 +688,8 @@ export function addedPermissions(wanted: BotManifest, granted: BotManifest | nul
   for (const pair of wanted.mcp) if (pair.level !== 'asks_first' && asksFirst.has(mcpIdentity(pair))) lines.push({ kind: 'mcp', text: `Use the MCP tool \`${pair.tool}\` without asking first` })
   const skills = new Set(granted.skills)
   for (const skill of wanted.skills) if (!skills.has(skill)) lines.push({ kind: 'skill', text: `Use the skill *${skill}*` })
+  const extensions = new Set(granted.extensions ?? [])
+  for (const id of wanted.extensions ?? []) if (!extensions.has(id)) lines.push(extensionLine(id))
   for (const key of BUDGET_KEYS) {
     const limit = wanted.budget[key]
     const held = granted.budget[key]
@@ -660,6 +706,7 @@ export function describeManifest(manifest: BotManifest): BotPermissionLine[] {
   for (const tool of manifest.appTools) if (!BOT_RETIRED_APP_TOOLS.has(tool)) lines.push(appToolLine(tool))
   for (const pair of manifest.mcp) lines.push(mcpLine(pair))
   for (const skill of manifest.skills) lines.push({ kind: 'skill', text: `Use the skill *${skill}*` })
+  for (const id of manifest.extensions ?? []) lines.push(extensionLine(id))
   for (const key of BUDGET_KEYS) if (manifest.budget[key] !== undefined) lines.push(budgetLine(key, manifest.budget[key]))
   return unique(lines)
 }
@@ -700,6 +747,10 @@ function appToolLine(tool: string): BotPermissionLine {
   return { kind: 'app_tool', text: `Use the Mousse tool \`${tool}\`` }
 }
 
+function extensionLine(extensionId: string): BotPermissionLine {
+  return { kind: 'extension', text: `Use the extension \`${extensionId}\`` }
+}
+
 function mcpLine(pair: { serverId: string; tool: string }): BotPermissionLine {
   return { kind: 'mcp', text: `Use the MCP tool \`${pair.tool}\`` }
 }
@@ -722,19 +773,22 @@ const BUDGET_WORDS: Record<(typeof BUDGET_KEYS)[number], string> = {
  * One thread's permissions: the manifest, narrowed. `narrow` only removes: a tool, MCP tool or
  * skill it names that the manifest lacks is ignored. A stored `workspace` grants nothing, so none is kept.
  */
-export function narrowManifest(manifest: BotManifest, narrow: Partial<Pick<BotManifest, 'tools' | 'mcp' | 'skills' | 'workspace'>> | undefined): BotManifest {
+export function narrowManifest(manifest: BotManifest, narrow: Partial<Pick<BotManifest, 'tools' | 'mcp' | 'skills' | 'workspace' | 'extensions'>> | undefined): BotManifest {
   if (!narrow) return manifest
   const keep = <T>(values: readonly T[], allowed: readonly T[] | undefined, key: (value: T) => string): T[] => {
     if (!allowed) return [...values]
     const names = new Set(allowed.map(key))
     return values.filter((value) => names.has(key(value)))
   }
+  const { extensions, ...rest } = manifest
   return {
-    ...manifest,
+    ...rest,
     tools: keep(manifest.tools, narrow.tools, (tool) => tool),
     mcp: keep(manifest.mcp, narrow.mcp, mcpIdentity),
     skills: keep(manifest.skills, narrow.skills, (skill) => skill),
-    workspace: null
+    workspace: null,
+    // Only removes: an extension the narrowing names that the manifest lacks is ignored.
+    ...withExtensions(keep(extensions ?? [], narrow.extensions, (id) => id))
   }
 }
 
@@ -765,6 +819,8 @@ export function intersectManifest(wanted: BotManifest, granted: BotManifest): Bo
     budget,
     audience: 'owner',
     // Only what both give: the revision asks for it and the grant holds it.
-    ...(wanted.fullTrust === true && granted.fullTrust === true ? { fullTrust: true as const } : {})
+    ...(wanted.fullTrust === true && granted.fullTrust === true ? { fullTrust: true as const } : {}),
+    // Only extensions both connect.
+    ...withExtensions(within(wanted.extensions ?? [], granted.extensions ?? [], (id) => id))
   }
 }
