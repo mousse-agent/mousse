@@ -819,6 +819,9 @@ export class ThreadStreamAdapter {
                 type: event.type,
                 data: { omitted: true, ...omittedIds(event.data) }
               })
+            // A reply too large to send whole: its shorter, older deltas are dropped (and no longer replayed to a
+            // reader that catches up), so the reader reads it from a fresh snapshot instead.
+            else if (isMessageKey(key)) this.dropDeltas(thread, (candidate) => candidate === key)
             return
           }
           if (!durableTypes.includes(event.type)) throw new NetError('bad_request')

@@ -564,9 +564,12 @@ class HostSubscription {
     this.channel.send({ t: 'caughtUp' })
     this.cursor = cursor
     this.live = true
+    // What was stored while the replay drained goes first: a snapshot stored meanwhile is older than the reply's
+    // latest text and would overwrite it if it came after.
+    await this.pumpPages()
     // A reply in progress is shown at once, not only with its next update.
-    for (const delta of this.port.latestDeltas?.(this.stream) ?? []) this.delta(delta.data, delta.key)
-    this.pump()
+    if (this.run === run && this.live && !this.ended)
+      for (const delta of this.port.latestDeltas?.(this.stream) ?? []) this.delta(delta.data, delta.key)
   }
 
   /**

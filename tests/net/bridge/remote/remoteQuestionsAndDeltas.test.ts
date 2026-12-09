@@ -655,6 +655,11 @@ describe('remote display deltas', () => {
     await vi.waitFor(() =>
       expect(first).toEqual([{ threadId: 't1', type: 'thread.message-updated', data: message('m1', 'Hello wor') }])
     )
+    // A reply grown past what a delta may carry is not replayed as its last short prefix: the reader reads a snapshot.
+    emit({ type: 'thread.message-updated', data: message('m1', 'z'.repeat(40 * 1024)), ephemeral: true })
+    const tooBig = await open()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(tooBig).toEqual([])
     // Once the reply settled, a reader that opens later is not handed its streaming text.
     emit({ type: 'thread.message-updated', data: message('m1', 'Hello world', false) })
     const later = await open()
