@@ -4,14 +4,27 @@
  * inherits the profile's thread defaults, and switching the connection off refuses the very next skill load or MCP call
  * of a running turn while the grant and its digest stay as they were.
  */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { AgentRegistry } from '../../src/mms/agents/AgentRegistry'
+import { McpManager } from '../../src/mms/integrations/mcp/McpManager'
+import { TURN_TOKEN_KEY, ToolRegistry, userMcpProxy } from '../../src/mms/run/mcp/appTools/registry'
+import { AppToolTurns } from '../../src/mms/run/mcp/appTools/turns'
+import { TaskQueue } from '../../src/mms/tasks/TaskQueue'
+import { PtyManager } from '../../src/mms/terminals/PtyManager'
+import { WorktreeManager } from '../../src/mms/worktree/WorktreeManager'
+import { getDefaultSettings } from '../../src/shared/settings'
+import { injectedFactory, settingsStore, testServerConfig } from '../fixtures/agent-platform/integrations/helpers'
+import { appTurn } from '../run/appToolsFixture'
 import { createBotAuthority, extensionServerOf, extensionSkillOf } from '../../src/mms/bots/authority/botAuthority'
 import { botManifestDigest, compileBotThread, type CompileResult } from '../../src/mms/bots/grants/compile'
 import { BotMcp, callForBot } from '../../src/mms/bots/mcp/BotMcp'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
-import { isExtensionEnabledFor } from '../../src/mms/extensions/ExtensionIntegrationBridge'
-import { botTurnSkills, lineageBotSkills, skillExtensionOf } from '../../src/mms/orchestrator/OrchestratorService'
+import { ExtensionIntegrationBridge, isExtensionEnabledFor } from '../../src/mms/extensions/ExtensionIntegrationBridge'
+import { botTurnSkills, lineageBotSkills, OrchestratorService, skillExtensionOf } from '../../src/mms/orchestrator/OrchestratorService'
 import type { BotManifest } from '../../src/shared/bots/personal/definition'
 import {
   addedPermissions,
@@ -360,5 +373,172 @@ describe('a bot\'s extension connection end to end', () => {
     expect(f.store.activeGrant(b)!.digest).not.toBe(before)
     expect(f.store.botExtensionConnected(b, EXT)).toBe(true)
     expect(() => f.bots.service.setExtensionConnection(b, 'Not An Id', true)).toThrow()
+  })
+
+  it('R9: disconnecting through About → Can use (setPermission) tells the profile, so its panels and media end', async () => {
+    const a = await connectedBot('Ava', [EXT])
+    const told: Array<[string, string]> = []
+    f.bots.onExtensionDisconnected = (botId, extensionId) => { told.push([botId, extensionId]) }
+    f.bots.setPermission(a, botExtensionSwitch(EXT), false)
+    expect(told).toEqual([[a, EXT]])
+    expect(f.store.botExtensionConnected(a, EXT)).toBe(false)
+    // The extension page's switch goes through the same engine method.
+    f.bots.service.setExtensionConnection(a, EXT, true)
+    f.bots.service.setExtensionConnection(a, EXT, false)
+    expect(told).toEqual([[a, EXT], [a, EXT]])
+    // Connecting never tells it; a hook that throws never undoes the disconnect.
+    f.bots.onExtensionDisconnected = () => { throw new Error('panels down') }
+    f.bots.service.setExtensionConnection(a, EXT, true)
+    expect(() => f.bots.service.setExtensionConnection(a, EXT, false)).not.toThrow()
+    expect(f.store.botExtensionConnected(a, EXT)).toBe(false)
+  })
+
+  it('R3: a panel\'s tool runs for a bot only by its turn\'s rules: connected, and not one that asks first', async () => {
+    const a = await connectedBot('Ava', [EXT])
+    const plain = await connectedBot('Ben')
+    expect(f.bots.extensionToolLevel(plain, EXT, 'render', 'make')).toBe('forbidden')
+    expect(f.bots.extensionToolLevel(a, EXT, 'render', 'make')).not.toBe('forbidden')
+    f.bots.setPermission(a, botExtensionSwitch(EXT), false)
+    expect(f.bots.extensionToolLevel(a, EXT, 'render', 'make')).toBe('forbidden')
+  })
+
+  it('R4: a bot\'s call to an extension server carries that bot\'s session, without any run on its actor', async () => {
+    const a = await connectedBot('Ava', [EXT])
+    const seen: Array<{ actor: unknown; session: unknown }> = []
+    const sessionMcp = new BotMcp({
+      catalog: { ensure: async () => undefined, servers: () => servers.map((server) => ({ ...server, failing: false, starting: false })), listing },
+      manager: {
+        callTool: async (_providerName, _args, _project, _signal, actor, pin, options) => {
+          pin?.assertDispatchActive?.()
+          seen.push({ actor, session: options?.extensionSession })
+          return { content: [{ type: 'text', text: 'ok' }] } as never
+        }
+      },
+      enabled: () => true,
+      extensionConnected: (botId, extensionId) => f.store.botExtensionConnected(botId, extensionId),
+      extensionSession: (botId, extensionId) => ({ extensionId, sessionKey: `${extensionId}/editor/bot:${botId}`, ownerKind: 'bot', ownerId: botId })
+    })
+    f.host.mcp = sessionMcp
+    const turn = await work(a, 'a1')
+    const render = turn.prepared.authority.mcpTools!.find((entry) => entry.name === 'Render__make')!
+    // The relay's and Pi's path name the bot by its turn's run; a held action names it by id.
+    await callForBot({ bot: turn.prepared.authority, name: render.name, args: {}, signal: new AbortController().signal, mcp: sessionMcp, runId: 'run-a1' })
+    await callForBot({ bot: turn.prepared.authority, name: render.name, args: {}, signal: new AbortController().signal, mcp: sessionMcp, botId: a })
+    expect(seen[0]).toMatchObject({ actor: { kind: 'main', runId: 'run-a1' } })
+    expect(seen[1]).toMatchObject({ session: { extensionId: EXT, ownerKind: 'bot', ownerId: a, sessionKey: `${EXT}/editor/bot:${a}` } })
+    await finish(f, turn.payload)
+  })
+})
+
+describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)', () => {
+  const PROJECT = 'p1'
+  // A bot of this computer launched `bot-thread`; `bot-child` is a subagent below it with no bot marker of its own.
+  const threads = new Map<string, Record<string, unknown>>([
+    ['bot-thread', { id: 'bot-thread', projectId: PROJECT, startedByBot: { botId: 'plain' } }],
+    ['bot-child', { id: 'bot-child', projectId: PROJECT, lineage: { relationship: 'subagent', parentThreadId: 'bot-thread', rootThreadId: 'bot-thread' } }],
+    ['cutter-thread', { id: 'cutter-thread', projectId: PROJECT, startedByBot: { botId: 'cutter' } }],
+    ['own', { id: 'own', projectId: PROJECT }],
+    ['muted', { id: 'muted', projectId: PROJECT }]
+  ])
+  const record = (threadPolicy: 'all' | 'off') => ({
+    extensionId: EXT,
+    generation: 1,
+    status: 'ready',
+    threadPolicy,
+    sha256: 'a'.repeat(64),
+    target: 'universal',
+    manifest: { id: EXT, name: 'Acme Video', contributes: { mcpServers: [{ id: 'render', transport: 'stdio', command: '${extensionRoot}/bin/render' }] } },
+    approvedAuthority: { permissions: [] }
+  }) as never
+
+  function setup(threadPolicy: 'all' | 'off') {
+    const installed = record(threadPolicy)
+    const store = {
+      listInstalled: () => [installed],
+      getInstalled: (id: string) => (id === EXT ? installed : undefined),
+      readConnections: async () => ({ overrides: {}, mutes: { muted: [EXT] } }),
+      blobDir: (sha: string) => `/blobs/${sha}`
+    }
+    const bridge = new ExtensionIntegrationBridge({ store: store as never, isGenerationActive: () => true, platform: 'linux', arch: 'x64' })
+    const connected = (botId: string, extensionId: string) => botId === 'cutter' && extensionId === EXT
+    bridge.setBotExtensionChecker(connected)
+    const root = mkdtempSync(join(tmpdir(), 'mousse-ext-policy-'))
+    roots.push(root)
+    const orchestrator = new OrchestratorService(new AgentRegistry(), new TaskQueue(), new WorktreeManager(root), new PtyManager(), { getSettings: () => getDefaultSettings() } as never, { getConnectedProviders: () => [] } as never)
+    orchestrator.setThreadStore({ getThread: (id: string) => threads.get(id), setNameGuard: () => {}, setQueueJournal: () => {} } as never)
+    orchestrator.setBotExtensionChecker(connected)
+    orchestrator.setThreadExtensionChecker((extensionId, subject) => bridge.isEnabledForNow(extensionId, subject))
+    return { bridge, orchestrator }
+  }
+  const roots: string[] = []
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  })
+
+  it('R10: discovery lists the extension whatever the thread policy; a thread mute and a policy off apply per caller', async () => {
+    for (const policy of ['all', 'off'] as const) {
+      const { bridge, orchestrator } = setup(policy)
+      // Discovery is never cut by a thread policy: a connected bot's servers come from it.
+      expect((await bridge.listMcpServers({})).map((server) => server.id)).toEqual([EXT_SERVER])
+      await bridge.refreshConnections()
+      expect(orchestrator.relayServerHidden('own', EXT_SERVER)).toBe(policy === 'off')
+      expect(orchestrator.relayServerHidden('muted', EXT_SERVER)).toBe(true)
+      // A bot connected to it keeps it with Threads off; a thread an unconnected bot launched never gets it.
+      expect(orchestrator.relayServerHidden('cutter-thread', EXT_SERVER)).toBe(false)
+      expect(orchestrator.relayServerHidden('bot-thread', EXT_SERVER)).toBe(true)
+      expect(orchestrator.relayServerHidden('bot-child', EXT_SERVER)).toBe(true)
+      expect(bridge.isSkillAllowedForTurn(EXT_SKILL, { threadId: 'muted', projectId: PROJECT })).toBe(false)
+      expect(bridge.isSkillAllowedForTurn(EXT_SKILL, { botId: 'cutter' })).toBe(true)
+      expect(bridge.isServerAllowedForTurn('srv-notes', { threadId: 'muted' })).toBe(true)
+      // Another server is never touched by the extension policy.
+      expect(orchestrator.relayServerHidden('bot-child', 'srv-notes')).toBe(false)
+    }
+  })
+
+  it('R1: Pi\'s proxy neither lists nor calls an extension server on a thread an unconnected bot launched (or below it)', async () => {
+    const { bridge, orchestrator } = setup('all')
+    await bridge.refreshConnections()
+    const settings = settingsStore((value) => {
+      value.integrations.mcp.enabled = true
+      value.integrations.mcp.enableForMainAgent = true
+      value.integrations.mcp.enabledServers = ['inst-echo', EXT_SERVER]
+    })
+    const configs = [testServerConfig(), testServerConfig({ id: EXT_SERVER, installationId: EXT_SERVER, name: 'render' })]
+    const manager = new McpManager({ discover: async () => ({ servers: configs, sources: [], diagnostics: [] }) } as never, settings as never, async () => {}, { clientFactory: injectedFactory() })
+    const actors: unknown[] = []
+    const base = userMcpProxy(manager)
+    const proxy = { ...base, call: (...args: Parameters<typeof base.call>) => { actors.push(args[4]); return base.call(...args) } }
+    const turns = new AppToolTurns()
+    const active = new Map([['bot-child', 'r-child'], ['own', 'r-own']])
+    const registry = new ToolRegistry({ activeRunId: (threadId: string) => active.get(threadId), turns, userMcp: proxy, hiddenServer: (threadId, installationId) => orchestrator.relayServerHidden(threadId, installationId) })
+    turns.register(appTurn({ threadId: 'bot-child', runId: 'r-child', turnToken: 'tc' }))
+    turns.register(appTurn({ threadId: 'own', runId: 'r-own', turnToken: 'to' }))
+    const call = (threadId: string, runId: string, token: string, name: string) => registry.call(name, { text: 'hi', [TURN_TOKEN_KEY]: token }, {
+      credential: { threadId, runId, provider: 'pi', binding: 'per_call', current: () => true },
+      toolCallId: 'mcp:c1',
+      signal: new AbortController().signal
+    })
+
+    const child = await registry.userMcpForTurn('bot-child', 'r-child')
+    const own = await registry.userMcpForTurn('own', 'r-own')
+    expect(child.map((tool) => tool.installationId)).toEqual(['inst-echo'])
+    expect(own.map((tool) => tool.installationId).sort()).toEqual([EXT_SERVER, 'inst-echo'].sort())
+    const extTool = own.find((tool) => tool.installationId === EXT_SERVER)!.providerName
+    const echoTool = own.find((tool) => tool.installationId === 'inst-echo')!.providerName
+    expect((await registry.userMcpListingForTurn('bot-child', 'r-child')).map((tool) => tool.name)).not.toContain(extTool)
+    // Never offered to the child: unknown.
+    await expect(call('bot-child', 'r-child', 'tc', extTool)).rejects.toMatchObject({ code: 'mousse_unknown_tool' })
+    // Offered to `own`, then the thread turns out to be an unconnected bot's: refused at dispatch, nothing sent.
+    const before = actors.length
+    threads.set('own', { id: 'own', projectId: PROJECT, startedByBot: { botId: 'plain' } })
+    try {
+      await expect(call('own', 'r-own', 'to', extTool)).rejects.toMatchObject({ code: 'mousse_unknown_tool' })
+    } finally {
+      threads.set('own', { id: 'own', projectId: PROJECT })
+    }
+    expect(actors).toHaveLength(before)
+    // R4: the proxied call carries the caller's run, so an extension server learns its session.
+    expect((await call('own', 'r-own', 'to', echoTool)).isError).toBeFalsy()
+    expect(actors.at(-1)).toMatchObject({ kind: 'main', runId: 'r-own' })
   })
 })

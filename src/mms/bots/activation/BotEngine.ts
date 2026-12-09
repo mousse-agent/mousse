@@ -1101,7 +1101,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         check: () => this.actionPair(row, target) ? { ok: true } : { ok: false, wall: { kind: 'revoked' } },
         // Sent now: counted once, unless the runtime that held it counted it already (`holdMcp`).
         callRuns: () => { if (!this.selfCountedHold(row.id, action.call_key, false)) this.countToolCall(row.id) }
-      }, name: tool.name, args, signal, heldAction: true, sanitizeResult: (result) => removeHiddenArguments(result, args, mcp.inputSchema?.(target)), assertDispatchActive: () => {
+      }, name: tool.name, args, signal, heldAction: true, botId: row.botId, sanitizeResult: (result) => removeHiddenArguments(result, args, mcp.inputSchema?.(target)), assertDispatchActive: () => {
         this.actions.assertRunning(action.id)
       } }).finally(() => clearTimeout(timer))
     },
@@ -7699,6 +7699,35 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return rows
   }
 
+  /**
+   * How a bot may run one of a connected extension's tools from outside a turn (its panel's `invokeTool`), by the same
+   * rules its turns follow: `forbidden` without an approved grant or while the extension is not connected to it now;
+   * `asks_first` where its turn would hold the call for the owner (Asks first on, and the tool not known to only read);
+   * else `allowed`. Fails closed.
+   */
+  extensionToolLevel(botId: string, extensionId: string, serverId: string, toolName: string): 'allowed' | 'asks_first' | 'forbidden' {
+    try {
+      if (!this.store.activeGrant(botId) || !this.store.botExtensionConnected(botId, extensionId)) return 'forbidden'
+      if (!botAsksFirst(this.host.settings?.get())) return 'allowed'
+      const installationId = `ext:${extensionId}:${serverId}`
+      const server = findServer(this.host.mcp?.servers(botId) ?? [], installationId)
+      const listed = server?.tools.find(t => t.tool === toolName)
+      if (!listed) return 'asks_first'
+      const classification = { tool: toolName, serverName: [server?.name ?? '', installationId] }
+      // As its turn's level (`actionLevel`): the server's own listing decides, whatever the panel was told.
+      return asksFirstFor({ ...classification, readOnlyHint: listed.readOnlyHint }) ? 'asks_first' : 'allowed'
+    } catch {
+      return 'forbidden'
+    }
+  }
+
+  /**
+   * Told once a bot was disconnected from an extension (every path: About → Can use's `setPermission`, the extension's
+   * page through `extensions.setConnection`): the profile closes that bot's panels of the extension and revokes their
+   * media leases at once (`ExtensionPanelSessionService.revokeOwner`). Must not throw; a throw is ignored.
+   */
+  onExtensionDisconnected?: (botId: string, extensionId: string) => void
+
   setExtensionConnection(botId: string, extensionId: string, connected: boolean): void {
     this.definitionOf(botId)
     if (!botExtensionIdValid(extensionId)) throw new BotEngineError('invalid_params', 'An extension id is invalid.')
@@ -7709,6 +7738,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       else if (!connected && switched.changed) this.actions.withdrawChanged(botId)
       return switched
     })
+    if (!connected) {
+      // Its open panels and media leases go with the connection, whatever the switch it came from (even one already off).
+      try {
+        this.onExtensionDisconnected?.(botId, extensionId)
+      } catch {
+        // The connection is off either way; a panel left open fails its next check.
+      }
+    }
     if (!result.changed && !result.needsGrant) return
     // Its chat's warm process was started with what it is offered: the next chat turn starts afresh.
     this.releaseChatProcess(botId)

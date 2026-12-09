@@ -108,28 +108,82 @@ export class ExtensionIntegrationBridge implements ExtensionSkillProvider, Exten
     return record
   }
 
+  /**
+   * The one answer to whether an extension is on for a caller (Mousse Extensions Rule 7): a bot (its own chat, or a
+   * thread it launched or a subagent below one) only through its connection; a thread through the extension's thread
+   * policy, the project's override and the thread's mute. Every dispatcher asks this (or `isEnabledForNow`).
+   */
   async isEnabledFor(extensionId: string, subject: ExtensionConnectionSubject): Promise<boolean> {
     const record = this.activeRecord(extensionId)
     if (!record) return false
     // A bot's connection is read live from its owner (no MMS extension state): checked even before state is read.
     if (subject.botId) return isExtensionEnabledFor(record, subject, { overrides: {}, mutes: {} }, this.botChecker)
-    return isExtensionEnabledFor(record, subject, await this.store.readConnections(), this.botChecker)
+    const connections = await this.store.readConnections()
+    this.connections = connections
+    return isExtensionEnabledFor(record, subject, connections, this.botChecker)
   }
 
-  /** Records visible for a discovery scope (profile-wide or one project); thread mutes apply at turn time. */
-  private async visibleRecords(projectPath: string | undefined): Promise<InstalledExtensionRecord[]> {
-    const connections = await this.store.readConnections()
-    const projectId = projectPath ? this.options.resolveProjectId?.(projectPath) : undefined
-    return this.activeRecords().filter((record) => isExtensionEnabledFor(record, { projectId }, connections))
+  /**
+   * `isEnabledFor` for a synchronous caller (a relay listing, a final dispatch fence): the same rules over the last
+   * project overrides and thread mutes read. Every connection change reconciles the bridge (`reconcile`), which reads
+   * them again before telling anyone, so the snapshot is never older than the last change a client saw.
+   */
+  isEnabledForNow(extensionId: string, subject: ExtensionConnectionSubject): boolean {
+    const record = this.activeRecord(extensionId)
+    if (!record) return false
+    if (subject.botId) return isExtensionEnabledFor(record, subject, { overrides: {}, mutes: {} }, this.botChecker)
+    // Before the first read: thread mutes are unknown, so a thread is refused rather than let past a mute.
+    if (!this.connections) {
+      void this.refreshConnections()
+      return false
+    }
+    return isExtensionEnabledFor(record, subject, this.connections, this.botChecker)
+  }
+
+  /**
+   * Whether an MCP server may be listed and called for `subject`: any server that is not an extension's, and an
+   * extension's server (`ext:<extensionId>:<serverId>`) only while `isEnabledForNow` says so.
+   */
+  isServerAllowedForTurn(installationId: string, subject: ExtensionConnectionSubject): boolean {
+    const extensionId = extensionIdOfInstallation(installationId)
+    return extensionId === undefined || this.isEnabledForNow(extensionId, subject)
+  }
+
+  /** Whether a skill may be listed and loaded for `subject`: any skill that is not an extension's, else as its extension. */
+  isSkillAllowedForTurn(skill: string | Pick<SkillDescriptor, 'id' | 'source' | 'metadata'>, subject: ExtensionConnectionSubject): boolean {
+    const extensionId = typeof skill === 'string' ? extensionIdOfInstallation(skill) : extensionIdOfSkill(skill)
+    return extensionId === undefined || (extensionId !== '' && this.isEnabledForNow(extensionId, subject))
+  }
+
+  /** Project overrides and thread mutes as last read (`isEnabledForNow`); undefined until the first read. */
+  private connections?: { overrides: ProjectOverrides; mutes: ThreadMutes }
+
+  /** Reads project overrides and thread mutes again; a read that fails keeps the last snapshot. */
+  async refreshConnections(): Promise<void> {
+    try {
+      this.connections = await this.store.readConnections()
+    } catch {
+      // Kept: the next change or read tries again.
+    }
+  }
+
+  /**
+   * Every active record: discovery never applies a thread or bot policy (Mousse Extensions Rule 7). A thread policy
+   * `off` must not take an extension's servers and skills away from a bot connected to it; each caller's own policy is
+   * applied at listing and dispatch (`isServerAllowedForTurn`, `isSkillAllowedForTurn`).
+   */
+  private async visibleRecords(): Promise<InstalledExtensionRecord[]> {
+    await this.refreshConnections()
+    return this.activeRecords()
   }
 
   // -------------------------------------------------------------------------------------------------------------------
   // Skills
   // -------------------------------------------------------------------------------------------------------------------
 
-  async listSkills(options: { projectPath?: string }): Promise<SkillDescriptor[]> {
+  async listSkills(_options: { projectPath?: string }): Promise<SkillDescriptor[]> {
     const skills: SkillDescriptor[] = []
-    for (const record of await this.visibleRecords(options.projectPath)) {
+    for (const record of await this.visibleRecords()) {
       const root = this.store.blobDir(record.sha256)
       for (const contribution of record.manifest.contributes?.skills ?? []) {
         const rootPath = join(root, ...contribution.path.replace(/\/+$/, '').split('/'))
@@ -172,9 +226,9 @@ export class ExtensionIntegrationBridge implements ExtensionSkillProvider, Exten
   // MCP servers
   // -------------------------------------------------------------------------------------------------------------------
 
-  async listMcpServers(options: { projectPath?: string }): Promise<McpServerConfig[]> {
+  async listMcpServers(_options: { projectPath?: string }): Promise<McpServerConfig[]> {
     const servers: ExtensionMcpServerConfig[] = []
-    for (const record of await this.visibleRecords(options.projectPath)) {
+    for (const record of await this.visibleRecords()) {
       for (const server of record.manifest.contributes?.mcpServers ?? []) {
         const id = `ext:${record.extensionId}:${server.id}`
         const launch = this.launchFor(record, server)
@@ -248,10 +302,24 @@ export class ExtensionIntegrationBridge implements ExtensionSkillProvider, Exten
 
   /** Refreshes skills, MCP discovery (and through it the relay catalog) and tells clients. */
   async reconcile(reason: ExtensionsChangedEventData['reason'], extensionIds: string[]): Promise<void> {
+    // A connection change (thread policy, project override, mute) holds for every dispatcher before anyone is told.
+    await this.refreshConnections()
     this.options.invalidateSkills?.()
     await this.options.closeMcpConnections?.(extensionIds)
     this.options.emitChanged?.({ extensionIds, reason })
   }
+}
+
+/** The extension of an `ext:<extensionId>:<id>` installation or qualified skill id; undefined for any other. */
+export function extensionIdOfInstallation(id: string): string | undefined {
+  return /^ext:([^:]+):[^:]+$/.exec(id)?.[1]
+}
+
+/** The extension an extension skill belongs to ('' for one that names none), undefined for any other skill. */
+function extensionIdOfSkill(skill: Pick<SkillDescriptor, 'id' | 'source' | 'metadata'>): string | undefined {
+  if (skill.source !== 'extension') return extensionIdOfInstallation(skill.id)
+  const fromMeta = skill.metadata?.extensionId
+  return typeof fromMeta === 'string' ? fromMeta : (extensionIdOfInstallation(skill.id) ?? '')
 }
 
 function secretSlots(record: InstalledExtensionRecord): string[] {

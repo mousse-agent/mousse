@@ -136,6 +136,12 @@ export interface ToolRegistryOptions {
   /** The thread is a read-only (`shared`) delegated child; it may call only `reads` and `readOnlySafe` tools. */
   readOnlyThread?(threadId: string): boolean
   /**
+   * Whether a user MCP server is hidden from the thread (Mousse Extensions Rule 7, as the relay's `hiddenServer`): an
+   * extension's server the caller-aware policy does not allow (a bot-launched thread's unconnected extension, a thread
+   * mute, a thread policy `off`). Hidden servers are neither listed nor called through the proxy.
+   */
+  hiddenServer?(threadId: string, installationId: string): boolean
+  /**
    * The run's task tree is rooted in a webhook delivery (`rootedInWebhook`): it never takes the owner's actions in
    * `WEBHOOK_ROOTED_REFUSED`. Absent: no run is.
    */
@@ -754,9 +760,21 @@ export class ToolRegistry {
       }
     }
     const readOnly = this.options.readOnlyThread?.(threadId) === true
-    const offered = userMcpForReader(tools.filter((tool) => !this.tools.has(tool.providerName)), turn, readOnly)
+    const visible = tools.filter((tool) => !this.tools.has(tool.providerName) && !this.serverHidden(threadId, tool))
+    const offered = userMcpForReader(visible, turn, readOnly)
     this.rememberOffered(runId!, turn, offered)
     return offered
+  }
+
+  /** Whether the tool's server is hidden from the thread (`hiddenServer`); a check that throws hides it. */
+  private serverHidden(threadId: string, tool: Pick<McpToolDescriptor, 'installationId' | 'serverId'>): boolean {
+    const hidden = this.options.hiddenServer
+    if (!hidden) return false
+    try {
+      return hidden(threadId, tool.installationId ?? tool.serverId)
+    } catch {
+      return true
+    }
   }
 
   /** Keeps what `runId`'s turn was offered (added to an earlier listing of the same turn), and drops ended runs'. */
@@ -1651,7 +1669,8 @@ export class ToolRegistry {
     const proxy = this.options.userMcp!
     if (turn.bot) return this.callBotMcp(turn.bot, name, args, at)
     const tool = this.offeredTool(active, turn, name)
-    if (!tool) throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
+    // Offered earlier in the turn is not enough: the caller-aware extension policy is read again at dispatch.
+    if (!tool || this.serverHidden(at.threadId, tool)) throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
     if (turn.definition) {
       const refused = await this.authorizeDefinition(name, args, at)
       if (refused) return refused
@@ -1663,7 +1682,8 @@ export class ToolRegistry {
     const ledgerId = ledger?.start({ type: 'toolCall', id: request.toolCallId, name, arguments: checked } as ToolCall)
     let outcome: ToolOutcome
     try {
-      outcome = userMcpOutcome(await proxy.call(name, checked, turn.projectPath, request.signal, turn.actor))
+      // The caller's run rides on the actor, so an extension server learns the caller's session (`_meta["mousse/session"]`).
+      outcome = userMcpOutcome(await proxy.call(name, checked, turn.projectPath, request.signal, { ...turn.actor, runId: active }))
     } catch (error) {
       if (ledgerId) ledger?.failed(ledgerId)
       return { text: error instanceof Error ? error.message : String(error), isError: true }
@@ -1686,7 +1706,7 @@ export class ToolRegistry {
     const checked = withoutTransportFields(args)
     const ledger = this.options.toolLedger?.(at.active)
     const ledgerId = ledger?.start({ type: 'toolCall', id: at.request.toolCallId, name, arguments: bot.maskMcpArguments?.(checked) ?? checked } as ToolCall)
-    const outcome = await callForBot({ bot, name, args: checked, toolCallId: at.request.toolCallId, ...(ledgerId ? { invocationId: ledgerId } : {}), signal: at.request.signal, mcp, images: at.turn.toolImages === true })
+    const outcome = await callForBot({ bot, name, args: checked, toolCallId: at.request.toolCallId, ...(ledgerId ? { invocationId: ledgerId } : {}), signal: at.request.signal, mcp, images: at.turn.toolImages === true, runId: at.active })
     if (ledgerId) {
       if (outcome.isError) ledger?.failed(ledgerId)
       else ledger?.commit(ledgerId)

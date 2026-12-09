@@ -129,7 +129,11 @@ export class RelayHandler {
     try {
       // The call is the work of the caller's thread (`OwnedWorkBarrier` scopes): a delete of another thread neither
       // waits for it nor is refused by it, while a delete of this thread still is.
-      const result = await runInWorkScope(threadScope(threadId), () => this.host.manager.callTool(tool.providerName, args, turn.projectPath, request.signal, turn.actor, undefined, { timeoutMs: RELAY_CALL_TIMEOUT_MS }))
+      // The caller's run rides on the actor: an extension server learns the caller's session (`_meta["mousse/session"]`).
+      const actor = { ...turn.actor, runId: active }
+      // The caller-aware extension policy, read again right before the call is sent (a mute or disconnect while asked).
+      if (this.host.hiddenServer?.(threadId, tool.installationId)) throw unknownTool(name)
+      const result = await runInWorkScope(threadScope(threadId), () => this.host.manager.callTool(tool.providerName, args, turn.projectPath, request.signal, actor, undefined, { timeoutMs: RELAY_CALL_TIMEOUT_MS }))
       outcome = capped(userMcpOutcome(result))
     } catch (error) {
       if (ledgerId) ledger?.failed(ledgerId)
@@ -155,7 +159,7 @@ export class RelayHandler {
     const offered = bot.mcpTools?.find((tool) => tool.name === name)
     const ledger = offered ? this.host.toolLedger?.(active) : undefined
     const ledgerId = ledger?.start({ type: 'toolCall', id: request.toolCallId, name, arguments: bot.maskMcpArguments?.(args) ?? args } as ToolCall)
-    const outcome = await callForBot({ bot, name, args, toolCallId: request.toolCallId, ...(ledgerId ? { invocationId: ledgerId } : {}), signal: request.signal, mcp, ...(mcp.known ? { known: (relayed: string) => mcp.known!(relayed) } : {}), images })
+    const outcome = await callForBot({ bot, name, args, toolCallId: request.toolCallId, ...(ledgerId ? { invocationId: ledgerId } : {}), signal: request.signal, mcp, ...(mcp.known ? { known: (relayed: string) => mcp.known!(relayed) } : {}), images, runId: active })
     if (ledgerId) {
       if (outcome.isError) ledger?.failed(ledgerId)
       else ledger?.commit(ledgerId)

@@ -2623,6 +2623,35 @@ export class OrchestratorService extends EventEmitter {
     this.botExtensionChecker = checker
   }
 
+  /**
+   * Whether an installed extension is on for an ordinary thread now: its thread policy, the project's override and the
+   * thread's mute (`ExtensionIntegrationBridge.isEnabledForNow`). Discovery lists every active extension, so this is
+   * the thread side of the one caller-aware policy every dispatcher applies (`extensionAllowedFor`). Null: no
+   * extension reaches any thread (fail closed).
+   */
+  private threadExtensionChecker: ((extensionId: string, subject: { threadId: string; projectId?: string }) => boolean) | null = null
+
+  setThreadExtensionChecker(checker: ((extensionId: string, subject: { threadId: string; projectId?: string }) => boolean) | null): void {
+    this.threadExtensionChecker = checker
+  }
+
+  /**
+   * The one caller-aware extension policy (Mousse Extensions Rule 7): on a thread one of the owner's bots launched (or a
+   * subagent below one) only what is connected to that bot now, never the thread defaults; on any other thread the
+   * extension's thread policy, project override and thread mute. Fails closed.
+   */
+  extensionAllowedFor(threadId: string, extensionId: string): boolean {
+    if (!extensionId) return false
+    const botId = this.lineageBotOf(threadId)
+    if (botId) return this.botExtensionConnected(botId, extensionId)
+    try {
+      const projectId = this.threadStore?.getThread(threadId)?.projectId ?? undefined
+      return this.threadExtensionChecker?.(extensionId, { threadId, ...(projectId ? { projectId } : {}) }) === true
+    } catch {
+      return false
+    }
+  }
+
   /** `botExtensionChecker`, failing closed. */
   private botExtensionConnected(botId: string, extensionId: string): boolean {
     try {
@@ -2661,18 +2690,23 @@ export class OrchestratorService extends EventEmitter {
     if (registered.bot) return botTurnSkills(skills, registered.bot)
     if (!skills.enabledSkills.some((skill) => skillExtensionOf(skill) !== undefined)) return skills
     const botId = this.lineageBotOf(registered.threadId)
-    return botId ? lineageBotSkills(skills, botId, (owner, extensionId) => this.botExtensionConnected(owner, extensionId)) : skills
+    if (botId) return lineageBotSkills(skills, botId, (owner, extensionId) => this.botExtensionConnected(owner, extensionId))
+    // An ordinary thread: discovery lists every active extension's skills, so its thread policy, project override and
+    // the thread's mute decide here (`skill_load` reads only what is kept).
+    return skillsWhere(skills, (skill) => {
+      const extensionId = skillExtensionOf(skill)
+      return extensionId === undefined || this.extensionAllowedFor(registered.threadId, extensionId)
+    })
   }
 
   /**
-   * Whether a relayed MCP server is hidden from a thread: an extension's server (`ext:<id>:<server>`) on a thread one of
-   * the owner's bots launched (or a subagent below one) when that extension is not connected to that bot now.
+   * Whether an MCP server is hidden from a thread (relay and Pi's proxy alike, at listing and at dispatch): an
+   * extension's server (`ext:<id>:<server>`) the caller-aware policy does not allow (`extensionAllowedFor`).
    */
   relayServerHidden(threadId: string, installationId: string): boolean {
     const extensionId = extensionServerOf(installationId)
     if (extensionId === undefined) return false
-    const botId = this.lineageBotOf(threadId)
-    return botId !== undefined && !this.botExtensionConnected(botId, extensionId)
+    return !this.extensionAllowedFor(threadId, extensionId)
   }
 
   private computerDriver?: ComputerUseDriver
@@ -5624,7 +5658,8 @@ export class OrchestratorService extends EventEmitter {
       bots: () => this.botAppTools?.bots,
       botMemory: () => this.botAppTools?.memory,
       // The user's own MCP servers, proxied for Pi's agent (`userMcp: 'proxy'`), and a bot's granted ones on Pi.
-      ...(this.mcpManager ? { options: { userMcp: userMcpProxy(this.mcpManager), ...(this.botMcp() ? { botMcp: this.botMcp()! } : {}) } } : {})
+      // Extension servers follow the same caller-aware policy as the relay's (`relayServerHidden`), listed and called.
+      ...(this.mcpManager ? { options: { userMcp: userMcpProxy(this.mcpManager), hiddenServer: (threadId: string, installationId: string) => this.relayServerHidden(threadId, installationId), ...(this.botMcp() ? { botMcp: this.botMcp()! } : {}) } } : {})
     }).registry
     return this.mcpRegistry
   }

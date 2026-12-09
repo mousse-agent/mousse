@@ -5,7 +5,7 @@ import { mcpGrantable } from '../../../shared/bots/personal/manifest'
 import { checkMessage } from '../../../shared/bots/personal/walls'
 import { defaultIntegrationActor } from '../../../shared/integrations/actor'
 import type { McpToolCallResult } from '../../../shared/integrations/results'
-import type { McpCallOptions, McpToolExecutionPin } from '../../integrations/mcp/McpManager'
+import type { ExtensionMcpSession, McpCallOptions, McpToolExecutionPin } from '../../integrations/mcp/McpManager'
 import { redactSensitiveText } from '../../integrations/secrets'
 import { logWarn } from '../../log/diag'
 import { userMcpOutcome } from '../../run/mcp/appTools/registry'
@@ -134,6 +134,17 @@ export interface BotMcpDeps {
   callMs?: number
   /** Whether an extension is connected to a bot now; absent: no extension server reaches any bot (fail closed). */
   extensionConnected?: BotExtensionConnectionChecker
+  /** The calling bot's session on an extension server (`_meta["mousse/session"]`); absent: the manager's resolver. */
+  extensionSession?: BotExtensionSessionResolver
+}
+
+/** The calling bot's panel session for an extension (`ExtensionPanelSessionService.agentSessionMeta`). Must not throw. */
+export type BotExtensionSessionResolver = (botId: string, extensionId: string) => ExtensionMcpSession | undefined
+
+/** Who is calling: the bot by id (a held action's), or the run of its turn (resolved to its bot by the manager). */
+export interface BotMcpCaller {
+  botId?: string
+  runId?: string
 }
 
 /** A name or text of a server's, on one plain line of at most `max` characters. */
@@ -245,9 +256,26 @@ export type BotMcpCallOutcome = ToolOutcome & { callState?: 'failed' | 'uncertai
 
 export class BotMcp implements BotMcpHost {
   private extensionConnected?: BotExtensionConnectionChecker
+  private extensionSession?: BotExtensionSessionResolver
 
   constructor(private readonly deps: BotMcpDeps) {
     this.extensionConnected = deps.extensionConnected
+    this.extensionSession = deps.extensionSession
+  }
+
+  /** Wires how a bot's call to an extension server finds that bot's session (`_meta["mousse/session"]`). */
+  setExtensionSessionResolver(resolver: BotExtensionSessionResolver | undefined): void {
+    this.extensionSession = resolver
+  }
+
+  /** The bot's session on `extensionId`'s servers; undefined when nobody can tell (the manager may still resolve one). */
+  private sessionFor(botId: string | undefined, extensionId: string | undefined): ExtensionMcpSession | undefined {
+    if (!botId || !extensionId) return undefined
+    try {
+      return this.extensionSession?.(botId, extensionId)
+    } catch {
+      return undefined
+    }
   }
 
   setExtensionConnectionChecker(checker: BotExtensionConnectionChecker | undefined): void {
@@ -432,7 +460,7 @@ export class BotMcp implements BotMcpHost {
    * sign-in, and its result is framed as data from the server (`images`: the turn's model can see images). A failure is
    * a plain result, never a throw; its raw text goes to the owner's log only.
    */
-  async call(tool: BotMcpTool, args: Record<string, unknown>, signal: AbortSignal, options: { images?: boolean; heldAction?: boolean; assertDispatchActive?: () => void; extensionLive?: (extensionId: string) => boolean; sanitizeResult?: (result: ToolOutcome) => ToolOutcome; keepImages?: (images: NonNullable<ToolOutcome['images']>) => string | undefined } = {}): Promise<BotMcpCallOutcome> {
+  async call(tool: BotMcpTool, args: Record<string, unknown>, signal: AbortSignal, options: { images?: boolean; heldAction?: boolean; assertDispatchActive?: () => void; extensionLive?: (extensionId: string) => boolean; sanitizeResult?: (result: ToolOutcome) => ToolOutcome; keepImages?: (images: NonNullable<ToolOutcome['images']>) => string | undefined; caller?: BotMcpCaller } = {}): Promise<BotMcpCallOutcome> {
     const certainty = options.heldAction ? { callState: 'failed' as const } : {}
     if (signal.aborted) return { ...certainty, text: `The call to ${tool.serverName} was stopped.`, isError: true }
     if (!this.deps.enabled()) return { ...certainty, text: `MCP is turned off in Mousse's Settings now, so ${tool.serverName}'s tools can't be used. Carry on without it, and say so in your report.`, isError: true }
@@ -472,7 +500,11 @@ export class BotMcp implements BotMcpHost {
       const result = await new Promise<McpToolCallResult>((resolve, reject) => {
         const stop = () => reject(both.reason ?? new Error('stopped'))
         both.addEventListener('abort', stop, { once: true })
-        this.deps.manager.callTool(tool.providerName, args, undefined, both, defaultIntegrationActor(false), pin, { timeoutMs: callMs, signIn: false, ...(options.heldAction ? { trackDispatch: true as const } : {}) })
+        // The calling bot reaches an extension server with its own session (`_meta["mousse/session"]`): named here for a
+        // bot known by id, else by its turn's run, which the manager's resolver walks back to the bot.
+        const session = this.sessionFor(options.caller?.botId, extensionId)
+        const actor = { ...defaultIntegrationActor(false), ...(options.caller?.runId ? { runId: options.caller.runId } : {}) }
+        this.deps.manager.callTool(tool.providerName, args, undefined, both, actor, pin, { timeoutMs: callMs, signIn: false, ...(options.heldAction ? { trackDispatch: true as const } : {}), ...(session ? { extensionSession: session } : {}) })
           .then(resolve, reject)
           .finally(() => both.removeEventListener('abort', stop))
       })
@@ -586,6 +618,10 @@ export async function callForBot(input: {
   heldAction?: boolean
   assertDispatchActive?: () => void
   sanitizeResult?: (result: ToolOutcome) => ToolOutcome
+  /** The calling bot's id, when known (an extension server is sent its session). */
+  botId?: string
+  /** The run of the calling turn (the relay's or Pi's): resolved to the bot's session when no `botId` is given. */
+  runId?: string
 }): Promise<BotMcpCallOutcome> {
   const offered = input.bot.mcpTools?.find((tool) => tool.name === input.name || tool.providerName === input.name)
   const target = offered ?? input.known?.(input.name)
@@ -621,7 +657,8 @@ export async function callForBot(input: {
       // An extension's tool: its connection is read again right before the call is sent.
       ...(input.bot.extensionLive ? { extensionLive: (extensionId: string) => input.bot.extensionLive!(extensionId) } : {}),
       ...(input.heldAction ? { heldAction: true, sanitizeResult: input.sanitizeResult } : {}),
-      keepImages: (images) => keepToolImages({ activationId, filesFolder: workspace?.files, source: `${offered.serverName}-${offered.tool}`, images })
+      keepImages: (images) => keepToolImages({ activationId, filesFolder: workspace?.files, source: `${offered.serverName}-${offered.tool}`, images }),
+      ...(input.botId || input.runId ? { caller: { ...(input.botId ? { botId: input.botId } : {}), ...(input.runId ? { runId: input.runId } : {}) } } : {})
     })
   }
   const signal = AbortSignal.any([input.signal, input.bot.time.signal])
