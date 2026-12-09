@@ -243,6 +243,19 @@ const manifestSchema: AnySchema = {
     },
     permissions: { type: 'array', maxItems: 128, uniqueItems: true, items: permissionSchema },
     icon: text(1024),
+    screenshots: {
+      type: 'array',
+      maxItems: 6,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['path'],
+        properties: {
+          path: text(1024),
+          alt: text(200)
+        }
+      }
+    },
     homepage: text(2048),
     license: text(128),
     contributes: {
@@ -460,6 +473,19 @@ const catalogSchema: AnySchema = {
           summary: text(500),
           categories: { type: 'array', maxItems: 16, items: text(40) },
           iconUrl: text(2048),
+          screenshots: {
+            type: 'array',
+            maxItems: 6,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['url'],
+              properties: {
+                url: text(2048),
+                alt: text(200)
+              }
+            }
+          },
           homepageUrl: text(2048),
           license: text(128),
           versions: {
@@ -621,6 +647,7 @@ function semanticManifestErrors(manifest: ExtensionManifest, contributes: Extens
   if (!parseSemver(manifest.version)) errors.push(`/version: '${manifest.version}' is not a strict semver version`)
   if (!isValidEngineRange(manifest.engines.mousse)) errors.push(`/engines/mousse: '${manifest.engines.mousse}' is not a supported version range`)
   if (manifest.icon !== undefined) checkPackagePath(errors, '/icon', manifest.icon)
+  manifest.screenshots?.forEach((shot, index) => checkPackagePath(errors, `/screenshots/${index}/path`, shot.path))
 
   const settings = contributes.settings ?? []
   for (const key of duplicates(settings.map(setting => setting.key))) errors.push(`/contributes/settings: key '${key}' is declared twice`)
@@ -746,6 +773,10 @@ export function validateExtensionCatalog(input: unknown): ExtensionCatalogValida
     for (const [field, url] of [['iconUrl', entry.iconUrl], ['homepageUrl', entry.homepageUrl]] as const) {
       if (url !== undefined && !parseHttpsUrl(url).url) errors.push(`${where}/${field}: must be an https: URL`)
     }
+    entry.screenshots?.forEach((shot, shotIndex) => {
+      const { problem } = parseHttpsUrl(shot.url)
+      if (problem) errors.push(`${where}/screenshots/${shotIndex}/url: ${problem}`)
+    })
     for (const version of duplicates(entry.versions.map(release => release.version))) errors.push(`${where}/versions: '${version}' is listed twice`)
     entry.versions.forEach((release, versionIndex) => {
       const at = `${where}/versions/${versionIndex}`

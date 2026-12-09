@@ -97,6 +97,10 @@ function writeFixtureRepo(repo: string): void {
     summary: 'Agentic timeline video editor with live preview.',
     categories: ['Media'],
     iconUrl: 'https://acme.video/icon.png',
+    screenshots: [
+      { url: 'https://acme.video/shots/timeline.png', alt: 'Live timeline with agent edits' },
+      { url: 'https://acme.video/shots/export.webp' }
+    ],
     homepageUrl: 'https://acme.video/studio',
     license: 'Proprietary'
   })
@@ -255,6 +259,7 @@ describe('build-extension-registry.mjs', () => {
     ['an extension of an unknown publisher', r => writeJson(join(r, 'extensions/nobody.tool/listing.json'), { name: 'S', summary: 'S' }), "'nobody' has no publishers/nobody.json"],
     ['a non-HTTPS artifact URL', r => editReleases(r, rel => { rel[1].targets[0].url = 'http://downloads.acme.video/studio.mousse-ext' }), 'must use https:'],
     ['a non-HTTPS icon URL', r => writeJson(join(r, 'extensions/acme-video.studio/listing.json'), { name: 'S', summary: 'S', iconUrl: 'http://acme.video/i.png' }), 'iconUrl: must use https:'],
+    ['a non-HTTPS screenshot URL', r => writeJson(join(r, 'extensions/acme-video.studio/listing.json'), { name: 'S', summary: 'S', screenshots: [{ url: 'http://acme.video/s.png' }] }), 'screenshots[0].url: must use https:'],
     ['an upper-case digest', r => editReleases(r, rel => { rel[1].targets[0].sha256 = rel[1].targets[0].sha256.toUpperCase() }), '64 lower-case hex'],
     ['a size that is not an exact byte count', r => editReleases(r, rel => { rel[1].targets[0].size = 12.5 }), 'exact byte size'],
     ['a non-canonical authority', r => editReleases(r, rel => { rel[1].targets[0].effectiveAuthority.permissions.reverse() }), 'must be sorted and unique'],

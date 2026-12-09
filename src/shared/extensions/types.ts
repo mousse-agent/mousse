@@ -182,6 +182,14 @@ export interface ExtensionContributes {
 
 export const EXTENSION_KNOWN_CONTRIBUTIONS: readonly (keyof ExtensionContributes)[] = ['skills', 'mcpServers', 'sidePanels', 'settings']
 
+/** A preview screenshot bundled inside an extension package. */
+export interface ExtensionManifestScreenshot {
+  /** Package-relative raster image path (PNG, WebP or JPEG). */
+  path: string
+  /** Optional short caption / alt text. */
+  alt?: string
+}
+
 /** `mousse-extension.json`, as validated. */
 export interface ExtensionManifest {
   schemaVersion: 1
@@ -198,6 +206,8 @@ export interface ExtensionManifest {
   contributes?: ExtensionContributes
   /** Package-relative icon file. */
   icon?: string
+  /** Optional package-relative preview screenshots (at most 6). */
+  screenshots?: ExtensionManifestScreenshot[]
   homepage?: string
   license?: string
 }
@@ -340,6 +350,14 @@ export interface ExtensionCatalogVersion {
   yanked?: boolean
 }
 
+/** One preview screenshot listed in a catalog entry. */
+export interface ExtensionCatalogScreenshot {
+  /** HTTPS image URL (PNG, WebP or JPEG). */
+  url: string
+  /** Optional short caption / alt text. */
+  alt?: string
+}
+
 /** One extension's storefront listing and releases. */
 export interface ExtensionCatalogEntry {
   id: string
@@ -348,6 +366,8 @@ export interface ExtensionCatalogEntry {
   summary: string
   categories?: string[]
   iconUrl?: string
+  /** Optional preview screenshots shown in the Marketplace listing and detail views (at most 6). */
+  screenshots?: ExtensionCatalogScreenshot[]
   homepageUrl?: string
   license?: string
   /** Newest first is not required; consumers sort by semver. */
@@ -542,6 +562,23 @@ export interface ExtensionMediaAssetRef {
 // Daemon RPC and IPC payloads
 // ---------------------------------------------------------------------------------------------------------------------
 
+/** One validated preview screenshot served to the renderer as a `data:` URL. */
+export interface ExtensionPreviewScreenshot {
+  dataUrl: string
+  alt?: string
+}
+
+/** Request for an extension's logo and preview screenshots (`extensions.media`). */
+export interface ExtensionMediaRequest {
+  extensionId: string
+  registryId?: string
+}
+
+export interface ExtensionMediaResponse {
+  iconDataUrl?: string
+  screenshots: ExtensionPreviewScreenshot[]
+}
+
 /** One extension as the Installed list shows it. */
 export interface ExtensionSummary {
   record: InstalledExtensionRecord
@@ -549,6 +586,10 @@ export interface ExtensionSummary {
   availableUpdate?: { version: string; authorityDiff: EffectiveAuthorityDiff }
   /** Bots this extension is connected to (from `BotManifest.extensions`). */
   connectedBotIds: string[]
+  /** Validated logo data URL from the installed package or its cached catalog listing. */
+  iconDataUrl?: string
+  /** Number of preview screenshots available to load for this extension. */
+  screenshotCount?: number
 }
 
 export interface ExtensionListResponse {
@@ -565,6 +606,8 @@ export interface ExtensionCatalogListing {
   resolved?: { version: string; target: ExtensionPlatformTarget; effectiveAuthority: EffectiveAuthority }
   installedVersion?: string
   revoked: boolean
+  /** Validated logo data URL from the local icon cache, when cached. */
+  iconDataUrl?: string
 }
 
 export interface ExtensionCatalogListRequest {

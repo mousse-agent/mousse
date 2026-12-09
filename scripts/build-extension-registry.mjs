@@ -3,7 +3,7 @@
 //
 // The registry repository holds metadata only, never extension code or binaries:
 //   publishers/<publisherId>.json                    { id, displayName, trustTier, verifiedDomain? }
-//   extensions/<extensionId>/listing.json            { name, summary, categories?, iconUrl?, homepageUrl?, license? }
+//   extensions/<extensionId>/listing.json            { name, summary, categories?, iconUrl?, screenshots?, homepageUrl?, license? }
 //   extensions/<extensionId>/releases.json           [{ version, publishedAt, engines, yanked?, targets: [...] }]
 //   revocations.json                                 [{ extensionId? | publisherId?, version?, sha256?, reason, revokedAt }]
 // and compiles them into dist/registry.json plus a detached Ed25519 signature dist/registry.sig.json over the exact
@@ -328,7 +328,7 @@ function readExtensions(repoDir, publisherIds, errors) {
       errors.push(`${label}: must be an object`);
       continue;
     }
-    const allowed = ['id', 'publisher', 'name', 'summary', 'categories', 'iconUrl', 'homepageUrl', 'license'];
+    const allowed = ['id', 'publisher', 'name', 'summary', 'categories', 'iconUrl', 'screenshots', 'homepageUrl', 'license'];
     for (const key of unknownKeys(listing, allowed)) errors.push(`${label}.${key}: is not a listing field`);
     if (listing.id !== undefined && listing.id !== name) errors.push(`${label}.id: '${listing.id}' must match the folder name '${name}'`);
     const publisher = listing.publisher ?? name.split('.')[0];
@@ -342,6 +342,26 @@ function readExtensions(repoDir, publisherIds, errors) {
     for (const field of ['iconUrl', 'homepageUrl']) {
       const problem = listing[field] === undefined ? undefined : httpsUrlProblem(listing[field]);
       if (problem) errors.push(`${label}.${field}: ${problem}`);
+    }
+    let screenshots;
+    if (listing.screenshots !== undefined) {
+      if (!Array.isArray(listing.screenshots) || listing.screenshots.length > 6) {
+        errors.push(`${label}.screenshots: must be an array of at most 6 screenshots`);
+      } else {
+        screenshots = [];
+        listing.screenshots.forEach((rawShot, idx) => {
+          const shotAt = `${label}.screenshots[${idx}]`;
+          if (!isObject(rawShot)) {
+            errors.push(`${shotAt}: must be an object`);
+            return;
+          }
+          for (const key of unknownKeys(rawShot, ['url', 'alt'])) errors.push(`${shotAt}.${key}: is not a screenshot field`);
+          const urlProblem = typeof rawShot.url === 'string' ? httpsUrlProblem(rawShot.url) : 'is required';
+          if (urlProblem) errors.push(`${shotAt}.url: ${urlProblem}`);
+          if (rawShot.alt !== undefined && !isText(rawShot.alt, 200)) errors.push(`${shotAt}.alt: must be at most 200 characters`);
+          if (!urlProblem) screenshots.push({ url: rawShot.url, ...(rawShot.alt !== undefined ? { alt: rawShot.alt } : {}) });
+        });
+      }
     }
     if (listing.license !== undefined && !isText(listing.license, 128)) errors.push(`${label}.license: must be at most 128 characters`);
 
@@ -366,6 +386,7 @@ function readExtensions(repoDir, publisherIds, errors) {
     const entry = { id: name, publisher, name: listing.name, summary: listing.summary };
     if (listing.categories !== undefined) entry.categories = listing.categories;
     if (listing.iconUrl !== undefined) entry.iconUrl = listing.iconUrl;
+    if (screenshots !== undefined && screenshots.length > 0) entry.screenshots = screenshots;
     if (listing.homepageUrl !== undefined) entry.homepageUrl = listing.homepageUrl;
     if (listing.license !== undefined) entry.license = listing.license;
     entry.versions = versions;
