@@ -189,7 +189,10 @@ describe('thread_create kinds', () => {
     it.each([
       { name: 'same project with notify', callerProjectId: 'home', args: { kind: 'thread', projectId: 'home', title: 'Side bug', message: 'Investigate rate limit', notify: true }, allow: false },
       { name: 'same project (whitespace) with notify', callerProjectId: 'home', args: { kind: 'thread', projectId: ' home ', message: 'Investigate rate limit', notify: true }, allow: false },
+      { name: 'same project with notify and userRequestedThread: false', callerProjectId: 'home', args: { kind: 'thread', projectId: 'home', message: 'Side bug', notify: true, userRequestedThread: false }, allow: false },
+      { name: 'same project with notify and userRequestedThread: true', callerProjectId: 'home', args: { kind: 'thread', projectId: 'home', title: 'User threads', message: 'Start first draft', notify: true, userRequestedThread: true }, allow: true },
       { name: 'both No project with notify', callerProjectId: null, args: { kind: 'thread', projectId: null, message: 'Side task', notify: true }, allow: false },
+      { name: 'both No project with notify and userRequestedThread: true', callerProjectId: null, args: { kind: 'thread', projectId: null, message: 'User thread', notify: true, userRequestedThread: true }, allow: true },
       { name: 'same project without notify (handoff)', callerProjectId: 'home', args: { kind: 'thread', projectId: 'home', title: 'Handoff', message: 'Take over this work' }, allow: true },
       { name: 'same project with notify: false', callerProjectId: 'home', args: { kind: 'thread', projectId: 'home', message: 'Handoff', notify: false }, allow: true },
       { name: 'another project with notify', callerProjectId: 'home', args: { kind: 'thread', projectId: 'other', message: 'Check server side', notify: true }, allow: true },
@@ -201,10 +204,12 @@ describe('thread_create kinds', () => {
       if (allow) {
         expect(outcome.isError).toBeUndefined()
         expect(createThread).toHaveBeenCalledTimes(1)
+        if (args.userRequestedThread) expect(JSON.parse(outcome.text).note).not.toMatch(/kind "subagent"/)
       } else {
         const refusal = await denied(Promise.resolve(outcome))
         expect(refusal?.message).toMatch(/kind "subagent"/)
-        expect(refusal?.message).toMatch(/without notify/)
+        expect(refusal?.message).toMatch(/userRequestedThread: true/)
+        expect(refusal?.message).toMatch(/omit notify/)
         expect(refusal?.message).toMatch(/No thread was created/)
         if (callerProjectId === null) expect(refusal?.message).not.toMatch(/in your own project/)
         expect(createThread).not.toHaveBeenCalled()
@@ -213,6 +218,7 @@ describe('thread_create kinds', () => {
 
     it.each([
       { name: 'same repo (default) with notify', callerProjectId: 'home', args: { kind: 'thread', computer: 'Mac', message: 'Run on Mac', notify: true }, allow: false },
+      { name: 'same repo (default) with notify and userRequestedThread: true', callerProjectId: 'home', args: { kind: 'thread', computer: 'Mac', message: 'Run on Mac', notify: true, userRequestedThread: true }, allow: true },
       { name: 'fromProjectId matching caller with notify', callerProjectId: 'home', args: { kind: 'thread', computer: 'Mac', fromProjectId: 'home', message: 'Run on Mac', notify: true }, allow: false },
       { name: 'No project caller to No project there with notify', callerProjectId: null, args: { kind: 'thread', computer: 'Mac', projectId: null, message: 'Run on Mac', notify: true }, allow: false },
       { name: 'same repo without notify (handoff)', callerProjectId: 'home', args: { kind: 'thread', computer: 'Mac', message: 'Handoff on Mac' }, allow: true },
@@ -225,12 +231,22 @@ describe('thread_create kinds', () => {
       if (allow) {
         expect(outcome.isError).toBeUndefined()
         expect(createRemoteThread).toHaveBeenCalledTimes(1)
+        if (args.userRequestedThread) expect(JSON.parse(outcome.text).note).not.toMatch(/kind "subagent"/)
       } else {
         const refusal = await denied(Promise.resolve(outcome))
         expect(refusal?.message).toMatch(/kind "subagent" and computer/)
+        expect(refusal?.message).toMatch(/userRequestedThread: true/)
         expect(refusal?.message).toMatch(/No thread was created/)
         expect(createRemoteThread).not.toHaveBeenCalled()
       }
+    })
+
+    it('rejects non-boolean userRequestedThread and rejects it on kind subagent', async () => {
+      const { call, createThread, delegateTask } = await setup()
+      expect((await denied(call('thread_create', { kind: 'thread', projectId: 'home', message: 'Test', notify: true, userRequestedThread: 'yes' })))?.message).toMatch(/userRequestedThread must be true or false/)
+      expect((await denied(call('thread_create', { kind: 'subagent', ...subagent, userRequestedThread: true })))?.message).toMatch(/userRequestedThread is for kind "thread"/)
+      expect(createThread).not.toHaveBeenCalled()
+      expect(delegateTask).not.toHaveBeenCalled()
     })
 
     it('older callers (no kind) still succeed with a note pointing to kind subagent', async () => {
@@ -253,7 +269,9 @@ describe('thread_create kinds', () => {
       const botProps = (tool.botInputSchema as { properties: Record<string, { description?: string }> }).properties
       expect(agentProps.kind?.description).toMatch(/unrelated side task/i)
       expect(agentProps.notify?.description).toMatch(/kind "subagent"/)
+      expect(agentProps.userRequestedThread?.description).toMatch(/take over that thread/i)
       expect(botProps.notify?.description).not.toMatch(/refused/)
+      expect(botProps.userRequestedThread).toBeUndefined()
     })
   })
 })
