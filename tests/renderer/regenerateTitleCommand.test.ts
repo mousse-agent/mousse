@@ -24,6 +24,7 @@ import { buildPaletteGroups, eligibleCommands } from '../../src/renderer/command
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useChatsStore } from '../../src/renderer/stores/chatsStore'
 import { useTitleRegenerationStore } from '../../src/renderer/lib/titleRegeneration'
+import { useInboxStore } from '../../src/renderer/components/automations/inbox/inboxStore'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -50,8 +51,9 @@ beforeEach(() => {
   ;(window as unknown as { mousse: unknown }).mousse = { platform: 'win32', threads: { regenerateTitle } }
   useCommandRegistry.setState({ handlers: new Map(), recording: false, overlays: [] })
   useTitleRegenerationStore.setState({ ids: new Set() })
-  useChatsStore.setState({ snapshot: { agents: [], chats: [], devices: [] } })
-  useAppStore.setState({ paletteOpen: true, settingsOpen: false, shortcuts: {}, threads: [], activeThreadId: null, appInfo: { platform: 'win32', repoRoot: '', llmProvider: '' } })
+  useChatsStore.setState({ snapshot: { agents: [], chats: [], devices: [] }, activeBotId: null, botThread: null, activeChatId: null })
+  useInboxStore.setState({ pane: 'list', openRunId: null })
+  useAppStore.setState({ sidebarMode: 'projects', scheduledOpen: false, paletteOpen: true, settingsOpen: false, shortcuts: {}, threads: [], activeThreadId: null, appInfo: { platform: 'win32', repoRoot: '', llmProvider: '' } })
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -91,6 +93,11 @@ describe('Regenerate title from the palette', () => {
     ['the open thread is a bot’s own chat', () => {
       open([thread('t1')], 't1')
       useChatsStore.setState({ snapshot: { agents: [], chats: [{ id: 'c1', threadId: 't1' } as ChatSummary], devices: [] } })
+    }],
+    ['a bot’s chat opened after the thread, hiding it', () => {
+      open([thread('t1')], 't1')
+      useAppStore.setState({ sidebarMode: 'chats' })
+      useChatsStore.setState({ activeBotId: 'b1', botThread: null })
     }]
   ])('is not offered when %s', async (_label, arrange) => {
     arrange()
@@ -106,6 +113,23 @@ describe('Regenerate title from the palette', () => {
     act(() => chooseCommandPaletteItem(paletteRow()!))
     await settle()
     expect(regenerateTitle.mock.calls).toEqual([['sub']])
+  })
+
+  it.each([
+    ['a bot’s thread shown in its chat pane', () => {
+      useAppStore.setState({ sidebarMode: 'chats' })
+      useChatsStore.setState({ activeBotId: 'b1', botThread: { botId: 'b1', threadId: 't1' } })
+    }],
+    ['a run’s thread shown by Automations over Chats', () => {
+      useAppStore.setState({ sidebarMode: 'chats', scheduledOpen: true })
+      useInboxStore.setState({ pane: 'run', openRunId: 'r1', inbox: { runs: [{ id: 'r1', threadId: 't1' }] } as never })
+    }]
+  ])('stays on %s', async (_label, arrange) => {
+    open([thread('t1')], 't1')
+    arrange()
+    act(() => chooseCommandPaletteItem(paletteRow()!))
+    await settle()
+    expect(regenerateTitle.mock.calls).toEqual([['t1']])
   })
 
   it('makes one call while a regenerate is still running, and is offered again once it ends', async () => {
