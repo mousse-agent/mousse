@@ -1936,12 +1936,12 @@ export function registerGuiIpc(
       const moved = await readStatuses(win, profileId, !activeId || threadWaits)
       if (moved) changed.push(`activity:${moved}`)
       target('threads:activity', tracker.getSnapshot())
-      // Questions asked or settled meanwhile were missed too: the sidebar reads the open ones again.
-      target('orchestrator:openQuestionsChanged', {})
     } catch (error) {
       failed = describeLinkError(error)
       console.error('window thread statuses could not be read again:', failed)
     }
+    // Questions asked or settled meanwhile were missed too: the sidebar reads the open ones again, itself.
+    target('orchestrator:openQuestionsChanged', {})
     let turnAfter: TurnState | undefined
     let messages: number | undefined
     let waitMs: number | undefined

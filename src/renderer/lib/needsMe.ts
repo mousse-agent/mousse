@@ -138,10 +138,14 @@ export function useSupervisedWaits(): ReadonlySet<string> {
   }, [read, key])
 }
 
+/** How long a failed read of the open questions waits before it is tried again, doubling each time (3 tries more). */
+export const OPEN_QUESTIONS_RETRY_MS = [1_000, 2_000, 4_000] as const
+
 /**
  * `openQuestionThreads` for the open profile: read when the sidebar mounts, the profile changes, a question is asked
  * or settled on any of its threads (`onOpenQuestionsChanged`, whichever thread a window shows), or the window catches up
- * after missed updates. Threads of other computers are not read: their questions are held there.
+ * after missed updates. A read that fails keeps what the last one found and is tried again a few times
+ * (`OPEN_QUESTIONS_RETRY_MS`). Threads of other computers are not read: their questions are held there.
  */
 export function useOpenQuestionThreads(): ReadonlySet<string> {
   const profileId = useAppStore((state) => state.profileId)
@@ -156,16 +160,23 @@ export function useOpenQuestionThreads(): ReadonlySet<string> {
     const pendingQuestions = window.mousse?.orchestrator?.pendingQuestions
     if (!pendingQuestions) return
     let live = true
-    void pendingQuestions()
-      .then((pending) => {
-        if (!live) return
-        const next = openQuestionThreads(pending ?? [])
-        setThreads((current) => (current.size === next.size && [...next].every((threadId) => current.has(threadId)) ? current : next))
-      })
-      // Unread: keep what the last read found.
-      .catch(() => undefined)
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const read = (attempt: number): void => {
+      void pendingQuestions()
+        .then((pending) => {
+          if (!live) return
+          const next = openQuestionThreads(pending ?? [])
+          setThreads((current) => (current.size === next.size && [...next].every((threadId) => current.has(threadId)) ? current : next))
+        })
+        .catch(() => {
+          const delay = OPEN_QUESTIONS_RETRY_MS[attempt]
+          if (live && delay !== undefined) retry = setTimeout(() => read(attempt + 1), delay)
+        })
+    }
+    read(0)
     return () => {
       live = false
+      clearTimeout(retry)
     }
   }, [profileId, revision])
 

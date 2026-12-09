@@ -1147,11 +1147,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // It moves once another thread is opened.
   const heldOpenId = openSubagentParentId ?? activeThreadId
   const lastWorkingIds = useRef<ReadonlySet<string>>(new Set())
-  const { feedRows, workingRows } = useMemo(() => {
+  const { feedRows, workingRows, waitingIds } = useMemo(() => {
     const waiting = new Set(showNeedsMe ? needsMe.map((thread) => thread.id) : [])
     const listed = waiting.size ? feedThreads.filter((thread) => !waiting.has(thread.id)) : feedThreads
-    if (filterArchived) return { feedRows: listed, workingRows: [] as Thread[] }
-    if (!groupByStatus) return { feedRows: withUnsentChats(listed, unsentChats), workingRows: [] as Thread[] }
+    if (filterArchived) return { feedRows: listed, workingRows: [] as Thread[], waitingIds: waiting }
+    if (!groupByStatus) return { feedRows: withUnsentChats(listed, unsentChats), workingRows: [] as Thread[], waitingIds: waiting }
     // As in Needs me (`needsMeThreads`): a wait the starting bot answers counts as work, and a question open for the
     // person counts as waiting on them, a subagent's included (`listedActivity`).
     const idle: Thread[] = []
@@ -1159,15 +1159,19 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     for (const thread of listed) {
       const attention = threadAttention(rolledUpActivity[thread.id] ?? listedActivity[thread.id])
       const needsInput = attention === 'needs-me' || Boolean(thread.archiveKept)
+      if (needsInput) waiting.add(thread.id)
       const held = thread.id === heldRenameId || (thread.id === heldOpenId && !needsInput)
       const atWork = held ? lastWorkingIds.current.has(thread.id) : !needsInput && attention === 'working'
       ;(atWork ? working : idle).push(thread)
     }
-    return { feedRows: withUnsentChats(idle, unsentChats), workingRows: working }
+    return { feedRows: withUnsentChats(idle, unsentChats), workingRows: working, waitingIds: waiting }
   }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats, groupByStatus, rolledUpActivity, listedActivity, heldRenameId, heldOpenId])
+  // A thread that waits on the person for a while (a question asked without waiting, while its turn runs on) keeps the
+  // section it came from, so the open thread goes back to Working, not up into the list, once it is answered.
   useEffect(() => {
-    lastWorkingIds.current = new Set(workingRows.map((thread) => thread.id))
-  }, [workingRows])
+    const previous = lastWorkingIds.current
+    lastWorkingIds.current = new Set([...workingRows.map((thread) => thread.id), ...[...previous].filter((threadId) => waitingIds.has(threadId))])
+  }, [workingRows, waitingIds])
   const workingOpen = useAppStore((s) => s.threadFeedWorkingOpen)
 
   const threadProjectColors = useThreadProjectColors()

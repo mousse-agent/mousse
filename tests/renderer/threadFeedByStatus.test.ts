@@ -188,6 +188,44 @@ describe('Group by status', () => {
     expect(workingToggle().textContent).toBe('Working · 3')
   })
 
+  it('puts the open thread back in Working once its question asked without waiting is answered, while it still works', async () => {
+    await show({ byStatus: true })
+    act(() => useAppStore.setState({ activeThreadId: 'build' }))
+    expect(workingToggle().textContent).toBe('Working · 3')
+    const changed = () => act(async () => {
+      for (const listener of openQuestionListeners) listener({ threadId: 'build' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    pendingQuestions = [{ requestId: 'q1', threadId: 'build', questions: [], wait: false }]
+    await changed()
+    expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toContain('Build')
+    expect(workingToggle().textContent).toBe('Working · 2')
+    pendingQuestions = []
+    await changed()
+    expect(titles(feedList())).toEqual(['Fix', 'Docs'])
+    expect(workingToggle().textContent).toBe('Working · 3')
+  })
+
+  it('tries a failed read of the open questions again, so the thread still reaches Needs me', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const orchestrator = (window as unknown as { mousse: { orchestrator: Record<string, unknown> } }).mousse.orchestrator
+      let failing = true
+      orchestrator.pendingQuestions = async () => {
+        if (failing) throw new Error('read interrupted')
+        return [{ requestId: 'q1', threadId: 'build', questions: [], wait: false }]
+      }
+      await show({ byStatus: true })
+      expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(['Ask'])
+      failing = false
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toContain('Build')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('lists a parent in Needs me while a subagent\'s question asked without waiting is open', async () => {
     pendingQuestions = [{ requestId: 'q1', threadId: 'reviewer', questions: [], wait: false }]
     await show({ byStatus: true })

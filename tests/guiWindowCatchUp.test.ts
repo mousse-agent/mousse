@@ -364,6 +364,14 @@ describe('a window that missed the end of a turn', () => {
     expect(logLines.find((line) => line.event === 'catch-up')?.fields.changed).toEqual(expect.arrayContaining(['lists']))
   })
 
+  it('a reopened window reads its open questions again though its thread statuses could not be read', async () => {
+    startTurn()
+    guiMms.activityForSender.mockRejectedValueOnce(new Error('Status read interrupted'))
+    for (const listener of listeners.get('window-session-reopened') ?? []) listener({ senderId: WINDOW })
+    await vi.waitFor(() => expect(logLines.find((line) => line.event === 'catch-up.failed')).toBeDefined())
+    expect(ofChannel('orchestrator:openQuestionsChanged')).toEqual([{}])
+  })
+
   it('a catch-up asked while the window\'s connection is down waits for its reopening and never opens it itself', async () => {
     startTurn()
     finishTurnSilently()
