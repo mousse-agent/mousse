@@ -22,7 +22,7 @@ import { keepEqualById } from '../lib/keepEqual'
 import { botRetryOf } from '../components/bots/botRetry'
 import { expandComposerQuotes, insertQuoteToken, registerQuote } from '../lib/composerQuotes'
 import { expandComposerThreadChips } from '../lib/composerThreadChips'
-import { expandComposerBotChips } from '../lib/composerBotChips'
+import { expandComposerBotChips, tagTypedBots } from '../lib/composerBotChips'
 import { expandComposerAttachmentChips } from '../lib/composerAttachmentChips'
 import { formatSentChip } from '../../shared/inlineAttachments'
 import { clearBotLiveReplies, noteBotReply, noteBots, noteBotStopAsked, noteThreadMessage, setBotLiveReplySources } from './botLiveReplies'
@@ -251,6 +251,13 @@ interface BotsState {
   notes: Record<string, BotLocalNote[]>
   /** Each bot's slots and the models it can pick, for `/model`'s list and its suggestions (`bots.model.get`). */
   modelInfo: Record<string, BotsPersonalV2Result<'bots.model.get'>>
+  /**
+   * For each of this computer's bots: the bots of other computers, not shared with this one, the owner may tag in its
+   * chat, and what became of those tags (`bots.reach.list`).
+   */
+  reach: Record<string, BotsPersonalV2Result<'bots.reach.list'>>
+  /** Reads `reach` again for this computer's bot `botId`; nothing for a bot of another computer. */
+  loadReach(botId: string): Promise<void>
   /**
    * The usage of the provider each bot of another computer talks on, as its computer told it while a window here showed
    * its chat (`bots.usage`); null when that computer is too old to tell. This computer's bots read their own.
@@ -851,7 +858,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
   return {
     profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
     reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
+    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
 
     activate(profileId) {
       if (get().profileId === profileId) return
@@ -873,7 +880,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       clearBotLiveReplies()
       set({ profileId, bots: [], remoteComputers: [], allComputers: [], remoteListProblem: undefined, loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
         reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
+    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
       listShown = false
       subscribe()
@@ -1115,6 +1122,17 @@ export const useBotsStore = create<BotsState>((set, get) => {
       }
     },
 
+    async loadReach(botId) {
+      if (isRemoteBot(botId)) return
+      const owner = epoch
+      try {
+        const view = await bots().reach(botId)
+        if (owner === epoch) set((state) => ({ reach: { ...state.reach, [botId]: view } }))
+      } catch {
+        // An older service, or none now: nothing across computers is offered.
+      }
+    },
+
     setDraft(botId, text) { set((state) => ({ drafts: { ...state.drafts, [botId]: text } })) },
     setAttachments(botId, attachments) { set((state) => ({ attachments: { ...state.attachments, [botId]: attachments } })) },
     addReference(botId, reference) {
@@ -1139,12 +1157,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
     async send(botId, spokenText, onSaved, options) {
       // A file's chip goes as its bracket (`[image: shot.png]`), as a thread's prompt sends it: the bot reads which file
       // is meant where (it gets every file by its path), and the bubble draws the bracket as the file's chip again.
-      const typed = spokenText?.trim() ?? expandComposerAttachmentChips(
+      const typedText = spokenText?.trim() ?? expandComposerAttachmentChips(
         expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(get().drafts[botId] ?? ''))),
         (entry) => formatSentChip({ kind: entry.kind, name: entry.name }) || entry.name
       ).trim()
       // A bot of another computer takes words and files; this computer's threads are not sent there.
       const remote = isRemoteBot(botId)
+      // An `@Name` typed without picking it, for a bot of another computer a message here reaches, goes as its tag too.
+      const typed = remote ? typedText : tagTypedBots(typedText, get().reach[botId]?.bots ?? [])
       const attachments = get().attachments[botId] ?? []
       const references = remote ? [] : get().references[botId] ?? []
       const replyTo = get().replyingTo[botId]

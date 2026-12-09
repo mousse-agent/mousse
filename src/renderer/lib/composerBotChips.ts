@@ -41,6 +41,11 @@ export interface TaggableBot {
   look: BotLook
   computer?: string
   offline?: true
+  /**
+   * A bot of another computer not shared with this one that a message here still reaches (`bots.reach.list`): the list
+   * says it goes across, and its look is not known here, so it shows the default face.
+   */
+  across?: true
 }
 
 /** What a token stands for: the bot, and the name it was tagged by. */
@@ -183,6 +188,78 @@ export function matchTaggableBots(bots: readonly TaggableBot[], query: string, l
   const starts = bots.filter((bot) => bot.name.toLowerCase().startsWith(wanted))
   const holds = bots.filter((bot) => !bot.name.toLowerCase().startsWith(wanted) && bot.name.toLowerCase().includes(wanted))
   return [...starts, ...holds].slice(0, limit)
+}
+
+/** Where `@` may start a tag: the text's start, or after a space or an opening bracket or quote (`botOutbox.ts`). */
+const TAG_START = /(^|[\s(\[{"'])@(?=[\p{L}\p{N}])/gu
+/** A character that would carry a name on: a typed name ends before anything else. */
+const NAME_GOES_ON = /[\p{L}\p{N}_-]/u
+
+/** Each `@Name` typed as plain text in `text` that names one of `bots` exactly (any case), longest name first. */
+function typedBotNames<T extends { id: string; name: string }>(text: string, bots: readonly T[]): Array<{ start: number; end: number; bot: T }> {
+  if (!text.includes('@') || !bots.length) return []
+  const code = [...text.matchAll(INLINE_CODE)].map((match) => ({ start: match.index, end: match.index + match[0].length }))
+  const byLength = [...bots].sort((a, b) => b.name.length - a.name.length)
+  const found: Array<{ start: number; end: number; bot: T }> = []
+  for (const match of text.matchAll(TAG_START)) {
+    const start = match.index + match[0].length - 1
+    if (code.some((span) => start >= span.start && start < span.end)) continue
+    const rest = text.slice(start + 1)
+    const bot = byLength.find((entry) => {
+      const name = entry.name.trim()
+      return !!name && rest.slice(0, name.length).toLowerCase() === name.toLowerCase() && !NAME_GOES_ON.test(rest.charAt(name.length))
+    })
+    if (!bot) continue
+    const end = start + 1 + bot.name.trim().length
+    // Already a tag (`[@Name](mousse://bot/…)`): left as it is.
+    if (text.charAt(start - 1) === '[' && text.startsWith('](', end)) continue
+    found.push({ start, end, bot })
+  }
+  return found
+}
+
+/**
+ * `text` with each `@Name` typed as plain text for one of `bots` as that bot's tag (`[@Name](mousse://bot/<id>)`), so the
+ * sent message shows its chip and names exactly that bot. Any other `@word`, and one in inline code, stays text.
+ */
+export function tagTypedBots(text: string, bots: ReadonlyArray<{ id: string; name: string }>): string {
+  const found = typedBotNames(text, bots)
+  if (!found.length) return text
+  let out = ''
+  let from = 0
+  for (const hit of found) {
+    out += text.slice(from, hit.start) + botTag(hit.bot.id, hit.bot.name)
+    from = hit.end
+  }
+  return out + text.slice(from)
+}
+
+/**
+ * `text` with each `@Name` just typed for one of `bots` as its chip (`register` gives the token): only one that touches
+ * `within`, where typing just finished it (a space or a new line after it). Any other `@word` stays text.
+ */
+export function chipTypedBotNames(text: string, bots: readonly TaggableBot[], register: (entry: BotChipEntry) => string, within: { start: number; end: number }): ChippedText {
+  const swaps = typedBotNames(text, bots)
+    .filter((hit) => hit.end >= within.start && hit.start <= within.end)
+    .map((hit) => ({ start: hit.start, end: hit.end, token: register({ botId: hit.bot.id, name: hit.bot.name }) }))
+  if (!swaps.length) return { value: text, map: (offset) => offset }
+  let value = ''
+  let from = 0
+  for (const swap of swaps) {
+    value += text.slice(from, swap.start) + swap.token
+    from = swap.end
+  }
+  value += text.slice(from)
+  const map = (offset: number): number => {
+    let shift = 0
+    for (const swap of swaps) {
+      if (offset <= swap.start) break
+      if (offset < swap.end) return swap.start + shift + swap.token.length
+      shift += swap.token.length - (swap.end - swap.start)
+    }
+    return offset + shift
+  }
+  return { value, map }
 }
 
 let shared: BotChipRegistry | null = null

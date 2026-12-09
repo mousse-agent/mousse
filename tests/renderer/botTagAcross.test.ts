@@ -1,0 +1,103 @@
+// @vitest-environment jsdom
+/**
+ * Tagging a bot of another computer that is not shared with this one (docs/bots.md, "Replies and tags across
+ * computers"), as the owner sees it: an `@Loki` typed or picked becomes the same chip as a local bot's, in the composer
+ * and in the sent message; a typed `@word` that names no bot it knows stays text; the owner's message shows its delivery
+ * as a quiet mark. How it looks is checked in the real app (screenshots on the PR).
+ */
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { BotTag } from '../../src/renderer/components/bots/BotTag'
+import { tagDeliveryMark } from '../../src/renderer/components/bots/botChatShape'
+import { botChipTokenFor, chipTypedBotNames, expandBotChips, findBotChips, tagTypedBots, type BotChipEntry, type BotChipRegistry, type TaggableBot } from '../../src/renderer/lib/composerBotChips'
+import { useBotsStore } from '../../src/renderer/stores/botsStore'
+import { DEFAULT_BOT_LOOK } from '../../src/shared/bots/personal/look'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const PC = 'nod_0123456789abcdefghjkmnpqrs'
+const LOKI_ID = `${PC}:loki`
+const LOKI: TaggableBot = { id: LOKI_ID, name: 'Loki', look: DEFAULT_BOT_LOOK, computer: 'animatrix-k', across: true }
+const BIG: TaggableBot = { id: 'big', name: 'Big Bot', look: DEFAULT_BOT_LOOK }
+
+function registry() {
+  const kept: BotChipRegistry = new Map()
+  const register = (entry: BotChipEntry) => {
+    const token = botChipTokenFor(entry, kept)
+    kept.set(token, entry)
+    return token
+  }
+  return { kept, register }
+}
+
+describe('a typed @Name', () => {
+  it('for a bot it knows goes as that bot\'s tag; any other @word stays text', () => {
+    expect(tagTypedBots('@Loki check the build', [LOKI])).toBe(`[@Loki](mousse://bot/${LOKI_ID}) check the build`)
+    expect(tagTypedBots('hey @loki, and @Big Bot.', [LOKI, BIG])).toBe(`hey [@Loki](mousse://bot/${LOKI_ID}), and [@Big Bot](mousse://bot/big).`)
+    expect(tagTypedBots('@Lokis and @coderabbitai and a@loki.com', [LOKI])).toBe('@Lokis and @coderabbitai and a@loki.com')
+    expect(tagTypedBots('`@Loki` in code', [LOKI])).toBe('`@Loki` in code')
+    // Already a tag: left as it is.
+    const tagged = `[@Loki](mousse://bot/${LOKI_ID}) hi`
+    expect(tagTypedBots(tagged, [LOKI])).toBe(tagged)
+    expect(tagTypedBots('@Loki hi', [])).toBe('@Loki hi')
+  })
+
+  it('becomes its chip in the composer once a space follows it, and the chip goes out as the tag', () => {
+    const { kept, register } = registry()
+    const text = 'ask @Loki now'
+    const chipped = chipTypedBotNames(text, [LOKI], register, { start: 9, end: 9 })
+    const chips = findBotChips(chipped.value, kept)
+    expect(chips).toEqual([expect.objectContaining({ botId: LOKI_ID, name: 'Loki', index: 4 })])
+    expect(expandBotChips(chipped.value, kept)).toBe(`ask [@Loki](mousse://bot/${LOKI_ID}) now`)
+    // The caret after the space stays after it.
+    expect(chipped.value.charAt(chipped.map(10) - 1)).toBe(' ')
+  })
+
+  it('stays text away from where typing just finished, or when it names no bot offered', () => {
+    const { register } = registry()
+    expect(chipTypedBotNames('@Loki was here, then more', [LOKI], register, { start: 20, end: 20 }).value).toBe('@Loki was here, then more')
+    expect(chipTypedBotNames('@Hermes ', [LOKI], register, { start: 7, end: 7 }).value).toBe('@Hermes ')
+  })
+})
+
+describe('the sent message', () => {
+  let root: Root
+  let host: HTMLElement
+  beforeEach(() => {
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+  })
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+    useBotsStore.setState({ reach: {}, bots: [] })
+  })
+
+  it('shows a tag of a bot of another computer it knows as the bot chip, marked as on that computer', () => {
+    useBotsStore.setState({ bots: [], reach: { orthivo: { bots: [{ id: LOKI_ID, name: 'Loki', computer: 'animatrix-k' }], sent: [] } } })
+    act(() => root.render(createElement(BotTag, { botId: LOKI_ID }, '@Loki')))
+    const chip = host.querySelector('.bot-tag')!
+    expect(chip.className).toBe('bot-tag is-across')
+    expect(chip.textContent).toBe('Loki')
+    expect(chip.getAttribute('title')).toBe('Loki on animatrix-k')
+  })
+
+  it('keeps a tag of a bot it does not know as quiet text', () => {
+    useBotsStore.setState({ bots: [], reach: {} })
+    act(() => root.render(createElement(BotTag, { botId: LOKI_ID }, '@Loki')))
+    expect(host.querySelector('.bot-tag')!.className).toBe('bot-tag is-gone')
+  })
+})
+
+describe('delivery, as a quiet mark on the owner\'s message', () => {
+  it.each([
+    ['waiting', 'Waiting for animatrix-k'],
+    ['delivered', 'Delivered to Loki'],
+    ['refused', 'Not delivered'],
+    ['expired', 'Not delivered']
+  ] as const)('%s reads "%s"', (state, text) => {
+    expect(tagDeliveryMark({ state, name: 'Loki', computer: 'animatrix-k' }).text).toBe(text)
+  })
+})
