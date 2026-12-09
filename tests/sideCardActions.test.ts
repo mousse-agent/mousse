@@ -157,8 +157,8 @@ describe('quick actions store', () => {
     const local = { id: 'local', path: '/project', name: 'Project', createdAt: '', order: 0 }
     const remote = { id: 'nod_remote:remote', node: 'nod_remote', checkoutOf: local.id, path: '/checkout', name: 'Project', createdAt: '', order: 1 }
     const action = { id: 'test-action', ...input('Run on either checkout'), createdAt: '', updatedAt: '' }
-    const request = vi.fn().mockResolvedValueOnce({ version: 1, actions: [action] })
-      .mockResolvedValueOnce({ version: 2, actions: [] })
+    const snapshots = [{ version: 1, actions: [action] }, { version: 2, actions: [] }]
+    const request = vi.fn(async (method: string) => (method === 'projects.quickActions' ? snapshots.shift() : { ok: true }))
     vi.stubGlobal('window', { mousse: { platformRequest: { request } } })
     useAppStore.setState({ profileReady: true, projects: [local, { ...remote, quickActionsVersion: 1 }] })
     const stop = startQuickActionsSync()
@@ -171,6 +171,37 @@ describe('quick actions store', () => {
     } finally {
       stop()
       useAppStore.setState({ profileReady: false, projects: [] })
+    }
+  })
+
+  it('hands this computer the window’s own actions once per change, and again after a send that failed', async () => {
+    let fail = true
+    const request = vi.fn(async (method: string) => {
+      if (method === 'quickActions.setWindowCopy' && fail) { fail = false; throw new Error('offline') }
+      return { ok: true }
+    })
+    let focus = () => undefined as void
+    vi.stubGlobal('window', { mousse: { platformRequest: { request }, quickActions: {} }, addEventListener: (_type: string, listener: () => void) => { focus = listener }, removeEventListener: () => undefined })
+    const copies = () => request.mock.calls.filter(([method]) => method === 'quickActions.setWindowCopy').map((call) => (call as unknown as [string, { actions: QuickAction[] }])[1].actions.map((action) => action.label))
+    useAppStore.setState({ profileReady: true, projects: [] })
+    const stop = startQuickActionsSync()
+    try {
+      // The seeded list goes as soon as the profile is ready; its send fails, so the window's next focus sends it again.
+      await vi.waitFor(() => expect(copies()).toEqual([['Commit and push']]))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      focus()
+      await vi.waitFor(() => expect(copies()).toEqual([['Commit and push'], ['Commit and push']]))
+      await useQuickActionsStore.getState().add(input('Run tests'), 'alice')
+      await vi.waitFor(() => expect(copies()).toHaveLength(3))
+      expect(copies()[2]).toEqual(['Commit and push', 'Run tests'])
+      // A list this computer already has is not sent again.
+      useQuickActionsStore.setState({ actions: [...useQuickActionsStore.getState().actions] })
+      focus()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(copies()).toHaveLength(3)
+    } finally {
+      stop()
+      useAppStore.setState({ profileReady: false })
     }
   })
 

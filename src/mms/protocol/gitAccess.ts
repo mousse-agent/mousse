@@ -42,6 +42,7 @@ export const GIT_ACCESS = {
   'projects.remove': 'none',
   'projects.setSettings': 'none',
   'projects.quickActions': 'none',
+  'quickActions.list': 'none',
   'projects.rename': 'none',
   'projects.pin': 'none',
   'projects.reorder': 'none',

@@ -991,6 +991,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'projects.rename': write('project', ['projectId', 'name'], { required: ['name'] }),
   'projects.setSettings': write('project', ['projectId', 'model', 'worktreeEnabled', 'repositories', 'permissionMode', 'quickAction'], { version: 2, since: { permissionMode: 2, quickAction: 2 } }),
   'projects.quickActions': read('project', ['projectId']),
+  // The actions a thread's side card shows: a window's own (those for every project, the built-in ones among them), which
+  // a window here sends this computer (`quickActions.setWindowCopy`), and its project group's. A thread with no project
+  // has the window's alone, so this is a thread row, not a folder one.
+  'quickActions.list': read('thread', ['threadId']),
   'projects.pin': write('project', ['projectId', 'pinned']),
   'projects.remove': write('project', ['projectId']),
   // Trust this repository's Git settings: its own filters (git-crypt, a local Git LFS) as they are now are the person's, and
@@ -1655,6 +1659,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     prefixes: ['chats.', 'spaces.', 'bots.'],
     reason: 'Shared chats, spaces and bots are their own Net features with their own routing.'
+  },
+  {
+    methods: ['quickActions.setWindowCopy'],
+    reason: "A window hands its own quick actions to its own computer; another computer reads them with quickActions.list."
   },
   {
     prefixes: ['agentDefinitions.', 'workflows.'],

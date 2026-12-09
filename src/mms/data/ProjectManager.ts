@@ -6,7 +6,7 @@ import { projectGroupIds } from '../../shared/projectGroups'
 import { withProjectOrigin } from '../sourceControl/projectOrigin'
 import type { ProjectCheckoutLink } from '../../shared/projectCheckoutLink'
 import { readProjectThreadDefaults, type ProjectSettingsChange } from '../../shared/projectThreadDefaults'
-import type { ProjectQuickActionChange, ProjectQuickActions } from '../../shared/quickActions'
+import { combineQuickActions, quickActionsForProject, readWindowQuickAction, type ProjectQuickAction, type ProjectQuickActionChange, type ProjectQuickActions, type QuickAction, type SideCardQuickActions } from '../../shared/quickActions'
 import type { NewThreadChoice, Project, Thread } from '../../shared/types'
 import type { ThreadDataStore } from './ThreadDataStore'
 import { atomicWriteJsonSync, quarantineUnreadableFileSync } from './AtomicFs'
@@ -60,12 +60,17 @@ export class ProjectManager {
   private readonly projectsPath: string
   private readonly actionsPath: string
   private readonly actions: Record<string, ProjectQuickActions>
+  private readonly windowActionsPath: string
+  /** A window's own actions, as it last sent them; undefined until one has. */
+  private windowActions: QuickAction[] | undefined
 
   constructor(private readonly homeDir = getMousseHomeDir()) {
     this.projectsPath = join(homeDir, 'projects.json')
     this.projects = this.loadProjects()
     this.actionsPath = join(homeDir, 'project-quick-actions.json')
     this.actions = this.loadActions()
+    this.windowActionsPath = join(homeDir, 'window-quick-actions.json')
+    this.windowActions = this.loadWindowActions()
     for (const project of this.projects) {
       const version = this.actions[project.id]?.version
       if (version !== undefined) project.quickActionsVersion = version
@@ -375,6 +380,48 @@ export class ProjectManager {
     // Keep the project object that owns the cached repository origin.
     this.getProject(id)!.quickActionsVersion = next.version
     return next
+  }
+
+  /**
+   * Keeps a window's own actions (those for every project, the built-in ones among them), which the window holds in its
+   * own storage: other devices read them with the projects' actions (`sideCardQuickActions`), even while no window is
+   * open. Each window of the profile holds the same list, so the latest copy replaces the one before.
+   */
+  setWindowQuickActions(actions: QuickAction[]): void {
+    if (this.windowActions && JSON.stringify(this.windowActions) === JSON.stringify(actions)) return
+    atomicWriteJsonSync(this.windowActionsPath, { actions })
+    this.windowActions = actions
+  }
+
+  /**
+   * The actions a thread's side card in a window here shows for `projectId` (none: a thread with no project): the
+   * window's own and those of the projects in its group on this computer, merged as the side card merges them.
+   */
+  sideCardQuickActions(projectId?: string): SideCardQuickActions {
+    if (projectId !== undefined && !this.getProject(projectId)) throw new DomainRpcError('project_not_found', 'Project not found', { projectId })
+    const shared: Record<string, ProjectQuickAction[]> = {}
+    for (const project of this.projects) {
+      const actions = this.actions[project.id]?.actions
+      if (actions?.length) shared[project.id] = actions
+    }
+    const all = combineQuickActions(this.windowActions ?? [], shared)
+    const groups = projectGroupIds(this.projects.map(withProjectOrigin))
+    return { actions: quickActionsForProject(all, projectId, groups), windowCopy: this.windowActions !== undefined }
+  }
+
+  private loadWindowActions(): QuickAction[] | undefined {
+    try {
+      if (!existsSync(this.windowActionsPath)) return undefined
+      const saved = JSON.parse(readFileSync(this.windowActionsPath, 'utf-8')) as { actions?: unknown }
+      if (!Array.isArray(saved?.actions)) return undefined
+      return saved.actions.flatMap((raw) => {
+        const action = readWindowQuickAction(raw)
+        return action ? [action] : []
+      })
+    } catch (error) {
+      quarantineUnreadableFileSync(this.windowActionsPath, error)
+      return undefined
+    }
   }
 
   private loadActions(): Record<string, ProjectQuickActions> {

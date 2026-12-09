@@ -334,6 +334,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'projects.setSettings',
   'projects.quickActions',
   'projects.open',
+  'quickActions.setWindowCopy',
   ...REMOTE_DEVICES_METHODS,
   ...BUG_REPORT_METHODS,
   ...SPACE_ARCHIVE_METHODS,

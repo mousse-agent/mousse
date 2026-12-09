@@ -879,6 +879,11 @@
     "digest": "5f3aa347f2d9c8ad",
     "security": "926c4af141d1208d"
   },
+  "quickActions.list": {
+    "version": 1,
+    "digest": "2a27f073e7829290",
+    "security": "04f7c680ffd36337"
+  },
   "review.file": {
     "version": 1,
     "digest": "d40f7d8ef72c110a",

@@ -315,6 +315,7 @@ export const PROTOCOL_METHODS = [
   'projects.setIcon',
   'projects.setSettings',
   'projects.quickActions',
+  'quickActions.list',
   'projects.setPath',
   'appearance.wallpaperImport',
   'appearance.wallpaperImportBytes',

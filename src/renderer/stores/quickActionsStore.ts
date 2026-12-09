@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
-import { readProjectQuickAction, type ProjectQuickActionChange, type ProjectQuickActionsSnapshot } from '../../shared/quickActions'
+import { combineQuickActions, readProjectQuickAction, type ProjectQuickActionChange, type ProjectQuickActionsSnapshot } from '../../shared/quickActions'
 import {
   createQuickAction,
   loadQuickActions,
@@ -237,6 +237,28 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
 
 let stopSync: (() => void) | null = null
 
+/** The window's own list as this computer last took it, so the same list is not sent twice. */
+let sharedCopy: { profileId: string; json: string } | null = null
+
+/**
+ * Hands this window's own actions (those for every project, the built-in ones among them) to this computer, which keeps
+ * the latest copy for the profile: other devices read them with the projects' actions (`quickActions.list`), even while
+ * no window is open. A copy that did not arrive is sent again with the next change, or when the window gets focus.
+ */
+function shareWindowCopy(): void {
+  const { profileId, actions } = useQuickActionsStore.getState()
+  const app = useAppStore.getState()
+  const request = typeof window === 'undefined' ? undefined : window.mousse?.platformRequest?.request
+  if (!profileId || app.profileId !== profileId || !app.profileReady || !request) return
+  const json = JSON.stringify(actions)
+  if (sharedCopy?.profileId === profileId && sharedCopy.json === json) return
+  const sending = { profileId, json }
+  sharedCopy = sending
+  void request('quickActions.setWindowCopy', { actions }).catch(() => {
+    if (sharedCopy === sending) sharedCopy = null
+  })
+}
+
 /**
  * Keep the store on the active profile and feed it agent-created actions. The
  * agent publishes approved actions over `quickActions:created` whether or not
@@ -248,6 +270,10 @@ export function startQuickActionsSync(): () => void {
   const unsubscribeProfile = useAppStore.subscribe((state, previous) => {
     if (state.profileId !== previous.profileId) useQuickActionsStore.getState().syncProfile()
     else if (state.projects !== previous.projects || (state.profileReady && !previous.profileReady)) useQuickActionsStore.getState().syncProjects()
+    if (state.profileReady && !previous.profileReady) shareWindowCopy()
+  })
+  const unsubscribeCopy = useQuickActionsStore.subscribe((state, previous) => {
+    if (state.actions !== previous.actions || state.profileId !== previous.profileId) shareWindowCopy()
   })
   // Guarded for stale preloads that predate the bridge.
   const subscribe = typeof window === 'undefined' ? undefined : window.mousse?.quickActions?.onCreated
@@ -255,12 +281,17 @@ export function startQuickActionsSync(): () => void {
     typeof subscribe === 'function'
       ? subscribe((raw: unknown) => useQuickActionsStore.getState().receiveCreated(raw))
       : undefined
-  const refresh = () => useQuickActionsStore.getState().syncProjects()
+  const refresh = () => {
+    useQuickActionsStore.getState().syncProjects()
+    shareWindowCopy()
+  }
   if (typeof window !== 'undefined') window.addEventListener?.('focus', refresh)
   useQuickActionsStore.getState().syncProfile()
+  shareWindowCopy()
   const stop = () => {
     if (typeof window !== 'undefined') window.removeEventListener?.('focus', refresh)
     unsubscribeProfile()
+    unsubscribeCopy()
     unsubscribeCreated?.()
     stopSync = null
   }
@@ -281,12 +312,10 @@ export function useQuickActions(): { profileId: string; actions: QuickAction[] }
   const loadedFor = useQuickActionsStore((state) => state.profileId)
   const actions = useQuickActionsStore((state) => state.actions)
   const projectActions = useQuickActionsStore((state) => state.projectActions)
-  const combined = useMemo(() => {
-    const shared = Object.entries(projectActions).flatMap(([projectId, snapshot]) => snapshot.actions.map((action) => ({ ...action, projectId })))
-    if (shared.length === 0) return actions
-    const sharedKeys = new Set(shared.map((action) => JSON.stringify([action.projectId, action.id])))
-    return [...actions.filter((action) => !sharedKeys.has(JSON.stringify([action.projectId, action.id]))), ...shared]
-  }, [actions, projectActions])
+  const combined = useMemo(
+    () => combineQuickActions(actions, Object.fromEntries(Object.entries(projectActions).map(([projectId, snapshot]) => [projectId, snapshot.actions]))),
+    [actions, projectActions]
+  )
   return { profileId, actions: loadedFor === profileId ? combined : NO_ACTIONS }
 }
 
