@@ -1,3 +1,4 @@
+import type { StreamId } from '../../../shared/net'
 import { privateRecordSubject, type PrivateSpec } from '../remote/privateStreams'
 import type { ThreadStreamAdapter } from '../remote/ThreadStreamAdapter'
 import type { RoutedStreamRequest, RoutedStreamsPort } from './OwnerRoutes'
@@ -18,7 +19,9 @@ function subjectOf(request: RoutedStreamRequest): string {
 export function routedStreamsPort(
   threads: Pick<ThreadStreamAdapter, 'openPrivateWarm' | 'privateHead' | 'closePrivate'> & {
     store: Pick<ThreadStreamAdapter['store'], 'head'>
-  }
+  },
+  /** A stream the close ended while its reader may still be subscribed: the reader is told it ended. */
+  ended?: (stream: StreamId) => void
 ): RoutedStreamsPort {
   return {
     open: async (caller, request, stillAllowed) => {
@@ -37,11 +40,12 @@ export function routedStreamsPort(
       }
     },
     close: (caller, request) => {
-      threads.closePrivate({
+      const closed = threads.closePrivate({
         reader: caller,
         kind: request.kind,
         subject: subjectOf(request)
       })
+      if (ended) for (const stream of closed) ended(stream)
     },
     head: (caller, threadId) => threads.privateHead(caller, threadId)
   }

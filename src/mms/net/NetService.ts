@@ -370,6 +370,8 @@ export interface NetDomainComposition {
   store?: StreamStore
   authority?: StreamAuthority
   privateStreams?: PrivateStreamsControl
+  /** The latest delta of each reply in progress on a stream, sent to a reader once it caught up. */
+  latestDeltas?(stream: StreamId): Array<{ data: unknown; key: string }>
   session?: Pick<
     SyncSessionOptions,
     | 'canReceive'
@@ -2664,6 +2666,7 @@ export class NetService {
         : {}),
       clock: this.clock,
       isStreamQuiesced: (stream) => this.streamQuiesced(stream),
+      latestDeltas: (stream) => this.domain?.latestDeltas?.(stream) ?? [],
       isSpaceQuiesced: (space) => this.archiveFences.has(space),
       // A request for a stream the device may not have is answered on that stream with `forbidden` and the
       // connection stays up: the same connection carries everything else the device does here.

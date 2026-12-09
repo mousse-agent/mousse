@@ -171,6 +171,8 @@ export interface SyncSessionOptions {
    * that stream alone, and the connection stays up, unlike an authorization failure, which ends it.
    */
   isStreamBlocked?: (stream: StreamId, peer: SyncSession['peer']) => boolean
+  /** The latest delta of each reply in progress on a stream, sent right after its `caughtUp`. */
+  latestDeltas?: (stream: StreamId) => Array<{ data: unknown; key: string }>
 }
 
 type Pending = {
@@ -1895,6 +1897,9 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       if (!attempt.cancelled) {
         this.authorizedRead(stream)
         await this.send({ t: 'caughtUp', stream }, [], signal)
+        // A reply in progress is shown at once, not only with its next update.
+        if (!attempt.cancelled)
+          for (const delta of this.options.latestDeltas?.(stream) ?? []) this.publishDelta(stream, delta.data, delta.key)
       }
     } catch (error) {
       if (!this.readLost(error)) throw error

@@ -35,6 +35,8 @@ export interface EngineHostPort {
   revoked(caller: EngineCaller): AbortSignal
   /** §4.4: throws `forbidden` unless the caller may read `stream` now. Checked for every batch. */
   assertReadable(stream: StreamId, caller: EngineCaller): void
+  /** The latest delta of each reply in progress on a stream, sent right after its `caughtUp`. */
+  latestDeltas?(stream: StreamId): Array<{ data: unknown; key: string }>
   canFetchBlob(stream: StreamId, blob: BlobId, caller: EngineCaller): boolean
   /** Request artifacts: the only streams a caller writes into (its own input artifacts). */
   artifacts: {
@@ -133,6 +135,11 @@ export class EngineHost {
   }
   serves(stream: StreamId): boolean {
     for (const sub of this.subscriptions) if (sub.stream === stream && sub.live) return true
+    return false
+  }
+  /** Whether a subscription to the stream has not ended, including one still replaying or receiving a snapshot. */
+  reads(stream: StreamId): boolean {
+    for (const sub of this.subscriptions) if (sub.stream === stream) return true
     return false
   }
   /** Ends every subscription this connection serves (a revocation, or a stream closed for its reader). */
@@ -557,7 +564,12 @@ class HostSubscription {
     this.channel.send({ t: 'caughtUp' })
     this.cursor = cursor
     this.live = true
-    this.pump()
+    // What was stored while the replay drained goes first: a snapshot stored meanwhile is older than the reply's
+    // latest text and would overwrite it if it came after.
+    await this.pumpPages()
+    // A reply in progress is shown at once, not only with its next update.
+    if (this.run === run && this.live && !this.ended)
+      for (const delta of this.port.latestDeltas?.(this.stream) ?? []) this.delta(delta.data, delta.key)
   }
 
   /**

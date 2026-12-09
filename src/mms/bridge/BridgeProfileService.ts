@@ -63,7 +63,7 @@ import { RemoteAutomations } from './routed/remoteAutomations'
 import { PrivateSources, raiseStreamListenerLimits } from './routed/privateSources'
 import { RoutedStaging } from './routed/staging'
 import { routedStreamsPort } from './routed/streamsPort'
-import { isPrivateKey, privateRecordSubject, type PrivateSpec } from './remote/privateStreams'
+import { isPrivateKey, PRIVATE_STREAM_END, privateRecordSubject, type PrivateSpec } from './remote/privateStreams'
 import { BOT_STREAM_KINDS, isBotStreamKind, ROUTED_STREAM_KINDS, routedNetMethod } from '../../shared/bridge/routed'
 import type { StagedWrite } from '../netEngine/session/host'
 import { deviceLabelOf, deviceNameOf } from './routed/deviceName'
@@ -435,6 +435,11 @@ export class BridgeProfileService {
       },
       // Served to v1 sessions and engine pairings alike, through the peer directory.
       isSubscribed: (stream, holder) => this.peers.isSubscribed(stream, holder as NodeId | undefined),
+      isRead: (stream, holder) => this.peers.isRead(stream, holder as NodeId | undefined),
+      // A private thread stream closed to make room: its reader opens it again when it needs it.
+      onEvicted: (stream) => {
+        void this.track(this.peers.failStream(stream, PRIVATE_STREAM_END)).catch(() => undefined)
+      },
       isTurnActive: (threadId) => services.orchestrator.isTurnActive(threadId),
       onDelta: (stream, data, key) => this.peers.publishDelta(stream, data, key),
       onDeltaDiscard: (stream, matches) => this.peers.discardDeltas(stream, matches),
@@ -528,7 +533,9 @@ export class BridgeProfileService {
       clock: this.clock,
       track: (work) => this.track(work),
       staging,
-      streams: routedStreamsPort(this.threads),
+      streams: routedStreamsPort(this.threads, (stream) => {
+        void this.track(this.peers.failStream(stream, PRIVATE_STREAM_END)).catch(() => undefined)
+      }),
       // A device that has been away from this computer for ten minutes has its terminals ended.
       connected: (node) => this.peers.online(node),
       deviceName: (node) => this.peers.name(node, 'another computer'),
@@ -1121,6 +1128,7 @@ export class BridgeProfileService {
     return {
       ...this.domain,
       store: this.threads.store,
+      latestDeltas: (stream) => this.peers.latestDeltas(stream),
       privateStreams: {
         access: (stream) => this.threads.privateAccess(stream),
         close: (filter) => {

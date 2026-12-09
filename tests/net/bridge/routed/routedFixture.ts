@@ -150,6 +150,12 @@ export interface RoutedOwnerOptions {
         maxThreads?: number
         /** Says who is subscribed; when absent nobody is, so an idle stream can be released. */
         isSubscribed?: (stream: StreamId, holder?: string) => boolean
+        /** Says who has a subscription that has not ended, caught up or not. */
+        isRead?: (stream: StreamId, holder?: string) => boolean
+        /** Told of a stream closed to make room; as the Bridge service, it ends the stream for its reader. */
+        onEvicted?: (stream: StreamId) => void
+        /** Told of a stream `routed.stream.close` ended; as the Bridge service, it ends the stream for its reader. */
+        ended?: (stream: StreamId) => void
       }
   clock?: Clock
   /**
@@ -198,7 +204,8 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
     raiseStreamListenerLimits(f.mms)
     const sources = new PrivateSources(f.mms, policy)
     const shared = new MmsThreadSource(f.mms)
-    const tuning = options.streams === true ? {} : options.streams
+    const { ended: _ended, ...tuning }: Exclude<RoutedOwnerOptions['streams'], boolean | undefined> =
+      options.streams === true ? {} : options.streams
     adapter = new ThreadStreamAdapter({
       db: f.targetDb,
       store: f.targetStore,
@@ -241,7 +248,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
     ...(staging ? { staging } : {}),
     ...(adapter
       ? {
-          streams: routedStreamsPort(adapter),
+          streams: routedStreamsPort(adapter, options.streams === true ? undefined : options.streams?.ended),
           // As the Bridge service does: Git progress goes to the computer that started the action.
           connectionEvent: async (
             caller: { node: NodeId },

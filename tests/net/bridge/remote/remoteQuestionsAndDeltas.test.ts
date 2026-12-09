@@ -25,6 +25,7 @@ import {
 } from '../../../../src/mms/bridge/remote'
 import { NetError, newId, type NodeDelegation, type WireMessage } from '../../../../src/shared/net'
 import { memoryPair } from '../../harness/MemoryTransport'
+import { PeerDirectory } from '../../../../src/mms/bridge/peers'
 
 const resources: Array<() => void | Promise<void>> = [],
   paths: string[] = []
@@ -89,7 +90,11 @@ async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write']) {
     api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
   api.register(dispatcher)
   resources.push(() => api.close())
-  async function connect(store: StreamStore = aStore, presence = false) {
+  async function connect(
+    store: StreamStore = aStore,
+    presence = false,
+    latestDeltas?: ConstructorParameters<typeof NetSyncSession>[0]['latestDeltas']
+  ) {
     const transport = memoryPair(),
       [aChannel, bChannel] = await Promise.all([
         openSecureChannel(transport.b, {
@@ -114,7 +119,8 @@ async function setup(caps: NodeDelegation['caps'] = ['read', 'chat', 'write']) {
         blobs: aBlobs,
         rpc: dispatcher,
         capabilities: ['streams.v1', 'rpc.v1', 'blobs.v1', 'presence.v1'],
-        verifyPresence: () => false
+        verifyPresence: () => false,
+        ...(latestDeltas ? { latestDeltas } : {})
       }),
       b = new NetSyncSession({
         channel: bChannel,
@@ -598,6 +604,67 @@ describe('remote display deltas', () => {
     )
     expect(plain.a.state()).toBe('open')
     expect(plain.b.state()).toBe('open')
+  })
+
+  it('a reader that subscribes mid-reply gets the reply so far, and nothing once the reply settled', async () => {
+    const p = await setup(),
+      { source, emit } = fakeSource('t1')
+    let session: Awaited<ReturnType<typeof p.connect>>['a'] | undefined
+    const peers = new PeerDirectory({
+      net: {
+        publishDelta: (stream, data, key) => session?.publishDelta(stream, data, key),
+        discardDeltas: (stream, matches) => session?.discardDeltas(stream, matches)
+      } as ConstructorParameters<typeof PeerDirectory>[0]['net'],
+      engine: () => undefined
+    })
+    const adapter = new ThreadStreamAdapter({
+      db: p.aDb,
+      store: p.aStore,
+      generations: p.aStore,
+      identity: p.aIdentity,
+      keys: p.aKeys,
+      clock: systemClock,
+      source,
+      deltaIntervalMs: 1,
+      onDelta: (stream, body, key) => peers.publishDelta(stream, body, key),
+      onDeltaDiscard: (stream, matches) => peers.discardDeltas(stream, matches)
+    })
+    resources.push(() => adapter.close())
+    const descriptor = adapter.activate('t1')
+    p.bStore.createStream(descriptor, 1)
+    // The reply streams before any reader is there, and then goes quiet (a long tool call).
+    emit({ type: 'thread.message-updated', data: message('m1', 'Hel'), ephemeral: true })
+    emit({ type: 'thread.message-updated', data: message('m1', 'Hello wor'), ephemeral: true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const open = async () => {
+      const link = await p.connect(adapter.store, true, (stream) => peers.latestDeltas(stream))
+      session = link.a
+      const received: unknown[] = []
+      link.b.onEphemeral((m) => m.t === 'ephemeral' && received.push(m.data))
+      await new Promise<void>((resolve, reject) =>
+        link.b.subscribe(descriptor.id, {
+          onRecord() {},
+          onCaughtUp: () => resolve(),
+          onSnapshotInstalled: () => resolve(),
+          onError: (code) => reject(new Error(code))
+        })
+      )
+      return received
+    }
+    const first = await open()
+    await vi.waitFor(() =>
+      expect(first).toEqual([{ threadId: 't1', type: 'thread.message-updated', data: message('m1', 'Hello wor') }])
+    )
+    // A reply grown past what a delta may carry is not replayed as its last short prefix: the reader reads a snapshot.
+    emit({ type: 'thread.message-updated', data: message('m1', 'z'.repeat(40 * 1024)), ephemeral: true })
+    const tooBig = await open()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(tooBig).toEqual([])
+    // Once the reply settled, a reader that opens later is not handed its streaming text.
+    emit({ type: 'thread.message-updated', data: message('m1', 'Hello world', false) })
+    const later = await open()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(later).toEqual([])
   })
 
   it('keeps the session open when deltas outpace the link, sending the newest per key', async () => {

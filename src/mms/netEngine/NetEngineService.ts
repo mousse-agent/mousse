@@ -2255,6 +2255,7 @@ export class NetEngineService implements EngineDirectoryPort {
           return controller.signal
         },
         assertReadable: (stream, caller) => this.assertReadable(stream, caller),
+        latestDeltas: (stream) => bridge().peers.latestDeltas(stream),
         canFetchBlob: (stream, blob, caller) => this.canFetchBlob(stream, blob, caller),
         artifacts: {
           acceptBlob: (...args) => bridge().artifacts.acceptBlob(...args),
@@ -3211,6 +3212,9 @@ export class NetEngineService implements EngineDirectoryPort {
   }
   isSubscribed(stream: StreamId, node?: NodeId): boolean {
     return !!this.started?.sessions.isSubscribed(stream, node)
+  }
+  isRead(stream: StreamId, node?: NodeId): boolean {
+    return !!this.started?.sessions.isRead(stream, node)
   }
   endServing(node: NodeId, filter?: (stream: StreamId) => boolean): void {
     this.started?.sessions.endServing(node, filter)
