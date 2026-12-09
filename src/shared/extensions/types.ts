@@ -1,0 +1,676 @@
+/**
+ * Shared contracts for Mousse Extensions: the package manifest (`mousse-extension.json`), the signed registry catalog
+ * (`registry.json` + `registry.sig.json`), installed state, effective authority, panel sessions and the daemon RPC
+ * payloads. Browser-safe: types and plain constants only, no Node imports.
+ *
+ * Design: `docs/plans/mousse-extensions.md` (sections 3–5).
+ */
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Platforms, trust, permissions
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** A package build target. `universal` runs anywhere; an exact `<platform>-<arch>` target wins over it. */
+export type ExtensionPlatformTarget =
+  | 'darwin-arm64'
+  | 'darwin-x64'
+  | 'win32-x64'
+  | 'win32-arm64'
+  | 'linux-x64'
+  | 'linux-arm64'
+  | 'universal'
+
+export const EXTENSION_PLATFORM_TARGETS: readonly ExtensionPlatformTarget[] = [
+  'darwin-arm64',
+  'darwin-x64',
+  'win32-x64',
+  'win32-arm64',
+  'linux-x64',
+  'linux-arm64',
+  'universal'
+]
+
+/**
+ * Who stands behind a package. `official`, `verified` and `community` come from a signed registry's publisher record;
+ * `local` is a sideloaded package nobody vouched for.
+ */
+export type ExtensionTrustTier = 'official' | 'verified' | 'community' | 'local'
+
+/** A permission declared without a parameter. */
+export type ExtensionFixedPermission =
+  | 'skills'
+  | 'mcp:remote'
+  | 'mcp:local-process'
+  | 'system:native-binary'
+  | 'sidePanel'
+  | 'sidePanel:media'
+  | 'sidePanel:keepAlive'
+  | 'agent:summon-panel'
+  | 'secrets'
+  | 'workspace:read'
+  | 'workspace:write'
+
+export const EXTENSION_FIXED_PERMISSIONS: readonly ExtensionFixedPermission[] = [
+  'skills',
+  'mcp:remote',
+  'mcp:local-process',
+  'system:native-binary',
+  'sidePanel',
+  'sidePanel:media',
+  'sidePanel:keepAlive',
+  'agent:summon-panel',
+  'secrets',
+  'workspace:read',
+  'workspace:write'
+]
+
+/**
+ * What a manifest asks for. `network:<host>` names one exact lower-case hostname (no scheme, port or wildcard) a
+ * remote MCP server or a panel's `connectHosts` may reach.
+ */
+export type ExtensionPermission = ExtensionFixedPermission | `network:${string}`
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Manifest (`mousse-extension.json`)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** One skill folder in the package (`<path>/SKILL.md`). Its id in Mousse is `ext:<extensionId>:<id>`. */
+export interface ExtensionSkillContribution {
+  id: string
+  /** Package-relative folder, e.g. `skills/video-editing`. */
+  path: string
+}
+
+/**
+ * A local command line. A string applies to every target; a map names one command per target (`universal` is the
+ * fallback). Every command starts with `${extensionRoot}/` and resolves inside the unpacked package.
+ */
+export type ExtensionCommandSpec = string | Partial<Record<ExtensionPlatformTarget, string>>
+
+interface ExtensionMcpServerBase {
+  id: string
+  name?: string
+  description?: string
+}
+
+/** A bundled MCP server Mousse launches as a local child process (needs `mcp:local-process`). */
+export interface ExtensionMcpStdioServerContribution extends ExtensionMcpServerBase {
+  transport: 'stdio'
+  command: ExtensionCommandSpec
+  args?: string[]
+  /**
+   * Values are literal, or use `${secret:<slot>}` (a declared `kind: 'secret'` setting) and `${extensionRoot}`. Nothing
+   * else is expanded: `$VAR`, `${VAR}` and `%VAR%` stay literal and the daemon's own environment is never read.
+   */
+  env?: Record<string, string>
+}
+
+/** A remote MCP server over Streamable HTTP or SSE (needs `mcp:remote` and `network:<host>`; HTTPS only). */
+export interface ExtensionMcpRemoteServerContribution extends ExtensionMcpServerBase {
+  transport: 'http' | 'sse'
+  url: string
+  /** Same expansion rules as `env` on stdio servers. */
+  headers?: Record<string, string>
+}
+
+export type ExtensionMcpServerContribution = ExtensionMcpStdioServerContribution | ExtensionMcpRemoteServerContribution
+
+/** What a panel guest may do beyond static HTML/CSS/JS. Every flag defaults to off. */
+export interface ExtensionSidePanelCapabilities {
+  /** Play local media through `mousse-ext-media://` and use the file picker (needs `sidePanel:media`). */
+  media?: boolean
+  webgl?: boolean
+  workers?: boolean
+  /** Adds `'wasm-unsafe-eval'` to the guest's script policy. */
+  wasm?: boolean
+  /** Hostnames the guest may `fetch`/connect to over HTTPS; each needs `network:<host>`. */
+  connectHosts?: string[]
+}
+
+/** A sandboxed side panel (`<webview>` guest) the user opens or an agent summons. Needs `sidePanel`. */
+export interface ExtensionSidePanelContribution {
+  id: string
+  title: string
+  /** A Mousse icon name. */
+  icon?: string
+  /** Package-relative HTML entry, e.g. `panel/index.html`. */
+  entry: string
+  /** `thread` (default): one session per thread or bot chat. `profile`: one shared session for the profile. */
+  scope?: 'thread' | 'profile'
+  /** Keep the guest alive while hidden (needs `sidePanel:keepAlive`). */
+  keepAlive?: boolean
+  /** Agents may open it with `extension_panel_open` (needs `agent:summon-panel` and `summonDescription`). */
+  summonable?: boolean
+  summonDescription?: string
+  /** JSON Schema an agent's summon payload must match. */
+  summonPayloadSchema?: Record<string, unknown>
+  capabilities?: ExtensionSidePanelCapabilities
+}
+
+export type ExtensionSettingKind = 'string' | 'boolean' | 'number' | 'select' | 'secret'
+
+export interface ExtensionSettingOption {
+  value: string
+  label: string
+}
+
+/**
+ * A declarative setting shown on the extension's page. `secret` values live in the profile secret store under
+ * `ext.<extensionId>.<key>` (needs `secrets`) and never have a default.
+ */
+export interface ExtensionSettingContribution {
+  key: string
+  label: string
+  kind: ExtensionSettingKind
+  description?: string
+  required?: boolean
+  default?: string | number | boolean
+  /** `select` only. */
+  options?: ExtensionSettingOption[]
+  /** `number` only. */
+  minimum?: number
+  maximum?: number
+}
+
+/** The contribution points v1 understands. Other keys are kept by name in `ignoredContributions`. */
+export interface ExtensionContributes {
+  skills?: ExtensionSkillContribution[]
+  mcpServers?: ExtensionMcpServerContribution[]
+  sidePanels?: ExtensionSidePanelContribution[]
+  settings?: ExtensionSettingContribution[]
+}
+
+export const EXTENSION_KNOWN_CONTRIBUTIONS: readonly (keyof ExtensionContributes)[] = ['skills', 'mcpServers', 'sidePanels', 'settings']
+
+/** `mousse-extension.json`, as validated. */
+export interface ExtensionManifest {
+  schemaVersion: 1
+  /** Lower-case dotted id, `<publisher>.<name>`, e.g. `acme-video.studio`. */
+  id: string
+  name: string
+  /** Strict semver `MAJOR.MINOR.PATCH[-pre][+build]`. */
+  version: string
+  publisher: string
+  description?: string
+  /** `engines.mousse` is a range `satisfiesEngineRange` understands, e.g. `>=0.2.1`. */
+  engines: { mousse: string }
+  permissions: ExtensionPermission[]
+  contributes?: ExtensionContributes
+  /** Package-relative icon file. */
+  icon?: string
+  homepage?: string
+  license?: string
+}
+
+/** The result of validating a manifest. */
+export type ExtensionManifestValidation =
+  | {
+      ok: true
+      /** The manifest with only the contribution points v1 understands. */
+      manifest: ExtensionManifest
+      /** Names of `contributes` keys this version does not understand (sorted). Never fatal. */
+      ignoredContributions: string[]
+      authority: EffectiveAuthority
+    }
+  | { ok: false; errors: string[] }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Effective authority
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** One local process a manifest can launch. */
+export interface EffectiveAuthorityLocalCommand {
+  serverId: string
+  /** The target the command applies to; `universal` for a single string command. */
+  target: ExtensionPlatformTarget
+  command: string
+  args: string[]
+  /** Environment variable names it sets (sorted). */
+  envKeys: string[]
+}
+
+/** What one panel guest may do. */
+export interface EffectiveAuthorityPanelCapabilities {
+  panelId: string
+  scope: 'thread' | 'profile'
+  media: boolean
+  webgl: boolean
+  workers: boolean
+  wasm: boolean
+  keepAlive: boolean
+  /** Sorted lower-case hostnames. */
+  connectHosts: string[]
+}
+
+/**
+ * Everything a manifest can do, normalized and sorted so two releases compare field by field. Install approval and the
+ * update escalation gate are decided on this, not on the permission strings alone.
+ */
+export interface EffectiveAuthority {
+  /** Sorted, unique. */
+  permissions: ExtensionPermission[]
+  /** Sorted by `serverId`, then `target`. */
+  localCommands: EffectiveAuthorityLocalCommand[]
+  /** Sorted `https://host[:port]` origins: remote MCP servers and panel `connectHosts`. */
+  remoteOrigins: string[]
+  /** Sorted secret setting keys. */
+  secretSlots: string[]
+  /** Sorted by `panelId`. */
+  panelCapabilities: EffectiveAuthorityPanelCapabilities[]
+  /** Sorted panel ids with `summonable: true`. */
+  summonablePanels: string[]
+}
+
+/** The parts of `EffectiveAuthority` a diff reports, grouped. */
+export interface EffectiveAuthorityDelta {
+  permissions: ExtensionPermission[]
+  localCommands: EffectiveAuthorityLocalCommand[]
+  remoteOrigins: string[]
+  secretSlots: string[]
+  panelCapabilities: EffectiveAuthorityPanelCapabilities[]
+  summonablePanels: string[]
+}
+
+/**
+ * Previous → next authority. `widened` is true when anything was added or a local command or panel capability changed;
+ * such an update waits in `update-pending-approval`. `removed` is informational and never widens.
+ */
+export interface EffectiveAuthorityDiff {
+  widened: boolean
+  added: EffectiveAuthorityDelta
+  /** Entries whose identity (server + target, or panel) exists in both but whose content differs; holds the new value. */
+  changed: Pick<EffectiveAuthorityDelta, 'localCommands' | 'panelCapabilities'>
+  removed: EffectiveAuthorityDelta
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Registries and the signed catalog
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** One configured registry (`extensions/registries.json`). Remote registries always carry a pinned Ed25519 key. */
+export interface ExtensionRegistryConfig {
+  id: string
+  name: string
+  /** HTTPS URL of `registry.json`. */
+  catalogUrl: string
+  /** HTTPS URL of `registry.sig.json`; defaults to `registry.sig.json` next to the catalog. */
+  signatureUrl?: string
+  /** `keyId` → Ed25519 public key as SPKI PEM. Several keys allow rotation. */
+  publicKeys: Record<string, string>
+  /** The built-in Mousse registry. */
+  official: boolean
+  enabled: boolean
+  addedAt: string
+}
+
+/** `registry.sig.json`: a raw detached Ed25519 signature over the exact bytes of `registry.json`. */
+export interface ExtensionCatalogSignatureEnvelope {
+  schemaVersion: 1
+  algorithm: 'ed25519'
+  keyId: string
+  signatureBase64: string
+}
+
+export interface ExtensionCatalogPublisher {
+  id: string
+  displayName: string
+  trustTier: Exclude<ExtensionTrustTier, 'local'>
+  verifiedDomain?: string
+}
+
+/** One downloadable package for one target. */
+export interface ExtensionCatalogArtifact {
+  target: ExtensionPlatformTarget
+  /** HTTPS URL of the `.mousse-ext` archive. */
+  url: string
+  /** Exact byte size. */
+  size: number
+  /** Lower-case hex SHA-256 of the archive bytes. */
+  sha256: string
+  /** Must equal what the archive's own manifest derives. */
+  effectiveAuthority: EffectiveAuthority
+}
+
+export interface ExtensionCatalogVersion {
+  version: string
+  publishedAt: string
+  engines: { mousse: string }
+  targets: ExtensionCatalogArtifact[]
+  /** Pulled by its publisher: not offered for new installs, keeps running where installed. */
+  yanked?: boolean
+}
+
+/** One extension's storefront listing and releases. */
+export interface ExtensionCatalogEntry {
+  id: string
+  publisher: string
+  name: string
+  summary: string
+  categories?: string[]
+  iconUrl?: string
+  homepageUrl?: string
+  license?: string
+  /** Newest first is not required; consumers sort by semver. */
+  versions: ExtensionCatalogVersion[]
+}
+
+/**
+ * A kill-list row. With `extensionId` only, every version is revoked; `version` or `sha256` narrows it; `publisherId`
+ * alone revokes everything that publisher shipped.
+ */
+export interface ExtensionRevocationEntry {
+  extensionId?: string
+  version?: string
+  sha256?: string
+  publisherId?: string
+  reason: string
+  revokedAt: string
+}
+
+/** `registry.json`. `catalogVersion` only moves forward; past `expiresAt` new remote installs and updates stop. */
+export interface ExtensionCatalog {
+  schemaVersion: 1
+  registryId: string
+  catalogVersion: number
+  generatedAt: string
+  expiresAt: string
+  publishers: ExtensionCatalogPublisher[]
+  extensions: ExtensionCatalogEntry[]
+  revocations: ExtensionRevocationEntry[]
+}
+
+export type ExtensionCatalogValidation = { ok: true; catalog: ExtensionCatalog } | { ok: false; errors: string[] }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Installed state
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * `ready`: active. `disabled`: turned off by the user. `update-pending-approval`: an update widens authority and waits
+ * for the user (the current generation keeps running). `revoked`: on a kill-list, fenced. `failed`: could not start.
+ */
+export type ExtensionLifecycleStatus = 'ready' | 'disabled' | 'update-pending-approval' | 'revoked' | 'failed'
+
+/** Where an extension is on for threads: every thread (default), only projects that opt in, or nowhere. */
+export type ExtensionThreadPolicy = 'all' | 'project-only' | 'off'
+
+export type ExtensionInstallSource =
+  | { kind: 'registry'; registryId: string }
+  | { kind: 'local'; /** The archive or folder it was installed from, for display. */ path: string; developerOverride?: boolean }
+
+/** A digest-addressed package generation Mousse can switch back to. */
+export interface ExtensionGenerationRef {
+  version: string
+  target: ExtensionPlatformTarget
+  sha256: string
+  approvedAuthority: EffectiveAuthority
+}
+
+/** One row of `installed.json`. Every mutation bumps `generation`. */
+export interface InstalledExtensionRecord {
+  extensionId: string
+  version: string
+  generation: number
+  status: ExtensionLifecycleStatus
+  source: ExtensionInstallSource
+  trustTier: ExtensionTrustTier
+  target: ExtensionPlatformTarget
+  /** Digest of the active package; its files live in `blobs/<sha256>/`. */
+  sha256: string
+  manifest: ExtensionManifest
+  ignoredContributions: string[]
+  /** What the user approved. A newer manifest asking for more waits for approval. */
+  approvedAuthority: EffectiveAuthority
+  threadPolicy: ExtensionThreadPolicy
+  autoUpdate: boolean
+  installedAt: string
+  updatedAt: string
+  rollback?: ExtensionGenerationRef
+  pendingUpdate?: ExtensionGenerationRef & { authorityDiff: EffectiveAuthorityDiff }
+  revocation?: { reason: string; revokedAt: string }
+  failure?: { code: string; message: string }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Panel sessions
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Who a panel session belongs to. `thread`/`bot` sessions are per conversation; `profile` is shared. */
+export type ExtensionPanelScope = 'thread' | 'bot' | 'profile'
+
+/** Who a mounted panel view acts for. Even a `profile` session's view has one. */
+export type ExtensionPanelOwnerKind = 'thread' | 'bot'
+
+/** Durable identity of one panel session. */
+export interface ExtensionPanelSessionKey {
+  profileId: string
+  extensionId: string
+  panelId: string
+  scopeKind: ExtensionPanelScope
+  /** Thread id, bot id, or the profile id for `profile`. */
+  scopeId: string
+}
+
+/** What MMS keeps for one panel session (and persists, bounded, under `extensions/sessions/`). */
+export interface ExtensionPanelSessionSnapshot {
+  key: ExtensionPanelSessionKey
+  /** Opaque string form of `key` used on the wire and in MCP `_meta`. */
+  sessionKey: string
+  /** Extension generation the session was last written under. */
+  generation: number
+  open: boolean
+  lastFocusedAt?: string
+  /** The last summon payload, already validated against `summonPayloadSchema`. */
+  initialPayload?: unknown
+  /** Highest `ExtensionPanelEvent.seq` folded into `state`. */
+  seq: number
+  /** Bounded canonical state from the extension's MCP server (`EXTENSION_PANEL_SNAPSHOT_MAX_BYTES`). */
+  state?: unknown
+  updatedAt: string
+}
+
+/** Single-use permission for one window to mount one panel view; revoked on disable, close or profile switch. */
+export interface ExtensionPanelAttachmentLease {
+  leaseId: string
+  sessionKey: string
+  extensionId: string
+  panelId: string
+  generation: number
+  ownerKind: ExtensionPanelOwnerKind
+  ownerId: string
+  windowId: string
+  bindingEpoch: number
+  grantEpoch: number
+  issuedAt: string
+}
+
+/** Largest event payload an extension MCP server may push. */
+export const EXTENSION_PANEL_EVENT_MAX_BYTES = 64 * 1024
+/** Largest panel snapshot. */
+export const EXTENSION_PANEL_SNAPSHOT_MAX_BYTES = 256 * 1024
+/** Largest agent summon payload. */
+export const EXTENSION_PANEL_SUMMON_PAYLOAD_MAX_BYTES = 64 * 1024
+
+/** A live event from the extension's MCP server (`notifications/mousse/panelEvent`), sequenced by MMS. */
+export interface ExtensionPanelEvent {
+  extensionId: string
+  panelId: string
+  sessionKey: string
+  /** Monotonic per session, assigned by MMS. */
+  seq: number
+  event: string
+  payload?: unknown
+  snapshot?: unknown
+  ts: string
+}
+
+/** MMS → the window holding (or about to hold) a panel's attachment. */
+export type ExtensionPanelCommand =
+  | {
+      kind: 'open'
+      commandId: string
+      extensionId: string
+      panelId: string
+      sessionKey: string
+      ownerKind: ExtensionPanelOwnerKind
+      ownerId: string
+      /** Bring it to the front; false attaches quietly in the background. */
+      focus: boolean
+      payload?: unknown
+    }
+  | { kind: 'close'; commandId: string; extensionId: string; panelId: string; sessionKey: string }
+  | {
+      /** Tear down every guest of the extension (disable, update, revoke, uninstall). */
+      kind: 'teardown'
+      commandId: string
+      extensionId: string
+      generation: number
+      reason: 'disabled' | 'updated' | 'revoked' | 'uninstalled' | 'rolled-back' | 'disconnected'
+    }
+
+/** A user-chosen local media file a panel may stream through `mousse-ext-media://` under a revocable lease. */
+export interface ExtensionMediaAssetRef {
+  assetId: string
+  name: string
+  mimeType: string
+  size: number
+  /** `mousse-ext-media://…` URL, valid only while the panel's lease lives. */
+  url: string
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Daemon RPC and IPC payloads
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** One extension as the Installed list shows it. */
+export interface ExtensionSummary {
+  record: InstalledExtensionRecord
+  /** Latest version the catalog offers for this target, when newer. */
+  availableUpdate?: { version: string; authorityDiff: EffectiveAuthorityDiff }
+  /** Bots this extension is connected to (from `BotManifest.extensions`). */
+  connectedBotIds: string[]
+}
+
+export interface ExtensionListResponse {
+  extensions: ExtensionSummary[]
+  registries: ExtensionRegistryConfig[]
+}
+
+/** One marketplace row, resolved for this computer's target. */
+export interface ExtensionCatalogListing {
+  registryId: string
+  entry: ExtensionCatalogEntry
+  publisher: ExtensionCatalogPublisher
+  /** The version and artifact this computer would install, or none when nothing fits. */
+  resolved?: { version: string; target: ExtensionPlatformTarget; effectiveAuthority: EffectiveAuthority }
+  installedVersion?: string
+  revoked: boolean
+}
+
+export interface ExtensionCatalogListRequest {
+  registryId?: string
+  query?: string
+  cursor?: string
+}
+
+export interface ExtensionCatalogListResponse {
+  listings: ExtensionCatalogListing[]
+  nextCursor?: string
+  /** Set when a registry's catalog is past `expiresAt`: browsing works, installing does not. */
+  staleRegistryIds: string[]
+}
+
+export type ExtensionInstallRequest =
+  | {
+      source: 'registry'
+      registryId: string
+      extensionId: string
+      /** Latest compatible when absent. */
+      version?: string
+      /** The authority the user saw and approved; install fails if the package derives anything else. */
+      approvedAuthority: EffectiveAuthority
+    }
+  | {
+      source: 'local'
+      /** Absolute path of a `.mousse-ext` archive, or an unpacked folder in developer mode. */
+      path: string
+      approvedAuthority: EffectiveAuthority
+      /** Confirmed takeover of an id a registry owns. */
+      developerOverride?: boolean
+    }
+
+export interface ExtensionUpdateRequest {
+  extensionId: string
+  expectedGeneration: number
+  /** Required when the update widens authority. */
+  approvedAuthority?: EffectiveAuthority
+}
+
+export interface ExtensionSetEnabledRequest {
+  extensionId: string
+  expectedGeneration: number
+  enabled: boolean
+}
+
+export interface ExtensionRollbackRequest {
+  extensionId: string
+  expectedGeneration: number
+}
+
+export interface ExtensionUninstallRequest {
+  extensionId: string
+  expectedGeneration: number
+  /** Also delete settings, secrets, `data/` and panel sessions. */
+  removeData: boolean
+}
+
+export interface ExtensionMutationResponse {
+  record?: InstalledExtensionRecord
+  generation: number
+}
+
+export interface ExtensionRegistryAddRequest {
+  name: string
+  catalogUrl: string
+  signatureUrl?: string
+  publicKeys: Record<string, string>
+}
+
+export interface ExtensionRegistryRemoveRequest {
+  registryId: string
+}
+
+/** Thread, project and bot connections of one extension. Bot rows mirror `BotManifest.extensions`; MMS never stores them. */
+export interface ExtensionConnectionsView {
+  extensionId: string
+  threadPolicy: ExtensionThreadPolicy
+  projectOverrides: Array<{ projectId: string; enabled: boolean }>
+  mutedThreadIds: string[]
+  bots: Array<{ botId: string; name: string; connected: boolean; disabled: boolean }>
+}
+
+export type ExtensionSetConnectionRequest =
+  | { extensionId: string; kind: 'threadPolicy'; threadPolicy: ExtensionThreadPolicy }
+  | { extensionId: string; kind: 'project'; projectId: string; enabled: boolean | null }
+  | { extensionId: string; kind: 'threadMute'; threadId: string; muted: boolean }
+  | { extensionId: string; kind: 'bot'; botId: string; connected: boolean }
+
+export interface ExtensionSettingsView {
+  extensionId: string
+  /** Non-secret values. */
+  values: Record<string, string | number | boolean>
+  /** Secret slot → whether a value is stored. Values never leave MMS. */
+  secretsSet: Record<string, boolean>
+}
+
+export interface ExtensionSettingsUpdateRequest {
+  extensionId: string
+  values?: Record<string, string | number | boolean | null>
+}
+
+/** `extensions.changed`: installed state, registries or connections changed; refetch what is shown. */
+export interface ExtensionsChangedEventData {
+  /** Empty when everything may have changed (e.g. registries). */
+  extensionIds: string[]
+  reason: 'installed' | 'updated' | 'enabled' | 'disabled' | 'uninstalled' | 'revoked' | 'rolled-back' | 'connections' | 'registries' | 'catalog' | 'settings'
+}
