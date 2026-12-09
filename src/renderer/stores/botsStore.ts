@@ -256,6 +256,8 @@ interface BotsState {
    * chat, and what became of those tags (`bots.reach.list`).
    */
   reach: Record<string, BotsPersonalV2Result<'bots.reach.list'>>
+  /** Every bot of another computer `reach` listed in this window, by id: a chip already sent keeps its look after it drops out. */
+  reachSeen: Record<string, { name: string; computer?: string }>
   /** Reads `reach` again for this computer's bot `botId`; nothing for a bot of another computer. */
   loadReach(botId: string): Promise<void>
   /**
@@ -858,7 +860,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
   return {
     profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
     reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
+    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
 
     activate(profileId) {
       if (get().profileId === profileId) return
@@ -880,7 +882,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       clearBotLiveReplies()
       set({ profileId, bots: [], remoteComputers: [], allComputers: [], remoteListProblem: undefined, loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
         reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
+    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
       listShown = false
       subscribe()
@@ -1127,7 +1129,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const owner = epoch
       try {
         const view = await bots().reach(botId)
-        if (owner === epoch) set((state) => ({ reach: { ...state.reach, [botId]: view } }))
+        if (owner === epoch) set((state) => ({
+          reach: { ...state.reach, [botId]: view },
+          reachSeen: view.bots.length ? { ...state.reachSeen, ...Object.fromEntries(view.bots.map((entry) => [entry.id, { name: entry.name, ...(entry.computer ? { computer: entry.computer } : {}) }])) } : state.reachSeen
+        }))
       } catch {
         // An older service, or none now: nothing across computers is offered.
       }

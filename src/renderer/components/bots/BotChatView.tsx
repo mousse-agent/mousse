@@ -1609,7 +1609,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     void store().loadReach(bot.id)
     // Read again a moment after a message, once the service has kept its tag; and now and then while one waits.
     const soon = setTimeout(() => void store().loadReach(bot.id), 2_000)
-    const timer = reachWaits ? setInterval(() => void store().loadReach(bot.id), 15_000) : undefined
+    const timer = reachWaits ? setInterval(() => void store().loadReach(bot.id), 60_000) : undefined
     return () => {
       clearTimeout(soon)
       if (timer) clearInterval(timer)

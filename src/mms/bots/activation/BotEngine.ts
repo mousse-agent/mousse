@@ -11582,20 +11582,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (!known.has(id) || known.get(id)!.at < read.at) known.set(id, read)
       }
     }
-    // The newest settled message from any bot here to each of them: a refusal hides it until it writes again.
-    const settled = new Map<string, OutboxEntry>()
+    // A refusal of a message from here hides it until it writes again (`reach-refused:`, kept as long as a record).
+    const refused = new Map<string, string>()
     for (const local of this.store.listRegistry().filter((row) => !row.deletedAt)) {
-      for (const entry of this.outboxEntries(local.botId)) {
-        const id = entry.kind === 'reply' && entry.node && entry.to ? qualifyId(entry.node, entry.to) : entry.waitsFor ? qualifyId(entry.waitsFor.node, entry.waitsFor.botId) : undefined
-        if (!id || entry.state === 'waiting') continue
-        if (!settled.has(id) || settled.get(id)!.at < entry.at) settled.set(id, entry)
+      this.store.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'reach-refused:*' AND COALESCE(json_extract(value, '$.at'), '') < ?", local.botId, new Date(since).toISOString())
+      for (const row of this.store.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'reach-refused:*'", local.botId) as Array<{ key: string; value: unknown }>) {
+        const at = reachKnownAt(row.value)
+        const id = row.key.slice(REACH_REFUSED_KEY.length)
+        if (at && (!refused.has(id) || refused.get(id)! < at)) refused.set(id, at)
       }
     }
     const bots: BotReachableBot[] = []
     for (const [id, bot] of known) {
       if (listed.has(bot.name.trim().toLowerCase())) continue
-      const last = settled.get(id)
-      if (last?.state === 'refused' && last.at >= bot.at) continue
+      const refusedAt = refused.get(id)
+      if (refusedAt && refusedAt >= bot.at) continue
       const computer = this.computerNameOf(bot.node)
       bots.push({ id, name: bot.name, ...(computer ? { computer } : {}) })
     }
@@ -11776,7 +11777,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (this.outboxEntry(botId, id)) return
       if (outboxTextBytes(text) > MAX_OUTBOX_TEXT_BYTES || this.outboxEntries(botId).filter((entry) => this.outboxLive(entry)).length >= MAX_OUTBOX_WAITING) return
       // A tag of a bot this computer knows (`reachable`) shows its delivery on the owner's message; any other waits quietly.
-      const reached = this.reachable(botId).bots.find((bot) => tagsName(text, bot.name))
+      // The bot a chip named by its id first (two known bots may share a name), else the first named.
+      const reachList = this.reachable(botId).bots
+      const reached = reachList.find((bot) => text.includes(`mousse://bot/${bot.id})`) && tagsName(text, bot.name)) ?? reachList.find((bot) => tagsName(text, bot.name))
       const ref = reached ? parseQualifiedId(reached.id) : undefined
       const waitsFor = reached && ref ? { node: ref.node, botId: ref.id, name: reached.name } : undefined
       this.writeOutbox(botId, { id, kind: 'tag', toName: '', text, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [], ...(waitsFor ? { waitsFor, messageId } : {}) })
@@ -11827,7 +11830,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const entry = this.outboxEntry(input.botId, input.id)
     if (!entry || !this.outboxFor_(entry, input.node)) throw new BotEngineError('bot_not_found', 'No such message waits for this computer.')
     if (entry.state !== 'waiting') return
-    // The computer of the bot it was for refused it (that bot's switch is off): settled, so the `@` list leaves it out.
+    // The computer of the bot it was for refused it (its switch is off, or it is paused): settled, and the `@` list leaves it out.
     const refusedThere = entry.kind === 'tag' && input.state === 'refused' && entry.waitsFor?.node === input.node
     if (entry.kind === 'tag' && input.state !== 'delivered' && !refusedThere) {
       this.writeOutbox(input.botId, { ...entry, declined: [...entry.declined, input.node] })
@@ -11837,6 +11840,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const state = input.state === 'delivered' ? 'delivered' as const : 'refused' as const
     // No row in the chat: the owner's tagged message shows it as a quiet mark (`reachable`'s `sent`).
     this.writeOutbox(input.botId, { ...entry, state, ...(entry.kind === 'tag' && input.name ? { toName: input.name } : {}) })
+    // The bot it was for: a refusal leaves it out of the `@` list until it writes again; a delivery takes that back.
+    const target = entry.kind === 'reply' && entry.node && entry.to ? qualifyId(entry.node, entry.to) : entry.waitsFor ? qualifyId(entry.waitsFor.node, entry.waitsFor.botId) : undefined
+    if (target && state === 'refused') this.store.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', input.botId, `${REACH_REFUSED_KEY}${target}`, JSON.stringify({ at: new Date(this.now()).toISOString() }))
+    if (target && state === 'delivered') this.store.run('DELETE FROM bot_memory_state WHERE key = ?', `${REACH_REFUSED_KEY}${target}`)
     this.changed({ botId: input.botId })
   }
 
@@ -16701,6 +16708,15 @@ function reachKnownOf(value: unknown): ReachKnown | undefined {
 const OUTBOX_KEY = 'bot-outbox:'
 const REPLY_RIGHT_KEY = 'reply-right:'
 const REACH_KNOWN_KEY = 'reach-known:'
+const REACH_REFUSED_KEY = 'reach-refused:'
+function reachKnownAt(value: unknown): string | undefined {
+  try {
+    const at = (JSON.parse(String(value)) as { at?: unknown }).at
+    return typeof at === 'string' ? at : undefined
+  } catch {
+    return undefined
+  }
+}
 
 /** A UUID fixed by `seed`: the same news of a bot's message is one message, however often it is sent. */
 function uuidFrom(seed: string): string {

@@ -72,11 +72,11 @@ describe('the sent message', () => {
   afterEach(() => {
     act(() => root.unmount())
     host.remove()
-    useBotsStore.setState({ reach: {}, bots: [] })
+    useBotsStore.setState({ reach: {}, reachSeen: {}, bots: [] })
   })
 
   it('shows a tag of a bot of another computer it knows as the bot chip, marked as on that computer', () => {
-    useBotsStore.setState({ bots: [], reach: { orthivo: { bots: [{ id: LOKI_ID, name: 'Loki', computer: 'animatrix-k' }], sent: [] } } })
+    useBotsStore.setState({ bots: [], reachSeen: { [LOKI_ID]: { name: 'Loki', computer: 'animatrix-k' } } })
     act(() => root.render(createElement(BotTag, { botId: LOKI_ID }, '@Loki')))
     const chip = host.querySelector('.bot-tag')!
     expect(chip.className).toBe('bot-tag is-across')
@@ -85,7 +85,7 @@ describe('the sent message', () => {
   })
 
   it('keeps a tag of a bot it does not know as quiet text', () => {
-    useBotsStore.setState({ bots: [], reach: {} })
+    useBotsStore.setState({ bots: [], reachSeen: {} })
     act(() => root.render(createElement(BotTag, { botId: LOKI_ID }, '@Loki')))
     expect(host.querySelector('.bot-tag')!.className).toBe('bot-tag is-gone')
   })

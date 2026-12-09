@@ -214,7 +214,7 @@ export function tagDeliveryMark(delivery: Pick<BotTagDelivery, 'state' | 'name' 
   const where = delivery.computer ?? 'its computer'
   switch (delivery.state) {
     case 'delivered': return { text: `Delivered to ${delivery.name}`, title: `${delivery.name} on ${where} got this message.` }
-    case 'refused': return { text: `Not delivered`, title: `${delivery.name} on ${where} doesn't take messages from other computers' bots now.` }
+    case 'refused': return { text: `Not delivered`, title: `${delivery.name} on ${where} didn't take it.` }
     case 'expired': return { text: `Not delivered`, title: `${where} didn't pick it up within 24 hours.` }
     default: return { text: `Waiting for ${where}`, title: `Goes to ${delivery.name} once ${where} picks it up; if it's offline, when it's back.` }
   }

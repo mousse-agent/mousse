@@ -456,6 +456,9 @@ describe("the @ list across computers: bots the Mac mini already knows", () => {
     await tagLoki('are you there?', 'm1')
     await outbox.pass()
     expect(mac.f.bots.reachable(orthivo)).toMatchObject({ bots: [], sent: [{ state: 'refused', name: 'Loki' }] })
+    // Still left out once the settled message itself is gone (two days on).
+    mac.f.clock.now += 3 * DAY
+    expect(mac.f.bots.reachable(orthivo).bots).toEqual([])
     pc.closed.delete(loki)
     mac.f.clock.now += 1000
     await lokiKnown('Back again.')
@@ -489,6 +492,16 @@ describe("the @ list across computers: bots the Mac mini already knows", () => {
     await tagLoki('status?', 'm1')
     mac.f.clock.now += DAY + 1
     expect(mac.f.bots.reachable(orthivo).sent).toMatchObject([{ state: 'expired', name: 'Loki' }])
+  })
+
+  it('two known bots of one name: the mark follows the one the chip named', async () => {
+    await lokiKnown()
+    const other = newId('node') as NodeId
+    mac.f.store.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', orthivo, `reach-known:${qualifyId(other, 'loki2')}`, JSON.stringify({ node: other, botId: 'loki2', name: 'Loki', at: new Date(mac.f.clock.now).toISOString() }))
+    expect(mac.f.bots.reachable(orthivo).bots).toHaveLength(2)
+    await chat(mac, orthivo, `[@Loki](mousse://bot/${qualifyId(pc.node, loki)}) hi`, 'm1')
+    const waiting = (mac.f.store.all("SELECT value FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'bot-outbox:*'", orthivo) as Array<{ value: string }>).map((row) => JSON.parse(row.value))
+    expect(waiting).toMatchObject([{ kind: 'tag', waitsFor: { node: pc.node, botId: loki } }])
   })
 
   it('a plain @Loki typed without picking shows its delivery too', async () => {
