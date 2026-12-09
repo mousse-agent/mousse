@@ -241,7 +241,7 @@ export class WallpaperStore {
       await utimes(target, now, now).catch(() => {})
     } else {
       // Full: images no theme uses go first, however recently they were chosen; refused only if that is not enough.
-      if ((await this.usedBytes(folder)) + data.length > this.maxBytes) await this.collectIn(folder, this.used(), 0)
+      if ((await this.usedBytes(folder)) + data.length > this.maxBytes) await this.collectIn(folder, this.used(), null)
       if ((await this.usedBytes(folder)) + data.length > this.maxBytes)
         throw new WallpaperRefused('Too many wallpapers are stored. Delete themes you no longer use, then try again.')
       await this.write(target, data, false)
@@ -389,8 +389,12 @@ export class WallpaperStore {
     return serialized(async () => this.collectIn(await this.folder(), used, WALLPAPER_UNUSED_KEEP_MS))
   }
 
-  /** What `collect` does, for images unused for longer than `keepMs`; runs inside the queue. */
-  private async collectIn(folder: string, used: ReadonlySet<string>, keepMs: number): Promise<number> {
+  /**
+   * What `collect` does, for images unused for longer than `keepMs`, or at any age when null; runs inside the queue.
+   * Any age is not `keepMs` 0: a file can carry a time later than `now` (stamped within the current millisecond, or
+   * before the clock was set back), and it must still go.
+   */
+  private async collectIn(folder: string, used: ReadonlySet<string>, keepMs: number | null): Promise<number> {
     const now = this.now()
     let removed = 0
     for (const name of await readdir(folder)) {
@@ -399,7 +403,8 @@ export class WallpaperStore {
       if (!stats?.isFile()) continue
       const id = STORE_FILE.exec(name)?.[1]
       const old = id
-        ? !used.has(id) && now - stats.mtimeMs > keepMs && !(await this.originalYoung(folder, id, now, keepMs))
+        ? !used.has(id) &&
+          (keepMs === null || (now - stats.mtimeMs > keepMs && !(await this.originalYoung(folder, id, now, keepMs))))
         : TEMP_FILE.test(name) && now - stats.mtimeMs > TEMP_KEEP_MS
       if (!old) continue
       await unlink(path).then(() => { removed++ }, () => {})
