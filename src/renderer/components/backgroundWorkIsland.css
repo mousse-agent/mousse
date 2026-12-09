@@ -240,6 +240,95 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* A notice about its subagents (a usage limit paused them): the island holds on them and says it, wider so the notice
+   fits beside their name, its edge and words in the notice's colour, with the notice's action on the right. */
+.bgi[data-notice] {
+  --bgi-notice: var(--warning);
+  width: 520px;
+}
+
+.bgi[data-notice='error'] {
+  --bgi-notice: var(--danger);
+}
+
+/* The edge in the notice's colour, drawn inside (the shared specular ring takes the place of the border). */
+.bgi[data-notice]:not([data-open]) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bgi-notice) 50%, transparent), var(--ui-raised-shadow);
+}
+
+.bgi[data-notice][data-open] {
+  width: 460px;
+}
+
+.bgi[data-notice] .bgi-bar {
+  padding-right: 8px;
+}
+
+.bgi[data-notice] .bgi-shown-title {
+  max-width: 45%;
+}
+
+.bgi-notice-text {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: color-mix(in srgb, var(--bgi-notice) 70%, var(--text-primary));
+}
+
+.bgi-notice-text > svg {
+  flex: 0 0 auto;
+}
+
+.bgi-notice-text > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bgi-notice-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  padding-right: 6px;
+}
+
+/* The notice's action, as the composer notice's asked-for action: accent text, no fill until pointed at. */
+.bgi-notice-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: color-mix(in srgb, var(--accent) 65%, var(--text-primary));
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--ui-dur) ease;
+}
+
+.bgi-notice-btn:hover:not([aria-disabled]) {
+  background: var(--ui-hover);
+}
+
+.bgi-notice-btn:active:not([aria-disabled]) {
+  background: var(--ui-pressed);
+}
+
+.bgi-notice-btn[aria-disabled] {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.bgi-notice-btn:focus-visible {
+  outline: none;
+  background: var(--ui-pressed);
+}
+
 /* Rings: the colour of the line's kind. */
 .bgi [data-tone='agent'] { --bgi-tone: var(--accent); }
 .bgi [data-tone='attention'] { --bgi-tone: var(--warning); }

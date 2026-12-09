@@ -27,6 +27,7 @@ import { useNewDay } from '../hooks/useNewDay'
 import { samePlainData, useAppStore } from '../stores/appStore'
 import { BANNER_MAX_DEPTH, collectNeedingInput, type NeedingInput } from './subagentBannerLogic'
 import { BackgroundWorkIsland } from './BackgroundWorkIsland'
+import { useClaimIsland, useIslandNotice, type IslandNotice } from '../stores/islandNoticeStore'
 import { BackgroundCommandBlock } from './BackgroundCommand'
 import { describeSchedule, relativeWhen } from '../../shared/scheduleLabel'
 import './subagentComposerBanner.css'
@@ -62,6 +63,8 @@ export interface BackgroundLine {
   finished?: true
   /** A subagent that asks a question, or has one asked below it: it waits on you. */
   asks?: true
+  /** A subagent the island's notice is about (a usage limit paused it, or one below it): its note is the notice. */
+  noticed?: true
   /** Opens its own view: a subagent's thread, a native subagent's page. */
   open?: () => void
   /**
@@ -466,6 +469,22 @@ export function withQuestions(lines: readonly BackgroundLine[], asking: readonly
   })
 }
 
+/**
+ * The subagent lines a notice is about (a usage limit paused them) say it instead of their state, and are marked so
+ * the closed island holds on them.
+ */
+export function withNotice(lines: readonly BackgroundLine[], notice: IslandNotice | undefined): BackgroundLine[] {
+  if (!notice) return [...lines]
+  const keys = new Set(notice.threadIds.map((id) => `subagent:${id}`))
+  return lines.map((line) => (keys.has(line.key) ? { ...line, note: notice.text, noticed: true } : line))
+}
+
+/** Says, while it shows, that the island of `threadId` carries its subagents' notice. */
+function ClaimIsland({ threadId }: { threadId: string }) {
+  useClaimIsland(threadId)
+  return null
+}
+
 /** Keeps the lists of the subagents still going below `threadId` fresh, so a question deep in the tree reaches the island. */
 function WatchBelow({ threadId, depth }: { threadId: string; depth: number }) {
   const subagents = useSubagents(threadId)
@@ -502,18 +521,19 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll, openJo
   const native = useNativeSubagents(threadId)
   const inheritedProvider = useThreadProviderId(threadId)
   const showNative = useNativeSubagentViewStore((state) => state.show)
+  const notice = useIslandNotice(threadId)
   const runningCards = native.filter(isCardRunning)
   const runningNative = runningCards.length
   const counts = stripCounts(work, subagents.filter(isRunningSubagent).length, runningNative, runningCards.map((card) => card.native?.taskId ?? null))
   const headline = backgroundHeadline(counts)
   const lines = headline
-    ? withQuestions(backgroundLines(subagents, work, {
+    ? withNotice(withQuestions(backgroundLines(subagents, work, {
         stopSubagent: (childThreadId) => void window.mousse.orchestrator.abort(childThreadId),
         stopItem: (id) => void window.mousse.threads.stopBackground(threadId, id),
         openSubagent: (childThreadId) => void openSubagentThread(childThreadId),
         openNative: (toolCallId) => showNative({ threadId, toolCallId }),
         ...(openJob ? { openJob } : {})
-      }, { native, inheritedProvider }), asking, (id) => void openSubagentThread(id))
+      }, { native, inheritedProvider }), asking, (id) => void openSubagentThread(id)), notice)
     : []
   const timed = (line: BackgroundLine) => line.since !== undefined || line.due !== undefined
   // The clock runs only while a time shows: the open list's, the closed island's one line, or a countdown ring.
@@ -527,8 +547,10 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll, openJo
       {subagents.filter(isRunningSubagent).map((subagent) => (
         <WatchBelow key={subagent.childThreadId} threadId={subagent.childThreadId} depth={2} />
       ))}
+      <ClaimIsland threadId={threadId} />
       <BackgroundWorkIsland
         headline={headline}
+        {...(notice ? { notice } : {})}
         count={runningCount(counts)}
         lines={lines}
         {...(first ? { firstKey: first } : {})}
