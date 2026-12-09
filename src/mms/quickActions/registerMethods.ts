@@ -37,12 +37,12 @@ export function windowCopyPartOf(value: unknown): WindowCopyPart {
   return { copy: p.copy, part: p.part, parts: p.parts, actions }
 }
 
-/** The parts of the copy a window is sending, until the last one arrives. */
-interface Pending {
+/** A window's latest copy: its parts as they arrive, until the last one does; then none, as it is kept. */
+interface Copying {
   profileId: string
   copy: number
   parts: number
-  received: Map<number, QuickAction[]>
+  received: Map<number, QuickAction[]> | null
 }
 
 /**
@@ -53,8 +53,8 @@ interface Pending {
  * window here sends it: never an agent, the CLI or another computer.
  */
 export function registerQuickActionMethods(domains: DomainHandlerRegistry, projectsFor: (profileId: string) => Promise<ProjectManager>): () => void {
-  const pending = new Map<string, Pending>()
-  const unsubscribe = domains.onConnectionClosed((connectionId) => { pending.delete(connectionId) })
+  const copies = new Map<string, Copying>()
+  const unsubscribe = domains.onConnectionClosed((connectionId) => { copies.delete(connectionId) })
   domains.register({
     method: 'quickActions.setWindowCopy',
     scope: 'profile',
@@ -64,18 +64,21 @@ export function registerQuickActionMethods(domains: DomainHandlerRegistry, proje
       const connection = context.connection
       if (connection?.clientType !== 'gui' || connection.bridgeCaller || !binding)
         throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer sends its quick actions.')
-      let current = pending.get(connection.id)
-      // A part of an older copy than the one under way is dropped: the newer copy replaces it.
-      if (current && current.profileId === binding.profileId && params.copy < current.copy) return { ok: true, saved: false }
-      if (!current || current.profileId !== binding.profileId || params.copy > current.copy) {
+      let current = copies.get(connection.id)
+      const same = current?.profileId === binding.profileId
+      // A part of an older copy than this window's latest, or of a copy already kept, is dropped: it never replaces a
+      // newer list.
+      if (current && same && (params.copy < current.copy || (params.copy === current.copy && !current.received))) return { ok: true, saved: false }
+      if (!current || !same || params.copy > current.copy) {
         current = { profileId: binding.profileId, copy: params.copy, parts: params.parts, received: new Map() }
-        pending.set(connection.id, current)
+        copies.set(connection.id, current)
       }
+      const received = current.received!
       if (params.parts !== current.parts) throw new DomainRpcError('invalid_params', 'parts changed within one copy')
-      current.received.set(params.part, params.actions)
-      if (current.received.size < current.parts) return { ok: true, saved: false }
-      pending.delete(connection.id)
-      const actions = Array.from({ length: current.parts }, (_, index) => current!.received.get(index)!).flat()
+      received.set(params.part, params.actions)
+      if (received.size < current.parts) return { ok: true, saved: false }
+      current.received = null
+      const actions = Array.from({ length: current.parts }, (_, index) => received.get(index)!).flat()
       const projects = await projectsFor(binding.profileId)
       projects.setWindowQuickActions(actions)
       return { ok: true, saved: true }

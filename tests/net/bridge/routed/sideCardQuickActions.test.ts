@@ -132,6 +132,10 @@ describe('quickActions.setWindowCopy', () => {
     expect(await part(2, 1, 2, ['old'])).toEqual({ ok: true, saved: false })
     await part(3, 1, 2, ['d'])
     expect(kept()).toEqual(['c', 'd'])
+    // A late part of a copy already kept never brings an older list back.
+    expect(await part(1, 0, 1, ['a'])).toEqual({ ok: true, saved: false })
+    expect(await part(3, 0, 2, ['c'])).toEqual({ ok: true, saved: false })
+    expect(kept()).toEqual(['c', 'd'])
     // A copy that stops halfway changes nothing, and is forgotten when its window goes.
     await part(4, 0, 2, ['e'])
     domains.notifyConnectionClosed('conn-1')
