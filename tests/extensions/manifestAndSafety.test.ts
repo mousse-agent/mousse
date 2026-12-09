@@ -386,9 +386,20 @@ describe('safeSessionStoragePath', () => {
     expect(safeSessionStoragePath('acme.x', 'editor', 'thread', 't1')).toEqual(safeSessionStoragePath('acme.x', 'editor', 'thread', 't1'))
   })
 
-  it('refuses empty and oversized ids', () => {
+  it('refuses empty and absurdly long ids', () => {
     expect(() => safeSessionStoragePath('acme.x', '', 'thread', 't1')).toThrow()
-    expect(() => safeSessionStoragePath('acme.x', 'editor', 'thread', 'x'.repeat(200))).toThrow()
+    expect(() => safeSessionStoragePath('acme.x', 'editor', 'thread', 'x'.repeat(2000))).toThrow()
+  })
+
+  it('uses short fixed-length hashed components, so the longest valid extension ids work on Windows', () => {
+    const longest = `${'a'.repeat(63)}.${'b'.repeat(62)}`
+    expect(longest).toHaveLength(126)
+    const [ext, panel, file] = safeSessionStoragePath(longest, 'p'.repeat(120), 'thread', 't'.repeat(200))
+    expect(ext).toMatch(/^ext-[0-9a-f]{24}$/)
+    expect(panel).toMatch(/^[0-9a-f]{24}$/)
+    expect(file).toMatch(/^thread-[0-9a-f]{24}\.json$/)
+    expect(safeSessionStoragePath(`${'a'.repeat(63)}.${'b'.repeat(63)}`, 'editor', 'bot', 'b1')[0]).toMatch(/^ext-[0-9a-f]{24}$/)
+    expect(safeSessionStoragePath('acme.x', 'editor', 'thread', 't1')[0]).not.toBe(safeSessionStoragePath('acme.y', 'editor', 'thread', 't1')[0])
   })
 })
 
