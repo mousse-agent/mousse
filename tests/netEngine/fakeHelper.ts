@@ -756,13 +756,15 @@ export class FakeHelper {
   /**
    * Holds every `op` request this helper gets (not taken up, not in `requests`) until the returned function lets
    * them through, in order: a test orders what happens around one without timers. `held(op)` counts those waiting.
+   * A helper killed meanwhile drops them, as a real one's process takes them with it: let through, a held `join`
+   * would still reach the other computer and could be the request its owner allows instead of the restarted one's.
    */
   hold(op: string): () => void {
     const waiting: Array<Record<string, any>> = []
     this.gates.set(op, waiting)
     return () => {
       if (this.gates.get(op) === waiting) this.gates.delete(op)
-      for (const message of waiting.splice(0)) this.request(message)
+      for (const message of waiting.splice(0)) if (this.alive) this.request(message)
     }
   }
   held(op: string): number {
