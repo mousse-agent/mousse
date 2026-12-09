@@ -10,7 +10,7 @@ describe('contract versions', () => {
       daemonOwnerLease: 1,
       netProtocol: '1.0',
       netEnvelope: 1,
-      runDatabase: 34,
+      runDatabase: 35,
       botsDb: 23,
       mousseConf: 1,
       installation: 2,

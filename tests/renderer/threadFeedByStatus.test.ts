@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
- * "Group by status" in the Threads list: a right-click on the list/projects swap button turns it on, and then the
- * threads at work fold into a closed "Working" section under the others, coming back up once their work ends.
+ * "Group by status" in the Threads list: the filter menu turns it on and off, and while it is on the threads at work
+ * fold into a closed "Working" section under the others, coming back up once their work ends.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -94,8 +94,7 @@ async function show(options: { view?: 'projects' | 'threads'; byStatus?: boolean
   await act(async () => { await Promise.resolve(); await Promise.resolve() })
 }
 
-const swap = () => host.querySelector<HTMLButtonElement>('.thread-filter-swap')!
-const rightClick = (target: Element) => act(() => { target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+const filterButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="Filter threads"]')!
 const groupItem = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((item) => item.textContent === 'Group by status')
 const titles = (scope: Element | null) => [...(scope?.querySelectorAll('.threads-sidebar-card-title') ?? [])].map((title) => title.textContent)
 const feedList = () => host.querySelector('.threads-sidebar-feed-list')
@@ -107,23 +106,25 @@ describe('Group by status', () => {
     expect(appInitial.threadFeedGroupByStatus).toBe(true)
   })
 
-  it('is offered by a right-click on the swap button in the list, and turns on and off from there', async () => {
+  it('is offered in the filter menu in the list, and turns on and off from there', async () => {
     await show()
     expect(working()).toBeNull()
-    rightClick(swap())
+    act(() => filterButton().click())
     expect(groupItem()?.getAttribute('aria-checked')).toBe('false')
     act(() => groupItem()!.click())
     expect(useAppStore.getState().threadFeedGroupByStatus).toBe(true)
-    expect(groupItem()).toBeUndefined()
-    rightClick(swap())
+    expect(working()).not.toBeNull()
+    // The menu stays open, so it turns straight back off from there.
     expect(groupItem()?.getAttribute('aria-checked')).toBe('true')
     act(() => groupItem()!.click())
     expect(useAppStore.getState().threadFeedGroupByStatus).toBe(false)
+    expect(working()).toBeNull()
   })
 
   it('is not offered in the Projects tree', async () => {
     await show({ view: 'projects' })
-    rightClick(swap())
+    act(() => filterButton().click())
+    expect(document.querySelector('[role="menu"]')).not.toBeNull()
     expect(groupItem()).toBeUndefined()
   })
 
