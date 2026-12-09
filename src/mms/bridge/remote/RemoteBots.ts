@@ -907,19 +907,6 @@ function refusal(error: unknown): never {
   throw new NetError(code === 'invalid_params' || code === 'transfer_invalid' || code === 'transfer_corrupt' ? 'bad_request' : 'conflict', message)
 }
 
-/**
- * The refusals of a setting's change (the sandbox, a kept command, a server, the system instructions) that are made
- * before anything changes: a view that is no longer current (`stale`), a command no longer waiting, an ask answered
- * elsewhere, a server that can't be opened. Thrown as the call runs, each is a refusal with its reason (`RpcRefusal`),
- * never an uncertain outcome, so the device reads the setting again. Anything else is refused as before (`refusal`).
- */
-const SETTING_REFUSALS: ReadonlySet<string> = new Set(['stale', 'launch_gone', 'ask_answered', 'ask_changed', 'port_in_use', 'forward_failed', 'forward_unavailable'])
-function settingRefusal(error: unknown): never {
-  const code = (error as { code?: unknown } | undefined)?.code
-  if (!(error instanceof NetError) && typeof code === 'string' && SETTING_REFUSALS.has(code)) throw new RpcRefusal('conflict', code)
-  refusal(error)
-}
-
 /** Words for a refusal of a message's files, as a device shows them; the routed staging's own speak of threads. */
 const SEND_REFUSALS: Record<string, string> = {
   stage_too_large: 'That file is larger than another device may send.',
@@ -958,6 +945,19 @@ function refusing<T>(check: () => T): T {
   } catch (error) {
     refusal(error)
   }
+}
+
+/**
+ * The refusals of a setting's change (the sandbox, a kept command, a server, the system instructions) that are made
+ * before anything changes: a view that is no longer current (`stale`), a command no longer waiting, an ask answered
+ * elsewhere, a server that can't be opened. Thrown as the call runs, each is a refusal with its reason (`RpcRefusal`),
+ * never an uncertain outcome, so the device reads the setting again. Anything else is refused as before (`refusal`).
+ */
+const SETTING_REFUSALS: ReadonlySet<string> = new Set(['stale', 'launch_gone', 'ask_answered', 'ask_changed', 'port_in_use', 'forward_failed', 'forward_unavailable'])
+function settingRefusal(error: unknown): never {
+  const code = (error as { code?: unknown } | undefined)?.code
+  if (!(error instanceof NetError) && typeof code === 'string' && SETTING_REFUSALS.has(code)) throw new RpcRefusal('conflict', code)
+  refusal(error)
 }
 
 /**
