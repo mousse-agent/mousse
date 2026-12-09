@@ -15835,9 +15835,12 @@ export class OrchestratorService extends EventEmitter {
       // They are queued in the order they arrived.
       const remaining = [...carried]
       let plain: string[] = []
+      let plainSpoken = false
       const flush = (): void => {
         const leftover = plain.join('\n').trim()
+        const spoken = plainSpoken
         plain = []
+        plainSpoken = false
         if (!leftover) return
         // The follow-up is a queued run from the start, so the thread stays held without memory (a restart included).
         let runId: string | undefined
@@ -15847,7 +15850,7 @@ export class OrchestratorService extends EventEmitter {
           // Without a run the person's text is still queued; the thread is just not held for it.
         }
         try {
-          this.enqueueForThread(session.threadId, { content: leftover, mode }, { source: 'steer-followup', internal: true, runId })
+          this.enqueueForThread(session.threadId, { content: leftover, mode, ...(spoken ? { spoken: true } : {}) }, { source: 'steer-followup', internal: true, runId })
         } catch {
           // Best-effort: settlement must not fail if the follow-up cannot queue.
           this.cancelQueuedRuns([runId])
@@ -15892,7 +15895,7 @@ export class OrchestratorService extends EventEmitter {
             // Without a run the text is still queued; the thread is just not held for it.
           }
           try {
-            this.enqueueForThread(session.threadId, { content: steer.text, mode }, { source: 'steer-followup', internal: true, runId: limitedRunId, permissionMode: steer.permissionMode, ...(steer.sentFrom ? { sentFrom: steer.sentFrom } : {}) })
+            this.enqueueForThread(session.threadId, { content: steer.text, mode, ...(steer.spoken ? { spoken: true } : {}) }, { source: 'steer-followup', internal: true, runId: limitedRunId, permissionMode: steer.permissionMode, ...(steer.sentFrom ? { sentFrom: steer.sentFrom } : {}) })
           } catch {
             this.cancelQueuedRuns([limitedRunId])
           }
@@ -15901,6 +15904,7 @@ export class OrchestratorService extends EventEmitter {
         const at = remaining.findIndex((entry) => entry.text === text)
         if (at < 0) {
           plain.push(text)
+          if (steer.spoken) plainSpoken = true
           continue
         }
         flush()
@@ -18714,7 +18718,7 @@ export class OrchestratorService extends EventEmitter {
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
         instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals,
-        ...(request.spoken && displayUserMessage && !reuseLastUser && !turnInput.continuation ? { spoken: true } : {}),
+        ...(request.spoken && (displayUserMessage || opts?.source === 'steer-followup') && !reuseLastUser && !turnInput.continuation ? { spoken: true } : {}),
         ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}),
         ...(botPreamble ? { botPreamble } : {}),
         ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {}),

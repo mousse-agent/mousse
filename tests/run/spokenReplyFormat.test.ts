@@ -365,6 +365,104 @@ describe('read-aloud instruction for voice mode turns and steers', () => {
     expect(drainedRemoteSteers[1]).toBe('Show full trace')
   })
 
+  it('supports spoken orchestrator.steer with and without runId, and keeps spoken when an itemless phone steer is handed back', async () => {
+    const firstOpen = deferred()
+    const firstSteerSent = deferred()
+    const secondSteerSent = deferred()
+    const remoteOpen = deferred()
+    const remoteSteerSent = deferred()
+    const drained: string[] = []
+
+    const { adapter, guiCtx, thread } = await setup(async (turn, index) => {
+      if (index === 0) {
+        firstOpen.resolve()
+        await firstSteerSent.promise
+        const byRun = turn.ctl.drainSteerEntry?.()
+        expect(byRun).toBeDefined()
+        drained.push(byRun!.text)
+        turn.sink.steerAccepted(byRun!.text, byRun!.token)
+
+        await secondSteerSent.promise
+        const withoutRun = turn.ctl.drainSteerEntry?.()
+        expect(withoutRun).toBeDefined()
+        drained.push(withoutRun!.text)
+        turn.sink.steerAccepted(withoutRun!.text, withoutRun!.token)
+      } else if (index === 1) {
+        remoteOpen.resolve()
+        await remoteSteerSent.promise
+        const returned = turn.ctl.drainSteerEntry?.()
+        expect(returned?.text).toBe(withSpokenSteerPreamble('Read the status after that'))
+        turn.ctl.returnSteer?.(returned!.text, returned!.token)
+      }
+      return 'Done.'
+    })
+
+    const firstTurn = dispatchMethod(guiCtx, 'orchestrator.send', {
+      threadId: thread.id,
+      content: 'Start typed work'
+    })
+    await firstOpen.promise
+
+    const activeRunId = mms.runEngine.getActiveRun(thread.id)!.runId
+    await dispatchMethod(guiCtx, 'orchestrator.steer', {
+      threadId: thread.id,
+      runId: activeRunId,
+      text: 'Summarize out loud',
+      spoken: true
+    })
+    firstSteerSent.resolve()
+    await vi.waitFor(() => expect(drained).toHaveLength(1))
+
+    await dispatchMethod(guiCtx, 'orchestrator.steer', {
+      threadId: thread.id,
+      text: 'Skip the tables',
+      spoken: true
+    })
+    secondSteerSent.resolve()
+    await firstTurn
+
+    expect(drained).toEqual([
+      withSpokenSteerPreamble('Summarize out loud'),
+      withSpokenSteerPreamble('Skip the tables')
+    ])
+
+    // Phone RemoteApi itemless spoken steer handed back by provider -> runs as follow-up turn with SPOKEN_REPLY_PREAMBLE.
+    const api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
+    const call = (method: string, params: Record<string, unknown>, id = newId('rpc')) => {
+      const context = {
+        id,
+        caller: { node: 'phone-1' as NodeId, user: 'owner' },
+        signal: new AbortController().signal,
+        deadlineAt: Date.now() + 10_000
+      } as unknown as RpcContext
+      return api.methods().find((entry) => entry.method === method)!.handle(params, context)
+    }
+
+    const runRpcId = newId('rpc')
+    const remoteTurn = call('orchestrator.send', { threadId: thread.id, content: 'Run check' }, runRpcId)
+    await remoteOpen.promise
+    await expect(
+      call('orchestrator.steer', { threadId: thread.id, run: runRpcId, text: 'Read the status after that', spoken: true })
+    ).resolves.toEqual({ ok: true })
+    remoteSteerSent.resolve()
+    await remoteTurn
+
+    expect(mms.threads.loadMessageQueue(thread.id)).toContainEqual(
+      expect.objectContaining({ content: 'Read the status after that', spoken: true, source: 'steer-followup' })
+    )
+    // Trigger queue drain (remote turns set suppressAutoQueueDrain): the returned spoken steer runs with SPOKEN_REPLY_PREAMBLE.
+    await dispatchMethod(guiCtx, 'orchestrator.send', {
+      threadId: thread.id,
+      content: 'Follow-up typed turn'
+    })
+    await vi.waitFor(() => expect(adapter.turns).toHaveLength(4), { timeout: 10_000 })
+    const spokenFollowUp = adapter.turns.find((turn) => turn.input.prompt === 'Read the status after that')
+    const typedFollowUp = adapter.turns.find((turn) => turn.input.prompt === 'Follow-up typed turn')
+    expect(adapter.turns[1].bridge.turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
+    expect(spokenFollowUp?.bridge.turnPreamble).toContain(SPOKEN_REPLY_PREAMBLE)
+    expect(typedFollowUp?.bridge.turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
+  })
+
   it('strips the spoken steer prefix only when present', () => {
     expect(stripSpokenSteerPreamble(withSpokenSteerPreamble('Hello'))).toEqual({ text: 'Hello', spoken: true })
     expect(stripSpokenSteerPreamble('Hello')).toEqual({ text: 'Hello', spoken: false })
