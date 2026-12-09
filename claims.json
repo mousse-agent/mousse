@@ -142,6 +142,22 @@
       "expiresAt": "2026-12-08T21:42:27.154Z"
     },
     {
+      "task": "remote-stop-any-run",
+      "session": "animatrix-k-7bf234",
+      "machine": "animatrix-k",
+      "branch": "remote-stop-any-run",
+      "paths": [
+        "src/mms/bridge/remote/RemoteApi.ts",
+        "src/mms/bridge/remote/MmsBackend.ts",
+        "src/mms/bridge/routed/remoteAgent.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/run/mcp/appTools/thread.ts",
+        "src/mms/run/mcp/instructions.ts"
+      ],
+      "claimedAt": "2026-12-09T19:06:28.020Z",
+      "expiresAt": "2026-12-10T01:06:28.020Z"
+    },
+    {
       "task": "speed-up-nightly-packaging",
       "session": "animatrix-k-de147c",
       "machine": "animatrix-k",
