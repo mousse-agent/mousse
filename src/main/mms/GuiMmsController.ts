@@ -64,6 +64,7 @@ import { CHAT_CAPABILITY } from '../../shared/chats'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
 import type { TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import { resolveLocalEndpoint } from '../../mms/protocol/endpoint'
+import { isExtensionPanelConnectionEvent } from './protocolEventBridge'
 import { isQualifiedId } from '../../shared/threadRef'
 import { localOnlyRefusal } from '../../shared/bridge/computerErrors'
 import type { TurnState } from '../../shared/types'
@@ -302,6 +303,8 @@ export class GuiMmsController extends EventEmitter {
   private readonly windowSessions = new Map<number, WindowSession>()
   private readonly windowSessionOpenings = new Map<number, Promise<WindowSession>>()
   private attachedBrowserHost?: GuiAttachedBrowserHost
+  /** Receives extension panel traffic of a window's own connection (`extension.panelCommand` / `extension.panelEvent`). */
+  private extensionPanelSink: ((senderId: number, event: { type: string; data: unknown }) => void) | null = null
   private readonly windowEventUnsubs = new Map<number, () => void>()
   private baseBinding: TrustedProfileBinding | null = null
   private state: GuiMmsConnectionState = 'idle'
@@ -701,6 +704,14 @@ export class GuiMmsController extends EventEmitter {
     return binding
   }
 
+  /**
+   * Where extension panel commands and live panel events for a window go: main delivers them to the window's mounted
+   * guests directly, so a live event never waits on the window's page.
+   */
+  setExtensionPanelSink(sink: ((senderId: number, event: { type: string; data: unknown }) => void) | null): void {
+    this.extensionPanelSink = sink
+  }
+
   setAttachedBrowserHost(host: GuiAttachedBrowserHost): void {
     if (this.windowSessions.size || this.windowSessionOpenings.size) throw new Error('Install browser host before opening window sessions')
     this.attachedBrowserHost = host
@@ -949,6 +960,10 @@ export class GuiMmsController extends EventEmitter {
       const binding = session.binding
       if (sender.isDestroyed() || this.windowSessions.get(sender.id) !== session ||
         !binding || event.profileId !== binding.profileId || event.profileEpoch !== binding.epoch) return
+      if (isExtensionPanelConnectionEvent(event.type)) {
+        this.extensionPanelSink?.(sender.id, event)
+        return
+      }
       this.emit('window-connection-event', { senderId: sender.id, event })
     })
     // A connection main did not close (the service restarted, or dropped it as too slow to read) is opened again

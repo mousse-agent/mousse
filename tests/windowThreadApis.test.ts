@@ -118,7 +118,8 @@ const NOT_DRIVEN: Readonly<Record<string, string>> = {
   'applets.export': 'Needs the window that owns the applet host; reads applets.get with the thread (tests/appletPageGoneBackstop.test.ts).',
   'inAppBrowser.registerTab': 'Goes through the window’s attached browser host, on the window’s own connection (tests/browserIpcHandlers.test.ts).',
   'inAppBrowser.selectTab': 'Goes through the window’s attached browser host, on the window’s own connection (tests/browserIpcHandlers.test.ts).',
-  'inAppBrowser.setTabOwner': 'Goes through the window’s attached browser host, on the window’s own connection (tests/browserIpcHandlers.test.ts).'
+  'inAppBrowser.setTabOwner': 'Goes through the window’s attached browser host, on the window’s own connection (tests/browserIpcHandlers.test.ts).',
+  'extensions.setConnection': 'Registered via registerExtensionIpc; extensions stay on this computer (src/shared/bridge/routed.ts, tests/extensions/panelRuntimeSecurity.test.ts).'
 }
 
 /** Gaps this check found that are not fixed yet: each is a follow-up of #2202. Remove an entry once its API routes. */

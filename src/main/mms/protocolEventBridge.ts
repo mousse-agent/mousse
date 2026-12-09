@@ -60,6 +60,20 @@ export function listGeneration(epoch: string): number {
 }
 
 /**
+ * Extension panel traffic on a window's own connection: `extension.panelCommand` (open, close, teardown) and
+ * `extension.panelEvent` (a live event for an attached panel). Main delivers these to the window's mounted guests and
+ * page itself (`deliverExtensionConnectionEvent`), on the renderer channels below.
+ */
+export const EXTENSION_PANEL_CONNECTION_CHANNELS: Readonly<Record<string, string>> = {
+  'extension.panelCommand': 'extensions:panel-command',
+  'extension.panelEvent': 'extensions:panel-event'
+}
+
+export function isExtensionPanelConnectionEvent(type: string): boolean {
+  return Object.hasOwn(EXTENSION_PANEL_CONNECTION_CHANNELS, type)
+}
+
+/**
  * Bridge a protocol event onto the preload-compatible IPC bus.
  * Returns true if the event was mapped.
  */
@@ -354,6 +368,11 @@ export function bridgeProtocolEvent(
     }
     case 'mcp.changed': {
       broadcast('mcp:changed', null)
+      return true
+    }
+    // Installed extensions, registries, connections or settings changed: the windows refetch what they show.
+    case 'extensions.changed': {
+      broadcast('extensions:changed', event.data ?? {})
       return true
     }
     case 'bots.changed': {

@@ -29,6 +29,15 @@ import { adoptAppletWebview, attachAppletWebview } from './applets/registerApple
 import { runAppletPreviewHost } from './applets/preview/host'
 import { APPLET_PREVIEW_HOST_SWITCH } from '../shared/appletPreview'
 import { MOUSSE_MEDIA_SCHEME_PRIVILEGES } from './ipc/mediaStream'
+import { EXTENSION_SCHEME_PRIVILEGES, isExtensionPanelWebviewSource, type ExtensionPanelMediaLease } from './extensions/ExtensionPanelRuntimeManager'
+import { ExtensionMediaProxy } from './extensions/ExtensionMediaProxy'
+import {
+  adoptExtensionPanelWebview,
+  attachExtensionPanelWebview,
+  deliverExtensionConnectionEvent,
+  extensionMediaReader,
+  registerExtensionIpc
+} from './extensions/registerExtensionIpc'
 import { registerFontIpc } from './fonts/registerFontIpc'
 import { appearanceUsesAcrylic, normalizeAppearance } from '../shared/settings'
 import { surfaceToWindowBackground } from '../shared/accentPalette'
@@ -174,8 +183,10 @@ function startGuiApp(): void {
   configureLinuxVsync(app, process.platform, process.env)
   // Keeps compiled WebGL programs (the bot face shader) on disk between launches; see the constant.
   addToSwitchList(app.commandLine, 'enable-features', KEEP_GPU_PROGRAMS_FEATURE)
-  // Allows streamed byte-range video playback over `mousse-media://` without buffering files whole in RAM.
-  protocol.registerSchemesAsPrivileged([MOUSSE_MEDIA_SCHEME_PRIVILEGES])
+  // Allows streamed byte-range video playback over `mousse-media://` without buffering files whole in RAM, and the
+  // extension panel schemes (`mousse-ext://` package files, `mousse-ext-media://` leased media), served only in panel
+  // slot partitions.
+  protocol.registerSchemesAsPrivileged([MOUSSE_MEDIA_SCHEME_PRIVILEGES, ...EXTENSION_SCHEME_PRIVILEGES])
   const windows = new WindowRoles()
   let mainWindow: BrowserWindow | null = null
   let mainWindowLoad: Promise<void> | null = null
@@ -498,6 +509,12 @@ function startGuiApp(): void {
     })
 
     mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+      // An extension panel goes to its lease's slot partition with the guest preload, or nowhere: a missing or used
+      // lease never falls through to the browser's path.
+      if (isExtensionPanelWebviewSource(params.src)) {
+        if (!mainWindow || !attachExtensionPanelWebview(mainWindow.webContents, webPreferences, params)) event.preventDefault()
+        return
+      }
       // An applet page goes to its applet's own session, or nowhere; never the browser's path.
       if (isAppletWebviewSource(params.src)) {
         if (!mainWindow || !attachAppletWebview(mainWindow.webContents, webPreferences, params)) event.preventDefault()
@@ -540,6 +557,7 @@ function startGuiApp(): void {
       params.useragent = session.fromPartition(webPreferences.partition).getUserAgent()
     })
     browserOwner.webContents.on('did-attach-webview', (_event, guest) => {
+      if (adoptExtensionPanelWebview(browserOwner.webContents, guest)) return
       if (adoptAppletWebview(browserOwner.webContents, guest)) return
       configureBrowserPopupPolicy(guest, browserOwner)
       // A remote tab whose proxy stopped answering asks for it again, and loads the page once it has it.
@@ -627,6 +645,8 @@ function startGuiApp(): void {
           request: (sender, method, params) => controller.requestAttachedBrowser(sender, method, params)
         })
         controller.setAttachedBrowserHost(attachedBrowserHost)
+        // Panel commands and live panel events reach the window's mounted guests from main, not through its page.
+        controller.setExtensionPanelSink((senderId, event) => deliverExtensionConnectionEvent(senderId, event, () => [mainWindow]))
         controller.on('event', (event: import('../mms/protocol/types').ProtocolEvent) => {
           if (isQuitting || event.type !== 'settings.changed' || event.profileId !== controller.getBaseBinding()?.profileId) return
           const next = (event.data as { settings?: MousseSettings } | null)?.settings
@@ -682,6 +702,25 @@ function startGuiApp(): void {
             warmStart
           },
           windows
+        )
+        const extensionsMms = guiMms
+        registerExtensionIpc(
+          {
+            handle: (channel, handler) => {
+              ipcMain.removeHandler(channel)
+              ipcMain.handle(channel, handler)
+            },
+            on: (channel, listener) => {
+              ipcMain.removeAllListeners(channel)
+              ipcMain.on(channel, listener)
+            }
+          },
+          extensionsMms,
+          {
+            allowedWindows: () => [mainWindow],
+            preloadPath: join(__dirname, '../preload/extensionPanelGuest.cjs'),
+            media: new ExtensionMediaProxy<ExtensionPanelMediaLease>(extensionMediaReader(extensionsMms))
+          }
         )
         ipcRegistered = true
       }

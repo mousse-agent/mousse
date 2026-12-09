@@ -131,6 +131,7 @@ vi.mock('../src/main/mms/GuiMmsController', () => ({ GuiMmsController: class {
   stop = vi.fn(async () => {})
   on = vi.fn()
   setAttachedBrowserHost = vi.fn()
+  setExtensionPanelSink = vi.fn()
   setConnectionLog = vi.fn()
   getWindowBindingForSender = vi.fn(() => null)
   getBaseBinding = vi.fn(() => ({ profileId: 'default' }))

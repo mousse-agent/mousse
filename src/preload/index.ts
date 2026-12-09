@@ -25,6 +25,29 @@ import type { WindowResizeEdge } from '../shared/windowResize'
 import { UPDATE_IPC, type UpdateChannel, type UpdateState } from '../shared/updates'
 import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdates'
 import { ipcResult } from '../shared/ipcFailure'
+import type {
+  ExtensionCatalogListRequest,
+  ExtensionCatalogListResponse,
+  ExtensionConnectionsView,
+  ExtensionInstallRequest,
+  ExtensionListResponse,
+  ExtensionMutationResponse,
+  ExtensionPanelCommand,
+  ExtensionPanelEvent,
+  ExtensionPanelOwnerKind,
+  ExtensionPanelSessionSnapshot,
+  ExtensionRegistryAddRequest,
+  ExtensionRegistryRemoveRequest,
+  ExtensionRollbackRequest,
+  ExtensionSetConnectionRequest,
+  ExtensionSetEnabledRequest,
+  ExtensionSettingsUpdateRequest,
+  ExtensionSettingsView,
+  ExtensionsChangedEventData,
+  ExtensionUninstallRequest,
+  ExtensionUpdateRequest
+} from '../shared/extensions/types'
+import type { MousseExtensionSessionInfo } from '../shared/extensions/sdk'
 import type { ComputerFailureKind, LocalOnlyRefusal } from '../shared/bridge/computerErrors'
 import type { SubagentSummary, SubagentsUpdatedEvent } from '../shared/subagents'
 import type { ThreadBackgroundWork } from '../shared/backgroundWork'
@@ -241,6 +264,71 @@ async function attachmentPath(file: File, target: { kind: 'bot' } | { kind: 'thr
   return webUtils.getPathForFile(file) || invoke('attachments:stage', target, file.name, new Uint8Array(await file.arrayBuffer()))
 }
 
+/** What main reports about a mounted extension panel guest (`extensions:panel-runtime`). */
+export interface ExtensionPanelRuntimeUiEvent {
+  mountId: string
+  extensionId: string
+  panelId: string
+  sessionKey: string
+  /** `released`: the guest is gone (evicted, closed, torn down, crashed); `conversation-input`: text offered to the composer. */
+  type: 'released' | 'error' | 'conversation-input'
+  reason?: 'evicted' | 'closed' | 'teardown' | 'crashed' | 'destroyed'
+  message?: string
+  text?: string
+  ownerKind?: ExtensionPanelOwnerKind
+  ownerId?: string
+}
+
+/** A mounted panel: the one address its `<webview>` may load, once. `busy` when every slot holds a panel on screen. */
+export type ExtensionPanelAttachResult =
+  | { mountId: string; src: string; leaseId: string; sessionKey: string; session: MousseExtensionSessionInfo; busy?: undefined }
+  | { busy: true }
+
+/** `window.mousse.extensions`: marketplace, installed extensions and side panels. */
+export interface ExtensionsApi {
+  list(): Promise<ExtensionListResponse>
+  catalog(request?: ExtensionCatalogListRequest): Promise<ExtensionCatalogListResponse>
+  syncCatalog(request?: { registryId?: string }): Promise<unknown>
+  inspectLocal(request: { path: string }): Promise<unknown>
+  install(request: ExtensionInstallRequest): Promise<ExtensionMutationResponse>
+  update(request: ExtensionUpdateRequest): Promise<ExtensionMutationResponse>
+  setEnabled(request: ExtensionSetEnabledRequest): Promise<ExtensionMutationResponse>
+  rollback(request: ExtensionRollbackRequest): Promise<ExtensionMutationResponse>
+  uninstall(request: ExtensionUninstallRequest): Promise<ExtensionMutationResponse>
+  addRegistry(request: ExtensionRegistryAddRequest): Promise<unknown>
+  removeRegistry(request: ExtensionRegistryRemoveRequest): Promise<unknown>
+  connections(request: { extensionId: string }): Promise<ExtensionConnectionsView>
+  setConnection(request: ExtensionSetConnectionRequest): Promise<ExtensionConnectionsView>
+  settings(request: { extensionId: string }): Promise<ExtensionSettingsView>
+  updateSettings(request: ExtensionSettingsUpdateRequest): Promise<ExtensionSettingsView>
+  setSecret(request: { extensionId: string; slot: string; value: string }): Promise<void>
+  deleteSecret(request: { extensionId: string; slot: string }): Promise<void>
+  /** Native picker for sideloading: a `.mousse-ext` file, or an unpacked folder (developer mode). Null when cancelled. */
+  pickLocalPackage(request?: { folder?: boolean }): Promise<string | null>
+  panel: {
+    listSessions(request?: { extensionId?: string; scopeKind?: string; scopeId?: string }): Promise<ExtensionPanelSessionSnapshot[]>
+    open(request: { extensionId: string; panelId: string; ownerKind: ExtensionPanelOwnerKind; ownerId: string; payload?: unknown }): Promise<unknown>
+    close(request: { extensionId: string; panelId: string; sessionKey: string }): Promise<unknown>
+    /** Leases and mounts a guest; `appearance` is the applet appearance the page already builds. */
+    attach(request: { extensionId: string; panelId: string; ownerKind: ExtensionPanelOwnerKind; ownerId: string; visible?: boolean; appearance: unknown }): Promise<ExtensionPanelAttachResult>
+    detach(request: { mountId: string }): Promise<void>
+    visible(request: { mountId: string; visible: boolean }): Promise<void>
+    /** New look for one guest, or all of this window's guests without `mountId`. */
+    appearance(request: { mountId?: string; appearance: unknown }): Promise<void>
+  }
+  onChanged(callback: (event: ExtensionsChangedEventData) => void): () => void
+  onPanelCommand(callback: (command: ExtensionPanelCommand) => void): () => void
+  onPanelEvent(callback: (event: ExtensionPanelEvent) => void): () => void
+  onPanelRuntime(callback: (event: ExtensionPanelRuntimeUiEvent) => void): () => void
+}
+
+/** A listener on one main → renderer channel; returns its unsubscribe. */
+function listen<T>(channel: string, callback: (value: T) => void): () => void {
+  const handler = (_event: Electron.IpcRendererEvent, value: T) => callback(value)
+  ipcRenderer.on(channel, handler)
+  return () => ipcRenderer.removeListener(channel, handler)
+}
+
 /** The warm start is read once per page load (`app.warmStartView`). */
 let warmStartTaken = false
 
@@ -296,6 +384,39 @@ const api = {
       return () => ipcRenderer.removeListener('applets:event', handler)
     }
   } satisfies AppletApi,
+  extensions: {
+    list: () => invoke('extensions:list'),
+    catalog: request => invoke('extensions:catalog', request),
+    syncCatalog: request => invoke('extensions:sync-catalog', request),
+    inspectLocal: request => invoke('extensions:inspect-local', request),
+    install: request => invoke('extensions:install', request),
+    update: request => invoke('extensions:update', request),
+    setEnabled: request => invoke('extensions:set-enabled', request),
+    rollback: request => invoke('extensions:rollback', request),
+    uninstall: request => invoke('extensions:uninstall', request),
+    addRegistry: request => invoke('extensions:add-registry', request),
+    removeRegistry: request => invoke('extensions:remove-registry', request),
+    connections: request => invoke('extensions:connections', request),
+    setConnection: request => invoke('extensions:set-connection', request),
+    settings: request => invoke('extensions:settings', request),
+    updateSettings: request => invoke('extensions:update-settings', request),
+    setSecret: request => invoke('extensions:set-secret', request),
+    deleteSecret: request => invoke('extensions:delete-secret', request),
+    pickLocalPackage: request => invoke('extensions:pick-local-package', request),
+    panel: {
+      listSessions: request => invoke('extensions:panel-list-sessions', request),
+      open: request => invoke('extensions:panel-open', request),
+      close: request => invoke('extensions:panel-close', request),
+      attach: request => invoke('extensions:panel-attach', request),
+      detach: request => invoke('extensions:panel-detach', request),
+      visible: request => invoke('extensions:panel-visible', request),
+      appearance: request => invoke('extensions:panel-appearance', request)
+    },
+    onChanged: callback => listen('extensions:changed', callback),
+    onPanelCommand: callback => listen('extensions:panel-command', callback),
+    onPanelEvent: callback => listen('extensions:panel-event', callback),
+    onPanelRuntime: callback => listen('extensions:panel-runtime', callback)
+  } satisfies ExtensionsApi,
   orchestrator: {
     /** Compatibility: send to the active thread (stacks on the queue when busy). */
     send: (request: OrchestratorSendInput): Promise<OrchestratorResponse> =>
