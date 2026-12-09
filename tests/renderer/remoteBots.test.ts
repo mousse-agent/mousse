@@ -699,14 +699,19 @@ describe('its reply as it is written', () => {
     expect(transcript().textContent!.split('Three invoices are overdue.').length - 1).toBe(1)
   })
 
-  it('leaves when the turn takes a step', async () => {
+  it('stays when the turn takes a step, never going back to the dots, until the turn’s next words take its place', async () => {
     await open(remote({ state: 'working', chat: { activationId: 'act1' } }), [message(1, { id: 'o1', author: 'owner', text: 'Sort it.' })])
     await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Looking now. ', added: false }))
     await frame()
-    expect(live()).not.toBeNull()
+    expect(live()?.textContent).toContain('Looking now.')
     await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 's1', role: 'assistant', kind: 'tool_call', added: true }))
     await frame()
-    expect(live()).toBeNull()
+    expect(live()?.textContent).toContain('Looking now.')
+    expect(transcript().querySelector('.bot-typing')).toBeNull()
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r2', role: 'assistant', text: 'Two invoices are overdue. ', added: false }))
+    await frame()
+    expect(live()?.textContent).toContain('Two invoices are overdue.')
+    expect(live()?.textContent).not.toContain('Looking now.')
   })
 })
 

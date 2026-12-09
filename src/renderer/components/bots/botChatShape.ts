@@ -5,6 +5,7 @@ import { askNoticeText } from '../../../shared/bots/personal/askText'
 import type { BotChatCard, BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
 import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
+import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 
 /**
  * How a bot's chat reads as a messenger: what the renderer infers from the chat's rows alone (`bot_messages`), with
@@ -204,6 +205,18 @@ export function workBubbleLine(item: Pick<BotWorkItem, 'title' | 'status' | 'wai
  * hover text (the job a note is for). The 👍's hover text only says who reacted; the reply's words never move here.
  */
 export interface OwnerMarks { reaction?: string; passedOn?: boolean; title?: string }
+
+/**
+ * The quiet mark under the owner's message that tagged a bot of another computer (`bots.reach.list`'s `sent`), only when
+ * it was not delivered: refused there, or not picked up within 24 hours. Waiting and delivered show nothing beyond the
+ * message and its chip, and no line in the chat says it.
+ */
+export function tagDeliveryMark(delivery: Pick<BotTagDelivery, 'state' | 'name' | 'computer'>): { text: string; title: string } | undefined {
+  const where = delivery.computer ?? 'its computer'
+  if (delivery.state === 'refused') return { text: 'Not delivered', title: `${delivery.name} on ${where} didn't take it.` }
+  if (delivery.state === 'expired') return { text: 'Not delivered', title: `${where} didn't pick it up within 24 hours.` }
+  return undefined
+}
 
 /**
  * A bot's message that says nothing but its ask ("Plusy wants to run commands.", `askNoticeText`): a second ask of a

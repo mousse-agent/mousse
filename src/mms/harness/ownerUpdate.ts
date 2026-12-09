@@ -1,9 +1,9 @@
-import { existsSync } from 'node:fs'
-import { basename, dirname, extname, join } from 'node:path'
+import { accessSync, constants, existsSync, realpathSync } from 'node:fs'
+import { basename, delimiter, dirname, extname, join } from 'node:path'
 import type { InstanceBinary } from '../../shared/harness/status'
 import { resolveNpm } from './agents/install'
 import { cliLaunch, type CliLaunch } from './cliConfig'
-import { resolveCommand, withEnforced, type InstanceEnv } from './env'
+import { resolveCommand, searchFolders, withEnforced, type InstanceEnv } from './env'
 import { runHarness } from './spawn'
 import { terminalLines } from '../terminals/terminalText'
 
@@ -20,15 +20,17 @@ function stem(path: string): string {
  * How to run an owner's update command (`HarnessDriver.updateCommand`): a fixed command line of
  * plain words. Its first word naming the CLI itself (`claude update`) runs the very executable the
  * instance runs, never another copy found on PATH; npm runs from the Node the executable's npm shim sits
- * beside on Windows (a version manager's Node: its global folder is the one to update), else the way
- * Mousse runs npm elsewhere; anything else (brew) is looked up on the instance's PATH.
+ * beside on Windows (a version manager's Node: its global folder is the one to update), elsewhere
+ * from the Node of the global prefix the executable is installed under (`<prefix>/lib/node_modules`),
+ * else the way Mousse runs npm; anything else (brew) is looked up on the instance's PATH. `prefix` is
+ * that global prefix, when npm runs from it.
  */
 export function ownerUpdateLaunch(
   command: string,
   binary: Pick<InstanceBinary, 'path'> | undefined,
   env: Pick<InstanceEnv, 'env' | 'searchPath'>,
   platform: NodeJS.Platform = process.platform
-): { launch: CliLaunch; args: string[] } | undefined {
+): { launch: CliLaunch; args: string[]; prefix?: string } | undefined {
   const [program, ...args] = command.trim().split(/\s+/)
   if (!program) return undefined
   const own = binary?.path && stem(binary.path).toLowerCase() === program.toLowerCase() ? cliLaunch(binary.path) : undefined
@@ -36,8 +38,62 @@ export function ownerUpdateLaunch(
     const scoop = scoopLaunch(binary?.path, env, platform)
     return scoop ? { launch: scoop, args } : undefined
   }
+  if (!own && program === 'npm') {
+    const paired = npmOfPrefix(binary?.path, platform)
+    if (paired) return { ...paired, args }
+  }
   const launch = own ?? (program === 'npm' ? (npmBeside(binary?.path, platform) ?? resolveNpm(env, platform)) : resolveCommand(program, env, platform))
   return launch ? { launch, args } : undefined
+}
+
+function isExecutable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * npm of the global prefix the executable is installed under, run by that prefix's own Node: the
+ * executable's path, or the file its link points to, sits in `<prefix>/lib/node_modules/…` (the
+ * outermost one, for a package's nested vendor copy). Not on Windows, whose layout differs.
+ */
+function npmOfPrefix(path: string | undefined, platform: NodeJS.Platform): { launch: CliLaunch; prefix: string } | undefined {
+  if (platform === 'win32' || !path) return undefined
+  let real: string | undefined
+  try {
+    real = realpathSync(path)
+  } catch {
+    real = undefined
+  }
+  for (const candidate of [path, real]) {
+    const at = candidate?.indexOf('/lib/node_modules/') ?? -1
+    if (!candidate || at <= 0) continue
+    const prefix = candidate.slice(0, at)
+    const node = join(prefix, 'bin', 'node')
+    const cli = join(prefix, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')
+    if (isExecutable(node) && existsSync(cli)) return { launch: { path: cli, command: node, args: [cli] }, prefix }
+  }
+  return undefined
+}
+
+/**
+ * The command's environment: its PATH is the inherited one, then the login-shell folders Mousse
+ * searched (so a `#!/usr/bin/env node` script finds its Node), with an npm prefix's `bin` first and
+ * that prefix set for npm, so npm and the scripts it runs use the Node and global folder it updates.
+ */
+export function updateProcessEnv(env: InstanceEnv, prefix: string | undefined, platform: NodeJS.Platform = process.platform): InstanceEnv {
+  const pathKey = Object.keys(env.env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH'
+  const folders = searchFolders(env, platform)
+  const path = (prefix ? [join(prefix, 'bin'), ...folders.filter((folder) => folder !== join(prefix, 'bin'))] : folders).join(platform === 'win32' ? ';' : delimiter)
+  const vars = { ...env.env, [pathKey]: path }
+  if (prefix) {
+    for (const key of Object.keys(vars)) if (key.toLowerCase() === 'npm_config_prefix') delete vars[key]
+    vars.npm_config_prefix = prefix
+  }
+  return { ...env, env: vars }
 }
 
 /**
@@ -133,7 +189,7 @@ export async function runOwnerUpdate(input: {
   const program = input.command.trim().split(/\s+/)[0]
   if (!resolved) throw new Error(`Mousse could not find ${program} to update with. Run this in a terminal: ${input.command}`)
   input.onProgress(`Running ${input.command}`)
-  const result = await runHarness(env, 'update', resolved.launch.command, [...resolved.launch.args, ...resolved.args], {
+  const result = await runHarness(updateProcessEnv(env, resolved.prefix), 'update', resolved.launch.command, [...resolved.launch.args, ...resolved.args], {
     timeoutMs: input.timeoutMs ?? OWNER_UPDATE_TIMEOUT_MS,
     signal: input.signal,
     maxBytes: 64 * 1024

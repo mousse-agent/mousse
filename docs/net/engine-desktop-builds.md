@@ -60,7 +60,8 @@ The `stale-helper` control sets `MOUSSE_BUILD_ID=0000000+release`, which this ch
 
 ## Who the operating system sees listening
 
-The helper never opens a socket that faces the LAN, and never opens mDNS. The service runs it as `serve --app
+The helper never opens a TCP listener that faces the LAN, and never opens mDNS. Its one socket beyond loopback is
+Direct QUIC's UDP socket (below), which `MOUSSE_NET_QUIC=0` turns off. The service runs it as `serve --app
 --front`: the helper listens on loopback only, and the service opens every socket the helper's listen plan puts beyond
 loopback, on the helper's port, and passes each connection to the helper's loopback front listener after one line
 naming the real peer (`src/mms/netEngine/helper/front.ts`). The service also runs the mDNS advertising and browsing
@@ -70,8 +71,9 @@ or the login entry starts it, and the app bundle's executable on macOS.
 
 What Mousse decides:
 
-- With LAN, Tailnet and port forwarding off in Settings → Reach, nothing listens beyond loopback and no multicast
-  socket opens, so a first run causes no prompt. This is the default until Reach is saved; a saved Reach is kept.
+- With LAN, Tailnet and port forwarding off in Settings → Reach, no TCP listener opens beyond loopback and no
+  multicast socket opens. Direct QUIC's UDP socket still opens (one per address family). On Windows 11 a UDP socket
+  raises no firewall prompt (only a TCP listener does), so this adds no prompt. This is the default until Reach is saved; a saved Reach is kept.
 - Turning one of them on is the opt-in: only then does the service listen beyond loopback.
 - mDNS names the helper's port only while a socket listens on it. A kept port another program holds on a LAN address
   moves to a free one, which the helper keeps from then on; a port set by hand never moves.
@@ -97,6 +99,20 @@ An installed app also checks its helper: when the helper's hello names a build o
 the switch turns off and reads "Networking helper doesn't match this app".
 
 Mousse Plus over the engine (Phase 4) is off by default and stays on the old networking; `MOUSSE_NET_ENGINE_PLUS=1` turns it on.
+
+Direct QUIC (Phase 7) is on: from engine v1.4.2 the helper runs it by default, and the service starts the helper with
+no `MOUSSE_NET_QUIC`. A session that starts through a relay can then move to a UDP path punched through both routers,
+over IPv4 or IPv6, and the device's row then reads "over Direct QUIC". It stays wire minor 4, so older peers keep
+working on the relay. It punches between the owner's own devices only, and over the local network too, whatever
+Settings → Reach says about LAN: Reach decides only what TCP listens on. The kill switch is `MOUSSE_NET_QUIC=0` in the
+environment of the Mousse service, which starts the helper (not only a window's: a window may attach to a service
+already running, or one a login entry started with its own environment). It applies from the service's next start:
+the helper then gets no other `MOUSSE_NET_QUIC_*` variable and opens no UDP socket, which `ss -lunp` (Linux),
+`lsof -nP -iUDP` (macOS) or `netstat -ano -p udp` (Windows) shows for `mousse-helper`. Punching from mobile data
+needs a relay that offers relay version 2 with UDP observation, which `mousse-relay` from v1.4.2 runs by default on
+the UDP port with its TCP port's number. A source checkout rebuilds its helper (`node scripts/build-net-helper.mjs`)
+after this engine bump: a v1.4.1 helper leaves Direct QUIC off without `MOUSSE_NET_QUIC=1`, and one built before
+v1.4.1 refuses to start with the kill switch set.
 
 ## Native phones
 

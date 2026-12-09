@@ -1306,6 +1306,12 @@ html:not([data-acrylic='true']):not([data-frosted-composer='true']):not([data-wa
   display: none;
 }
 
+/* The background work island carrying a notice stays in view when scrolled up, as a notice row does, so Go to latest
+   gives way to it in the same way. */
+.chat:has(.bgi[data-notice]) .chat-jump {
+  display: none;
+}
+
 /*
  * Frosted composer (Settings → Appearance, off by default). The transcript runs on under a
  * translucent, blurred composer instead of fading out above it. The backdrop blur makes the GPU

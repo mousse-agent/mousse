@@ -17,9 +17,11 @@ import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { CommandRejection } from '../../../../src/mms/run/db/RunStoreError'
 import {
   ROUTED_AGENT_KEY,
+  ROUTED_DROPPABLE_KEYS,
   ROUTED_METHODS,
   ROUTED_TERMINAL_LAUNCH_KEYS,
   isRoutedReply,
+  routedKeysAt,
   routedNetMethod,
   type RoutedReply,
   type RoutedRow
@@ -199,6 +201,23 @@ describe('the routed methods the owner registers', () => {
     for (const key of ['steer', 'steerRunId', 'spoken'])
       expect(() => validateRoutedParams('orchestrator.send', row, { ...send, [key]: key === 'steerRunId' ? 'run-1' : true, [ROUTED_AGENT_KEY]: agent }), key)
         .toThrow(expect.objectContaining({ code: 'bad_request' }))
+    const queueRow = ROUTED_METHODS['queue.enqueue']!
+    expect(() => validateRoutedParams('queue.enqueue', queueRow, { ...send, spoken: true })).not.toThrow()
+    expect(() => validateRoutedParams('queue.enqueue', queueRow, { ...send, spoken: true, [ROUTED_AGENT_KEY]: agent }))
+      .toThrow(expect.objectContaining({ code: 'bad_request' }))
+  })
+
+  it("takes a voice chat's steer from version 4, droppable for an older owner, never with an agent's mark", () => {
+    const row = ROUTED_METHODS['orchestrator.steer']!
+    const steer = { threadId: 'thread-1', text: 'Shorter, please' }
+    const agent = { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits' }
+    expect(row.version).toBe(4)
+    expect(routedKeysAt(row, 4)).toContain('spoken')
+    expect(routedKeysAt(row, 3)).not.toContain('spoken')
+    expect(ROUTED_DROPPABLE_KEYS['orchestrator.steer']).toContain('spoken')
+    expect(() => validateRoutedParams('orchestrator.steer', row, { ...steer, spoken: true })).not.toThrow()
+    expect(() => validateRoutedParams('orchestrator.steer', row, { ...steer, spoken: true, [ROUTED_AGENT_KEY]: agent }))
+      .toThrow(expect.objectContaining({ code: 'bad_request' }))
   })
 
   it('refuses the extra key over the wire before anything is admitted', async () => {

@@ -44,6 +44,7 @@ import { GitHubAccount } from './git/GitHubAccount'
 import { registerSecretMethods } from './secrets/registerMethods'
 import { secretShareNote } from './secrets/secretShareNote'
 import { registerBugReportMethods } from './bugReports/registerMethods'
+import { registerQuickActionMethods } from './quickActions/registerMethods'
 import { registerWorkflowDefinitionMethods } from './workflows/registerDefinitionMethods'
 import { registerWorkflowRunMethods } from './workflows/registerRunMethods'
 import { registerIntegrationMethods, type IntegrationDomainRegistration } from './integrations/registerMethods'
@@ -451,6 +452,7 @@ export class MousseMainService extends MmsProfileServices {
       }
     })
     registerBugReportMethods(this.domains, async (profileId) => (await profile(profileId)).bugReports)
+    registerQuickActionMethods(this.domains, async (profileId) => (await profile(profileId)).projects)
     registerAgentDefinitionMethods(this.domains, async (profileId, request) =>
       (await profile(profileId)).platform.agentDomain(request.method, request.params))
     registerWorkflowDefinitionMethods(this.domains, async (profileId) =>

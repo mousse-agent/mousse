@@ -515,6 +515,11 @@ export interface AdapterHost {
    * MCP tools against the same object.
    */
   bot?: BotAuthority
+  /**
+   * Fits images to the harness delivery policy (size, format). Set by the gateway; a runtime awaits it right before
+   * it sends steer images, and falls back to the originals when it fails (`steerImages.ts`). Absent: images go as they are.
+   */
+  prepareImages?: (images: readonly ChatImageAttachment[]) => Promise<ChatImageAttachment[]>
   context: {
     /**
      * Compacts the thread's transcript after a context-overflow failure. Returns the compacted

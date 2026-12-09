@@ -244,6 +244,11 @@ export function bridgeProtocolEvent(
       broadcast('quickActions:created', event.data)
       return true
     }
+    // The profile's quick actions for every project changed: every window reads them again.
+    case 'quickActions.updated': {
+      broadcast('quickActions:updated', event.data)
+      return true
+    }
     case 'ui.focus-intent': {
       // Electron main decides whether to focus a window
       return true

@@ -24,6 +24,8 @@ const MESSAGES: BotChatMessage[] = [
 ]
 /** Added for the last step only: a reply with an applet, which takes the whole reply width where bubbles keep a gutter. */
 const WITH_APPLET: BotChatMessage = { ...row(6, 'bot', 'Here it is.'), applets: [{ threadId: 'thread', reference: { appletId: 'applet', revisionId: 'revision', sourceHash: 'hash', title: 'Sudoku hint', description: '' } }] }
+/** Added for the typing step: an ask answered with Allow, whose quiet line names one long path that has no place to break. */
+const ASKED: BotChatMessage = { ...row(7, 'bot', 'I need to move the preview.'), ask: { askId: 'k1', title: 'run `mv /tmp/rfq_preview-1.png /home/owner/.mousse/profiles/93102e05-b47d-43e6-9521-178d230e953c/bots/files/bot-06656a985448/rfq_preview_with_a_long_name.png`', note: 'Only this command.', status: 'allowed' } }
 let shown = MESSAGES
 const WIDE = ['m2', 'm4']
 
@@ -42,11 +44,13 @@ const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done
 const transcript = () => document.querySelector<HTMLElement>('.bot-conversation .chat-transcript')!
 const article = (id: string) => document.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!
 let width = 0
+/** The bot as the chat is given it: its chat's turn running once `qa.typing` starts one. */
+let shownBot = bot
 
 /** The chat in a pane of `px` wide, as the Chats tab gives it beside its list. */
 function render(px: number) {
   width = px
-  flushSync(() => root.render(<div className="chat-workspace" style={{ display: 'flex', width: px, height: 720 }}><BotChatView bot={bot} /></div>))
+  flushSync(() => root.render(<div className="chat-workspace" style={{ display: 'flex', width: px, height: 720 }}><BotChatView bot={shownBot} /></div>))
 }
 
 ;(window as unknown as { qa: unknown }).qa = {
@@ -57,7 +61,7 @@ function render(px: number) {
   },
   render,
   /** A fresh chat at `px`: no reply's tools keep a move from an earlier step. */
-  remount: (px: number) => { flushSync(() => root.render(<></>)); render(px) },
+  remount: (px: number) => { shownBot = bot; flushSync(() => root.render(<></>)); render(px) },
   ready: () => MESSAGES.every((message) => article(message.id)?.querySelector('.bot-bubble, .bot-you-bubble')) && WIDE.every((id) => article(id).querySelector('.bot-message-tools button')),
   frames: async (count: number) => { for (let index = 0; index < count; index++) await frame() },
   /** The middle of a reply's bubble, in page pixels, for a real pointer move. */
@@ -84,6 +88,9 @@ function render(px: number) {
       width,
       scrollWidth: lane.scrollWidth,
       clientWidth: lane.clientWidth,
+      // The whole chat, with its header and composer.
+      chatScrollWidth: document.querySelector<HTMLElement>('.bot-conversation')!.scrollWidth,
+      chatClientWidth: document.querySelector<HTMLElement>('.bot-conversation')!.clientWidth,
       ...(tools ? {
         open: tools.getBoundingClientRect().width > 0 && shown.length > 0,
         // The rightmost visible tool's right edge, against the transcript's.
@@ -120,6 +127,31 @@ function render(px: number) {
     tableReply: article('m4').getBoundingClientRect().width,
     table: article('m4').querySelector('.bot-bubble')!.getBoundingClientRect().width
   }),
+  /** The chat's turn running, its status line `status` beside the typing dots (the shimmer crossing it). */
+  typing: async (status: string) => {
+    if (!shown.includes(ASKED)) { shown = [...shown, ASKED]; await useBotsStore.getState().loadChat(bot.id) }
+    useBotsStore.setState((state) => ({ statuses: { ...state.statuses, typing: status } }))
+    shownBot = { ...bot, state: 'working', stateText: 'Working…', chat: { activationId: 'typing' } }
+    render(width)
+  },
+  /** The answered ask's quiet line, against the transcript's width. */
+  notice: () => { const line = document.querySelector<HTMLElement>('.bot-system-line > span'); return line ? { text: line.textContent, width: line.getBoundingClientRect().width, scrollWidth: line.scrollWidth, clientWidth: line.clientWidth } : null },
+  /**
+   * The status's shimmer held `fraction` of the way through its pass (0: one width left of the words, 1: one width
+   * right), its band and the copy in it together. Returns how many shimmer animations there are: 2 while it runs.
+   */
+  shimmerAt: (fraction: number) => {
+    const glint = document.querySelector<HTMLElement>('.bot-typing-glint')
+    const animations = glint ? [...glint.getAnimations(), ...(glint.firstElementChild?.getAnimations() ?? [])] : []
+    for (const animation of animations) {
+      const timing = animation.effect!.getComputedTiming()
+      animation.pause()
+      animation.currentTime = Number(timing.delay ?? 0) + fraction * Number(timing.duration)
+    }
+    return animations.length
+  },
+  /** The status's words as shown, once they are in. */
+  status: () => document.querySelector('.bot-typing-status')?.firstChild?.textContent ?? null,
   errors: () => errors,
   unmount: () => root.unmount()
 }

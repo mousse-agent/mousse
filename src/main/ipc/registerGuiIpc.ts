@@ -333,6 +333,8 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...SOURCE_CONTROL_METHODS,
   'projects.setSettings',
   'projects.quickActions',
+  'quickActions.get',
+  'quickActions.change',
   'projects.open',
   ...REMOTE_DEVICES_METHODS,
   ...BUG_REPORT_METHODS,
@@ -658,7 +660,7 @@ export function registerGuiIpc(
   // Bot names seen in the Bot UI's replies, and the bot rows already announced, for bot notifications.
   const botNotifications = new BotNotificationIndex()
   async function sendWithSpokenHint<T>(
-    method: 'orchestrator.send' | 'bots.chat.send',
+    method: 'orchestrator.send' | 'queue.enqueue' | 'bots.chat.send',
     params: Record<string, unknown>,
     spoken?: true
   ): Promise<T> {
@@ -668,9 +670,9 @@ export function registerGuiIpc(
       return await guiMms.request<T>(method, { ...params, spoken })
     } catch (error) {
       // Older daemons reject the field before admission. Retry that refusal with the same request ID.
-      const [code, message] = method === 'orchestrator.send'
-        ? ['invalid_params', 'spoken is not allowed']
-        : ['unknown_field', 'Unexpected field: spoken']
+      const [code, message] = method === 'bots.chat.send'
+        ? ['unknown_field', 'Unexpected field: spoken']
+        : ['invalid_params', 'spoken is not allowed']
       if (!(error instanceof MmsProtocolError) || error.code !== code || error.message !== message) throw error
       return guiMms.request<T>(method, params)
     }
@@ -1681,6 +1683,11 @@ export function registerGuiIpc(
       if (event.type === 'bots.message' && !guiMms.tellsForSender?.(senderId)) notifyBot(event.data, win, windowSettings.get(senderId) ?? settings.get(), binding.profileId)
       if (event.type === 'scheduled.runEnded') notifyAutomationRun(event.data, win, senderPresentation.getActiveThreadId(), windowSettings.get(senderId) ?? settings.get())
     }
+    // Any thread's questions, shown or not: one asked without waiting leaves its thread working, so the sidebar reads
+    // the open questions again to list the thread in Needs me (`useOpenQuestionThreads`). Only the thread id travels.
+    if ((event.type === 'questions.pending' || event.type === 'questions.cleared') && event.threadId) {
+      target('orchestrator:openQuestionsChanged', { threadId: event.threadId })
+    }
     if (event.type === 'questions.pending' && event.threadId && isThreadActivityActive(tracker.getState(event.threadId))) {
       // A question asked without waiting leaves the thread working: the person is told, and the agent carries on.
       if ((event.data as { wait?: unknown } | null)?.wait !== false) {
@@ -1935,6 +1942,8 @@ export function registerGuiIpc(
       failed = describeLinkError(error)
       console.error('window thread statuses could not be read again:', failed)
     }
+    // Questions asked or settled meanwhile were missed too: the sidebar reads the open ones again, itself.
+    target('orchestrator:openQuestionsChanged', {})
     let turnAfter: TurnState | undefined
     let messages: number | undefined
     let waitMs: number | undefined
@@ -2538,15 +2547,19 @@ export function registerGuiIpc(
     'queue:enqueue',
     async (_e, threadId: string, request: OrchestratorSendInput) => {
       const body = normalizeSendContent(request)
-      const res = await guiMms.request<{ item: unknown }>('queue.enqueue', {
-        threadId,
-        content: body.content,
-        requestId: body.requestId ?? randomUUID(),
-        mode: body.mode,
-        images: body.images,
-        ...routedSendFiles(threadId, body.files),
-        source: 'gui'
-      })
+      const res = await sendWithSpokenHint<{ item: unknown }>(
+        'queue.enqueue',
+        {
+          threadId,
+          content: body.content,
+          requestId: body.requestId ?? randomUUID(),
+          mode: body.mode,
+          images: body.images,
+          ...routedSendFiles(threadId, body.files),
+          source: 'gui'
+        },
+        body.spoken
+      )
       return res.item
     }
   )

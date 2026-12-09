@@ -48,6 +48,7 @@ import { ScopedActionJournal } from '../action/journal'
 import { CdpDisconnectedError, isCdpTargetGoneError } from '../cdp/connection'
 import { boundText, nowIso, optionalBoolean, optionalString, requiredId, sanitizeUrl, sleep, workerWarning } from '../util'
 import { BrowserWorkerError, isBrowserWorkerError } from '../errors'
+import { NO_PROGRESS_MESSAGE, RepeatedActionTracker, sameDocumentUrl } from './progress'
 import { browserWindowDisplay, type BrowserWindowDisplay, type BrowserWindowEnd, type BrowserWindowState } from '../../shared/browser/window'
 import { WATCHED_BROWSER_PAGE, WATCHED_BROWSER_PANE, sameWatchedBrowserPageSize, watchedBrowserPageSize, type WatchedBrowserPageSize } from '../../shared/browser/watched'
 
@@ -75,6 +76,8 @@ interface TabState {
    * `documentId` each time): a person's input on a picture is checked against it.
    */
   page: string
+  /** Counts same-document route changes: a screenshot taken before one has no known geometry. */
+  routeSeq: number
 }
 
 interface AttachedFrameState {
@@ -242,9 +245,8 @@ export class ManagedSession {
   private readonly frameEnables = new Map<string, Promise<void>>()
   private userDataDir = ''
   /** Observations still held, by id; `captureScroll` is where the page was scrolled as its screenshot was taken (unset when it moved meanwhile). */
-  private observations = new Map<string, { tabId: string; generation: number; documentId: string; viewport: BrowserObservation['viewport']; sizeSeq: number; screenshot?: BrowserObservation['screenshot']; captureScroll?: ViewportScroll }>()
-  private lastActionFingerprint = ''
-  private repeatedActionCount = 0
+  private observations = new Map<string, { tabId: string; generation: number; documentId: string; viewport: BrowserObservation['viewport']; sizeSeq: number; routeSeq: number; screenshot?: BrowserObservation['screenshot']; captureScroll?: ViewportScroll }>()
+  private readonly repeats = new RepeatedActionTracker()
   private downloadDir = ''
   private downloadNames = new Map<string, string>()
   private downloadStates = new Map<string, 'inProgress' | 'completed' | 'canceled' | 'interrupted'>()
@@ -397,7 +399,8 @@ export class ManagedSession {
       page: 'doc_' + randomUUID(),
       documentId: 'doc_' + randomUUID(),
       loaderId: '',
-      frameId: ''
+      frameId: '',
+      routeSeq: 0
     }
     await this.enableTab(tab, signal)
     this.throwIfUnavailable(signal)
@@ -549,7 +552,10 @@ export class ManagedSession {
       if (!live() || !sessionId) return
       if (this.windowed) this.windowShotSoon()
       const tab = [...this.tabs.values()].find((entry) => entry.cdpSessionId === sessionId)
-      if (tab && (params as { frameId?: string } | undefined)?.frameId === tab.targetId) this.recheckPage(tab)
+      if (tab && (params as { frameId?: string } | undefined)?.frameId === tab.targetId) {
+        tab.routeSeq += 1
+        this.recheckPage(tab)
+      }
     })
     // What a person watching sees of a tab: its title as the page sets it (kept apart from what agents are told), and its size.
     cdp.on('Target.targetInfoChanged', (params: unknown) => {
@@ -884,7 +890,7 @@ export class ManagedSession {
         if (!tab) continue
         const url = tab.url
         const page = await this.openPage(signal)
-        Object.assign(tab, { targetId: page.targetId, cdpSessionId: page.sessionId, page: 'doc_' + randomUUID(), documentId: 'doc_' + randomUUID(), loaderId: '', frameId: '' })
+        Object.assign(tab, { targetId: page.targetId, cdpSessionId: page.sessionId, page: 'doc_' + randomUUID(), documentId: 'doc_' + randomUUID(), loaderId: '', frameId: '', routeSeq: 0 })
         await this.enableTab(tab, signal)
         if (url && url !== 'about:blank') loads.push(this.navigateTabOf(tab, url, { signal, untilCommit: true }).catch(() => undefined))
       }
@@ -1104,7 +1110,8 @@ export class ManagedSession {
         page: 'doc_' + randomUUID(),
         documentId: 'doc_' + randomUUID(),
         loaderId: '',
-        frameId: ''
+        frameId: '',
+        routeSeq: 0
       }
       await this.enableTab(tab, opSignal)
       this.throwIfUnavailable(opSignal)
@@ -1146,7 +1153,8 @@ export class ManagedSession {
       page: 'doc_' + randomUUID(),
       documentId: 'doc_' + randomUUID(),
       loaderId: '',
-      frameId: ''
+      frameId: '',
+      routeSeq: 0
     }
     try {
       await this.enableTab(tab, opSignal)
@@ -1254,11 +1262,18 @@ export class ManagedSession {
       maxElements: requestedMax,
       include: inScope(tab.cdpSessionId)
     })
+    const previousUrl = tab.url
     tab.url = collected.url
     tab.title = collected.title
-    tab.documentId = collected.documentId
-    tab.loaderId = collected.loaderId
-    tab.frameId = collected.frameId
+    // Reading the page again is not a new document: its id (and the refs and pictures of it) stay until it changes.
+    if (!tab.loaderId || tab.loaderId !== collected.loaderId || tab.frameId !== collected.frameId) {
+      tab.documentId = collected.documentId
+      tab.loaderId = collected.loaderId
+      tab.frameId = collected.frameId
+    } else if (previousUrl && previousUrl !== collected.url) {
+      tab.routeSeq += 1
+    }
+    const documentId = tab.documentId
     // Only this tab's frames: every page attaches its own, and one tab never reads another's. Narrowed
     // to an element, only the frames inside it count toward the cap.
     const attachedFrames = this.framesOf(tab).filter((frame) => !scopeFrames || scopeFrames.has(frame.frameId))
@@ -1321,7 +1336,7 @@ export class ManagedSession {
       sessionId: this.id,
       generation: this.generation,
       tabId: tab.publicId,
-      documentId: collected.documentId,
+      documentId,
       observationId
     }
     const refs = this.refs.observe(identity, mergedObservedNodes)
@@ -1329,6 +1344,7 @@ export class ManagedSession {
     let screenshot: BrowserObservation['screenshot']
     let captureScroll: ViewportScroll | undefined
     const captureWarnings: string[] = []
+    const routeAtCapture = tab.routeSeq
     if (includeScreenshot) {
       const cdp = this.requireChrome().cdp
       const clip = params.clip && typeof params.clip === 'object' ? params.clip as { x: number; y: number; width: number; height: number } : undefined
@@ -1342,17 +1358,21 @@ export class ManagedSession {
       if (sameScroll(before, after)) captureScroll = before
       else captureWarnings.push('viewport-moved-during-screenshot')
       if (!sameScroll(before, collected.viewport)) captureWarnings.push('viewport-moved-during-observe')
+      if (tab.routeSeq !== routeAtCapture) {
+        captureScroll = undefined
+        captureWarnings.push('route-changed-during-screenshot')
+      }
       const written = this.artifacts.write(this.profileId, this.id, captured.bytes, 'image/png', 'png')
       screenshot = { artifactId: written.artifactId, ...captured.screenshot }
     }
-    this.observations.set(observationId, { tabId: tab.publicId, generation: this.generation, documentId: collected.documentId, viewport: collected.viewport, sizeSeq: this.sizeSeq, ...(screenshot ? { screenshot } : {}), ...(captureScroll ? { captureScroll } : {}) })
+    this.observations.set(observationId, { tabId: tab.publicId, generation: this.generation, documentId, viewport: collected.viewport, sizeSeq: this.sizeSeq, routeSeq: routeAtCapture, ...(screenshot ? { screenshot } : {}), ...(captureScroll ? { captureScroll } : {}) })
     this.touch()
     return {
       sessionId: this.id,
       tabId: tab.publicId,
       generation: this.generation,
       observationId,
-      documentId: collected.documentId,
+      documentId,
       capturedAt: nowIso(this.clock),
       url: collected.url,
       title: boundText(collected.title, 512),
@@ -1367,7 +1387,7 @@ export class ManagedSession {
     }
   }
 
-  async find(params: Record<string, unknown>): Promise<{ observationId: string; elements: BrowserElement[]; truncated: boolean }> {
+  async find(params: Record<string, unknown>): Promise<{ observationId: string; generation: number; controlLeaseId: string; elements: BrowserElement[]; truncated: boolean }> {
     const observation = await this.observe({ ...params, includeScreenshot: false })
     const role = optionalString(params.role, 64)?.toLowerCase()
     const name = optionalString(params.name, 240)?.toLowerCase()
@@ -1379,7 +1399,7 @@ export class ManagedSession {
       if (text && !(`${element.name ?? ''} ${element.text ?? ''}`).toLowerCase().includes(text)) return false
       return true
     }).slice(0, maxResults)
-    return { observationId: observation.observationId, elements, truncated: elements.length === maxResults }
+    return { observationId: observation.observationId, generation: this.generation, controlLeaseId: this.controlLeaseId, elements, truncated: elements.length === maxResults }
   }
 
   async extract(params: Record<string, unknown>): Promise<{ provenance: 'untrusted-page'; text: string; truncated: boolean }> {
@@ -1395,12 +1415,15 @@ export class ManagedSession {
     const timeoutMs = typeof params.timeoutMs === 'number' ? params.timeoutMs : 5_000
     const deadline = Date.now() + Math.min(timeoutMs, 30_000)
     const startedAt = Date.now()
+    // The element waited for, by its node: every observation mints new refs, so the caller's ref never reappears.
+    const tab = this.requireTab(typeof params.tabId === 'string' ? params.tabId : this.activeTabId)
+    const node = condition.type === 'element' ? this.resolveHeldNode(tab, condition.ref, params.observationId) : undefined
     // An element condition's ref is what it waits for, not a narrowing of what it reads.
     const observeParams = { ...params, ref: undefined }
     let observation = await this.observe(observeParams)
     while (Date.now() < deadline) {
       if (signal?.aborted) fail('cancelled', 'Wait cancelled')
-      if (this.matchWait(observation, condition)) return observation
+      if (this.matchWait(observation, condition, node)) return observation
       await new Promise((resolve) => setTimeout(resolve, 100))
       observation = await this.observe(observeParams)
     }
@@ -1502,6 +1525,8 @@ export class ManagedSession {
       // The page may have moved while the cursor glided: an image point is acted on only where it still lands.
       await this.recheckImagePoints(request, tab, target, abort.signal)
       if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
+      // Resolved while its observation is still held: the observation after the action may evict it.
+      const expectedNode = this.expectedNode(tab, request)
       this.inFlight.dispatched = true
       dispatched = true
       effect = 'unknown'
@@ -1517,6 +1542,8 @@ export class ManagedSession {
       this.viewers?.acted(tab.publicId)
       // A navigation is done once its page committed and is ready; later loading is reported, not waited for.
       const ceilingMs = Math.min(request.timeoutMs, navigationPace.ceilingMs())
+      // A hash change keeps its document: its refs stay (its screenshots' points are fenced by `routeSeq`).
+      const sameDocument = request.action.type === 'navigate' && sameDocumentUrl(tab.url, request.action.url)
       let navigation: BrowserNavigation | undefined
       if (request.action.type === 'navigate') navigation = await this.navigateTabOf(tab, request.action.url, { signal: abort.signal, ceilingMs })
       else if (request.action.type === 'reload' || request.action.type === 'back' || request.action.type === 'forward')
@@ -1524,7 +1551,7 @@ export class ManagedSession {
       else await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal)
       effect = 'applied'
       const downloads = await this.publishCompletedDownloads(request.timeoutMs, abort.signal)
-      if (navigation) this.refs.invalidateTab(tab.publicId)
+      if (navigation && !sameDocument) this.refs.invalidateTab(tab.publicId)
       else this.recheckPage(tab)
       if (request.action.type === 'drag') {
         await new Promise((resolve) => setTimeout(resolve, 100))
@@ -1536,11 +1563,8 @@ export class ManagedSession {
         if (value.value !== request.action.text) fail('not_actionable', 'Fill did not stick')
       }
       const observation = await this.observe({ tabId: tab.publicId })
-      const fingerprint = JSON.stringify({ action: request.action.type, target: 'target' in request.action ? request.action.target : 'from' in request.action ? [request.action.from, request.action.to] : undefined })
-      this.repeatedActionCount = fingerprint === this.lastActionFingerprint ? this.repeatedActionCount + 1 : 1
-      this.lastActionFingerprint = fingerprint
-      if (this.repeatedActionCount > 3 && !request.expected) fail('no_progress', 'Repeated browser action made no observable progress; refresh or request human takeover')
-      if (request.expected && !this.matchWait(observation, request.expected)) {
+      if (this.repeats.record(request.action, observation) && !request.expected) fail('no_progress', NO_PROGRESS_MESSAGE)
+      if (request.expected && !this.matchWait(observation, request.expected, expectedNode)) {
         const result: BrowserActionResult = {
           requestId: request.requestId, outcome: 'unverified', dispatched: true, observation, artifactIds: [],
           code: 'timeout', message: 'Expected state was not observed', ...(navigation ? { navigation } : {})
@@ -1669,7 +1693,8 @@ export class ManagedSession {
       page: 'doc_' + randomUUID(),
       documentId: 'doc_' + randomUUID(),
       loaderId: '',
-      frameId: ''
+      frameId: '',
+      routeSeq: 0
     }
     try {
       await this.enableTab(tab, this.sessionAbort.signal)
@@ -2815,25 +2840,28 @@ export class ManagedSession {
     }
   }
 
+  /** The node a ref names, from this tab's observations still held (the one given first, then the newest). */
+  private resolveHeldNode(tab: TabState, ref: string, observationId: unknown): Readonly<ObservedNode> {
+    const ids = [...this.observations.keys()].reverse()
+    if (typeof observationId === 'string') ids.unshift(observationId)
+    for (const id of ids) {
+      const entry = this.observations.get(id)
+      if (!entry || entry.tabId !== tab.publicId || entry.generation !== this.generation || !this.refs.hasObservation(id)) continue
+      try {
+        return this.refs.resolve({ profileId: this.profileId, sessionId: this.id, generation: this.generation, tabId: tab.publicId, documentId: entry.documentId, observationId: id }, ref)
+      } catch {
+        continue
+      }
+    }
+    fail('stale_ref', 'Observed ref is not valid for this session')
+  }
+
   /**
    * The element a ref names, from this tab's observations still held (the one given first, then the
    * newest), checked to be still there. Refused as stale when no held observation knows it.
    */
   private async resolveObserveScope(tab: TabState, ref: string, observationId: unknown): Promise<ObserveScope> {
-    const ids = [...this.observations.keys()].reverse()
-    if (typeof observationId === 'string') ids.unshift(observationId)
-    let stored: ObservedNode | undefined
-    for (const id of ids) {
-      const entry = this.observations.get(id)
-      if (!entry || entry.tabId !== tab.publicId || entry.generation !== this.generation || !this.refs.hasObservation(id)) continue
-      try {
-        stored = this.refs.resolve({ profileId: this.profileId, sessionId: this.id, generation: this.generation, tabId: tab.publicId, documentId: entry.documentId, observationId: id }, ref)
-        break
-      } catch {
-        continue
-      }
-    }
-    if (!stored) fail('stale_ref', 'Observed ref is not valid for this session')
+    const stored = this.resolveHeldNode(tab, ref, observationId)
     const sessionId = stored.cdpSessionId ?? tab.cdpSessionId
     if (sessionId !== tab.cdpSessionId && this.frames.get(sessionId)?.pageSessionId !== tab.cdpSessionId) fail('stale_ref', 'Observed ref is not valid for this session')
     type Described = { node?: { nodeName?: string; frameId?: string; contentDocument?: { frameId?: string } } }
@@ -2890,7 +2918,7 @@ export class ManagedSession {
   /** Where a point on an observation's screenshot is in the tab's viewport now; refused when that geometry is gone. */
   private imagePointInViewport(request: BrowserActionRequest, tab: TabState, point: BrowserPoint): BrowserPoint {
     const observation = this.observations.get(request.observationId)
-    if (!observation || observation.tabId !== tab.publicId || observation.generation !== this.generation || observation.documentId !== tab.documentId || observation.sizeSeq !== this.sizeSeq) fail('stale_observation', 'Image point geometry is stale')
+    if (!observation || observation.tabId !== tab.publicId || observation.generation !== this.generation || observation.documentId !== tab.documentId || observation.sizeSeq !== this.sizeSeq || observation.routeSeq !== tab.routeSeq) fail('stale_observation', 'Image point geometry is stale')
     if (!observation.screenshot) fail('stale_observation', 'Observation has no screenshot; take a screenshot before using image-point targeting')
     return mapImagePoint({ sessionId: this.id, tabId: tab.publicId, generation: this.generation, observationId: request.observationId, documentId: tab.documentId, capturedAt: '', url: tab.url, title: tab.title, viewport: observation.viewport, tabs: [], elements: [], screenshot: observation.screenshot, truncated: false, warnings: [], provenance: 'untrusted-page' }, point)
   }
@@ -3134,7 +3162,24 @@ export class ManagedSession {
     }
   }
 
-  private matchWait(observation: BrowserObservation, condition: BrowserWaitCondition): boolean {
+  /** The node of an `expected` element condition, when it names one still held. */
+  private expectedNode(tab: TabState, request: BrowserActionRequest): ObservedNode | undefined {
+    if (request.expected?.type !== 'element') return undefined
+    try { return this.resolveHeldNode(tab, request.expected.ref, request.observationId) } catch { return undefined }
+  }
+
+  /** The element the observation shows for a node, through its refs. */
+  private elementOfNode(observation: BrowserObservation, node: ObservedNode): BrowserElement | undefined {
+    const identity: ReferenceIdentity = { profileId: this.profileId, sessionId: this.id, generation: this.generation, tabId: observation.tabId, documentId: observation.documentId, observationId: observation.observationId }
+    return observation.elements.find((element) => {
+      try {
+        const stored = this.refs.resolve(identity, element.ref)
+        return stored.backendNodeId === node.backendNodeId && (stored.cdpSessionId ?? '') === (node.cdpSessionId ?? '')
+      } catch { return false }
+    })
+  }
+
+  private matchWait(observation: BrowserObservation, condition: BrowserWaitCondition, node?: ObservedNode): boolean {
     switch (condition.type) {
       case 'url':
         if (condition.equals) return observation.url === condition.equals
@@ -3144,7 +3189,7 @@ export class ManagedSession {
         return condition.present === haystack.includes(condition.text)
       }
       case 'element': {
-        const element = observation.elements.find((entry) => entry.ref === condition.ref)
+        const element = node ? this.elementOfNode(observation, node) : undefined
         if (!element) return condition.state === 'hidden'
         if (condition.state === 'visible') return element.states.includes('visible')
         if (condition.state === 'hidden') return element.states.includes('hidden')

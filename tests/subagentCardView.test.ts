@@ -397,7 +397,7 @@ describe('SubagentNoticeView', () => {
     expect(html).toContain('finished')
     expect(html).toContain('Docs')
     expect(html).toContain('failed')
-    expect(html).toContain('partial result')
+    expect(html).toContain('title="The agent got part of the result"')
     expect(html).toContain('title="Open Docs"')
     expect(html).toContain('data-tone="failed"')
   })

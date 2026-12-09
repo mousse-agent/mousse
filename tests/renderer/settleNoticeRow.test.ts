@@ -65,10 +65,61 @@ describe('a settle notice in the sender\'s chat', () => {
     const note = host.querySelector<HTMLElement>('[role="note"][aria-label="Notice from Mousse"]')!
     const rows = [...note.querySelectorAll<HTMLElement>('.subagent-notice-row')]
     expect(rows.map((row) => row.querySelector('.thread-chip-title')?.textContent)).toEqual(['Fix build', 'Release notes'])
-    expect(rows.map((row) => [...row.querySelectorAll('.subagent-notice-detail')].map((el) => el.textContent).join(' '))).toEqual(['finished · partial reply', 'is waiting for a person'])
+    expect(rows.map((row) => [...row.querySelectorAll('.subagent-notice-detail')].map((el) => el.textContent).join(' '))).toEqual(['finished, the agent got part of the reply', 'is waiting for a person'])
+    // A cut reply is said in the status word's tooltip and to screen readers, not as more words on the row.
+    expect(rows[0]!.querySelector('.subagent-notice-detail')!.getAttribute('title')).toBe('The agent got part of the reply')
+    expect(rows[0]!.querySelector('.subagent-notice-detail .sr-only')?.textContent).toBe(', the agent got part of the reply')
     const chip = rows[1]!.querySelector<HTMLAnchorElement>('a.thread-chip')!
     expect(chip.getAttribute('href')).toBe('mousse://thread/t3')
     act(() => chip.click())
     expect(openLinkedThread).toHaveBeenCalledWith('t3')
+  })
+
+  it('shows each thread once per turn, with its latest report and how many times it said that, as one block of rows with the thread\'s logo', () => {
+    useAppStore.setState({
+      threads: [
+        { id: 't2', name: 'Fix build', projectId: 'p1', createdAt: at(0), updatedAt: at(0), modelOverride: { llmProvider: 'codex', model: 'gpt' } },
+        { id: 't3', name: 'Release notes', projectId: 'p1', createdAt: at(0), updatedAt: at(0) }
+      ] as never
+    })
+    const notice = (id: string, n: number, item: Record<string, unknown>): ChatMessage =>
+      ({ id, role: 'user', timestamp: at(n), content: 'MODEL TEXT', settleNotice: [{ watchId: id, ...item }] }) as ChatMessage
+    const messages: ChatMessage[] = [
+      { id: 'u1', role: 'user', content: 'Ask both threads.', timestamp: at(0), turnId: 'run-1' },
+      { id: 'a1', role: 'assistant', content: 'Sent.', timestamp: at(1) },
+      notice('n1', 2, { threadId: 't2', title: 'Fix build', event: 'ended', status: 'completed' }),
+      notice('n2', 3, { threadId: 't3', title: 'Release notes', event: 'needs_input' }),
+      notice('n3', 4, { threadId: 't2', title: 'Fix build', event: 'ended', status: 'failed' }),
+      notice('n4', 5, { threadId: 't2', title: 'Fix build', event: 'ended', status: 'completed' }),
+      { id: 'a2', role: 'assistant', content: 'Both are done.', timestamp: at(6) }
+    ]
+    act(() => root.render(createElement(MessageList, { messages: mousseToUIMessages(messages), status: 'ready' })))
+    const blocks = [...host.querySelectorAll<HTMLElement>('.subagent-notice-run')]
+    expect(blocks).toHaveLength(1)
+    const rows = [...blocks[0]!.querySelectorAll<HTMLElement>('.subagent-notice-row')]
+    const line = (row: HTMLElement) => [row.querySelector('.thread-chip-title')!.textContent, ...[...row.querySelectorAll('.subagent-notice-detail')].map((el) => el.textContent)].join(' ')
+    // The failure in between is not counted as a finish.
+    expect(rows.map(line)).toEqual(['Release notes is waiting for a person', 'Fix build finished ×2'])
+    // The thread that runs on a picked model leads with that provider's logo; one on the default agent keeps the link icon.
+    expect(rows[1]!.querySelector('.thread-chip-icon .threads-sidebar-model-icon')).not.toBeNull()
+    expect(rows[0]!.querySelector('.thread-chip-icon .threads-sidebar-model-icon')).toBeNull()
+  })
+
+  it('keeps notices after a group of wake-ups in the same block', () => {
+    const wake = (id: string, n: number): ChatMessage =>
+      ({ id, role: 'user', timestamp: at(n), content: 'MODEL TEXT', subagentNotice: [{ delegationId: id, childThreadId: 'self', title: 'Following up · acme/app#12 merged', runStatus: 'completed', fullyShown: true, event: 'wake', wake: { brief: 'Check the PR.' } }] }) as ChatMessage
+    const messages: ChatMessage[] = [
+      { id: 'u1', role: 'user', content: 'Watch the PR and the build.', timestamp: at(0), turnId: 'run-1' },
+      { id: 'a1', role: 'assistant', content: 'Watching.', timestamp: at(1) },
+      wake('w1', 2),
+      wake('w2', 3),
+      { id: 'n1', role: 'user', timestamp: at(4), content: 'MODEL TEXT', settleNotice: [{ watchId: 'n1', threadId: 't2', title: 'Fix build', event: 'ended', status: 'completed' }] } as ChatMessage,
+      { id: 'a2', role: 'assistant', content: 'All done.', timestamp: at(5) }
+    ]
+    act(() => root.render(createElement(MessageList, { messages: mousseToUIMessages(messages), status: 'ready' })))
+    const blocks = [...host.querySelectorAll<HTMLElement>('.subagent-notice-run')]
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]!.querySelector('.wake-notice-group')?.textContent).toContain('2 wake-ups')
+    expect(blocks[0]!.querySelector('.thread-chip-title')?.textContent).toBe('Fix build')
   })
 })

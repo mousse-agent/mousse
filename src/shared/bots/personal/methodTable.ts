@@ -178,6 +178,8 @@ export const BOT_METHODS = {
   'bots.reminders.cancel': { level: 'full', local: chat(['botId', 'reminderId']), remote: writes(['botId', 'reminderId']) },
   // New bot's choices on the computer it will live on: its models, and its devices for the Devices step.
   'bots.model.choices': { level: 'full', local: chat([]), remote: reads([]) },
+  // Names of bots of other computers this one knows: never offered to another device.
+  'bots.reach.list': { level: 'local', local: chat(['botId']) },
   'bots.model.setSlots': { level: 'full', local: chat(['botId', 'slots', 'oneWork']), remote: writes(['botId'], ['slots', 'oneWork']) },
   'bots.model.setImage': { level: 'full', local: chat(['botId', 'pick']), remote: writes(['botId', 'pick']) },
   // The owner's reaction, from any device that may chat with the bot; the bot reads it with its next turn.

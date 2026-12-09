@@ -711,7 +711,7 @@ export class BotChatProjection {
         ...workWaitLine(row, { store: () => this.store }),
         startedAt: row.createdAt,
         ...(row.trigger.kind === 'schedule' ? { scheduled: true as const } : {}),
-        ...(this.workForOwner(row) ? { forOwner: true as const } : {}),
+        ...(this.workForOwner(row) && row.trigger.kind === 'work' ? { forOwner: true as const, from: row.trigger.from } : {}),
         // A model the owner asked for this work alone, not the bot's usual one: named on its line.
         ...(row.trigger.kind === 'work' && row.trigger.model?.name ? { model: { name: row.trigger.model.name, detail: workModelDetail(row.trigger.model) } } : {}),
         ...this.runningSubagents(row.id)

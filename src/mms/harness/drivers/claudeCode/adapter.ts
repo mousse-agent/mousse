@@ -262,6 +262,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       integrations,
       drainSteer: () => ctl.drainSteer(),
       drainSteerEntry: ctl.drainSteerEntry ? (opts) => ctl.drainSteerEntry!(opts) : undefined,
+      ...(host.prepareImages ? { prepareImages: host.prepareImages } : {}),
       // The hold: nothing is drained while a foreground tool is announced or running (docs/design/steer-and-interruptions.md §2.4).
       ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
       ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),

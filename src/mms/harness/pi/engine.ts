@@ -62,6 +62,7 @@ import { botAppToolRefusal, checkBuiltinCall, checkMessage } from '../../../shar
 import { refusalText, type RefusalCode } from '../../run/mcp/appTools/refusal'
 import { mcpServersLine } from '../../run/mcp/appTools/threadCatalogue'
 import { neutralToolIdempotent, neutralToolsOf } from '../../../shared/harness/tools'
+import { sendWithPreparedImages } from '../steerImages'
 
 /**
  * The Pi RPC engine (PR 2 §4): each thread of a `pi:*` instance runs on its own Pi process
@@ -2780,8 +2781,10 @@ export class PiRpcEngine implements ProviderAdapter {
     turn.awaitingModel = true
     // A leading `/` would be expanded by Pi (a skill or prompt template), and the text it shows would match no steer.
     const message = steer.text.startsWith('/') ? ` ${steer.text}` : steer.text
-    const images = piImages(steer.images)
-    const sending: Promise<void> = this.send(thread, { type: 'steer', message, ...(images.length ? { images } : {}) }).then(() => {
+    const sending: Promise<void> = sendWithPreparedImages(turn.host.prepareImages, steer.images ?? [], (prepared) => {
+      const images = piImages(prepared)
+      return this.send(thread, { type: 'steer', message, ...(images.length ? { images } : {}) })
+    }).then(() => {
       // Applied whatever the generation: a steer Pi read meanwhile stays taken, one still `sending` is queued now.
       if (steer.state === 'sending' && turn.steers.includes(steer)) steer.state = 'queued'
       this.releaseCheck(thread, turn)
@@ -2914,9 +2917,11 @@ export class PiRpcEngine implements ProviderAdapter {
     let message = texts.map((steer) => steer.text.trim()).join('\n')
     if (message.startsWith('/')) message = ` ${message}`
     // The steers' images go with their text.
-    const images = piImages(texts.flatMap((steer) => steer.images ?? []))
     // Its answer is kept on the cut: a Stop meanwhile waits for it, since Pi keeps an accepted prompt in its session.
-    const answer = this.send(thread, { type: 'prompt', message, ...(images.length ? { images } : {}) }, this.options.promptDeadlineMs ?? PI_PROMPT_DEADLINE_MS).then(() => 'started' as const, () => 'refused' as const)
+    const answer = sendWithPreparedImages(turn.host.prepareImages, texts.flatMap((steer) => steer.images ?? []), (prepared) => {
+      const images = piImages(prepared)
+      return this.send(thread, { type: 'prompt', message, ...(images.length ? { images } : {}) }, this.options.promptDeadlineMs ?? PI_PROMPT_DEADLINE_MS)
+    }).then(() => 'started' as const, () => 'refused' as const)
     cut.continuation = answer
     cut.carried = texts
     const halted = new Promise<'halted'>((resolve) => {

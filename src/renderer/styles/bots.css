@@ -278,7 +278,10 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-typing-dots { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 18px; }
 .bot-typing-dots > i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-secondary); opacity: .35; }
 .bot-typing-row.is-still .bot-typing-dots > i { opacity: .6; }
-.bot-typing-status { position: relative; min-width: 0; font-size: var(--bot-meta); line-height: 18px; color: var(--text-secondary); overflow-wrap: anywhere; }
+/* The words clip the band and its copy: they travel one width past the words on each side, and unclipped they would
+   widen the transcript and give it a sideways scrollbar while they cross. Only the band's bright middle, which stays
+   on the words, is ever seen. */
+.bot-typing-status { position: relative; min-width: 0; overflow: clip; font-size: var(--bot-meta); line-height: 18px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .bot-typing-glint { position: absolute; inset: 0; pointer-events: none; user-select: none; transform: translateX(-100%);
   -webkit-mask-image: linear-gradient(90deg, transparent 32%, #000 50%, transparent 68%); mask-image: linear-gradient(90deg, transparent 32%, #000 50%, transparent 68%); }
 .bot-typing-glint > span { position: absolute; inset: 0; color: var(--text-primary); transform: translateX(100%); }

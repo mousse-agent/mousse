@@ -188,7 +188,16 @@ export interface BotContextPackOptions {
   jobs?: (botId: string, limit: number, since?: string) => BotJob[]
   /** The newest job the bot handed `threadId`: an open item that links the thread shows how that job stands. */
   jobOn?: (botId: string, threadId: string) => BotJob | undefined
+  /**
+   * Whether a chat row is another chat turn's to answer (`chatRowAnsweredElsewhere`), as chat turn `readerId` reads its
+   * pack. A chat turn's pack leaves such rows out (`IN_FLIGHT_ROWS_LINE`) until that turn is done with them, so the
+   * owner's turn and a notice turn running side by side never both act on one message. Absent: every row shows.
+   */
+  answeredElsewhere?: (botId: string, readerId: string, row: Pick<BotJournalRow, 'activationId' | 'sourceKey'>) => boolean
 }
+
+/** The line a chat pack carries when it leaves out rows another chat turn still answers (`answeredElsewhere`). */
+export const IN_FLIGHT_ROWS_LINE = 'Another of your chat turns is answering newer messages right now (your owner\'s, or a notice). They are left out here and reach you once it ends. Do not answer them or act on them in this turn.'
 
 /** Most reactions one chat pack lists: the oldest not yet told, so the rest are the next turn's. */
 export const BOT_PACK_REACTIONS = 10
@@ -599,22 +608,32 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
    * they sent while it answered, arrive as the request itself or as they come) and the owner's messages after it (they
    * wait for turns of their own: this turn never answers them).
    */
-  const chatRows = (botId: string, activationId: string, fromSeq: number): BotJournalRow[] => {
+  const chatRows = (botId: string, activationId: string, fromSeq: number): { rows: BotJournalRow[]; inFlight: number[] } => {
     const all = store.windowRows(botId, fromSeq)
     const own = all.find((row) => row.activationId === activationId)?.seq
-    return all.filter((row) => row.activationId !== activationId && !(own !== undefined && row.kind === 'owner_msg' && row.seq > own))
+    const shown = all.filter((row) => row.activationId !== activationId && !(own !== undefined && row.kind === 'owner_msg' && row.seq > own))
+    // Rows another chat turn still answers wait for it to end (`answeredElsewhere`): the turns run side by side.
+    const elsewhere = new Map<string, boolean>()
+    const answered = (row: BotJournalRow): boolean => {
+      if (!options.answeredElsewhere) return false
+      const key = row.activationId ?? row.sourceKey
+      if (!elsewhere.has(key)) elsewhere.set(key, options.answeredElsewhere(botId, activationId, row))
+      return elsewhere.get(key)!
+    }
+    return { rows: shown.filter((row) => !answered(row)), inFlight: shown.filter((row) => answered(row)).map((row) => row.seq) }
   }
 
   /**
    * `epoch`: the base of a chat epoch, which says that later turns' updates win; `held` is told which situation facts it
-   * holds, so later turns send only the ones that change.
+   * holds, so later turns send only the ones that change; `inFlightOut` which rows it left out for another turn.
    */
-  const chatPack = (botId: string, activationId: string, epoch = false, held?: (facts: Record<string, string>) => void, compact = false): string => {
+  const chatPack = (botId: string, activationId: string, epoch = false, held?: (facts: Record<string, string>) => void, compact = false, inFlightOut?: (seqs: number[]) => void): string => {
     if (!epoch) moveWindow(botId)
     const { core, runNotes } = memoryBlocks(botId)
     const chat = summary(botId)
-    const rows = chatRows(botId, activationId, store.getState<number>(botId, 'window_start_seq') ?? 0)
-    const window = rows.length ? `Recent chat (oldest first):\n${rows.map(windowLine).join('\n')}` : 'Recent chat: (nothing yet)'
+    const { rows, inFlight } = chatRows(botId, activationId, store.getState<number>(botId, 'window_start_seq') ?? 0)
+    inFlightOut?.(inFlight)
+    const window = [rows.length ? `Recent chat (oldest first):\n${rows.map(windowLine).join('\n')}` : 'Recent chat: (nothing yet)', inFlight.length ? IN_FLIGHT_ROWS_LINE : ''].filter(Boolean).join('\n')
     const { extra, told } = carried(botId, activationId, !rows.length && !chat && !store.active(botId).length)
     const base = compact ? BOT_LOCAL_MEMORY_PROTOCOL : BOT_MEMORY_PROTOCOL
     const protocol = epoch ? `${base}\n${BOT_EPOCH_PROTOCOL_LINE}` : base
@@ -643,8 +662,12 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const notOurs = (row: BotJournalRow) => !row.activationId || (!ran.has(row.activationId) && row.activationId !== activationId)
     const nextSeq = epoch.deliveredSeq + 1
     // An older conversation advanced its cursor over messages from other bots without reading them.
-    const fromSeq = epoch.botMessageHistory ? nextSeq : Math.min(nextSeq, store.getState<number>(botId, 'window_start_seq') ?? 0)
-    const rows = chatRows(botId, activationId, fromSeq).filter((row) => notOurs(row) && (row.seq >= nextSeq || isBotMessageHistory(row)))
+    // Rows an earlier update left out while another chat turn answered them (`inFlight`) come once it ended.
+    const waited = new Set(epoch.inFlight ?? [])
+    const fromSeq = Math.min(epoch.botMessageHistory ? nextSeq : Math.min(nextSeq, store.getState<number>(botId, 'window_start_seq') ?? 0), ...waited)
+    const read = chatRows(botId, activationId, fromSeq)
+    const rows = read.rows.filter((row) => notOurs(row) && (row.seq >= nextSeq || waited.has(row.seq) || (!epoch.botMessageHistory && isBotMessageHistory(row))))
+    const inFlight = read.inFlight.filter((seq) => seq >= nextSeq || waited.has(seq))
     const signature = memorySignature(botId)
     const blocks: string[] = []
     if (signature !== epoch.outsideMemory && store.rowsOfKindAfter(botId, 'memory_op', epoch.deliveredSeq).some(notOurs)) {
@@ -652,6 +675,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       blocks.push('Your memory changed outside this conversation. It is now as follows, and this copy wins over earlier ones.', core, runNotes)
     }
     if (rows.length) blocks.push(`${DELTA_ROWS_HEADING}\n${rows.map(windowLine).join('\n')}`)
+    if (inFlight.length) blocks.push(IN_FLIGHT_ROWS_LINE)
     // The jobs that changed since the base or the last update: the ledger stays in the conversation, kept current.
     const jobs = ledger(botId, epoch.jobsAt ?? epoch.startedAt)
     if (jobs.text) blocks.push(jobs.text)
@@ -669,6 +693,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
         ...epoch,
         situation: present.held,
         deliveredSeq: Math.max(epoch.deliveredSeq, store.lastSeq(botId)),
+        inFlight: inFlight.length ? inFlight : undefined,
         botMessageHistory: true,
         ran: [...epoch.ran.filter((id) => id !== activationId), activationId].slice(-EPOCH_RAN_KEEP),
         outsideMemory: signature,
@@ -900,7 +925,8 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const through = options.jobs?.(botId, 1)[0]?.updatedAt
     const itemsRev = botItemsRev(store, botId)
     let situationHeld: Record<string, string> = {}
-    const text = chatPack(botId, activationId, true, (facts) => { situationHeld = facts }, input.compact === true)
+    let inFlight: number[] = []
+    const text = chatPack(botId, activationId, true, (facts) => { situationHeld = facts }, input.compact === true, (seqs) => { inFlight = seqs })
     const epoch: BotChatEpoch = {
       id: `e:${activationId}`,
       startedAt: new Date(store.now()).toISOString(),
@@ -908,6 +934,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       model: input.selection.model,
       ...(input.compact ? { compact: true as const } : {}),
       deliveredSeq: store.lastSeq(botId),
+      ...(inFlight.length ? { inFlight } : {}),
       botMessageHistory: true,
       windowStart,
       ran: [activationId],

@@ -116,9 +116,11 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {
-        plugins: [asciiSourcePlugin(), sandboxedPreloadPlugin(['extensionPanelGuest'])],
+        plugins: [asciiSourcePlugin(), sandboxedPreloadPlugin(['browserGuest', 'extensionPanelGuest'])],
         input: {
           index: resolve(__dirname, 'src/preload/index.ts'),
+          // Every in-app browser page runs sandboxed; see sandboxedPreloadPlugin and src/main/browser/browserGuestPreload.ts.
+          browserGuest: resolve(__dirname, 'src/preload/browserGuest.ts'),
           // Extension panel guests (`<webview src="mousse-ext://…">`) run sandboxed; see sandboxedPreloadPlugin.
           extensionPanelGuest: resolve(__dirname, 'src/preload/extensionPanelGuest.ts')
         }

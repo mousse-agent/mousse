@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { BotDeviceAccess, BotDeviceAccessMode, BotDeviceChoice, BotDevicesView } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_DEVICES_TIP } from '../../../shared/bots/personal/deviceAccess'
-import { botsClient } from '../../stores/botsStore'
+import { botsClient, useBotsStore } from '../../stores/botsStore'
 import { errorText } from '../../services/personalBotsClient'
 import { Switch } from '../settings/SettingsRow'
 import '../../styles/botDevices.css'
@@ -99,6 +99,8 @@ export function BotDevicesRow({ botId, name, reach, home }: { botId: string; nam
     setView({ ...view, offers: open })
     try {
       setView(await client.setOffers(botId, open))
+      // The switch also decides what the chat's `@` list offers from other computers.
+      void useBotsStore.getState().loadReach(botId)
     } catch (cause) {
       setView(before)
       setError(errorText(cause))

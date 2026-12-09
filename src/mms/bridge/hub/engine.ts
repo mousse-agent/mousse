@@ -56,6 +56,7 @@ const TWINS: Partial<Record<BridgeMethod, Twin>> = {
     }
   },
   'threads.setModel': same('threads.setModel'),
+  'quickActions.list': same('quickActions.list'),
   'orchestrator.pendingQuestions': same('orchestrator.pendingQuestions'),
   // The routed send answers once the turn is admitted. Images go with v1's `attachments.stage`, which has no twin,
   // so a send that names staged uploads is refused before anything is sent.

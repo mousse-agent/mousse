@@ -15,7 +15,7 @@ import { isDefaultThreadName, isThreadStarted } from '../../shared/threadTitle'
 import { arrangeThreadFeed, sortArchivedThreads, sortSidebarThreads, sortThreadFeed } from '../../shared/threadSidebarSort'
 import { openSubagentParentRow, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
 import { needsMeLabel, threadAttention, threadStatus, worstOf, type ThreadAttention, type ThreadLinkStatus } from '../../shared/threadAttention'
-import { needsMeThreads, useSupervisedWaits } from '../lib/needsMe'
+import { needsMeThreads, standingActivity, useOpenQuestionThreads, useSupervisedWaits } from '../lib/needsMe'
 import { hasMoreBelow, revealDelta } from '../lib/sidebarScroll'
 import { SIDEBAR_REVEAL_TIMEOUT_MS, useSidebarRevealStore } from '../lib/sidebarReveal'
 import { useSidebarOpenStore } from '../lib/sidebarOpen'
@@ -29,8 +29,7 @@ import { useShownBotThread } from '../lib/botThread'
 import { draftedThreadIds, draftedThreadsKey, unsentChatTitle, withUnsentChats } from '../lib/sidebarDrafts'
 import { dropPendingThreadRows, isPendingRowId, pruneRowKeys, servedPendingRows, usePendingThreadRows, withPendingRows } from '../lib/pendingThreadRows'
 import { runWithToast } from '../lib/actionToast'
-import { readableError } from '../lib/errorText'
-import { errorCodeOf } from '../lib/threadSetup'
+import { regenerateThreadTitle, useTitleRegenerationStore } from '../lib/titleRegeneration'
 import { showToast } from './ui/Toast'
 import { copyThreadReference } from '../lib/threadReference'
 import { PillTabs, type PillTab } from './ui/PillTabs'
@@ -994,8 +993,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   }
   useEffect(() => () => clearTimeout(hoverCardTimer.current), [])
   const [pendingTitleIds, setPendingTitleIds] = useState<Set<string>>(new Set())
-  const [regeneratingTitleIds, setRegeneratingTitleIds] = useState<ReadonlySet<string>>(new Set())
-  const titleRegenerations = useRef(new Set<string>())
+  const regeneratingTitleIds = useTitleRegenerationStore((state) => state.ids)
   const pendingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
 
   const draggedItem = useRef<DraggedSidebarItem | null>(null)
@@ -1077,8 +1075,20 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const { moves: archiveMoves, motionOf: archiveMotionOfRow } = useArchiveMotionRows(asideRef, listedThreads, sidebarAnimations)
   const unarchivedListThreads = useMemo(() => threadsForList(listedThreads, archiveMoves, false).filter(inFilter), [listedThreads, archiveMoves, inFilter])
   const archivedListThreads = useMemo(() => threadsForList(listedThreads, archiveMoves, true).filter(inFilter), [listedThreads, archiveMoves, inFilter])
+  // What each thread is doing as the list shows it: a wait the bot that started it answers is work, and a question
+  // asked without waiting that is still open for the person waits on them, though its turn runs on (`standingActivity`).
+  const supervisedWaits = useSupervisedWaits()
+  const openQuestionThreads = useOpenQuestionThreads()
+  const listedActivity = useMemo(
+    () => standingActivity(threadActivity, supervisedWaits, openQuestionThreads),
+    [threadActivity, supervisedWaits, openQuestionThreads]
+  )
   // A parent row shows what its subagents are doing, however deep they are nested.
-  const rolledUpActivity = useMemo(() => rollUpActivities(threads, threadActivity), [threads, threadActivity])
+  const rolledUpActivity = useMemo(() => rollUpActivities(threads, listedActivity), [threads, listedActivity])
+  // A closed project's mark reads its threads' own activity, with their open questions (supervised waits are not set
+  // apart there).
+  const groupActivity = useMemo(() => standingActivity(threadActivity, undefined, openQuestionThreads), [threadActivity, openQuestionThreads])
+  const rolledUpGroupActivity = useMemo(() => rollUpActivities(threads, groupActivity), [threads, groupActivity])
   // While a subagent's thread is open, the row it sits under is highlighted instead.
   const openSubagentParentId = useMemo(
     () => (activeThreadId ? openSubagentParentRow(activeThreadId, threads) : null),
@@ -1116,11 +1126,10 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     [filterArchived, archivedThreads, availableThreads, threadFeedOrder]
   )
   const treeThreads = filterArchived ? archivedThreads : projectListThreads
-  const attentionOf = (threadId: string) => threadAttention(rolledUpActivity[threadId] ?? threadActivity[threadId])
+  const attentionOf = (threadId: string) => threadAttention(rolledUpGroupActivity[threadId] ?? groupActivity[threadId])
   // Threads that wait for an answer or an approval, from every project and computer, at the top of the list.
   const notifyBotThreads = useAppStore((s) => s.notifyBotThreads)
-  const supervisedWaits = useSupervisedWaits()
-  const needsMe = useMemo(() => needsMeThreads(threads, threadActivity, agentThreadIds, notifyBotThreads, supervisedWaits), [threads, threadActivity, agentThreadIds, notifyBotThreads, supervisedWaits])
+  const needsMe = useMemo(() => needsMeThreads(threads, listedActivity, agentThreadIds, notifyBotThreads), [threads, listedActivity, agentThreadIds, notifyBotThreads])
   // With one thread in all, its own row already says it: a group of it would only repeat it.
   // While the filter narrows the list, the threads it keeps list in it, Needs me or not.
   const showNeedsMe = needsMe.length > 0 && availableThreads.length > 1 && !filtering
@@ -1138,32 +1147,31 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // It moves once another thread is opened.
   const heldOpenId = openSubagentParentId ?? activeThreadId
   const lastWorkingIds = useRef<ReadonlySet<string>>(new Set())
-  const { feedRows, workingRows } = useMemo(() => {
+  const { feedRows, workingRows, waitingIds } = useMemo(() => {
     const waiting = new Set(showNeedsMe ? needsMe.map((thread) => thread.id) : [])
     const listed = waiting.size ? feedThreads.filter((thread) => !waiting.has(thread.id)) : feedThreads
-    if (filterArchived) return { feedRows: listed, workingRows: [] as Thread[] }
-    if (!groupByStatus) return { feedRows: withUnsentChats(listed, unsentChats), workingRows: [] as Thread[] }
-    // As in Needs me (`needsMeThreads`): a wait the starting bot answers counts as work, a subagent's included.
-    let rolledUp = rolledUpActivity
-    if (supervisedWaits.size) {
-      const quiet: ThreadActivitySnapshot = { ...threadActivity }
-      for (const threadId of supervisedWaits) if (quiet[threadId] === 'awaiting_input') quiet[threadId] = 'processing'
-      rolledUp = rollUpActivities(threads, quiet)
-    }
+    if (filterArchived) return { feedRows: listed, workingRows: [] as Thread[], waitingIds: waiting }
+    if (!groupByStatus) return { feedRows: withUnsentChats(listed, unsentChats), workingRows: [] as Thread[], waitingIds: waiting }
+    // As in Needs me (`needsMeThreads`): a wait the starting bot answers counts as work, and a question open for the
+    // person counts as waiting on them, a subagent's included (`listedActivity`).
     const idle: Thread[] = []
     const working: Thread[] = []
     for (const thread of listed) {
-      const activity = rolledUp[thread.id] ?? threadActivity[thread.id]
-      const shown = activity === 'awaiting_input' && supervisedWaits.has(thread.id) ? 'processing' : activity
-      const held = thread.id === heldRenameId || thread.id === heldOpenId
-      const atWork = held ? lastWorkingIds.current.has(thread.id) : threadAttention(shown) === 'working'
+      const attention = threadAttention(rolledUpActivity[thread.id] ?? listedActivity[thread.id])
+      const needsInput = attention === 'needs-me' || Boolean(thread.archiveKept)
+      if (needsInput) waiting.add(thread.id)
+      const held = thread.id === heldRenameId || (thread.id === heldOpenId && !needsInput)
+      const atWork = held ? lastWorkingIds.current.has(thread.id) : !needsInput && attention === 'working'
       ;(atWork ? working : idle).push(thread)
     }
-    return { feedRows: withUnsentChats(idle, unsentChats), workingRows: working }
-  }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats, groupByStatus, rolledUpActivity, threadActivity, supervisedWaits, threads, heldRenameId, heldOpenId])
+    return { feedRows: withUnsentChats(idle, unsentChats), workingRows: working, waitingIds: waiting }
+  }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats, groupByStatus, rolledUpActivity, listedActivity, heldRenameId, heldOpenId])
+  // A thread that waits on the person for a while (a question asked without waiting, while its turn runs on) keeps the
+  // section it came from, so the open thread goes back to Working, not up into the list, once it is answered.
   useEffect(() => {
-    lastWorkingIds.current = new Set(workingRows.map((thread) => thread.id))
-  }, [workingRows])
+    const previous = lastWorkingIds.current
+    lastWorkingIds.current = new Set([...workingRows.map((thread) => thread.id), ...[...previous].filter((threadId) => waitingIds.has(threadId))])
+  }, [workingRows, waitingIds])
   const workingOpen = useAppStore((s) => s.threadFeedWorkingOpen)
 
   const threadProjectColors = useThreadProjectColors()
@@ -1698,30 +1706,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     void setArchived(target.id, !target.archived)
   }
 
-  const regenerateThreadTitle = async (threadId: string) => {
-    const pending = titleRegenerations.current
-    await runWithToast('regenerate the title', async () => {
-      if (pending.has(threadId)) return
-      pending.add(threadId)
-      setRegeneratingTitleIds(new Set(pending))
-      try {
-        await window.mousse.threads.regenerateTitle(threadId)
-      } catch (error) {
-        if (errorCodeOf(error) === 'title_unchanged') {
-          showToast({
-            message: readableError(error, 'No different title was generated. Kept the current title.'),
-            action: { label: 'Retry', run: () => void regenerateThreadTitle(threadId) }
-          })
-          return
-        }
-        throw error
-      } finally {
-        pending.delete(threadId)
-        setRegeneratingTitleIds(new Set(pending))
-      }
-    }, { retry: true })
-  }
-
   const handleRegenerateTitle = () => {
     if (!contextMenu || contextMenu.target.type !== 'thread') return
     const threadId = contextMenu.target.id
@@ -1817,18 +1801,19 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     return runWithToast('rename', () => (type === 'thread' ? window.mousse.threads.rename(id, name) : window.mousse.projects.rename(id, name)), { retry: true })
   }
 
-  /** The activity a row shows: rolled up over its subagents, or Working for a send that is starting it. */
-  // A wait the bot that started the thread answers shows as Working: it waits on no one the row speaks to.
-  const shownActivityOf = (threadId: string) => {
-    const activity = rolledUpActivity[threadId] ?? threadActivity[threadId]
-    return activity === 'awaiting_input' && supervisedWaits.has(threadId) ? 'processing' : activity
-  }
+  /**
+   * The activity a row shows: rolled up over its subagents, or Working for a send that is starting it. A wait the bot
+   * that started the thread answers shows as Working: it waits on no one the row speaks to. A question open for the
+   * person shows as Input, as in Needs me, though the turn runs on (`listedActivity`).
+   */
+  const shownActivityOf = (threadId: string) => rolledUpActivity[threadId] ?? listedActivity[threadId]
   /**
    * A plain thread's row reads its own activity: the list's may be one push behind on Working and Waiting. One with
-   * subagents, or one a starting send shows Working, shows what the list computed.
+   * subagents, one a starting send shows Working, or one the list shows otherwise (`listedActivity`) shows what the list
+   * computed.
    */
   const liveActivityOf = (threadId: string) =>
-    plainThreadIds.has(threadId) && !supervisedWaits.has(threadId) && rolledUpActivity[threadId] === undefined && threadActivity[threadId] === storeActivity[threadId]
+    plainThreadIds.has(threadId) && rolledUpActivity[threadId] === undefined && listedActivity[threadId] === threadActivity[threadId] && threadActivity[threadId] === storeActivity[threadId]
 
   useEffect(() => {
     if (pendingTitleIds.size === 0) return

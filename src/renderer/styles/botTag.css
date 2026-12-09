@@ -1,6 +1,7 @@
 /*
  * One of the owner's bots tagged in a message (`BotTag`): its face, then its name, on a faint tint of its own colour,
- * in the sentence at the surrounding size. A press opens its chat. A bot that is gone reads as quiet text.
+ * in the sentence at the surrounding size. A press opens its chat. A bot that is gone reads as quiet text. A bot of
+ * another computer a message here reaches is the same chip with a faint dashed edge, and opens nothing.
  */
 
 .bot-tag {
@@ -48,4 +49,14 @@
   color: var(--text-secondary);
   background: none;
   cursor: default;
+}
+
+.bot-tag.is-across {
+  cursor: default;
+  outline: 1px dashed color-mix(in srgb, var(--tag-colour) 40%, transparent);
+  outline-offset: -1px;
+}
+
+.bot-tag.is-across:hover {
+  background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
 }

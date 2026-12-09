@@ -6,7 +6,8 @@ import { projectGroupIds } from '../../shared/projectGroups'
 import { withProjectOrigin } from '../sourceControl/projectOrigin'
 import type { ProjectCheckoutLink } from '../../shared/projectCheckoutLink'
 import { readProjectThreadDefaults, type ProjectSettingsChange } from '../../shared/projectThreadDefaults'
-import type { ProjectQuickActionChange, ProjectQuickActions } from '../../shared/quickActions'
+import { combineQuickActions, quickActionsForProject, type ProjectQuickAction, type ProjectQuickActionChange, type ProjectQuickActions, type SideCardQuickActions } from '../../shared/quickActions'
+import { ProfileQuickActions } from '../quickActions/ProfileQuickActions'
 import type { NewThreadChoice, Project, Thread } from '../../shared/types'
 import type { ThreadDataStore } from './ThreadDataStore'
 import { atomicWriteJsonSync, quarantineUnreadableFileSync } from './AtomicFs'
@@ -60,12 +61,15 @@ export class ProjectManager {
   private readonly projectsPath: string
   private readonly actionsPath: string
   private readonly actions: Record<string, ProjectQuickActions>
+  /** This profile's quick actions for every project, the built-in ones among them. */
+  readonly quickActions: ProfileQuickActions
 
   constructor(private readonly homeDir = getMousseHomeDir()) {
     this.projectsPath = join(homeDir, 'projects.json')
     this.projects = this.loadProjects()
     this.actionsPath = join(homeDir, 'project-quick-actions.json')
     this.actions = this.loadActions()
+    this.quickActions = new ProfileQuickActions(join(homeDir, 'quick-actions.json'))
     for (const project of this.projects) {
       const version = this.actions[project.id]?.version
       if (version !== undefined) project.quickActionsVersion = version
@@ -375,6 +379,22 @@ export class ProjectManager {
     // Keep the project object that owns the cached repository origin.
     this.getProject(id)!.quickActionsVersion = next.version
     return next
+  }
+
+  /**
+   * The actions a thread's side card in a window here shows for `projectId` (none: a thread with no project): this
+   * profile's actions for every project, then those of the projects in its group on this computer, merged as the side
+   * card merges them. A thread whose project was removed keeps the actions for every project, as its side card does.
+   */
+  sideCardQuickActions(projectId?: string): SideCardQuickActions {
+    const shared: Record<string, ProjectQuickAction[]> = {}
+    for (const project of this.projects) {
+      const actions = this.actions[project.id]?.actions
+      if (actions?.length) shared[project.id] = actions
+    }
+    const all = combineQuickActions(this.quickActions.snapshot().actions, shared)
+    const groups = projectGroupIds(this.projects.map(withProjectOrigin))
+    return { actions: quickActionsForProject(all, projectId, groups) }
   }
 
   private loadActions(): Record<string, ProjectQuickActions> {

@@ -10,6 +10,7 @@ import {
   type PhoneSpeechErrorCode,
   type PhoneSpeechKind,
   type PhoneSpeechRefusal,
+  type SpeechJobCaller,
   type SpeechJobInput,
   type SpeechJobNotice,
   type SpeechJobOp
@@ -32,6 +33,7 @@ interface Job {
   notice: SpeechJobNotice
   params: Record<string, unknown>
   audio?: Buffer
+  from?: SpeechJobCaller
   /** Connection of the window working on it, once taken. */
   host?: string
   /** Windows already told about it; each hears of a job once. */
@@ -64,6 +66,8 @@ export interface SpeechSubmitOptions {
   /** Sends interim data to the phone; rejects when it could not be sent. */
   progress(data: unknown): void | Promise<void>
   audio?: Buffer
+  /** The device that asked, for the window to tell a phone from another computer. */
+  from?: SpeechJobCaller
 }
 
 const EMPTY_WAIT: SpeechWaitResult = { jobs: [], cancelled: [] }
@@ -116,6 +120,7 @@ export class SpeechRelay {
         params,
         announced: new Set(),
         ...(options.audio ? { audio: options.audio } : {}),
+        ...(options.from ? { from: options.from } : {}),
         progress: options.progress,
         settle: (value) => {
           if (this.jobs.get(id) !== job) return
@@ -170,6 +175,7 @@ export class SpeechRelay {
     return {
       ...job.notice,
       params: job.params,
+      ...(job.from ? { from: job.from } : {}),
       ...(job.audio ? { audioBase64: job.audio.toString('base64') } : {})
     }
   }

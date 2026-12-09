@@ -3,7 +3,7 @@ import type { BotFileAccessChange, BotFileAccessView } from '../../../shared/bot
 import type { BotForwardChange, BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
-import type { BotOutboxItem, BotOutboxOutcome } from '../../../shared/bots/personal/botOutbox'
+import type { BotOutboxItem, BotOutboxOutcome, BotReachView } from '../../../shared/bots/personal/botOutbox'
 import { PageChecks } from '../pageChecks'
 import { qualifyId } from '../../../shared/threadRef'
 import { botScheduleProblem } from '../../scheduled/botJobs'
@@ -842,6 +842,11 @@ export class BotChatService {
     return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from, ...(input.origin ? { origin: input.origin } : {}), ...(input.replyChannel ? { replyChannel: true as const } : {}) })
   }
 
+  /** `bots.reach.list`: bots of other computers the owner may tag in bot `botId`'s chat here (`BotEngine.reachable`). */
+  reachList(botId: string): BotReachView {
+    return this.engine.reachable(botId)
+  }
+
   /** `bots.botMessage.outbox` from another computer: what bot `botId` keeps waiting for it (`BotEngine.outboxFor`). */
   async botOutbox(input: { botId: string; node: string }): Promise<{ items: BotOutboxItem[]; more?: true }> {
     return this.engine.outboxFor(input.botId, input.node)
@@ -1150,7 +1155,8 @@ export class BotChatService {
         // A turn under a chat's grant keeps its run token only while every message in it carries one; the message that
         // takes it off says so, since the turn was told its first message came with the chat allowed.
         if ((joined || target.continues) && this.store.narrowOwnerRun(joined ?? target.activationId, owner.run)) prompt = `${prompt}\n\n${OFFER_ALLOWED_DROPPED_LINE}`
-        if (joined) this.engine.joinChatTurnInTx(input.botId, joined, posted.id, prompt)
+        // A voice chat's message that joins a turn asks for a reply read aloud: the turn's steer or start says so, never its text.
+        if (joined) this.engine.joinChatTurnInTx(input.botId, joined, posted.id, prompt, input.spoken)
         else if (!target.continues) refused = this.engine.queueChatInTx(input.botId, key, prompt, target.activationId, owner, { spoken: input.spoken })
         // A message from another device that continues a turn waiting at a wall holds the rest of that turn to the
         // device's limit, written with the message: a restart before the turn continues (`admitWallMessage`) keeps it.

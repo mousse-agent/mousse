@@ -346,10 +346,59 @@ button.subagent-notice-row:focus-visible,
   white-space: nowrap;
 }
 
-/* What kind of notice a row is (a wake-up, a monitor, a note, a subagent); failed and asking tint it. */
+/* Notices back to back: one block, so every row sits at the same tight spacing. */
+.subagent-notice-run {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* What kind of notice a row is (a wake-up, a monitor, a note) or whose (a subagent's provider logo); failed and asking
+   tint it. Every row's mark takes the same slot, so names line up down the block. */
 .subagent-notice-icon {
+  display: inline-flex;
   flex: 0 0 auto;
+  justify-content: center;
+  width: 13px;
   color: var(--ui-faint);
+}
+
+/* The status word carries the status: amber when it waits on someone, red when it failed. */
+.subagent-notice-detail:is([data-tone="asking"], [data-tone="waiting"]) {
+  color: var(--warning);
+}
+
+.subagent-notice-detail[data-tone="failed"] {
+  color: var(--danger);
+}
+
+/* A watched thread's row: its link reads as the other rows' names, with its logo in the same mark slot. */
+.subagent-notice-row .thread-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.subagent-notice-row .thread-chip:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.subagent-notice-row .thread-chip-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  justify-content: center;
+  width: 13px;
+  margin-right: 0;
+}
+
+.subagent-notice-row .thread-chip-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .subagent-notice-icon[data-tone="failed"] {

@@ -631,6 +631,12 @@ html[data-theme='light'] .chat-user-bubble {
   text-wrap: pretty;
 }
 
+/* A long path, link or inline code breaks inside its cell, so one unbroken word does not widen the whole table.
+   `anywhere` (unlike `break-word`) also lets the column shrink to fit; ordinary words still wrap at spaces. */
+.an-markdown .an-md-td {
+  overflow-wrap: anywhere;
+}
+
 .an-markdown .an-md-td-short {
   white-space: nowrap;
 }

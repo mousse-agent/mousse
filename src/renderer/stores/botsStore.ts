@@ -22,7 +22,7 @@ import { keepEqualById } from '../lib/keepEqual'
 import { botRetryOf } from '../components/bots/botRetry'
 import { expandComposerQuotes, insertQuoteToken, registerQuote } from '../lib/composerQuotes'
 import { expandComposerThreadChips } from '../lib/composerThreadChips'
-import { expandComposerBotChips } from '../lib/composerBotChips'
+import { expandComposerBotChips, tagTypedBots } from '../lib/composerBotChips'
 import { expandComposerAttachmentChips } from '../lib/composerAttachmentChips'
 import { formatSentChip } from '../../shared/inlineAttachments'
 import { clearBotLiveReplies, noteBotReply, noteBots, noteBotStopAsked, noteThreadMessage, setBotLiveReplySources } from './botLiveReplies'
@@ -252,6 +252,15 @@ interface BotsState {
   /** Each bot's slots and the models it can pick, for `/model`'s list and its suggestions (`bots.model.get`). */
   modelInfo: Record<string, BotsPersonalV2Result<'bots.model.get'>>
   /**
+   * For each of this computer's bots: the bots of other computers, not shared with this one, the owner may tag in its
+   * chat, and what became of those tags (`bots.reach.list`).
+   */
+  reach: Record<string, BotsPersonalV2Result<'bots.reach.list'>>
+  /** Every bot of another computer `reach` listed in this window, by id: a chip already sent keeps its look after it drops out. */
+  reachSeen: Record<string, { name: string; computer?: string }>
+  /** Reads `reach` again for this computer's bot `botId`; nothing for a bot of another computer. */
+  loadReach(botId: string): Promise<void>
+  /**
    * The usage of the provider each bot of another computer talks on, as its computer told it while a window here showed
    * its chat (`bots.usage`); null when that computer is too old to tell. This computer's bots read their own.
    */
@@ -453,6 +462,9 @@ const created = new Set<string>()
 const readSeq = new Map<string, number>()
 /** The bots of other computers whose chats this window shows, by how many views show each (`focusRemote`). */
 const focusedRemote = new Map<string, number>()
+/** This computer's bots whose `reach` this window asked for, read or not: a reconnect reads each again. */
+const reachAsked = new Set<string>()
+
 /** How many `bots.model.get` reads each bot's `modelInfo` has asked: only the newest one's answer is kept. */
 const modelReads = new Map<string, number>()
 /** Bots deleted in this profile: a list that was on its way when one was deleted never brings it back. */
@@ -825,6 +837,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (event?.reread) for (const botId of event.botId ? [event.botId] : Object.keys(get().chats)) if (get().chats[botId]) void get().loadChat(botId)
         // A connection opened again let go of the other computers' chats this window showed: it holds them again.
         if (event?.reread && !event.botId) for (const botId of focusedRemote.keys()) void bots().focus(botId, true).catch(() => undefined)
+        // What a chat here may tag on other computers (`reach`) is read again too, after a reconnect: every chat this
+        // window asked for, also one whose first read failed while disconnected.
+        if (event?.reread && !event.botId) for (const botId of reachAsked) void get().loadReach(botId)
       }),
       events.onReply?.((event) => noteBotReply(event)),
       events.onUsage?.((event) => {
@@ -851,7 +866,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
   return {
     profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
     reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
+    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
 
     activate(profileId) {
       if (get().profileId === profileId) return
@@ -873,7 +888,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       clearBotLiveReplies()
       set({ profileId, bots: [], remoteComputers: [], allComputers: [], remoteListProblem: undefined, loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
         reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, newBotSent: null, newBotEarlier: null, newBotSending: false, newBotRefusals: 0, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
+    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, reach: {}, reachSeen: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
       listShown = false
       subscribe()
@@ -1115,6 +1130,21 @@ export const useBotsStore = create<BotsState>((set, get) => {
       }
     },
 
+    async loadReach(botId) {
+      if (isRemoteBot(botId)) return
+      reachAsked.add(botId)
+      const owner = epoch
+      try {
+        const view = await bots().reach(botId)
+        if (owner === epoch) set((state) => ({
+          reach: { ...state.reach, [botId]: view },
+          reachSeen: view.bots.length ? { ...state.reachSeen, ...Object.fromEntries(view.bots.map((entry) => [entry.id, { name: entry.name, ...(entry.computer ? { computer: entry.computer } : {}) }])) } : state.reachSeen
+        }))
+      } catch {
+        // An older service, or none now: nothing across computers is offered.
+      }
+    },
+
     setDraft(botId, text) { set((state) => ({ drafts: { ...state.drafts, [botId]: text } })) },
     setAttachments(botId, attachments) { set((state) => ({ attachments: { ...state.attachments, [botId]: attachments } })) },
     addReference(botId, reference) {
@@ -1139,12 +1169,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
     async send(botId, spokenText, onSaved, options) {
       // A file's chip goes as its bracket (`[image: shot.png]`), as a thread's prompt sends it: the bot reads which file
       // is meant where (it gets every file by its path), and the bubble draws the bracket as the file's chip again.
-      const typed = spokenText?.trim() ?? expandComposerAttachmentChips(
+      const typedText = spokenText?.trim() ?? expandComposerAttachmentChips(
         expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(get().drafts[botId] ?? ''))),
         (entry) => formatSentChip({ kind: entry.kind, name: entry.name }) || entry.name
       ).trim()
       // A bot of another computer takes words and files; this computer's threads are not sent there.
       const remote = isRemoteBot(botId)
+      // An `@Name` typed without picking it, for a bot of another computer a message here reaches, goes as its tag too.
+      const typed = remote ? typedText : tagTypedBots(typedText, get().reach[botId]?.bots ?? [])
       const attachments = get().attachments[botId] ?? []
       const references = remote ? [] : get().references[botId] ?? []
       const replyTo = get().replyingTo[botId]

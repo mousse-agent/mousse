@@ -835,6 +835,10 @@ export class MmsProtocolServer {
     onOrch('quick-action-created', (payload: unknown) => {
       emitToSubscribers(this.ring.push('ui.quick-action-created', payload, undefined))
     })
+    // An agent added one of the profile's actions for every project: every window reads them again.
+    onOrch('quick-actions-changed', (payload: unknown) => {
+      this.pushRequestEvent(services, false, 'quickActions.updated', payload)
+    })
     // An agent saved a quick action to its thread's project: the project list says so, as a `projects.setSettings`
     // request would, so this computer's windows and the computers that show the project read its actions again.
     onOrch('project-quick-actions-changed', () => {
@@ -843,11 +847,14 @@ export class MmsProtocolServer {
 
     // Questions (daemon-owned)
     const questions = services.questions
-    onEmitter(questions, 'pending', (payload: { requestId: string; threadId: string }) => {
-      services.threadRuntimes
-        .getOrHydrate(payload.threadId)
-        .pendingQuestionIds.add(payload.requestId)
-      services.orchestrator.setAwaitingInput(payload.threadId)
+    onEmitter(questions, 'pending', (payload: { requestId: string; threadId: string; wait?: false }) => {
+      // A question asked without waiting leaves the thread working: the agent carries on and does not await input.
+      if (payload.wait !== false) {
+        services.threadRuntimes
+          .getOrHydrate(payload.threadId)
+          .pendingQuestionIds.add(payload.requestId)
+        services.orchestrator.setAwaitingInput(payload.threadId)
+      }
       // A request the bot that started the thread answers (`supervisorOf`): clients ping no one for it.
       const supervised = services.orchestrator.supervisorOf(payload.threadId, payload.requestId) !== undefined
       emitToSubscribers(

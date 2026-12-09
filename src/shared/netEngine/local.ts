@@ -332,8 +332,11 @@ export interface NetEngineDevice {
    * the same network, so they show as fallbacks. Not the ones under `addresses`.
    */
   approvedAddresses?: string[]
-  /** The class of the route its connection runs over now (`conn.up.route`), while one is up; `relay` through one. */
-  route?: RouteClass | 'relay'
+  /**
+   * The class of the route its connection runs over now (`conn.up.route`), while one is up; `relay` through one,
+   * `quic` on a Direct QUIC path punched from a relayed session.
+   */
+  route?: RouteClass | 'relay' | 'quic'
   /** While connected through a relay: the relay's `host:port`. */
   via?: string
   /** Routes it offered in pairback that need the owner's Use before they are dialled (§1.3 suggestions). */

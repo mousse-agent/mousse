@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
- * "Group by status" in the Threads list: a right-click on the list/projects swap button turns it on, and then the
- * threads at work fold into a closed "Working" section under the others, coming back up once their work ends.
+ * "Group by status" in the Threads list: the filter menu turns it on and off, and while it is on the threads at work
+ * fold into a closed "Working" section under the others, coming back up once their work ends.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -30,12 +30,20 @@ const thread = (id: string, name: string, over: Partial<Thread> = {}): Thread =>
 
 /** The questions waiting threads ask, as the bridge reports them; `supervised` ones the starting bot answers. */
 let pendingQuestions: unknown[] = []
+/** Who hears that a question was asked or settled on any thread (`onOpenQuestionsChanged`). */
+const openQuestionListeners = new Set<(payload: { threadId?: string }) => void>()
 
 function preload(): unknown {
   const call = (name: string) => (name.startsWith('on') ? () => () => {} : async () => undefined)
   const group = () => new Proxy({}, { get: (_target, key: string) => call(key) })
   return new Proxy({
-    orchestrator: new Proxy({ pendingQuestions: async () => pendingQuestions }, { get: (target, key: string) => (target as Record<string, unknown>)[key] ?? call(key) }),
+    orchestrator: new Proxy({
+      pendingQuestions: async () => pendingQuestions,
+      onOpenQuestionsChanged: (listener: (payload: { threadId?: string }) => void) => {
+        openQuestionListeners.add(listener)
+        return () => openQuestionListeners.delete(listener)
+      }
+    }, { get: (target, key: string) => (target as Record<string, unknown>)[key] ?? call(key) }),
     git: new Proxy({ heads: async () => ({ threads: {}, projects: {} }) }, { get: (target, key: string) => (target as Record<string, unknown>)[key] ?? call(key) }) } as Record<string, unknown>, {
     get: (target, key: string) => target[key] ?? group()
   })
@@ -57,6 +65,7 @@ beforeEach(() => {
 
 afterEach(() => {
   pendingQuestions = []
+  openQuestionListeners.clear()
   act(() => root.unmount())
   host.remove()
   document.body.innerHTML = ''
@@ -94,8 +103,7 @@ async function show(options: { view?: 'projects' | 'threads'; byStatus?: boolean
   await act(async () => { await Promise.resolve(); await Promise.resolve() })
 }
 
-const swap = () => host.querySelector<HTMLButtonElement>('.thread-filter-swap')!
-const rightClick = (target: Element) => act(() => { target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+const filterButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="Filter threads"]')!
 const groupItem = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((item) => item.textContent === 'Group by status')
 const titles = (scope: Element | null) => [...(scope?.querySelectorAll('.threads-sidebar-card-title') ?? [])].map((title) => title.textContent)
 const feedList = () => host.querySelector('.threads-sidebar-feed-list')
@@ -107,23 +115,25 @@ describe('Group by status', () => {
     expect(appInitial.threadFeedGroupByStatus).toBe(true)
   })
 
-  it('is offered by a right-click on the swap button in the list, and turns on and off from there', async () => {
+  it('is offered in the filter menu in the list, and turns on and off from there', async () => {
     await show()
     expect(working()).toBeNull()
-    rightClick(swap())
+    act(() => filterButton().click())
     expect(groupItem()?.getAttribute('aria-checked')).toBe('false')
     act(() => groupItem()!.click())
     expect(useAppStore.getState().threadFeedGroupByStatus).toBe(true)
-    expect(groupItem()).toBeUndefined()
-    rightClick(swap())
+    expect(working()).not.toBeNull()
+    // The menu stays open, so it turns straight back off from there.
     expect(groupItem()?.getAttribute('aria-checked')).toBe('true')
     act(() => groupItem()!.click())
     expect(useAppStore.getState().threadFeedGroupByStatus).toBe(false)
+    expect(working()).toBeNull()
   })
 
   it('is not offered in the Projects tree', async () => {
     await show({ view: 'projects' })
-    rightClick(swap())
+    act(() => filterButton().click())
+    expect(document.querySelector('[role="menu"]')).not.toBeNull()
     expect(groupItem()).toBeUndefined()
   })
 
@@ -157,6 +167,72 @@ describe('Group by status', () => {
     expect(workingToggle().textContent).toBe('Working · 3')
   })
 
+  it('lists a thread whose agent asked without waiting in Needs me, out of Working, until the question is answered', async () => {
+    // Build's agent asked and carries on: its activity stays working (the service keeps it so).
+    pendingQuestions = [{ requestId: 'q1', threadId: 'build', questions: [], wait: false }]
+    await show({ byStatus: true })
+    const needsMe = () => host.querySelector('.threads-sidebar-needs-me')
+    expect(titles(needsMe())).toEqual(expect.arrayContaining(['Build', 'Ask']))
+    expect(workingToggle().textContent).toBe('Working · 2')
+    // Its row says why it is there, as Needs me rows do.
+    expect(needsMe()!.querySelector('button[data-thread-id="build"]')?.textContent).toContain('Input')
+
+    // Answered: the service clears it, and the thread goes back to Working.
+    pendingQuestions = []
+    await act(async () => {
+      for (const listener of openQuestionListeners) listener({ threadId: 'build' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(titles(needsMe())).toEqual(['Ask'])
+    expect(workingToggle().textContent).toBe('Working · 3')
+  })
+
+  it('puts the open thread back in Working once its question asked without waiting is answered, while it still works', async () => {
+    await show({ byStatus: true })
+    act(() => useAppStore.setState({ activeThreadId: 'build' }))
+    expect(workingToggle().textContent).toBe('Working · 3')
+    const changed = () => act(async () => {
+      for (const listener of openQuestionListeners) listener({ threadId: 'build' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    pendingQuestions = [{ requestId: 'q1', threadId: 'build', questions: [], wait: false }]
+    await changed()
+    expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toContain('Build')
+    expect(workingToggle().textContent).toBe('Working · 2')
+    pendingQuestions = []
+    await changed()
+    expect(titles(feedList())).toEqual(['Fix', 'Docs'])
+    expect(workingToggle().textContent).toBe('Working · 3')
+  })
+
+  it('tries a failed read of the open questions again, so the thread still reaches Needs me', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const orchestrator = (window as unknown as { mousse: { orchestrator: Record<string, unknown> } }).mousse.orchestrator
+      let failing = true
+      orchestrator.pendingQuestions = async () => {
+        if (failing) throw new Error('read interrupted')
+        return [{ requestId: 'q1', threadId: 'build', questions: [], wait: false }]
+      }
+      await show({ byStatus: true })
+      expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(['Ask'])
+      failing = false
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toContain('Build')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('lists a parent in Needs me while a subagent\'s question asked without waiting is open', async () => {
+    pendingQuestions = [{ requestId: 'q1', threadId: 'reviewer', questions: [], wait: false }]
+    await show({ byStatus: true })
+    expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(expect.arrayContaining(['Review', 'Ask']))
+    expect(workingToggle().textContent).toBe('Working · 2')
+  })
+
   it('keeps a thread being renamed where it is, with the typed name, when its work ends', async () => {
     await show({ byStatus: true })
     act(() => workingToggle().click())
@@ -181,6 +257,35 @@ describe('Group by status', () => {
     act(() => useAppStore.setState({ activeThreadId: 'docs' }))
     expect(titles(feedList())).toEqual(['Docs'])
     expect(workingToggle().textContent).toBe('Working · 4')
+  })
+
+  it('moves an open working thread out of Working when it asks for input while a filter hides Needs me', async () => {
+    await show({ byStatus: true })
+    // Open a thread that is already in Working, with a project filter active so Needs me is hidden.
+    act(() => {
+      useThreadFilterStore.setState({ projectId: 'p1' })
+      useAppStore.setState({ activeThreadId: 'build' })
+    })
+    expect(workingToggle().textContent).toBe('Working · 3')
+    act(() => useAppStore.setState({ threadActivity: { ...activity, build: 'awaiting_input' } }))
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    expect(titles(feedList())).toContain('Build')
+    expect(workingToggle().textContent).toBe('Working · 2')
+  })
+
+  it('moves an open archiveKept thread out of Working while a filter hides Needs me', async () => {
+    const kept = thread('watch', 'Watch', { archiveKept: { at, blockers: [{ kind: 'command', label: 'npm test' }] } })
+    await show({ byStatus: true })
+    act(() => {
+      useThreadFilterStore.setState({ projectId: 'p1' })
+      useAppStore.setState({ activeThreadId: 'watch' })
+    })
+    expect(workingToggle().textContent).toBe('Working · 3')
+    act(() => {
+      useAppStore.setState({ threads: threads.map((entry) => (entry.id === 'watch' ? kept : entry)) })
+    })
+    expect(titles(feedList())).toContain('Watch')
+    expect(workingToggle().textContent).toBe('Working · 2')
   })
 
   it('shows no Working section when nothing works, and lists every thread as before while it is off', async () => {

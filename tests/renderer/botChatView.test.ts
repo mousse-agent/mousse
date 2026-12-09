@@ -1560,13 +1560,103 @@ describe('a reply as it is written', () => {
     }
   })
 
-  it('a step after its words makes them the status beside the dots: the bubble goes until the reply after it', async () => {
+  // What can come after the reply's first words, before the turn's next words or its message. None of it takes the words
+  // back to the dots: they stay until the next reply of the turn takes their place, or its message does.
+  const afterWords: Array<[string, () => Promise<void>]> = [
+    ['a tool call', () => add({ id: 't1', role: 'assistant', kind: 'tool_call', content: '', timestamp: AT })],
+    ['the status line the service makes of those words', async () => {
+      await add({ id: 't1', role: 'assistant', kind: 'mcp_tool_call', content: '', timestamp: AT })
+      await act(async () => fake.emit.activity('inbox', { icon: 'web', text: 'reading a page', live: true }, 'act_c1', 'It needs a change in Mousse. This PC would'))
+    }],
+    // The owner writes again while the reply is written: their message reaches the turn as a steer, never as a message
+    // of its home thread; the runtime cuts the words mid-word, and the turn goes on with a step.
+    ['the owner’s next message cutting them mid-word, then a step', async () => {
+      await act(async () => fake.emit.message('inbox', message(2, { id: 'o2', author: 'owner', text: 'Worth a research thread?' })))
+      await write('It needs a change in Mousse.\n\nThis PC would car', { streaming: false })
+      await add({ id: 't1', role: 'assistant', kind: 'build_tool_call', content: '', timestamp: AT })
+    }]
+  ]
+  it.each(afterWords)('once its words show, they stay through %s: never the dots again; the next reply takes their place, and its message posts whole', async (_what, after) => {
+    await openWriting()
+    await write('It needs a change in Mousse.\n\nThis PC would ')
+    const words = live()?.textContent
+    expect(words).toContain('It needs a change in Mousse.')
+    await after()
+    await frame()
+    expect(live()?.textContent).toContain('It needs a change in Mousse.')
+    expect(transcript().querySelector('.bot-typing')).toBeNull()
+    expect(transcript().querySelector('[aria-label="Inbox helper is typing"]')).toBeNull()
+    // The turn's next reply takes the place of the words before it.
+    await write('It is possible. I started a research thread.\n\n', { id: 'r2' })
+    expect(live()?.textContent).toBe('It is possible. I started a research thread.')
+    expect(transcript().querySelector('.bot-typing')).toBeNull()
+    // Its message posted: it shows whole, once, and the words before it are gone.
+    await act(async () => fake.emit.message('inbox', message(3, { text: 'It is possible. I started a research thread, and I will tell you what it finds.', activationId: 'act_c1' })))
+    expect(live()).toBeNull()
+    expect(transcript().querySelector('.bot-typing')).toBeNull()
+    expect(transcript().textContent).toContain('It is possible. I started a research thread, and I will tell you what it finds.')
+    expect(transcript().textContent).not.toContain('It needs a change in Mousse.')
+    expect(stopped()).toBeNull()
+  })
+
+  it('a reply to another bot keeps its words through a step too', async () => {
+    await openWriting({ ...writer, chat: { activationId: 'act_notice', fromBot: true, threadId: 'notices1' } })
+    await writeBotMessageReply('Asking the other bot first.\n\n')
+    await act(async () => fake.emit.reply({ botId: 'inbox', botMessageActivationId: 'act_notice', messageId: 'notice-step', role: 'assistant', kind: 'tool_call', text: '', added: true, timestamp: AT }))
+    await frame()
+    expect(live()?.textContent).toBe('Asking the other bot first.')
+    expect(transcript().querySelector('.bot-typing')).toBeNull()
+  })
+
+  // The turn's next message after a step, as it is written. Only the silent marker, whole, says the turn ends with
+  // nothing to post; its first characters, an empty message and a reply that starts with "[" never take the words away.
+  const before = '2026-11-07T08:59:58.000Z'
+  const afterStep: Array<[string, Array<{ content: string; timestamp?: string }>, string | null]> = [
+    ['the silent marker, whole', [{ content: '[' }, { content: '[SIL' }, { content: '[SILENT]' }], null],
+    ['the silent marker on its own line after a few words', [{ content: 'Nothing to add.\n\n[SILENT]' }], null],
+    ['the first characters of the marker', [{ content: '[SIL' }], 'Let me check the prices.'],
+    ['an empty message', [{ content: '' }], 'Let me check the prices.'],
+    ['a reply that starts with "["', [{ content: '[' }, { content: '[Docs](https://example.com/docs) have the prices.\n\n' }], 'Docs have the prices.'],
+    ['a late update of an earlier turn’s silent marker', [{ content: '[SILENT]', timestamp: before }], 'Let me check the prices.']
+  ]
+  it.each(afterStep)('after a step, words already shown go only when the turn’s next message is the silent marker: %s', async (_what, next, shown) => {
     await openWriting()
     await write('Let me check the prices.\n\n')
-    expect(live()?.textContent).toBe('Let me check the prices.')
     await add({ id: 't1', role: 'assistant', kind: 'tool_call', content: '', timestamp: AT })
-    expect(live()).toBeNull()
-    expect(transcript().querySelector('.bot-typing')).not.toBeNull()
+    for (const update of next) await write(update.content, { id: 'r2', timestamp: update.timestamp ?? AT })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1000)) })
+    if (shown === null) expect(live()).toBeNull()
+    else expect(live()?.textContent).toBe(shown)
+  })
+
+  it.each([
+    ['the silent marker, whole', '[SILENT]', null],
+    ['the first characters of the marker', '[SIL', 'Asking the other bot first.']
+  ])('a reply to another bot: after a step, its words go only when its next message is %s', async (_what, content, shown) => {
+    await openWriting({ ...writer, chat: { activationId: 'act_notice', fromBot: true, threadId: 'notices1' } })
+    await writeBotMessageReply('Asking the other bot first.\n\n')
+    await act(async () => fake.emit.reply({ botId: 'inbox', botMessageActivationId: 'act_notice', messageId: 'notice-step', role: 'assistant', kind: 'tool_call', text: '', added: true, timestamp: AT }))
+    await act(async () => fake.emit.reply({ botId: 'inbox', botMessageActivationId: 'act_notice', messageId: 'notice-silent', role: 'assistant', text: content, added: true, timestamp: AT }))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1000)) })
+    if (shown === null) expect(live()).toBeNull()
+    else expect(live()?.textContent).toBe(shown)
+  })
+
+  it('as the next reply of the turn begins, the words before it stay until its first whole word: no dots between', async () => {
+    act(() => setAnimationSpeed('normal'))
+    await openWriting()
+    await write('Checking what is on the machine.\n\n')
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, FLOW_CATCH_UP_MS + 200)) })
+    expect(live()?.textContent).toBe('Checking what is on the machine.')
+    await add({ id: 't1', role: 'assistant', kind: 'tool_call', content: '', timestamp: AT })
+    // Its first word is not whole yet.
+    await write('LibreOffice', { id: 'r2' })
+    expect(transcript().querySelector('.bot-typing')).toBeNull()
+    expect(live()?.textContent).toBe('Checking what is on the machine.')
+    await write('LibreOffice is here.\n\n', { id: 'r2' })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, FLOW_CATCH_UP_MS + 200)) })
+    expect(live()?.textContent).toBe('LibreOffice is here.')
+    expect(transcript().querySelector('.bot-typing')).toBeNull()
   })
 
   it('never shows an applet’s source or the runtime’s placeholder, and draws nothing for words that finish no block', async () => {
@@ -1660,6 +1750,43 @@ describe('a reply as it is written', () => {
     // A message of that turn that still comes takes its place.
     await act(async () => fake.emit.message('inbox', message(2, { at: new Date(Date.now() + 1000).toISOString(), text: 'Late reply.', activationId: 'act_c1' })))
     expect(stopped()).toBeNull()
+  })
+
+  describe('a chat turn that handed the request to work', () => {
+    const lagging = { id: 'act_w1', title: 'Find why the PC is lagging', status: 'running' as const, startedAt: AT, forOwner: true as const }
+    const bubbles = () => [...transcript().querySelectorAll<HTMLElement>('article.bot-turn')]
+    const typing = () => transcript().querySelector('[role="status"][aria-label="Inbox helper is typing"]')
+    const working = () => transcript().querySelector('[role="status"][aria-label="Inbox helper: Working on Find why the PC is lagging"]')
+
+    it('shows the work’s bubble alone while the turn finishes; its reply, once written, sits above the work', async () => {
+      await openWriting({ ...writer, work: [{ ...lagging, from: 'act_c1' }] })
+      expect(working()).not.toBeNull()
+      expect(typing()).toBeNull()
+      expect(bubbles()).toHaveLength(1)
+      // The turn writes its reply: its words show above the work's bubble.
+      await write('I’m checking now. I’ll give you the full breakdown.\n\n')
+      expect(bubbles()).toHaveLength(2)
+      expect(bubbles()[0]!.textContent).toContain('I’m checking now.')
+      expect(bubbles()[1]!.querySelector('[role="status"]')?.getAttribute('aria-label')).toBe('Inbox helper: Working on Find why the PC is lagging')
+      expect(typing()).toBeNull()
+      // Its message posted and the turn ended: the reply, then the work's bubble.
+      await act(async () => fake.emit.message('inbox', message(2, { text: 'I’m checking now. I’ll give you the full breakdown.', activationId: 'act_c1' })))
+      fake.bots = [{ ...writer, chat: undefined, work: [{ ...lagging, from: 'act_c1' }] }]
+      await act(async () => { await useBotsStore.getState().refresh() })
+      expect(live()).toBeNull()
+      expect(bubbles()).toHaveLength(1)
+      expect(working()).not.toBeNull()
+    })
+
+    it.each([
+      ['an earlier turn of the owner’s', { from: 'act_c0' }],
+      ['a service that does not say which turn started it', {}]
+    ])('still types beside work that %s started: that is another request', async (_what, from) => {
+      await openWriting({ ...writer, work: [{ ...lagging, ...from }] })
+      expect(typing()).not.toBeNull()
+      expect(working()).not.toBeNull()
+      expect(bubbles()).toHaveLength(2)
+    })
   })
 })
 

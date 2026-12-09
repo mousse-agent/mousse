@@ -72,6 +72,7 @@
         "tests/gitBranchActions.test.ts",
         "tests/gitSyncLogic.test.ts",
         "tests/lightTextContrast.test.ts",
+        "tests/monitors/backgroundWorkRow.test.ts",
         "tests/movedShortcuts.test.ts",
         "tests/platformMarkdownEditor.test.ts",
         "tests/primaryButtonStyles.test.ts",
@@ -110,6 +111,11 @@
       "name": "the Storage page fixture is bundled at run time, so the import graph cannot see it",
       "when": ["tests/fixtures/storage-settings/**", "src/shared/storage*.ts"],
       "run": ["tests/renderer/storage-settings-electron.test.ts", "tests/renderer/storageSettings.test.ts"]
+    },
+    {
+      "name": "the in-app browser preload and its fixture are bundled at run time, so the import graph cannot see them",
+      "when": ["tests/fixtures/browser-passkeys/**", "src/preload/browserGuest.ts", "src/shared/browser/passkeyCapabilities.ts", "src/main/browser/browserGuestPreload.ts"],
+      "run": ["tests/browser-passkeys-electron.test.ts"]
     },
     {
       "name": "protocol test vectors are read from disk",

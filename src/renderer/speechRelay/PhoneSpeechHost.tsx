@@ -3,8 +3,10 @@ import type { LocalSttModelId } from '../../shared/dictation'
 import type { LocalTtsModelId } from '../../shared/readAloud'
 import { useDictationStore } from '../dictation/dictationStore'
 import { transcribeRecording } from '../dictation/transcribe'
+import { useComputersStore } from '../lib/computers'
 import { synthesizeWithLocalModel } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
+import { remoteSpeechCall, transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { currentSpeechPreferences, useSpeechPreferences, voiceFor } from '../speech/speechPreferences'
 import { useAppStore } from '../stores/appStore'
 import type { PhoneSpeechDeps } from './phoneSpeechJobs'
@@ -52,7 +54,13 @@ const windowDeps: PhoneSpeechDeps = {
     return transcribeRecording(...args)
   },
   synthesizeLocal: synthesizeWithLocalModel,
-  synthesizeProvider: (request) => window.mousse.readAloud.synthesizeWithProvider(request)
+  synthesizeProvider: (request) => window.mousse.readAloud.synthesizeWithProvider(request),
+  // A phone uses the computer this window runs speech on ("Run on"), as this window does.
+  route: {
+    call: (node, method, params, options) => remoteSpeechCall(node, method, params, options),
+    transcribe: (node, recording, options) => transcribeOnRemoteComputer(node, recording, options),
+    name: (node) => useComputersStore.getState().byNode[node]?.name ?? 'the computer chosen to run speech'
+  }
 }
 
 const request: SpeechHostRequest = (method, params) => window.mousse.platformRequest.request(method, params ?? {})

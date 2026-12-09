@@ -16,7 +16,8 @@ export interface GuestDebuggerHandle {
 }
 
 export type GuestDestroyedListener = () => void
-export type GuestNavigatedListener = (url: string) => void
+/** `inPage`: a same-document navigation (a hash or history change); the document and its elements stay. */
+export type GuestNavigatedListener = (url: string, inPage?: boolean) => void
 
 export interface GuestKeyboardFocusScope {
   focus(): Promise<void>

@@ -18,3 +18,13 @@ export function useMainAreaAvailable(): boolean {
   return useAppStore((s) => s.sidebarMode !== 'chats' || (s.scheduledOpen && inboxThread) ||
     (s.mainView === 'subagent' && botThread !== null))
 }
+
+/**
+ * Whether the open thread's conversation is on screen: outside Chats, as a run shown by Automations, or as a bot's
+ * thread in its chat pane. In Chats otherwise (a bot's or a chat's own pane) `activeThreadId` still names the thread
+ * last opened, which is not shown.
+ */
+export function openThreadShown(): boolean {
+  const app = useAppStore.getState()
+  return app.sidebarMode !== 'chats' || (app.scheduledOpen && inboxShowsThread(useInboxStore.getState())) || botThreadShownNow()
+}

@@ -136,6 +136,14 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/renderer/index.html']
   },
   {
+    label: 'Images in pull requests (GitHub image proxy)',
+    kind: 'contacted',
+    hosts: ['camo.githubusercontent.com'],
+    when: 'When the pull request panel shows a description or comment with an image from outside GitHub: the panel loads GitHub\'s proxy copy of it instead of the outside server.',
+    sends: 'a request for the image, as GitHub\'s own page makes.',
+    sources: ['src/shared/pullRequestText.ts', 'src/renderer/components/PullRequestMarkdown.tsx']
+  },
+  {
     label: 'Searches from the browser panel (Google)',
     kind: 'contacted',
     hosts: ['www.google.com'],

@@ -121,6 +121,9 @@ export interface BridgeRemoteParams {
     threadId: string
     itemId: string
   }
+  'quickActions.list': {
+    threadId: string
+  }
   'composer.options': {
     threadId?: string
     /** A new chat's project there (its id there): its skills are offered too. Ignored with `threadId`. */

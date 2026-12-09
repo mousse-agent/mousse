@@ -2,6 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { stubImageWorker, wholePng } from './imageWorkerStub'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -91,13 +92,9 @@ async function remoteThread(): Promise<void> {
   useAppStore.setState({ threads: [{ id: 'thread-a', name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0, node: 'node-mac' }] as never })
 }
 
-/** A PNG of `width` × `height` as far as its header goes: what the composer reads of it before sending it as it is. */
+/** A whole PNG of `width` × `height`, which the composer checks before sending it as it is. */
 function png(name: string, width = 32, height = 32): File {
-  const bytes = new Uint8Array(64)
-  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])
-  new DataView(bytes.buffer).setUint32(16, width)
-  new DataView(bytes.buffer).setUint32(20, height)
-  return new File([bytes], name, { type: 'image/png' })
+  return new File([wholePng(width, height)], name, { type: 'image/png' })
 }
 
 const sendButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')
@@ -105,6 +102,7 @@ const sendButton = () => host.querySelector<HTMLButtonElement>('button[aria-labe
 const chipNames = () => [...host.querySelectorAll('.composer-attachments [title]')].map((node) => node.textContent?.trim()).filter(Boolean)
 
 beforeEach(async () => {
+  stubImageWorker()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() }))
   orchestrator = {

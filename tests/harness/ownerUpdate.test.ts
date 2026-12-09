@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -107,6 +107,78 @@ describe('owner update command', () => {
     const resolved = ownerUpdateLaunch('npm install -g @openai/codex@latest', { path: join(dir, 'codex.cmd') }, noPath, 'win32')
     expect(resolved?.launch).toEqual({ path: cli, command: join(dir, 'node.exe'), args: [cli] })
     expect(resolved?.args).toEqual(['install', '-g', '@openai/codex@latest'])
+  })
+
+  describe.skipIf(process.platform === 'win32')('npm of the global prefix the CLI is installed under (fnm, nvm, Homebrew Node)', () => {
+    /** A global prefix with its own `bin/node` (a launcher of this Node) and npm, and Codex's nested vendor binary. */
+    function prefixWithNpm(withNode = true) {
+      // Real path: a linked binary is read through its link (macOS's /var is /private/var).
+      const prefix = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-npm-prefix-')))
+      dirs.push(prefix)
+      mkdirSync(join(prefix, 'bin'))
+      const node = join(prefix, 'bin', 'node')
+      if (withNode) symlinkSync(process.execPath, node)
+      const cli = join(prefix, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')
+      mkdirSync(join(cli, '..'), { recursive: true })
+      writeFileSync(cli, `require('node:fs').writeFileSync(process.env.MARKER, JSON.stringify({ args: process.argv.slice(2), prefix: process.env.npm_config_prefix, path: process.env.PATH }))\n`)
+      const pkg = join(prefix, 'lib', 'node_modules', '@openai', 'codex')
+      const vendor = join(pkg, 'node_modules', '@openai', 'codex-linux-x64', 'vendor', 'x86_64-unknown-linux-musl', 'codex', 'codex')
+      mkdirSync(join(vendor, '..'), { recursive: true })
+      writeFileSync(vendor, '')
+      chmodSync(vendor, 0o755)
+      mkdirSync(join(pkg, 'bin'))
+      writeFileSync(join(pkg, 'bin', 'codex.js'), '')
+      chmodSync(join(pkg, 'bin', 'codex.js'), 0o755)
+      symlinkSync('../lib/node_modules/@openai/codex/bin/codex.js', join(prefix, 'bin', 'codex'))
+      return { prefix, node, cli, vendor, linked: join(prefix, 'bin', 'codex') }
+    }
+    /** Another Node's npm, first on PATH. */
+    function otherNpm() {
+      const bin = mkdtempSync(join(tmpdir(), 'mousse-other-npm-'))
+      dirs.push(bin)
+      writeFileSync(join(bin, 'npm'), '#!/bin/sh\nexit 9\n')
+      chmodSync(join(bin, 'npm'), 0o755)
+      return { env: { PATH: bin }, searchPath: [] }
+    }
+
+    it('runs the prefix\'s own npm with its own Node for a nested binary and a linked one, over another npm on PATH', () => {
+      const { prefix, node, cli, vendor, linked } = prefixWithNpm()
+      for (const path of [vendor, linked]) {
+        const resolved = ownerUpdateLaunch('npm install -g @openai/codex@latest', { path }, otherNpm(), 'linux')
+        expect(resolved).toEqual({ launch: { path: cli, command: node, args: [cli] }, args: ['install', '-g', '@openai/codex@latest'], prefix })
+      }
+    })
+
+    it('falls back to npm on PATH when the prefix has no Node of its own', () => {
+      const { vendor } = prefixWithNpm(false)
+      const env = otherNpm()
+      expect(ownerUpdateLaunch('npm install -g @openai/codex@latest', { path: vendor }, env, 'linux')?.launch.command).toBe(join(env.env.PATH, 'npm'))
+    })
+
+    it('updates that prefix, with its Node first on PATH for the scripts npm runs', async () => {
+      const { prefix, vendor } = prefixWithNpm()
+      const marker = join(prefix, 'ran.json')
+      const env: InstanceEnv = { env: { PATH: otherNpm().env.PATH, MARKER: marker, NPM_CONFIG_PREFIX: '/elsewhere' } as Record<string, string>, searchPath: ['/login/bin'] }
+      await runOwnerUpdate({ command: 'npm install -g @openai/codex@latest', binary: { path: vendor, version: '0.1.0' }, env, signal: new AbortController().signal, onProgress: () => {} })
+      const ran = JSON.parse(readFileSync(marker, 'utf8'))
+      expect(ran.args).toEqual(['install', '-g', '@openai/codex@latest'])
+      expect(ran.prefix).toBe(prefix)
+      expect(ran.path.split(':')[0]).toBe(join(prefix, 'bin'))
+      expect(ran.path.split(':')).toContain('/login/bin')
+    })
+  })
+
+  it('a command runs with the login-shell folders after the inherited PATH', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owner-update-'))
+    dirs.push(dir)
+    const marker = join(dir, 'path.txt')
+    const script = join(dir, 'update.js')
+    writeFileSync(script, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, process.env.PATH)`)
+    const env: InstanceEnv = { env: { PATH: '/inherited' }, searchPath: ['/login/bin'] } as unknown as InstanceEnv
+    await runOwnerUpdate({ command: `node ${script}`, binary: { path: process.execPath, version: '1.0.0' }, env, signal: new AbortController().signal, onProgress: () => {} })
+    const path = readFileSync(marker, 'utf8').split(process.platform === 'win32' ? ';' : ':')
+    expect(path[0]).toBe('/inherited')
+    expect(path).toContain('/login/bin')
   })
 
   it('names the file a running program keeps WinGet from replacing, instead of the end of its output', async () => {

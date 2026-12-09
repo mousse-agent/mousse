@@ -6,6 +6,7 @@ import { classifyCuaCall, guardedInput, guardedOutput, guardedTitle, isGuardedCa
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { LlmModelOption } from '../../../shared/settings'
 import type { ChatImageAttachment } from '../../../shared/types'
+import { prepareSteerImages, sendWithPreparedImages, type PrepareImages } from '../steerImages'
 import { providerTaskCommand, type ProviderBackgroundTask } from '../../../shared/backgroundWork'
 import { IMAGE_MAX_DATA_CHARS } from '../../../shared/imageLimits'
 import type { UserQuestionService } from '../../orchestrator/UserQuestionService'
@@ -439,8 +440,7 @@ function acpImageBlock(image: ChatImageAttachment): { type: 'image'; data: strin
 }
 
 /** The image blocks of steers. An image an agent is not sent is left out with a warning: the text still goes in now. */
-function steerImageBlocks(steers: readonly DrainedSteer[]): Array<{ type: 'image'; data: string; mimeType: string }> {
-  const images = steers.flatMap((steer) => steer.images ?? [])
+function steerImageBlocks(images: readonly ChatImageAttachment[]): Array<{ type: 'image'; data: string; mimeType: string }> {
   const blocks = images.flatMap((image) => acpImageBlock(image) ?? [])
   if (blocks.length < images.length) console.warn('[acp] a steer image the agent is not sent was left out', { left: images.length - blocks.length })
   return blocks
@@ -652,6 +652,8 @@ export interface AcpChatInput {
    * one of those deliveries. A drain is taken (`steerTaken`, then `onSteer` with its token) only once the prompt that
    * carries it reached the agent, and handed back (`returnSteer`) when that never happens.
    */
+  /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
+  prepareImages?: PrepareImages
   drainSteerEntry?: (opts?: { expect?: Array<'cut' | 'native' | 'hold'> }) => { text: string; token: string; images?: ChatImageAttachment[] } | undefined
   /** The hold (`TurnControl.peekSteer`): what a drain now would do, without taking anything. */
   peekSteer?: () => { delivery: 'cut' | 'native' | 'hold' } | undefined
@@ -2290,8 +2292,8 @@ export class AcpSessions {
        */
       const sendNative = (): void => {
         const steers = pendingSteers.splice(0)
-        const reply = turnProcess.connection.agent.request(methods.agent.session.prompt, { sessionId: turnProcess.sessionId!,
-          prompt: [{ type: 'text' as const, text: steers.map((entry) => entry.text).join('\n') }, ...steerImageBlocks(steers)] })
+        const reply = sendWithPreparedImages(input.prepareImages, steers.flatMap((entry) => entry.images ?? []), (images) => turnProcess.connection.agent.request(methods.agent.session.prompt, { sessionId: turnProcess.sessionId!,
+          prompt: [{ type: 'text' as const, text: steers.map((entry) => entry.text).join('\n') }, ...steerImageBlocks(images)] }))
         const sent = { reply, steers }
         riding = sent
         // A stop's cancel ends both prompts: it waits for the second one too.
@@ -2401,7 +2403,7 @@ export class AcpSessions {
             carried.push(...steers)
             blocks = [steers.map((entry) => entry.text).join('\n')]
             commandTurn = false
-            attachments = steerImageBlocks(steers)
+            attachments = steerImageBlocks(await prepareSteerImages(input.prepareImages, steers.flatMap((entry) => entry.images ?? [])))
             appendTextSeparator()
           } else {
             runPromptLoop = false
@@ -2424,7 +2426,7 @@ export class AcpSessions {
             if (commandTurn) blocks = [blocks[0], blocks[1] ? `${blocks[1]}\n\n${guidance}` : guidance]
             else blocks = [`${blocks[0]}\n\n${guidance}`]
             // The steers' images join the prompt they ride in.
-            attachments = [...attachments, ...steerImageBlocks(steers)]
+            attachments = [...attachments, ...steerImageBlocks(await prepareSteerImages(input.prepareImages, steers.flatMap((entry) => entry.images ?? [])))]
           }
           prompting = true
           // A boundary the previous prompt's end reported is over.
@@ -2525,7 +2527,7 @@ export class AcpSessions {
         carried.push(...steers)
         blocks = [steers.map((entry) => entry.text).join('\n')]
         commandTurn = false
-        attachments = steerImageBlocks(steers)
+        attachments = steerImageBlocks(await prepareSteerImages(input.prepareImages, steers.flatMap((entry) => entry.images ?? [])))
         appendTextSeparator()
       }
       for (const sub of launchedSubagents.values()) {

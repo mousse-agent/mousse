@@ -9,6 +9,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
+import { SPOKEN_REPLY_PREAMBLE } from '../../src/mms/run/spokenReply'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
@@ -46,7 +47,6 @@ describe('bots.chat.send', () => {
     registerPersonalBotMethods(domains, () => f.bots.service)
     const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set() } } as unknown as HandlerContext
     const text = 'What came in today?'
-    const spokenPreamble = /brief and easy to read aloud/
 
     const sendChat = async (clientRequestId: string, spoken?: true) => {
       const { message } = await domains.dispatch(context, 'bots.chat.send', {
@@ -58,11 +58,11 @@ describe('bots.chat.send', () => {
     }
     const spoken = await sendChat('voice', true)
     expect(spoken.prepared.prompt).toBe(text)
-    expect(spoken.prepared.preamble).toMatch(spokenPreamble)
+    expect(spoken.prepared.preamble).toContain(SPOKEN_REPLY_PREAMBLE)
     await finish(f, spoken.payload, 'completed', { text: 'Two invoices.' })
 
     const typed = await sendChat('typed')
-    expect(typed.prepared.preamble).not.toMatch(spokenPreamble)
+    expect(typed.prepared.preamble ?? '').not.toContain(SPOKEN_REPLY_PREAMBLE)
     await finish(f, typed.payload, 'completed', { text: 'Two invoices.' })
 
     const stored = f.store.messages(botId, { limit: 100 }).filter((row) => row.author === 'owner')
@@ -312,6 +312,74 @@ describe('bots.chat.send answers once the message is saved', () => {
     expect(turns).toHaveLength(1)
     expect(turns[0]).toMatchObject({ status: 'running', trigger: { input: 'First' } })
     expect(chatOf(f, botId).filter((row) => row.author === 'owner').every((row) => row.activationId === turns[0]!.id)).toBe(true)
+  })
+
+  it('a spoken message that joins a typed turn before it starts asks for a reply read aloud; a typed one does not', async () => {
+    const held = holdStarts()
+    const first = await f.bots.service.chatAccept({ botId, text: 'First', clientRequestId: 'j1' })
+    await f.bots.service.chatAccept({ botId, text: 'Spoken extra', clientRequestId: 'j2', spoken: true })
+    held.release()
+    await flush()
+    const spoken = await start(f, first.message.activationId!)
+    expect(spoken.prepared.prompt).toContain('Spoken extra')
+    // The instruction rides in the turn's preamble, never in the message the bot (or its history) reads as the owner's.
+    expect(spoken.prepared.prompt).not.toContain(SPOKEN_REPLY_PREAMBLE)
+    expect(spoken.prepared.preamble).toContain(SPOKEN_REPLY_PREAMBLE)
+    await finish(f, spoken.payload, 'completed', { text: 'Done.' })
+
+    const heldAgain = holdStarts()
+    const second = await f.bots.service.chatAccept({ botId, text: 'Second', clientRequestId: 'j3' })
+    await f.bots.service.chatAccept({ botId, text: 'Typed extra', clientRequestId: 'j4' })
+    heldAgain.release()
+    await flush()
+    const typed = await start(f, second.message.activationId!)
+    expect(typed.prepared.prompt).toContain('Typed extra')
+    expect(typed.prepared.preamble ?? '').not.toContain(SPOKEN_REPLY_PREAMBLE)
+    await finish(f, typed.payload, 'completed', { text: 'Done.' })
+    expect(chatOf(f, botId).filter((row) => row.author === 'owner').map((row) => row.text)).toEqual(['First', 'Spoken extra', 'Second', 'Typed extra'])
+  })
+
+  it('a spoken message that joins a running typed turn is a spoken steer; a typed one is not', async () => {
+    const first = await f.bots.service.chatAccept({ botId, text: 'First', clientRequestId: 'r1' })
+    await flush()
+    const running = await start(f, first.message.activationId!)
+    const steer = running.prepared.steer!
+    steer.attached()
+    await f.bots.service.chatAccept({ botId, text: 'Typed extra', clientRequestId: 'r2' })
+    const typed = steer.take()
+    expect(typed?.text).toContain('Typed extra')
+    expect(typed?.spoken).toBeUndefined()
+    steer.accepted(typed!.token)
+    await f.bots.service.chatAccept({ botId, text: 'Spoken extra', clientRequestId: 'r3', spoken: true })
+    const spoken = steer.take()
+    expect(spoken?.text).toContain('Spoken extra')
+    expect(spoken?.text).not.toContain(SPOKEN_REPLY_PREAMBLE)
+    expect(spoken?.spoken).toBe(true)
+    steer.accepted(spoken!.token)
+    await finish(f, running.payload, 'completed', { text: 'Done.' })
+  })
+
+  it('a spoken message a running typed turn never read goes on as a continuation that asks for a reply read aloud; a typed one does not', async () => {
+    const run = async (id: string, extra: string, spoken?: true) => {
+      const first = await f.bots.service.chatAccept({ botId, text: 'First', clientRequestId: `${id}-1` })
+      await flush()
+      const activationId = first.message.activationId!
+      const running = await start(f, activationId)
+      running.prepared.steer!.attached()
+      await f.bots.service.chatAccept({ botId, text: extra, clientRequestId: `${id}-2`, ...(spoken ? { spoken } : {}) })
+      // Taken, then the reply ends before the model reads it.
+      expect(running.prepared.steer!.take()?.text).toContain(extra)
+      await finish(f, running.payload, 'completed', { text: 'Done.' })
+      expect(f.store.dispatch(activationId, 2)?.prompt.text).toContain(extra)
+      const next = await start(f, activationId, 2)
+      await finish(f, next.payload, 'completed', { text: 'Done.' })
+      return next.prepared
+    }
+    const spoken = await run('s', 'Spoken extra', true)
+    expect(spoken.preamble).toContain(SPOKEN_REPLY_PREAMBLE)
+    expect(spoken.prompt).not.toContain(SPOKEN_REPLY_PREAMBLE)
+    const typed = await run('t', 'Typed extra')
+    expect(typed.preamble ?? '').not.toContain(SPOKEN_REPLY_PREAMBLE)
   })
 
   it('a start that fails after the answer says so in the chat; the message is kept', async () => {

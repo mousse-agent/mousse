@@ -186,11 +186,13 @@ function unreachableText(state: ThreadChipState): string {
  * a listed one, and one that cannot be opened says why instead: deleted, or on a computer that is not connected or not
  * sharing.
  */
-export function ThreadChip({ threadId: linked, label, botId, sender }: {
+export function ThreadChip({ threadId: linked, label, botId, sender, modelIcon = false }: {
   threadId: string
   label?: ReactNode
   botId?: string
   sender?: { title?: string }
+  /** Lead with the thread's provider logo instead of the status-tinted link icon (a row that says the status in words). */
+  modelIcon?: boolean
 }) {
   // A link written on another computer names this computer's threads with this computer's node: read it by its id here.
   const computers = useComputers(parseQualifiedId(linked) !== undefined)
@@ -280,6 +282,8 @@ export function ThreadChip({ threadId: linked, label, botId, sender }: {
     >
       {sender ? <span className="thread-chip-icon">
         {thread ? <ThreadModelIcon thread={thread} fallback={<Bot size={12} aria-hidden />} /> : <Bot size={12} aria-hidden />}
+      </span> : modelIcon && thread ? <span className="thread-chip-icon">
+        <ThreadModelIcon thread={thread} fallback={<MessageSquare size={12} strokeWidth={2} aria-hidden="true" />} />
       </span> : <MessageSquare size={12} strokeWidth={2} aria-hidden="true" className="thread-chip-icon" />}
       <span className="thread-chip-title">{shown}</span>
     </a>

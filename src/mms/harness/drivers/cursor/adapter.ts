@@ -90,6 +90,7 @@ export class CursorAdapter implements ProviderAdapter {
       // Per drain, with its token (docs/design/steer-and-interruptions.md §2.6, §2.7): read only once the run that
       // carries it started, handed back otherwise.
       ...(ctl.drainSteerEntry ? { drainSteerEntry: (opts?: { expect?: Array<'cut' | 'native' | 'hold'> }) => ctl.drainSteerEntry!(opts) } : {}),
+      ...(host.prepareImages ? { prepareImages: host.prepareImages } : {}),
       // The hold: offered only for a turn on it.
       ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
       ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),

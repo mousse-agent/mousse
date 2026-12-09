@@ -2894,6 +2894,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const { version, actions } = ctx.mms.projects.getQuickActions(projectId)
       return { version, actions }
     }
+    // The actions a thread's side card shows here: the profile's actions for every project and its project group's.
+    case 'quickActions.list': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'profileId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const thread = ctx.mms.threads.getThread(threadId)
+      if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      return ctx.mms.projects.sideCardQuickActions(thread.projectId)
+    }
     case 'projects.setSettings': {
       const p = isObject(params) ? params : {}
       const projectId = asString(p.projectId, 'projectId', 256)
@@ -3746,15 +3755,16 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'orchestrator.steer': {
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId', 'text', 'runId', 'clientRequestId', 'source'])
+      rejectUnknownKeys(p, ['threadId', 'text', 'runId', 'clientRequestId', 'source', 'spoken'])
       const threadId = asString(p.threadId, 'threadId', 256)
       const text = asString(p.text, 'text')
       const runId = asOptionalString(p.runId, 256)
+      const spoken = asOptionalBoolean(p.spoken, 'spoken') === true
       // A person's steer, from a window or the CLI, brings an archived thread back first.
       if (isPerson(ctx.connection) || ctx.connection?.clientType === 'cli') await ctx.mms.orchestrator.unarchiveOnSend(threadId)
       if (runId) {
         const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
-        const response = runCommandResponse(await ctx.mms.orchestrator.steerRun(runId, text, clientRequestId, threadId, undefined, undefined, deviceLimit(ctx), turnSenderOf(ctx)), runId)
+        const response = runCommandResponse(await ctx.mms.orchestrator.steerRun(runId, text, clientRequestId, threadId, undefined, undefined, deviceLimit(ctx), turnSenderOf(ctx), spoken ? true : undefined), runId)
         noteSentFrom(ctx, threadId)
         showWrittenThread(ctx, threadId)
         return response
@@ -3765,6 +3775,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         source: admittedChatSource(ctx, asOptionalString(p.source, 64) ?? 'protocol-steer'),
         // Text that cannot join the running turn waits as a turn of its own, at no more than the device's limit.
         ...(limit ? { permissionMode: limit } : {}),
+        ...(spoken ? { spoken: true } : {}),
         ...turnSenderOf(ctx)
       })
       noteSentFrom(ctx, threadId)
@@ -4003,13 +4014,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const content = asString(p.content, 'content')
       const mode = asOptionalChatMode(p.mode, 'mode')
       const images = asOptionalChatImages(p.images, 'images')
+      const spoken = asOptionalBoolean(p.spoken, 'spoken') === true
       const source = admittedChatSource(ctx, asOptionalString(p.source, 64) ?? 'protocol')
       ctx.mms.orchestrator.assertQueueOpen(threadId)
       const limit = deviceLimit(ctx)
+      const prepared = await prepareChatInput(ctx, threadId, { content, mode, images }, p)
+      const input: OrchestratorSendInput = spoken
+        ? { ...(typeof prepared === 'string' ? { content: prepared } : prepared), spoken: true }
+        : prepared
       // A queued message from another computer carries that computer's limit: it runs later, at no more than that.
       const item = ctx.mms.orchestrator.enqueueForThread(
         threadId,
-        await prepareChatInput(ctx, threadId, { content, mode, images }, p),
+        input,
         { source, ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }
       )
       noteSentFrom(ctx, threadId)

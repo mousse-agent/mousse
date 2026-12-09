@@ -3,6 +3,8 @@
  * The island above a thread's composer while it waits on background work (issue #1605): what it shows, what its list
  * holds and what each Stop stops. The data is what the daemon pushes (`thread.backgroundWork`) plus the thread's running subagents.
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,6 +14,9 @@ import { PROVIDER_BACKGROUND_ID, backgroundCounts, backgroundHeadline, type Back
 import type { SubagentSummary } from '../../src/shared/subagents'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { openSubagentThread } from '../../src/renderer/lib/sideThreadActions'
+import { PausedRunNotice } from '../../src/renderer/chat/components/PausedRunNotice'
+import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource, type ComposerNoticeProps } from '../../src/renderer/components/ComposerNotice'
+import type { TurnState } from '../../src/shared/types'
 
 vi.mock('../../src/renderer/lib/sideThreadActions', () => ({ openSubagentThread: vi.fn(async () => undefined) }))
 
@@ -441,6 +446,126 @@ describe('the island', () => {
     act(() => { elsewhere.dispatchEvent(pointer('pointerdown')) })
     expect(document.activeElement).toBe(elsewhere)
     elsewhere.remove()
+  })
+})
+
+describe('the island carries the notice of its paused subagents', () => {
+  let host: HTMLDivElement
+  let root: Root
+  // t1 ── a (working), t1 ── b (paused), t1 ── c (working) ── g, h, i (paused); x is a thread of its own.
+  const sub = (id: string, parentThreadId: string) => ({ id, lineage: { parentThreadId, rootThreadId: 't1', relationship: 'subagent' } })
+  const threads = [{ id: 't1' }, sub('a', 't1'), sub('b', 't1'), sub('c', 't1'), sub('g', 'c'), sub('h', 'c'), sub('i', 'c'), { id: 'x' }]
+  const reset = new Date(Date.now() + 2 * 3_600_000).toISOString()
+  const pausedTurn = (threadId: string, estimated = false): TurnState => ({
+    threadId, turnId: `run:${threadId}`, phase: 'paused', updatedAt: new Date().toISOString(),
+    pause: { runId: `run:${threadId}`, until: reset, estimated, autoResume: true, provider: 'claude', limitKind: 'five_hour' }
+  })
+  const setPaused = (...ids: string[]) => act(() => { useAppStore.setState({ threads: threads as never, turnStates: Object.fromEntries(ids.map((id) => [id, pausedTurn(id)])) }) })
+  const client = { resumeNow: vi.fn(async () => undefined), cancel: vi.fn(async () => undefined) }
+  const subs = [subagent('a', 'working'), subagent('b', 'paused'), { ...subagent('c', 'waiting'), waitingOn: [] }]
+  const show = async (withIsland: boolean, other?: ComposerNoticeProps) => {
+    await act(async () => root.render(createElement(ComposerNoticeProvider, null,
+      createElement(PausedRunNotice, { threadId: 't1', client }),
+      other ? createElement(ComposerNoticeSource, { notice: other }) : null,
+      withIsland ? createElement(BackgroundWorkRow, { threadId: 't1', subagents: subs, work: undefined, onStopAll: () => undefined }) : null,
+      createElement(ComposerNoticeSlot)
+    )))
+  }
+  const rows = () => [...host.querySelectorAll('.composer-notice')].map((row) => row.textContent)
+  const bar = () => host.querySelector<HTMLButtonElement>('.bgi-bar')!
+  const tryNow = () => host.querySelector<HTMLButtonElement>('.bgi-notice-btn')!
+
+  beforeEach(() => {
+    client.resumeNow.mockClear()
+    ;(window as unknown as { mousse: unknown }).mousse = {
+      orchestrator: { abort: vi.fn() },
+      threads: { stopBackground: vi.fn() },
+      subagents: { list: async () => [], onUpdated: () => () => undefined }
+    }
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+  })
+
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+    useAppStore.setState({ threads: [], turnStates: {} })
+  })
+
+  it('says it on the pill, in its colour, with Try now, and not on a row of its own', async () => {
+    setPaused('b')
+    await show(true)
+    expect(rows()).toEqual([])
+    expect(host.querySelector<HTMLElement>('.bgi')!.dataset.notice).toBe('warning')
+    expect(bar().getAttribute('aria-label')).toMatch(/^Sub b: Hit a usage limit · resumes \S+.*Show details$/)
+    expect(bar().textContent).toMatch(/^Sub bHit a usage limit · resumes /)
+    expect(tryNow().textContent).toBe('Try now')
+
+    act(() => { tryNow().click() })
+    await act(async () => { await Promise.resolve() })
+    expect(client.resumeNow).toHaveBeenCalledWith('run:b', 'b')
+    expect(tryNow().textContent).toBe('Resuming…')
+    expect(tryNow().getAttribute('aria-busy')).toBe('true')
+    expect(bar().textContent).toContain('Hit a usage limit · resuming…')
+
+    // The list says it on the paused subagent's line too.
+    act(() => { bar().click() })
+    const line = [...host.querySelectorAll('li')].find((li) => li.querySelector('.bgi-line-title')?.textContent === 'Sub b')!
+    expect(line.querySelector('.bgi-line-note')!.textContent).toBe('Hit a usage limit · resuming…')
+
+    // The subagent continues: the pill is as before.
+    setPaused()
+    expect(host.querySelector<HTMLElement>('.bgi')!.dataset.notice).toBeUndefined()
+    expect(rows()).toEqual([])
+  })
+
+  it('names how many when several are paused, one of them deeper down, and Try now resumes each', async () => {
+    setPaused('b', 'g', 'x')
+    await show(true)
+    expect(rows()).toEqual([])
+    expect(bar().textContent).toMatch(/^2 subagentsHit a usage limit · resumes /)
+    expect(tryNow().title).toBe('Resume the paused subagents now')
+    act(() => { tryNow().click() })
+    await act(async () => { await Promise.resolve() })
+    expect(client.resumeNow.mock.calls.map((call) => call[1]).sort()).toEqual(['b', 'g'])
+  })
+
+  it('sits above the notice row in the chat, so it never covers one (the layout is checked in island-notice-electron)', () => {
+    const chat = readFileSync(resolve('src/renderer/components/OrchestratorChat.tsx'), 'utf8')
+    expect(chat.indexOf('<BackgroundWorkRow ')).toBeGreaterThan(0)
+    expect(chat.indexOf('<BackgroundWorkRow ')).toBeLessThan(chat.indexOf('<ComposerNoticeSlot />'))
+  })
+
+  it('keeps the notice when one of several paused below the same subagent continues and the words stay the same', async () => {
+    const setEstimated = (...ids: string[]) => act(() => { useAppStore.setState({ threads: threads as never, turnStates: Object.fromEntries(ids.map((id) => [id, pausedTurn(id, true)])) }) })
+    setEstimated('g', 'h', 'i')
+    await show(true)
+    expect(bar().textContent).toBe('Sub cHit a usage limit · reset time unknown')
+    setEstimated('h', 'i')
+    expect(bar().textContent).toBe('Sub cHit a usage limit · reset time unknown')
+    expect(tryNow()).not.toBeNull()
+    expect(rows()).toEqual([])
+  })
+
+  it('shows why Try now failed in the tooltip, as the line may be cut', async () => {
+    client.resumeNow.mockRejectedValueOnce(new Error('offline'))
+    setPaused('b')
+    await show(true)
+    act(() => { tryNow().click() })
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    expect(host.querySelector<HTMLElement>('.bgi')!.dataset.notice).toBe('error')
+    const text = host.querySelector('.bgi-notice-text')!.textContent!
+    expect(bar().title.startsWith(`${text}. Hit a usage limit`)).toBe(true)
+  })
+
+  it('keeps every other notice on its row, and the row comes back when no island shows', async () => {
+    setPaused('b')
+    await show(true, { tone: 'error', title: 'Could not send the message' })
+    expect(rows()).toEqual(['Could not send the message'])
+    await show(false)
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]).toMatch(/^Subagent hit a usage limit · resumes .*Try now$/)
   })
 })
 

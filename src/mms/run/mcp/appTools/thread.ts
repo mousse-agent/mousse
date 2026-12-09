@@ -119,7 +119,46 @@ export const BOT_JOB_NEXT = 'This job is in your ledger: you are told here in yo
  * hiding one is a subagent.
  */
 const HIDDEN_SHOWN_NOTE = ' hidden is for a personal bot\'s thread, so it shows all the same: for a private helper of your own, start a subagent (thread_create kind "subagent").'
+/**
+ * What an agent's older call (no `kind`) that asked for `notify` in its own project is told: the thread is still
+ * created for compatibility, and the note points it to `kind: "subagent"`.
+ */
+const SAME_PROJECT_NOTIFY_NOTE = ' For work in your own project that reports back to you, start a subagent (thread_create kind "subagent") instead of an independent thread.'
 const AGENT_HIDDEN_NOTE = 'It is out of the person\'s sidebar: the side panel of your thread lists it, and so does All in the sidebar; it notifies them like any thread when it needs them, and shows in the sidebar once they write in it. thread_update with hidden: false shows it there.'
+
+/** Whether a local `thread_create` targets the caller's own project (both in the same project, or both in No project). */
+function isSameLocalProject(caller: Thread | undefined, projectId: string | null): boolean {
+  if (!caller) return false
+  const target = typeof projectId === 'string' ? projectId.trim() : null
+  return (caller.projectId ?? null) === target
+}
+
+/**
+ * Whether a remote `thread_create` (`computer`) targets the caller's own repository / No project (what `kind: "subagent"`
+ * with `computer` already runs in). An explicit remote `projectId` string is left alone because it can name another
+ * project there or pick among checkouts.
+ */
+function isSameRemoteProject(caller: Thread | undefined, args: Record<string, unknown>): boolean {
+  if (args.projectId === undefined && args.fromProjectId === undefined) return true
+  if (!caller) return false
+  const callerProject = caller.projectId ?? null
+  if (args.projectId === null) return callerProject === null
+  if (args.projectId === undefined && typeof args.fromProjectId === 'string') return callerProject === args.fromProjectId.trim()
+  return false
+}
+
+function sameProjectNotifyRefusal(options: { remote?: boolean; hasProject: boolean }): string {
+  const where = options.remote
+    ? options.hasProject ? ' on another computer in this repository' : ' on another computer'
+    : options.hasProject ? ' in your own project' : ''
+  const call = options.remote ? 'thread_create with kind "subagent" and computer' : 'thread_create with kind "subagent"'
+  const sidebar = options.remote ? 'that computer\'s sidebar' : 'the sidebar'
+  const threadPlace = options.remote ? ' there' : options.hasProject ? ' in this project' : ''
+  const threadAlternative = options.remote
+    ? `Only if the user explicitly asked for a visible sidebar thread${threadPlace} (or plans to take over that thread after it reports back), retry with userRequestedThread: true (never set it just because a task is unrelated or a side bug); omit notify for an independent handoff, or pass projectId or fromProjectId for another project.`
+    : `Only if the user explicitly asked for a visible sidebar thread${threadPlace} (or plans to take over that thread after it reports back), retry with userRequestedThread: true (never set it just because a task is unrelated or a side bug); or omit notify for an independent handoff the user will take over without reporting back.`
+  return `Work${where} that reports back to you belongs in a subagent, not an independent thread. Call ${call} instead: it notifies you when it finishes, stays under your thread instead of crowding ${sidebar}, and takes title and message. ${threadAlternative} No thread was created.`
+}
 
 /**
  * The rule for where a bot's work goes, in its thread tools: a job in a project goes to a thread there, the bot's own
@@ -1012,9 +1051,10 @@ function remoteWaitView(threadId: string, computer: string, result: RemoteWaitRe
 const BOT_ONLY_THREAD_FIELDS: readonly string[] = ['level', 'slot', 'ask', 'retryFrom', 'hidden']
 
 /** `thread_create`'s thread kind as an agent and as a bot read it: a bot's own fields are listed to bots only. */
-function threadCreateSchemas(properties: Record<string, JsonSchema>): { inputSchema: JsonSchema; botInputSchema: JsonSchema } {
+function threadCreateSchemas(properties: Record<string, JsonSchema>, agentOverrides?: Record<string, JsonSchema>): { inputSchema: JsonSchema; botInputSchema: JsonSchema } {
+  const agentProps = Object.fromEntries(Object.entries(properties).filter(([name]) => !BOT_ONLY_THREAD_FIELDS.includes(name)))
   return {
-    inputSchema: { type: 'object', properties: Object.fromEntries(Object.entries(properties).filter(([name]) => !BOT_ONLY_THREAD_FIELDS.includes(name))) },
+    inputSchema: { type: 'object', properties: agentOverrides ? { ...agentProps, ...agentOverrides } : agentProps },
     botInputSchema: { type: 'object', properties }
   }
 }
@@ -1610,7 +1650,12 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (typeof args.firstMessage === 'string' && args.firstMessage.length > THREAD_REMOTE_FIRST_MESSAGE_MAX_CHARS)
       throw new Error(`message to another computer must be at most ${THREAD_REMOTE_FIRST_MESSAGE_MAX_CHARS} characters`)
     if (args.hidden !== undefined && typeof args.hidden !== 'boolean') throw new Error('hidden must be true or false')
+    if (args.userRequestedThread !== undefined && typeof args.userRequestedThread !== 'boolean') throw new Error('userRequestedThread must be true or false')
     const notify = notifyArg(args)
+    const caller = !bot ? host.threadMeta?.(ctx.caller.threadId) : undefined
+    const sameProject = !bot && isSameRemoteProject(caller, args)
+    if (!bot && notify && sameProject && args.kind !== undefined && args.userRequestedThread !== true)
+      throw new Error(sameProjectNotifyRefusal({ remote: true, hasProject: Boolean(caller?.projectId) }))
     if (notify && args.firstMessage === undefined) throw new Error('notify tells you when the work of message settles: give a message, or leave notify out.')
     // A bot's notify is a wake on the thread there (`botNotify`), as on this computer; Mousse follows it there.
     if (notify && !bot && !host.watchSettle) return notAvailable('thread_create with notify')
@@ -1680,7 +1725,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           ? `The thread exists on ${launched.computer}; ${launched.computer} has not confirmed the first message yet. Mousse keeps trying under the same key, so do not send it again: call thread_create again with the same clientRequestId to learn what became of it.`
           : `Started on ${launched.computer}. Its questions and approvals wait on that computer.${bot
             ? ' Your chat lists it.'
-            : ` It shows in that computer's sidebar.${args.hidden === true ? HIDDEN_SHOWN_NOTE : ''}`}`
+            : ` It shows in that computer's sidebar.${args.hidden === true ? HIDDEN_SHOWN_NOTE : ''}${notify && sameProject && args.userRequestedThread !== true ? SAME_PROJECT_NOTIFY_NOTE : ''}`}`
     })
   }
   /**
@@ -3309,7 +3354,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'thread_create',
-      description: `Start a new thread in a project, or with projectId null in No project (a folder of its own, never a worktree; runsIn own_folder). Where the thread works is decided by the project, not by workspace: on a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which). workspace "new_worktree" records the thread as a worktree thread and is refused on a project that is not Git-backed; "project" (default) records it as an ordinary project thread; "existing_worktree" is not supported. instanceId and model name the thread's model together, and effort its reasoning level (take them from model_list; the person sees your choice); without them the thread uses your own model, or the profile's default when you have none. A model that is not offered in the project, or an agent that is signed out, is refused with the reason and no thread is made: tell the user, never pick another yourself. The thread runs in a permission mode no wider than yours, which a later change of the profile's default does not widen. It is recorded as launched by your thread: you can read it, wait on it and interrupt it afterwards, a person's Stop of your thread also stops it while it runs work you started, and it is not nested under yours. It is a handoff you don't follow (another project, or work the person will take over): it shows in the person's sidebar, and your thread's side panel lists it. For work you still follow, even when the person calls it a thread, or out of their sight, start a subagent instead (kind "subagent"). message is sent to it as a message from you, so it starts at once; it counts toward the limit on agent messages that follow one person\'s message, and past it the thread is still made and its first message waits for the person (the result's firstMessage.held). Pass a clientRequestId and reuse it to retry: the same thread comes back, never a second one, and a first message that was not sent is sent. Returns the thread's id, the model, mode and place it got, and what became of the first message; set notify with a message when you need the result: Mousse then tells you when the work settles (and once before that if it waits for a person), and you end your turn instead of waiting. computer starts the thread on another of the user's computers instead (a name from computer_list; the user must allow agents to work there). With projectId, a project of that computer as thread_list with computer lists it, the thread starts in that project: it needs no project here and no matching Git remote. Without projectId it starts in that computer's checkout of this thread's repository, or of fromProjectId's (a project here) when given; projectId null, or no projectId and no fromProjectId from a thread with no project, starts it in no project there (that computer needs no project for it; not with workspace "new_worktree"); with both, projectId chooses among those checkouts; a refusal lists the candidates, and nothing is cloned. It runs there in your permission mode narrowed to the limit that computer set for this one, on that computer's default model unless you pass instanceId and model from model_list with computer. It is recorded as started by you there, shows in that computer's sidebar, can work back on this computer, starts work on a third computer only when that computer's person allows it, and its questions and approvals wait on that computer. The result's threadId is qualified (<computer id>:<thread id>); the result's firstMessage is sent, failed (the thread is still returned) or uncertain (that computer did not confirm it: call again with the same clientRequestId, which continues the same launch and never sends twice).`,
+      description: `Start a new thread in a project, or with projectId null in No project (a folder of its own, never a worktree; runsIn own_folder). Where the thread works is decided by the project, not by workspace: on a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which). workspace "new_worktree" records the thread as a worktree thread and is refused on a project that is not Git-backed; "project" (default) records it as an ordinary project thread; "existing_worktree" is not supported. instanceId and model name the thread's model together, and effort its reasoning level (take them from model_list; the person sees your choice); without them the thread uses your own model, or the profile's default when you have none. A model that is not offered in the project, or an agent that is signed out, is refused with the reason and no thread is made: tell the user, never pick another yourself. The thread runs in a permission mode no wider than yours, which a later change of the profile's default does not widen. It is recorded as launched by your thread: you can read it, wait on it and interrupt it afterwards, a person's Stop of your thread also stops it while it runs work you started, and it is not nested under yours. It is a handoff you don't follow (another project, or work the person will take over): it shows in the person's sidebar, and your thread's side panel lists it. For work you still follow — including an unrelated side task or bug you will report back on, even when the person calls it a thread, or out of their sight — start a subagent instead (kind "subagent"). message is sent to it as a message from you, so it starts at once; it counts toward the limit on agent messages that follow one person\'s message, and past it the thread is still made and its first message waits for the person (the result's firstMessage.held). Pass a clientRequestId and reuse it to retry: the same thread comes back, never a second one, and a first message that was not sent is sent. Returns the thread's id, the model, mode and place it got, and what became of the first message; set notify with a message when you need the result from another project (same-project work with notify is refused unless userRequestedThread: true — use kind "subagent" instead): Mousse then tells you when the work settles (and once before that if it waits for a person), and you end your turn instead of waiting. computer starts the thread on another of the user's computers instead (a name from computer_list; the user must allow agents to work there). With projectId, a project of that computer as thread_list with computer lists it, the thread starts in that project: it needs no project here and no matching Git remote. Without projectId it starts in that computer's checkout of this thread's repository, or of fromProjectId's (a project here) when given; projectId null, or no projectId and no fromProjectId from a thread with no project, starts it in no project there (that computer needs no project for it; not with workspace "new_worktree"); with both, projectId chooses among those checkouts; a refusal lists the candidates, and nothing is cloned. It runs there in your permission mode narrowed to the limit that computer set for this one, on that computer's default model unless you pass instanceId and model from model_list with computer. It is recorded as started by you there, shows in that computer's sidebar, can work back on this computer, starts work on a third computer only when that computer's person allows it, and its questions and approvals wait on that computer. The result's threadId is qualified (<computer id>:<thread id>); the result's firstMessage is sent, failed (the thread is still returned) or uncertain (that computer did not confirm it: call again with the same clientRequestId, which continues the same launch and never sends twice).`,
       botDescription: `Start a regular thread your owner can open, in one of their projects (its ID from thread_list) or in No project (projectId null), with a title and a message that starts its work at once, as a message from you. ${BOT_WORK_IN_THREADS} Owner work is tracked as their ask (yours, or one Mousse saves), its job and item together. You are told here in your chat when it finishes or waits for a person, with its report and link, and you know later which thread did what. On a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which); workspace "new_worktree" records it as a worktree thread and needs a Git project. It uses your configured Work model, for your usual level or the level or slot you give. If it isn't available on the target computer, the thread uses that computer's default. When your owner asks for a specific model, pass instanceId and model (and maybe effort) from thread_list with includeModels. If the requested model isn't available, tell your owner what the tool says. The thread starts with Full access within the limit of the device your owner wrote from. The owner can answer approvals in your chat. Use request_answer for a request your permissions let you answer. Start as many threads as the work needs: there is no count per turn, per run or per day, no limit on how many work at once, and its first message is never refused as one agent message too many. Use the same ask to check an uncertain launch. Use retryFrom only when your owner asks for another attempt and the earlier job has ended. End your turn after starting it instead of waiting. computer starts it on another of your owner's computers that lets agents work there (a name from computer_list) instead, with a message: in projectId, one of that computer's projects as thread_list with computer lists it (no project here and no matching Git remote needed), or else in that computer's checkout of the repository of fromProjectId (a project here), or in no project there when you give neither (that computer needs no project for it); it starts with Full access within both devices' limits. The owner can answer the thread's approvals in your chat. Set notify with its message to wake here when it finishes, as for a thread here, or read it with thread_read. Its threadId is qualified (<computer id>:<thread id>).`,
       ...threadCreateSchemas({
           projectId: { type: ['string', 'null'], description: 'Required here: a project ID from thread_list (it lists every project with its ID; never a name), or null for No project, a thread in a folder of its own. With computer: a project of that computer (thread_list with computer lists them; its plain or qualified id). The thread starts in it directly: it needs no project here and no matching Git remote. null starts it in no project there.' },
@@ -3328,6 +3373,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           hidden: { type: 'boolean', description: 'A personal bot\'s only. Defaults to true: the thread is out of your owner\'s sidebar (with computer, that computer\'s), where it would crowd their own threads. Your chat lists it, your owner opens or shows it from there, and it shows in the sidebar once they write in it; it still notifies them when it needs them. Set hidden: false only if your owner explicitly asks to see, follow or chat in that thread. thread_update hidden changes it later. An agent\'s thread always shows: leave hidden out, and start a subagent (kind "subagent") for work of your own out of the person\'s sight.' },
           notify: { ...NOTIFY_SCHEMA, description: `${NOTIFY_SCHEMA.description} Needs a message.` },
           clientRequestId: CLIENT_REQUEST_ID_SCHEMA
+      }, {
+          notify: { ...NOTIFY_SCHEMA, description: `${NOTIFY_SCHEMA.description} Needs a message. For kind "thread", use notify for another project; same-project work that reports back belongs in kind "subagent" and is refused unless the user explicitly asked for a visible sidebar thread (userRequestedThread: true).` },
+          userRequestedThread: { type: 'boolean', description: 'With notify in your own project only. Set true only when the user explicitly asked for a visible top-level sidebar thread in this project (or plans to take over that thread after it reports back). Never set this for an unrelated side task or bug you will report back on: use kind "subagent" instead.' }
       }),
       access: 'managesOthers',
       // An independent thread, as `thread_fork` starts: a read-only child does not hold it.
@@ -3377,9 +3425,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         if (typeof args.firstMessage === 'string' && args.firstMessage.length > THREAD_FIRST_MESSAGE_MAX_CHARS)
           throw new Error(`message must be at most ${THREAD_FIRST_MESSAGE_MAX_CHARS} characters`)
         if (args.hidden !== undefined && typeof args.hidden !== 'boolean') throw new Error('hidden must be true or false')
+        if (args.userRequestedThread !== undefined && typeof args.userRequestedThread !== 'boolean') throw new Error('userRequestedThread must be true or false')
         // A thread an agent starts is out of the sidebar unless the agent asks otherwise: a bot's chat lists it, and so does
         // the side panel of the thread that launched it. Given only when asked, so a retry's request is the same as before.
         const notify = notifyArg(args)
+        const caller = !bot ? host.threadMeta?.(ctx.caller.threadId) : undefined
+        const sameProject = !bot && isSameLocalProject(caller, projectId)
+        if (!bot && notify && sameProject && args.kind !== undefined && args.userRequestedThread !== true)
+          throw new Error(sameProjectNotifyRefusal({ hasProject: projectId !== null }))
         if (notify && args.firstMessage === undefined) throw new Error('notify tells you when the work of message settles: give a message, or leave notify out.')
         if (notify && !bot && !host.watchSettle) return notAvailable('thread_create with notify')
         const request: AgentThreadRequest = {
@@ -3475,7 +3528,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         const setup = !created.replayed && created.firstMessage?.sent === true ? await setupOf(host, created.threadId, created.firstMessage) : {}
         // As the thread is now: a retry reports the thread the first call made.
         const hidden = host.threadMeta?.(created.threadId)?.hidden === true
-        const shownNote = `It shows in the person's sidebar: an independent thread they follow there.${args.hidden === true ? HIDDEN_SHOWN_NOTE : ''}`
+        const shownNote = `It shows in the person's sidebar: an independent thread they follow there.${args.hidden === true ? HIDDEN_SHOWN_NOTE : ''}${notify && sameProject && args.userRequestedThread !== true ? SAME_PROJECT_NOTIFY_NOTE : ''}`
         return json({ ...created, link: linkOf(created.threadId), ...watched, ...setup, hidden, note: hidden ? AGENT_HIDDEN_NOTE : shownNote })
       }
     },

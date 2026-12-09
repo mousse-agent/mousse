@@ -24,6 +24,7 @@ export interface RemoteImage {
 export interface RemoteChatExtras {
   mode?: RemoteChatMode
   images?: RemoteImage[]
+  spoken?: true
 }
 
 export interface RemoteBackendPort {
@@ -44,7 +45,7 @@ export interface RemoteBackendPort {
   run(
     threadId: string,
     content: string,
-    control: { signal: AbortSignal; drainSteer(): string | undefined; onAccepted(): void; caller?: NodeId; verifiedOwner?: boolean },
+    control: { signal: AbortSignal; drainSteer(): string | undefined; drainSteerEntry?(): { text: string; spoken?: true } | undefined; onAccepted(): void; caller?: NodeId; verifiedOwner?: boolean },
     extras?: RemoteChatExtras
   ): Promise<unknown>
   /** A device may need Reach to add input to a running turn. */
@@ -101,7 +102,7 @@ interface OwnedRun {
   caller: NodeId
   user: UserId
   abort: AbortController
-  pending: string[]
+  pending: Array<{ text: string; spoken?: true }>
   bytes: number
 }
 export class RemoteApi {
@@ -261,9 +262,15 @@ export class RemoteApi {
             verifiedOwner: !isEngineCaller(context.caller),
             drainSteer: () => {
               if (this.backend.steerRefusal?.(threadId, run.caller)) return undefined
-              const text = run.pending.shift()
-              if (text !== undefined) run.bytes -= Buffer.byteLength(text)
-              return text
+              const item = run.pending.shift()
+              if (item !== undefined) run.bytes -= Buffer.byteLength(item.text)
+              return item?.text
+            },
+            drainSteerEntry: () => {
+              if (this.backend.steerRefusal?.(threadId, run.caller)) return undefined
+              const item = run.pending.shift()
+              if (item !== undefined) run.bytes -= Buffer.byteLength(item.text)
+              return item
             },
             onAccepted: () => {
               accepted = true
@@ -313,13 +320,15 @@ export class RemoteApi {
         bytes = Buffer.byteLength(text)
       if (run.pending.length >= 32 || run.bytes + bytes > 128 * 1024)
         throw new NetError('rate_limited')
-      run.pending.push(text)
+      run.pending.push({ text, ...(params.spoken === true ? { spoken: true as const } : {}) })
       run.bytes += bytes
       return { ok: true }
     }
     // A thread remembers the device that created it, so every device can list it; and a thread a bot started names the
     // bot only to a device that reaches it, so every result knows who asks.
-    return this.backend.execute(method, params, { node: context.caller.node })
+    const result = await this.backend.execute(method, params, { node: context.caller.node })
+    // A long list of quick actions can be larger than one RPC reply.
+    return method === 'quickActions.list' ? this.fitted(result, context) : result
   }
   /**
    * A reply as it is, or, when it is larger than one RPC reply, where to fetch it in pages: `{ paged }`, with its size,
@@ -401,6 +410,7 @@ export class RemoteApi {
   private extras(params: Record<string, unknown>, context: RpcContext): ResolvedExtras {
     const extras: RemoteChatExtras = {}
     if (params.mode !== undefined) extras.mode = params.mode as RemoteChatMode
+    if (params.spoken === true) extras.spoken = true
     const ids = params.attachments as string[] | undefined
     if (!ids) return { extras, keys: [] }
     this.sweep()

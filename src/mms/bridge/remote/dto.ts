@@ -216,11 +216,12 @@ export function validateRemoteParams(
       break
     case 'orchestrator.send':
     case 'queue.enqueue':
-      keys(['threadId', 'content'], ['mode', 'attachments'])
+      keys(['threadId', 'content'], ['mode', 'attachments', 'spoken'])
       text('threadId')
       text('content', 64 * 1024)
       mode()
       attachments()
+      boolean('spoken', true)
       break
     case 'composer.options':
       keys([], ['threadId', 'projectId'])
@@ -228,6 +229,7 @@ export function validateRemoteParams(
       text('projectId', 256, true)
       break
     case 'queue.list':
+    case 'quickActions.list':
       keys(['threadId'])
       text('threadId')
       break
@@ -296,10 +298,11 @@ export function validateRemoteParams(
         throw new NetError('bad_request')
       break
     case 'orchestrator.steer':
-      keys(['threadId', 'run', 'text'])
+      keys(['threadId', 'run', 'text'], ['spoken'])
       text('threadId')
       text('text', 64 * 1024)
       if (!isId('rpc', p.run)) throw new NetError('bad_request')
+      boolean('spoken', true)
       break
     case 'orchestrator.pendingQuestions':
       keys(['threadId'])

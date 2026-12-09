@@ -22,7 +22,7 @@ export type ThreadCreateKind = 'subagent' | 'thread'
 const KIND_SCHEMA: JsonSchema = {
   type: 'string',
   enum: ['subagent', 'thread'],
-  description: 'Required. subagent: work you still follow, in your project (or on another computer): it reports back to you when it ends, and you can send it more. Use it whenever you need the result, even when the person calls it a thread. thread: an independent handoff you don\'t follow, in another project or for the person to take over; it shows in their sidebar and reports back only with notify.'
+  description: 'Required. subagent: work you still follow, in your project (or on another computer): it reports back to you when it ends, and you can send it more. Use it whenever you need the result — including an unrelated side task or bug you will report back on, even when the person calls it a thread. thread: an independent handoff you don\'t follow, in another project or for the person to take over; it shows in their sidebar. notify is for another project only (same-project work that reports back belongs in kind "subagent" and is refused unless the user explicitly asked for a visible sidebar thread with userRequestedThread: true).'
 }
 
 /** `thread_create`, from the declarations of its two kinds. Without the run engine there is no thread kind. */
@@ -32,9 +32,9 @@ export function threadCreateTool(kinds: { subagent: MousseTool; thread?: MousseT
     ...(kinds.thread ? { thread: kinds.thread } : {})
   }
   const properties = { subagent: subagentProperties(propertiesOf(kinds.subagent.inputSchema)), thread: propertiesOf(kinds.thread?.inputSchema) }
-  // What the thread kind takes from anyone, a personal bot's own fields included (listed to bots only): a subagent call
+  // What the thread kind takes from anyone, both agent-only and personal bot's own fields included: a subagent call
   // that passes one is still a mistake about the kind.
-  const takes = { ...properties, thread: propertiesOf(kinds.thread?.botInputSchema ?? kinds.thread?.inputSchema) }
+  const takes = { ...properties, thread: { ...propertiesOf(kinds.thread?.inputSchema), ...propertiesOf(kinds.thread?.botInputSchema) } }
   const { definition: _definition, ...subagent } = kinds.subagent
   return {
     ...subagent,

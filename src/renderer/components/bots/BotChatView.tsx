@@ -72,6 +72,8 @@ import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from
 import { BotChainHoldNotice } from './BotChainHoldNotice'
 import { BotThreadApprovals } from './BotThreadApprovals'
 import { botGroupTime, placeMessages } from './messageGroups'
+import { tagDeliveryMark } from './botChatShape'
+import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, savedMemory, threadSenderOf, watcherInSteps, withNotes, workBubbleLine, workBubbleShown, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
 import { BOT_CHAT_WINDOW_STEP, rowIndex, rowKey, windowStart } from './botChatWindow'
 import { jumpToMessage } from './botMessageJump'
@@ -343,10 +345,10 @@ function WorkedToggle({ ms, open, onToggle }: { ms?: number; open: boolean; onTo
  * `starts`: the first message of its group, with the group's space above it (messageGroups.ts). `time`: shows its time
  * (the last of a run in one minute does). `marks`: what the bot's replies left on it.
  */
-interface OwnerMessageProps { botId: string; message: BotChatMessage; pending: boolean; botName: string; quote: boolean; starts: boolean; time: boolean; marks?: OwnerMarks; onReply?(message: BotChatMessage): void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
+interface OwnerMessageProps { botId: string; message: BotChatMessage; pending: boolean; botName: string; quote: boolean; starts: boolean; time: boolean; marks?: OwnerMarks; delivery?: BotTagDelivery; onReply?(message: BotChatMessage): void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 // Messages render again only when they change: a poll, a live chip or the bot starting work leaves them alone.
-const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botName, quote, starts, time, marks, onReply, expanded, onToggleExpand }: OwnerMessageProps) {
+const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botName, quote, starts, time, marks, delivery, onReply, expanded, onToggleExpand }: OwnerMessageProps) {
   const quoted = quote && message.replyTo
   return <article className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}`} data-message-id={message.id} data-turn-key={message.id}>
     {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} />}
@@ -372,8 +374,16 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botNa
       </div>
     </div>
     {marks?.passedOn && <p className="bot-receipt" title={marks.title}>Noted</p>}
+    {/* A tag of a bot of another computer that was not delivered: a quiet mark, never a line in the chat. */}
+    {delivery && <DeliveryMark delivery={delivery} />}
   </article>
 })
+
+function DeliveryMark({ delivery }: { delivery: BotTagDelivery }) {
+  const mark = tagDeliveryMark(delivery)
+  if (!mark) return null
+  return <p className="bot-receipt bot-across-receipt" data-state={delivery.state} title={mark.title}>{mark.text}</p>
+}
 
 /** A bot message uses only the bot's id, name and look, so a change of its state does not render it again. */
 const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message === b.message && a.asked === b.asked && a.onAction === b.onAction &&
@@ -821,8 +831,13 @@ function BotTurnBody({ botId, botName, live, onSize, follow }: { botId: string; 
   // Work's bubble writes nothing: the chat turn's reply streams into the chat's own bubble only.
   const streamed = useBotLiveReply(botId)
   const reply = live.work ? undefined : streamed
-  // Each reply of the turn is paced from its own start.
-  const shown = useFlowingText(reply?.text ?? '', true, reply?.messageId ?? '')
+  // Each reply of the turn is paced from its own start. Until the next reply's first word is whole, the words before it
+  // stay: once words show, the bubble never goes back to the dots while the turn writes.
+  const flowing = useFlowingText(reply?.text ?? '', true, reply?.messageId ?? '')
+  const before = useRef('')
+  if (!reply) before.current = ''
+  else if (flowing) before.current = flowing
+  const shown = flowing || before.current
   const writing = shown !== ''
   const scale = useMotionScale()
   useLayoutEffect(() => {
@@ -1540,7 +1555,13 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     const timer = setTimeout(() => setQuietDone(posted), BOT_AFTER_REPLY_MS)
     return () => clearTimeout(timer)
   }, [posted])
-  const liveShown = (writing || working || offline) && (!posted || quietDone === posted)
+  // The live bubbles of work the owner asked for, and what each says now.
+  const work = useWorkBubbles(shown, ownerWork)
+  const workLines = useWorkLines(work.bubbles)
+  // The turn handed the owner's request to work whose bubble shows: that bubble is the one sign the request is being
+  // worked on, so the turn shows no typing of its own beside it, only its reply's words once it writes them.
+  const handedOff = Boolean(turn) && work.bubbles.some(({ item }) => item.from === turn)
+  const liveShown = (writing || (working && !handedOff) || offline) && (!posted || quietDone === posted)
   // A growing bubble keeps the end in view while the reader is there, up to its own start (`followTo`): from there they
   // read on themselves, and Go to latest takes them to the end.
   const followEnd = useCallback((article: HTMLElement | null) => {
@@ -1552,9 +1573,6 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     }
     anchor.current.height = element.scrollHeight
   }, [])
-  // The live bubbles of work the owner asked for, and what each says now.
-  const work = useWorkBubbles(shown, ownerWork)
-  const workLines = useWorkLines(work.bubbles)
   // Each bubble's message and live state, kept while unchanged so its bubble does not draw again.
   const workLive = useRef(new Map<string, { message: BotChatMessage; live: BotLive }>())
   const workShown = work.bubbles.map(({ item, key }) => {
@@ -1590,9 +1608,38 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const ownBots = useBotsStore((s) => s.bots)
   const botNode = bot.lives?.node
   // This window knows the local bot's peers. For a remote chat it only knows the bots on that chat's computer.
-  const mentionBots = useMemo<TaggableBot[]>(() => ownBots
-    .filter((other) => other.id !== bot.id && !other.lives?.offline && (!botNode || other.lives?.node === botNode))
-    .map((other) => ({ id: other.id, name: other.name, description: other.description, look: other.look })), [ownBots, bot.id, botNode])
+  // A bot of this computer also offers the bots of other computers, not shared with this one, that a message here still
+  // reaches (`bots.reach.list`): only those this computer already knows, saying which computer each is on.
+  const reach = useBotsStore((s) => (bot.lives ? undefined : s.reach[bot.id]))
+  const reachWaits = Boolean(reach?.sent.some((entry) => entry.state === 'waiting'))
+  const reachMessages = messages.length
+  useEffect(() => {
+    if (bot.lives) return
+    void store().loadReach(bot.id)
+    // Read again a moment after a message, once the service has kept its tag; and now and then while one waits.
+    const soon = setTimeout(() => void store().loadReach(bot.id), 2_000)
+    const timer = reachWaits ? setInterval(() => void store().loadReach(bot.id), 60_000) : undefined
+    return () => {
+      clearTimeout(soon)
+      if (timer) clearInterval(timer)
+    }
+  }, [bot.id, bot.lives, reachMessages, reachWaits, store])
+  // Read again as `@` starts a tag, and when the window comes back (a switch changed elsewhere, a reconnect).
+  const tagging = /(^|\s)@\S*$/.test(draft)
+  useEffect(() => {
+    if (bot.lives) return
+    if (tagging) void store().loadReach(bot.id)
+    const onFocus = () => void store().loadReach(bot.id)
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [bot.id, bot.lives, tagging, store])
+  const mentionBots = useMemo<TaggableBot[]>(() => [
+    ...ownBots
+      .filter((other) => other.id !== bot.id && !other.lives?.offline && (!botNode || other.lives?.node === botNode))
+      .map((other) => ({ id: other.id, name: other.name, description: other.description, look: other.look })),
+    ...(reach?.bots ?? []).map((other): TaggableBot => ({ id: other.id, name: other.name, look: DEFAULT_BOT_LOOK, ...(other.computer ? { computer: other.computer } : {}), across: true }))
+  ], [ownBots, bot.id, botNode, reach])
+  const deliveries = useMemo(() => new Map((reach?.sent ?? []).map((entry) => [entry.messageId, entry])), [reach])
   // Voice chat talks to the bot through its chat's own send. While it runs, the face in the header listens, thinks and
   // speaks with it.
   const voiceChat = useMemo(() => ({
@@ -1692,7 +1739,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           return <Fragment key={key}>
             {lead}
             {message.author === 'owner'
-              ? <OwnerMessage botId={bot.id} message={message} pending={sending} botName={bot.name} quote={quote} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} />
+              ? <OwnerMessage botId={bot.id} message={message} pending={sending} botName={bot.name} quote={quote} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} />
               : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={place.starts} time={place.time} onReply={reply} onApplet={openApplet}
                 asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) || work.keys.has(message.id) ? { follow: followEnd } : {})} />}
           </Fragment>
@@ -1755,6 +1802,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             attachedFiles={files}
             onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
             mentionBots={mentionBots}
+            chipTypedBots
             commandSuggestions={commandSuggestions}
             // A bot of another computer takes words, files and the `/` commands (run there): no dropped references (a
             // dropped thread goes in as its link instead), and a pasted key is offered to keep in its computer's secret

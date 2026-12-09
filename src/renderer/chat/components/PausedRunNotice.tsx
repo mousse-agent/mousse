@@ -4,6 +4,7 @@ import { describePausedRun, pausedActionError, type PausedAction, type PausedRun
 import { createPausedRunClient, type PausedRunClient } from '../../services/pausedRunClient'
 import { useAppStore } from '../../stores/appStore'
 import { useComposerNotice, type ComposerNoticeProps } from '../../components/ComposerNotice'
+import { setIslandNotice, useIslandShown, type IslandNotice } from '../../stores/islandNoticeStore'
 import { subagentDescendants } from '../../../shared/threadLineage'
 import type { TurnPause } from '../../../shared/types'
 
@@ -52,6 +53,18 @@ function subagentHead(count: number, again: boolean): string {
  */
 export function pausedRunLine(text: PausedRunText, pause: Pick<TurnPause, 'autoResume' | 'estimated' | 'again'>, resuming = false, subagents = 0): string {
   const head = subagents > 0 ? subagentHead(subagents, pause.again === true) : pause.again ? 'Still limited' : 'Usage limit reached'
+  return lineAfter(head, text, pause, resuming)
+}
+
+/**
+ * The line the background work island says after the paused subagents' name: "Hit a usage limit · resumes 3:40 PM".
+ * The island names them, so the line does not.
+ */
+export function pausedIslandLine(text: PausedRunText, pause: Pick<TurnPause, 'autoResume' | 'estimated' | 'again'>, resuming = false): string {
+  return lineAfter(pause.again ? 'Still limited' : 'Hit a usage limit', text, pause, resuming)
+}
+
+function lineAfter(head: string, text: PausedRunText, pause: Pick<TurnPause, 'autoResume' | 'estimated' | 'again'>, resuming: boolean): string {
   if (resuming) return `${head} · resuming…`
   if (text.stale) return `${head} · resume time unknown`
   if (pause.estimated) return `${head} · reset time unknown`
@@ -93,6 +106,31 @@ export function pausedRunNotice({ pause, now, busy, error, onResume, onEndPause,
   }
 }
 
+/**
+ * The notice for paused subagents as the background work island carries it: what to say after their name, Try now,
+ * and the error of a press that failed, with its dismiss.
+ */
+export function pausedIslandNotice(input: Omit<PausedRunNoticeInput, 'onEndPause'> & { threadIds: string[] }): IslandNotice {
+  const { pause, now, busy, error, onResume, onDismissError, threadIds, subagents = threadIds.length } = input
+  const text = describePausedRun(pause, now)
+  const line = pausedIslandLine(text, pause, busy === 'resume')
+  return {
+    threadIds,
+    tone: error ? 'error' : 'warning',
+    text: error ?? line,
+    tooltip: error ? `${error}. ${line}. ${pausedRunTooltip(text, pause)}` : pausedRunTooltip(text, pause),
+    action: {
+      label: busy === 'resume' ? 'Resuming…' : 'Try now',
+      title: subagents === 1 ? 'Resume the paused subagent now' : 'Resume the paused subagents now',
+      primary: true,
+      blocked: busy !== null,
+      busy: busy === 'resume',
+      onClick: onResume
+    },
+    ...(error ? { onDismiss: onDismissError } : {})
+  }
+}
+
 /** The pause of `threadId`, from the live turn state; undefined while the thread is not paused. */
 export function usePausedRun(threadId: string | null | undefined): TurnPause | undefined {
   return useAppStore((state) => {
@@ -105,6 +143,8 @@ export function usePausedRun(threadId: string | null | undefined): TurnPause | u
 export interface PausedSubagent {
   threadId: string
   pause: TurnPause
+  /** The thread's own subagent it is, or is below. */
+  under: string
 }
 
 const NO_PAUSED_SUBAGENTS: PausedSubagent[] = []
@@ -120,7 +160,18 @@ export function usePausedSubagents(threadId: string | null | undefined): PausedS
     const paused = Object.values(state.turnStates).filter((turn) => turn.phase === 'paused' && turn.pause && turn.threadId !== threadId)
     if (paused.length === 0) return ''
     const below = new Set(subagentDescendants(threadId, state.threads))
-    const mine = paused.filter((turn) => below.has(turn.threadId)).map((turn) => ({ threadId: turn.threadId, pause: turn.pause! }))
+    const parents = new Map(state.threads.map((thread) => [thread.id, thread.lineage?.parentThreadId]))
+    // Up the lineage to the thread's own subagent; the guard stops on a cycle in a broken inventory.
+    const underOf = (id: string): string => {
+      let at = id
+      for (let step = 0; step < 64; step++) {
+        const parent = parents.get(at)
+        if (!parent || parent === threadId) return at
+        at = parent
+      }
+      return at
+    }
+    const mine = paused.filter((turn) => below.has(turn.threadId)).map((turn) => ({ threadId: turn.threadId, pause: turn.pause!, under: underOf(turn.threadId) }))
     return mine.length ? JSON.stringify(mine) : ''
   })
   return useMemo(() => {
@@ -138,6 +189,7 @@ export function PausedRunNotice({ threadId, client }: { threadId?: string | null
   const own = usePausedRun(threadId)
   const subagents = usePausedSubagents(own ? null : threadId)
   const pause = own ?? subagents[0]?.pause
+  const islandShown = useIslandShown(threadId)
   const [now, setNow] = useState(() => Date.now())
   const [busy, setBusy] = useState<PausedAction | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -200,15 +252,41 @@ export function PausedRunNotice({ threadId, client }: { threadId?: string | null
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failed && results.every((result) => result.status === 'rejected')) throw failed.reason
   }
-  useComposerNotice(pause && runId ? pausedRunNotice({
+  const onResume = () => { if (runId) void run('resume', runId.split(','), own ? () => actions.resumeNow(own.runId, threadId ?? undefined) : resumeSubagents) }
+  const onDismissError = () => setError(null)
+  // Paused subagents are said on the island that shows them, when it shows; the row above the composer is then not
+  // needed, and would say the same twice.
+  const onIsland = !own && islandShown && Boolean(threadId)
+  const islandNotice = onIsland && pause && runId
+    ? pausedIslandNotice({ pause, now, busy, error, onResume, onDismissError, subagents: subagents.length, threadIds: [...new Set(subagents.map((entry) => entry.under))] })
+    : null
+  // Handed on only when what it says changes, not on every render of the chat: its buttons call the latest handlers.
+  const latest = useRef(islandNotice)
+  latest.current = islandNotice
+  const islandKey = islandNotice ? JSON.stringify({ ...islandNotice, action: { ...islandNotice.action, onClick: null }, onDismiss: Boolean(islandNotice.onDismiss) }) : ''
+  useEffect(() => {
+    const notice = latest.current
+    if (!threadId || !notice) return
+    setIslandNotice(threadId, {
+      ...notice,
+      action: { ...notice.action, onClick: () => latest.current?.action.onClick() },
+      ...(notice.onDismiss ? { onDismiss: () => latest.current?.onDismiss?.() } : {})
+    })
+    // runId too: the cleanup below takes the notice away when the runs change, even when the words stay the same.
+  }, [threadId, islandKey, runId])
+  useEffect(() => {
+    if (!threadId || !onIsland || !runId) return
+    return () => setIslandNotice(threadId, null)
+  }, [threadId, onIsland, runId])
+  useComposerNotice(pause && runId && !onIsland ? pausedRunNotice({
     pause,
     now,
     busy,
     error,
     ...(own ? {} : { subagents: subagents.length }),
-    onResume: () => void run('resume', runId.split(','), own ? () => actions.resumeNow(own.runId, threadId ?? undefined) : resumeSubagents),
+    onResume,
     onEndPause: () => { if (own) void run('cancel', [own.runId], () => actions.cancel(own.runId, threadId ?? undefined)) },
-    onDismissError: () => setError(null)
+    onDismissError
   }) : null)
   return null
 }

@@ -58,16 +58,22 @@ describe('create_quick_action in a thread on another computer', () => {
     t.owner.orchestrator.off('quick-action-created', toWindows)
   }, 60_000)
 
-  it('hands the action to the owner\'s windows when the thread has no project', async () => {
+  it('keeps the action with the owner\'s actions for every project when the thread has no project', async () => {
     const thread = t.owner.threads.createThread('No project')
     const toWindows = vi.fn()
+    const changed = vi.fn()
     t.owner.orchestrator.on('quick-action-created', toWindows)
+    t.owner.orchestrator.on('quick-actions-changed', changed)
     const before = t.owner.projects.listProjects().map((entry) => [entry.id, entry.quickActionsVersion])
 
     expect(await create(thread.id, 'Status')).toMatchObject({ isError: false })
 
-    expect(toWindows).toHaveBeenCalledWith(expect.objectContaining({ label: 'Status' }))
+    // Kept by the owner's service, which tells its windows; none adds a copy of its own.
+    expect(t.owner.projects.quickActions.snapshot().actions).toEqual(expect.arrayContaining([expect.objectContaining({ label: 'Status', kind: 'bash', payload: 'npm test' })]))
+    expect(changed).toHaveBeenCalledWith({ version: t.owner.projects.quickActions.snapshot().version })
+    expect(toWindows).not.toHaveBeenCalled()
     expect(t.owner.projects.listProjects().map((entry) => [entry.id, entry.quickActionsVersion])).toEqual(before)
     t.owner.orchestrator.off('quick-action-created', toWindows)
+    t.owner.orchestrator.off('quick-actions-changed', changed)
   })
 })
