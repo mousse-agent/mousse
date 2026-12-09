@@ -126,11 +126,21 @@ export function antigravityStdout(onAuthUrl: (url: string) => void): Transform {
   })
 }
 
+/**
+ * `agy` downloads Google's newest release and writes it over its own executable as it starts, keeping the
+ * old one as `<executable>.<n>.old`. Mousse's own install is the release it verified (`verified.json`
+ * records its size), so a replaced one reads as not installed. Every `agy` Mousse starts is told not to:
+ * Mousse updates its own install, and Update runs `agy update` for the user's own (outside these launches).
+ * Seen in agy 1.5.26 on Windows, which replaced itself with 1.5.27.
+ */
+export const AGY_NO_SELF_UPDATE = 'AGY_CLI_DISABLE_AUTO_UPDATE'
+
 /** The environment every Antigravity launch starts from: Mousse's own, without Google credentials or agent settings. */
 export function scrubbedAntigravityEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = { ...base }
   // Windows treats environment keys as case-insensitive: aliases go too.
   for (const key of Object.keys(env)) if (ISOLATED_KEYS.includes(key.toUpperCase())) delete env[key]
+  setVariable(env, AGY_NO_SELF_UPDATE, '1')
   return env
 }
 
@@ -586,5 +596,6 @@ export function oneShotAntigravityEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEn
     const upper = key.toUpperCase()
     if (value !== undefined && (ONE_SHOT_ENV_KEYS.has(upper) || upper.startsWith('LC_'))) env[key] = value
   }
+  env[AGY_NO_SELF_UPDATE] = '1'
   return env
 }

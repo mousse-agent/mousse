@@ -426,6 +426,8 @@ describe('launching each runtime', () => {
     // Settings only the 1.1.1 server reads are not passed on.
     expect(call.env.AGY_ACP_FORCE_FILE_STORAGE).toBeUndefined()
     expect(call.env.ANTIGRAVITY_HARNESS_PATH).toBeUndefined()
+    // agy would otherwise write a newer release over Mousse's verified install, which then reads as not installed.
+    expect(call.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('1')
   })
 
   describe('a one-shot', () => {
@@ -477,6 +479,7 @@ describe('launching each runtime', () => {
       expect(call.env.USER_VAR).toBeUndefined()
       expect(call.env.GEMINI_HOME).toBe(home)
       expect(call.env.PATH ?? call.env.Path).toBeDefined()
+      expect(call.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('1')
       const settings = JSON.parse(readFileSync(join(geminiHome, 'antigravity-acp', `one-shot-${PLACE}`, 'settings.json'), 'utf8')) as Record<string, unknown>
       expect(settings).toMatchObject({ toolPermission: 'strict', allowNonWorkspaceAccess: false, agentMode: '', permissions: { deny: expect.arrayContaining(['command(*)', 'write_file(*)', 'read_file(*)', 'mcp(*)']) } })
       // The home's own settings and skill links are left as they are.
