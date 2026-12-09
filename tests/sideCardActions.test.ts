@@ -46,13 +46,28 @@ function fakeService() {
   }
   const listeners = new Set<(update: unknown) => void>()
   const tell = (version: number) => { for (const listener of [...listeners]) listener({ version }) }
+  /** The profile the window's connection is bound to in the service; the app's active one unless a test moves it. */
+  let bound: string | undefined
+  /** A read to hold back: it answers with the list as it was when asked, once let go. */
+  let held: Promise<void> | undefined
   const request = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
-    const store = storeOf(useAppStore.getState().profileId)
-    if (method === 'quickActions.get') return store.snapshot()
+    const profileId = bound ?? useAppStore.getState().profileId
+    if (method === 'quickActions.get' || method === 'quickActions.change') {
+      // As the service: a request for another profile than the connection's is refused.
+      if (params.profileId !== profileId) throw Object.assign(new Error('Request profile does not match the connection'), { code: 'profile_mismatch' })
+    }
+    const store = storeOf(profileId)
+    if (method === 'quickActions.get') {
+      const snapshot = store.snapshot()
+      const wait = held
+      held = undefined
+      if (wait) await wait
+      return snapshot
+    }
     if (method === 'quickActions.change') {
       const { snapshot, changed } = store.change(params.change as QuickActionChange)
       if (changed) tell(snapshot.version)
-      return snapshot
+      return { ...snapshot, changed }
     }
     return { ok: true }
   })
@@ -74,7 +89,13 @@ function fakeService() {
     const { snapshot, changed } = storeOf(profileId).change(change)
     if (changed) tell(snapshot.version)
   }
-  return { request, storeOf, changeElsewhere, created: (raw: unknown) => created?.(raw) }
+  /** Holds the next read back until the returned function lets it go. */
+  const holdNextRead = () => {
+    let release!: () => void
+    held = new Promise<void>((resolve) => { release = resolve })
+    return release
+  }
+  return { request, storeOf, changeElsewhere, created: (raw: unknown) => created?.(raw), bindTo: (profileId: string | undefined) => { bound = profileId }, holdNextRead }
 }
 
 /** The store, on the active profile, once it has read that profile's list from the service. */
@@ -227,8 +248,42 @@ describe('moving a window’s own actions into the service', () => {
     const store = await loaded()
     expect(store.actions.map((entry) => entry.label)).toEqual(['From the first window', 'Added there later'])
     expect(service.storeOf('alice').snapshot().actions.map((entry) => entry.id)).toEqual(['qa-a', 'qa-b'])
-    expect(stored('alice')).toEqual([])
+    // Not taken, so this window's copy stays where it was, unused.
+    expect(stored('alice')?.map((entry) => entry.id)).toEqual(['qa-stale'])
     expect(quickActionsMoved('alice')).toBe(true)
+    await loaded()
+    expect(store.actions.map((entry) => entry.label)).toEqual(['From the first window', 'Added there later'])
+  })
+
+  it('never moves one profile’s list into another the window’s connection moved to first, nor lets go of it', async () => {
+    const service = fakeService()
+    saveQuickActions([action('qa-alice', 'Alice’s own')], 'alice')
+    // The service has bound this window to bob; the window has not switched yet.
+    service.bindTo('bob')
+    await expect(useQuickActionsStore.getState().refresh()).rejects.toMatchObject({ code: 'profile_mismatch' })
+    expect(service.storeOf('bob').snapshot().actions.map((entry) => entry.id)).toEqual(['built-in-commit-push'])
+    expect(labels()).toEqual([])
+    expect(stored('alice')?.map((entry) => entry.id)).toEqual(['qa-alice'])
+    expect(quickActionsMoved('alice')).toBe(false)
+    // Back on alice, the move goes to alice.
+    service.bindTo(undefined)
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Alice’s own'])
+    expect(quickActionsMoved('alice')).toBe(true)
+  })
+
+  it('still reads the service’s list when the move is refused, keeping the window’s copy', async () => {
+    const service = fakeService()
+    saveQuickActions([action('qa-lint', 'Lint')], 'alice')
+    const request = service.request.getMockImplementation()!
+    service.request.mockImplementation(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === 'quickActions.change' && (params.change as { op: string }).op === 'adopt')
+        throw Object.assign(new Error('Platform parameters exceed the size limit'), { code: 'platform_params_too_large' })
+      return request(method, params)
+    })
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
+    // A list the service can never take is not sent again, and stays here.
+    expect(quickActionsMoved('alice')).toBe(true)
+    expect(stored('alice')?.map((entry) => entry.id)).toEqual(['qa-lint'])
   })
 
   it('hands nothing over when the window kept no list, and shows the service’s', async () => {
@@ -250,7 +305,9 @@ describe('moving a window’s own actions into the service', () => {
       }
       if (method === 'projects.quickActions') return { version: kept.length, actions: [...kept] }
       const store = service.storeOf('alice')
-      return method === 'quickActions.get' ? store.snapshot() : store.change((params as { change: QuickActionChange }).change).snapshot
+      if (method === 'quickActions.get') return store.snapshot()
+      const { snapshot, changed } = store.change((params as { change: QuickActionChange }).change)
+      return { ...snapshot, changed }
     })
     saveQuickActions([action('qa-lint', 'Lint'), action('qa-old', 'Old project entry', { projectId: 'p1' })], 'alice')
     useAppStore.setState({ projects: [project] })
@@ -266,7 +323,8 @@ describe('moving a window’s own actions into the service', () => {
     const service = fakeService()
     saveQuickActions([action('qa-lint', 'Lint')], 'alice')
     service.request.mockRejectedValueOnce(new Error('The service is restarting.'))
-    await expect(useQuickActionsStore.getState().refresh()).rejects.toThrow('restarting')
+    // The service's list is read all the same.
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
     expect(quickActionsMoved('alice')).toBe(false)
     expect(stored('alice')?.map((entry) => entry.id)).toEqual(['qa-lint'])
     expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Lint'])
@@ -286,6 +344,23 @@ describe('live quick actions', () => {
     } finally {
       stop()
     }
+  })
+
+  it('reads again for a change told while a read was on its way, and keeps the newer list', async () => {
+    const service = fakeService()
+    await loaded()
+    const release = service.holdNextRead()
+    const first = useQuickActionsStore.getState().refresh()
+    await vi.waitFor(() => expect(service.request.mock.calls.filter(([method]) => method === 'quickActions.get')).toHaveLength(2))
+    // Another window adds an action while that read is on its way; the service says so.
+    service.changeElsewhere('alice', { op: 'save', action: action('qa-new', 'Added meanwhile') })
+    const second = useQuickActionsStore.getState().refresh()
+    await second
+    expect(labels()).toEqual(['Commit and push', 'Added meanwhile'])
+    // The older read answers last, and is dropped.
+    release()
+    await first
+    expect(labels()).toEqual(['Commit and push', 'Added meanwhile'])
   })
 
   it('does not take another profile’s change for the active one', async () => {

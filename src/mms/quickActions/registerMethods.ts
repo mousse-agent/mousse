@@ -9,9 +9,19 @@ export const QUICK_ACTIONS_CAPABILITY = 'quickActions.v1'
 /** The event every window of the profile gets when its actions for every project change: `{ version }`. */
 export const QUICK_ACTIONS_UPDATED_EVENT = 'quickActions.updated'
 
+/**
+ * The profile a window means: named on every request, so one sent just as the window's connection moved to another
+ * profile is refused (`DomainHandlerRegistry` refuses a profileId other than the connection's), never read or applied
+ * there.
+ */
+function profileOf(p: Record<string, unknown>): void {
+  if (typeof p.profileId !== 'string' || !p.profileId) throw new DomainRpcError('invalid_params', 'profileId names the profile these actions are for')
+}
+
 /** A change as sent, its shape checked; each action is checked again as it is kept (`ProfileQuickActions`). */
 export function quickActionChangeOf(value: unknown): QuickActionChange {
   const p = domainObject(value ?? {}, ['profileId', 'change'])
+  profileOf(p)
   const change = domainObject(p.change ?? {}, ['op', 'action', 'id', 'actions'])
   switch (change.op) {
     case 'save':
@@ -47,7 +57,7 @@ export function registerQuickActionMethods(domains: DomainHandlerRegistry, proje
     scope: 'profile',
     capability: QUICK_ACTIONS_CAPABILITY,
     validate: (value: unknown) => {
-      domainObject(value ?? {}, ['profileId'])
+      profileOf(domainObject(value ?? {}, ['profileId']))
       return undefined
     },
     async handle(context, _params, binding) {
@@ -64,7 +74,8 @@ export function registerQuickActionMethods(domains: DomainHandlerRegistry, proje
       fromWindow(context)
       const { snapshot, changed } = (await projectsFor(binding!.profileId)).quickActions.change(change)
       if (changed) context.emitEvent?.(QUICK_ACTIONS_UPDATED_EVENT, { version: snapshot.version })
-      return snapshot
+      // `changed` tells a window whether its own list was taken (`adopt`): only then may it let go of its copy.
+      return { ...snapshot, changed }
     }
   })
 }

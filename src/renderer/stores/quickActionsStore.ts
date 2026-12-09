@@ -108,29 +108,64 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
     if (useAppStore.getState().profileId !== profileId) return
     const request = requestOf()
     if (!request) throw new Error('Mousse is not connected to its service.')
-    acceptOwn(profileId, await request<QuickActionsSnapshot>('quickActions.change', { change }))
+    // The profile goes with the change: the service refuses it if this window's connection is on another one now.
+    acceptOwn(profileId, await request<QuickActionsSnapshot>('quickActions.change', { profileId, change }))
   }
 
-  const loads = new Map<string, Promise<void>>()
-  /** Reads the profile's list from the service; the first time, hands it this window's own list (see `refresh`). */
-  const loadOwn = (profileId: string): Promise<void> => {
-    const request = requestOf()
-    if (!request || !useAppStore.getState().profileReady || useAppStore.getState().profileId !== profileId) return Promise.resolve()
-    const running = loads.get(profileId)
+  type Request = NonNullable<ReturnType<typeof requestOf>>
+  const moves = new Map<string, Promise<void>>()
+  /**
+   * Hands the service this window's own list for a profile, once (see `refresh`). The window lets go of its copy only
+   * once the service says it took the list for that same profile; a list the service declines (it already has one for
+   * the profile) stays here, unused. Never throws: a move that failed is tried again on the next read.
+   */
+  const moveOwn = (profileId: string, request: Request): Promise<void> => {
+    if (quickActionsMoved(profileId)) return Promise.resolve()
+    const running = moves.get(profileId)
     if (running) return running
-    const loading = (async () => {
-      if (!quickActionsMoved(profileId)) {
-        const stored = readStoredQuickActions(profileId)
-        // The service takes this window's list only if no window has handed one over: never over a newer one.
-        if (stored) acceptOwn(profileId, await request<QuickActionsSnapshot>('quickActions.change', { change: { op: 'adopt', actions: stored.filter((action) => !action.projectId) } }))
-        // From now on this window keeps only its older entries made for a project, until each is moved there.
-        if (stored) saveQuickActions(stored.filter((action) => action.projectId), profileId)
+    const moving = (async () => {
+      const stored = readStoredQuickActions(profileId)
+      if (!stored) {
         markQuickActionsMoved(profileId)
+        return
       }
-      acceptOwn(profileId, await request<QuickActionsSnapshot>('quickActions.get', {}))
-    })().finally(() => { loads.delete(profileId) })
-    loads.set(profileId, loading)
-    return loading
+      try {
+        const answer = await request<QuickActionsSnapshot & { changed?: boolean }>('quickActions.change', {
+          profileId,
+          change: { op: 'adopt', actions: stored.filter((action) => !action.projectId) }
+        })
+        acceptOwn(profileId, answer)
+        // From now on this window keeps only its older entries made for a project, until each is moved there.
+        if (answer?.changed === true) saveQuickActions(stored.filter((action) => action.projectId), profileId)
+        markQuickActionsMoved(profileId)
+      } catch (error) {
+        // A list the service can never take (too large for one request, or a newer Mousse's list there) stays here,
+        // unused; anything else is tried again.
+        const code = (error as { code?: unknown } | null)?.code
+        if (code === 'platform_params_too_large' || code === 'read_only') markQuickActionsMoved(profileId)
+      }
+    })().finally(() => { moves.delete(profileId) })
+    moves.set(profileId, moving)
+    return moving
+  }
+
+  /** Reads are numbered: one answered after a newer one is dropped, so a change told meanwhile is never undone. */
+  let readsAsked = 0
+  let newestRead = 0
+  const readOwn = async (profileId: string, request: Request) => {
+    const read = ++readsAsked
+    const snapshot = await request<QuickActionsSnapshot>('quickActions.get', { profileId })
+    if (read < newestRead) return
+    newestRead = read
+    acceptOwn(profileId, snapshot)
+  }
+
+  /** Moves this window's own list to the service if it has not yet (see `moveOwn`), then always reads the service's. */
+  const loadOwn = async (profileId: string): Promise<void> => {
+    const request = requestOf()
+    if (!request || !useAppStore.getState().profileReady || useAppStore.getState().profileId !== profileId) return
+    await moveOwn(profileId, request)
+    await readOwn(profileId, request)
   }
 
   /** This window's older entries made for a project, from its own storage. */

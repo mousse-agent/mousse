@@ -38,7 +38,7 @@ describe('a profile’s quick actions for every project', () => {
     const handed = [action('built-in-commit-push', 'Commit', { isBuiltIn: true }), action('qa-lint', 'Lint'), action('qa-old', 'Old', { projectId: 'p1' })]
     expect(store.change({ op: 'adopt', actions: handed })).toMatchObject({ changed: true, snapshot: { version: 1 } })
     expect(store.snapshot().actions.map((entry) => entry.label)).toEqual(['Commit', 'Lint'])
-    expect(JSON.parse(readFileSync(path, 'utf-8'))).toMatchObject({ schemaVersion: QUICK_ACTIONS_SCHEMA_VERSION, version: 1, adopted: true })
+    expect(JSON.parse(readFileSync(path, 'utf-8'))).toMatchObject({ schemaVersion: QUICK_ACTIONS_SCHEMA_VERSION, version: 1 })
     // A window that had removed every action hands over an empty list: the built-in one does not come back.
     const emptied = new ProfileQuickActions(file())
     emptied.change({ op: 'adopt', actions: [] })
@@ -57,13 +57,22 @@ describe('a profile’s quick actions for every project', () => {
     expect(again.snapshot().version).toBe(2)
   })
 
-  it('keeps what an agent added before any window handed its list over', () => {
-    const store = new ProfileQuickActions(file())
-    store.change({ op: 'save', action: action('agent-1', 'From the agent') })
-    expect(ids(store)).toEqual(['built-in-commit-push', 'agent-1'])
-    // The window's list replaces the built-in action (its own copy, perhaps changed or removed); the agent's stays.
-    store.change({ op: 'adopt', actions: [action('qa-mine', 'Mine')] })
-    expect(ids(store)).toEqual(['qa-mine', 'agent-1'])
+  it('takes no window’s list once the profile has any here: an edit, a removal or an agent’s action', () => {
+    // A window with no list of its own removed the built-in action; a later window's move must not bring it back.
+    const removed = new ProfileQuickActions(file())
+    removed.change({ op: 'remove', id: 'built-in-commit-push' })
+    expect(removed.change({ op: 'adopt', actions: [action('built-in-commit-push', 'Commit and push', { isBuiltIn: true })] })).toMatchObject({ changed: false })
+    expect(ids(removed)).toEqual([])
+    // Nor undo an edit made here.
+    const edited = new ProfileQuickActions(file())
+    edited.change({ op: 'edit', action: action('built-in-commit-push', 'Edited here', { isBuiltIn: true }) })
+    expect(edited.change({ op: 'adopt', actions: [action('built-in-commit-push', 'Older copy', { isBuiltIn: true })] })).toMatchObject({ changed: false })
+    expect(edited.snapshot().actions.map((entry) => entry.label)).toEqual(['Edited here'])
+    // Nor go over an agent's action.
+    const added = new ProfileQuickActions(file())
+    added.change({ op: 'save', action: action('agent-1', 'From the agent') })
+    expect(added.change({ op: 'adopt', actions: [action('qa-mine', 'Mine')] })).toMatchObject({ changed: false })
+    expect(ids(added)).toEqual(['built-in-commit-push', 'agent-1'])
   })
 
   it('saves, edits and removes, refusing a broken action, one made for a project and more than the limit', () => {
@@ -105,14 +114,14 @@ describe('quickActions.get and quickActions.change', () => {
     const call = (method: string, params: Record<string, unknown>, clientType = 'gui', connection = 'window-1') => domains.dispatch({
       connection: { id: connection, binding: { profileId: 'prf_1', epoch: 1 }, capabilities: new Set(), clientType },
       emitEvent: (type: string, data: unknown) => { events.push({ type, data }) }
-    } as unknown as HandlerContext, method, params)
+    } as unknown as HandlerContext, method, { profileId: 'prf_1', ...params })
     return { projects, call, events }
   }
 
   it('lets windows read and change them, and tells every window of a change', async () => {
     const { call, events } = setup()
     expect(await call('quickActions.get', {})).toMatchObject({ version: 0, actions: [{ id: 'built-in-commit-push' }] })
-    expect(await call('quickActions.change', { change: { op: 'save', action: action('qa-1', 'One') } })).toMatchObject({ version: 1 })
+    expect(await call('quickActions.change', { change: { op: 'save', action: action('qa-1', 'One') } })).toMatchObject({ version: 1, changed: true })
     expect(events).toEqual([{ type: QUICK_ACTIONS_UPDATED_EVENT, data: { version: 1 } }])
     // A change that changes nothing tells no one.
     await call('quickActions.change', { change: { op: 'remove', id: 'qa-missing' } })
@@ -123,9 +132,21 @@ describe('quickActions.get and quickActions.change', () => {
     const { call } = setup()
     const first = call('quickActions.change', { change: { op: 'adopt', actions: [action('qa-a', 'From window A')] } }, 'gui', 'window-a')
     const second = call('quickActions.change', { change: { op: 'adopt', actions: [action('qa-b', 'From window B')] } }, 'gui', 'window-b')
-    const [a, b] = await Promise.all([first, second]) as Array<{ actions: QuickAction[] }>
-    expect(a.actions.map((entry) => entry.id)).toEqual(['qa-a'])
+    const [a, b] = await Promise.all([first, second]) as Array<{ actions: QuickAction[]; changed: boolean }>
+    expect(a).toMatchObject({ changed: true })
+    // The second is told its list was not taken, so it keeps its own copy.
+    expect(b).toMatchObject({ changed: false })
     expect(b.actions.map((entry) => entry.id)).toEqual(['qa-a'])
+  })
+
+  it('refuses a request for another profile than the window’s connection is on, or naming none', async () => {
+    const { call, projects } = setup()
+    // The window still means its old profile while its connection has moved to prf_1.
+    await expect(call('quickActions.change', { profileId: 'prf_0', change: { op: 'adopt', actions: [action('qa-old', 'Old profile')] } })).rejects.toMatchObject({ code: 'profile_mismatch' })
+    await expect(call('quickActions.get', { profileId: 'prf_0' })).rejects.toMatchObject({ code: 'profile_mismatch' })
+    await expect(call('quickActions.change', { profileId: undefined, change: { op: 'remove', id: 'built-in-commit-push' } })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(call('quickActions.get', { profileId: undefined })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(projects.quickActions.snapshot()).toMatchObject({ version: 0, actions: [{ id: 'built-in-commit-push' }] })
   })
 
   it('is refused to anything but a window on this computer, and to a malformed change', async () => {

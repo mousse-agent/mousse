@@ -14,20 +14,24 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 export const QUICK_ACTIONS_SCHEMA_VERSION = 1
 
 interface Kept {
-  /** Whether a window's own list was handed over (`adopt`): after that, no window's list is taken again. */
-  adopted: boolean
+  /**
+   * Whether the profile has a list here (the file exists): once it has any, from a window's move, an edit, a removal or
+   * an agent, no window's own list is taken again (`adopt`).
+   */
+  stored: boolean
   version: number
   actions: QuickAction[]
 }
 
 /**
  * A profile's quick actions for every project, the built-in ones among them, kept by this computer's service in the
- * profile's `quick-actions.json` (`{ schemaVersion, version, adopted, actions }`). Windows read and change them here,
+ * profile's `quick-actions.json` (`{ schemaVersion, version, actions }`). Windows read and change them here,
  * and other devices read them with the projects' actions (`ProjectManager.sideCardQuickActions`).
  *
  * Until the file exists the profile has the built-in actions. Windows kept these actions in their own storage before:
- * the first window of this version hands its list over (`adopt`), which is taken once and never over a list already
- * handed over. A file from a newer Mousse (a higher schema version) is read but not changed.
+ * the first window of this version hands its list over (`adopt`), which is taken only while the profile has no list
+ * here at all, so it never undoes an edit or a removal made here, or brings back what was removed. A file from a newer
+ * Mousse (a higher schema version) is read but not changed.
  */
 export class ProfileQuickActions {
   private kept: Kept
@@ -41,31 +45,27 @@ export class ProfileQuickActions {
     return { version: this.kept.version, actions: this.kept.actions.map((action) => ({ ...action })) }
   }
 
-  /** Applies a change; `changed` is false when it changed nothing (an `adopt` after one was taken, say). */
+  /** Applies a change; `changed` is false when it changed nothing (an `adopt` once the profile has a list, say). */
   change(change: QuickActionChange): { snapshot: QuickActionsSnapshot; changed: boolean } {
     if (this.readOnly) throw new DomainRpcError('read_only', 'These quick actions were saved by a newer Mousse. Update Mousse to change them.')
     const next = this.apply(change)
     if (!next) return { snapshot: this.snapshot(), changed: false }
-    const kept: Kept = { adopted: next.adopted ?? this.kept.adopted, version: this.kept.version + 1, actions: next.actions }
-    atomicWriteJsonSync(this.path, { schemaVersion: QUICK_ACTIONS_SCHEMA_VERSION, version: kept.version, adopted: kept.adopted, actions: kept.actions })
+    const kept: Kept = { stored: true, version: this.kept.version + 1, actions: next }
+    atomicWriteJsonSync(this.path, { schemaVersion: QUICK_ACTIONS_SCHEMA_VERSION, version: kept.version, actions: kept.actions })
     this.kept = kept
     return { snapshot: this.snapshot(), changed: true }
   }
 
-  private apply(change: QuickActionChange): { actions: QuickAction[]; adopted?: boolean } | undefined {
+  private apply(change: QuickActionChange): QuickAction[] | undefined {
     const current = this.kept.actions
     if (change.op === 'adopt') {
-      if (this.kept.adopted) return undefined
-      const handed = readActions(change.actions).filter((action) => !action.projectId)
-      const ids = new Set(handed.map((action) => action.id))
-      // What the service holds before any window handed its list over is the built-in actions and what agents added
-      // since. The window's list replaces the built-in ones (it has its own, perhaps changed or removed); agents' stay.
-      const added = current.filter((action) => !action.isBuiltIn && !ids.has(action.id))
-      return { actions: [...handed, ...added].slice(0, QUICK_ACTIONS_MAX), adopted: true }
+      // Only into a profile with no list here: the window's list replaces the built-in actions it started with.
+      if (this.kept.stored) return undefined
+      return readActions(change.actions).filter((action) => !action.projectId).slice(0, QUICK_ACTIONS_MAX)
     }
     if (change.op === 'remove') {
       if (!current.some((action) => action.id === change.id)) return undefined
-      return { actions: current.filter((action) => action.id !== change.id) }
+      return current.filter((action) => action.id !== change.id)
     }
     const action = readQuickAction(change.action)
     if (!action) throw new DomainRpcError('invalid_params', 'This quick action breaks a rule: check its name, kind and content.')
@@ -75,14 +75,14 @@ export class ProfileQuickActions {
       if (change.op === 'edit') throw new DomainRpcError('not_found', 'This action was removed.')
       if (current.length >= QUICK_ACTIONS_MAX)
         throw new DomainRpcError('limit_reached', `You already have ${QUICK_ACTIONS_MAX} quick actions for every project. Remove one first.`)
-      return { actions: [...current, action] }
+      return [...current, action]
     }
     if (JSON.stringify(current[index]) === JSON.stringify(action)) return undefined
-    return { actions: current.map((entry, at) => (at === index ? action : entry)) }
+    return current.map((entry, at) => (at === index ? action : entry))
   }
 
   private load(): Kept {
-    const fresh = (): Kept => ({ adopted: false, version: 0, actions: builtInQuickActions(new Date(0).toISOString()) })
+    const fresh = (): Kept => ({ stored: false, version: 0, actions: builtInQuickActions(new Date(0).toISOString()) })
     try {
       if (!existsSync(this.path)) return fresh()
       const saved = JSON.parse(readFileSync(this.path, 'utf-8')) as Record<string, unknown> | null
@@ -91,7 +91,7 @@ export class ProfileQuickActions {
         throw new Error('quick-actions.json is not a list of quick actions')
       this.readOnly = (schemaVersion as number) > QUICK_ACTIONS_SCHEMA_VERSION
       const version = Number.isSafeInteger(saved.version) && (saved.version as number) >= 0 ? (saved.version as number) : 0
-      return { adopted: saved.adopted === true, version, actions: readActions(saved.actions) }
+      return { stored: true, version, actions: readActions(saved.actions) }
     } catch (error) {
       quarantineUnreadableFileSync(this.path, error)
       return fresh()
