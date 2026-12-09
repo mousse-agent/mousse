@@ -2,20 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-chat-one-indicator-live-reply-stays",
-      "session": "animatrix-k-a787f1",
-      "machine": "animatrix-k",
-      "branch": "bot-chat-one-indicator-live-reply-stays",
-      "paths": [
-        "src/renderer/stores/botLiveReplies.ts",
-        "src/renderer/components/bots/BotChatView.tsx",
-        "src/mms/bots/chat/projection.ts",
-        "src/shared/bots/personal/chat.ts"
-      ],
-      "claimedAt": "2026-12-09T12:29:42.458Z",
-      "expiresAt": "2026-12-09T14:29:42.458Z"
-    },
-    {
       "task": "feat/mousse-extensions",
       "session": "agibook-45e2c3",
       "machine": "agibook",
