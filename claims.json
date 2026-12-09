@@ -38,20 +38,6 @@
       "expiresAt": "2026-12-09T14:40:18.673Z"
     },
     {
-      "task": "dictation-cohere-prompt-and-repetition-guard",
-      "session": "animatrix-k-e1c9fd",
-      "machine": "animatrix-k",
-      "branch": "dictation-cohere-prompt-and-repetition-guard",
-      "paths": [
-        "src/shared/dictation.ts",
-        "src/renderer/dictation/cohereRecognizer.ts",
-        "src/renderer/dictation/cohereWorker.ts",
-        "src/renderer/dictation/workerProtocol.ts"
-      ],
-      "claimedAt": "2026-12-09T20:50:35.913Z",
-      "expiresAt": "2026-12-09T22:50:35.913Z"
-    },
-    {
       "task": "dictation-raw-audio-and-tail",
       "session": "animatrix-k-e1c9fd",
       "machine": "animatrix-k",
