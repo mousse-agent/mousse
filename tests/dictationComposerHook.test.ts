@@ -166,7 +166,7 @@ describe('the composer microphone', () => {
     await act(async () => dictation.stop())
     expect(finish).toHaveBeenCalledTimes(1)
     expect(transcripts).toEqual(['Hello there.'])
-    expect(mocks.postProcessDictation).toHaveBeenCalledExactlyOnceWith(' Hello there. ')
+    expect(mocks.postProcessDictation).toHaveBeenCalledExactlyOnceWith(' Hello there. ', expect.objectContaining({ modelId: 'parakeet-tdt-110m' }))
     // The microphone stays open until the audio up to the stop is in.
     expect(mocks.microphone.stop).not.toHaveBeenCalled()
     expect(mocks.releaseMicrophone).not.toHaveBeenCalled()

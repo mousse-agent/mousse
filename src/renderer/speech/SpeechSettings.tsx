@@ -30,7 +30,7 @@ import { SpeechModelSetting } from '../speechModels/SpeechModelSetting'
 import { dictationComparison, readAloudComparison } from '../speechModels/modelComparison'
 import { useAppStore } from '../stores/appStore'
 import { RemoteSpeechSettings, type SpeechComputer } from './RemoteSpeechSettings'
-import { SPEECH_SPEEDS, useSpeechPreferences, voiceFor } from './speechPreferences'
+import { SPEECH_SPEEDS, supportsDictationLanguage, useSpeechPreferences, voiceFor } from './speechPreferences'
 import { VocabularySetting, rescoresVocabulary, usesVocabulary } from './VocabularySetting'
 import '../styles/speech.css'
 
@@ -536,11 +536,11 @@ function DictationSpeechSettings({
         {vocabularyApplies && (
           <VocabularySetting vocabulary={vocabulary} onChange={setVocabulary} rescores={rescoresVocabulary(selection)} />
         )}
-        {selection?.source === 'local' && (
+        {supportsDictationLanguage(selection) && (
           <SettingsRow
             title="Language"
             anchor="speech-dictation-language"
-            description="The language you speak. Models that know only English ignore this."
+            description="The language you speak. Auto-detect lets the model work it out."
             htmlFor={languageSelectId}
             control={<Select id={languageSelectId} value={language} onChange={setLanguage} options={DICTATION_LANGUAGE_OPTIONS} />}
           />
@@ -549,7 +549,7 @@ function DictationSpeechSettings({
           <SettingsRow
             title="Remove filler words"
             anchor="speech-dictation-clean-up"
-            description='Removes hesitations like "um" and "uh" from English dictation.'
+            description='Removes hesitations like "um" and "uh" when dictating in English: with an English-only model, or English chosen as the language.'
             htmlFor={cleanUpSwitchId}
             control={<Switch id={cleanUpSwitchId} checked={cleanUp} onChange={setCleanUp} />}
           />

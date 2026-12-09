@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import { postProcessTranscript } from '../src/renderer/dictation/postProcess'
 import { KOKORO_82M, providerTtsVoice, providerTtsVoices, resolveProviderTtsVoice } from '../src/shared/readAloud'
 import {
   DEFAULT_SPEECH_PREFERENCES,
   dictationPostProcessOptions,
+  isEnglishOnlyDictation,
+  supportsDictationLanguage,
   parseSpeechPreferences,
   readAloudVoiceKey,
   voiceFor
@@ -13,15 +16,40 @@ const openai = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini
 
 describe('dictationPostProcessOptions', () => {
   const vocabulary = [{ term: 'Mousse', soundsLike: ['moose'] }]
-  it('removes fillers only when clean-up is on and the language is English or detected', () => {
-    const options = (dictationLanguage: string, dictationCleanUp: boolean) =>
-      dictationPostProcessOptions({ vocabulary, dictationLanguage, dictationCleanUp })
-    expect(options('auto', true)).toEqual({ vocabulary, stripFillers: true })
-    expect(options('en', true)).toEqual({ vocabulary, stripFillers: true })
-    // "er" may be a real word in a language the user picked.
-    expect(options('de', true)).toEqual({ vocabulary, stripFillers: false })
-    expect(options('ja', true).stripFillers).toBe(false)
-    expect(options('en', false).stripFillers).toBe(false)
+  const pick = (modelId: string) => ({ source: 'local', modelId }) as const
+  const cohere = pick('cohere-transcribe-2-nano')
+  const whisper = pick('whisper-base')
+  const unifiedEn = pick('parakeet-unified-en-0.6b')
+  const options = (dictationLanguage: string, selection: { source: string; modelId?: string } | null, dictationCleanUp = true) =>
+    dictationPostProcessOptions({ vocabulary, dictationLanguage, dictationCleanUp }, selection)
+
+  it('keeps fillers for a multilingual model left to detect the language, or set to another one', () => {
+    for (const selection of [cohere, whisper, pick('parakeet-tdt-0.6b-v3'), { source: 'provider', modelId: 'whisper-1' }, null]) {
+      expect(options('auto', selection)).toEqual({ vocabulary, stripFillers: false })
+    }
+    expect(options('de', cohere).stripFillers).toBe(false)
+    // "er" is a real word in German and Dutch.
+    expect(postProcessTranscript('Er kommt morgen.', options('auto', cohere))).toBe('Er kommt morgen.')
+    expect(postProcessTranscript('Ik ben er nog.', options('auto', whisper))).toBe('Ik ben er nog.')
+  })
+
+  it('removes fillers for English chosen, or any language with an English-only model, while clean-up is on', () => {
+    expect(postProcessTranscript('Um, hello', options('en', cohere))).toBe('Hello')
+    expect(postProcessTranscript('Um, hello', options('en', whisper))).toBe('Hello')
+    // A language saved for another model does not stop it.
+    expect(postProcessTranscript('Um, hello', options('de', unifiedEn))).toBe('Hello')
+    expect(options('auto', pick('moonshine-base')).stripFillers).toBe(true)
+    expect(options('en', unifiedEn, false).stripFillers).toBe(false)
+  })
+
+  it('offers a language only for local Cohere and Whisper models', () => {
+    expect(supportsDictationLanguage(cohere)).toBe(true)
+    expect(supportsDictationLanguage(whisper)).toBe(true)
+    for (const selection of [unifiedEn, pick('parakeet-tdt-0.6b-v3'), { source: 'provider', modelId: 'whisper-1' }, null]) {
+      expect(supportsDictationLanguage(selection)).toBe(false)
+    }
+    expect(isEnglishOnlyDictation(unifiedEn)).toBe(true)
+    expect(isEnglishOnlyDictation(pick('parakeet-tdt-0.6b-v3'))).toBe(false)
   })
 })
 

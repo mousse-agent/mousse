@@ -313,7 +313,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
       const wav = new Blob([encodeWav(samples, VAD_SAMPLE_RATE)], { type: 'audio/wav' })
       return selection.source === 'remote'
         ? transcribeOnRemoteComputer(selection.node, wav, { signal })
-        : transcribeRecording(wav, selection, undefined, signal)
+        : transcribeRecording(wav, selection, undefined, signal, { postProcess: false })
     },
     close: () => {
       detector.close()

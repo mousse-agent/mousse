@@ -326,7 +326,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       stopRecordingTimer()
       setIsRecording(false)
       setLevels(null)
-      void transcribe(() => finished.then(({ text }) => text).then(postProcessDictation), ticket)
+      void transcribe(() => finished.then(({ text }) => text).then((text) => postProcessDictation(text, useDictationStore.getState().selection)), ticket)
       return
     }
     const recorder = mediaRecorderRef.current

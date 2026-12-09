@@ -14,7 +14,7 @@ export const MAX_SPAN_WORDS = 4
 /** Most candidates scored per decode. */
 export const MAX_CANDIDATES = 32
 /** Most vocabulary terms a decode compares with the words heard; the first ones in the list. */
-export const MAX_RESCORED_TERMS = 128
+export { MAX_RESCORED_TERMS } from '../../shared/dictationVocabulary'
 /** Natural-log bonus per term piece (Hexium's "Normal" strength). */
 export const DEFAULT_BOOST = 1.5
 /** Terms shorter than this many letters need a "sounds like" spelling to be candidates. */

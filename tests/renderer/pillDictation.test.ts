@@ -408,7 +408,7 @@ describe('finishing dictation', () => {
     await settle()
     expect(bridge.pill.deliverText).toHaveBeenCalledWith('Hi Priya, the deck is ready.')
     // A live transcript is cleaned up once, here; a recording is cleaned up inside `transcribeRecording`.
-    expect(mocks.postProcessDictation).toHaveBeenCalledExactlyOnceWith('  Hi Priya, the deck is ready.  ')
+    expect(mocks.postProcessDictation).toHaveBeenCalledExactlyOnceWith('  Hi Priya, the deck is ready.  ', LOCAL)
     expect(usePillStore.getState().mode).toBe('rest')
     expect(toastText()).toContain('Typed')
     expect(bridge.pill.focusForTyping).not.toHaveBeenCalled()

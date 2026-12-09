@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { COHERE_LANGUAGES } from '../../shared/dictation'
+import { COHERE_LANGUAGES, findLocalSttModel } from '../../shared/dictation'
 import { normalizeVocabulary, type DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { findLocalTtsModel, resolveProviderTtsVoice, type ReadAloudSelection } from '../../shared/readAloud'
 import { SPEECH_SPEEDS } from '../../shared/speechRelay'
@@ -65,14 +65,34 @@ function parseDictationLanguage(value: unknown): string {
   return typeof value === 'string' && DICTATION_LANGUAGES.includes(value) ? value : 'auto'
 }
 
+/** A dictation model choice, local or not; only a local one's model is looked up. */
+type DictationChoice = { source: string; modelId?: string } | null | undefined
+
+function localModel(selection: DictationChoice) {
+  return selection?.source === 'local' && selection.modelId ? findLocalSttModel(selection.modelId) : undefined
+}
+
+/** Whether the chosen model takes a spoken language: local Cohere and Whisper models do. */
+export function supportsDictationLanguage(selection: DictationChoice): boolean {
+  const runtime = localModel(selection)?.runtime
+  return runtime === 'cohere-asr' || runtime === 'whisper'
+}
+
+/** Whether the chosen model knows English only, so everything it writes is English. */
+export function isEnglishOnlyDictation(selection: DictationChoice): boolean {
+  const languages = localModel(selection)?.compare?.languages
+  return languages?.count === 1
+}
+
 /**
- * How finished dictation text is cleaned up. Fillers go only for English or a detected language:
- * a word such as "er" may be real in another language the user picked.
+ * How finished dictation text is cleaned up. Fillers go only when the text is surely English: an
+ * English-only model, or English chosen. A word such as "er" is real in German and Dutch.
  */
 export function dictationPostProcessOptions(
-  preferences: Pick<SpeechPreferences, 'vocabulary' | 'dictationLanguage' | 'dictationCleanUp'>
+  preferences: Pick<SpeechPreferences, 'vocabulary' | 'dictationLanguage' | 'dictationCleanUp'>,
+  selection?: DictationChoice
 ): PostProcessOptions {
-  const english = preferences.dictationLanguage === 'auto' || preferences.dictationLanguage === 'en'
+  const english = isEnglishOnlyDictation(selection) || preferences.dictationLanguage === 'en'
   return { vocabulary: preferences.vocabulary, stripFillers: preferences.dictationCleanUp && english }
 }
 

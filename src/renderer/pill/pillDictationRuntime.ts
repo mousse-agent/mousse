@@ -94,7 +94,7 @@ export async function openDictationCapture(
               if (cancelled) return ''
               const { captured, text } = live.finish()
               void captured.then(stop, stop)
-              return text.then(postProcessDictation)
+              return text.then((raw) => postProcessDictation(raw, selection))
             }),
           cancel: () => {
             cancelled = true

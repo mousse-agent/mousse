@@ -74,10 +74,17 @@ describe('Settings, Speech: rows that need a model', () => {
     }
   })
 
-  it('offers the language for local models only, and filler removal for every model', () => {
-    const local = render({ dictation: whisper })
-    expect(local).toContain('Language')
-    expect(local).toContain('Remove filler words')
+  it('offers the language for Cohere and Whisper only, and filler removal for every model', () => {
+    for (const dictation of [whisper, { source: 'local', modelId: 'cohere-transcribe-2-nano', label: 'Cohere' } as const]) {
+      const html = render({ dictation })
+      expect(html).toContain('>Language<')
+      expect(html).toContain('Remove filler words')
+    }
+    for (const modelId of ['parakeet-unified-en-0.6b', 'parakeet-tdt-0.6b-v3']) {
+      const html = render({ dictation: { source: 'local', modelId, label: 'Parakeet' } as DictationSelection })
+      expect(html).not.toContain('>Language<')
+      expect(html).toContain('Remove filler words')
+    }
     const provider = render({ dictation: { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' } })
     expect(provider).not.toContain('>Language<')
     expect(provider).toContain('Remove filler words')
