@@ -284,7 +284,10 @@ export class ThreadStreamAdapter {
    * Private thread streams whose source is reading ahead (`openPrivateWarm`). A close that matches one (the reader
    * blocked, its access gone, the stream closed) cancels it: the stream is not opened once the read is done.
    */
-  private readonly opening = new Map<string, { spec: PrivateSpec; cancelled: boolean; read: Promise<void> }>()
+  private readonly opening = new Map<
+    string,
+    { spec: PrivateSpec; cancelled: boolean; read: Promise<void>; waiters: number }
+  >()
   /** Rises on every open of a stream (`ActiveThread.openOrder`). */
   private opens = 0
   private readonly boot: string
@@ -407,27 +410,32 @@ export class ThreadStreamAdapter {
       // A computer that would be refused for room is refused before anything is read. A stream being prepared counts
       // against the caps from here on.
       this.assertPrivateRoom(spec)
-      const created: { spec: PrivateSpec; cancelled: boolean; read: Promise<void> } = {
+      const created: { spec: PrivateSpec; cancelled: boolean; read: Promise<void>; waiters: number } = {
         spec,
         cancelled: false,
-        read: Promise.resolve()
+        read: Promise.resolve(),
+        waiters: 0
       }
       created.read = (async () => {
         try {
           await warm(key)
         } catch {
           // Reading ahead is only to spare the event loop; the snapshot reads what it needs itself.
-        } finally {
-          if (this.opening.get(key) === created) this.opening.delete(key)
         }
       })()
       this.opening.set(key, created)
       pending = created
     }
-    await pending.read
-    if (pending.cancelled || this.closed) throw new NetError('cancelled')
-    stillAllowed?.()
-    return this.openPrivate(spec)
+    // The reservation stays counted, and visible to a close, until the last caller waiting on it opens or gives up.
+    pending.waiters++
+    try {
+      await pending.read
+      if (pending.cancelled || this.closed) throw new NetError('cancelled')
+      stillAllowed?.()
+      return this.openPrivate(spec)
+    } finally {
+      if (--pending.waiters === 0 && this.opening.get(key) === pending) this.opening.delete(key)
+    }
   }
 
   private isOpen(threadId: string): boolean {
@@ -516,7 +524,12 @@ export class ThreadStreamAdapter {
       (filter.subject === undefined || spec.subject === filter.subject) &&
       (!filter.where || filter.where(spec))
     // A stream still reading ahead is not opened when it is done.
-    for (const pending of this.opening.values()) if (matches(pending.spec)) pending.cancelled = true
+    // An open sent after this close starts a preparation of its own.
+    for (const [key, pending] of [...this.opening])
+      if (matches(pending.spec)) {
+        pending.cancelled = true
+        this.opening.delete(key)
+      }
     const closed: StreamId[] = []
     for (const thread of [...this.active.values()]) {
       if (!thread.spec || !matches(thread.spec)) continue
@@ -648,6 +661,9 @@ export class ThreadStreamAdapter {
         if (oldest) evict(oldest)
       }
       for (let found; !deviceFull() && threadsFull() && (found = next((t, o) => o.reader !== spec.reader && unread(t))); )
+        evict(found)
+      // Every other computer reads all it holds: the reader's own unread streams make room at the total too.
+      for (let found; !deviceFull() && threadsFull() && (found = next((t, o) => o.reader === spec.reader && unread(t))); )
         evict(found)
     }
     if (!isBotStreamKind(spec.kind))

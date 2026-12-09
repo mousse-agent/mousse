@@ -217,4 +217,47 @@ describe('making room for a private thread stream', () => {
     await ok('stream.close', { kind: 'thread', threadId: threads[3].id })
     expect(subs.ended).toContain(stream)
   }, 120_000)
+
+  it('at the total, closes the opening computer’s own unread stream when every other computer reads all it holds', async () => {
+    const clock = testClock()
+    const subs = readers()
+    const { thread, adapter } = await routedOwner({ clock, streams: subs.options })
+    const threads = Array.from({ length: 33 }, (_, i) => thread(`T${i}`))
+    const [a, b, c] = [newId('node'), newId('node'), newId('node')] as NodeId[]
+    const mine = adapter!.openPrivate({ reader: a, kind: 'thread', subject: threads[0].id }).id
+    for (const [i, t] of threads.slice(1, 32).entries())
+      subs.subscribe(adapter!.openPrivate({ reader: i < 16 ? b : c, kind: 'thread', subject: t.id }).id)
+    clock.advance(6_000)
+    expect(() => adapter!.openPrivate({ reader: a, kind: 'thread', subject: threads[32].id })).not.toThrow()
+    expect(subs.ended).toEqual([mine])
+  }, 120_000)
+
+  it('never opens a stream closed while it was being prepared, and lets an open sent after the close through', async () => {
+    const clock = testClock()
+    const subs = readers()
+    const { thread, adapter } = await routedOwner({ clock, streams: subs.options })
+    const source = (adapter as unknown as { options: { source: { warm(key: string): Promise<void> } } }).options.source
+    const reads: Array<() => void> = []
+    vi.spyOn(source, 'warm').mockImplementation(() => new Promise<void>((resolve) => reads.push(resolve)))
+    const reader = newId('node')
+    const spec = { reader, kind: 'thread' as const, subject: thread('T').id }
+
+    // Closed while the read runs; an open sent after the close gets a read of its own and the stream.
+    const before = adapter!.openPrivateWarm(spec)
+    adapter!.closePrivate({ reader })
+    const after = adapter!.openPrivateWarm(spec)
+    expect(reads).toHaveLength(2)
+    reads.forEach((resolve) => resolve())
+    await expect(before).rejects.toMatchObject({ code: 'cancelled' })
+    expect((await after).id).toBe(adapter!.privateHead(reader, spec.subject)!.stream)
+
+    // Closed after the read is done but before the waiting open resumes: the stream stays closed.
+    adapter!.closePrivate({ reader })
+    reads.length = 0
+    const late = adapter!.openPrivateWarm(spec)
+    reads[0]()
+    adapter!.closePrivate({ reader })
+    await expect(late).rejects.toMatchObject({ code: 'cancelled' })
+    expect(adapter!.privateHead(reader, spec.subject)).toBeUndefined()
+  }, 120_000)
 })
