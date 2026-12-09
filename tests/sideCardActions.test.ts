@@ -207,27 +207,35 @@ describe('quick actions store', () => {
     }
   })
 
-  it('names its profile on every part, and sends a copy the computer did not keep once more', async () => {
-    // The computer answers the first copy's last part without keeping it (it let go of it, say on a rebind).
+  it('names its profile and a generation that only grows on every part, and does not send again a copy found older', async () => {
+    // The computer has a newer list from another window: it does not keep this one.
     const answers: unknown[] = [{ ok: true, saved: false }]
     const request = vi.fn(async (method: string) => (method === 'quickActions.setWindowCopy' ? answers.shift() ?? { ok: true, saved: true } : { ok: true }))
     vi.stubGlobal('window', { mousse: { platformRequest: { request }, quickActions: {} }, addEventListener: () => undefined, removeEventListener: () => undefined })
-    const sent = () => request.mock.calls.filter(([method]) => method === 'quickActions.setWindowCopy').map((call) => (call as unknown as [string, { profileId: string; copy: number }])[1])
+    // A clock that does not move between copies still gives each a newer generation.
+    vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    const sent = () => request.mock.calls.filter(([method]) => method === 'quickActions.setWindowCopy').map((call) => (call as unknown as [string, { profileId: string; generation: number; copy: number }])[1])
     useAppStore.setState({ profileReady: true, projects: [] })
     const stop = startQuickActionsSync()
     try {
+      await vi.waitFor(() => expect(sent()).toHaveLength(1))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(sent()).toHaveLength(1)
+      await useQuickActionsStore.getState().add(input('Run tests'), 'alice')
       await vi.waitFor(() => expect(sent()).toHaveLength(2))
       expect(sent().map((part) => part.profileId)).toEqual(['alice', 'alice'])
+      const [first, second] = sent().map((part) => part.generation)
+      expect(first).toBeGreaterThanOrEqual(1_000)
+      expect(second).toBe(first! + 1)
       expect(sent()[1]!.copy).toBeGreaterThan(sent()[0]!.copy)
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(sent()).toHaveLength(2)
     } finally {
       stop()
+      vi.restoreAllMocks()
       useAppStore.setState({ profileReady: false })
     }
   })
 
-  it('sends its list again on coming back to a profile, which the computer let go of as the window left', async () => {
+  it('sends its list whenever it binds to a profile, even unchanged', async () => {
     const request = vi.fn(async () => ({ ok: true, saved: true }))
     vi.stubGlobal('window', { mousse: { platformRequest: { request }, quickActions: {} }, addEventListener: () => undefined, removeEventListener: () => undefined })
     const sent = () => request.mock.calls.filter(([method]) => method === 'quickActions.setWindowCopy').map((call) => (call as unknown as [string, { profileId: string }])[1].profileId)
@@ -235,11 +243,15 @@ describe('quick actions store', () => {
     const stop = startQuickActionsSync()
     try {
       await vi.waitFor(() => expect(sent()).toEqual(['alice']))
-      // Off to another profile and back before that one was ready: the same list goes again.
+      // Bound to the same profile again.
+      useAppStore.setState({ profileReady: false })
+      useAppStore.setState({ profileReady: true })
+      await vi.waitFor(() => expect(sent()).toEqual(['alice', 'alice']))
+      // Off to another profile and back before that one was ready.
       useAppStore.setState({ profileId: 'bob', profileReady: false })
       useAppStore.setState({ profileId: 'alice' })
       useAppStore.setState({ profileReady: true })
-      await vi.waitFor(() => expect(sent()).toEqual(['alice', 'alice']))
+      await vi.waitFor(() => expect(sent()).toEqual(['alice', 'alice', 'alice']))
     } finally {
       stop()
       useAppStore.setState({ profileReady: false })

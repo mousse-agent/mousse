@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, rmSync, statSync } from 'fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'fs'
 import { stat } from 'fs/promises'
 import { basename, join, resolve } from 'path'
 import { v4 as uuidv4 } from 'uuid'
@@ -63,6 +63,8 @@ export class ProjectManager {
   private readonly windowActionsPath: string
   /** A window's own actions, as it last sent them; undefined until one has. */
   private windowActions: QuickAction[] | undefined
+  /** The generation of the window's copy kept (0: none yet): only a newer one replaces it. */
+  private windowGeneration = 0
 
   constructor(private readonly homeDir = getMousseHomeDir()) {
     this.projectsPath = join(homeDir, 'projects.json')
@@ -70,7 +72,9 @@ export class ProjectManager {
     this.actionsPath = join(homeDir, 'project-quick-actions.json')
     this.actions = this.loadActions()
     this.windowActionsPath = join(homeDir, 'window-quick-actions.json')
-    this.windowActions = this.loadWindowActions()
+    const windowCopy = this.loadWindowActions()
+    this.windowActions = windowCopy?.actions
+    this.windowGeneration = windowCopy?.generation ?? 0
     for (const project of this.projects) {
       const version = this.actions[project.id]?.version
       if (version !== undefined) project.quickActionsVersion = version
@@ -385,22 +389,16 @@ export class ProjectManager {
   /**
    * Keeps a window's own actions (those for every project, the built-in ones among them), which the window holds in its
    * own storage: other devices read them with the projects' actions (`sideCardQuickActions`), even while no window is
-   * open. Each window of the profile holds the same list, so the latest copy replaces the one before.
+   * open. Each window stamps its copies with a generation from its clock that only grows, so the newest copy of any
+   * window's replaces the one before, and an older one that arrives later is not kept (false). The generation is kept
+   * with the list, across restarts.
    */
-  setWindowQuickActions(actions: QuickAction[]): void {
-    if (this.windowActions && JSON.stringify(this.windowActions) === JSON.stringify(actions)) return
-    atomicWriteJsonSync(this.windowActionsPath, { actions })
+  setWindowQuickActions(actions: QuickAction[], generation: number): boolean {
+    if (generation <= this.windowGeneration) return false
+    atomicWriteJsonSync(this.windowActionsPath, { generation, actions })
     this.windowActions = actions
-  }
-
-  /**
-   * Lets go of the window's copy (a newer one is on its way, or was refused): until a window sends one again, other
-   * devices see the projects' actions only, never a list the window has since changed.
-   */
-  clearWindowQuickActions(): void {
-    if (this.windowActions === undefined) return
-    rmSync(this.windowActionsPath, { force: true })
-    this.windowActions = undefined
+    this.windowGeneration = generation
+    return true
   }
 
   /**
@@ -419,15 +417,16 @@ export class ProjectManager {
     return { actions: quickActionsForProject(all, projectId, groups), windowCopy: this.windowActions !== undefined }
   }
 
-  private loadWindowActions(): QuickAction[] | undefined {
+  private loadWindowActions(): { actions: QuickAction[]; generation: number } | undefined {
     try {
       if (!existsSync(this.windowActionsPath)) return undefined
-      const saved = JSON.parse(readFileSync(this.windowActionsPath, 'utf-8')) as { actions?: unknown }
+      const saved = JSON.parse(readFileSync(this.windowActionsPath, 'utf-8')) as { actions?: unknown; generation?: unknown }
       if (!Array.isArray(saved?.actions)) return undefined
-      return saved.actions.flatMap((raw) => {
+      const actions = saved.actions.flatMap((raw) => {
         const action = readWindowQuickAction(raw)
         return action ? [action] : []
       })
+      return { actions, generation: Number.isSafeInteger(saved.generation) && (saved.generation as number) > 0 ? (saved.generation as number) : 0 }
     } catch (error) {
       quarantineUnreadableFileSync(this.windowActionsPath, error)
       return undefined

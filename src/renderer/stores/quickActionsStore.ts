@@ -246,17 +246,23 @@ let stopSync: (() => void) | null = null
 let sharedCopy: { profileId: string; json: string } | null = null
 /** The number of the last copy sent: each copy is numbered upward, so the computer never mixes the parts of two. */
 let copyNumber = 0
+/**
+ * The last copy's generation: from this window's clock, and always above the one before, so the computer keeps the
+ * newest list of any window's and never one sent earlier that arrives later.
+ */
+let lastGeneration = 0
 /** A copy on its way, and whether the list changed meanwhile, which sends it again once that copy is done. */
 let sendingCopy: Promise<void> | null = null
 let changedWhileSending = false
-/** The list whose copy the computer did not keep, sent once more at once (and again only with the next change or focus). */
+/** The list whose copy failed to send, sent once more at once (and again only with the next change or focus). */
 let resentFor: string | null = null
 
 /**
  * Hands this window's own actions (those for every project, the built-in ones among them) to this computer, which keeps
  * the latest copy for the profile: other devices read them with the projects' actions (`quickActions.list`), even while
- * no window is open. The copy goes in numbered parts, each within a request's limit, one copy at a time. A copy that did
- * not arrive is sent again with the next change, or when the window gets focus.
+ * no window is open. It is sent whenever the list changes and whenever this window binds to a profile. The copy goes in
+ * numbered parts, each within a request's limit, one copy at a time. A copy that did not arrive is sent again with the
+ * next change, or when the window gets focus.
  */
 function shareWindowCopy(): void {
   const { profileId, actions } = useQuickActionsStore.getState()
@@ -272,22 +278,20 @@ function shareWindowCopy(): void {
   const sending = { profileId, json }
   sharedCopy = sending
   const copy = ++copyNumber
+  const generation = (lastGeneration = Math.max(Date.now(), lastGeneration + 1))
   const parts = windowCopyParts(actions)
   sendingCopy = (async () => {
-    let answer: unknown
     // Every part names its profile: the computer refuses a part for another profile than the one this window is on
-    // there, so a list never lands under a profile the window has just left.
+    // there, and keeps the copy only if this window is still on it when the last part arrives. A copy older than the
+    // one the computer has (`saved: false`) is not sent again.
     for (const [part, partActions] of parts.entries())
-      answer = await request('quickActions.setWindowCopy', { profileId, copy, part, parts: parts.length, actions: partActions })
-    // The computer kept the copy only when its last part says so; anything else is sent again.
-    if ((answer as { saved?: unknown } | undefined)?.saved !== true) throw new Error('The computer did not keep this copy.')
+      await request('quickActions.setWindowCopy', { profileId, generation, copy, part, parts: parts.length, actions: partActions })
     resentFor = null
   })()
     .catch(() => {
       if (sharedCopy !== sending) return
       sharedCopy = null
-      // Once at once (a copy the computer let go of, say while this window moved to another profile and back); after
-      // that, with the next change or focus.
+      // Once at once; after that, with the next change or focus.
       if (resentFor === json) return
       resentFor = json
       changedWhileSending = true
@@ -309,14 +313,12 @@ function shareWindowCopy(): void {
 export function startQuickActionsSync(): () => void {
   if (stopSync) return stopSync
   const unsubscribeProfile = useAppStore.subscribe((state, previous) => {
-    if (state.profileId !== previous.profileId) {
-      // The computer lets go of a profile's list when this window moves to another: back on it, the list is sent again
-      // even if it did not change.
-      sharedCopy = null
-      useQuickActionsStore.getState().syncProfile()
-    }
+    // Bound to a profile: its list is sent then even if it did not change, so the computer has it from this window.
+    const bound = state.profileReady && (!previous.profileReady || state.profileId !== previous.profileId)
+    if (bound || state.profileId !== previous.profileId) sharedCopy = null
+    if (state.profileId !== previous.profileId) useQuickActionsStore.getState().syncProfile()
     else if (state.projects !== previous.projects || (state.profileReady && !previous.profileReady)) useQuickActionsStore.getState().syncProjects()
-    if (state.profileReady && !previous.profileReady) shareWindowCopy()
+    if (bound) shareWindowCopy()
   })
   const unsubscribeCopy = useQuickActionsStore.subscribe((state, previous) => {
     if (state.actions !== previous.actions || state.profileId !== previous.profileId) shareWindowCopy()

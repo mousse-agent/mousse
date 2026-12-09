@@ -1430,7 +1430,6 @@ export class MmsProtocolServer {
             // Give profile-owned integrations a chance to close the old
             // connection before its binding is replaced.
             this.opts.mms.domains?.notifyConnectionClosed(session.id)
-            this.opts.mms.domains?.notifyConnectionRebound(session.id, { from: session.binding, to: value, clientType: session.clientType })
           }
           session.binding = value
           // A profile switch changes the event cursor namespace. Pause delivery

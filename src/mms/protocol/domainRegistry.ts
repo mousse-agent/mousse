@@ -46,13 +46,6 @@ export interface BridgeCaller {
   readonly onTerminalCreated?: (ptyId: string) => void
 }
 
-/** A connection's move from one profile binding to another (`profiles.bind` on a bound connection). */
-export interface ConnectionRebind {
-  readonly from: TrustedProfileBinding
-  readonly to: TrustedProfileBinding
-  readonly clientType?: ProtocolClientType
-}
-
 export class DomainRpcError extends Error {
   constructor(readonly code: string, message: string, readonly details?: unknown) {
     super(message)
@@ -74,7 +67,6 @@ export class DomainHandlerRegistry {
   private readonly entries = new Map<string, DomainMethod>()
   private readonly connectionClosedListeners = new Set<(connectionId: string) => void>()
   private readonly profileDisposedListeners = new Set<(profileId: string) => void>()
-  private readonly connectionReboundListeners = new Set<(connectionId: string, change: ConnectionRebind) => void>()
   private sealed = false
 
   register<T>(entry: DomainMethod<T>): void {
@@ -99,18 +91,6 @@ export class DomainHandlerRegistry {
   notifyConnectionClosed(connectionId: string): void {
     for (const listener of this.connectionClosedListeners) {
       try { listener(connectionId) } catch { /* lifecycle cleanup is best effort */ }
-    }
-  }
-
-  /** Told when a connection moves to another profile binding, after `onConnectionClosed` was told for the old one. */
-  onConnectionRebound(listener: (connectionId: string, change: ConnectionRebind) => void): () => void {
-    this.connectionReboundListeners.add(listener)
-    return () => this.connectionReboundListeners.delete(listener)
-  }
-
-  notifyConnectionRebound(connectionId: string, change: ConnectionRebind): void {
-    for (const listener of this.connectionReboundListeners) {
-      try { listener(connectionId, change) } catch { /* lifecycle cleanup is best effort */ }
     }
   }
 

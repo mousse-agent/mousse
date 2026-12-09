@@ -6,13 +6,12 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { BRIDGE_REMOTE_METHODS, MmsRemoteBackend, RemoteApi } from '../../../../src/mms/bridge/remote'
 import type { RpcContext } from '../../../../src/mms/net/contracts'
 import { newId, type NodeId, type UserId } from '../../../../src/shared/net'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
-import { LocalMmsClient, MmsProtocolServer } from '../../../../src/mms/protocol'
 import type { HandlerContext } from '../../../../src/mms/protocol/handlers'
 import { ProjectManager } from '../../../../src/mms/data/ProjectManager'
 import { registerQuickActionMethods } from '../../../../src/mms/quickActions/registerMethods'
@@ -59,7 +58,7 @@ describe('quickActions.list', () => {
       action('qa-moving', 'Moving', { projectId: project.id }),
       action('qa-tests', 'Run tests (window copy)', { projectId: project.id }),
       action('qa-elsewhere', 'Elsewhere', { projectId: other.id })
-    ])
+    ], 1)
     const after = await t.ok('quickActions.list', { threadId: thread.id })
     expect(after.windowCopy).toBe(true)
     expect(labels(after)).toEqual(['Commit and push', 'Lint', 'Moving', 'Run tests'])
@@ -83,17 +82,22 @@ describe('quickActions.list', () => {
     projects.setWindowQuickActions([
       action('built-in-commit-push', 'Commit and push', { isBuiltIn: true }),
       action('qa-moving', 'Moving', { projectId: project.id })
-    ])
+    ], 1)
     projects.removeProject(project.id)
     // As the thread's side card: the window's actions for every project, and its own still made for that project.
     expect(projects.sideCardQuickActions(project.id).actions.map((entry) => entry.label)).toEqual(['Commit and push', 'Moving'])
   })
 
-  it('keeps the window’s copy across a restart of the computer’s service', () => {
+  it('keeps the window’s copy, and its generation, across a restart of the computer’s service', () => {
     const home = mkdtempSync(join(folder, 'home-'))
-    new ProjectManager(home).setWindowQuickActions([action('built-in-commit-push', 'Commit and push', { isBuiltIn: true })])
-    const again = new ProjectManager(home).sideCardQuickActions()
-    expect(again).toEqual({ windowCopy: true, actions: [action('built-in-commit-push', 'Commit and push', { isBuiltIn: true })] })
+    expect(new ProjectManager(home).setWindowQuickActions([action('built-in-commit-push', 'Commit and push', { isBuiltIn: true })], 200)).toBe(true)
+    const again = new ProjectManager(home)
+    expect(again.sideCardQuickActions()).toEqual({ windowCopy: true, actions: [action('built-in-commit-push', 'Commit and push', { isBuiltIn: true })] })
+    // An older list that arrives after the restart is not kept; a newer one is.
+    expect(again.setWindowQuickActions([action('qa-old', 'Old')], 150)).toBe(false)
+    expect(again.sideCardQuickActions().actions.map((entry) => entry.id)).toEqual(['built-in-commit-push'])
+    expect(again.setWindowQuickActions([action('qa-new', 'New')], 201)).toBe(true)
+    expect(new ProjectManager(home).sideCardQuickActions().actions.map((entry) => entry.id)).toEqual(['qa-new'])
   })
 })
 
@@ -101,44 +105,48 @@ describe('quickActions.setWindowCopy', () => {
   const setup = () => {
     const projects = new ProjectManager(mkdtempSync(join(folder, 'home-')))
     const domains = new DomainHandlerRegistry()
-    registerQuickActionMethods(domains, async () => projects)
+    let opening: Promise<void> | undefined
+    registerQuickActionMethods(domains, async () => {
+      await opening
+      return projects
+    })
+    const lifetimes = new Map<string, AbortController>()
+    const lifetime = (connection: string) => lifetimes.get(connection) ?? lifetimes.set(connection, new AbortController()).get(connection)!
+    // Each copy's generation is its number unless a test names one.
     const call = (clientType: string, params: Record<string, unknown>, bridgeCaller?: unknown, connection = 'conn-1') => domains.dispatch({
-      connection: { id: connection, binding: { profileId: 'prf_1', epoch: 1 }, capabilities: new Set(), clientType, ...(bridgeCaller ? { bridgeCaller } : {}) }
-    } as unknown as HandlerContext, 'quickActions.setWindowCopy', { profileId: 'prf_1', ...params })
+      connection: { id: connection, binding: { profileId: 'prf_1', epoch: 1 }, capabilities: new Set(), clientType, lifetime: lifetime(connection).signal, ...(bridgeCaller ? { bridgeCaller } : {}) }
+    } as unknown as HandlerContext, 'quickActions.setWindowCopy', { profileId: 'prf_1', generation: params.copy, ...params })
     const kept = () => projects.sideCardQuickActions().actions.map((entry) => entry.id)
-    return { projects, domains, call, kept }
+    /** Holds the profile's services back until `release`: what a copy's last part waits for before it is kept. */
+    const hold = () => {
+      let release!: () => void
+      opening = new Promise<void>((resolve) => { release = resolve })
+      return () => {
+        opening = undefined
+        release()
+      }
+    }
+    return { projects, domains, call, kept, lifetime, hold }
   }
 
-  it('takes a window’s list, leaving out actions that break a rule, and lets go of it when a part breaks one', async () => {
-    const { call, kept, projects } = setup()
-    const keep = async () => {
-      expect(await call('gui', { copy: next++, part: 0, parts: 1, actions: [action('built-in-commit-push', 'Commit and push', { isBuiltIn: true }), { ...action('bad id!', 'Bad') }, { ...action('qa-empty', 'Empty'), payload: ' ' }] })).toEqual({ ok: true, saved: true })
-      expect(kept()).toEqual(['built-in-commit-push'])
-    }
-    let next = 1
+  it('takes a window’s list, leaving out actions that break a rule, and keeps it when a part breaks one', async () => {
+    const { call, kept } = setup()
+    expect(await call('gui', { copy: 1, part: 0, parts: 1, actions: [action('built-in-commit-push', 'Commit and push', { isBuiltIn: true }), { ...action('bad id!', 'Bad') }, { ...action('qa-empty', 'Empty'), payload: ' ' }] })).toEqual({ ok: true, saved: true })
+    expect(kept()).toEqual(['built-in-commit-push'])
     for (const params of [
       { copy: 2, part: 0, parts: 1, actions: 'all' },
-      { copy: 2, part: 1, parts: 1, actions: [] },
-      { copy: 2, part: 0, parts: 65, actions: [] },
+      { copy: 3, part: 1, parts: 1, actions: [] },
+      { copy: 4, part: 0, parts: 65, actions: [] },
       { copy: 0, part: 0, parts: 1, actions: [] },
-      { copy: 2, part: 0, parts: 1, actions: Array.from({ length: 501 }, (_, index) => action(`qa-${index}`, 'Many')) }
-    ]) {
-      await keep()
-      // The window's list may have changed with that part: none is served until a copy arrives whole.
-      await expect(call('gui', { ...params, ...(params.copy ? { copy: next++ } : {}) }), JSON.stringify(params).slice(0, 60)).rejects.toMatchObject({ code: 'invalid_params' })
-      expect(projects.sideCardQuickActions().windowCopy).toBe(false)
-    }
-    await keep()
-    await expect(call('gui', { copy: next++, part: 0, parts: 1, actions: [], extra: true })).rejects.toMatchObject({ code: 'unknown_field' })
-    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
-    // Nothing but a window can let go of it.
-    await keep()
-    await expect(call('cli', { copy: next++, part: 0, parts: 1, actions: 'all' })).rejects.toMatchObject({ code: 'forbidden' })
+      { copy: 5, generation: 0, part: 0, parts: 1, actions: [] },
+      { copy: 6, part: 0, parts: 1, actions: Array.from({ length: 501 }, (_, index) => action(`qa-${index}`, 'Many')) }
+    ]) await expect(call('gui', params), JSON.stringify(params).slice(0, 60)).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(call('gui', { copy: 7, part: 0, parts: 1, actions: [], extra: true })).rejects.toMatchObject({ code: 'unknown_field' })
     expect(kept()).toEqual(['built-in-commit-push'])
   })
 
   it('keeps a copy sent in parts once its last part arrives, and never mixes in an older copy’s parts', async () => {
-    const { domains, call, kept, projects } = setup()
+    const { domains, call, kept } = setup()
     const part = (copy: number, index: number, parts: number, ids: string[]) =>
       call('gui', { copy, part: index, parts, actions: ids.map((id) => action(id, id)) })
     expect(await part(1, 1, 2, ['b'])).toEqual({ ok: true, saved: false })
@@ -148,110 +156,109 @@ describe('quickActions.setWindowCopy', () => {
     // A newer copy starts; a late part of an older one is dropped; the newer one is kept whole, in part order.
     await part(3, 0, 2, ['c'])
     expect(await part(2, 1, 2, ['old'])).toEqual({ ok: true, saved: false })
+    expect(kept()).toEqual(['a', 'b'])
     await part(3, 1, 2, ['d'])
     expect(kept()).toEqual(['c', 'd'])
     // A late part of a copy already kept never brings an older list back.
     expect(await part(1, 0, 1, ['a'])).toEqual({ ok: true, saved: false })
     expect(await part(3, 0, 2, ['c'])).toEqual({ ok: true, saved: false })
     expect(kept()).toEqual(['c', 'd'])
-    // A copy of several parts lets go of the kept list as it starts: one that stops halfway leaves no list rather than
-    // one the window has since changed, and is forgotten when its window goes.
+    // A copy that stops halfway changes nothing, and is forgotten when its window goes.
     await part(4, 0, 2, ['e'])
-    expect(projects.sideCardQuickActions()).toEqual({ windowCopy: false, actions: [] })
+    expect(kept()).toEqual(['c', 'd'])
     domains.notifyConnectionClosed('conn-1')
     await part(4, 1, 2, ['f'])
-    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
+    expect(kept()).toEqual(['c', 'd'])
     await expect(part(4, 0, 3, ['g'])).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(kept()).toEqual(['c', 'd'])
   })
 
-  it('lets go of a profile’s list when a window there moves to another profile', async () => {
-    const { domains, call, kept, projects } = setup()
-    const from = { profileId: 'prf_1', epoch: 1 }
+  it('keeps the newest list of any window’s, by generation, not the last to arrive', async () => {
+    const { call, kept } = setup()
+    expect(await call('gui', { copy: 1, generation: 200, part: 0, parts: 1, actions: [action('newer', 'Newer')] }, undefined, 'window-1')).toEqual({ ok: true, saved: true })
+    // Another window's list from before that, arriving after it: not kept.
+    expect(await call('gui', { copy: 1, generation: 150, part: 0, parts: 1, actions: [action('older', 'Older')] }, undefined, 'window-2')).toEqual({ ok: true, saved: false })
+    expect(kept()).toEqual(['newer'])
+    // Nor the same generation again; a newer one is, from either window.
+    expect(await call('gui', { copy: 2, generation: 200, part: 0, parts: 1, actions: [action('same', 'Same')] }, undefined, 'window-2')).toEqual({ ok: true, saved: false })
+    expect(await call('gui', { copy: 3, generation: 201, part: 0, parts: 1, actions: [action('latest', 'Latest')] }, undefined, 'window-2')).toEqual({ ok: true, saved: true })
+    expect(kept()).toEqual(['latest'])
+    // A copy's parts all carry its generation.
+    await call('gui', { copy: 2, generation: 300, part: 0, parts: 2, actions: [action('x', 'x')] }, undefined, 'window-1')
+    await expect(call('gui', { copy: 2, generation: 301, part: 1, parts: 2, actions: [action('y', 'y')] }, undefined, 'window-1')).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(kept()).toEqual(['latest'])
+  })
+
+  it('keeps a copy only if its window is still on the profile when its last part arrives', async () => {
+    const { domains, call, kept, lifetime, hold } = setup()
     await call('gui', { copy: 1, part: 0, parts: 1, actions: [action('a', 'a')] })
-    // Bound again to the same profile, or another kind of connection moving: the list stays.
-    domains.notifyConnectionRebound('conn-1', { from, to: { profileId: 'prf_1', epoch: 2 }, clientType: 'gui' })
-    domains.notifyConnectionRebound('conn-2', { from, to: { profileId: 'prf_2', epoch: 1 }, clientType: 'cli' })
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    // The last part is taken, then the window moves to another profile before the copy is kept: it is dropped.
+    const release = hold()
+    const late = call('gui', { copy: 2, part: 0, parts: 1, actions: [action('b', 'b')] })
+    lifetime('conn-1').abort()
+    domains.notifyConnectionClosed('conn-1')
+    release()
+    await expect(late).rejects.toMatchObject({ code: 'profile_changed' })
     expect(kept()).toEqual(['a'])
-    // The window moved before its newer list arrived, and can no longer send it: none is served until a window here
-    // sends one whole.
-    domains.notifyConnectionRebound('conn-1', { from, to: { profileId: 'prf_2', epoch: 1 }, clientType: 'gui' })
-    await vi.waitFor(() => expect(projects.sideCardQuickActions().windowCopy).toBe(false))
-    await call('gui', { copy: 2, part: 0, parts: 1, actions: [action('b', 'b')] }, undefined, 'conn-3')
-    expect(kept()).toEqual(['b'])
-  })
-
-  it('is let go of when the daemon binds a window to another profile', async () => {
-    const home = join(folder, `rebind-${Date.now()}`)
-    mkdirSync(home, { recursive: true })
-    const main = await MousseMainService.create({ homeDir: home, repoRoot: folder, requireOwnership: false })
-    const host = main.getInstallationHost()!
-    const first = host.getDefaultProfileId()
-    host.manager.create({ displayName: 'Bob', slug: 'bob' })
-    const ownerToken = 'fixture-owner-token'
-    const server = new MmsProtocolServer({ mms: main, ownerToken })
-    const endpoint = await server.start()
-    const window = new LocalMmsClient({ homeDir: home, endpoint, ownerToken, clientType: 'gui', requestedCapabilities: ['profiles-v1'] })
-    try {
-      await window.connect()
-      await window.request('profiles.bind', { profile: first })
-      expect(await window.request('quickActions.setWindowCopy', { profileId: first, copy: 1, part: 0, parts: 1, actions: [action('a', 'a')] })).toEqual({ ok: true, saved: true })
-      const projects = (await main.getProfileServices(first)).projects
-      expect(projects.sideCardQuickActions().actions.map((entry) => entry.id)).toEqual(['a'])
-      await window.request('profiles.bind', { profile: 'bob' })
-      await vi.waitFor(() => expect(projects.sideCardQuickActions().windowCopy).toBe(false))
-    } finally {
-      await window.close()
-      await server.stop()
-      await main.stop()
-    }
+    // Another window still on the profile is kept as ever.
+    expect(await call('gui', { copy: 1, generation: 3, part: 0, parts: 1, actions: [action('c', 'c')] }, undefined, 'conn-2')).toEqual({ ok: true, saved: true })
+    expect(kept()).toEqual(['c'])
   })
 
   it('refuses a part for another profile than the one the window is on', async () => {
-    const { call, kept, projects } = setup()
+    const { call, kept } = setup()
     await call('gui', { copy: 1, part: 0, parts: 1, actions: [action('a', 'a')] })
     // A window moved to profile prf_1 there still sending profile prf_0's list: refused, and nothing of it kept.
     await expect(call('gui', { profileId: 'prf_0', copy: 2, part: 0, parts: 1, actions: [action('from-a', 'From A')] })).rejects.toMatchObject({ code: 'profile_mismatch' })
-    // (The window's move there let go of prf_0's list.) This profile's is untouched.
+    // A part that does not name its profile is refused too.
+    await expect(call('gui', { profileId: undefined, copy: 3, part: 0, parts: 1, actions: [] })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(kept()).toEqual(['a'])
-    // A part that does not name its profile is refused too, and lets go of the list, as any refused part does.
-    await expect(call('gui', { profileId: undefined, copy: 2, part: 0, parts: 1, actions: [] })).rejects.toMatchObject({ code: 'invalid_params' })
-    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
   })
 
-  it('refuses a copy past the window’s limit, or a part sent twice with other actions, and then serves no list', async () => {
-    const { call, kept, projects } = setup()
+  it('refuses a broken part’s own copy only, leaving the kept list as it is', async () => {
+    const { call, kept } = setup()
+    await call('gui', { copy: 5, part: 0, parts: 1, actions: [action('newer', 'Newer')] })
+    // A broken part of an older copy, arriving late.
+    await expect(call('gui', { copy: 3, part: 0, parts: 1, actions: 'all' })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(kept()).toEqual(['newer'])
+    // A broken part of a copy on its way refuses that copy, which is never kept, however its parts come again.
+    await call('gui', { copy: 6, part: 0, parts: 2, actions: [action('half', 'Half')] })
+    await expect(call('gui', { copy: 6, part: 1, parts: 2, actions: 'all' })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(call('gui', { copy: 6, part: 1, parts: 2, actions: [action('rest', 'Rest')] })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(kept()).toEqual(['newer'])
+    // Nor one refused at its first part.
+    await expect(call('gui', { copy: 7, part: 0, parts: 1, actions: 'all' })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(call('gui', { copy: 7, part: 0, parts: 1, actions: [action('z', 'z')] })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(kept()).toEqual(['newer'])
+    // The next copy is kept as ever.
+    expect(await call('gui', { copy: 8, part: 0, parts: 1, actions: [action('next', 'Next')] })).toEqual({ ok: true, saved: true })
+    expect(kept()).toEqual(['next'])
+  })
+
+  it('refuses a copy past the window’s limit, or a part sent twice with other actions, and keeps the list it had', async () => {
+    const { call, kept } = setup()
     await call('gui', { copy: 1, part: 0, parts: 1, actions: [action('a', 'a')] })
     // The same part twice is taken once.
     await call('gui', { copy: 2, part: 0, parts: 2, actions: [action('b', 'b')] })
     expect(await call('gui', { copy: 2, part: 0, parts: 2, actions: [action('b', 'b')] })).toEqual({ ok: true, saved: false })
     expect(await call('gui', { copy: 2, part: 1, parts: 2, actions: [action('c', 'c')] })).toEqual({ ok: true, saved: true })
     expect(kept()).toEqual(['b', 'c'])
-    // Different actions for a part already received: the copy cannot be trusted.
+    // Different actions for a part already received: that copy is refused, and never kept however it is sent again.
     await call('gui', { copy: 3, part: 0, parts: 2, actions: [action('d', 'd')] })
     await expect(call('gui', { copy: 3, part: 0, parts: 2, actions: [action('x', 'x')] })).rejects.toMatchObject({ code: 'invalid_params' })
-    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
-    // No part of a refused copy is taken again, so it is never kept, however it is sent again.
     await expect(call('gui', { copy: 3, part: 0, parts: 2, actions: [action('x', 'x')] })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(call('gui', { copy: 3, part: 1, parts: 2, actions: [action('y', 'y')] })).rejects.toMatchObject({ code: 'invalid_params' })
-    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
-    // Nor one refused at its first part.
-    await expect(call('gui', { copy: 6, part: 0, parts: 1, actions: 'all' })).rejects.toMatchObject({ code: 'invalid_params' })
-    await expect(call('gui', { copy: 6, part: 0, parts: 1, actions: [action('z', 'z')] })).rejects.toMatchObject({ code: 'invalid_params' })
-    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
-    // A part of a kept copy sent again with other actions: the kept list cannot be trusted either.
+    expect(kept()).toEqual(['b', 'c'])
+    // A part of a kept copy sent again is still compared.
     await call('gui', { copy: 7, part: 0, parts: 1, actions: [action('k', 'k')] })
-    expect(kept()).toEqual(['k'])
     expect(await call('gui', { copy: 7, part: 0, parts: 1, actions: [action('k', 'k')] })).toEqual({ ok: true, saved: false })
-    expect(kept()).toEqual(['k'])
     await expect(call('gui', { copy: 7, part: 0, parts: 1, actions: [action('other', 'other')] })).rejects.toMatchObject({ code: 'invalid_params' })
-    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
+    expect(kept()).toEqual(['k'])
     // More actions than a window keeps, across parts each within their own limit.
-    await call('gui', { copy: 8, part: 0, parts: 1, actions: [action('e', 'e')] })
     const many = (from: number) => Array.from({ length: 301 }, (_, index) => action(`qa-${from + index}`, 'Many'))
     await call('gui', { copy: 9, part: 0, parts: 2, actions: many(0) })
     await expect(call('gui', { copy: 9, part: 1, parts: 2, actions: many(301) })).rejects.toMatchObject({ code: 'invalid_params' })
-    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
+    expect(kept()).toEqual(['k'])
   })
 
   it('takes the largest list a window may keep, at the largest each action may be, in one copy', async () => {
@@ -308,7 +315,7 @@ describe('quickActions.list for a phone', () => {
 
       const project = mms.projects.openProject(projectFolder())
       mms.projects.changeQuickAction(project.id, { op: 'save', action: action('qa-tests', 'Run tests') })
-      mms.projects.setWindowQuickActions([action('built-in-commit-push', 'Commit and push', { isBuiltIn: true })])
+      mms.projects.setWindowQuickActions([action('built-in-commit-push', 'Commit and push', { isBuiltIn: true })], 1)
       const thread = mms.threads.createThread('A thread', project.id, project.path)
       const answer = await entry.handle({ threadId: thread.id }, context()) as Record<string, any>
       expect(labels(answer)).toEqual(['Commit and push', 'Run tests'])
@@ -316,7 +323,7 @@ describe('quickActions.list for a phone', () => {
       expect(() => entry.validate({ threadId: thread.id, projectId: project.id })).toThrow()
 
       // A list too large for one RPC reply comes in pages.
-      mms.projects.setWindowQuickActions(Array.from({ length: 40 }, (_, index) => ({ ...action(`qa-${index}`, `Big ${index}`), payload: 'x'.repeat(4000) })))
+      mms.projects.setWindowQuickActions(Array.from({ length: 40 }, (_, index) => ({ ...action(`qa-${index}`, `Big ${index}`), payload: 'x'.repeat(4000) })), 2)
       expect(await entry.handle({ threadId: thread.id }, context())).toMatchObject({ paged: { pages: expect.any(Number) } })
     } finally {
       api.close()
