@@ -11848,10 +11848,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const state = input.state === 'delivered' ? 'delivered' as const : 'refused' as const
     // No row in the chat: the owner's tagged message shows it as a quiet mark (`reachable`'s `sent`).
     this.writeOutbox(input.botId, { ...entry, state, ...(entry.kind === 'tag' && input.name ? { toName: input.name } : {}) })
-    // A refusal leaves that bot out of the `@` list until it writes again; a delivery of a message no older than the one
+    // A refusal leaves that bot out of the `@` list until it writes again; a delivery of a message written after the one
     // refused takes that back (an older one, pulled late, does not).
     if (target && state === 'refused') this.reachRefused(input.botId, target, entry.at)
-    if (target && state === 'delivered') this.store.run("DELETE FROM bot_memory_state WHERE key = ? AND COALESCE(json_extract(value, '$.msgAt'), '') <= ?", `${REACH_REFUSED_KEY}${target}`, entry.at)
+    if (target && state === 'delivered') this.store.run("DELETE FROM bot_memory_state WHERE key = ? AND COALESCE(json_extract(value, '$.msgAt'), '') < ?", `${REACH_REFUSED_KEY}${target}`, entry.at)
     this.changed({ botId: input.botId })
   }
 

@@ -519,13 +519,13 @@ describe("the @ list across computers: bots the Mac mini already knows", () => {
     expect(mac.f.bots.reachable(orthivo).bots).toEqual([])
   })
 
-  it('a late delivery of an older message keeps a newer refusal', async () => {
+  it.each([1000, 0])('a late delivery of an older message keeps a newer refusal (%i ms apart)', async (gap) => {
     await lokiKnown()
     reach = statusOf('offline')
     const turn1 = await tagLoki('first', 'm1')
     const [first] = mac.f.bots.outboxFor(orthivo, pc.node).items
     await finish(mac.f, turn1.payload, 'completed', { text: 'Ok.' })
-    mac.f.clock.now += 1000
+    mac.f.clock.now += gap
     await tagLoki('second', 'm2')
     const second = mac.f.bots.outboxFor(orthivo, pc.node).items.find((item) => item.id !== first!.id)!
     mac.f.bots.outboxOutcome({ botId: orthivo, node: pc.node, id: second.id, state: 'refused' })
