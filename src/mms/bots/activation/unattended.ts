@@ -1,5 +1,5 @@
 import { THREAD_MESSAGE_KEY_PREFIX } from '../../../shared/bots/personal/jobs'
-import type { BotActivationRow } from '../store/BotStore'
+import type { BotActivationRow, BotStore } from '../store/BotStore'
 
 /**
  * The chat turns no person started and no person waits on: a wake-up (`wake:`), a thread's notice (`job:`) or message
@@ -47,4 +47,17 @@ export function hiddenChatActivity(row: Pick<BotActivationRow, 'lane' | 'idempot
 /** A notice that starts before the others that wait: a thread the bot started waits on it. */
 export function fastNotice(row: Pick<BotActivationRow, 'trigger'>): boolean {
   return row.trigger.kind === 'manual' && row.trigger.fast === true
+}
+
+/**
+ * Whether the chat rows of `rowActivationId` are another chat turn's to answer, as `readerId` reads its pack: a chat
+ * turn of the bot that is queued or running and that `readerId` did not take in itself (a notice its batch merged). One
+ * parked on a wall or a question shows as before, so its question stays in view. The owner's side and the notices' side run side by side (`ChatSide`): without this, a notice turn
+ * that starts while the owner's turn runs reads the owner's message as unanswered and acts on it too.
+ */
+export function chatRowAnsweredElsewhere(store: Pick<BotStore, 'activation' | 'dispatch'>, readerId: string, rowActivationId: string): boolean {
+  if (rowActivationId === readerId) return false
+  const row = store.activation(rowActivationId)
+  if (!row || row.lane !== 'chat' || (row.status !== 'queued' && row.status !== 'running')) return false
+  return !(store.dispatch(readerId, 1)?.prompt.merged ?? []).includes(rowActivationId)
 }

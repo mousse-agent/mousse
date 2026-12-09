@@ -48,6 +48,8 @@ export interface BotChatEpoch {
   compact?: true
   /** The journal rows up to here reached the conversation (in the base, a delta or a turn of the epoch). */
   deliveredSeq: number
+  /** Rows up to `deliveredSeq` left out while another chat turn answered them (`answeredElsewhere`): a later update brings them. */
+  inFlight?: number[]
   /** Older conversations skipped messages from other bots. Their next update carries the recent ones. */
   botMessageHistory?: true
   /** Where its recent chat started (`window_start_seq`) when its base was built. Absent: kept before this was noted. */
