@@ -83,6 +83,8 @@ export interface EngineDirectoryPort {
   publishDelta(stream: StreamId, data: unknown, key?: string): void
   failStream(stream: StreamId, code: import('../../shared/net').NetErrorCode): void
   isSubscribed(stream: StreamId, node?: NodeId): boolean
+  /** Whether a subscription (of `node`, when given) to the stream has not ended, caught up or not. */
+  isRead?(stream: StreamId, node?: NodeId): boolean
   endServing(node: NodeId, filter?: (stream: StreamId) => boolean): void
 }
 
@@ -400,6 +402,14 @@ export class PeerDirectory {
     return (
       this.options.net.streamSubscribed(stream, node) ||
       !!this.engine()?.isSubscribed(stream, node)
+    )
+  }
+  /** Whether a reader (`node`, when given) has a subscription to the stream that has not ended, caught up or not. */
+  isRead(stream: StreamId, node?: NodeId): boolean {
+    const engine = this.engine()
+    return (
+      this.options.net.streamSubscribed(stream, node) ||
+      !!(engine?.isRead ?? engine?.isSubscribed)?.call(engine, stream, node)
     )
   }
 }

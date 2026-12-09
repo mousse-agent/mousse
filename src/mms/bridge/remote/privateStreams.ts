@@ -94,3 +94,10 @@ export const sameRoom = (a: PrivateStreamKind, b: PrivateStreamKind): boolean =>
 /** Records a private terminal stream keeps for a reader that is catching up, which is far more than a thread stream. */
 export const PRIVATE_TERMINAL_RING_ROWS = 4096
 export const PRIVATE_TERMINAL_RING_BYTES = 8 * 1024 * 1024
+
+/**
+ * How a private stream that this computer closed (to make room, or because its reader closed it) ends for a reader
+ * still subscribed. Every shipped phone ends the subscription on any end and opens the thread again when it is on
+ * screen; `cancelled` is not one of the codes a newer phone treats as final or as a refusal.
+ */
+export const PRIVATE_STREAM_END = 'cancelled' as const

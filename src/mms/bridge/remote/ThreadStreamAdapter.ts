@@ -125,6 +125,13 @@ interface ActiveThread {
   holders: Map<string, number>
   /** Last time the stream was opened, subscribed to or running a turn (wall clock, ms). */
   lastBusyAt: number
+  /**
+   * Rises on every open of the stream, a reopen of one already held included; the idle sweep leaves it alone. The
+   * lowest is the stream least recently opened, which gives way first when a private stream needs room.
+   */
+  openOrder: number
+  /** When the stream was last opened (wall clock, ms): its reader has a few seconds to subscribe before it is unread. */
+  openedAt: number
   /** A terminal's output that arrived within a few milliseconds of each other, not yet signed and stored. */
   batch?: { bodies: unknown[]; bytes: number; timer?: { cancel(): void } }
   /** Highest sequence already truncated on disk for this stream, to skip redundant `trim` calls. */
@@ -168,6 +175,16 @@ export interface ThreadStreamOptions {
    * is ever released for being idle.
    */
   isSubscribed?(stream: StreamId, holder?: string): boolean
+  /**
+   * Whether a session (of `holder`, when given) has a subscription to the stream that has not ended, caught up or still
+   * replaying or receiving a snapshot. Falls back to `isSubscribed`.
+   */
+  isRead?(stream: StreamId, holder?: string): boolean
+  /**
+   * A private stream was closed to make room for another (`openPrivate`): its reader is told the stream ended. Without
+   * it, a full quota refuses the open instead.
+   */
+  onEvicted?(stream: StreamId): void
   /** Whether the thread has a running turn, which keeps its stream open. */
   isTurnActive?(threadId: string): boolean
   /** Release a stream no one is subscribed to and no turn is running on after this long (default 10 minutes). */
@@ -191,6 +208,8 @@ const IDLE_MS = 10 * 60 * 1000,
   STALE_CHECK_MS = 60 * 60 * 1000,
   STALE_BATCH = 20,
   HOLDER_MAX_THREADS = 16,
+  /** A stream opened this recently counts as read: its reader has not subscribed yet. */
+  OPEN_GRACE_MS = 5 * 1000,
   SNAPSHOT_MAX = 32 * 1024 * 1024,
   CHUNK_BYTES = 32 * 1024,
   DELTA_MAX = 32 * 1024,
@@ -265,7 +284,9 @@ export class ThreadStreamAdapter {
    * Private thread streams whose source is reading ahead (`openPrivateWarm`). A close that matches one (the reader
    * blocked, its access gone, the stream closed) cancels it: the stream is not opened once the read is done.
    */
-  private readonly opening = new Set<{ spec: PrivateSpec; cancelled: boolean }>()
+  private readonly opening = new Map<string, { spec: PrivateSpec; cancelled: boolean; read: Promise<void> }>()
+  /** Rises on every open of a stream (`ActiveThread.openOrder`). */
+  private opens = 0
   private readonly boot: string
   private sweepTimer?: { cancel(): void }
   private sweepSlow = false
@@ -378,19 +399,32 @@ export class ThreadStreamAdapter {
    */
   async openPrivateWarm(spec: PrivateSpec, stillAllowed?: () => void): Promise<StreamDescriptor> {
     const key = privateKey(spec)
-    if (spec.kind !== 'thread' || !this.options.source.warm || this.isOpen(key))
-      return this.openPrivate(spec)
-    // A computer that would be refused for room is refused before anything is read.
-    this.assertPrivateRoom(spec)
-    const pending = { spec, cancelled: false }
-    this.opening.add(pending)
-    try {
-      await this.options.source.warm(key)
-    } catch {
-      // Reading ahead is only to spare the event loop; the snapshot reads what it needs itself.
-    } finally {
-      this.opening.delete(pending)
+    const warm = this.options.source.warm
+    if (spec.kind !== 'thread' || !warm || this.isOpen(key)) return this.openPrivate(spec)
+    // Opens of one thread that is still being read share that read; each caller checks its own permission after it.
+    let pending = this.opening.get(key)
+    if (!pending) {
+      // A computer that would be refused for room is refused before anything is read. A stream being prepared counts
+      // against the caps from here on.
+      this.assertPrivateRoom(spec)
+      const created: { spec: PrivateSpec; cancelled: boolean; read: Promise<void> } = {
+        spec,
+        cancelled: false,
+        read: Promise.resolve()
+      }
+      created.read = (async () => {
+        try {
+          await warm(key)
+        } catch {
+          // Reading ahead is only to spare the event loop; the snapshot reads what it needs itself.
+        } finally {
+          if (this.opening.get(key) === created) this.opening.delete(key)
+        }
+      })()
+      this.opening.set(key, created)
+      pending = created
     }
+    await pending.read
     if (pending.cancelled || this.closed) throw new NetError('cancelled')
     stillAllowed?.()
     return this.openPrivate(spec)
@@ -454,7 +488,7 @@ export class ThreadStreamAdapter {
     return [
       ...new Set([
         ...[...this.active.values()].flatMap((thread) => (thread.spec ? [thread.spec.reader] : [])),
-        ...[...this.opening].map((pending) => pending.spec.reader)
+        ...[...this.opening.values()].map((pending) => pending.spec.reader)
       ])
     ]
   }
@@ -482,7 +516,7 @@ export class ThreadStreamAdapter {
       (filter.subject === undefined || spec.subject === filter.subject) &&
       (!filter.where || filter.where(spec))
     // A stream still reading ahead is not opened when it is done.
-    for (const pending of this.opening) if (matches(pending.spec)) pending.cancelled = true
+    for (const pending of this.opening.values()) if (matches(pending.spec)) pending.cancelled = true
     const closed: StreamId[] = []
     for (const thread of [...this.active.values()]) {
       if (!thread.spec || !matches(thread.spec)) continue
@@ -530,20 +564,94 @@ export class ThreadStreamAdapter {
     return [...this.active.values()].filter((thread) => !thread.spec).length
   }
 
+  /** Whether a reader is on the stream: subscribed (caught up or not), or opened it moments ago and has yet to. */
+  private isRead(thread: ActiveThread, now: number): boolean {
+    if (now - thread.openedAt < OPEN_GRACE_MS) return true
+    const read = this.options.isRead ?? this.options.isSubscribed
+    // Without a way to tell, every stream counts as read, and nothing is closed to make room.
+    return read ? read(thread.stream) : true
+  }
+
+  /**
+   * Makes room for a private stream, or refuses it with `rate_limited`. Idle streams are released first. A thread
+   * stream is a display cache its reader can open again, so a full quota closes one rather than refusing:
+   *
+   * 1. the reader's own unread thread streams, least recently opened first, those with no running turn before those
+   *    with one (the turn itself runs on);
+   * 2. the reader's own least recently opened read thread stream;
+   * 3. at the total of thread streams, other readers' unread thread streams, in the order of step 1.
+   *
+   * When every private stream of the room is taken, an open of any kind may close unread thread streams. A stream
+   * still being prepared counts against the caps and is never closed. Each closed stream's reader is told
+   * (`onEvicted`).
+   */
   private assertPrivateRoom(spec: PrivateSpec): void {
+    const key = privateKey(spec)
+    const preparing = [...this.opening.entries()].filter(([pending]) => pending !== key).map(([, each]) => each.spec)
     const count = (match: (other: PrivateSpec) => boolean): number =>
-      [...this.active.values()].filter((thread) => thread.spec && match(thread.spec)).length
+      [...this.active.values()].filter((thread) => thread.spec && match(thread.spec)).length +
+      preparing.filter(match).length
+    const deviceFull = (): boolean =>
+      count((other) => other.reader === spec.reader && other.kind === spec.kind) >= PRIVATE_STREAM_QUOTA[spec.kind]
+    const threadsFull = (): boolean =>
+      spec.kind === 'thread' && count((other) => other.kind === 'thread') >= PRIVATE_THREAD_STREAMS_TOTAL
     // Bot streams have a room of their own: thread streams never fill what a bot's chat needs, nor the other way.
-    const full = (): boolean =>
-      count((other) => other.reader === spec.reader && other.kind === spec.kind) >=
-        PRIVATE_STREAM_QUOTA[spec.kind] ||
-      (spec.kind === 'thread' &&
-        count((other) => other.kind === 'thread') >= PRIVATE_THREAD_STREAMS_TOTAL) ||
+    const roomFull = (): boolean =>
       count((other) => sameRoom(other.kind, spec.kind)) >=
-        (isBotStreamKind(spec.kind) ? PRIVATE_BOT_STREAMS_TOTAL : PRIVATE_STREAMS_TOTAL)
+      (isBotStreamKind(spec.kind) ? PRIVATE_BOT_STREAMS_TOTAL : PRIVATE_STREAMS_TOTAL)
+    const full = (): boolean => deviceFull() || threadsFull() || roomFull()
     if (!full()) return
-    // Streams no one reads any more give way before the computer is refused.
+    // Streams no one reads any more give way before anything else.
     this.releaseIdle()
+    if (!full()) return
+    const onEvicted = this.options.onEvicted
+    if (!onEvicted) throw new NetError('rate_limited')
+    const now = this.options.clock.now()
+    const turn = (thread: ActiveThread): boolean => !!this.options.isTurnActive?.(thread.subject)
+    /** The thread stream that gives way first among those `pick` allows, or undefined when there is none. */
+    const next = (pick: (thread: ActiveThread, other: PrivateSpec) => boolean): ActiveThread | undefined => {
+      let best: ActiveThread | undefined
+      let bestTurn = false
+      for (const thread of this.active.values()) {
+        const other = thread.spec
+        if (!other || other.kind !== 'thread' || thread.threadId === key || !pick(thread, other)) continue
+        const busy = turn(thread)
+        if (!best || (bestTurn && !busy) || (bestTurn === busy && thread.openOrder < best.openOrder)) {
+          best = thread
+          bestTurn = busy
+        }
+      }
+      return best
+    }
+    const evict = (thread: ActiveThread): void => {
+      this.release(thread)
+      try {
+        onEvicted(thread.stream)
+      } catch {
+        // Telling the reader is best effort; it finds the stream gone on its next read.
+      }
+    }
+    const unread = (thread: ActiveThread): boolean => !this.isRead(thread, now)
+    if (spec.kind === 'thread') {
+      for (let found; deviceFull() && (found = next((t, o) => o.reader === spec.reader && unread(t))); ) evict(found)
+      if (deviceFull()) {
+        // Still full of streams the reader reads: the one it opened longest ago goes, never the one being opened.
+        let oldest: ActiveThread | undefined
+        for (const thread of this.active.values())
+          if (
+            thread.spec?.kind === 'thread' &&
+            thread.spec.reader === spec.reader &&
+            thread.threadId !== key &&
+            (!oldest || thread.openOrder < oldest.openOrder)
+          )
+            oldest = thread
+        if (oldest) evict(oldest)
+      }
+      for (let found; !deviceFull() && threadsFull() && (found = next((t, o) => o.reader !== spec.reader && unread(t))); )
+        evict(found)
+    }
+    if (!isBotStreamKind(spec.kind))
+      for (let found; !deviceFull() && !threadsFull() && roomFull() && (found = next((t) => unread(t))); ) evict(found)
     if (full()) throw new NetError('rate_limited')
   }
 
@@ -558,6 +666,8 @@ export class ThreadStreamAdapter {
       // Marked busy first, so making room for the holder cannot release this very stream.
       known.lastBusyAt = now
       this.admitHolder(known, holder, now)
+      known.openOrder = ++this.opens
+      known.openedAt = now
       return known.descriptor
     }
     if (spec) this.assertPrivateRoom(spec)
@@ -630,7 +740,9 @@ export class ThreadStreamAdapter {
       bytes: 0,
       deltas: new Map(),
       holders: new Map(),
-      lastBusyAt: now
+      lastBusyAt: now,
+      openOrder: ++this.opens,
+      openedAt: now
     }
     if (spec) this.privateBindings.set(descriptor.id, { reader: spec.reader, kind: spec.kind })
     else if (holder !== undefined && this.metered(threadId)) thread.holders.set(holder, now)
@@ -1100,7 +1212,8 @@ export class ThreadStreamAdapter {
           thread.holders.delete(holder)
       // Only a thread's own stream is kept open by its turn; the lists, the channel and a terminal are not turns.
       const turn = (!thread.spec || thread.spec.kind === 'thread') && isTurnActive?.(thread.subject)
-      if (isSubscribed(thread.stream) || turn) {
+      // A reader still replaying or receiving a snapshot keeps the stream too.
+      if (isSubscribed(thread.stream) || this.options.isRead?.(thread.stream) || turn) {
         thread.lastBusyAt = now
         continue
       }

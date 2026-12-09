@@ -198,6 +198,12 @@ export class EngineSessions {
       if ((node === undefined || host.connection.peer === node) && host.serves(stream)) return true
     return false
   }
+  /** True while a subscription (of `node`, when given) to the stream has not ended, caught up or not. */
+  isRead(stream: StreamId, node?: NodeId): boolean {
+    for (const host of this.hosts)
+      if ((node === undefined || host.connection.peer === node) && host.reads(stream)) return true
+    return false
+  }
   /** Ends what a pairing's own connections served (its subscriptions here), as a block or a lost right does. */
   endServing(node: NodeId, filter?: (stream: StreamId) => boolean): void {
     for (const host of this.hosts) if (host.connection.peer === node) host.endSubscriptions(filter)

@@ -135,6 +135,11 @@ export class EngineHost {
     for (const sub of this.subscriptions) if (sub.stream === stream && sub.live) return true
     return false
   }
+  /** Whether a subscription to the stream has not ended, including one still replaying or receiving a snapshot. */
+  reads(stream: StreamId): boolean {
+    for (const sub of this.subscriptions) if (sub.stream === stream) return true
+    return false
+  }
   /** Ends every subscription this connection serves (a revocation, or a stream closed for its reader). */
   endSubscriptions(filter?: (stream: StreamId) => boolean): void {
     for (const sub of [...this.subscriptions])
