@@ -1,7 +1,7 @@
 import { useDictationStore } from '../dictation/dictationStore'
 import { startLiveTranscription } from '../dictation/liveTranscription'
 import { warmLocalEngine } from '../dictation/localEngine'
-import { openMicrophone, type Microphone } from '../dictation/microphone'
+import { finishMicrophone, openMicrophone, type Microphone } from '../dictation/microphone'
 import { transcribeRecording } from '../dictation/transcribe'
 import type { AudioLevels } from '../speech/audioLevels'
 import { claimMicrophone } from '../speech/microphoneClaim'
@@ -87,9 +87,10 @@ export async function openDictationCapture(
         let cancelled = false
         return {
           levels,
-          // Audio still inside the microphone's processing comes out first, then the recording ends.
+          // The tail after the stop and the audio still inside the microphone's processing come in first, then
+          // the recording ends. A cancel meanwhile cuts the tail short.
           finish: () =>
-            microphone.drain().then(() => {
+            finishMicrophone(microphone, () => cancelled).then(() => {
               if (cancelled) return ''
               const { captured, text } = live.finish()
               void captured.then(stop, stop)
@@ -133,8 +134,9 @@ export async function openDictationCapture(
           stop()
           reject(event)
         }
-        // Audio still inside the microphone's processing comes out first. Cancel meanwhile leaves nothing to send.
-        void (device?.drain() ?? Promise.resolve()).then(() => {
+        // The tail and the audio still inside the microphone's processing come in first. Cancel meanwhile ends the
+        // tail at once and leaves nothing to send.
+        void (device ? finishMicrophone(device, () => stopped) : Promise.resolve()).then(() => {
           if (recorder.state === 'recording') recorder.stop()
           else if (recorder.onstop) recorder.onstop(new Event('stop'))
           else resolve(new Blob())

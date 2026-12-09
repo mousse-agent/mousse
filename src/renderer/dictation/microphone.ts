@@ -11,8 +11,8 @@ export interface Microphone {
   /** Loudness of the audio being recorded, for the sound wave. */
   levels: AudioLevels
   /**
-   * Resolves once everything heard so far has come out of `stream`. The primary speaker gate runs 96 ms behind
-   * the microphone, so a recording cut without waiting would lose its last word.
+   * Resolves once everything heard so far has come out of `stream`. RNNoise holds about 13 ms and the primary
+   * speaker gate runs 96 ms behind the microphone, so a recording cut without waiting would lose its last word.
    */
   drain: () => Promise<void>
   /** Mutes or unmutes the device itself, so processing that learns from what it hears hears nothing while muted. */
@@ -24,6 +24,20 @@ export interface Microphone {
 const RNNOISE_SAMPLE_RATE = 48_000
 /** A suspended audio context never answers a drain; the stop does not wait longer than this. */
 const DRAIN_TIMEOUT_MS = 500
+/**
+ * RNNoise works in 10 ms frames and holds one back (about 13 ms with the 128-sample render block); this covers it
+ * with a render block to spare.
+ */
+export const RNNOISE_DRAIN_MS = 20
+
+/** Audio kept after the user stops, because a stop often lands while the last word is still sounding. */
+export const RECORDING_TAIL_MS = 200
+/** The longest the tail grows while speech carries on past `RECORDING_TAIL_MS`. */
+export const MAX_RECORDING_TAIL_MS = 600
+/** The tail grows in steps this long, each while the microphone still hears speech. */
+const RECORDING_TAIL_STEP_MS = 50
+/** A wave bar at or above this level (about -58 dB in the speech band) is speech still going on. */
+export const TAIL_SPEECH_LEVEL = 0.45
 /** Registered by `primarySpeakerWorklet.ts`. */
 export const PRIMARY_SPEAKER_PROCESSOR = 'mousse-primary-speaker'
 
@@ -35,6 +49,49 @@ export interface MicrophoneOptions {
    * Voice chat and dictation use it; meeting recordings, which want everyone, do not.
    */
   isolateVoice?: boolean
+  /**
+   * The browser's echo cancellation, noise suppression and automatic gain control. Voice chat needs them: the bot's
+   * voice plays from the speakers while the microphone is open. Dictation leaves them off (the default), because
+   * they smear consonants and pump the level, which costs speech-to-text accuracy; RNNoise does the noise removal
+   * when the user asks for it.
+   */
+  browserProcessing?: boolean
+}
+
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** True while the loudest bar of the wave says someone is still speaking. */
+export function hearsSpeech(levels: AudioLevels): boolean {
+  return levels().some((level) => level >= TAIL_SPEECH_LEVEL)
+}
+
+/**
+ * Waits out the recording tail after a stop: `RECORDING_TAIL_MS`, then 50 ms more at a time while `speaking()`
+ * says the last word is still sounding, up to `MAX_RECORDING_TAIL_MS`. `stopped()` ends it at once (a cancel).
+ * Returns how long the tail ran. `sleep` is replaceable so tests do not wait in real time.
+ */
+export async function waitForRecordingTail(
+  speaking: () => boolean,
+  { sleep = delay, stopped = () => false }: { sleep?: (ms: number) => Promise<void>; stopped?: () => boolean } = {}
+): Promise<number> {
+  if (stopped()) return 0
+  await sleep(RECORDING_TAIL_MS)
+  let elapsed = RECORDING_TAIL_MS
+  while (elapsed < MAX_RECORDING_TAIL_MS && !stopped() && speaking()) {
+    const step = Math.min(RECORDING_TAIL_STEP_MS, MAX_RECORDING_TAIL_MS - elapsed)
+    await sleep(step)
+    elapsed += step
+  }
+  return elapsed
+}
+
+/**
+ * What a stop waits for before the recording ends: the tail, then the audio still inside the microphone's
+ * processing. A cancel (`stopped()`) skips whatever of the tail is left.
+ */
+export async function finishMicrophone(microphone: Pick<Microphone, 'levels' | 'drain'>, stopped?: () => boolean): Promise<void> {
+  await waitForRecordingTail(() => hearsSpeech(microphone.levels), { stopped })
+  await microphone.drain()
 }
 
 let rnnoiseBinary: Promise<ArrayBuffer> | null = null
@@ -54,16 +111,21 @@ const stopTracks = (stream: MediaStream): void => stream.getTracks().forEach((tr
 const enableTracks = (stream: MediaStream, enabled: boolean): void => stream.getTracks().forEach((track) => { track.enabled = enabled })
 
 /**
- * Opens the microphone with the browser's echo cancellation, noise suppression and gain control.
- * With `reduceNoise`, the audio also goes through RNNoise, a small neural network that removes
+ * Opens the microphone, raw unless `browserProcessing` asks for the browser's echo cancellation, noise suppression
+ * and gain control. With `reduceNoise`, the audio also goes through RNNoise, a small neural network that removes
  * steady and sudden background noise (fans, typing, traffic) that the browser filter leaves in.
  * With `isolateVoice`, it then goes through the primary speaker gate, which keeps the voice of whoever
  * speaks first and turns other people's voices down. A stage that cannot start is left out, and the
  * audio is recorded without it.
  */
-export async function openMicrophone({ reduceNoise, isolateVoice = false }: MicrophoneOptions): Promise<Microphone> {
+export async function openMicrophone({ reduceNoise, isolateVoice = false, browserProcessing = false }: MicrophoneOptions): Promise<Microphone> {
   const input = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+    audio: {
+      echoCancellation: browserProcessing,
+      noiseSuppression: browserProcessing,
+      autoGainControl: browserProcessing,
+      channelCount: 1
+    }
   })
   if (!reduceNoise && !isolateVoice) return plainMicrophone(input)
   let context: AudioContext | undefined
@@ -90,7 +152,11 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false }: Micr
     return {
       stream: output.stream,
       levels: meter.levels,
-      drain: () => gate?.drain() ?? Promise.resolve(),
+      // RNNoise comes first, so what it still holds has to reach the gate before the gate is asked to let it out.
+      drain: async () => {
+        if (denoise) await delay(RNNOISE_DRAIN_MS)
+        await gate?.drain()
+      },
       setEnabled: (enabled) => {
         enableTracks(input, enabled)
         enableTracks(output.stream, enabled)
@@ -171,7 +237,7 @@ async function startPrimarySpeakerGate(context: AudioContext): Promise<PrimarySp
   }
 }
 
-/** The browser-filtered microphone, metered in a context of its own. */
+/** The microphone with no processing of ours, metered in a context of its own. */
 function plainMicrophone(input: MediaStream): Microphone {
   const context = new AudioContext()
   const meter = createLevelMeter(context)

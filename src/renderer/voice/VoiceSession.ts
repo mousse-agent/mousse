@@ -132,7 +132,12 @@ export class VoiceSession {
       try {
         hold = await claimVoiceChatMicrophone()
         signal.throwIfAborted()
-        const device = await openMicrophone({ reduceNoise: preferences.reduceNoise, isolateVoice: preferences.isolateVoice })
+        const device = await openMicrophone({
+          reduceNoise: preferences.reduceNoise,
+          isolateVoice: preferences.isolateVoice,
+          // The bot's voice plays while the microphone is open: echo cancellation keeps it out of the recording.
+          browserProcessing: true
+        })
         if (signal.aborted) {
           device.stop()
           return false

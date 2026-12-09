@@ -31,8 +31,8 @@ export interface SpeechPreferences {
 export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
   speed: 1,
   voices: {},
-  reduceNoise: true,
-  isolateVoice: true,
+  reduceNoise: false,
+  isolateVoice: false,
   vocabulary: [],
   serveRemoteSpeech: true,
   readAloudNode: null,

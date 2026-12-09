@@ -35,7 +35,11 @@ const mocks = vi.hoisted(() => ({
   /** The dictation runtime (engine, model, microphone) was imported. It loads once per file. */
   runtimeLoaded: vi.fn()
 }))
-vi.mock('../../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone }))
+// The tail after a stop is covered in `speech/microphoneIsolation.test.ts`; here a stop waits for the drain alone.
+vi.mock('../../src/renderer/dictation/microphone', () => ({
+  openMicrophone: mocks.openMicrophone,
+  finishMicrophone: (microphone: { drain: () => Promise<void> }) => microphone.drain()
+}))
 vi.mock('../../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscription: mocks.startLiveTranscription }))
 vi.mock('../../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
 vi.mock('../../src/renderer/speech/remoteSpeechClient', () => ({ transcribeOnRemoteComputer: mocks.transcribeOnRemoteComputer }))
@@ -281,13 +285,13 @@ describe('starting dictation', () => {
   })
 
   it.each([
-    ['on by default', undefined, true],
-    ['turned off', false, false]
+    ['off by default, so dictation hears the raw microphone', undefined, false],
+    ['turned on', true, true]
   ] as const)('opens the microphone with "Ignore other voices" %s', async (_name, saved, isolateVoice) => {
     if (saved !== undefined) localStorage.setItem(profilePreferenceKey(PROFILE, 'speech'), JSON.stringify({ isolateVoice: saved }))
     await mount()
     await dictate()
-    expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: true, isolateVoice })
+    expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: false, isolateVoice })
   })
 
   it('starts from the Dictate hover button without taking focus', async () => {

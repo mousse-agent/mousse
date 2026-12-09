@@ -7,7 +7,7 @@ import { transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { claimMicrophone } from '../speech/microphoneClaim'
 import { useDictationStore } from './dictationStore'
 import { cancelFirstDictationModel, firstDictationModel } from './firstModel'
-import { openMicrophone, type Microphone } from './microphone'
+import { finishMicrophone, openMicrophone, type Microphone } from './microphone'
 import type { AudioLevels } from '../speech/audioLevels'
 import { startLiveTranscription, type LiveTranscription } from './liveTranscription'
 import { warmLocalEngine } from './localEngine'
@@ -301,8 +301,9 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       stopRequestedRef.current = performance.now()
       const ticket = captureTicket.current
       const microphone = captureMicrophone.current
-      // Audio still inside the microphone's processing comes out first, then the recording ends.
-      const finished = (microphone?.drain() ?? Promise.resolve()).then(() => live.finish())
+      // The tail after the stop and the audio still inside the microphone's processing come in first, then the
+      // recording ends.
+      const finished = (microphone ? finishMicrophone(microphone) : Promise.resolve()).then(() => live.finish())
       // The microphone stays open until the audio up to the stop has been captured.
       void finished.then(({ captured }) => captured).finally(() => {
         microphone?.stop()
@@ -317,7 +318,9 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     const recorder = mediaRecorderRef.current
     if (recorder?.state !== 'recording') return
     stopRequestedRef.current = performance.now()
-    void (captureMicrophone.current?.drain() ?? Promise.resolve()).then(() => {
+    const microphone = captureMicrophone.current
+    // A cancel during the tail detaches the recorder, which ends the tail early and drops the recording.
+    void (microphone ? finishMicrophone(microphone, () => recorder.onstop === null) : Promise.resolve()).then(() => {
       if (recorder.state === 'recording') recorder.stop()
     })
   }

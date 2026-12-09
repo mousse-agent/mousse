@@ -528,7 +528,7 @@ function DictationSpeechSettings({
         <SettingsRow
           title="Reduce background noise"
           anchor="speech-noise"
-          description="Removes fans, typing and street noise before your speech is turned into text."
+          description="For noisy rooms: removes fans, typing and street noise before your speech is turned into text. Off by default, since a quiet room is transcribed best as it is."
           htmlFor={noiseSwitchId}
           control={<Switch id={noiseSwitchId} checked={reduceNoise} onChange={setReduceNoise} />}
         />
@@ -537,7 +537,7 @@ function DictationSpeechSettings({
         <SettingsRow
           title="Ignore other voices"
           anchor="speech-isolate-voice"
-          description="Listens to whoever starts speaking and leaves out other people talking nearby."
+          description="For when others talk nearby: listens to whoever starts speaking and turns other voices down. Off by default."
           htmlFor={voiceSwitchId}
           control={<Switch id={voiceSwitchId} checked={isolateVoice} onChange={setIsolateVoice} />}
         />

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { downmixToMono, findQuietCut, splitIntoSegments } from '../src/renderer/dictation/audio'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { decodeRecording, downmixToMono, findQuietCut, splitIntoSegments } from '../src/renderer/dictation/audio'
 
 const RATE = 16000
 
@@ -76,5 +76,57 @@ describe('splitIntoSegments', () => {
     const segments = splitIntoSegments(tone(5), RATE, 2)
     for (const segment of segments) expect(segment.length).toBeLessThanOrEqual(2 * RATE)
     expect(segments.reduce((total, segment) => total + segment.length, 0)).toBe(5 * RATE)
+  })
+})
+
+describe('decodeRecording', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  /** A decoder that returns `channels` at `rate`, recording the rate each context was asked for. */
+  function stubDecoder(rate: number, channels: Float32Array[]) {
+    const asked: Array<number | undefined> = []
+    const offline = vi.fn()
+    vi.stubGlobal('AudioContext', class {
+      constructor(options?: { sampleRate?: number }) {
+        asked.push(options?.sampleRate)
+      }
+      async decodeAudioData() {
+        return { sampleRate: rate, numberOfChannels: channels.length, getChannelData: (index: number) => channels[index] }
+      }
+      async close() {}
+    })
+    vi.stubGlobal('OfflineAudioContext', class {
+      constructor(_channels: number, readonly length: number, readonly sampleRate: number) {
+        offline(length, sampleRate)
+      }
+      createBuffer(_channels: number, length: number) {
+        return { copyToChannel: () => undefined, length }
+      }
+      createBufferSource() {
+        return { connect: () => undefined, start: () => undefined, buffer: null }
+      }
+      get destination() {
+        return {}
+      }
+      async startRendering() {
+        return { getChannelData: () => new Float32Array(this.length) }
+      }
+    })
+    return { asked, offline }
+  }
+
+  it('decodes straight at the model\'s rate, so the browser\'s band-limited resampler does the resampling', async () => {
+    const { asked, offline } = stubDecoder(16_000, [new Float32Array([0.5, -0.5]), new Float32Array([0.1, 0.1])])
+    const samples = await decodeRecording(new Blob(['x']), 16_000)
+    expect(asked).toEqual([16_000])
+    expect(offline).not.toHaveBeenCalled()
+    expect(Array.from(samples)).toEqual([0.30000001192092896, -0.20000000298023224])
+  })
+
+  it('falls back to resampling offline when the decode comes out at another rate', async () => {
+    const { offline } = stubDecoder(48_000, [new Float32Array(48)])
+    const samples = await decodeRecording(new Blob(['x']), 16_000)
+    expect(offline).toHaveBeenCalledWith(16, 16_000)
+    expect(samples).toHaveLength(16)
   })
 })

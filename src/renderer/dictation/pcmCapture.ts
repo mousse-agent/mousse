@@ -4,7 +4,7 @@
  * each block out. Dictation used to record a compressed file and decode it after the stop.
  */
 export interface PcmCapture {
-  /** Resolves once every sample recorded so far has reached `onSamples`. */
+  /** Resolves once every sample recorded so far, including what the stream still carried, has reached `onSamples`. */
   flush: () => Promise<void>
   /** Stops capturing; the stream itself stays open. */
   close: () => void
@@ -14,6 +14,11 @@ export interface PcmCapture {
 const BATCH_SAMPLES = 1024
 /** A suspended context never answers a flush; the stop does not wait longer than this. */
 const FLUSH_TIMEOUT_MS = 500
+/**
+ * Audio crosses from the microphone's context into this one through a media stream, which buffers a few render
+ * blocks. A flush lets this much more of the audio clock pass, so what was heard before it was asked arrives too.
+ */
+export const STREAM_HOP_SECONDS = 0.03
 
 const PROCESSOR_NAME = 'mousse-pcm-capture'
 
@@ -24,8 +29,8 @@ class PcmCapture extends AudioWorkletProcessor {
     super()
     this.batch = new Float32Array(${BATCH_SAMPLES})
     this.filled = 0
-    this.flushing = false
-    this.port.onmessage = (event) => { if (event.data === 'flush') this.flushing = true }
+    this.flushes = []
+    this.port.onmessage = (event) => { if (event.data && event.data.type === 'flush') this.flushes.push(event.data.at) }
   }
   send() {
     if (this.filled === 0) return
@@ -44,8 +49,8 @@ class PcmCapture extends AudioWorkletProcessor {
         if (this.filled === this.batch.length) this.send()
       }
     }
-    if (this.flushing) {
-      this.flushing = false
+    while (this.flushes.length > 0 && currentTime >= this.flushes[0]) {
+      this.flushes.shift()
       this.send()
       this.port.postMessage('flushed')
     }
@@ -85,7 +90,7 @@ export async function capturePcm(stream: MediaStream, sampleRate: number, onSamp
                 clearTimeout(timer)
                 resolve()
               })
-              node.port.postMessage('flush')
+              node.port.postMessage({ type: 'flush', at: context.currentTime + STREAM_HOP_SECONDS })
             }),
       close: () => {
         if (closed) return
