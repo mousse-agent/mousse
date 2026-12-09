@@ -83,7 +83,16 @@ function turn(cwd: string, overrides: Partial<TurnInput> = {}) {
   return { input, sink, ctl, host, controller, refs }
 }
 
-const run = (engine: PiRpcEngine, t: ReturnType<typeof turn>) => engine.startTurn(t.input, t.sink, t.ctl, t.host)
+/**
+ * Starts the turn. A test that fails before it awaits the turn leaves it running, and the cleanup's `engine.stop()` then
+ * ends it interrupted: that rejection is marked handled here, so it is not reported against a later test. A test that
+ * awaits the turn still sees it.
+ */
+const run = (engine: PiRpcEngine, t: ReturnType<typeof turn>) => {
+  const pending = engine.startTurn(t.input, t.sink, t.ctl, t.host)
+  pending.catch(() => undefined)
+  return pending
+}
 
 describe('Pi RPC engine lifecycle (stub Pi)', () => {
   it('bounds a prompt Pi never accepts, and Stop cancels the wait', async () => {
@@ -600,7 +609,7 @@ function onHold(t: ReturnType<typeof turn>) {
   const drains = new Map<string, Entry[]>()
   let seq = 0
   let drainSeq = 0
-  const record = { taken: [] as string[], accepted: [] as string[], returned: [] as string[], held: [] as string[], forced: [] as string[], toolStarts: [] as number[], toolEnds: [] as number[], texts: [] as string[], opened: [] as string[], closed: new Map<string, string>(), responses: new Map<string, string>() }
+  const record = { taken: [] as string[], accepted: [] as string[], returned: [] as string[], held: [] as string[], forced: [] as string[], toolStarts: [] as number[], toolEnds: [] as number[], texts: [] as string[], compactions: [] as string[], opened: [] as string[], closed: new Map<string, string>(), responses: new Map<string, string>() }
   const facts = (): PendingSteerFacts | undefined => (pending.length ? { person: pending.some((entry) => entry.person), keys: pending.map((entry) => entry.key), itemIds: [] } : undefined)
   const decide = () => {
     const current = facts()
@@ -634,7 +643,10 @@ function onHold(t: ReturnType<typeof turn>) {
   t.sink.thinking = (event) => hold.modelOutput(event.phase)
   t.sink.boundary = (at) => hold.boundary(at)
   t.sink.toolAwaiting = (callId, waiting) => hold.awaiting(callId, waiting)
-  t.sink.compaction = (phase) => hold.compacting(phase === 'start')
+  t.sink.compaction = (phase) => {
+    record.compactions.push(phase)
+    hold.compacting(phase === 'start')
+  }
   t.ctl.peekSteer = () => {
     const decision = decide()
     return decision && { delivery: decision.delivery, ...(decision.holdGeneration !== undefined ? { holdGeneration: decision.holdGeneration } : {}) }
@@ -670,6 +682,8 @@ function onHold(t: ReturnType<typeof turn>) {
     sendNow: () => hold.requestForce({ holdGeneration: hold.holdGeneration!, requestId: `now-${++seq}`, itemIds: [] }),
     /** Until the turn reported its first tool call (announced or running). */
     toolStarted: () => vi.waitFor(() => expect(record.toolStarts.length).toBeGreaterThan(0), { timeout: 10_000, interval: 10 }),
+    /** Until the engine reported a compaction start: a steer pushed before it may go in natively at the step's end. */
+    compactionStarted: () => vi.waitFor(() => expect(record.compactions).toContain('start'), { timeout: 10_000, interval: 10 }),
     /** Until the turn reported its first tool call's result. */
     toolEnded: () => vi.waitFor(() => expect(record.toolEnds.length).toBeGreaterThan(0), { timeout: 10_000, interval: 10 })
   }
@@ -972,7 +986,7 @@ describe('Pi cuts in (stub Pi)', () => {
     const t = turn(cwd)
     const h = onHold(t)
     const pending = run(engine, t)
-    await vi.waitFor(() => expect(stubLog(cwd).some((entry) => entry.event === 'compaction_start')).toBe(true), { timeout: 10_000 })
+    await h.compactionStarted()
     h.steer('use pnpm')
     const result = await pending
     expect(result.aborted).toBeFalsy()
@@ -987,7 +1001,7 @@ describe('Pi cuts in (stub Pi)', () => {
     const t = turn(cwd)
     const h = onHold(t)
     const pending = run(engine, t)
-    await vi.waitFor(() => expect(stubLog(cwd).some((entry) => entry.event === 'compaction_start')).toBe(true), { timeout: 10_000 })
+    await h.compactionStarted()
     h.steer('use pnpm')
     await vi.waitFor(() => expect(h.record.held).toContain('compaction'), { timeout: 5000, interval: 20 })
     h.sendNow()
