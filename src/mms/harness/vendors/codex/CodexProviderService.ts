@@ -4702,7 +4702,7 @@ export class CodexProviderService {
         // A cut taken while no turn was open (the run waited for its helpers) is carried by this next turn: there is
         // nothing left to cut, and cutting would end the very turn that carries it.
         cutWaiting = false
-        nextInput = await steerInput(nextSteers, input.prepareImages)
+        nextInput = await abortable(steerInput(nextSteers, input.prepareImages), signal)
       }
       // A turn that ran after the cap (a held steer) does not wait for helpers; its own are interrupted
       // before the run ends.

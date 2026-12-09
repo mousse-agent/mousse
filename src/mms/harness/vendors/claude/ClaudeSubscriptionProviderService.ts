@@ -3853,21 +3853,33 @@ export class ClaudeSubscriptionProviderService {
      * its next request counts as read only when the turn finished (`success`, and not at Send now's cut): after a Stop, an interrupt or a failure
      * that request may never have gone out, so it is handed back (#928). Never throws.
      */
+    const pendingLiveSteers: Array<{ text: string; token?: string; returned: boolean }> = []
+    const dropPendingLiveSteer = (pending: { text: string; token?: string; returned: boolean }): void => {
+      const idx = pendingLiveSteers.indexOf(pending)
+      if (idx >= 0) pendingLiveSteers.splice(idx, 1)
+    }
     const settleUnreadSteers = async (): Promise<void> => {
-      if (!live || !liveRun) return
-      for (const [id, entry] of pushedSteers) {
-        if (entry.settled) continue
-        // Send now's interrupt aborted the request that would have carried a steer only taken: it is handed back.
-        const fate = await live.unreadFate(liveRun, id, success && !sendNowCut)
-        if (entry.settled) continue
-        if (fate === 'read') {
-          steerRead(id)
-          continue
+      if (live && liveRun) {
+        for (const [id, entry] of pushedSteers) {
+          if (entry.settled) continue
+          // Send now's interrupt aborted the request that would have carried a steer only taken: it is handed back.
+          const fate = await live.unreadFate(liveRun, id, success && !sendNowCut)
+          if (entry.settled) continue
+          if (fate === 'read') {
+            steerRead(id)
+            continue
+          }
+          entry.settled = true
+          if (fate === 'unknown')
+            console.warn('[claude] a steer Claude Code had not read is handed back, but Claude Code could not confirm it dropped it; it may run twice', { threadId: input.threadId })
+          input.returnSteer?.(entry.text, entry.token)
         }
-        entry.settled = true
-        if (fate === 'unknown')
-          console.warn('[claude] a steer Claude Code had not read is handed back, but Claude Code could not confirm it dropped it; it may run twice', { threadId: input.threadId })
-        input.returnSteer?.(entry.text, entry.token)
+      }
+      // Return live steers still preparing images or waiting in `liveSteerChain`, oldest first, while this turn is active.
+      for (const pending of pendingLiveSteers.splice(0)) {
+        if (pending.returned) continue
+        pending.returned = true
+        input.returnSteer?.(pending.text, pending.token)
       }
     }
     // Serializes live steer preparation + dispatch in drain order whenever an image steer is being prepared.
@@ -3906,25 +3918,41 @@ export class ClaudeSubscriptionProviderService {
         }
         const liveSession = live
         const run = liveRun
-        const dispatch = (prepared: readonly ChatImageAttachment[]): Promise<void> => liveSession.steer(run, steerContent(steer, prepared), pushed, {
-          forced,
-          subagents: frames.foregroundSubagents(),
-          // Moved once: a later steer does not ask again.
-          moved: (callId) => frames.markBackgrounded(callId),
-          // Waited for from now on: the next peek holds, without trying the move again.
-          notMovable: (callId) => {
-            frames.markNotMovable(callId)
-            const title = frames.tools.get(callId) ?? 'Agent'
-            input.onTool?.({ phase: 'update', callId, title, toolName: title, activity: { notMovable: true } })
-          },
-          mayCut,
-          foreground: () => frames.foregroundCalls()
-        }).then((id) => {
-          if (id === false) input.returnSteer?.(steer, drained?.token)
-        }, () => cancel())
-        if (liveSteerChain || (input.prepareImages && images.length)) {
+        const queued = Boolean(liveSteerChain || (input.prepareImages && images.length))
+        const pending = queued ? { text: steer, ...(drained ? { token: drained.token } : {}), returned: false } : undefined
+        if (pending) pendingLiveSteers.push(pending)
+        const dispatch = (prepared: readonly ChatImageAttachment[]): Promise<void> => {
+          if (pending?.returned) return Promise.resolve()
+          return liveSession.steer(run, steerContent(steer, prepared), (id) => {
+            if (pending) dropPendingLiveSteer(pending)
+            pushed(id)
+          }, {
+            forced,
+            subagents: frames.foregroundSubagents(),
+            // Moved once: a later steer does not ask again.
+            moved: (callId) => frames.markBackgrounded(callId),
+            // Waited for from now on: the next peek holds, without trying the move again.
+            notMovable: (callId) => {
+              frames.markNotMovable(callId)
+              const title = frames.tools.get(callId) ?? 'Agent'
+              input.onTool?.({ phase: 'update', callId, title, toolName: title, activity: { notMovable: true } })
+            },
+            mayCut,
+            foreground: () => frames.foregroundCalls()
+          }).then((id) => {
+            if (pending) dropPendingLiveSteer(pending)
+            if (id === false && !pending?.returned) {
+              if (pending) pending.returned = true
+              input.returnSteer?.(steer, drained?.token)
+            }
+          }, () => {
+            if (pending) dropPendingLiveSteer(pending)
+            cancel()
+          })
+        }
+        if (queued) {
           const prev = liveSteerChain ?? Promise.resolve()
-          const tail = prev.then(() => prepareSteerImages(input.prepareImages, images)).then(dispatch).finally(() => {
+          const tail = prev.then(() => (pending?.returned ? images : prepareSteerImages(input.prepareImages, images))).then(dispatch).finally(() => {
             if (liveSteerChain === tail) liveSteerChain = undefined
           })
           liveSteerChain = tail
@@ -4534,7 +4562,16 @@ export class ClaudeSubscriptionProviderService {
           const sending = [...(carried?.steers ?? []), ...steers.splice(0)]
           const guidanceId = randomUUID()
           carried = { id: guidanceId, steers: sending }
-          const guidance = steerContent(sending.map((steer) => steer.text).join('\n'), await prepareSteerImages(input.prepareImages, sending.flatMap((steer) => steer.images ?? [])))
+          const preparedGuidanceImages = await new Promise<readonly ChatImageAttachment[]>((resolve, reject) => {
+            const onAbort = () => reject(controller.signal.reason ?? new Error('aborted'))
+            if (controller.signal.aborted) { onAbort(); return }
+            controller.signal.addEventListener('abort', onAbort, { once: true })
+            prepareSteerImages(input.prepareImages, sending.flatMap((steer) => steer.images ?? [])).then(
+              (prepared) => { controller.signal.removeEventListener('abort', onAbort); resolve(prepared) },
+              (error) => { controller.signal.removeEventListener('abort', onAbort); reject(error) }
+            )
+          })
+          const guidance = steerContent(sending.map((steer) => steer.text).join('\n'), preparedGuidanceImages)
           nextPrompt = (async function* (): AsyncGenerator<SDKUserMessage> {
             assertSignIn()
             yield {
