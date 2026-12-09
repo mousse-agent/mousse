@@ -8122,25 +8122,39 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * A routed `orchestrator.abort` marked as an agent's. With `anyRun` (a Stop of a named run on a thread this computer
-   * lets the calling computer's agents change) it stops that run whoever started it, and what a Stop stops below it.
-   * Without it, it stops only a run an agent of the calling computer started (an agent's run that records that
-   * computer), and leaves anything else, such as a person's turn, as it is. Leaving it is no failure: the answer says
-   * what was stopped.
+   * A routed `orchestrator.abort` marked as an agent's. A run an agent of the calling computer started (an agent's run
+   * that records that computer) is stopped. Any other run is stopped only through `mayStop` (a Stop of a named run, on a
+   * thread this computer lets the calling computer's agents change): when that thread may be changed, and every thread
+   * below it that the Stop would reach and where a person's work runs may be too. Anything else, such as a person's
+   * turn, is left as it is. Leaving it is no failure: the answer says what was stopped. Only a run the engine would stop
+   * (running or paused) is aimed at, so a Stop that stops nothing touches nothing (a goal, a compaction).
    */
   async stopForRemoteAgent(
     threadId: string,
     runId: string | undefined,
-    options: { clientRequestId: string; actor: AgentActor; anyRun?: boolean }
+    options: { clientRequestId: string; actor: AgentActor; mayStop?: (threadId: string) => boolean }
   ): Promise<{ stopped: boolean; runId?: string; left?: 'run_not_active' | 'not_started_by_this_computer' }> {
     const remote = options.actor.remote
     if (!remote) throw new Error('stopForRemoteAgent needs an agent on another computer.')
     const engine = this.requireRunEngine()
     const run = runId ? engine.getRun(runId) : engine.getActiveRun(threadId) ?? engine.store.getPausedRun(threadId)
-    if (!run || run.threadId !== threadId || TERMINAL_RUN_STATUSES.has(run.status)) return { stopped: false, left: 'run_not_active' }
-    if (!options.anyRun && !this.runStartedByAgentOf(run, remote.node)) return { stopped: false, runId: run.runId, left: 'not_started_by_this_computer' }
+    if (!run || run.threadId !== threadId || !(run.status === 'paused' || engine.getActiveRun(threadId)?.runId === run.runId)) return { stopped: false, left: 'run_not_active' }
+    if (!this.runStartedByAgentOf(run, remote.node) && !this.mayStopBelow(engine, threadId, remote.node, options.mayStop))
+      return { stopped: false, runId: run.runId, left: 'not_started_by_this_computer' }
     const result = await this.stopThread(threadId, 'agent', { runId: run.runId, clientRequestId: options.clientRequestId, actor: options.actor })
     return { stopped: result.status === 'stopped', runId: run.runId }
+  }
+
+  /**
+   * Whether `mayStop` lets an agent of `node` stop `threadId` and what its Stop reaches below it (`RunEngine.stopSubtree`):
+   * the thread, and each thread of the subtree with a person's work (a run that is not an agent's, and that a Stop ends:
+   * running or paused). Work an agent started there is part of what the Stop is for.
+   */
+  private mayStopBelow(engine: RunEngine, threadId: string, node: string, mayStop: ((threadId: string) => boolean) | undefined): boolean {
+    if (!mayStop?.(threadId)) return false
+    const subtree = engine.subtreeDepths(threadId)
+    return engine.store.listNonTerminalRuns().every((run) =>
+      run.threadId === threadId || !subtree.has(run.threadId) || run.status === 'queued' || run.outcome?.sentByAgent === true || mayStop(run.threadId))
   }
 
   /** Whether an agent's message from computer `node` started the run: the run is an agent's and records that computer. */

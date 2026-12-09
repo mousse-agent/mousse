@@ -356,8 +356,11 @@ export function validateRemoteParams(
       break
     }
     case 'orchestrator.abort':
-      keys(['threadId', 'run'])
+      // `runId`: the run the device saw (its snapshot's `activeTurn.runId`); a Stop then ends that run alone, never one
+      // started since. Absent from an older device, whose Stop ends what runs when it arrives.
+      keys(['threadId', 'run'], ['runId'])
       text('threadId')
+      text('runId', 256, true)
       if (!isId('rpc', p.run)) throw new NetError('bad_request')
       break
   }

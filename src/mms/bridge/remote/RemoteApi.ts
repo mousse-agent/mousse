@@ -50,9 +50,13 @@ export interface RemoteBackendPort {
   ): Promise<unknown>
   /** A device may need Reach to add input to a running turn. */
   steerRefusal?(threadId: string, caller: NodeId): string | undefined
-  /** A remote Stop stops the thread and every subagent below it, whoever runs its turn (the run's own signal ends only the turn it carries). */
-  stop?(threadId: string): Promise<unknown>
-  /** Whether the thread has a turn running that is not a remote run (the desktop's, the CLI's, a channel's, a schedule's). */
+  /**
+   * A device's Stop, as a person's Stop in the window: the thread and every subagent below it, whoever runs its turn (the
+   * run's own signal ends only the turn it carries). With `runId`, the run the device saw: a run that has ended or been
+   * replaced is left, and so is what started since (`{ ok: false }`).
+   */
+  stop?(threadId: string, options?: { runId?: string; key?: string }): Promise<unknown>
+  /** Whether the thread has a turn that is not a remote run (the desktop's, the CLI's, a channel's, a schedule's), running or paused. */
   isActive?(threadId: string): boolean
 }
 
@@ -309,7 +313,9 @@ export class RemoteApi {
       // A late Stop of a remote run that has ended (sent before it ended, or again after) leaves a turn started since; with
       // none running it still stops what the thread left going (an idle parent's subagents).
       else if (!run && this.ended.get(params.run as RpcId) === threadId && this.backend.isActive?.(threadId)) return { ok: false }
-      const stopped = (await this.backend.stop?.(threadId)) as { ok?: boolean } | undefined
+      // The run the device saw, when it says (`activeTurn.runId`): that run alone, never one started since it looked.
+      const seen = !own && typeof params.runId === 'string' ? { runId: params.runId, key: context.id } : undefined
+      const stopped = (await this.backend.stop?.(threadId, seen)) as { ok?: boolean } | undefined
       return { ok: own || stopped?.ok === true }
     }
     if (method === 'orchestrator.steer') {

@@ -134,6 +134,11 @@ describe('remote composer methods', () => {
       mode: { type: 'skill', skillId: 'review' }
     })
     bad('orchestrator.send', { threadId: 't', content: 'hi', mode: 'yolo' })
+    // A Stop may name the run the device saw; an older device sends none.
+    ok('orchestrator.abort', { threadId: 't', run: newId('rpc') })
+    ok('orchestrator.abort', { threadId: 't', run: newId('rpc'), runId: 'run-1' })
+    bad('orchestrator.abort', { threadId: 't', run: newId('rpc'), runId: 5 })
+    bad('orchestrator.abort', { threadId: 't', run: newId('rpc'), runId: '' })
     bad('orchestrator.send', { threadId: 't', content: 'hi', mode: { type: 'skill', skillId: '' } })
     bad('orchestrator.send', { threadId: 't', content: 'hi', attachments: [] })
     bad('orchestrator.send', { threadId: 't', content: 'hi', attachments: ['../x'] })
@@ -846,13 +851,17 @@ describe('remote composer methods on a real profile', () => {
   })
 
   it('a remote Stop with no run of its own ends a turn someone else is running, as the window\'s Stop does', async () => {
-    const stopped: string[] = []
-    const backend: RemoteBackendPort = { ...idleBackend, stop: async (threadId) => { stopped.push(threadId); return { ok: true } } }
+    const stopped: Array<[string, unknown]> = []
+    const backend: RemoteBackendPort = { ...idleBackend, stop: async (threadId, options) => { stopped.push([threadId, options]); return { ok: true } } }
     const api = new RemoteApi(backend, clock)
     resources.push(() => api.close())
     // The desktop user's (or a CLI's, channel's, schedule's) turn is live: the device's Stop stops the thread all the same.
     expect(await call(api, 'orchestrator.abort', { threadId: 'busy', run: newId('rpc') })).toEqual({ ok: true })
-    expect(stopped).toEqual(['busy'])
+    // A device that names the run it saw stops that run alone.
+    const seen = context()
+    const entry = api.methods().find((row) => row.method === 'orchestrator.abort')!
+    expect(await entry.handle({ threadId: 'busy', run: newId('rpc'), runId: 'run-seen' }, seen)).toEqual({ ok: true })
+    expect(stopped).toEqual([['busy', undefined], ['busy', { runId: 'run-seen', key: seen.id }]])
   })
 
   it('a late Stop of a remote run that has ended leaves a turn started since, and still stops an idle thread\'s work', async () => {
@@ -891,6 +900,10 @@ describe('remote composer methods on a real profile', () => {
     const turn = vi.spyOn(mms.orchestrator, 'isTurnActive').mockReturnValue(true)
     expect(backend.isActive(thread.id)).toBe(true)
     turn.mockRestore()
+    // A run paused by a usage limit is still the thread's turn: it goes on by itself.
+    const paused = vi.spyOn(mms.runEngine.store, 'getPausedRun').mockReturnValue({ runId: 'paused-run' } as never)
+    expect(backend.isActive(thread.id)).toBe(true)
+    paused.mockRestore()
   })
 
   it('a thread whose turn is admitted or claimed but not running yet is active too', async () => {
@@ -918,7 +931,28 @@ describe('remote composer methods on a real profile', () => {
     const backend = new MmsRemoteBackend(mms)
     await expect(backend.stop('no-such-thread')).rejects.toMatchObject({ code: 'stream_unknown' })
     const thread = mms.threads.createThread('Stoppable')
+    // A device's Stop is a person's, as the window's is.
+    const stop = vi.spyOn(mms.orchestrator, 'stopThread')
     await expect(backend.stop(thread.id)).resolves.toMatchObject({ status: 'stopped' })
+    expect(stop).toHaveBeenCalledWith(thread.id, 'user')
+  })
+
+  it('a device\'s Stop of the run it saw ends that run, and a run started since is left', async () => {
+    const { mms } = await profile()
+    const backend = new MmsRemoteBackend(mms)
+    const thread = mms.threads.createThread('Seen run')
+    expect((backend.snapshot(thread.id) as { activeTurn: { runId?: string } }).activeTurn.runId).toBeUndefined()
+    const sent = await mms.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'seen-run', source: 'gui' })
+    if (sent.status !== 'accepted') throw new Error('send rejected')
+    mms.runEngine.markStarting(sent.runId)
+    mms.runEngine.markRunning(sent.runId)
+    // The snapshot names the run, for the device's Stop.
+    expect((backend.snapshot(thread.id) as { activeTurn: { runId?: string } }).activeTurn.runId).toBe(sent.runId)
+    // A Stop of a run the thread no longer runs (it ended, and this one started since) stops nothing.
+    await expect(backend.stop(thread.id, { runId: 'run-gone', key: 'stop-gone' })).resolves.toEqual({ ok: false })
+    expect(mms.runEngine.getRun(sent.runId)!.outcome?.stopRequested).toBeFalsy()
+    await expect(backend.stop(thread.id, { runId: sent.runId, key: 'stop-seen' })).resolves.toEqual({ ok: true })
+    expect(mms.runEngine.getRun(sent.runId)!.outcome?.stopRequested).toBe(true)
   })
 
   it('sets one thread model without changing the computer default', async () => {

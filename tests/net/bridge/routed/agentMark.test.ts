@@ -469,8 +469,25 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     policy.set(t.callerNode, { agentReach: 'none' })
     expect(await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-1', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
     expect(stop).not.toHaveBeenCalled()
-    // A thread the agents may change: the Stop of the run it names ends it, whoever started it.
+    // A queued run is no run a Stop ends: nothing is touched (its goal, a compaction).
     policy.set(t.callerNode, { agentReach: 'launched' })
+    const queued = await t.owner.runEngine.dispatch({ kind: 'send', threadId: id, clientRequestId: 'person-queued', source: 'gui' })
+    if (queued.status !== 'accepted') throw new Error('not accepted')
+    const goal = vi.spyOn(t.owner.orchestrator.goals, 'stopped')
+    expect(await call('orchestrator.abort', { threadId: id, runId: queued.runId, clientRequestId: 'a-q', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'run_not_active' })
+    expect(goal).not.toHaveBeenCalled()
+    // A person's run in a thread below it that the agents may not change is not ended through it.
+    const below = t.owner.threads.createThread('Below')
+    const theirs = await t.owner.runEngine.dispatch({ kind: 'send', threadId: below.id, clientRequestId: 'person-below', source: 'gui' })
+    if (theirs.status !== 'accepted') throw new Error('not accepted')
+    t.owner.runEngine.markStarting(theirs.runId)
+    t.owner.runEngine.markRunning(theirs.runId)
+    const subtree = vi.spyOn(t.owner.runEngine, 'subtreeDepths').mockReturnValue(new Map([[id, 0], [below.id, 1]]))
+    expect(await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-b', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
+    expect(stop).not.toHaveBeenCalled()
+    subtree.mockRestore()
+    // A thread the agents may change, with nothing of a person's below it: the Stop of the run it names ends it, whoever
+    // started it.
     expect(await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-2', agent: mark() })).toMatchObject({ ok: true, stopped: true, runId: person.runId })
     expect(stop).toHaveBeenCalledWith(id, 'agent', expect.objectContaining({ runId: person.runId }))
   }, 120_000)

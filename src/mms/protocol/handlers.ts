@@ -1,4 +1,5 @@
 import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
+import { turnRunOf } from '../bridge/remote/turnRun'
 import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
 import { readProjectRemotes } from '../sourceControl/projectSource'
 import { readThreadFilePage } from '../bridge/routed/threadFiles'
@@ -3248,7 +3249,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ptys: ctx.mms.ptyManager.list(threadId),
         activity: rt.activity,
         pendingQuestions,
-        activeTurn: { active: turnActive, running: turnRunning },
+        // `runId`: the run the turn is, which a device's Stop names so it ends that run alone (absent while none is).
+        activeTurn: { active: turnActive, running: turnRunning, ...turnRunOf(ctx.mms.runEngine, threadId) },
         turnState: ctx.mms.orchestrator.getTurnState(threadId),
         turnSnapshot: withoutLocalOnlyKeys(ctx, ctx.mms.orchestrator.getTurnSnapshot()),
         revision: ctx.globalSequence()
