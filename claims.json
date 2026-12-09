@@ -158,20 +158,6 @@
       "expiresAt": "2026-12-08T21:42:27.154Z"
     },
     {
-      "task": "readaloud-kokoro-prosody-pauses",
-      "session": "animatrix-k-e1c9fd",
-      "machine": "animatrix-k",
-      "branch": "readaloud-kokoro-prosody-pauses",
-      "paths": [
-        "src/renderer/readAloud/speechText.ts",
-        "src/renderer/readAloud/localPlayback.ts",
-        "src/renderer/readAloud/playback.ts",
-        "src/renderer/readAloud/localEngine.ts"
-      ],
-      "claimedAt": "2026-12-09T20:57:46.186Z",
-      "expiresAt": "2026-12-09T22:57:46.186Z"
-    },
-    {
       "task": "remote-stop-any-run",
       "session": "animatrix-k-7bf234",
       "machine": "animatrix-k",
