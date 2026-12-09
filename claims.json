@@ -45,6 +45,17 @@
       "expiresAt": "2026-12-09T10:45:47.988Z"
     },
     {
+      "task": "phone-speech-download-cancel",
+      "session": "animatrix-k-7497df",
+      "machine": "animatrix-k",
+      "branch": "phone-speech-download-cancel",
+      "paths": [
+        "src/renderer/speechRelay/phoneSpeechJobs.ts"
+      ],
+      "claimedAt": "2026-12-09T10:33:10.238Z",
+      "expiresAt": "2026-12-09T12:33:10.238Z"
+    },
+    {
       "task": "phone-speech-follows-run-on",
       "session": "animatrix-k-7497df",
       "machine": "animatrix-k",
