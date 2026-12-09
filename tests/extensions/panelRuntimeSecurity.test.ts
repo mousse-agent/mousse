@@ -616,4 +616,37 @@ describe('guest WebRTC guard', () => {
     expect(indexed.RTCPeerConnection).toBeUndefined()
     expect(indexed.RTCDataChannel).toBeUndefined()
   })
+
+  it('synchronously neuters child frames created via Range.insertNode and innerHTML (R11)', async () => {
+    const childFromRange = fakeWindow()
+    const childFromHtml = fakeWindow()
+    const win: Record<string, unknown> = { ...fakeWindow(), length: 0 }
+    class FakeRange {
+      insertNode(node: unknown) {
+        win[0] = childFromRange
+        win.length = 1
+        return node
+      }
+    }
+    class FakeElement {
+      private _html = ''
+      get innerHTML() {
+        return this._html
+      }
+      set innerHTML(value: string) {
+        this._html = value
+        win[1] = childFromHtml
+        win.length = 2
+      }
+    }
+    win.Range = FakeRange
+    win.Element = FakeElement
+    const { disableGuestWebRtc, GUEST_WEBRTC_GLOBALS } = await import('../../src/preload/extensionGuestWebRtc')
+    disableGuestWebRtc(win, GUEST_WEBRTC_GLOBALS)
+    new FakeRange().insertNode({})
+    expect((win[0] as Record<string, unknown>).RTCPeerConnection).toBeUndefined()
+    const el = new FakeElement()
+    el.innerHTML = '<iframe></iframe>'
+    expect((win[1] as Record<string, unknown>).RTCPeerConnection).toBeUndefined()
+  })
 })

@@ -120,8 +120,30 @@ export function disableGuestWebRtc(target: unknown, names: readonly string[]): s
           })
         }
       }
+      const wrapSetter = (proto: Record<string, unknown> | undefined, propNames: readonly string[]) => {
+        if (!proto) return
+        for (const prop of propNames) {
+          const desc = Object.getOwnPropertyDescriptor(proto, prop)
+          if (!desc?.set || !desc.configurable) continue
+          const set = desc.set
+          Object.defineProperty(proto, prop, {
+            configurable: false,
+            enumerable: desc.enumerable,
+            get: desc.get,
+            set(this: unknown, value: unknown) {
+              set.call(this, value)
+              neuterFramesNow()
+            }
+          })
+        }
+      }
       wrapInsertion((win.Node as { prototype?: Record<string, unknown> } | undefined)?.prototype, ['appendChild', 'insertBefore', 'replaceChild'])
-      wrapInsertion((win.Element as { prototype?: Record<string, unknown> } | undefined)?.prototype, ['append', 'prepend', 'after', 'before', 'replaceWith', 'insertAdjacentElement', 'insertAdjacentHTML'])
+      wrapInsertion((win.Element as { prototype?: Record<string, unknown> } | undefined)?.prototype, ['append', 'prepend', 'after', 'before', 'replaceWith', 'replaceChildren', 'insertAdjacentElement', 'insertAdjacentHTML', 'setHTMLUnsafe'])
+      wrapInsertion((win.Document as { prototype?: Record<string, unknown> } | undefined)?.prototype, ['append', 'prepend', 'replaceChildren', 'write', 'writeln'])
+      wrapInsertion((win.DocumentFragment as { prototype?: Record<string, unknown> } | undefined)?.prototype, ['append', 'prepend', 'replaceChildren'])
+      wrapInsertion((win.Range as { prototype?: Record<string, unknown> } | undefined)?.prototype, ['insertNode'])
+      wrapSetter((win.Element as { prototype?: Record<string, unknown> } | undefined)?.prototype, ['innerHTML', 'outerHTML'])
+      wrapSetter((win.ShadowRoot as { prototype?: Record<string, unknown> } | undefined)?.prototype, ['innerHTML'])
       const Observer = win.MutationObserver as (new (callback: () => void) => { observe(node: unknown, options: object): void }) | undefined
       const doc = win.document as unknown
       if (Observer && doc) {
