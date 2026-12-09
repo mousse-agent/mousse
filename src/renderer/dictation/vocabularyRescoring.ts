@@ -12,9 +12,11 @@ import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 /** Spans longer than this many words are not compared with a term. */
 export const MAX_SPAN_WORDS = 4
 /** Most candidates scored per decode. */
-export const MAX_CANDIDATES = 16
-/** Natural-log bonus per term piece (Hex's "Normal" strength). */
-export const DEFAULT_BOOST = 2.5
+export const MAX_CANDIDATES = 32
+/** Most vocabulary terms a decode compares with the words heard; the first ones in the list. */
+export const MAX_RESCORED_TERMS = 128
+/** Natural-log bonus per term piece (Hexium's "Normal" strength). */
+export const DEFAULT_BOOST = 1.5
 /** Terms shorter than this many letters need a "sounds like" spelling to be candidates. */
 const MIN_LOOSE_LETTERS = 5
 
@@ -210,10 +212,12 @@ function logAdd(a: number, b: number): number {
 }
 
 /**
- * Log probability that a TDT model writes exactly `tokens` over `frames` encoder frames, summed
+ * Log probability that a transducer writes exactly `tokens` over `frames` encoder frames, summed
  * over every alignment. `logits(frame, u)` are the joiner's raw scores after the first `u` tokens:
- * token scores up to and including `blank`, then one per duration (0, 1, 2 ... frames). A token may
- * stay on its frame (duration 0); a blank always moves on. Landing past the last frame ends there.
+ * token scores up to and including `blank`, then, for a TDT model, one per duration (0, 1, 2 ...
+ * frames). For TDT a token may stay on its frame (duration 0); a blank always moves on, and landing
+ * past the last frame ends there. A plain RNN-T joiner has no duration scores: a token stays on its
+ * frame and a blank moves on by one.
  */
 export function tdtSequenceScore(
   frames: number,
@@ -235,6 +239,15 @@ export function tdtSequenceScore(
       if (tokenScores.length !== blank + 1) tokenScores = new Float64Array(blank + 1)
       if (durationScores.length !== durations) durationScores = new Float64Array(durations)
       logSoftmax(scores, 0, blank + 1, tokenScores)
+      if (durations <= 0) {
+        if (u < tokens.length) {
+          const at = frame * width + u + 1
+          alpha[at] = logAdd(alpha[at], here + tokenScores[tokens[u]])
+        }
+        const at = (frame + 1) * width + u
+        alpha[at] = logAdd(alpha[at], here + tokenScores[blank])
+        continue
+      }
       logSoftmax(scores, blank + 1, scores.length, durationScores)
       for (let duration = 0; duration < durations; duration += 1) {
         const next = Math.min(frames, frame + duration)

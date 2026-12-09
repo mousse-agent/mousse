@@ -121,3 +121,34 @@ describe('scoring a token sequence on the TDT lattice', () => {
     expect(tdtSequenceScore(0, [0], 1, even)).toBe(Number.NEGATIVE_INFINITY)
   })
 })
+
+describe('scoring on an RNN-T joiner (no duration scores)', () => {
+  it('gives finite scores, so a term can win the comparison', () => {
+    // Tokens 0..2 and blank 3; no duration outputs, as on Parakeet Unified EN 0.6B.
+    const favoursTwo = () => Float32Array.from([0, 0, 4, 0])
+    const two = tdtSequenceScore(3, [2], 3, favoursTwo)
+    const one = tdtSequenceScore(3, [1], 3, favoursTwo)
+    expect(Number.isFinite(two)).toBe(true)
+    expect(Number.isFinite(one)).toBe(true)
+    expect(two - one).toBeCloseTo(4, 6)
+  })
+
+  it('sums every alignment: one token over two frames with uniform scores', () => {
+    // Paths: tok,blank,blank or blank,tok,blank -> 2 * (1/2)^3.
+    const even = () => Float32Array.from([0, 0])
+    expect(Math.exp(tdtSequenceScore(2, [0], 1, even))).toBeCloseTo(2 / 8, 6)
+  })
+
+  it('still scores a TDT joiner with five durations', () => {
+    const tdt = () => Float32Array.from([0, 0, 4, 0, 0, 0, 0, 0, 0])
+    expect(Number.isFinite(tdtSequenceScore(3, [2], 3, tdt))).toBe(true)
+  })
+})
+
+describe('rescoring limits', () => {
+  it('matches Hexium: 1.5 nats per piece and up to 128 terms', async () => {
+    const { DEFAULT_BOOST, MAX_RESCORED_TERMS } = await import('../src/renderer/dictation/vocabularyRescoring')
+    expect(DEFAULT_BOOST).toBe(1.5)
+    expect(MAX_RESCORED_TERMS).toBe(128)
+  })
+})

@@ -98,3 +98,88 @@ describe('recognizeNemo', () => {
     expect(encoderInputs[0].audio_signal.dims).toEqual([1, 80, 32])
   })
 })
+
+/**
+ * An RNN-T recognizer (joiner has token scores and blank only, like Parakeet Unified EN 0.6B):
+ * frame 0 says "moose" then "hi" on the same frame, then blank everywhere. Rescoring grids are flat.
+ */
+function rnntRecognizer(featureFrames = 32) {
+  const vocabulary = ['▁moose', '▁Mousse', '▁hi', '<blk>']
+  const blank = 3
+  const classes = vocabulary.length
+  const steps = 4
+  const encoderLengths: number[] = []
+  let greedyCalls = 0
+  const recognizer = {
+    model: PARAKEET_TDT_110M,
+    ort: { Tensor: FakeTensor } as unknown as OrtRuntime,
+    features: (async () => ({
+      input_features: { dims: [1, featureFrames, 80], data: new Float32Array(featureFrames * 80) }
+    })) as never,
+    vocabulary,
+    pieces: new Map(vocabulary.map((piece, id) => [piece, id] as const)),
+    longestPiece: 7,
+    encoder: {
+      inputNames: ['audio_signal', 'length'],
+      outputNames: ['outputs', 'encoded_lengths'],
+      run: async (inputs: Record<string, FakeTensor>) => {
+        greedyCalls = 0
+        encoderLengths.push(Number(inputs.length.data[0]))
+        return {
+          outputs: new FakeTensor('float32', new Float32Array(4 * steps), [1, 4, steps]),
+          encoded_lengths: new FakeTensor('int64', BigInt64Array.from([BigInt(steps)]), [1])
+        }
+      }
+    },
+    decoder: {
+      inputNames: ['targets', 'target_length', 'h', 'c'],
+      outputNames: ['out', 'lengths', 'h2', 'c2'],
+      run: async (inputs: Record<string, FakeTensor>) => {
+        const count = inputs.targets.dims[1]
+        return {
+          out: new FakeTensor('float32', new Float32Array(2 * count), [1, 2, count]),
+          lengths: new FakeTensor('int32', Int32Array.from([1]), [1]),
+          h2: inputs.h,
+          c2: inputs.c
+        }
+      }
+    },
+    joiner: {
+      inputNames: ['enc', 'dec'],
+      outputNames: ['out'],
+      run: async (inputs: Record<string, FakeTensor>) => {
+        const span = inputs.enc.dims[2]
+        const width = inputs.dec.dims[2]
+        const out = new Float32Array(span * width * classes)
+        if (span === 1 && width === 1) {
+          greedyCalls += 1
+          out[greedyCalls === 1 ? 0 : greedyCalls === 2 ? 2 : blank] = 5
+        }
+        return { out: new FakeTensor('float32', out, [1, span, width, classes]) }
+      }
+    }
+  } as unknown as NemoRecognizer
+  return { recognizer, encoderLengths }
+}
+
+describe('recognizeNemo on an RNN-T model', () => {
+  it('writes a "sounds like" spelling as the term, even when the next word shares its frame', async () => {
+    const { recognizer } = rnntRecognizer()
+    expect(await recognizeNemo(recognizer, new Float32Array(16000))).toBe('moose hi')
+    expect(await recognizeNemo(recognizer, new Float32Array(16000), [{ term: 'Mousse', soundsLike: ['moose'] }])).toBe('Mousse hi')
+  })
+
+  it('still rescores the 128th vocabulary term', async () => {
+    const { recognizer } = rnntRecognizer()
+    const filler = Array.from({ length: 127 }, (_, index) => ({ term: `Unrelated${index}`, soundsLike: [] }))
+    const mousse = { term: 'Mousse', soundsLike: ['moose'] }
+    expect(await recognizeNemo(recognizer, new Float32Array(16000), [...filler, mousse])).toBe('Mousse hi')
+    expect(await recognizeNemo(recognizer, new Float32Array(16000), [...filler, { term: 'Unrelated127', soundsLike: [] }, mousse])).toBe('moose hi')
+  })
+
+  it('gives the encoder the real frame count, without the extractor padding frame', async () => {
+    const { recognizer, encoderLengths } = rnntRecognizer(101)
+    await recognizeNemo(recognizer, new Float32Array(16000))
+    expect(encoderLengths).toEqual([100])
+  })
+})
