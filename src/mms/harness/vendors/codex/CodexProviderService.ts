@@ -115,6 +115,7 @@ import { type CodexSandboxProgram, codexSandboxStartFailure } from './botSandbox
 import type { ChildTurnPolicy, PlanWindowUse } from '../../adapter'
 import { ONE_SHOT_TASK_TEXT, type OneShotSpec } from '../../driver'
 import { harnessAppError } from '../../../../shared/harness/types'
+import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import { QUESTIONS_REFUSED_MESSAGE } from '../../acp/permissions'
 
 export const CODEX_PROVIDER_ID = 'codex'
@@ -731,6 +732,8 @@ export type CodexChatInput = {
    * `drainSteer` that also says whether the text is a person's (`cut`): see `TurnControl.drainSteerEntry`. With
    * `expect`, it takes only when the decision now is one of those deliveries.
    */
+  /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
+  prepareImages?: PrepareImages
   drainSteerEntry?: (opts?: { expect?: Array<'cut' | 'native' | 'hold'> }) => { text: string; token?: string; cut?: boolean; images?: ChatImageAttachment[] } | undefined
   /**
    * The hold (`TurnControl.peekSteer`): what a drain now would do, without taking anything. With it, the turn drains
@@ -778,8 +781,8 @@ function codexImageInput(image: ChatImageAttachment): UserInput {
  * Steers as Codex input: their text, one per line, then their images. An image Codex does not take is left out with a
  * warning: the text still goes in now, and the transcript keeps the image.
  */
-function steerInput(entries: readonly DrainedSteer[]): UserInput[] {
-  const images = entries.flatMap((entry) => entry.images ?? [])
+async function steerInput(entries: readonly DrainedSteer[], prepare: PrepareImages | undefined): Promise<UserInput[]> {
+  const images = await prepareSteerImages(prepare, entries.flatMap((entry) => entry.images ?? []))
   const taken = images.filter(codexTakesImage)
   if (taken.length < images.length) console.warn('[codex] a steer image Codex does not take was left out', { left: images.length - taken.length })
   return [textInput(entries.map((entry) => entry.text).join('\n')), ...taken.map(codexImageInput)]
@@ -4486,7 +4489,7 @@ export class CodexProviderService {
           }
           try {
             this.assertAccount(conn)
-            await conn.request('turn/steer', { threadId: codexThreadId, expectedTurnId: current.turnId, input: steerInput([entry]) }, { signal })
+            await conn.request('turn/steer', { threadId: codexThreadId, expectedTurnId: current.turnId, input: await steerInput([entry], input.prepareImages) }, { signal })
           } catch (error) {
             // A Stop or a dead process: the entry stays in flight, and the chat's end hands it back.
             if (!(error instanceof CodexRpcError)) throw error
@@ -4694,7 +4697,7 @@ export class CodexProviderService {
         // A cut taken while no turn was open (the run waited for its helpers) is carried by this next turn: there is
         // nothing left to cut, and cutting would end the very turn that carries it.
         cutWaiting = false
-        nextInput = steerInput(nextSteers)
+        nextInput = await steerInput(nextSteers, input.prepareImages)
       }
       // A turn that ran after the cap (a held steer) does not wait for helpers; its own are interrupted
       // before the run ends.

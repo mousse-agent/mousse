@@ -3,6 +3,7 @@ import { capRecord, type ActivityPatch } from '../../../shared/agentActivity'
 import { subagentToolName } from '../../../shared/subagentTools'
 import { classifyCuaCall, guardedInput, guardedOutput, isGuardedCall, mousseToolOfName, USE_TOOL, useToolTargetOf } from '../../../shared/cuaActivity'
 import type { ChatImageAttachment } from '../../../shared/types'
+import { prepareSteerImages, type PrepareImages } from '../steerImages'
 import { cursorMcpServers } from '../../run/mcp/attachment'
 import { redactCursorText, type CursorAgentSetup, type CursorHostMethods, type CursorUsage } from '../hosts/cursorProtocol'
 import { providerReportedError } from '../../orchestrator/providerErrors'
@@ -83,6 +84,8 @@ export interface CursorChatInput {
    * one of those deliveries. A drain is read (`steerTaken`, then `onSteer` with its token) only once the run that
    * carries it started, and handed back (`returnSteer`) when that never happens.
    */
+  /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
+  prepareImages?: PrepareImages
   drainSteerEntry?(opts?: { expect?: Array<'cut' | 'native' | 'hold'> }): { text: string; token: string; images?: ChatImageAttachment[] } | undefined
   /** The hold (`TurnControl.peekSteer`): what a drain now would do, without taking anything. */
   peekSteer?(): { delivery: 'cut' | 'native' | 'hold' } | undefined
@@ -967,7 +970,7 @@ export class CursorSessions {
       carried = pendingSteers.splice(0)
       prompt = carried.map((entry) => entry.text).join('\n')
       // The run a steer becomes carries its images.
-      images = carried.flatMap((entry) => entry.images ?? []).map((image) => ({ data: image.data, mimeType: image.mimeType }))
+      images = (await prepareSteerImages(input.prepareImages, carried.flatMap((entry) => entry.images ?? []))).map((image) => ({ data: image.data, mimeType: image.mimeType }))
     }
   }
 

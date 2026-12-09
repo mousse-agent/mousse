@@ -9,6 +9,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AdapterHost } from '../../src/mms/harness/adapter'
+import type { ChatImageAttachment } from '../../src/shared/types'
 import { CursorHostCallError, CursorHostClient } from '../../src/mms/harness/cursor/hostClient'
 import { CursorSessions, cursorToolActivity, cursorToolName, type SavedCursorAgent } from '../../src/mms/harness/cursor/session'
 import { cursorDriver } from '../../src/mms/harness/drivers/cursor'
@@ -52,7 +54,7 @@ function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[
   harness.setLiveHost({ notice: (threadId, text) => notices.push([threadId, text]) })
   harnesses.push(harness)
   const texts = new Map<string, string>()
-  const spec = (threadId: string, binding: TurnSpec['binding'], options: { prompt?: string; history?: string; cwd?: string | null; child?: TurnInput['child']; signal?: AbortSignal; mcp?: { url: string; token: string }; tool?: (event: StreamingLlmToolEvent) => void; hold?: HoldControl; sink?: TurnSpec['sink'] } = {}): TurnSpec => ({
+  const spec = (threadId: string, binding: TurnSpec['binding'], options: { prompt?: string; history?: string; cwd?: string | null; child?: TurnInput['child']; signal?: AbortSignal; mcp?: { url: string; token: string }; tool?: (event: StreamingLlmToolEvent) => void; hold?: HoldControl; sink?: TurnSpec['sink']; prepareImages?: AdapterHost['prepareImages'] } = {}): TurnSpec => ({
     binding,
     input: {
       threadId,
@@ -78,6 +80,7 @@ function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[
     control: options.hold?.ctl ?? ({ drainSteer: () => undefined, heartbeat: () => {} } as unknown as TurnSpec['control']),
     host: {
       ...(options.mcp ? { bridge: { mcp: options.mcp, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native' } } : {}),
+      ...(options.prepareImages ? { prepareImages: options.prepareImages } : {}),
       context: { nativeHistoryAfterTurn: (text: string) => text }
     } as unknown as TurnSpec['host']
   })
@@ -312,7 +315,7 @@ describe("the hold: a person's steer cuts in at once; an agent's steer waits for
     const running = (n: number) => vi.waitFor(() => expect(events().filter((event) => event === 'providerTurn:')).toHaveLength(n))
     const sent = () => host.calls('send').map((params) => params.text)
     const mcpStart = (runId: string, callId: string, toolName: string) => delta(runId, { type: 'tool-call-started', callId, toolCall: { type: 'mcp', args: { toolName, providerIdentifier: 'mousse', args: {} } } })
-    return { host, hold, questions, turn: () => turn('thread', { hold }), events, running, toolStart, toolDone, mcpStart, writes, end, sent }
+    return { host, hold, questions, turn: (prepareImages?: AdapterHost['prepareImages']) => turn('thread', { hold, ...(prepareImages ? { prepareImages } : {}) }), events, running, toolStart, toolDone, mcpStart, writes, end, sent }
   }
   const order = (events: string[], ...steps: string[]) => {
     let from = 0
@@ -401,6 +404,28 @@ describe("the hold: a person's steer cuts in at once; an agent's steer waits for
     const sends = c.host.calls('send')
     expect(sends[0]).not.toHaveProperty('images')
     expect(sends[1]).toMatchObject({ text: STEER, images: [{ data: 'AAAA', mimeType: 'image/png' }] })
+  })
+
+  it("the run a steer becomes is sent with the host's prepared images, and the drained steer keeps its originals", async () => {
+    const c = held()
+    const drain = c.hold.ctl.drainSteerEntry!
+    const original = [{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }]
+    c.hold.ctl.drainSteerEntry = (opts) => {
+      const entry = drain(opts)
+      return entry && { ...entry, images: original }
+    }
+    const prepareImages = vi.fn(async (images: readonly ChatImageAttachment[]) => images.map((image) => ({ ...image, mimeType: 'image/jpeg', data: 'SMALL' })))
+    const handle = await c.turn(prepareImages)
+    await c.running(1)
+    c.writes('run-1', 'working')
+    c.hold.steer(STEER)
+    await c.running(2)
+    c.end('run-2')
+    await handle.result
+    const sends = c.host.calls('send')
+    expect(sends[1]).toMatchObject({ text: STEER, images: [{ data: 'SMALL', mimeType: 'image/jpeg' }] })
+    expect(prepareImages).toHaveBeenCalledOnce()
+    expect(original).toEqual([{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }])
   })
 
   it('a tool that starts between the drain and the cancel keeps an agent\'s steer: handed back, held, and sent at the run\'s end', async () => {

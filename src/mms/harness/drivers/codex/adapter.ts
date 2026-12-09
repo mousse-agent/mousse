@@ -273,6 +273,7 @@ export class CodexAdapter implements ProviderAdapter {
       // An attempt that failed or was stopped still spent what it used: one retried after a context overflow included.
       onUnreturnedUsage: (used) => sink.usage(sinkUsage(used)),
       ...(ctl.drainSteerEntry ? { drainSteerEntry: (opts) => ctl.drainSteerEntry!(opts) } : {}),
+      ...(host.prepareImages ? { prepareImages: host.prepareImages } : {}),
       // The hold (docs/design/steer-and-interruptions.md §2.5): offered only for a turn on it.
       ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
       ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),

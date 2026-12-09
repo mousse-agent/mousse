@@ -89,6 +89,7 @@ import type { ChildTurnPolicy } from '../../adapter'
 import type { ContinuationInfo, OneShotSpec, ProviderTaskEnd } from '../../driver'
 import { claudeHomeOf, cutBefore, cutRefused, KEPT_TURNS, sessionEnd, type SessionTurn } from './sessionCuts'
 import { claudeMaskedToolOutput } from './secretOutput'
+import { prepareSteerImages, sendWithPreparedImages, type PrepareImages } from '../../steerImages'
 import type { SecretMasker } from '../../../secrets/secretMasking'
 
 /**
@@ -346,6 +347,8 @@ export type ClaudeSubscriptionChatInput = {
    * rows. With `expect`, it takes only when the orchestrator's decision is that one (`TurnControl.drainSteerEntry`);
    * `forced`: Send now asked for it, so the running tool is stopped.
    */
+  /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
+  prepareImages?: PrepareImages
   drainSteerEntry?: (opts?: { expect?: 'cut' }) => { text: string; token: string; forced?: boolean; images?: ChatImageAttachment[] } | undefined
   /** What a drain now would do, without taking anything (`TurnControl.peekSteer`): only `cut` is drained here. */
   peekSteer?: () => { delivery: 'cut' | 'native' | 'hold' } | undefined
@@ -3899,7 +3902,9 @@ export class ClaudeSubscriptionProviderService {
           pushedSteers.set(id, { text: steer, ...(drained ? { token: drained.token } : {}), steered, settled: false, placed: false })
           frames.atNextMessage(() => steerPlace(id))
         }
-        void live.steer(liveRun, steerContent(steer, images), pushed, {
+        const liveSession = live
+        const run = liveRun
+        void sendWithPreparedImages(input.prepareImages, images, (prepared) => liveSession.steer(run, steerContent(steer, prepared), pushed, {
           forced,
           subagents: frames.foregroundSubagents(),
           // Moved once: a later steer does not ask again.
@@ -3912,7 +3917,7 @@ export class ClaudeSubscriptionProviderService {
           },
           mayCut,
           foreground: () => frames.foregroundCalls()
-        }).then((id) => {
+        })).then((id) => {
           if (id === false) input.returnSteer?.(steer, drained?.token)
         }, () => cancel())
         return
@@ -4518,7 +4523,7 @@ export class ClaudeSubscriptionProviderService {
           const sending = [...(carried?.steers ?? []), ...steers.splice(0)]
           const guidanceId = randomUUID()
           carried = { id: guidanceId, steers: sending }
-          const guidance = steerContent(sending.map((steer) => steer.text).join('\n'), sending.flatMap((steer) => steer.images ?? []))
+          const guidance = steerContent(sending.map((steer) => steer.text).join('\n'), await prepareSteerImages(input.prepareImages, sending.flatMap((steer) => steer.images ?? [])))
           nextPrompt = (async function* (): AsyncGenerator<SDKUserMessage> {
             assertSignIn()
             yield {
