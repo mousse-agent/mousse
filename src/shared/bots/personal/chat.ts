@@ -435,6 +435,11 @@ export interface BotWorkItem {
    */
   forOwner?: true
   /**
+   * The owner's chat turn that started it (`forOwner` work): while that turn still runs, the work's bubble is the chat's
+   * one sign that the request is being worked on. Absent from older services.
+   */
+  from?: string
+  /**
    * The model the owner asked for this work alone, when it is not the bot's usual one: `name` on the line ("Opus 5.5"),
    * `detail` on hover ("Opus 5.5 on Claude Code, high reasoning, for this work only").
    */

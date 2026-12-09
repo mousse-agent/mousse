@@ -1661,6 +1661,43 @@ describe('a reply as it is written', () => {
     await act(async () => fake.emit.message('inbox', message(2, { at: new Date(Date.now() + 1000).toISOString(), text: 'Late reply.', activationId: 'act_c1' })))
     expect(stopped()).toBeNull()
   })
+
+  describe('a chat turn that handed the request to work', () => {
+    const lagging = { id: 'act_w1', title: 'Find why the PC is lagging', status: 'running' as const, startedAt: AT, forOwner: true as const }
+    const bubbles = () => [...transcript().querySelectorAll<HTMLElement>('article.bot-turn')]
+    const typing = () => transcript().querySelector('[role="status"][aria-label="Inbox helper is typing"]')
+    const working = () => transcript().querySelector('[role="status"][aria-label="Inbox helper: Working on Find why the PC is lagging"]')
+
+    it('shows the work’s bubble alone while the turn finishes; its reply, once written, sits above the work', async () => {
+      await openWriting({ ...writer, work: [{ ...lagging, from: 'act_c1' }] })
+      expect(working()).not.toBeNull()
+      expect(typing()).toBeNull()
+      expect(bubbles()).toHaveLength(1)
+      // The turn writes its reply: its words show above the work's bubble.
+      await write('I’m checking now. I’ll give you the full breakdown.\n\n')
+      expect(bubbles()).toHaveLength(2)
+      expect(bubbles()[0]!.textContent).toContain('I’m checking now.')
+      expect(bubbles()[1]!.querySelector('[role="status"]')?.getAttribute('aria-label')).toBe('Inbox helper: Working on Find why the PC is lagging')
+      expect(typing()).toBeNull()
+      // Its message posted and the turn ended: the reply, then the work's bubble.
+      await act(async () => fake.emit.message('inbox', message(2, { text: 'I’m checking now. I’ll give you the full breakdown.', activationId: 'act_c1' })))
+      fake.bots = [{ ...writer, chat: undefined, work: [{ ...lagging, from: 'act_c1' }] }]
+      await act(async () => { await useBotsStore.getState().refresh() })
+      expect(live()).toBeNull()
+      expect(bubbles()).toHaveLength(1)
+      expect(working()).not.toBeNull()
+    })
+
+    it.each([
+      ['an earlier turn of the owner’s', { from: 'act_c0' }],
+      ['a service that does not say which turn started it', {}]
+    ])('still types beside work that %s started: that is another request', async (_what, from) => {
+      await openWriting({ ...writer, work: [{ ...lagging, ...from }] })
+      expect(typing()).not.toBeNull()
+      expect(working()).not.toBeNull()
+      expect(bubbles()).toHaveLength(2)
+    })
+  })
 })
 
 describe('what renders again', () => {
