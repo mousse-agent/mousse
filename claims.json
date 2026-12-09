@@ -27,20 +27,6 @@
       "expiresAt": "2026-12-09T14:40:18.673Z"
     },
     {
-      "task": "feat/mousse-extensions",
-      "session": "agibook-45e2c3",
-      "machine": "agibook",
-      "branch": "feat/mousse-extensions",
-      "paths": [
-        "src/shared/extensions",
-        "src/mms/extensions",
-        "src/main/extensions",
-        "src/renderer/components/extensions"
-      ],
-      "claimedAt": "2026-12-08T22:38:39.483Z",
-      "expiresAt": "2026-12-09T00:38:39.483Z"
-    },
-    {
       "task": "issue-888-regenerate-title-command",
       "session": "animatrix-k-93bf96",
       "machine": "animatrix-k",
