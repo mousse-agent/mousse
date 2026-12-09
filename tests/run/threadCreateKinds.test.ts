@@ -14,19 +14,38 @@ describe('thread_create kinds', () => {
     fx = undefined
   })
 
-  /** An agent's turn in thread `parent` of project `home`, with a fake owner that records what it was asked to start. */
-  const setup = async (options: { readOnly?: boolean } = {}) => {
+  /** An agent's turn in thread `parent` of project `home` (or No project), with fake owners recording what was started. */
+  const setup = async (options: { readOnly?: boolean; callerProjectId?: string | null } = {}) => {
     fx = delegationFixture()
     const run = await fx.runningRun('parent')
+    const callerProjectId = options.callerProjectId === undefined ? 'home' : options.callerProjectId
     const createThread = vi.fn(async (request: AgentThreadRequest) => ({
-      threadId: 'started', title: request.title ?? 'New Thread', projectId: request.projectId, runsIn: 'project_folder' as const, permissionMode: 'ask' as const, replayed: false
+      threadId: 'started', title: request.title ?? 'New Thread', projectId: request.projectId, runsIn: 'project_folder' as const, permissionMode: 'ask' as const, replayed: false,
+      ...(request.firstMessage ? { firstMessage: { sent: true as const, runId: 'child-run' } } : {})
     }))
-    const fake = fakeAppToolHost({ createThread, threadMeta: (id) => ({ id, name: id, projectId: 'home' }) as never, ...(options.readOnly ? { readOnlyThread: () => true } : {}) })
+    const createRemoteThread = vi.fn(async (request: { computer: string; title?: string; firstMessage?: string }) => ({
+      status: 'created' as const,
+      threadId: `mac:started`,
+      computer: request.computer,
+      title: request.title ?? 'New Thread',
+      runsIn: 'project_folder' as const,
+      permissionMode: 'ask' as const,
+      replayed: false,
+      ...(request.firstMessage ? { firstMessage: 'sent' as const, runId: 'remote-run' } : {})
+    }))
+    const watchSettle = vi.fn(() => 'watch-1')
+    const fake = fakeAppToolHost({
+      createThread,
+      createRemoteThread,
+      watchSettle,
+      threadMeta: (id) => ({ id, name: id, ...(callerProjectId !== null ? { projectId: callerProjectId } : {}) }) as never,
+      ...(options.readOnly ? { readOnlyThread: () => true } : {})
+    })
     const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
     turns.register(appTurn({ threadId: 'parent', runId: run.runId }))
     const call = (name: string, args: Record<string, unknown>, toolCallId = `mcp:${Math.random()}`): Promise<ToolOutcome> =>
       registry.call(name, args, request({ threadId: 'parent', runId: run.runId, toolCallId }))
-    return { call, createThread, delegateTask: fake.delegation.delegateTask, engine: fx.engine, registry }
+    return { call, createThread, createRemoteThread, delegateTask: fake.delegation.delegateTask, engine: fx.engine, registry }
   }
   const subagent = { prompt: 'Read the logs', title: 'Log reader', workspace: 'shared' }
   const lacks = (outcome: ToolOutcome) => (JSON.parse(outcome.text) as { refused: { lacks?: string } }).refused.lacks
@@ -164,5 +183,77 @@ describe('thread_create kinds', () => {
     await call('thread_create', { projectId: 'home', firstMessage: 'Check the flaky test', workspace: 'new_worktree', hidden: true }, 'mcp:quiet')
     expect(createThread).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ clientRequestId: 'thread_create:parent:mcp:quiet' }))
     expect(delegateTask).not.toHaveBeenCalled()
+  })
+
+  describe('kind thread with notify in the caller\'s own project', () => {
+    it.each([
+      { name: 'same project with notify', callerProjectId: 'home', args: { kind: 'thread', projectId: 'home', title: 'Side bug', message: 'Investigate rate limit', notify: true }, allow: false },
+      { name: 'same project (whitespace) with notify', callerProjectId: 'home', args: { kind: 'thread', projectId: ' home ', message: 'Investigate rate limit', notify: true }, allow: false },
+      { name: 'both No project with notify', callerProjectId: null, args: { kind: 'thread', projectId: null, message: 'Side task', notify: true }, allow: false },
+      { name: 'same project without notify (handoff)', callerProjectId: 'home', args: { kind: 'thread', projectId: 'home', title: 'Handoff', message: 'Take over this work' }, allow: true },
+      { name: 'same project with notify: false', callerProjectId: 'home', args: { kind: 'thread', projectId: 'home', message: 'Handoff', notify: false }, allow: true },
+      { name: 'another project with notify', callerProjectId: 'home', args: { kind: 'thread', projectId: 'other', message: 'Check server side', notify: true }, allow: true },
+      { name: 'project caller to No project with notify', callerProjectId: 'home', args: { kind: 'thread', projectId: null, message: 'Standalone check', notify: true }, allow: true },
+      { name: 'No project caller to a project with notify', callerProjectId: null, args: { kind: 'thread', projectId: 'other', message: 'Check repo', notify: true }, allow: true }
+    ])('local: $name', async ({ callerProjectId, args, allow }) => {
+      const { call, createThread } = await setup({ callerProjectId })
+      const outcome = await call('thread_create', args)
+      if (allow) {
+        expect(outcome.isError).toBeUndefined()
+        expect(createThread).toHaveBeenCalledTimes(1)
+      } else {
+        const refusal = await denied(Promise.resolve(outcome))
+        expect(refusal?.message).toMatch(/kind "subagent"/)
+        expect(refusal?.message).toMatch(/without notify/)
+        expect(refusal?.message).toMatch(/No thread was created/)
+        if (callerProjectId === null) expect(refusal?.message).not.toMatch(/in your own project/)
+        expect(createThread).not.toHaveBeenCalled()
+      }
+    })
+
+    it.each([
+      { name: 'same repo (default) with notify', callerProjectId: 'home', args: { kind: 'thread', computer: 'Mac', message: 'Run on Mac', notify: true }, allow: false },
+      { name: 'fromProjectId matching caller with notify', callerProjectId: 'home', args: { kind: 'thread', computer: 'Mac', fromProjectId: 'home', message: 'Run on Mac', notify: true }, allow: false },
+      { name: 'No project caller to No project there with notify', callerProjectId: null, args: { kind: 'thread', computer: 'Mac', projectId: null, message: 'Run on Mac', notify: true }, allow: false },
+      { name: 'same repo without notify (handoff)', callerProjectId: 'home', args: { kind: 'thread', computer: 'Mac', message: 'Handoff on Mac' }, allow: true },
+      { name: 'explicit remote projectId with notify', callerProjectId: 'home', args: { kind: 'thread', computer: 'Mac', projectId: 'far-other', message: 'Check other repo', notify: true }, allow: true },
+      { name: 'different fromProjectId with notify', callerProjectId: 'home', args: { kind: 'thread', computer: 'Mac', fromProjectId: 'other', message: 'Check other repo', notify: true }, allow: true },
+      { name: 'project caller to No project there with notify', callerProjectId: 'home', args: { kind: 'thread', computer: 'Mac', projectId: null, message: 'Standalone on Mac', notify: true }, allow: true }
+    ])('remote: $name', async ({ callerProjectId, args, allow }) => {
+      const { call, createRemoteThread } = await setup({ callerProjectId })
+      const outcome = await call('thread_create', args)
+      if (allow) {
+        expect(outcome.isError).toBeUndefined()
+        expect(createRemoteThread).toHaveBeenCalledTimes(1)
+      } else {
+        const refusal = await denied(Promise.resolve(outcome))
+        expect(refusal?.message).toMatch(/kind "subagent" and computer/)
+        expect(refusal?.message).toMatch(/No thread was created/)
+        expect(createRemoteThread).not.toHaveBeenCalled()
+      }
+    })
+
+    it('older callers (no kind) still succeed with a note pointing to kind subagent', async () => {
+      const { call, createThread, createRemoteThread } = await setup()
+      const local = await call('thread_create', { projectId: 'home', message: 'Check bug', notify: true })
+      expect(local.isError).toBeUndefined()
+      expect(JSON.parse(local.text).note).toMatch(/kind "subagent"/)
+      expect(createThread).toHaveBeenCalledTimes(1)
+
+      const remote = await call('thread_create', { computer: 'Mac', message: 'Check bug', notify: true })
+      expect(remote.isError).toBeUndefined()
+      expect(JSON.parse(remote.text).note).toMatch(/kind "subagent"/)
+      expect(createRemoteThread).toHaveBeenCalledTimes(1)
+    })
+
+    it('states the rule in the agent schema while leaving botInputSchema untouched', async () => {
+      const { registry } = await setup()
+      const tool = registry.get('thread_create')!
+      const agentProps = (tool.inputSchema as { properties: Record<string, { description?: string }> }).properties
+      const botProps = (tool.botInputSchema as { properties: Record<string, { description?: string }> }).properties
+      expect(agentProps.kind?.description).toMatch(/unrelated side task/i)
+      expect(agentProps.notify?.description).toMatch(/kind "subagent"/)
+      expect(botProps.notify?.description).not.toMatch(/refused/)
+    })
   })
 })
