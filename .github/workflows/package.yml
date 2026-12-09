@@ -379,13 +379,6 @@ jobs:
     timeout-minutes: 45
     env:
       ARCH: ${{ matrix.arch }}
-      # When signing secrets are set, scripts/package-mac.mjs signs with Developer ID + Hardened
-      # Runtime and notarizes the app and DMG; otherwise it falls back to ad-hoc signing.
-      CSC_LINK: ${{ secrets.CSC_LINK }}
-      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -417,19 +410,37 @@ jobs:
           restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
       - uses: ./.github/actions/cache-net-helper
         if: github.ref == 'refs/heads/master' && contains(inputs.version, '-nightly.')
-      - run: npm run dist:mac:package -- "--$ARCH"
+      - run: npm run dist:mac:prep
         env:
           NODE_OPTIONS: --max-old-space-size=4096
+      # Only this step gets the signing and notarization secrets. The steps before it install packages, restore
+      # caches and build the helpers without them; scripts/package-mac.mjs runs electron-builder, codesign and
+      # notarytool, and none of the bundled programs. When the secrets are set it signs with Developer ID +
+      # Hardened Runtime and notarizes the app and DMG; otherwise it falls back to ad-hoc signing.
+      - run: node scripts/package-mac.mjs "--$ARCH"
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
       - name: Check the signature and that the bundled CLI reports the version
+        env:
+          # Whether the secrets are set, not the secrets: this step runs the packaged CLI.
+          SIGNED: ${{ secrets.CSC_LINK != '' }}
+          NOTARIZED: ${{ secrets.APPLE_API_KEY != '' }}
         run: |
           app=$(echo release/mac*/Mousse.app)
           codesign --verify --deep --strict "$app"
-          if [ -n "$CSC_LINK" ]; then
+          echo "Developer ID: $SIGNED, notarized: $NOTARIZED"
+          case "$SIGNED:$NOTARIZED" in true:true | true:false | false:true | false:false) ;; *) exit 1 ;; esac
+          if [ "$SIGNED" = true ]; then
             info=$(codesign -dv --verbose=4 "$app" 2>&1)
             echo "$info"
             echo "$info" | grep -q 'Authority=Developer ID Application:'
             echo "$info" | grep -q 'runtime'
-            if [ -n "$APPLE_API_KEY" ]; then
+            if [ "$NOTARIZED" = true ]; then
               spctl --assess --type execute --verbose=4 "$app"
               xcrun stapler validate "$app"
               xcrun stapler validate "release/Mousse-$VERSION-$ARCH.dmg"
