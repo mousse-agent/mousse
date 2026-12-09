@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
-import { combineQuickActions, readProjectQuickAction, windowCopyParts, type ProjectQuickActionChange, type ProjectQuickActionsSnapshot } from '../../shared/quickActions'
+import { combineQuickActions, readProjectQuickAction, WINDOW_QUICK_ACTIONS_MAX, windowCopyParts, type ProjectQuickActionChange, type ProjectQuickActionsSnapshot } from '../../shared/quickActions'
 import {
   createQuickAction,
   loadQuickActions,
@@ -204,7 +204,12 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
     add: async (input, profileId) => {
       const action = createQuickAction(input)
       if (input.projectId) await changeProject(profileId, input.projectId, { op: 'save', action })
-      else commitFor(profileId, (current) => [...current, action])
+      else {
+        // The window's own list stays small enough to reach other devices whole (`windowCopyParts`).
+        if (useAppStore.getState().profileId === profileId && get().profileId === profileId && get().actions.length >= WINDOW_QUICK_ACTIONS_MAX)
+          throw new Error(`You already have ${WINDOW_QUICK_ACTIONS_MAX} quick actions for every project. Remove one first.`)
+        commitFor(profileId, (current) => [...current, action])
+      }
     },
     update: async (id, input, profileId, projectId) => {
       const draft = { label: input.label.trim(), kind: input.kind, payload: input.payload, updatedAt: new Date().toISOString() }
@@ -230,7 +235,7 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
     receiveCreated: (raw) => {
       const action = sanitizeQuickAction(raw)
       if (!action) return
-      commit((current) => (current.some((entry) => entry.id === action.id) ? current : [...current, action]))
+      commit((current) => (current.some((entry) => entry.id === action.id) || current.length >= WINDOW_QUICK_ACTIONS_MAX ? current : [...current, action]))
     }
   }
 })

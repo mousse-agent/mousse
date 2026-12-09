@@ -205,6 +205,17 @@ describe('quick actions store', () => {
     }
   })
 
+  it('keeps the window’s own list within what reaches other devices whole', async () => {
+    const many = Array.from({ length: 600 }, (_, index) => ({ id: `qa-${index}`, label: `Action ${index}`, kind: 'bash' as const, payload: 'echo hi', createdAt: '', updatedAt: '' }))
+    saveQuickActions(many, 'alice')
+    useQuickActionsStore.getState().syncProfile()
+    await expect(useQuickActionsStore.getState().add(input('One more'), 'alice')).rejects.toThrow('You already have 600 quick actions for every project. Remove one first.')
+    useQuickActionsStore.getState().receiveCreated({ id: 'agent-made', ...input('From the agent') })
+    expect(useQuickActionsStore.getState().actions).toHaveLength(600)
+    // Nothing already kept is dropped.
+    expect(stored('alice')).toHaveLength(600)
+  })
+
   it('sends a list too large for one request in numbered parts, each within the limit, one copy at a time', async () => {
     const big = Array.from({ length: 120 }, (_, index) => ({ id: `qa-${index}`, label: `Action ${index}`, kind: 'send-current' as const, payload: '漢'.repeat(4000), createdAt: '', updatedAt: '' }))
     saveQuickActions(big, 'alice')

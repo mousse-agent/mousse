@@ -11,7 +11,7 @@ import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegist
 import type { HandlerContext } from '../../../../src/mms/protocol/handlers'
 import { ProjectManager } from '../../../../src/mms/data/ProjectManager'
 import { registerQuickActionMethods } from '../../../../src/mms/quickActions/registerMethods'
-import type { QuickAction } from '../../../../src/shared/quickActions'
+import { WINDOW_COPY_PARTS_MAX, WINDOW_QUICK_ACTIONS_MAX, windowCopyParts, type QuickAction } from '../../../../src/shared/quickActions'
 import { cleanup } from '../hub/fixture'
 import { routedOwner } from './routedFixture'
 
@@ -138,6 +138,26 @@ describe('quickActions.setWindowCopy', () => {
     await part(4, 1, 2, ['f'])
     expect(kept()).toEqual(['c', 'd'])
     await expect(part(4, 0, 3, ['g'])).rejects.toMatchObject({ code: 'invalid_params' })
+  })
+
+  it('takes the largest list a window may keep, at the largest each action may be, in one copy', async () => {
+    const { call, kept } = setup()
+    // Characters JSON escapes take six bytes each, the most any field can take.
+    const worst = Array.from({ length: WINDOW_QUICK_ACTIONS_MAX }, (_, index) => ({
+      ...action(`qa-${index}`.padEnd(110, 'x'), '\u0001'.repeat(60)),
+      payload: '\u0001'.repeat(4000),
+      createdAt: '\u0001'.repeat(64),
+      updatedAt: '\u0001'.repeat(64),
+      isBuiltIn: true
+    }))
+    const parts = windowCopyParts(worst)
+    expect(parts.length).toBeLessThanOrEqual(WINDOW_COPY_PARTS_MAX)
+    for (const [index, actions] of parts.entries()) {
+      const params = { copy: 1, part: index, parts: parts.length, actions }
+      expect(Buffer.byteLength(JSON.stringify(params))).toBeLessThan(512 * 1024)
+      await call('gui', params)
+    }
+    expect(kept()).toEqual(worst.map((entry) => entry.id))
   })
 
   it('is refused to anything but a window on this computer', async () => {

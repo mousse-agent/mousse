@@ -79,6 +79,13 @@ export const WINDOW_COPY_PART_ACTIONS = 500
 export const WINDOW_COPY_PARTS_MAX = 64
 
 /**
+ * The most actions a window keeps for itself (those for every project). Any list this long fits in one copy: an action
+ * is at most about 25 KB of JSON (a 4000-character payload of characters JSON escapes takes six bytes each), so every
+ * part holds at least ten, and 600 take at most 60 of the 64 parts.
+ */
+export const WINDOW_QUICK_ACTIONS_MAX = 600
+
+/**
  * A window's actions split into the parts of one copy, in order: each at most `WINDOW_COPY_PART_ACTIONS` actions and
  * `WINDOW_COPY_PART_BYTES` of JSON. One action is always far smaller than a part. An empty list is one empty part.
  */
