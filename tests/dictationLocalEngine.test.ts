@@ -19,13 +19,16 @@ class FakeWorker extends EventTarget {
   readonly warms: Array<{ id: number }> = []
   /** The type of every message, in order. */
   readonly sent: string[] = []
+  /** The samples of every transcribe request, in order. */
+  readonly samples: Float32Array[] = []
   terminated = false
   constructor() {
     super()
     FakeWorker.all.push(this)
   }
-  postMessage(message: { type: string; id: number }): void {
+  postMessage(message: { type: string; id: number; samples?: Float32Array }): void {
     this.sent.push(message.type)
+    if (message.samples) this.samples.push(message.samples)
     if (message.type === 'transcribe') this.requests.push({ id: message.id })
     if (message.type === 'warm') this.warms.push({ id: message.id })
   }
@@ -115,6 +118,18 @@ describe('local dictation that the phone cancels', () => {
       FakeWorker.all[0].answer(index, `part${index}`)
     }
     expect(await done).toBe('part0 part1 part2')
+  })
+
+  it('skips silent segments and sends Parakeet framed audio', async () => {
+    const audio = new Float32Array(31 * SAMPLE_RATE)
+    audio.fill(0.2, 30 * SAMPLE_RATE, 30.5 * SAMPLE_RATE)
+    decodeRecording.mockResolvedValue(audio)
+    const done = engine.transcribeWithLocalModel('parakeet-tdt-0.6b-v2', new Blob([new Uint8Array([1])]))
+    await vi.waitFor(() => expect(FakeWorker.all[0]?.requests).toHaveLength(1))
+    FakeWorker.all[0].answer(0, 'hi')
+    expect(await done).toBe('hi')
+    expect(FakeWorker.all[0].samples).toHaveLength(1)
+    expect(FakeWorker.all[0].samples[0].length).toBeGreaterThanOrEqual(1.5 * SAMPLE_RATE)
   })
 })
 

@@ -81,7 +81,7 @@ describe('local dictation transcribed while the user speaks', () => {
     const { capture, state } = fakeCapture()
     const partials: string[] = []
     const live = await startLiveTranscription('parakeet-tdt-110m', stream, { capture, onPartial: (text) => partials.push(text) })
-    state.send(speech(4))
+    state.send(speech(11))
     state.send(silence(0.5))
     await vi.waitFor(() => expect(transcribeLocalSamples).toHaveBeenCalledTimes(1))
     expect(partials).toEqual(['First sentence.'])
@@ -94,7 +94,7 @@ describe('local dictation transcribed while the user speaks', () => {
     expect(await text).toBe('First sentence. Second one.')
     expect(transcribeLocalSamples).toHaveBeenCalledTimes(2)
     // The second piece is the audio after the cut: the rest of the pause and the last second.
-    expect(transcribeLocalSamples.mock.calls[1][1].length / RATE).toBeCloseTo(1.34, 1)
+    expect(transcribeLocalSamples.mock.calls[1][1].length / RATE).toBeCloseTo(1.3, 1)
   })
 
   it('sends no piece of silence to the model', async () => {
@@ -121,7 +121,7 @@ describe('local dictation transcribed while the user speaks', () => {
     transcribeLocalSamples.mockRejectedValueOnce(new Error('The local speech engine was stopped'))
     const { capture, state } = fakeCapture()
     const live = await startLiveTranscription('parakeet-tdt-110m', stream, { capture })
-    state.send(speech(4))
+    state.send(speech(11))
     state.send(silence(0.5))
     state.send(speech(1))
     await expect(live.finish().text).rejects.toThrow('The local speech engine was stopped')
@@ -133,7 +133,7 @@ describe('local dictation transcribed while the user speaks', () => {
     const { capture, state } = fakeCapture()
     const partials: string[] = []
     const live = await startLiveTranscription('parakeet-tdt-110m', stream, { capture, onPartial: (text) => partials.push(text) })
-    state.send(speech(4))
+    state.send(speech(11))
     state.send(silence(0.5))
     await vi.waitFor(() => expect(transcribeLocalSamples).toHaveBeenCalledTimes(1))
     live.cancel()

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LiveChunker } from '../src/renderer/dictation/liveChunker'
+import { DICTATION_CHUNKS, LiveChunker } from '../src/renderer/dictation/liveChunker'
 
 const RATE = 16_000
 const OPTIONS = { sampleRate: RATE, minSeconds: 3, pauseSeconds: 0.3, maxSeconds: 12 }
@@ -75,5 +75,39 @@ describe('cutting live dictation audio at pauses', () => {
     const chunker = new LiveChunker(OPTIONS)
     const hum = Float32Array.from({ length: RATE }, (_, i) => 0.01 * Math.sin(i * 0.05))
     expect(feed(chunker, join(speech(4), hum, speech(1)))).toHaveLength(1)
+  })
+})
+
+describe('the pieces dictation uses', () => {
+  const live = { sampleRate: RATE, ...DICTATION_CHUNKS }
+
+  it('keeps dictation under ten seconds in one piece, even across pauses', () => {
+    const chunker = new LiveChunker(live)
+    expect(feed(chunker, join(speech(3), silence(0.6), speech(3), silence(0.6), speech(2)))).toEqual([])
+    expect(seconds(chunker.finish())).toBeCloseTo(9.2, 2)
+  })
+
+  it('ignores a 300 ms pause before eighteen seconds but cuts at a 400 ms one', () => {
+    const chunker = new LiveChunker(live)
+    expect(feed(chunker, join(speech(11), silence(0.3), speech(2)))).toEqual([])
+    const pieces = feed(chunker, join(silence(0.45), speech(1)))
+    expect(pieces).toHaveLength(1)
+    expect(seconds(pieces[0])).toBeGreaterThan(13.3)
+  })
+
+  it('cuts at a 300 ms pause once a piece passes eighteen seconds', () => {
+    const chunker = new LiveChunker(live)
+    const pieces = feed(chunker, join(speech(19), silence(0.3), speech(2)))
+    expect(pieces).toHaveLength(1)
+    expect(seconds(pieces[0])).toBeGreaterThan(19)
+    expect(seconds(pieces[0])).toBeLessThan(19.3)
+  })
+
+  it('cuts speech without any pause at 28 seconds', () => {
+    const chunker = new LiveChunker(live)
+    const pieces = feed(chunker, speech(30))
+    expect(pieces).toHaveLength(1)
+    expect(seconds(pieces[0])).toBeLessThanOrEqual(28)
+    expect(seconds(pieces[0])).toBeGreaterThan(20)
   })
 })

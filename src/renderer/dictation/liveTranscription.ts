@@ -1,6 +1,6 @@
 import { findLocalSttModel, type LocalSttModelId } from '../../shared/dictation'
 import { isSilent, MIN_SEGMENT_SECONDS } from './audio'
-import { LIVE_CHUNKS, LiveChunker } from './liveChunker'
+import { DICTATION_CHUNKS, LiveChunker, type LiveChunkOptions } from './liveChunker'
 import { transcribeLocalSamples } from './localEngine'
 import { capturePcm, type PcmCapture } from './pcmCapture'
 import { errorText } from '../lib/errorText'
@@ -35,16 +35,22 @@ export interface LiveTranscriptionOptions {
   onSamples?: (samples: Float32Array) => void
   /** Tests replace the Web Audio capture. */
   capture?: typeof capturePcm
+  /** How audio is cut into pieces; dictation's pause segmentation by default. */
+  chunks?: Omit<LiveChunkOptions, 'sampleRate'>
 }
 
 export async function startLiveTranscription(
   modelId: LocalSttModelId,
   stream: MediaStream,
-  { onPartial, onSamples, capture = capturePcm }: LiveTranscriptionOptions = {}
+  { onPartial, onSamples, capture = capturePcm, chunks = DICTATION_CHUNKS }: LiveTranscriptionOptions = {}
 ): Promise<LiveTranscription> {
   const model = findLocalSttModel(modelId)
   if (!model) throw new Error(`Unknown local dictation model: ${modelId}`)
-  const chunker = new LiveChunker({ sampleRate: model.sampleRate, ...LIVE_CHUNKS })
+  const chunker = new LiveChunker({
+    sampleRate: model.sampleRate,
+    ...chunks,
+    maxSeconds: Math.min(chunks.maxSeconds, model.maxSegmentSeconds)
+  })
   const minSamples = Math.ceil(MIN_SEGMENT_SECONDS * model.sampleRate)
   const freshTurn = () => ({ parts: [] as string[], failure: null as Error | null, discarded: false })
   let current = freshTurn()
