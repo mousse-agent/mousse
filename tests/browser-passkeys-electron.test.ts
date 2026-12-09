@@ -13,7 +13,8 @@ import { expect, it } from 'vitest'
  * iframe, of the same site or another) and its pop-ups see the same. A page of a session without the browser preload
  * still gets Chromium's own answers, and capabilities the preload does not correct stay Chromium's.
  */
-it('tells in-app browser pages that phone sign-in and passkey autofill are not available', async () => {
+// Windows has no browser preload: Electron hands passkey requests to Windows' own window there.
+it.skipIf(process.platform === 'win32')('tells in-app browser pages that phone sign-in and passkey autofill are not available', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-browser-passkeys-'))
   let child: ChildProcess | undefined
   try {
