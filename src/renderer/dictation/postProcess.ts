@@ -147,11 +147,25 @@ export function stripFillerWords(text: string): string {
   return removed ? trimEnd(out, ',') : out
 }
 
-const WORD = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu
+const RUN = /[^\s-]+/gu
+const LEADING = /^[("'“‘[{¿¡]+/u
+const TRAILING = /[)"'”’\]}.,;:!?…]+$/u
 
-/** Lower-case words of `text` with where each starts and ends. */
+/**
+ * Lower-case words of `text` with where each starts and ends: runs between spaces and hyphens,
+ * without wrapping brackets, quotes or sentence punctuation. Symbols inside or after a word stay,
+ * so "C#" and "C++" keep their keys and never match "C".
+ */
 function wordsOf(text: string): Array<{ key: string; start: number; end: number }> {
-  return Array.from(text.matchAll(WORD), (match) => ({ key: match[0].toLowerCase(), start: match.index, end: match.index + match[0].length }))
+  const words: Array<{ key: string; start: number; end: number }> = []
+  for (const match of text.matchAll(RUN)) {
+    const lead = match[0].match(LEADING)?.[0].length ?? 0
+    const core = match[0].slice(lead).replace(TRAILING, '')
+    if (!/[\p{L}\p{N}]/u.test(core)) continue
+    const start = match.index + lead
+    words.push({ key: core.toLowerCase(), start, end: start + core.length })
+  }
+  return words
 }
 
 /**

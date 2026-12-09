@@ -14,7 +14,9 @@ const vocabulary = [
   { term: 'PostHog', soundsLike: [] },
   { term: 'iOS', soundsLike: ['i o s'] },
   { term: 'Effect', soundsLike: [] },
-  { term: 'WSL', soundsLike: [] }
+  { term: 'WSL', soundsLike: [] },
+  { term: 'C Sharp', soundsLike: ['C#'] },
+  { term: 'C Plus Plus', soundsLike: ['C++'] }
 ]
 
 describe('stripHallucinatedCredits', () => {
@@ -74,6 +76,13 @@ describe('applyVocabularyReplacements', () => {
     ["the moose's antlers", "the moose's antlers"],
     ['This has a side effect.', 'This has a side effect.'],
     ['run it in wsl, then', 'run it in WSL, then'],
+    ['I wrote it in C.', 'I wrote it in C.'],
+    ['I wrote it in C#.', 'I wrote it in C Sharp.'],
+    ['I wrote it in C#', 'I wrote it in C Sharp'],
+    ['I know C and C++.', 'I know C and C Plus Plus.'],
+    ["don't moose's", "don't moose's"],
+    ['hello, moose!', 'hello, Mousse!'],
+    ['"moose"', '"Mousse"'],
     ['', '']
   ])('%j -> %j', (input, output) => {
     expect(applyVocabularyReplacements(input, vocabulary)).toBe(output)
@@ -83,9 +92,12 @@ describe('applyVocabularyReplacements', () => {
   it('handles a full list: 500 terms with 16 spellings each', () => {
     const big = Array.from({ length: 500 }, (_, term) => ({
       term: `Term${term}X`,
-      soundsLike: Array.from({ length: 16 }, (_, alias) => `alias ${term} word ${alias}`)
+      soundsLike: Array.from({ length: 16 }, (_, alias) => `the long spoken alias number ${alias} for vocabulary term ${term}`)
     }))
-    expect(applyVocabularyReplacements('say alias 499 word 15 and term7x now', big)).toBe('say Term499X and Term7X now')
+    expect(big[499].soundsLike[15].length).toBeGreaterThan(50)
+    expect(applyVocabularyReplacements('say the long spoken alias number 15 for vocabulary term 499 and term7x now', big)).toBe(
+      'say Term499X and Term7X now'
+    )
   })
 
   it('leaves text alone with no vocabulary', () => {
