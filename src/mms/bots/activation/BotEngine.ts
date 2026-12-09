@@ -4810,7 +4810,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   systemInstructions(botId: string): BotSystemInstructions {
     const chat = this.published(botId).systemText?.chat
-    return { text: botMousseText(chat ? { chat } : undefined), edited: Boolean(chat), behind: Boolean(chat) && chat!.from !== botMousseTextHash(), maxBytes: MAX_BOT_SYSTEM_TEXT_BYTES }
+    return { text: botMousseText(chat ? { chat } : undefined), edited: Boolean(chat), behind: Boolean(chat) && chat!.from !== botMousseTextHash(), maxBytes: MAX_BOT_SYSTEM_TEXT_BYTES, revision: systemTextRevision(chat) }
   }
 
   /**
@@ -4819,10 +4819,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Mousse's own is a reset. One revision written whole, then pointed at, as the owner's prompt edit is: a turn already
    * running keeps its text and the next one reads the new one. Refused while the bot is moving to another computer.
    */
-  setSystemInstructions(botId: string, text: string | null): BotSystemInstructions {
+  setSystemInstructions(botId: string, text: string | null, expectedRevision?: string): BotSystemInstructions {
     if (this.transfer.isTransferring(botId))
       throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Change this once the move finishes.')
     const current = this.published(botId)
+    // A save made from instructions that have changed since (on another device) is refused, before anything changes.
+    if (expectedRevision !== undefined && expectedRevision !== systemTextRevision(current.systemText?.chat))
+      throw new BotEngineError('stale', 'These instructions changed on another device. Look again, then save.')
     let next: BotSystemText | undefined
     if (text !== null) {
       const normal = text.replace(/\r\n?/g, '\n')
@@ -17450,4 +17453,9 @@ function scheduledDueTime(at: string, now: number): string {
 /** A step of an owner's chat turn before its dispatch knows its thread (`turnTiming`): a run's or a notice's steps are not the owner's reply's. */
 function timingMark(row: Pick<BotActivationRow, 'lane' | 'botId' | 'idempotencyKey'>, label: string): void {
   if (row.lane === 'chat' && chatSideOf(row) === 'owner') turnTimingBotMark(row.botId, label)
+}
+
+/** The system instructions as they stand (the owner's edit, or none for Mousse's own), as a short hash. */
+function systemTextRevision(chat: BotSystemText['chat'] | undefined): string {
+  return createHash('sha256').update(JSON.stringify(chat ?? null)).digest('hex').slice(0, 16)
 }

@@ -472,8 +472,8 @@ export class BotChatService {
   }
 
   /** `bots.systemInstructions.set`: the owner's edit of it, or `null` to go back to Mousse's text (`BotEngine.setSystemInstructions`). */
-  systemInstructionsSet(botId: string, text: string | null): BotSystemInstructions {
-    return this.engine.setSystemInstructions(botId, text)
+  systemInstructionsSet(botId: string, text: string | null, expectedRevision?: string): BotSystemInstructions {
+    return this.engine.setSystemInstructions(botId, text, expectedRevision)
   }
 
   /** `bots.sandbox.get`: the bot's command sandbox setting and what its work's commands run with now (`BotEngine.sandboxView`). */

@@ -183,6 +183,12 @@ export interface BotSystemInstructions {
   behind: boolean
   /** The most an edit holds, in bytes (`botSystemTextSize`). */
   maxBytes: number
+  /**
+   * What the instructions are now, as a short hash: a save that names the revision it was made from
+   * (`bots.systemInstructions.set`'s `expectedRevision`) is refused as `stale` once they changed since. Absent from older
+   * computers.
+   */
+  revision?: string
 }
 
 /**

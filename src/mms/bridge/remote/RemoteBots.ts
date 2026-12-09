@@ -419,6 +419,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     // About → System instructions: a person at a Mousse window only, as for a held chain's answer.
     case 'bots.systemInstructions.set':
       ok(p.text === null || (typeof p.text === 'string' && p.text.length <= MAX_BOT_SYSTEM_TEXT_BYTES))
+      if (p.expectedRevision !== undefined) ok(text(p.expectedRevision, 64))
     // falls through: both need the person
     case 'bots.systemInstructions.get':
       if (p[BOT_PERSON_KEY] !== 'person')
@@ -904,6 +905,19 @@ function refusal(error: unknown): never {
   if (code === 'hold_settled') throw new NetError('conflict', message, { details: { reason: 'hold_settled' } })
   if (code.endsWith('_not_found') || code === 'not_found') throw new NetError('stream_unknown', message)
   throw new NetError(code === 'invalid_params' || code === 'transfer_invalid' || code === 'transfer_corrupt' ? 'bad_request' : 'conflict', message)
+}
+
+/**
+ * The refusals of a setting's change (the sandbox, a kept command, a server, the system instructions) that are made
+ * before anything changes: a view that is no longer current (`stale`), a command no longer waiting, an ask answered
+ * elsewhere, a server that can't be opened. Thrown as the call runs, each is a refusal with its reason (`RpcRefusal`),
+ * never an uncertain outcome, so the device reads the setting again. Anything else is refused as before (`refusal`).
+ */
+const SETTING_REFUSALS: ReadonlySet<string> = new Set(['stale', 'launch_gone', 'ask_answered', 'ask_changed', 'port_in_use', 'forward_failed', 'forward_unavailable'])
+function settingRefusal(error: unknown): never {
+  const code = (error as { code?: unknown } | undefined)?.code
+  if (!(error instanceof NetError) && typeof code === 'string' && SETTING_REFUSALS.has(code)) throw new RpcRefusal('conflict', code)
+  refusal(error)
 }
 
 /** Words for a refusal of a message's files, as a device shows them; the routed staging's own speak of threads. */
@@ -1667,14 +1681,21 @@ export function remoteBotMethods(options: {
     method('bots.secrets.revoke', async (p, port) => refusing(() => port.secretsRevoke(botId(p), p.shareId as string))),
     // About → System instructions, as the owner's window here reads and saves them; the bot's computer keeps the edit.
     method('bots.systemInstructions.get', async (p, port) => port.systemInstructionsGet(botId(p))),
-    method('bots.systemInstructions.set', async (p, port) => port.systemInstructionsSet(botId(p), p.text as string | null)),
+    // A save made from instructions that changed since is refused as `stale`, before anything changes.
+    method('bots.systemInstructions.set', async (p, port) => {
+      try {
+        return port.systemInstructionsSet(botId(p), p.text as string | null, typeof p.expectedRevision === 'string' ? p.expectedRevision : undefined)
+      } catch (error) {
+        settingRefusal(error)
+      }
+    }),
     method('bots.sandbox.get', async (p, port) => port.sandboxGet(botId(p), p.recheck === true)),
     // A change from a view that is no longer current is refused as `stale`, before anything changes.
     method('bots.sandbox.set', async (p, port) => {
       try {
         return await port.sandboxSet(botId(p), { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.servers !== undefined ? { servers: p.servers as BotSandboxServers } : {}), ...(p.removeAllowance !== undefined ? { removeAllowance: p.removeAllowance as string } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
       } catch (error) {
-        refusal(error)
+        settingRefusal(error)
       }
     }),
     method('bots.sandbox.install', async (p, port) => port.sandboxInstall(botId(p), typeof p.entry === 'string' ? p.entry : undefined)),
@@ -1684,7 +1705,7 @@ export function remoteBotMethods(options: {
       try {
         return await port.sandboxForward(botId(p), p.change as BotForwardChange, p.expectedRevision as number, typeof p.askId === 'string' ? p.askId : undefined)
       } catch (error) {
-        refusal(error)
+        settingRefusal(error)
       }
     }),
     method('bots.fileAccess.get', async (p, port) => port.fileAccessGet(botId(p))),
@@ -1703,7 +1724,7 @@ export function remoteBotMethods(options: {
       try {
         return await port.sandboxLaunch(botId(p), p.launchId as string, p.answer as BotSandboxLaunchAnswer, p.expectedRevision as number)
       } catch (error) {
-        refusal(error)
+        settingRefusal(error)
       }
     }),
     method('bots.chat.react', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p), context.caller.node)) })),

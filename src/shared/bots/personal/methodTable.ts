@@ -219,7 +219,9 @@ export const BOT_METHODS = {
   // window alone, here or on another device (its router marks a window's call with `window: person`, as for
   // `bots.chainHold.answer`): no bot, thread it started or command line reads or rewrites a bot's instructions.
   'bots.systemInstructions.get': { level: 'full', local: chat(['botId'], SYSTEM_TEXT_CALLERS), remote: reads(['botId', BOT_PERSON_KEY]) },
-  'bots.systemInstructions.set': { level: 'full', local: chat(['botId', 'text'], SYSTEM_TEXT_CALLERS), remote: writes(['botId', 'text', BOT_PERSON_KEY]) },
+  // Version 2: `expectedRevision`, the revision the device read (`BotSystemInstructions.revision`): refused as `stale` once
+  // the instructions changed since.
+  'bots.systemInstructions.set': { level: 'full', local: chat(['botId', 'text'], SYSTEM_TEXT_CALLERS), remote: writes(['botId', 'text', BOT_PERSON_KEY], ['expectedRevision'], 2) },
   // About → Can use → Sandbox commands (docs/plans/bot-sandbox-setting.md): the owner's setting, changed and installed
   // for by a person at a Mousse window alone, here or on another device (its router marks a window's call with
   // `window: person`, as for the system instructions). No bot, thread it started or command line changes it.
