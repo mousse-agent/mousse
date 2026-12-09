@@ -35,6 +35,35 @@ import type { SecretToolHost } from './secrets'
 import type { ThreadMonitors } from '../../../monitors/ThreadMonitors'
 import type { TerminalInfo } from '../../../terminals/PtyManager'
 
+/** One panel an agent may summon with `extension_panel_open` (design §5.4). */
+export interface ExtensionSummonablePanel {
+  extensionId: string
+  extensionName: string
+  panelId: string
+  title: string
+  /** The manifest's `summonDescription`. */
+  description: string
+  /** JSON Schema the summon payload must match; absent: any payload (or none). */
+  payloadSchema?: Record<string, unknown>
+}
+
+/**
+ * The extension panels' side of the agent tools (`appTools/extensions.ts`). The caller's thread is the authenticated
+ * one; the host derives its owner (the thread, or the bot that started it via `ownBotOf`) and every eligibility rule
+ * (active generation, thread policy and mutes, `BotManifest.extensions`, `agent:summon-panel`, `summonable`).
+ */
+export interface ExtensionToolHost {
+  /** Thread-stable: some running extension offers a summonable panel at all. Lists the tools only then. */
+  anySummonable(): boolean
+  /** The panels this caller may summon now. */
+  summonable(caller: { threadId: string }): Promise<ExtensionSummonablePanel[]>
+  /** Records and shows (or queues) the panel for the caller's owner. The payload is already validated. */
+  open(
+    caller: { threadId: string },
+    request: { extensionId: string; panelId: string; payload?: unknown; focus?: boolean }
+  ): Promise<{ sessionKey: string; shown: boolean; pending: boolean }>
+}
+
 /** One match of `thread_search`. */
 export interface ThreadSearchHit {
   threadId: string

@@ -328,7 +328,9 @@
    "theme_set": "ask_first: mousse:appearance -> not_approved",
    "terminal_read": "held",
    "terminal_read thread-b": "held",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  },
  "person, Full access": {
@@ -660,7 +662,9 @@
    "theme_set": "held",
    "terminal_read": "held",
    "terminal_read thread-b": "held",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  },
  "person, browser bound without vision": {
@@ -1000,7 +1004,9 @@
    "theme_set": "ask_first: mousse:appearance -> not_approved",
    "terminal_read": "held",
    "terminal_read thread-b": "held",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  },
  "build-mode turn": {
@@ -1329,7 +1335,9 @@
    "theme_set": "ask_first: mousse:appearance -> not_approved",
    "terminal_read": "held",
    "terminal_read thread-b": "held",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  },
  "delegated subagent": {
@@ -1655,7 +1663,9 @@
    "theme_set": "ask_first: mousse:appearance -> not_approved",
    "terminal_read": "held",
    "terminal_read thread-b": "held",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  },
  "read-only subagent": {
@@ -1891,7 +1901,9 @@
    "theme_set": "lacks lacks_capability (mousse_read_only): theme_set can change threads or the workspace; a read-only subagent cannot call it.",
    "terminal_read": "held",
    "terminal_read thread-b": "held",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  },
  "bot chat": {
@@ -2267,7 +2279,9 @@
    "theme_set": "held",
    "terminal_read": "lacks scope_denied (mousse_scope_denied): Thread thread-a is not available to you.",
    "terminal_read thread-b": "lacks scope_denied (mousse_scope_denied): Thread thread-b is not available to you.",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to you."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to you.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  },
  "bot chat, catalogue": {
@@ -2507,7 +2521,9 @@
    "theme_set": "held",
    "terminal_read": "lacks scope_denied (mousse_scope_denied): Thread thread-a is not available to you.",
    "terminal_read thread-b": "lacks scope_denied (mousse_scope_denied): Thread thread-b is not available to you.",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to you."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to you.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  },
  "bot job or wake": {
@@ -2869,7 +2885,9 @@
    "theme_set": "held",
    "terminal_read": "lacks scope_denied (mousse_scope_denied): Thread thread-a is not available to you.",
    "terminal_read thread-b": "lacks scope_denied (mousse_scope_denied): Thread thread-b is not available to you.",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to you."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to you.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  },
  "bot subagent": {
@@ -3121,7 +3139,9 @@
    "theme_set": "lacks unavailable: Only the bot itself can change how Mousse looks, not a subagent or a consult.",
    "terminal_read": "lacks scope_denied (mousse_scope_denied): Thread thread-a is not available to you.",
    "terminal_read thread-b": "lacks scope_denied (mousse_scope_denied): Thread thread-b is not available to you.",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to you."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to you.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  },
  "definition run": {
@@ -3410,7 +3430,9 @@
    "theme_set": "held",
    "terminal_read": "lacks not_granted: Tool \"terminal_read\" is not granted to this agent definition.",
    "terminal_read thread-b": "lacks not_granted: Tool \"terminal_read\" is not granted to this agent definition.",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  },
  "scheduled or automation turn": {
@@ -3740,7 +3762,9 @@
    "theme_set": "lacks needs_person: Tools that need approval are refused here.",
    "terminal_read": "held",
    "terminal_read thread-b": "held",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  },
  "remote-started turn": {
@@ -4072,7 +4096,9 @@
    "theme_set": "ask_first: mousse:appearance -> not_approved",
    "terminal_read": "held",
    "terminal_read thread-b": "held",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  },
  "Pi turn": {
@@ -4404,7 +4430,9 @@
    "theme_set": "ask_first: mousse:appearance -> not_approved",
    "terminal_read": "held",
    "terminal_read thread-b": "held",
-   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential."
+   "terminal_read thread-private": "lacks scope_denied (mousse_scope_denied): Thread thread-private is not available to this credential.",
+   "extension_panel_list": "lacks unavailable: No extension panel can be opened in this conversation.",
+   "extension_panel_open": "lacks unavailable: No extension panel can be opened in this conversation."
   }
  }
 }
