@@ -93,6 +93,18 @@
       ],
       "claimedAt": "2026-12-09T07:03:59.721Z",
       "expiresAt": "2026-12-09T09:03:59.721Z"
+    },
+    {
+      "task": "wallpaper-store-full-drops-new-unused",
+      "session": "animatrix-k-73da3c",
+      "machine": "animatrix-k",
+      "branch": "wallpaper-store-full-drops-new-unused",
+      "paths": [
+        "src/mms/appearance/WallpaperStore.ts",
+        "tests/wallpaperStore.test.ts"
+      ],
+      "claimedAt": "2026-12-09T22:57:10.365Z",
+      "expiresAt": "2026-12-10T00:57:10.365Z"
     }
   ]
 }
