@@ -282,7 +282,7 @@ export function ThreadChip({ threadId: linked, label, botId, sender, modelIcon =
     >
       {sender ? <span className="thread-chip-icon">
         {thread ? <ThreadModelIcon thread={thread} fallback={<Bot size={12} aria-hidden />} /> : <Bot size={12} aria-hidden />}
-      </span> : modelIcon && thread ? <span className="thread-chip-icon" data-model>
+      </span> : modelIcon && thread ? <span className="thread-chip-icon">
         <ThreadModelIcon thread={thread} fallback={<MessageSquare size={12} strokeWidth={2} aria-hidden="true" />} />
       </span> : <MessageSquare size={12} strokeWidth={2} aria-hidden="true" className="thread-chip-icon" />}
       <span className="thread-chip-title">{shown}</span>
