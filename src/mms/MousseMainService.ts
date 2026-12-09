@@ -446,7 +446,7 @@ export class MousseMainService extends MmsProfileServices {
       }
     })
     registerBugReportMethods(this.domains, async (profileId) => (await profile(profileId)).bugReports)
-    registerQuickActionMethods(this.domains, async (profileId) => (await profile(profileId)).projects)
+    this.domainCleanupSubscriptions.push(registerQuickActionMethods(this.domains, async (profileId) => (await profile(profileId)).projects))
     registerAgentDefinitionMethods(this.domains, async (profileId, request) =>
       (await profile(profileId)).platform.agentDomain(request.method, request.params))
     registerWorkflowDefinitionMethods(this.domains, async (profileId) =>

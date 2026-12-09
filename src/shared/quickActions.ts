@@ -69,8 +69,35 @@ export interface SideCardQuickActions {
   windowCopy: boolean
 }
 
-/** The most actions a window's copy of its own list may hold. */
-export const WINDOW_QUICK_ACTIONS_MAX = 500
+/**
+ * A window's copy goes in numbered parts (`quickActions.setWindowCopy`), each well within a request's 512 KiB: at most
+ * this many bytes of JSON and this many actions. A copy has at most `WINDOW_COPY_PARTS_MAX` parts (16 MiB, more than a
+ * window's storage holds).
+ */
+export const WINDOW_COPY_PART_BYTES = 256 * 1024
+export const WINDOW_COPY_PART_ACTIONS = 500
+export const WINDOW_COPY_PARTS_MAX = 64
+
+/**
+ * A window's actions split into the parts of one copy, in order: each at most `WINDOW_COPY_PART_ACTIONS` actions and
+ * `WINDOW_COPY_PART_BYTES` of JSON. One action is always far smaller than a part. An empty list is one empty part.
+ */
+export function windowCopyParts(actions: readonly QuickAction[]): QuickAction[][] {
+  const parts: QuickAction[][] = [[]]
+  let bytes = 2
+  for (const action of actions) {
+    const size = new TextEncoder().encode(JSON.stringify(action)).length + 1
+    const last = parts[parts.length - 1]!
+    if (last.length && (last.length >= WINDOW_COPY_PART_ACTIONS || bytes + size > WINDOW_COPY_PART_BYTES)) {
+      parts.push([action])
+      bytes = 2 + size
+    } else {
+      last.push(action)
+      bytes += size
+    }
+  }
+  return parts
+}
 
 /**
  * An action as a window keeps it, checked as a project's action is, with the project it was made for (an action not

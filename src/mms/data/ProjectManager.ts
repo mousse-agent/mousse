@@ -395,10 +395,10 @@ export class ProjectManager {
 
   /**
    * The actions a thread's side card in a window here shows for `projectId` (none: a thread with no project): the
-   * window's own and those of the projects in its group on this computer, merged as the side card merges them.
+   * window's own and those of the projects in its group on this computer, merged as the side card merges them. A thread
+   * whose project was removed keeps the window's actions for every project, as its side card does.
    */
   sideCardQuickActions(projectId?: string): SideCardQuickActions {
-    if (projectId !== undefined && !this.getProject(projectId)) throw new DomainRpcError('project_not_found', 'Project not found', { projectId })
     const shared: Record<string, ProjectQuickAction[]> = {}
     for (const project of this.projects) {
       const actions = this.actions[project.id]?.actions

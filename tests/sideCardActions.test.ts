@@ -205,6 +205,31 @@ describe('quick actions store', () => {
     }
   })
 
+  it('sends a list too large for one request in numbered parts, each within the limit, one copy at a time', async () => {
+    const big = Array.from({ length: 120 }, (_, index) => ({ id: `qa-${index}`, label: `Action ${index}`, kind: 'send-current' as const, payload: '漢'.repeat(4000), createdAt: '', updatedAt: '' }))
+    saveQuickActions(big, 'alice')
+    const sent: Array<{ copy: number; part: number; parts: number; actions: QuickAction[]; bytes: number }> = []
+    const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      if (method === 'quickActions.setWindowCopy') sent.push({ ...(params as { copy: number; part: number; parts: number; actions: QuickAction[] }), bytes: new TextEncoder().encode(JSON.stringify(params)).length })
+      return { ok: true }
+    })
+    vi.stubGlobal('window', { mousse: { platformRequest: { request }, quickActions: {} }, addEventListener: () => undefined, removeEventListener: () => undefined })
+    useAppStore.setState({ profileReady: true, projects: [] })
+    useQuickActionsStore.setState({ profileId: null, actions: [] })
+    const stop = startQuickActionsSync()
+    try {
+      await vi.waitFor(() => expect(sent.length).toBeGreaterThan(1))
+      await vi.waitFor(() => expect(sent).toHaveLength(sent[0]!.parts))
+      expect(new Set(sent.map((part) => part.copy)).size).toBe(1)
+      expect(sent.map((part) => part.part)).toEqual(sent.map((_, index) => index))
+      expect(Math.max(...sent.map((part) => part.bytes))).toBeLessThan(512 * 1024)
+      expect(sent.flatMap((part) => part.actions.map((action) => action.id))).toEqual(big.map((action) => action.id))
+    } finally {
+      stop()
+      useAppStore.setState({ profileReady: false })
+    }
+  })
+
   it('feeds onCreated events from the bridge into the store, and follows profile switches', () => {
     let publish!: (raw: unknown) => void
     const unsubscribe = vi.fn()

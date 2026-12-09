@@ -71,6 +71,19 @@ describe('quickActions.list', () => {
     await expect(t.call('quickActions.list', { threadId: thread.id, projectId: project.id })).rejects.toMatchObject({ code: 'bad_request' })
   }, 60_000)
 
+  it('keeps the window’s actions for every project for a thread whose project was removed', () => {
+    const projects = new ProjectManager(mkdtempSync(join(folder, 'home-')))
+    const project = projects.openProject(projectFolder())
+    projects.changeQuickAction(project.id, { op: 'save', action: action('qa-tests', 'Run tests') })
+    projects.setWindowQuickActions([
+      action('built-in-commit-push', 'Commit and push', { isBuiltIn: true }),
+      action('qa-moving', 'Moving', { projectId: project.id })
+    ])
+    projects.removeProject(project.id)
+    // As the thread's side card: the window's actions for every project, and its own still made for that project.
+    expect(projects.sideCardQuickActions(project.id).actions.map((entry) => entry.label)).toEqual(['Commit and push', 'Moving'])
+  })
+
   it('keeps the window’s copy across a restart of the computer’s service', () => {
     const home = mkdtempSync(join(folder, 'home-'))
     new ProjectManager(home).setWindowQuickActions([action('built-in-commit-push', 'Commit and push', { isBuiltIn: true })])
@@ -84,24 +97,53 @@ describe('quickActions.setWindowCopy', () => {
     const projects = new ProjectManager(mkdtempSync(join(folder, 'home-')))
     const domains = new DomainHandlerRegistry()
     registerQuickActionMethods(domains, async () => projects)
-    const call = (clientType: string, params: Record<string, unknown>, bridgeCaller?: unknown) => domains.dispatch({
-      connection: { id: 'conn-1', binding: { profileId: 'prf_1', epoch: 1 }, capabilities: new Set(), clientType, ...(bridgeCaller ? { bridgeCaller } : {}) }
+    const call = (clientType: string, params: Record<string, unknown>, bridgeCaller?: unknown, connection = 'conn-1') => domains.dispatch({
+      connection: { id: connection, binding: { profileId: 'prf_1', epoch: 1 }, capabilities: new Set(), clientType, ...(bridgeCaller ? { bridgeCaller } : {}) }
     } as unknown as HandlerContext, 'quickActions.setWindowCopy', params)
-    return { projects, call }
+    const kept = () => projects.sideCardQuickActions().actions.map((entry) => entry.id)
+    return { projects, domains, call, kept }
   }
 
   it('takes a window’s list, leaving out actions that break a rule', async () => {
-    const { projects, call } = setup()
-    expect(await call('gui', { actions: [action('built-in-commit-push', 'Commit and push', { isBuiltIn: true }), { ...action('bad id!', 'Bad') }, { ...action('qa-empty', 'Empty'), payload: ' ' }] })).toEqual({ ok: true })
-    expect(projects.sideCardQuickActions().actions.map((entry) => entry.id)).toEqual(['built-in-commit-push'])
-    await expect(call('gui', { actions: 'all' })).rejects.toMatchObject({ code: 'invalid_params' })
-    await expect(call('gui', { actions: [], extra: true })).rejects.toMatchObject({ code: 'unknown_field' })
+    const { call, kept } = setup()
+    expect(await call('gui', { copy: 1, part: 0, parts: 1, actions: [action('built-in-commit-push', 'Commit and push', { isBuiltIn: true }), { ...action('bad id!', 'Bad') }, { ...action('qa-empty', 'Empty'), payload: ' ' }] })).toEqual({ ok: true, saved: true })
+    expect(kept()).toEqual(['built-in-commit-push'])
+    for (const params of [
+      { copy: 2, part: 0, parts: 1, actions: 'all' },
+      { copy: 2, part: 1, parts: 1, actions: [] },
+      { copy: 2, part: 0, parts: 65, actions: [] },
+      { copy: 0, part: 0, parts: 1, actions: [] },
+      { copy: 2, part: 0, parts: 1, actions: Array.from({ length: 501 }, (_, index) => action(`qa-${index}`, 'Many')) }
+    ]) await expect(call('gui', params), JSON.stringify(params).slice(0, 60)).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(call('gui', { copy: 2, part: 0, parts: 1, actions: [], extra: true })).rejects.toMatchObject({ code: 'unknown_field' })
+    expect(kept()).toEqual(['built-in-commit-push'])
+  })
+
+  it('keeps a copy sent in parts once its last part arrives, and never mixes in an older copy’s parts', async () => {
+    const { domains, call, kept } = setup()
+    const part = (copy: number, index: number, parts: number, ids: string[]) =>
+      call('gui', { copy, part: index, parts, actions: ids.map((id) => action(id, id)) })
+    expect(await part(1, 1, 2, ['b'])).toEqual({ ok: true, saved: false })
+    expect(kept()).toEqual([])
+    expect(await part(1, 0, 2, ['a'])).toEqual({ ok: true, saved: true })
+    expect(kept()).toEqual(['a', 'b'])
+    // A newer copy starts; a late part of an older one is dropped; the newer one is kept whole, in part order.
+    await part(3, 0, 2, ['c'])
+    expect(await part(2, 1, 2, ['old'])).toEqual({ ok: true, saved: false })
+    await part(3, 1, 2, ['d'])
+    expect(kept()).toEqual(['c', 'd'])
+    // A copy that stops halfway changes nothing, and is forgotten when its window goes.
+    await part(4, 0, 2, ['e'])
+    domains.notifyConnectionClosed('conn-1')
+    await part(4, 1, 2, ['f'])
+    expect(kept()).toEqual(['c', 'd'])
+    await expect(part(4, 0, 3, ['g'])).rejects.toMatchObject({ code: 'invalid_params' })
   })
 
   it('is refused to anything but a window on this computer', async () => {
     const { projects, call } = setup()
     for (const [clientType, bridgeCaller] of [['cli', undefined], ['bridge', undefined], ['gui', { node: 'nod_other' }]] as const)
-      await expect(call(clientType, { actions: [] }, bridgeCaller)).rejects.toMatchObject({ code: 'forbidden' })
+      await expect(call(clientType, { copy: 1, part: 0, parts: 1, actions: [] }, bridgeCaller)).rejects.toMatchObject({ code: 'forbidden' })
     expect(projects.sideCardQuickActions().windowCopy).toBe(false)
   })
 })

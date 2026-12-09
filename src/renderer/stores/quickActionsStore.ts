@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
-import { combineQuickActions, readProjectQuickAction, type ProjectQuickActionChange, type ProjectQuickActionsSnapshot } from '../../shared/quickActions'
+import { combineQuickActions, readProjectQuickAction, windowCopyParts, type ProjectQuickActionChange, type ProjectQuickActionsSnapshot } from '../../shared/quickActions'
 import {
   createQuickAction,
   loadQuickActions,
@@ -237,13 +237,19 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
 
 let stopSync: (() => void) | null = null
 
-/** The window's own list as this computer last took it, so the same list is not sent twice. */
+/** The window's own list as this computer took it, or is taking it now, so the same list is not sent twice. */
 let sharedCopy: { profileId: string; json: string } | null = null
+/** The number of the last copy sent: each copy is numbered upward, so the computer never mixes the parts of two. */
+let copyNumber = 0
+/** A copy on its way, and whether the list changed meanwhile, which sends it again once that copy is done. */
+let sendingCopy: Promise<void> | null = null
+let changedWhileSending = false
 
 /**
  * Hands this window's own actions (those for every project, the built-in ones among them) to this computer, which keeps
  * the latest copy for the profile: other devices read them with the projects' actions (`quickActions.list`), even while
- * no window is open. A copy that did not arrive is sent again with the next change, or when the window gets focus.
+ * no window is open. The copy goes in numbered parts, each within a request's limit, one copy at a time. A copy that did
+ * not arrive is sent again with the next change, or when the window gets focus.
  */
 function shareWindowCopy(): void {
   const { profileId, actions } = useQuickActionsStore.getState()
@@ -252,11 +258,27 @@ function shareWindowCopy(): void {
   if (!profileId || app.profileId !== profileId || !app.profileReady || !request) return
   const json = JSON.stringify(actions)
   if (sharedCopy?.profileId === profileId && sharedCopy.json === json) return
+  if (sendingCopy) {
+    changedWhileSending = true
+    return
+  }
   const sending = { profileId, json }
   sharedCopy = sending
-  void request('quickActions.setWindowCopy', { actions }).catch(() => {
-    if (sharedCopy === sending) sharedCopy = null
-  })
+  const copy = ++copyNumber
+  const parts = windowCopyParts(actions)
+  sendingCopy = (async () => {
+    for (const [part, partActions] of parts.entries())
+      await request('quickActions.setWindowCopy', { copy, part, parts: parts.length, actions: partActions })
+  })()
+    .catch(() => {
+      if (sharedCopy === sending) sharedCopy = null
+    })
+    .finally(() => {
+      sendingCopy = null
+      if (!changedWhileSending) return
+      changedWhileSending = false
+      shareWindowCopy()
+    })
 }
 
 /**
