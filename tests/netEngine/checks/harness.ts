@@ -53,6 +53,11 @@ export type { Crossed } from './tap'
 /** Whether the checks run the real helper (`MOUSSE_NET_HELPER`) instead of the fake one. */
 export const REAL_HELPER = !!process.env.MOUSSE_NET_HELPER?.trim()
 
+// A check on one computer listens on loopback only (`./binds`): the real helper's Direct QUIC UDP socket is kept shut
+// with its kill switch, unless the run sets `MOUSSE_NET_QUIC` itself. A cross-machine cell runs as shipped.
+if (REAL_HELPER && !process.env.MOUSSE_NET_ENGINE_CHECK_ROLE?.trim() && process.env.MOUSSE_NET_QUIC === undefined)
+  process.env.MOUSSE_NET_QUIC = '0'
+
 /**
  * The route a 1b routes check runs over (`--route`, 1b §14): each computer is given only that route, and every
  * connection must come up on it (`conn.up.route`), else the run fails with `route_mismatch`. Each `conn.up` it judges

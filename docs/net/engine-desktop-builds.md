@@ -60,7 +60,8 @@ The `stale-helper` control sets `MOUSSE_BUILD_ID=0000000+release`, which this ch
 
 ## Who the operating system sees listening
 
-The helper never opens a socket that faces the LAN, and never opens mDNS. The service runs it as `serve --app
+The helper never opens a TCP listener that faces the LAN, and never opens mDNS. Its one socket beyond loopback is
+Direct QUIC's UDP socket (below), which `MOUSSE_NET_QUIC=0` turns off. The service runs it as `serve --app
 --front`: the helper listens on loopback only, and the service opens every socket the helper's listen plan puts beyond
 loopback, on the helper's port, and passes each connection to the helper's loopback front listener after one line
 naming the real peer (`src/mms/netEngine/helper/front.ts`). The service also runs the mDNS advertising and browsing
@@ -70,8 +71,10 @@ or the login entry starts it, and the app bundle's executable on macOS.
 
 What Mousse decides:
 
-- With LAN, Tailnet and port forwarding off in Settings → Reach, nothing listens beyond loopback and no multicast
-  socket opens, so a first run causes no prompt. This is the default until Reach is saved; a saved Reach is kept.
+- With LAN, Tailnet and port forwarding off in Settings → Reach, no TCP listener opens beyond loopback and no
+  multicast socket opens. Direct QUIC's UDP socket still opens (one per address family): on Windows that can raise a
+  firewall prompt for the helper (`mousse-helper.exe`, shown as Mousse). Cancelling it leaves punched paths that
+  depend on inbound UDP failing, and the relay keeps the session. This is the default until Reach is saved; a saved Reach is kept.
 - Turning one of them on is the opt-in: only then does the service listen beyond loopback.
 - mDNS names the helper's port only while a socket listens on it. A kept port another program holds on a LAN address
   moves to a free one, which the helper keeps from then on; a port set by hand never moves.
