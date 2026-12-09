@@ -34,7 +34,6 @@ import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
 import { copyBotAttachments, removeBotAttachments, type SavedBotAttachment } from './attachments'
-import { SPOKEN_REPLY_PREAMBLE } from '../../run/spokenReply'
 import { BotCreateModelRefused, BotEngineError, memoryLaneOf, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
 import type { BotQuestionRow, BotStore } from '../store/BotStore'
@@ -1143,10 +1142,8 @@ export class BotChatService {
         // A turn under a chat's grant keeps its run token only while every message in it carries one; the message that
         // takes it off says so, since the turn was told its first message came with the chat allowed.
         if ((joined || target.continues) && this.store.narrowOwnerRun(joined ?? target.activationId, owner.run)) prompt = `${prompt}\n\n${OFFER_ALLOWED_DROPPED_LINE}`
-        // A voice chat's message that joins a turn, or continues one, carries the read-aloud line with it: that turn's own
-        // preamble was set by the message that started it. One that starts a turn has it in that turn's preamble.
-        if (input.spoken && (joined || target.continues)) prompt = `${prompt}\n\n${SPOKEN_REPLY_PREAMBLE}`
-        if (joined) this.engine.joinChatTurnInTx(input.botId, joined, posted.id, prompt)
+        // A voice chat's message that joins a turn asks for a reply read aloud: the turn's steer or start says so, never its text.
+        if (joined) this.engine.joinChatTurnInTx(input.botId, joined, posted.id, prompt, input.spoken)
         else if (!target.continues) refused = this.engine.queueChatInTx(input.botId, key, prompt, target.activationId, owner, { spoken: input.spoken })
         // A message from another device that continues a turn waiting at a wall holds the rest of that turn to the
         // device's limit, written with the message: a restart before the turn continues (`admitWallMessage`) keeps it.

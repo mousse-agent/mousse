@@ -314,20 +314,49 @@ describe('bots.chat.send answers once the message is saved', () => {
     expect(chatOf(f, botId).filter((row) => row.author === 'owner').every((row) => row.activationId === turns[0]!.id)).toBe(true)
   })
 
-  it('a spoken message that joins a typed turn carries the read-aloud line to the bot; a typed one does not', async () => {
+  it('a spoken message that joins a typed turn before it starts asks for a reply read aloud; a typed one does not', async () => {
     const held = holdStarts()
     const first = await f.bots.service.chatAccept({ botId, text: 'First', clientRequestId: 'j1' })
-    await f.bots.service.chatAccept({ botId, text: 'Typed extra', clientRequestId: 'j2' })
-    await f.bots.service.chatAccept({ botId, text: 'Spoken extra', clientRequestId: 'j3', spoken: true })
-    const notes = f.store.pendingWorkNotes(first.message.activationId!)
-    expect(notes).toHaveLength(2)
-    expect(notes[0]!.text).not.toContain(SPOKEN_REPLY_PREAMBLE)
-    expect(notes[1]!.text).toContain('Spoken extra')
-    expect(notes[1]!.text).toContain(SPOKEN_REPLY_PREAMBLE)
-    // The chat shows what the owner said, nothing more.
-    expect(chatOf(f, botId).filter((row) => row.author === 'owner').map((row) => row.text)).toEqual(['First', 'Typed extra', 'Spoken extra'])
+    await f.bots.service.chatAccept({ botId, text: 'Spoken extra', clientRequestId: 'j2', spoken: true })
     held.release()
     await flush()
+    const spoken = await start(f, first.message.activationId!)
+    expect(spoken.prepared.prompt).toContain('Spoken extra')
+    // The instruction rides in the turn's preamble, never in the message the bot (or its history) reads as the owner's.
+    expect(spoken.prepared.prompt).not.toContain(SPOKEN_REPLY_PREAMBLE)
+    expect(spoken.prepared.preamble).toContain(SPOKEN_REPLY_PREAMBLE)
+    await finish(f, spoken.payload, 'completed', { text: 'Done.' })
+
+    const heldAgain = holdStarts()
+    const second = await f.bots.service.chatAccept({ botId, text: 'Second', clientRequestId: 'j3' })
+    await f.bots.service.chatAccept({ botId, text: 'Typed extra', clientRequestId: 'j4' })
+    heldAgain.release()
+    await flush()
+    const typed = await start(f, second.message.activationId!)
+    expect(typed.prepared.prompt).toContain('Typed extra')
+    expect(typed.prepared.preamble ?? '').not.toContain(SPOKEN_REPLY_PREAMBLE)
+    await finish(f, typed.payload, 'completed', { text: 'Done.' })
+    expect(chatOf(f, botId).filter((row) => row.author === 'owner').map((row) => row.text)).toEqual(['First', 'Spoken extra', 'Second', 'Typed extra'])
+  })
+
+  it('a spoken message that joins a running typed turn is a spoken steer; a typed one is not', async () => {
+    const first = await f.bots.service.chatAccept({ botId, text: 'First', clientRequestId: 'r1' })
+    await flush()
+    const running = await start(f, first.message.activationId!)
+    const steer = running.prepared.steer!
+    steer.attached()
+    await f.bots.service.chatAccept({ botId, text: 'Typed extra', clientRequestId: 'r2' })
+    const typed = steer.take()
+    expect(typed?.text).toContain('Typed extra')
+    expect(typed?.spoken).toBeUndefined()
+    steer.accepted(typed!.token)
+    await f.bots.service.chatAccept({ botId, text: 'Spoken extra', clientRequestId: 'r3', spoken: true })
+    const spoken = steer.take()
+    expect(spoken?.text).toContain('Spoken extra')
+    expect(spoken?.text).not.toContain(SPOKEN_REPLY_PREAMBLE)
+    expect(spoken?.spoken).toBe(true)
+    steer.accepted(spoken!.token)
+    await finish(f, running.payload, 'completed', { text: 'Done.' })
   })
 
   it('a start that fails after the answer says so in the chat; the message is kept', async () => {

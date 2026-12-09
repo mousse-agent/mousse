@@ -1336,7 +1336,7 @@ function botSteerSource(steer: BotTurnSteer): { externalDrainSteer: () => SteerE
   return {
     externalDrainSteer: () => {
       const taken = steer.take()
-      return taken ? [{ text: taken.text, byAgent: true, botSteer: taken.token }] : undefined
+      return taken ? [{ text: taken.text, byAgent: true, botSteer: taken.token, ...(taken.spoken ? { spoken: true as const } : {}) }] : undefined
     },
     externalPeekSteer: () => {
       const text = steer.peek()
