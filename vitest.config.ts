@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vitest/config'
+import DurationSequencer from './tests/setup/durationSequencer'
 
 // Resource membership is an audited inventory, not a search over test source text.
 // Resource groups run sequentially so different worker budgets cannot overlap.
@@ -38,6 +39,8 @@ const FULL_RUN_TRIGGERS = [
 export default defineConfig({
   test: {
     forceRerunTriggers: FULL_RUN_TRIGGERS,
+    // `--shard` splits by recorded test time (tests/shard-timings.json); runs without it are unaffected.
+    sequence: { sequencer: DurationSequencer },
     projects: [
       {
         test: {
