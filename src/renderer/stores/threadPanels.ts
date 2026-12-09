@@ -59,7 +59,7 @@ export function withThreadPanel<T extends ThreadPanelFields>(before: T, patch: P
   if (!saved && entering !== null && leaving === null && before.profileReady && !before.workspaceReady) return patch
   const view = saved?.view ?? 'browser'
   const openedSurfaceKinds = saved?.openedSurfaceKinds
-    ?? (saved?.open && view !== 'documents' && view !== 'subagent' ? [view] : [])
+    ?? (saved?.open && view !== 'documents' && view !== 'subagent' && view !== 'extensionPanel' ? [view] : [])
   // An update that spreads the whole state names every field (and the same map): only a changed value is its own.
   const spread = patch.panelByThread === before.panelByThread
   const own = (key: 'mainAreaOpen' | 'mainView' | 'openedSurfaceKinds' | 'viewedPullRequest') =>

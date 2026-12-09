@@ -1,6 +1,6 @@
 import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { useInboxShowsThread } from './automations/inbox/inboxStore'
-import { Suspense, useEffect } from 'react'
+import { Suspense, useCallback, useEffect } from 'react'
 // Each surface is its own chunk, loaded when the panel first draws it and preloaded once the window has painted.
 import { BrowserPanel, ChangesPanel, DocumentPanel, FilesPanel, ProjectTerminalPanel, PullRequestPanel, SideChatsPanel, SubagentSidePanel, mountKeptPanel, useKeptPanel } from '../lib/lazySurfaces'
 // Shared markdown rules, once loaded here with the Documents panel: kept in place so the stylesheet's order holds.
@@ -12,6 +12,27 @@ import { onFileLinkHeld } from '../services/fileLinks'
 import { surfaceTabItems } from '../lib/surfaces'
 import { OpenSurfacePicker } from './OpenSurfaceMenu'
 import { ComputerSurfaceNote } from './ComputerSurfaceNote'
+import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
+import { ExtensionPanelView } from './extensions/ExtensionPanelView'
+import { followPanelCommandOwners, ownerPanelTabs, panelInputText, sessionPanel, useProfilePanelOwners } from './extensions/panelHosts'
+
+/**
+ * An agent's summon of a panel in the thread on screen, with focus, brings the panel forward with that tab in front. One
+ * for another thread (or without focus) only joins that thread's tabs (`extensionsStore` keeps it); the thread on
+ * screen stays.
+ */
+function useExtensionPanelSummons() {
+  useEffect(() => {
+    followPanelCommandOwners()
+    const extensions = window.mousse?.extensions
+    if (!extensions) return
+    return extensions.onPanelCommand((command) => {
+      if (command.kind !== 'open' || command.ownerKind !== 'thread' || !command.focus) return
+      if (useAppStore.getState().activeThreadId !== command.ownerId) return
+      useAppStore.setState({ mainView: 'extensionPanel', mainAreaOpen: true })
+    })
+  }, [])
+}
 
 /** A file link that the Files tab cannot open yet (services/fileLinks holds it) mounts the tab. */
 function useHeldFileLinks() {
@@ -36,13 +57,21 @@ export function MainViewPanel({ open = true }: { open?: boolean }) {
   const documents = documentTabsForThread(documentTabs, activeThreadId)
   const openSubagent = useOpenSubagent(activeThreadId)
   const { workspace } = useActiveFileWorkspace()
+  const installedExtensions = useExtensionsStore((s) => s.installed)
+  const panelSessions = useExtensionsStore((s) => s.openSessions)
+  const profilePanelOwners = useProfilePanelOwners((s) => s.owners)
+  const activePanelSession = useExtensionsStore((s) => (activeThreadId ? s.activePanelSessionByOwner[panelOwnerKey('thread', activeThreadId)] : undefined))
+  const threadRemote = useAppStore((s) => Boolean(activeThreadId && s.threads.find((thread) => thread.id === activeThreadId)?.node))
+  const extensionPanels = activeThreadId ? ownerPanelTabs('thread', activeThreadId, panelSessions, installedExtensions, profilePanelOwners) : []
+  useExtensionPanelSummons()
   const items = surfaceTabItems({
     files: workspace?.openPaths,
     opened,
     terminals: terminals.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
     browsers: browsers.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
     documents,
-    ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {})
+    ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
+    extensionPanels
   })
   // A thread without surfaces shows the picker, but every thread's terminals and
   // browser guests stay mounted: an agent's tab must load and attach while hidden.
@@ -56,6 +85,17 @@ export function MainViewPanel({ open = true }: { open?: boolean }) {
   const terminalMounted = useKeptPanel('terminal', (mainView === 'terminal' && visible) || terminals.length > 0)
   const browserMounted = useKeptPanel('browser', (mainView === 'browser' && visible) || browsers.length > 0)
   useHeldFileLinks()
+
+  // The extension panel in front: the one last chosen in this thread, else its first.
+  const frontPanel = extensionPanels.find((panel) => panel.sessionKey === activePanelSession) ?? extensionPanels[0]
+  // What a panel offers the conversation goes to this thread's draft, while it is still the thread on screen.
+  const addPanelInput = useCallback((threadId: string, title: string, text: string) => {
+    const state = useAppStore.getState()
+    if (state.activeThreadId !== threadId) return
+    const draft = state.composerDrafts[threadId] ?? ''
+    const line = panelInputText(title, text)
+    state.setComposerDraft(threadId, draft ? `${draft}\n\n${line}` : line)
+  }, [])
 
   const transientPanel = (() => {
     if (!mainAreaOpen || overlayOpen) return null
@@ -84,7 +124,18 @@ export function MainViewPanel({ open = true }: { open?: boolean }) {
       <KeepMounted active={mainView === 'browser'} preserveLayout className="keep-mounted-pane">
         {browserMounted && <Suspense fallback={null}><BrowserPanel active={mainView === 'browser' && visible} /></Suspense>}
       </KeepMounted>
-      {mainView !== 'files' && mainView !== 'terminal' && mainView !== 'browser' && (
+      {/* An extension panel mounts while in front; one that keeps running (`keepAlive`) stays mounted behind the others. */}
+      {activeThreadId && extensionPanels.map((panel) => {
+        const front = mainView === 'extensionPanel' && panel.sessionKey === frontPanel?.sessionKey
+        if (!front && !sessionPanel(installedExtensions, panel.extensionId, panel.panelId)?.keepAlive) return null
+        return (
+          <KeepMounted key={`${activeThreadId}:${panel.sessionKey}`} active={front} preserveLayout className="keep-mounted-pane">
+            <ExtensionPanelView sessionKey={panel.sessionKey} extensionId={panel.extensionId} panelId={panel.panelId} ownerKind="thread" ownerId={activeThreadId}
+              visible={front && visible} isRemote={threadRemote} onConversationInput={(text) => addPanelInput(activeThreadId, panel.title, text)} />
+          </KeepMounted>
+        )
+      })}
+      {mainView !== 'files' && mainView !== 'terminal' && mainView !== 'browser' && mainView !== 'extensionPanel' && (
         <div key={activeThreadId} className="keep-mounted-pane"><Suspense fallback={null}>{transientPanel}</Suspense></div>
       )}
       {!empty && <ComputerSurfaceNote />}
