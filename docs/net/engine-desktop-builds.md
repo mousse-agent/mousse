@@ -98,6 +98,14 @@ the switch turns off and reads "Networking helper doesn't match this app".
 
 Mousse Plus over the engine (Phase 4) is off by default and stays on the old networking; `MOUSSE_NET_ENGINE_PLUS=1` turns it on.
 
+Direct QUIC (Phase 7, engine v1.4.1) is on: the service starts the helper with `MOUSSE_NET_QUIC=1`, so a session that
+starts through a relay can move to a UDP path punched through both routers, and the device's row then reads "over
+Direct QUIC". It stays wire minor 4, so older peers keep working on the relay. `MOUSSE_NET_QUIC=0` in the app's
+environment is the kill switch: the helper gets no other `MOUSSE_NET_QUIC_*` variable and opens no UDP socket. Punching
+from mobile data needs a relay that offers relay version 2 with UDP observation (`mousse-relay run --udp-port`). A
+helper built before v1.4.1 refuses to start with `MOUSSE_NET_QUIC` set, so a source checkout rebuilds its helper
+(`node scripts/build-net-helper.mjs`) after this engine bump.
+
 ## Native phones
 
 Pair a phone through **Settings → Devices → Let a device in**. The phone sends

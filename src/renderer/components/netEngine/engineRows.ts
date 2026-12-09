@@ -336,6 +336,7 @@ function sideActions(view: EngineRowView, side: EngineSide): EngineRowView {
  */
 export function engineWhere(device: NetEngineDevice): string {
   if (device.route === 'relay') return device.via ? `through relay ${device.via}` : 'through a relay'
+  if (device.route === 'quic') return 'over Direct QUIC'
   return device.route ? HOW[device.route] : HOW.lan
 }
 
@@ -346,6 +347,7 @@ export function engineWhere(device: NetEngineDevice): string {
 export function engineWay(device: NetEngineDevice): string {
   const route = device.route ?? 'lan'
   if (route === 'relay') return device.via ? `relay ${device.via}` : WAY_LABEL.relay
+  if (route === 'quic') return ROUTE_KIND.quic
   return route === 'ssh' ? ROUTE_WORDS.ssh : WAY_LABEL[route]
 }
 
@@ -428,19 +430,21 @@ export function classOf(route: string): RouteClass | undefined {
 }
 
 /** A route's kind as the expanded row names it. */
-export const ROUTE_KIND: Readonly<Record<RouteClass | 'relay', string>> = Object.freeze({
+export const ROUTE_KIND: Readonly<Record<RouteClass | 'relay' | 'quic', string>> = Object.freeze({
   lan: 'Same network',
   tailnet: 'Tailscale',
   public: 'Internet',
   tunnel: 'Tunnel',
   ssh: 'SSH',
-  relay: 'Relay'
+  relay: 'Relay',
+  quic: 'Direct QUIC'
 })
 
 /** One route a device has, as its expanded row lists it. */
 export interface DeviceRoute {
   key: string
-  cls: RouteClass | 'relay'
+  /** `quic` only for the Direct QUIC path in use: it is punched from a relayed session, never added or kept. */
+  cls: RouteClass | 'relay' | 'quic'
   /** The address, shortened when long. */
   address?: string
   /** The whole address, for the tooltip when it was shortened. */

@@ -14,7 +14,7 @@ import {
   type EngineStream
 } from '../session/transport'
 import type { AppChannel, HandleSink, StreamClass } from './appChannel'
-import { ENGINE_FEATURES, type EngineFeature } from '../../../shared/netEngine/local'
+import { ENGINE_FEATURES, type EngineFeature, type NetEngineDevice } from '../../../shared/netEngine/local'
 import { THREAD_VIEW_STREAM_METHOD } from '../../../shared/browser/threadView'
 
 /**
@@ -867,6 +867,7 @@ export class EngineHelper {
 const ROUTE_KINDS = new Set(['tcp', 'ws', 'ssh'])
 const ROUTE_CLASSES = new Set(['lan', 'tailnet', 'public', 'tunnel', 'ssh'])
 const RELAY_CLASSES = new Set(['relay', 'relay_bulk'])
+type PipeRoute = Exclude<EngineRoute, { kind: 'quic' }>
 
 /** `conn.up.route` as the app keeps it; anything else is no route. */
 export function readRoute(value: unknown): EngineRoute | undefined {
@@ -876,19 +877,28 @@ export function readRoute(value: unknown): EngineRoute | undefined {
     class?: unknown
     destination?: unknown
   }
+  // A Direct QUIC path (Phase 7): the dialling side names the class it reached, the answering side none.
+  if (kind === 'quic') return cls === 'lan' || cls === 'public' ? { kind, class: cls } : { kind }
   if (typeof kind !== 'string' || typeof cls !== 'string') return undefined
   // A relay connection (Phase 3): its class and the relay it runs through.
   if (kind === 'relay')
     return RELAY_CLASSES.has(cls)
       ? {
           kind,
-          class: cls as EngineRoute['class'],
+          class: cls as PipeRoute['class'],
           ...(typeof destination === 'string' && parseRelayDestination(destination)
             ? { destination }
             : {})
         }
       : undefined
   return ROUTE_KINDS.has(kind) && ROUTE_CLASSES.has(cls)
-    ? { kind: kind as EngineRoute['kind'], class: cls as EngineRoute['class'] }
+    ? { kind: kind as PipeRoute['kind'], class: cls as PipeRoute['class'] }
     : undefined
+}
+
+/** How a device's row names the route its connection runs over: its class, `relay` through one, `quic` when punched. */
+export function deviceRoute(route: EngineRoute | undefined): NetEngineDevice['route'] {
+  if (!route) return undefined
+  if (route.kind === 'relay' || route.kind === 'quic') return route.kind
+  return route.class === 'relay_bulk' || route.class === 'relay' ? 'relay' : route.class
 }
