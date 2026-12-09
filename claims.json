@@ -172,21 +172,6 @@
       ],
       "claimedAt": "2026-12-09T19:06:28.020Z",
       "expiresAt": "2026-12-10T01:37:18.049Z"
-    },
-    {
-      "task": "voice-silent-short-reply-fix",
-      "session": "animatrix-k-e1c9fd",
-      "machine": "animatrix-k",
-      "branch": "voice-silent-short-reply-fix",
-      "paths": [
-        "src/renderer/voice/observeVoiceTarget.ts",
-        "src/renderer/voice/threadVoiceTarget.ts",
-        "src/renderer/voice/botVoiceTarget.ts",
-        "src/renderer/voice/processingCues.ts",
-        "src/renderer/voice/streamingSpeaker.ts"
-      ],
-      "claimedAt": "2026-12-09T20:57:49.396Z",
-      "expiresAt": "2026-12-09T22:57:49.396Z"
     }
   ]
 }
