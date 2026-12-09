@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { CohereAsrSttModel } from '../src/shared/dictation'
 import {
   cohereFeatures,
+  cohereRepetitionCut,
   detokenizeCohere,
   greedyCohereDecode,
   parseCohereFrontend,
@@ -116,6 +117,54 @@ describe('greedyCohereDecode', () => {
   it('stops at the token limit when the end token never comes', async () => {
     const ids = await greedyCohereDecode({ prompt: [1, 2], eosTokenId: 3, maxTokens: 5, step: async () => Float32Array.from([0, 0, 0, 0, 1]) })
     expect(ids).toEqual([4, 4, 4])
+  })
+
+  it('stops as soon as a loop forms instead of running to the token limit, and cuts the loop', async () => {
+    // Says 7 8, then loops on 9 10 11 forever.
+    const script = [7, 8, ...Array.from({ length: 600 }, (_, index) => [9, 10, 11][index % 3])]
+    let generatedSteps = 0
+    const ids = await greedyCohereDecode({
+      prompt: [1, 2],
+      eosTokenId: 3,
+      maxTokens: 512,
+      step: async () => {
+        const scores = new Float32Array(12)
+        // The step for the last prompt token scores the first generated one.
+        scores[script[Math.max(generatedSteps - 1, 0)]] = 1
+        generatedSteps += 1
+        return scores
+      }
+    })
+    expect(ids).toEqual([7, 8, 9, 10, 11])
+    // Four copies of the cycle after the prefix, not 510 tokens.
+    expect(generatedSteps).toBeLessThan(20)
+  })
+})
+
+describe('cohereRepetitionCut', () => {
+  const loop = (prefix: number[], cycle: number[], copies: number) => [...prefix, ...Array.from({ length: copies }, () => cycle).flat()]
+
+  it.each([
+    ['one token 8 times', loop([1, 2], [5], 8), 3],
+    ['one token many times', loop([1], [5], 40), 2],
+    ['two tokens 4 times', loop([1, 2, 3], [5, 6], 4), 5],
+    ['three tokens 4 times', loop([1], [5, 6, 7], 4), 4],
+    ['twelve tokens 4 times', loop([9], [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31], 4), 13],
+    ['a loop that starts mid-cycle', [1, 6, 5, 6, 5, 6, 5, 6, 5, 6], 3]
+  ])('cuts %s down to the prefix and one copy', (_name, tokens, keep) => {
+    expect(cohereRepetitionCut(tokens)).toBe(keep)
+  })
+
+  it.each([
+    ['"very very good"', [1, 40, 40, 41]],
+    ['"no no"', [1, 42, 42]],
+    ['"that that"', [43, 43, 44]],
+    ['"ha ha ha ha ha ha ha" (one token 7 times)', loop([1], [45], 7)],
+    ['"no no no" as a two-token cycle 3 times', loop([1], [42, 46], 3)],
+    ['an ending that repeats once', [1, 2, 3, 4, 1, 2, 3, 4]],
+    ['no tokens', []]
+  ])('keeps %s', (_name, tokens) => {
+    expect(cohereRepetitionCut(tokens)).toBeNull()
   })
 })
 

@@ -412,8 +412,9 @@ export const COHERE_TRANSCRIBE_2_NANO: CohereAsrSttModel = {
   decoder: 'decoder/model.onnx',
   frontend: 'frontend.f32',
   tokenizer: 'tokenizer.json',
-  // <|startofcontext|><|startoftranscript|><|pnc|><|clean|><|auto|> from the export's manifest
-  // (`prompts.auto.clean`), after the decoder start token.
+  // The default prompt: the decoder start token, <|startofcontext|><|startoftranscript|><|pnc|>,
+  // <|clean|> and <|unklang|> (detect the language), from the export's manifest
+  // (`prompts.auto.clean`). `coherePromptTokens` swaps the style and language tokens.
   prompt: [13764, 7, 4, 5, 222, 21],
   eosTokenId: 3,
   maxTokens: 512,
@@ -444,6 +445,61 @@ export const COHERE_TRANSCRIBE_2_NANO: CohereAsrSttModel = {
       packed: { path: 'encoder/model.onnx.data.bsgz', size: 223459963, sha256: '0116380d777d37eb485b025a3e1d73b1fed01cc0fa5278c3b5ee344c958f8ac9', encoding: 'byte-shuffle-gzip' }
     }
   ]
+}
+
+/** `verbatim` keeps fillers and repetitions; `clean` drops them. */
+export type CoherePromptStyle = 'verbatim' | 'clean'
+
+/**
+ * The 14 languages Cohere Transcribe 2 Nano supports, with each one's language token. The ids, and
+ * the base, style and auto-language tokens below, are read from the vocabulary of the checkpoint's
+ * GGUF conversion (`cohere-transcribe-2.0-nano-Q8_0.gguf`), the same ids as its `tokenizer.json`.
+ */
+export const COHERE_LANGUAGES: ReadonlyArray<{ code: string; label: string; tokenId: number }> = [
+  { code: 'ar', label: 'Arabic', tokenId: 28 },
+  { code: 'zh', label: 'Chinese', tokenId: 50 },
+  { code: 'nl', label: 'Dutch', tokenId: 60 },
+  { code: 'en', label: 'English', tokenId: 62 },
+  { code: 'fr', label: 'French', tokenId: 69 },
+  { code: 'de', label: 'German', tokenId: 76 },
+  { code: 'el', label: 'Greek', tokenId: 77 },
+  { code: 'it', label: 'Italian', tokenId: 97 },
+  { code: 'ja', label: 'Japanese', tokenId: 98 },
+  { code: 'ko', label: 'Korean', tokenId: 110 },
+  { code: 'pl', label: 'Polish', tokenId: 148 },
+  { code: 'pt', label: 'Portuguese', tokenId: 149 },
+  { code: 'es', label: 'Spanish', tokenId: 169 },
+  { code: 'vi', label: 'Vietnamese', tokenId: 194 }
+]
+
+/** Decoder start `▁`, `<|startofcontext|>`, `<|startoftranscript|>`, `<|pnc|>`. */
+const COHERE_PROMPT_BASE = [13764, 7, 4, 5] as const
+const COHERE_STYLE_TOKENS: Record<CoherePromptStyle, number> = { verbatim: 221, clean: 222 }
+/** `<|unklang|>`: the model detects the language. */
+const COHERE_AUTO_LANGUAGE_TOKEN = 21
+
+/**
+ * The decoder prompt for a language and style: the base tokens, the style token, then the language
+ * token. A missing or unsupported language (`'auto'` included) lets the model detect it; a regional
+ * code such as `pt-BR` uses its base language. Options left out keep what `model.prompt` asks for.
+ * A model whose prompt does not have the Nano layout is returned unchanged.
+ */
+export function coherePromptTokens(
+  model: Pick<CohereAsrSttModel, 'prompt'>,
+  options: { language?: string | null; style?: CoherePromptStyle } = {}
+): readonly number[] {
+  const { prompt } = model
+  const styles = Object.values(COHERE_STYLE_TOKENS)
+  const fitsLayout =
+    prompt.length === COHERE_PROMPT_BASE.length + 2 && COHERE_PROMPT_BASE.every((token, index) => prompt[index] === token) && styles.includes(prompt[4])
+  if (!fitsLayout) return prompt
+  const style = options.style ? COHERE_STYLE_TOKENS[options.style] : prompt[4]
+  let language = prompt[5]
+  if (options.language !== undefined) {
+    const code = options.language?.trim().toLowerCase().split(/[-_]/)[0]
+    language = COHERE_LANGUAGES.find((entry) => entry.code === code)?.tokenId ?? COHERE_AUTO_LANGUAGE_TOKEN
+  }
+  return [...COHERE_PROMPT_BASE, style, language]
 }
 
 /** Listed in this order in the model picker. */

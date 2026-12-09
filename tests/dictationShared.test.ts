@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { LlmProviderOption } from '../src/shared/settings'
-import { MOONSHINE_BASE, isSttModelId, sttModelsFromProviders } from '../src/shared/dictation'
+import { COHERE_LANGUAGES, COHERE_TRANSCRIBE_2_NANO, MOONSHINE_BASE, coherePromptTokens, isSttModelId, sttModelsFromProviders } from '../src/shared/dictation'
 import { insertTranscript } from '../src/renderer/dictation/insertTranscript'
 import {
   loadDictationSelection,
@@ -136,5 +136,37 @@ describe('insertTranscript', () => {
   it('leaves the box alone for an empty transcript and clamps bad offsets', () => {
     expect(insertTranscript('abc', 1, 2, '  ')).toEqual({ value: 'abc', caret: 2 })
     expect(insertTranscript('abc', 99, 120, 'd')).toEqual({ value: 'abc d', caret: 5 })
+  })
+})
+
+describe('coherePromptTokens', () => {
+  const base = [13764, 7, 4, 5]
+
+  it('keeps the default prompt: clean, language detected', () => {
+    expect(COHERE_TRANSCRIBE_2_NANO.prompt).toEqual([...base, 222, 21])
+    expect(coherePromptTokens(COHERE_TRANSCRIBE_2_NANO)).toEqual([...base, 222, 21])
+  })
+
+  it.each([
+    [{ language: 'en' }, [...base, 222, 62]],
+    [{ language: 'de', style: 'verbatim' as const }, [...base, 221, 76]],
+    [{ language: 'ja', style: 'clean' as const }, [...base, 222, 98]],
+    [{ language: 'pt-BR' }, [...base, 222, 149]],
+    [{ language: 'auto' }, [...base, 222, 21]],
+    [{ language: null, style: 'verbatim' as const }, [...base, 221, 21]],
+    [{ language: 'xx' }, [...base, 222, 21]],
+    [{ style: 'verbatim' as const }, [...base, 221, 21]]
+  ])('builds %j', (options, tokens) => {
+    expect(coherePromptTokens(COHERE_TRANSCRIBE_2_NANO, options)).toEqual(tokens)
+  })
+
+  it('returns a prompt of another layout unchanged', () => {
+    const prompt = [1, 2, 3]
+    expect(coherePromptTokens({ prompt }, { language: 'en', style: 'verbatim' })).toBe(prompt)
+  })
+
+  it('lists the 14 languages once each', () => {
+    expect(COHERE_LANGUAGES).toHaveLength(14)
+    expect(new Set(COHERE_LANGUAGES.map((entry) => entry.tokenId)).size).toBe(14)
   })
 })

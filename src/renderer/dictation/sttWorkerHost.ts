@@ -1,4 +1,4 @@
-import type { LocalSttModel } from '../../shared/dictation'
+import type { CoherePromptStyle, LocalSttModel } from '../../shared/dictation'
 import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { speechModelThreads } from '../speechModels/threads'
 import { setupLocalModelWorker } from '../speechModels/workerSupport'
@@ -9,8 +9,12 @@ import type { LocalSttWorkerEvent, LocalSttWorkerRequest } from './workerProtoco
 export interface SttEngine {
   /** Loads the model, and may run it once so the first real transcription starts quickly. */
   warm: () => Promise<void>
-  /** `vocabulary` is the user's terms; models that cannot use it ignore it. */
-  transcribe: (samples: Float32Array, vocabulary: readonly DictationVocabularyTerm[]) => Promise<string>
+  /** `vocabulary` is the user's terms; models that cannot use it, or `options`, ignore them. */
+  transcribe: (
+    samples: Float32Array,
+    vocabulary: readonly DictationVocabularyTerm[],
+    options: { language?: string | null; cohereStyle?: CoherePromptStyle }
+  ) => Promise<string>
 }
 
 /**
@@ -65,7 +69,7 @@ export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
         })
       )
     }
-    else if (message.type === 'transcribe') queue = queue.then(() => run(message.id, (ready) => ready.transcribe(message.samples, message.vocabulary ?? [])))
+    else if (message.type === 'transcribe') queue = queue.then(() => run(message.id, (ready) => ready.transcribe(message.samples, message.vocabulary ?? [], { language: message.language, cohereStyle: message.cohereStyle })))
     else handleFileResponse?.(message)
   })
 }

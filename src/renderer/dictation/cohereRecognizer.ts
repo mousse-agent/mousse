@@ -1,5 +1,5 @@
 import type * as OrtWeb from 'onnxruntime-web'
-import type { CohereAsrSttModel } from '../../shared/dictation'
+import { coherePromptTokens, type CohereAsrSttModel, type CoherePromptStyle } from '../../shared/dictation'
 
 /**
  * Cohere Transcribe runs as three ONNX graphs: the Conformer encoder turns log-mel features into
@@ -181,6 +181,33 @@ export function detokenizeCohere(tokenizer: CohereTokenizer, ids: readonly numbe
   return new TextDecoder().decode(new Uint8Array(bytes)).replace(/^ /, '')
 }
 
+/** The longest token cycle the loop guard looks for. */
+const MAX_LOOP_CYCLE = 12
+/** Copies in a row that make a loop: a single token needs more, since words repeat in speech. */
+const loopCopies = (cycle: number): number => (cycle === 1 ? 8 : 4)
+
+/**
+ * Whether `tokens` ends in a decoding loop: a cycle of 1 to 12 tokens repeated back to back (8 times
+ * for one token, 4 times for longer cycles). Returns how many tokens to keep: everything before the
+ * loop plus one copy of the cycle, which was most likely said. `null` when there is no loop, so
+ * ordinary repeats ("very very good", "no no", "ha ha ha") stay. Hexium's transcription engine
+ * stops a looping decoder the same way and keeps the text before the loop.
+ */
+export function cohereRepetitionCut(tokens: readonly number[]): number | null {
+  const length = tokens.length
+  for (let cycle = 1; cycle <= MAX_LOOP_CYCLE; cycle += 1) {
+    const span = cycle * loopCopies(cycle)
+    if (length < span) break
+    let looping = true
+    for (let offset = 1; offset <= span - cycle && looping; offset += 1) looping = tokens[length - offset] === tokens[length - offset - cycle]
+    if (!looping) continue
+    let start = length - span
+    while (start - cycle >= 0 && tokens[start - 1] === tokens[start - 1 + cycle]) start -= 1
+    return start + cycle
+  }
+  return null
+}
+
 export interface GreedyDecodeOptions {
   prompt: readonly number[]
   eosTokenId: number
@@ -190,7 +217,10 @@ export interface GreedyDecodeOptions {
   step: (token: number) => Promise<ArrayLike<number>>
 }
 
-/** Feeds the prompt one token at a time, then the best-scoring token each step, until the end token. */
+/**
+ * Feeds the prompt one token at a time, then the best-scoring token each step, until the end token.
+ * A decoder that starts looping (see `cohereRepetitionCut`) stops there, and the loop is cut.
+ */
 export async function greedyCohereDecode({ prompt, eosTokenId, maxTokens, step }: GreedyDecodeOptions): Promise<number[]> {
   const generated: number[] = []
   let next = -1
@@ -199,6 +229,8 @@ export async function greedyCohereDecode({ prompt, eosTokenId, maxTokens, step }
     if (position >= prompt.length) {
       if (token === eosTokenId) break
       generated.push(token)
+      const keep = cohereRepetitionCut(generated)
+      if (keep !== null) return generated.slice(0, keep)
     }
     const scores = await step(token)
     let best = 0
@@ -252,7 +284,13 @@ const CROSS_CACHE = 'cache.cross_attention_cache.'
 /** A decoder cache name without its `input.` or `output.` prefix, which pairs inputs with outputs. */
 const cacheKey = (name: string): string => name.replace(/^(input|output)\./, '')
 
-export async function recognizeCohere(recognizer: CohereRecognizer, samples: Float32Array): Promise<string> {
+export interface CohereRecognizeOptions {
+  /** ISO code of the spoken language; missing, `null` or unsupported lets the model detect it. */
+  language?: string | null
+  style?: CoherePromptStyle
+}
+
+export async function recognizeCohere(recognizer: CohereRecognizer, samples: Float32Array, options: CohereRecognizeOptions = {}): Promise<string> {
   const { model, ort, frontend, tokenizer, encoder, cacheInit, decoder } = recognizer
   const { data, frames, valid } = cohereFeatures(samples, frontend)
   if (valid === 0) return ''
@@ -282,7 +320,7 @@ export async function recognizeCohere(recognizer: CohereRecognizer, samples: Flo
   const selfInputs = new Map(decoder.inputNames.filter((name) => cacheKey(name).startsWith(SELF_CACHE)).map((name) => [cacheKey(name), name]))
 
   const ids = await greedyCohereDecode({
-    prompt: model.prompt,
+    prompt: coherePromptTokens(model, options),
     eosTokenId: model.eosTokenId,
     maxTokens: model.maxTokens,
     step: async (token) => {
