@@ -192,6 +192,11 @@ export class ExtensionStateStore {
     return this.installed
   }
 
+  /** Whether `init()` has finished loading `installed.json` into memory. */
+  isLoaded(): boolean {
+    return this.installed !== undefined
+  }
+
   /** The loaded records (synchronous: gates on hot paths read this). */
   listInstalled(): InstalledExtensionRecord[] {
     return Object.values(this.requireLoaded()).sort((a, b) => a.extensionId.localeCompare(b.extensionId))
