@@ -24,6 +24,8 @@ export function ExtensionRegistriesModal({ onClose }: { onClose: () => void }) {
   const [draft, setDraft] = useState<Draft>(EMPTY)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** The source was added, but its first sync failed: it stays, and Refresh in the marketplace tries again. */
+  const [syncWarning, setSyncWarning] = useState<string | null>(null)
   const field = (key: keyof Draft) => ({
     value: draft[key],
     onChange: (event: { target: { value: string } }) => setDraft((current) => ({ ...current, [key]: event.target.value }))
@@ -33,10 +35,11 @@ export function ExtensionRegistriesModal({ onClose }: { onClose: () => void }) {
   const run = async (task: () => Promise<void>) => {
     setBusy(true)
     setError(null)
+    setSyncWarning(null)
     try { await task() } catch (cause) { setError(extensionErrorText(cause)) } finally { setBusy(false) }
   }
   const save = () => run(async () => {
-    await addRegistry({
+    const { syncError } = await addRegistry({
       name: draft.name.trim(),
       catalogUrl: draft.catalogUrl.trim(),
       ...(draft.signatureUrl.trim() ? { signatureUrl: draft.signatureUrl.trim() } : {}),
@@ -44,6 +47,7 @@ export function ExtensionRegistriesModal({ onClose }: { onClose: () => void }) {
     })
     setDraft(EMPTY)
     setAdding(false)
+    if (syncError) setSyncWarning(`Added, but its catalog could not be read: ${syncError}`)
   })
 
   return <Modal open title="Extension sources" onClose={onClose} closeDisabled={busy} className="extension-registries-modal">
@@ -66,5 +70,6 @@ export function ExtensionRegistriesModal({ onClose }: { onClose: () => void }) {
       </div>
     </form> : <button type="button" className="settings-btn extension-registry-add" onClick={() => setAdding(true)}><Plus size={14} />Add source</button>}
     {error && <p className="settings-status-bad" role="alert">{error}</p>}
+    {syncWarning && <p className="settings-status-warn" role="status">{syncWarning}</p>}
   </Modal>
 }

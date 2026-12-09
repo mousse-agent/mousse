@@ -43,6 +43,26 @@ export interface InspectedLocalPackage {
   claimedByRegistries: string[]
 }
 
+/** One registry the catalog sync could not read. */
+export interface ExtensionCatalogSyncError {
+  registryId: string
+  message: string
+}
+
+/** The failures in an `extensions.syncCatalog` answer (`failed`, or the `results` that are not ok). */
+export function catalogSyncFailures(result: unknown): ExtensionCatalogSyncError[] {
+  const value = (result ?? {}) as { failed?: unknown; results?: unknown }
+  const rows = Array.isArray(value.failed)
+    ? value.failed
+    : Array.isArray(value.results)
+      ? (value.results as Array<{ ok?: boolean; registryId?: unknown; error?: { message?: unknown } }>).filter((row) => row && row.ok === false).map((row) => ({ registryId: row.registryId, message: row.error?.message }))
+      : []
+  return rows.flatMap((row: { registryId?: unknown; message?: unknown }) =>
+    row && typeof row.registryId === 'string'
+      ? [{ registryId: row.registryId, message: typeof row.message === 'string' && row.message ? row.message : 'The registry could not be synced.' }]
+      : [])
+}
+
 export interface ExtensionPanelOpenRequest {
   extensionId: string
   panelId: string
@@ -64,6 +84,15 @@ export interface ExtensionsState {
   loaded: boolean
   loading: boolean
   catalogLoading: boolean
+  /** A catalog sync is running (the Marketplace's first fetch, Refresh or Retry). */
+  syncing: boolean
+  /** Registries the last sync could not read, with why; cleared by the next sync. */
+  syncErrors: ExtensionCatalogSyncError[]
+  /**
+   * Bumped when the window's daemon connection comes back: the leases of every guest ended with the old one, so each
+   * displayed panel attaches again under a fresh lease.
+   */
+  connectionEpoch: number
   error: string | null
   selectedExtensionId: string | null
   connections: Record<string, ExtensionConnectionsView>
@@ -79,7 +108,8 @@ export interface ExtensionsState {
   setEnabled: (request: ExtensionSetEnabledRequest) => Promise<ExtensionMutationResponse>
   rollback: (request: ExtensionRollbackRequest) => Promise<ExtensionMutationResponse>
   uninstall: (request: ExtensionUninstallRequest) => Promise<ExtensionMutationResponse>
-  addRegistry: (request: ExtensionRegistryAddRequest) => Promise<void>
+  /** Adds a registry and syncs it at once; `syncError` says why its first sync failed (it stays added). */
+  addRegistry: (request: ExtensionRegistryAddRequest) => Promise<{ syncError?: string }>
   removeRegistry: (registryId: string) => Promise<void>
   inspectLocal: (path: string) => Promise<InspectedLocalPackage>
   loadConnections: (extensionId: string) => Promise<ExtensionConnectionsView>
@@ -94,6 +124,8 @@ export interface ExtensionsState {
   closePanel: (sessionKey: string) => Promise<void>
   handlePanelCommand: (command: ExtensionPanelCommand) => void
   setActivePanelSession: (ownerKey: string, sessionKey: string | null) => void
+  /** The daemon connection came back: reread the open panels, then let displayed panels attach under fresh leases. */
+  reattachPanels: () => Promise<void>
 }
 
 const api = () => window.mousse.extensions
@@ -105,6 +137,7 @@ export const extensionErrorText = (error: unknown): string => ipcErrorLine(error
 let listSeq = 0
 let catalogSeq = 0
 let sessionsSeq = 0
+let syncSeq = 0
 let lastCatalogQuery: string | undefined
 
 function withoutOwnersOf(active: Record<string, string>, sessionKeys: ReadonlySet<string>): Record<string, string> {
@@ -139,6 +172,9 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
     loaded: false,
     loading: false,
     catalogLoading: false,
+    syncing: false,
+    syncErrors: [],
+    connectionEpoch: 0,
     error: null,
     selectedExtensionId: null,
     connections: {},
@@ -160,10 +196,18 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
     },
 
     syncCatalog: async (registryId) => {
+      const seq = ++syncSeq
+      set({ syncing: true })
+      let failures: ExtensionCatalogSyncError[]
       try {
-        await api().syncCatalog(registryId ? { registryId } : undefined)
+        failures = catalogSyncFailures(await api().syncCatalog(registryId ? { registryId } : undefined))
       } catch (error) {
-        set({ error: extensionErrorText(error) })
+        failures = [{ registryId: registryId ?? '', message: extensionErrorText(error) }]
+      }
+      if (seq === syncSeq) {
+        // A one-registry sync only answers for that registry; the others keep what the last full sync said.
+        const kept = registryId ? get().syncErrors.filter((row) => row.registryId !== registryId && row.registryId !== '') : []
+        set({ syncing: false, syncErrors: [...kept, ...failures] })
       }
       await get().loadCatalog(lastCatalogQuery)
     },
@@ -202,8 +246,16 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
       return result
     },
     addRegistry: async (request) => {
-      await mutate(() => api().addRegistry(request))
+      const result = (await mutate(() => api().addRegistry(request))) as { registry?: { id?: unknown }; syncError?: unknown } | undefined
+      const syncError = typeof result?.syncError === 'string' && result.syncError ? result.syncError : undefined
+      const registryId = typeof result?.registry?.id === 'string' ? result.registry.id : undefined
+      if (registryId) {
+        set((state) => ({
+          syncErrors: [...state.syncErrors.filter((row) => row.registryId !== registryId), ...(syncError ? [{ registryId, message: syncError }] : [])]
+        }))
+      }
       await get().loadCatalog(lastCatalogQuery)
+      return syncError ? { syncError } : {}
     },
     removeRegistry: async (registryId) => {
       await mutate(() => api().removeRegistry({ registryId }))
@@ -293,6 +345,11 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
       void get().refreshPanelSessions()
     },
 
+    reattachPanels: async () => {
+      await get().refreshPanelSessions()
+      set((state) => ({ connectionEpoch: state.connectionEpoch + 1 }))
+    },
+
     setActivePanelSession: (ownerKey, sessionKey) => set((state) => {
       if (state.activePanelSessionByOwner[ownerKey] === (sessionKey ?? undefined)) return state
       const next = { ...state.activePanelSessionByOwner }
@@ -317,6 +374,7 @@ export function connectExtensionsStore(): () => void {
     const state = useExtensionsStore.getState()
     void state.refresh()
     if (event.reason === 'catalog' || event.reason === 'registries') void state.loadCatalog(lastCatalogQuery)
+    if (event.reason === 'reconnected') void state.reattachPanels()
     if (event.reason === 'connections') {
       for (const id of event.extensionIds) if (state.connections[id]) void state.loadConnections(id).catch(() => undefined)
     }
@@ -332,9 +390,11 @@ export function connectExtensionsStore(): () => void {
     listSeq += 1
     catalogSeq += 1
     sessionsSeq += 1
+    syncSeq += 1
     lastCatalogQuery = undefined
     useExtensionsStore.setState({
       installed: [], registries: [], catalogListings: [], staleRegistryIds: [], loaded: false, loading: false, catalogLoading: false,
+      syncing: false, syncErrors: [],
       error: null, selectedExtensionId: null, connections: {}, settings: {}, openSessions: [], activePanelSessionByOwner: {}
     })
   }

@@ -216,7 +216,14 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
     method: 'extensions.syncCatalog',
     write: true,
     validate: (params) => ({ registryId: text(domainObject(params ?? {}, ['profileId', 'registryId']).registryId, 'registryId', { optional: true }) }),
-    handle: async (services, params) => ({ results: await services.catalog.sync(params.registryId) })
+    handle: async (services, params) => {
+      const results = await services.catalog.sync(params.registryId)
+      return {
+        results,
+        synced: results.filter((result) => result.ok).map((result) => result.registryId),
+        failed: results.flatMap((result) => (result.ok ? [] : [{ registryId: result.registryId, message: result.error?.message ?? 'The registry could not be synced.' }]))
+      }
+    }
   })
   register({
     method: 'extensions.inspectLocal',
@@ -288,8 +295,16 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
     },
     handle: async (services, params) => {
       const registry = await services.catalog.addRegistry(params)
+      // Best effort: fetch its catalog now, so its listings show at once instead of an empty marketplace.
+      let syncError: string | undefined
+      try {
+        const [result] = await services.catalog.sync(registry.id)
+        if (result && !result.ok) syncError = result.error?.message ?? 'The registry could not be synced.'
+      } catch (error) {
+        syncError = error instanceof Error ? error.message : String(error)
+      }
       await services.changed('registries', [])
-      return { registry }
+      return syncError === undefined ? { registry } : { registry, syncError }
     }
   })
   register({

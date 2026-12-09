@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ExtensionCatalogListing, ExtensionSummary } from '../../../shared/extensions/types'
-import { CircleCheck } from '../../lib/icons'
+import { CircleCheck, RefreshCw } from '../../lib/icons'
 import { useAppStore } from '../../stores/appStore'
 import { extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
 import { RowMenu } from '../integrations/RowMenu'
@@ -23,7 +23,8 @@ const TABS = [
 
 /**
  * The Extensions rail page: installed extensions with their switches, the marketplace, and one extension's page.
- * One readable column; the catalog is fetched the first time Marketplace shows.
+ * One readable column; the catalog is read the first time Marketplace shows, and synced from its sources when nothing
+ * is cached yet (a fresh desktop). Refresh syncs again; a source that failed shows one line with Retry.
  */
 export function ExtensionsPage() {
   const installed = useExtensionsStore((s) => s.installed)
@@ -35,6 +36,10 @@ export function ExtensionsPage() {
   const selectedId = useExtensionsStore((s) => s.selectedExtensionId)
   const selectExtension = useExtensionsStore((s) => s.selectExtension)
   const loadCatalog = useExtensionsStore((s) => s.loadCatalog)
+  const syncCatalog = useExtensionsStore((s) => s.syncCatalog)
+  const syncing = useExtensionsStore((s) => s.syncing)
+  const syncErrors = useExtensionsStore((s) => s.syncErrors)
+  const registries = useExtensionsStore((s) => s.registries)
   const setEnabled = useExtensionsStore((s) => s.setEnabled)
   const inspectLocal = useExtensionsStore((s) => s.inspectLocal)
   const initialId = useAppStore((s) => s.extensionsInitialId)
@@ -57,8 +62,16 @@ export function ExtensionsPage() {
   useEffect(() => {
     if (tab !== 'marketplace' || catalogRequested) return
     setCatalogRequested(true)
-    void loadCatalog()
-  }, [tab, catalogRequested, loadCatalog])
+    void (async () => {
+      await loadCatalog()
+      // Nothing cached yet (a fresh desktop, or a source just added): fetch the catalogs now.
+      if (useExtensionsStore.getState().catalogListings.length === 0) await syncCatalog()
+    })()
+  }, [tab, catalogRequested, loadCatalog, syncCatalog])
+  const syncErrorText = syncErrors.length === 0 ? null
+    : syncErrors.length === 1
+      ? `${registries.find((registry) => registry.id === syncErrors[0].registryId)?.name ?? 'A source'} could not be refreshed: ${syncErrors[0].message}`
+      : `${syncErrors.length} sources could not be refreshed.`
 
   const selected = selectedId ? installed.find((summary) => summary.record.extensionId === selectedId) : undefined
   const installedIds = useMemo(() => new Set(installed.map((summary) => summary.record.extensionId)), [installed])
@@ -110,6 +123,8 @@ export function ExtensionsPage() {
         <header className="extensions-head">
           <h1 className="settings-page-title">Extensions</h1>
           <Segmented value={tab} options={TABS} onChange={setChosenTab} ariaLabel="Show" />
+          {tab === 'marketplace' && <button type="button" className="settings-icon-btn" data-action="refresh-catalog" title="Refresh catalog"
+            aria-label="Refresh catalog" disabled={syncing} onClick={() => void syncCatalog()}><RefreshCw size={14} /></button>}
           <RowMenu label="More extension actions" items={[
             { label: 'Install local package…', action: 'install-local', onSelect: () => void installLocal() },
             { label: 'Manage sources…', action: 'manage-sources', onSelect: () => setRegistriesOpen(true) }
@@ -131,9 +146,12 @@ export function ExtensionsPage() {
             {[null, ...categories].map((name) => <button key={name ?? 'all'} type="button" className={`extensions-category${category === name ? ' on' : ''}`}
               aria-pressed={category === name} onClick={() => setCategory(name)}>{name ?? 'All'}</button>)}
           </div>}
+          {syncErrorText && <p className="settings-status-bad extensions-error" role="alert" title={syncErrors.map((row) => row.message).join('\n')}>
+            {syncErrorText} <button type="button" className="settings-btn" data-action="retry-sync" disabled={syncing} onClick={() => void syncCatalog()}>Retry</button>
+          </p>}
           {staleRegistryIds.length > 0 && <p className="settings-status-warn extensions-error">The marketplace is out of date: installing waits until it refreshes.</p>}
           <SettingsGroup>
-            {catalogLoading && listings.length === 0 ? <div className="extensions-loader"><DelayedLoader label="Loading extensions" /></div>
+            {(catalogLoading || syncing) && listings.length === 0 ? <div className="extensions-loader"><DelayedLoader label="Loading extensions" /></div>
               : shownListings.length === 0 ? <p className="settings-muted extension-group-line">{query || category ? 'Nothing matches.' : 'Nothing listed yet.'}</p>
                 : shownListings.map((listing) => <ListingRow key={`${listing.registryId}:${listing.entry.id}`} listing={listing}
                   installed={installedIds.has(listing.entry.id)} stale={staleRegistryIds.includes(listing.registryId)}

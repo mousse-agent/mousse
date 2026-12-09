@@ -287,6 +287,27 @@ describe('the extension panel view', () => {
     expect(host.querySelector('webview')?.getAttribute('src')).toBe('mousse-ext://lease2/panel/index.html')
   })
 
+  it('waits when the daemon connection ends its guest, and attaches under a fresh lease when the connection is back', async () => {
+    const listSessions = vi.fn(async () => [])
+    ;(window as unknown as { mousse: { extensions: { panel: Record<string, unknown> } } }).mousse.extensions.panel.listSessions = listSessions
+    await act(async () => root.render(createElement(ExtensionPanelView, props)))
+    await flush()
+    expect(host.querySelector('webview')?.getAttribute('src')).toBe('mousse-ext://lease1/panel/index.html')
+
+    await act(async () => runtime!({ mountId: 'm1', extensionId: 'acme.studio', panelId: 'main', sessionKey: 's1', type: 'released', reason: 'reconnected' }))
+    expect(host.querySelector('webview')).toBeNull()
+    expect(host.querySelector('.extension-panel-stopped')).toBeNull()
+
+    await act(async () => useExtensionsStore.getState().reattachPanels())
+    await flush()
+    expect(listSessions).toHaveBeenCalled()
+    expect(useExtensionsStore.getState().connectionEpoch).toBe(1)
+    expect(attach).toHaveBeenCalledTimes(2)
+    expect(host.querySelector('webview')?.getAttribute('src')).toBe('mousse-ext://lease2/panel/index.html')
+    // Main already ended the old guest; it is not detached a second time.
+    expect(detach).not.toHaveBeenCalled()
+  })
+
   it('offers text the panel sends to the conversation, and adds it only when the person chooses to', async () => {
     const onConversationInput = vi.fn()
     await act(async () => root.render(createElement(ExtensionPanelView, { ...props, onConversationInput })))

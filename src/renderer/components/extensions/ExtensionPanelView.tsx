@@ -3,6 +3,7 @@ import type { ExtensionPanelOwnerKind } from '../../../shared/extensions/types'
 import { readAppletAppearance, subscribeAppletAppearance } from '../applets/appearance'
 import { AppletConversationInput } from '../applets/AppletCard'
 import { errorMessage } from '../../lib/errorText'
+import { useExtensionsStore } from '../../stores/extensionsStore'
 import './extensionPanels.css'
 
 export interface ExtensionPanelViewProps {
@@ -37,6 +38,8 @@ export function ExtensionPanelView({ sessionKey, extensionId, panelId, ownerKind
   const [state, setState] = useState<PanelState>({ kind: 'loading' })
   const [restart, setRestart] = useState(0)
   const [offer, setOffer] = useState<string | null>(null)
+  /** A new daemon connection: the old guest's lease ended with the old one, so this attaches again. */
+  const connectionEpoch = useExtensionsStore((s) => s.connectionEpoch)
   const mountRef = useRef<string | null>(null)
   /** What main last heard about this guest's visibility. */
   const shown = useRef<boolean | null>(null)
@@ -62,6 +65,12 @@ export function ExtensionPanelView({ sessionKey, extensionId, panelId, ownerKind
         return
       }
       if (event.type === 'error') return stop(event.message || 'The panel stopped.')
+      // The daemon connection that leased the guest ended: wait for it, then attach again (`connectionEpoch`).
+      if (event.reason === 'reconnected') {
+        mountRef.current = null
+        if (!disposed) setState({ kind: 'loading' })
+        return
+      }
       // Released: its slot went to a panel on screen, or the extension was turned off or updated.
       if (event.reason === 'evicted') return stop('This panel was closed to make room for another.')
       if (event.reason === 'crashed') return stop('The panel stopped.')
@@ -99,7 +108,7 @@ export function ExtensionPanelView({ sessionKey, extensionId, panelId, ownerKind
       mountRef.current = null
       if (mountId) void api.panel.detach({ mountId }).catch(() => {})
     }
-  }, [sessionKey, extensionId, panelId, ownerKind, ownerId, isRemote, restart])
+  }, [sessionKey, extensionId, panelId, ownerKind, ownerId, isRemote, restart, connectionEpoch])
 
   const mountId = state.kind === 'ready' ? state.mountId : null
   useEffect(() => {

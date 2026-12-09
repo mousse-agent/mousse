@@ -255,3 +255,45 @@ describe('Extensions page', () => {
     expect(botSwitch().getAttribute('aria-checked')).toBe('true')
   })
 })
+
+describe('Marketplace sync', () => {
+  it('syncs a cold marketplace, shows a source that failed with Retry, and Refresh syncs again', async () => {
+    const api = fakeExtensions([])
+    let synced = false
+    api.list.mockImplementation(async () => ({ extensions: [], registries: [{ id: 'acme-src', name: 'Acme source' }] as never }))
+    api.catalog.mockImplementation(async () => ({ listings: synced ? [cutterListing] : [], staleRegistryIds: [] }))
+    const sync = api.syncCatalog as unknown as ReturnType<typeof vi.fn>
+    sync.mockImplementationOnce(async () => {
+      synced = true
+      return { results: [], synced: ['official'], failed: [{ registryId: 'acme-src', message: 'The catalog has expired.' }] }
+    })
+    sync.mockImplementation(async () => ({ results: [], synced: ['official', 'acme-src'], failed: [] }))
+    disconnect = connectExtensionsStore()
+    await act(async () => root.render(createElement(ExtensionsPage)))
+    for (let i = 0; i < 4; i += 1) await flush()
+
+    expect(radio('Marketplace').getAttribute('aria-checked')).toBe('true')
+    expect(sync).toHaveBeenCalledTimes(1)
+    expect(sync).toHaveBeenCalledWith(undefined)
+    expect(host.querySelector('[data-listing-id="acme.cutter"]')).not.toBeNull()
+    const retry = () => host.querySelector<HTMLButtonElement>('[data-action="retry-sync"]')
+    expect(retry()?.closest('[role="alert"]')?.textContent).toContain('Acme source could not be refreshed: The catalog has expired.')
+
+    await click(retry()!)
+    for (let i = 0; i < 4; i += 1) await flush()
+    expect(sync).toHaveBeenCalledTimes(2)
+    expect(retry()).toBeNull()
+
+    const refresh = host.querySelector<HTMLButtonElement>('[data-action="refresh-catalog"]')!
+    expect(refresh.getAttribute('title')).toBe('Refresh catalog')
+    await click(refresh)
+    for (let i = 0; i < 4; i += 1) await flush()
+    expect(sync).toHaveBeenCalledTimes(3)
+  })
+
+  it('reads the cached catalog without syncing when it already lists extensions', async () => {
+    const api = await mount([])
+    expect(api.catalog).toHaveBeenCalled()
+    expect(api.syncCatalog).not.toHaveBeenCalled()
+  })
+})
