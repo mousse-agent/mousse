@@ -7,6 +7,10 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { MousseMainService } from '../../../../src/mms/MousseMainService'
+import { BRIDGE_REMOTE_METHODS, MmsRemoteBackend, RemoteApi } from '../../../../src/mms/bridge/remote'
+import type { RpcContext } from '../../../../src/mms/net/contracts'
+import { newId, type NodeId, type UserId } from '../../../../src/shared/net'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../../src/mms/protocol/handlers'
 import { ProjectManager } from '../../../../src/mms/data/ProjectManager'
@@ -99,7 +103,7 @@ describe('quickActions.setWindowCopy', () => {
     registerQuickActionMethods(domains, async () => projects)
     const call = (clientType: string, params: Record<string, unknown>, bridgeCaller?: unknown, connection = 'conn-1') => domains.dispatch({
       connection: { id: connection, binding: { profileId: 'prf_1', epoch: 1 }, capabilities: new Set(), clientType, ...(bridgeCaller ? { bridgeCaller } : {}) }
-    } as unknown as HandlerContext, 'quickActions.setWindowCopy', params)
+    } as unknown as HandlerContext, 'quickActions.setWindowCopy', { profileId: 'prf_1', ...params })
     const kept = () => projects.sideCardQuickActions().actions.map((entry) => entry.id)
     return { projects, domains, call, kept }
   }
@@ -120,7 +124,7 @@ describe('quickActions.setWindowCopy', () => {
   })
 
   it('keeps a copy sent in parts once its last part arrives, and never mixes in an older copy’s parts', async () => {
-    const { domains, call, kept } = setup()
+    const { domains, call, kept, projects } = setup()
     const part = (copy: number, index: number, parts: number, ids: string[]) =>
       call('gui', { copy, part: index, parts, actions: ids.map((id) => action(id, id)) })
     expect(await part(1, 1, 2, ['b'])).toEqual({ ok: true, saved: false })
@@ -136,12 +140,44 @@ describe('quickActions.setWindowCopy', () => {
     expect(await part(1, 0, 1, ['a'])).toEqual({ ok: true, saved: false })
     expect(await part(3, 0, 2, ['c'])).toEqual({ ok: true, saved: false })
     expect(kept()).toEqual(['c', 'd'])
-    // A copy that stops halfway changes nothing, and is forgotten when its window goes.
+    // A copy of several parts lets go of the kept list as it starts: one that stops halfway leaves no list rather than
+    // one the window has since changed, and is forgotten when its window goes.
     await part(4, 0, 2, ['e'])
+    expect(projects.sideCardQuickActions()).toEqual({ windowCopy: false, actions: [] })
     domains.notifyConnectionClosed('conn-1')
     await part(4, 1, 2, ['f'])
-    expect(kept()).toEqual(['c', 'd'])
+    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
     await expect(part(4, 0, 3, ['g'])).rejects.toMatchObject({ code: 'invalid_params' })
+  })
+
+  it('refuses a part for another profile than the one the window is on', async () => {
+    const { call, kept } = setup()
+    await call('gui', { copy: 1, part: 0, parts: 1, actions: [action('a', 'a')] })
+    // A window moved to profile prf_1 there still sending profile prf_0's list: refused, and nothing of it kept.
+    await expect(call('gui', { profileId: 'prf_0', copy: 2, part: 0, parts: 1, actions: [action('from-a', 'From A')] })).rejects.toMatchObject({ code: 'profile_mismatch' })
+    // A part that does not name its profile is refused too.
+    await expect(call('gui', { profileId: undefined, copy: 2, part: 0, parts: 1, actions: [] })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(kept()).toEqual(['a'])
+  })
+
+  it('refuses a copy past the window’s limit, or a part sent twice with other actions, and then serves no list', async () => {
+    const { call, kept, projects } = setup()
+    await call('gui', { copy: 1, part: 0, parts: 1, actions: [action('a', 'a')] })
+    // The same part twice is taken once.
+    await call('gui', { copy: 2, part: 0, parts: 2, actions: [action('b', 'b')] })
+    expect(await call('gui', { copy: 2, part: 0, parts: 2, actions: [action('b', 'b')] })).toEqual({ ok: true, saved: false })
+    expect(await call('gui', { copy: 2, part: 1, parts: 2, actions: [action('c', 'c')] })).toEqual({ ok: true, saved: true })
+    expect(kept()).toEqual(['b', 'c'])
+    // Different actions for a part already received: the copy cannot be trusted.
+    await call('gui', { copy: 3, part: 0, parts: 2, actions: [action('d', 'd')] })
+    await expect(call('gui', { copy: 3, part: 0, parts: 2, actions: [action('x', 'x')] })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
+    // More actions than a window keeps, across parts each within their own limit.
+    await call('gui', { copy: 4, part: 0, parts: 1, actions: [action('e', 'e')] })
+    const many = (from: number) => Array.from({ length: 301 }, (_, index) => action(`qa-${from + index}`, 'Many'))
+    await call('gui', { copy: 5, part: 0, parts: 2, actions: many(0) })
+    await expect(call('gui', { copy: 5, part: 1, parts: 2, actions: many(301) })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
   })
 
   it('takes the largest list a window may keep, at the largest each action may be, in one copy', async () => {
@@ -171,3 +207,48 @@ describe('quickActions.setWindowCopy', () => {
     expect(projects.sideCardQuickActions().windowCopy).toBe(false)
   })
 })
+
+describe('quickActions.list for a phone', () => {
+  const clock = {
+    now: () => Date.now(),
+    monotonic: () => performance.now(),
+    setTimeout: (callback: () => void, ms: number) => {
+      const timer = setTimeout(callback, ms)
+      return { cancel: () => clearTimeout(timer) }
+    }
+  }
+  const phone = { node: newId('node') as NodeId, user: newId('user') as UserId }
+  const context = (): RpcContext => ({ id: newId('rpc'), caller: phone as RpcContext['caller'], signal: new AbortController().signal, deadlineAt: Date.now() + 60_000, progress: () => undefined })
+
+  it('is a phone method a view-only phone may call, with no grant beyond read', async () => {
+    const home = realpathSync(mkdtempSync(join(folder, 'phone-')))
+    const mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+    await mms.start()
+    const api = new RemoteApi(new MmsRemoteBackend(mms), clock)
+    try {
+      const entry = api.methods().find((row) => row.method === 'quickActions.list')!
+      // As `threads.get` and `queue.list`: a read, without the "Works on threads" grant legacy phone pairings lack.
+      expect(entry).toMatchObject({ capability: 'read', mutating: false })
+      expect(entry.requires).toBeUndefined()
+      expect(BRIDGE_REMOTE_METHODS['quickActions.list'].capability).toBe('read')
+
+      const project = mms.projects.openProject(projectFolder())
+      mms.projects.changeQuickAction(project.id, { op: 'save', action: action('qa-tests', 'Run tests') })
+      mms.projects.setWindowQuickActions([action('built-in-commit-push', 'Commit and push', { isBuiltIn: true })])
+      const thread = mms.threads.createThread('A thread', project.id, project.path)
+      const answer = await entry.handle({ threadId: thread.id }, context()) as Record<string, any>
+      expect(labels(answer)).toEqual(['Commit and push', 'Run tests'])
+      expect(answer.windowCopy).toBe(true)
+      expect(() => entry.validate({ threadId: thread.id, projectId: project.id })).toThrow()
+
+      // A list too large for one RPC reply comes in pages.
+      mms.projects.setWindowQuickActions(Array.from({ length: 40 }, (_, index) => ({ ...action(`qa-${index}`, `Big ${index}`), payload: 'x'.repeat(4000) })))
+      expect(await entry.handle({ threadId: thread.id }, context())).toMatchObject({ paged: { pages: expect.any(Number) } })
+    } finally {
+      api.close()
+      await mms.stop()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 60_000)
+})
+

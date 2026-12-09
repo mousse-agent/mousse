@@ -72,6 +72,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'orchestrator.pendingQuestions': 'view',
   'composer.options': 'view',
   'queue.list': 'view',
+  'quickActions.list': 'view',
   'storage.usage': 'view',
   'usage.history': 'view',
   'threads.create': 'work',

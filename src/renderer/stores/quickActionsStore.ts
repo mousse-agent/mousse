@@ -249,6 +249,8 @@ let copyNumber = 0
 /** A copy on its way, and whether the list changed meanwhile, which sends it again once that copy is done. */
 let sendingCopy: Promise<void> | null = null
 let changedWhileSending = false
+/** The list whose copy the computer did not keep, sent once more at once (and again only with the next change or focus). */
+let resentFor: string | null = null
 
 /**
  * Hands this window's own actions (those for every project, the built-in ones among them) to this computer, which keeps
@@ -272,11 +274,23 @@ function shareWindowCopy(): void {
   const copy = ++copyNumber
   const parts = windowCopyParts(actions)
   sendingCopy = (async () => {
+    let answer: unknown
+    // Every part names its profile: the computer refuses a part for another profile than the one this window is on
+    // there, so a list never lands under a profile the window has just left.
     for (const [part, partActions] of parts.entries())
-      await request('quickActions.setWindowCopy', { copy, part, parts: parts.length, actions: partActions })
+      answer = await request('quickActions.setWindowCopy', { profileId, copy, part, parts: parts.length, actions: partActions })
+    // The computer kept the copy only when its last part says so; anything else is sent again.
+    if ((answer as { saved?: unknown } | undefined)?.saved !== true) throw new Error('The computer did not keep this copy.')
+    resentFor = null
   })()
     .catch(() => {
-      if (sharedCopy === sending) sharedCopy = null
+      if (sharedCopy !== sending) return
+      sharedCopy = null
+      // Once at once (a copy the computer let go of, say while this window moved to another profile and back); after
+      // that, with the next change or focus.
+      if (resentFor === json) return
+      resentFor = json
+      changedWhileSending = true
     })
     .finally(() => {
       sendingCopy = null

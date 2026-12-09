@@ -175,10 +175,10 @@ describe('quick actions store', () => {
   })
 
   it('hands this computer the window’s own actions once per change, and again after a send that failed', async () => {
-    let fail = true
+    let failures = 2
     const request = vi.fn(async (method: string) => {
-      if (method === 'quickActions.setWindowCopy' && fail) { fail = false; throw new Error('offline') }
-      return { ok: true }
+      if (method === 'quickActions.setWindowCopy' && failures > 0) { failures -= 1; throw new Error('offline') }
+      return { ok: true, saved: true }
     })
     let focus = () => undefined as void
     vi.stubGlobal('window', { mousse: { platformRequest: { request }, quickActions: {} }, addEventListener: (_type: string, listener: () => void) => { focus = listener }, removeEventListener: () => undefined })
@@ -186,19 +186,41 @@ describe('quick actions store', () => {
     useAppStore.setState({ profileReady: true, projects: [] })
     const stop = startQuickActionsSync()
     try {
-      // The seeded list goes as soon as the profile is ready; its send fails, so the window's next focus sends it again.
-      await vi.waitFor(() => expect(copies()).toEqual([['Commit and push']]))
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      focus()
+      // The seeded list goes as soon as the profile is ready; its send fails, so it goes once more at once, which fails
+      // too: then the window's next focus sends it again.
       await vi.waitFor(() => expect(copies()).toEqual([['Commit and push'], ['Commit and push']]))
-      await useQuickActionsStore.getState().add(input('Run tests'), 'alice')
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(copies()).toHaveLength(2)
+      focus()
       await vi.waitFor(() => expect(copies()).toHaveLength(3))
-      expect(copies()[2]).toEqual(['Commit and push', 'Run tests'])
+      await useQuickActionsStore.getState().add(input('Run tests'), 'alice')
+      await vi.waitFor(() => expect(copies()).toHaveLength(4))
+      expect(copies()[3]).toEqual(['Commit and push', 'Run tests'])
       // A list this computer already has is not sent again.
       useQuickActionsStore.setState({ actions: [...useQuickActionsStore.getState().actions] })
       focus()
       await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(copies()).toHaveLength(3)
+      expect(copies()).toHaveLength(4)
+    } finally {
+      stop()
+      useAppStore.setState({ profileReady: false })
+    }
+  })
+
+  it('names its profile on every part, and sends a copy the computer did not keep once more', async () => {
+    // The computer answers the first copy's last part without keeping it (it let go of it, say on a rebind).
+    const answers: unknown[] = [{ ok: true, saved: false }]
+    const request = vi.fn(async (method: string) => (method === 'quickActions.setWindowCopy' ? answers.shift() ?? { ok: true, saved: true } : { ok: true }))
+    vi.stubGlobal('window', { mousse: { platformRequest: { request }, quickActions: {} }, addEventListener: () => undefined, removeEventListener: () => undefined })
+    const sent = () => request.mock.calls.filter(([method]) => method === 'quickActions.setWindowCopy').map((call) => (call as unknown as [string, { profileId: string; copy: number }])[1])
+    useAppStore.setState({ profileReady: true, projects: [] })
+    const stop = startQuickActionsSync()
+    try {
+      await vi.waitFor(() => expect(sent()).toHaveLength(2))
+      expect(sent().map((part) => part.profileId)).toEqual(['alice', 'alice'])
+      expect(sent()[1]!.copy).toBeGreaterThan(sent()[0]!.copy)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(sent()).toHaveLength(2)
     } finally {
       stop()
       useAppStore.setState({ profileReady: false })
@@ -222,7 +244,7 @@ describe('quick actions store', () => {
     const sent: Array<{ copy: number; part: number; parts: number; actions: QuickAction[]; bytes: number }> = []
     const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
       if (method === 'quickActions.setWindowCopy') sent.push({ ...(params as { copy: number; part: number; parts: number; actions: QuickAction[] }), bytes: new TextEncoder().encode(JSON.stringify(params)).length })
-      return { ok: true }
+      return { ok: true, saved: true }
     })
     vi.stubGlobal('window', { mousse: { platformRequest: { request }, quickActions: {} }, addEventListener: () => undefined, removeEventListener: () => undefined })
     useAppStore.setState({ profileReady: true, projects: [] })

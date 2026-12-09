@@ -319,7 +319,9 @@ export class RemoteApi {
     }
     // A thread remembers the device that created it, so every device can list it; and a thread a bot started names the
     // bot only to a device that reaches it, so every result knows who asks.
-    return this.backend.execute(method, params, { node: context.caller.node })
+    const result = await this.backend.execute(method, params, { node: context.caller.node })
+    // A long list of quick actions can be larger than one RPC reply.
+    return method === 'quickActions.list' ? this.fitted(result, context) : result
   }
   /**
    * A reply as it is, or, when it is larger than one RPC reply, where to fetch it in pages: `{ paged }`, with its size,

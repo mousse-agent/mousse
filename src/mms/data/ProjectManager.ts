@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from 'fs'
+import { existsSync, readFileSync, realpathSync, rmSync, statSync } from 'fs'
 import { stat } from 'fs/promises'
 import { basename, join, resolve } from 'path'
 import { v4 as uuidv4 } from 'uuid'
@@ -391,6 +391,16 @@ export class ProjectManager {
     if (this.windowActions && JSON.stringify(this.windowActions) === JSON.stringify(actions)) return
     atomicWriteJsonSync(this.windowActionsPath, { actions })
     this.windowActions = actions
+  }
+
+  /**
+   * Lets go of the window's copy (a newer one is on its way, or was refused): until a window sends one again, other
+   * devices see the projects' actions only, never a list the window has since changed.
+   */
+  clearWindowQuickActions(): void {
+    if (this.windowActions === undefined) return
+    rmSync(this.windowActionsPath, { force: true })
+    this.windowActions = undefined
   }
 
   /**
