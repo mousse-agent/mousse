@@ -93,17 +93,6 @@
       ],
       "claimedAt": "2026-12-09T07:03:59.721Z",
       "expiresAt": "2026-12-09T09:03:59.721Z"
-    },
-    {
-      "task": "secret-share-record-rollback",
-      "session": "animatrix-k-7c46a6",
-      "machine": "animatrix-k",
-      "branch": "secret-share-record-rollback",
-      "paths": [
-        "src/mms/secrets/SecretShares.ts"
-      ],
-      "claimedAt": "2026-12-09T21:22:09.608Z",
-      "expiresAt": "2026-12-10T03:22:09.608Z"
     }
   ]
 }
