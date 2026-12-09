@@ -2,6 +2,19 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-chat-work-bubble-alone-after-handoff",
+      "session": "animatrix-k-8f1767",
+      "machine": "animatrix-k",
+      "branch": "bot-chat-work-bubble-alone-after-handoff",
+      "paths": [
+        "src/renderer/components/bots/BotChatView.tsx",
+        "src/mms/bots/chat/projection.ts",
+        "src/shared/bots/personal/chat.ts"
+      ],
+      "claimedAt": "2026-12-09T12:40:15.232Z",
+      "expiresAt": "2026-12-09T14:40:15.232Z"
+    },
+    {
       "task": "feat/mousse-extensions",
       "session": "agibook-45e2c3",
       "machine": "agibook",
