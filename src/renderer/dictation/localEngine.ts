@@ -1,7 +1,8 @@
 import { findLocalSttModel, type LocalSttModel, type LocalSttModelId } from '../../shared/dictation'
 import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { serveModelFiles } from '../speechModels/pageSupport'
-import { MIN_SEGMENT_SECONDS, decodeRecording, splitIntoSegments } from './audio'
+import { MIN_SEGMENT_SECONDS, decodeRecording, isSilent, splitIntoSegments } from './audio'
+import { frameAudioForModel } from './audioFraming'
 import type { LocalSttWorkerEvent, LocalSttWorkerRequest } from './workerProtocol'
 
 interface Pending {
@@ -155,8 +156,9 @@ export function createLocalEngine() {
   }
 
   function transcribeSegment(model: LocalSttModel, samples: Float32Array): Promise<string> {
-    // Copy: segments are views of one large buffer, and transferring would detach all of it.
-    const copy = samples.slice()
+    // Framing always returns a fresh buffer: segments are views of one large buffer, and
+    // transferring a view would detach all of it.
+    const copy = frameAudioForModel(model, samples)
     return ask(model, (id) => ({ type: 'transcribe', id, samples: copy, vocabulary }), [copy.buffer])
   }
 
@@ -202,7 +204,7 @@ export function createLocalEngine() {
       let segments = 0
       for (const segment of splitIntoSegments(samples, model.sampleRate, model.maxSegmentSeconds)) {
         signal?.throwIfAborted()
-        if (segment.length < minSamples) continue
+        if (segment.length < minSamples || isSilent(segment)) continue
         segments++
         const text = await transcribeSegment(model, segment)
         if (text) {

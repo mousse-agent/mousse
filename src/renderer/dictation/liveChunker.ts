@@ -13,10 +13,26 @@ export interface LiveChunkOptions {
   pauseSeconds: number
   /** Longest piece, cut even without a pause. */
   maxSeconds: number
+  /** Once a piece holds this much audio, a shorter pause (`longPauseSeconds`) may end it. */
+  longAfterSeconds?: number
+  /** Pause that ends a piece past `longAfterSeconds`, so long speech still breaks at a sentence. */
+  longPauseSeconds?: number
 }
 
-/** The pieces dictation uses (issue #513). */
+/** The pieces meeting notes use (issue #513). */
 export const LIVE_CHUNKS = { minSeconds: 3, pauseSeconds: 0.3, maxSeconds: 12 } as const
+
+/**
+ * The pieces dictation uses: anything under 10 s is transcribed in one pass; longer speech is cut
+ * only at pauses of 400 ms, or 300 ms once a piece passes 18 s, and at 28 s without any pause.
+ */
+export const DICTATION_CHUNKS = {
+  minSeconds: 10,
+  pauseSeconds: 0.4,
+  maxSeconds: 28,
+  longAfterSeconds: 18,
+  longPauseSeconds: 0.3
+} as const
 
 /** Loudness is measured over windows this long. */
 const FRAME_SECONDS = 0.02
@@ -35,12 +51,17 @@ export class LiveChunker {
   private readonly minFrames: number
   private readonly pauseFrames: number
   private readonly maxSamples: number
+  private readonly longAfterFrames: number
+  private readonly longPauseFrames: number
 
   constructor(private readonly options: LiveChunkOptions) {
     this.frameSamples = Math.max(1, Math.round(FRAME_SECONDS * options.sampleRate))
     this.minFrames = Math.ceil(options.minSeconds / FRAME_SECONDS)
     this.pauseFrames = Math.max(1, Math.ceil(options.pauseSeconds / FRAME_SECONDS))
     this.maxSamples = Math.max(1, Math.floor(options.maxSeconds * options.sampleRate))
+    this.longAfterFrames = options.longAfterSeconds === undefined ? Infinity : Math.ceil(options.longAfterSeconds / FRAME_SECONDS)
+    this.longPauseFrames =
+      options.longPauseSeconds === undefined ? this.pauseFrames : Math.max(1, Math.ceil(options.longPauseSeconds / FRAME_SECONDS))
     this.buffer = new Float32Array(this.maxSamples * 2)
   }
 
@@ -111,8 +132,10 @@ export class LiveChunker {
     let quiet = 0
     for (let frame = 0; frame < this.frames.length; frame += 1) {
       quiet = this.frames[frame] < silence ? quiet + 1 : 0
-      if (quiet < this.pauseFrames) continue
-      const middle = frame + 1 - Math.ceil(this.pauseFrames / 2)
+      // Past `longAfterSeconds` a shorter pause is enough.
+      const pauseFrames = frame + 1 >= this.longAfterFrames ? Math.min(this.pauseFrames, this.longPauseFrames) : this.pauseFrames
+      if (quiet < pauseFrames) continue
+      const middle = frame + 1 - Math.ceil(pauseFrames / 2)
       if (middle >= this.minFrames) return middle * this.frameSamples
     }
     return null

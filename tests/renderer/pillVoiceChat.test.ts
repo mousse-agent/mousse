@@ -480,7 +480,7 @@ describe('a spoken turn', () => {
   it('shows the words as they are heard', async () => {
     await mount()
     await startVoice()
-    await frames(405, 0.9)
+    await frames(900, 0.9)
     await vi.waitFor(() => expect(words()).toBe('What is on tomorrow?'))
     expect(button('Send now')!.disabled).toBe(false)
   })

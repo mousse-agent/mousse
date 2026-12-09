@@ -1,6 +1,6 @@
 import { findLocalSttModel, type LocalSttModelId } from '../../shared/dictation'
 import { isSilent, MIN_SEGMENT_SECONDS } from './audio'
-import { LIVE_CHUNKS, LiveChunker } from './liveChunker'
+import { DICTATION_CHUNKS, LiveChunker } from './liveChunker'
 import { transcribeLocalSamples } from './localEngine'
 import { capturePcm, type PcmCapture } from './pcmCapture'
 import { errorText } from '../lib/errorText'
@@ -44,7 +44,11 @@ export async function startLiveTranscription(
 ): Promise<LiveTranscription> {
   const model = findLocalSttModel(modelId)
   if (!model) throw new Error(`Unknown local dictation model: ${modelId}`)
-  const chunker = new LiveChunker({ sampleRate: model.sampleRate, ...LIVE_CHUNKS })
+  const chunker = new LiveChunker({
+    sampleRate: model.sampleRate,
+    ...DICTATION_CHUNKS,
+    maxSeconds: Math.min(DICTATION_CHUNKS.maxSeconds, model.maxSegmentSeconds)
+  })
   const minSamples = Math.ceil(MIN_SEGMENT_SECONDS * model.sampleRate)
   const freshTurn = () => ({ parts: [] as string[], failure: null as Error | null, discarded: false })
   let current = freshTurn()
