@@ -453,7 +453,12 @@ export class BridgeProfileService {
         family: 'bridge',
         handle: (params, context) => this.track(method.handle(params, context))
       })
-    for (const method of phoneSpeechMethods(services.speechRelay))
+    // A phone's speech follows this computer's "Run on" choice. Only a device known to be a phone (as the bots tell
+    // phones apart) has its requests sent on; another computer, or a device this computer cannot place, is served
+    // here, so a request is sent on at most once.
+    const speechCallerIsComputer = (node: string): boolean =>
+      services.netEngine?.phoneBotChoice(node as NodeId) === undefined && this.options.net.recordedNodeKind(node as NodeId) !== 'phone'
+    for (const method of phoneSpeechMethods(services.speechRelay, speechCallerIsComputer))
       rt.rpc.register({
         ...method,
         family: 'bridge',

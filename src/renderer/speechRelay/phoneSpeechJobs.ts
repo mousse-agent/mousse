@@ -1,5 +1,6 @@
 import {
   LOCAL_STT_MODELS,
+  RECOMMENDED_STT_MODEL_ID,
   findLocalSttModel,
   sttModelsFromProviders,
   type DictationSelection,
@@ -20,11 +21,13 @@ import {
 import type { LlmProviderOption } from '../../shared/settings'
 import {
   PHONE_SPEECH_AUDIO_PART_BYTES,
+  PHONE_SPEECH_METHODS,
   SPEECH_SPEEDS,
   type PhoneSpeechAudioPart,
   type PhoneSpeechErrorCode,
   type PhoneSpeechKind,
   type PhoneSpeechLocalModel,
+  type PhoneSpeechMethod,
   type PhoneSpeechOptions,
   type PhoneSpeechProviderModel,
   type PhoneSpeechRefusal,
@@ -74,6 +77,23 @@ export interface PhoneSpeechDeps {
     }
   ): Promise<void>
   synthesizeProvider(request: ProviderSpeechRequest): Promise<ProviderSpeechResult>
+  /** Reaches the computer chosen under "Run on"; without it every job runs in this window. */
+  route?: PhoneSpeechRoute
+}
+
+/** Speech calls to another computer (`renderer/speech/remoteSpeechClient`). */
+export interface PhoneSpeechRoute {
+  /** One speech call on `node`; resolves with its answer, a refusal included, and throws when it could not be made. */
+  call(
+    node: string,
+    method: PhoneSpeechMethod,
+    params: Record<string, unknown>,
+    options: { signal: AbortSignal; onProgress?: (data: unknown) => void }
+  ): Promise<unknown>
+  /** Uploads a recording to `node` and transcribes it there; a refusal throws an error with its `code`. */
+  transcribe(node: string, recording: Blob, options: { signal: AbortSignal; onPartial: (text: string) => void }): Promise<string>
+  /** What `node` is called, for messages. */
+  name(node: string): string
 }
 
 export interface PhoneSpeechIo {
@@ -149,7 +169,9 @@ async function options(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): Promise<Ph
     license: model.license,
     homepage: model.homepage,
     bytes: localModelBytes(model),
-    state: states.get(model.id) ?? { status: 'not-downloaded' }
+    state: states.get(model.id) ?? { status: 'not-downloaded' },
+    // Lets a phone pick a first model by the same rule as this computer (dictation/firstModel.ts).
+    ...(kind === 'dictation' && model.id === RECOMMENDED_STT_MODEL_ID ? { recommended: true as const } : {})
   }))
   const selection = selectionOf(kind, deps)
   const preferences = deps.preferences()
@@ -407,12 +429,122 @@ async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeech
   }
 }
 
+const REFUSAL_CODES: ReadonlySet<string> = new Set<PhoneSpeechErrorCode>(['no_host', 'no_model', 'unavailable', 'invalid', 'busy', 'failed'])
+
+/**
+ * The computer a phone's request goes to instead of this window: the one chosen under "Run on" for
+ * its kind, so the phone uses what this computer uses. Only a phone's: another computer's request is
+ * served here with this computer's own model (as before), so a request is sent on at most once and
+ * two computers that run speech on each other never pass one back and forth. Changing settings stays
+ * here.
+ */
+function forwardNode(job: SpeechJobInput, deps: PhoneSpeechDeps): string | null {
+  if (!deps.route || job.op === 'configure' || !job.from || job.from.computer) return null
+  const preferences = deps.preferences()
+  const node = job.kind === 'dictation' ? preferences.dictationNode : preferences.readAloudNode
+  return node && node !== job.from.node ? node : null
+}
+
+/** A refusal from the other computer, worded for a phone that asked this one. */
+function forwardedRefusal(refusal: PhoneSpeechRefusal, name: string, kind: PhoneSpeechKind): PhoneSpeechRefusal {
+  if (refusal.code !== 'no_host') return refusal
+  const feature = kind === 'dictation' ? 'dictation' : 'read aloud'
+  return refuse('no_host', `Mousse is not open on ${name}, which runs ${feature} for this computer. Open it there.`)
+}
+
+/** A refusal answer (`{ ok: false, code, error }`), or a thrown `RemoteSpeechError`, as a refusal; null for anything else. */
+function refusalOf(value: unknown): PhoneSpeechRefusal | null {
+  if (!value || typeof value !== 'object') return null
+  const { ok, code, error } = value as Record<string, unknown>
+  if (typeof code !== 'string' || !REFUSAL_CODES.has(code)) return null
+  const message = value instanceof Error ? value.message : ok === false ? error : null
+  if (typeof message !== 'string') return null
+  return refuse(code as PhoneSpeechErrorCode, message || 'The computer could not do that.')
+}
+
+/** Runs a phone's job on the computer chosen under "Run on" and returns that computer's answer. */
+async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
+  const route = deps.route!
+  if ((job.op === 'transcribe' || job.op === 'speak') && deps.preferences().serveRemoteSpeech === false)
+    return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
+  const name = route.name(node)
+  const stop = new AbortController()
+  const onAbort = (): void => stop.abort()
+  io.signal.addEventListener('abort', onAbort, { once: true })
+  const call = (method: PhoneSpeechMethod, params: Record<string, unknown>, onProgress?: (data: unknown) => void) =>
+    route.call(node, method, params, { signal: stop.signal, ...(onProgress ? { onProgress } : {}) })
+  const kind = job.kind
+  const modelId = String(job.params.modelId ?? '')
+  try {
+    let answer: unknown
+    switch (job.op) {
+      case 'options':
+        answer = await call(PHONE_SPEECH_METHODS.options, { kind })
+        break
+      case 'choose':
+        answer = await call(PHONE_SPEECH_METHODS.choose, { kind, selection: job.params.selection })
+        break
+      case 'download':
+        answer = await call(PHONE_SPEECH_METHODS.download, { kind, modelId }, latestOnly(io))
+        break
+      case 'cancelDownload':
+        answer = await call(PHONE_SPEECH_METHODS.cancelDownload, { kind, modelId })
+        break
+      case 'delete':
+        answer = await call(PHONE_SPEECH_METHODS.deleteModel, { kind, modelId })
+        break
+      case 'transcribe': {
+        if (!job.audioBase64) return refuse('invalid', 'The recording is empty.')
+        const notify = latestOnly(io)
+        const recording = new Blob([base64ToBytes(job.audioBase64)], { type: String(job.params.mimeType ?? 'audio/webm') })
+        const text = await route.transcribe(node, recording, {
+          signal: stop.signal,
+          onPartial: (partial) => notify({ type: 'partial', text: partial })
+        })
+        return { ok: true, text: text.trim() }
+      }
+      case 'speak': {
+        // Each piece of audio goes on to the phone in order; a phone that stopped listening stops the reading there.
+        let sending: Promise<void> = Promise.resolve()
+        answer = await call(PHONE_SPEECH_METHODS.speak, { text: String(job.params.text ?? '') }, (data) => {
+          sending = sending.then(async () => {
+            if (!stop.signal.aborted && !(await io.progress(data))) stop.abort()
+          })
+        })
+        await sending
+        break
+      }
+      default:
+        return refuse('invalid', 'Unknown speech request.')
+    }
+    if (stop.signal.aborted) return cancelled()
+    const refusal = refusalOf(answer)
+    if (refusal) return forwardedRefusal(refusal, name, kind)
+    // The phone is served only while both computers serve speech: the other computer's models, this one's say too.
+    if (job.op === 'options' && answer && typeof answer === 'object') {
+      const remote = (answer as { serveRemoteSpeech?: unknown }).serveRemoteSpeech
+      return { ...answer, serveRemoteSpeech: deps.preferences().serveRemoteSpeech !== false && remote !== false }
+    }
+    return answer
+  } catch (error) {
+    if (stop.signal.aborted) return cancelled()
+    const refusal = refusalOf(error)
+    if (refusal) return forwardedRefusal(refusal, name, kind)
+    const feature = kind === 'dictation' ? 'dictation' : 'read aloud'
+    return refuse('unavailable', `${ipcErrorMessage(error) || `${name} did not answer.`} It runs ${feature} for this computer.`)
+  } finally {
+    io.signal.removeEventListener('abort', onAbort)
+  }
+}
+
 /** Runs one phone speech job in this window and returns the answer for the phone. */
 export async function runPhoneSpeechJob(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
   if (io.signal.aborted) return cancelled()
   // A choice is saved for the profile the window shows when the job starts.
   const profileId = deps.profileId()
   try {
+    const node = forwardNode(job, deps)
+    if (node) return await forward(job, node, deps, io)
     switch (job.op) {
       case 'options':
         return await options(job.kind, deps)

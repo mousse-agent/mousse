@@ -208,6 +208,27 @@ describe('phone speech methods', () => {
     expect(await relay.progress('window-a', jobs[0].id, {})).toEqual({ active: false })
   })
 
+  it('tells the window who asked: a phone, another computer, or a computer when it cannot tell', async () => {
+    const relay = new SpeechRelay(new ManualClock())
+    const computer = { node: newId('node') as NodeId, user: phone.user }
+    const methods = phoneSpeechMethods(relay, (node) => node === computer.node)
+    const options = methods.find((row) => row.method === 'speech.options')!
+    const asked = async (caller: typeof phone, method = options) => {
+      const waiting = nextJobs(relay)
+      const answer = method.handle({ kind: 'dictation' }, context({ caller }))
+      const { jobs } = await waiting
+      const job = relay.take('window-a', jobs[0].id)
+      relay.finish('window-a', jobs[0].id, { ok: true })
+      await answer
+      return job?.from
+    }
+    expect(await asked(phone)).toEqual({ node: phone.node, computer: false })
+    expect(await asked(computer)).toEqual({ node: computer.node, computer: true })
+    // Without a way to tell, every caller counts as a computer, so the window never sends a request on.
+    const unsure = phoneSpeechMethods(relay).find((row) => row.method === 'speech.options')!
+    expect(await asked(phone, unsure)).toEqual({ node: phone.node, computer: true })
+  })
+
   it('answers progress only once the phone link took it, so the window paces to the link', async () => {
     const relay = new SpeechRelay(new ManualClock())
     const waiting = nextJobs(relay)

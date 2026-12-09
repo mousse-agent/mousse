@@ -352,7 +352,7 @@ function ReadAloudSpeechSettings({
           title={remoteNode ? 'Model on this computer' : 'Model'}
           description={
             remoteNode
-              ? 'Used when other devices read aloud with this computer.'
+              ? 'Used when your other computers read aloud with this computer. Phones follow Run on.'
               : 'Reads messages when you press read aloud under one.'
           }
           dialogTitle="Read aloud models"
@@ -461,7 +461,7 @@ function DictationSpeechSettings({
     selection && !vocabularyApplies && vocabulary.length > 0
       ? "Doesn't use your vocabulary. Parakeet models do."
       : remoteNode
-        ? 'Used when other devices dictate with this computer.'
+        ? 'Used when your other computers dictate with this computer. Phones follow Run on.'
         : 'Turns speech into text when you press the microphone in the message box.'
 
   return (
