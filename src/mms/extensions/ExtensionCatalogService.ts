@@ -3,6 +3,10 @@
  * fetching and verifying `registry.json` + `registry.sig.json`, the one persisted cache per registry
  * (`catalog-cache/<registryHash>.json`, holding `lastSeenCatalogVersion`), local icon caching, marketplace listing and
  * release/target resolution. Design §3.1–3.2.
+ *
+ * Accepting a catalog (read the watermark → verify → write) runs under a per-registry lock, so two syncs of one
+ * registry never race. Icons live apart from that trust state (`catalog-cache/icons/<sha256>.<ext>` plus a per-registry
+ * `index-<registryHash>.json`): a slow icon download can never write an older catalog or revocation list back.
  */
 import { mkdir, open, rename, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -35,6 +39,7 @@ import {
   parseEd25519PublicKey,
   sha256HexSync,
   verifyCatalogFreshnessAndRevocations,
+  officialRegistryPublicKeys,
   verifyCatalogSignature
 } from './trust'
 
@@ -83,8 +88,12 @@ export interface CachedCatalog {
   expiresAt: string
   keyId: string
   catalog: ExtensionCatalog
-  /** Catalog icon URL → cached file name under `catalog-cache/icons/`. */
-  icons?: Record<string, string>
+}
+
+/** `catalog-cache/icons/index-<registryHash>.json`: catalog icon URL → cached file name under `catalog-cache/icons/`. */
+interface IconIndex {
+  schemaVersion: 1
+  icons: Record<string, string>
 }
 
 export interface CatalogSyncResult {
@@ -113,40 +122,97 @@ export interface ExtensionCatalogServiceOptions {
   mousseVersion: string
   /** Replaces the built-in official registry (tests, or a build pinning its own key). */
   officialRegistry?: ExtensionRegistryConfig
+  /** Environment read for `MOUSSE_OFFICIAL_EXTENSION_REGISTRY_PUBLIC_KEY` (default `process.env`). */
+  env?: NodeJS.ProcessEnv
   /** Runs after a registry synced (the installer applies revocations to installed extensions here). */
   onSynced?: (registryIds: string[]) => Promise<void>
 }
 
-/** HTTPS-only GET with a byte cap that also holds for chunked bodies. Redirects must stay on `https:`. */
-export const httpsBoundedFetch: BoundedFetch = async (url, { maxBytes, signal }) => {
-  assertHttpsUrl(url)
-  let response: Response
-  try {
-    response = await fetch(url, { redirect: 'follow', signal, headers: { accept: 'application/json, image/*;q=0.9, */*;q=0.1' } })
-  } catch (error) {
-    throw new ExtensionCatalogError('fetch_failed', `Could not reach ${new URL(url).host}: ${error instanceof Error ? error.message : String(error)}`)
+/** Most redirects one registry, icon or package fetch follows. */
+export const EXTENSION_FETCH_MAX_REDIRECTS = 5
+
+/**
+ * Follows redirects one hop at a time (`redirect: 'manual'`): `check` sees the first URL and every `Location` before a
+ * request goes there, so an `http:` hop (or any other refused target) is never contacted. Bodies of redirect responses
+ * and of refused hops are cancelled. At most `EXTENSION_FETCH_MAX_REDIRECTS` hops; `tooManyRedirects` makes the error.
+ */
+export async function fetchWithCheckedRedirects(
+  url: string,
+  init: { signal?: AbortSignal; headers?: Record<string, string> },
+  check: (url: URL) => URL,
+  tooManyRedirects: () => Error,
+  fetchImpl: typeof fetch = fetch
+): Promise<Response> {
+  let target = check(new URL(url))
+  for (let hop = 0; ; hop++) {
+    const response = await fetchImpl(target.toString(), { ...init, redirect: 'manual' })
+    const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null
+    if (!location) return response
+    await response.body?.cancel().catch(() => undefined)
+    if (hop >= EXTENSION_FETCH_MAX_REDIRECTS) throw tooManyRedirects()
+    target = check(new URL(location, target))
   }
-  assertHttpsUrl(response.url || url)
-  if (!response.ok) throw new ExtensionCatalogError('fetch_failed', `${new URL(url).host} answered HTTP ${response.status}.`)
-  const declared = Number(response.headers.get('content-length') ?? '')
-  if (Number.isFinite(declared) && declared > maxBytes) throw new ExtensionCatalogError('too_large', `${url} is larger than ${maxBytes} bytes.`)
-  const chunks: Uint8Array[] = []
-  let total = 0
-  if (response.body) {
-    const reader = response.body.getReader()
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      total += value.byteLength
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined)
-        throw new ExtensionCatalogError('too_large', `${url} is larger than ${maxBytes} bytes.`)
-      }
-      chunks.push(value)
-    }
-  }
-  return { bytes: Buffer.concat(chunks), contentType: response.headers.get('content-type') ?? undefined, url: response.url || url }
 }
+
+/** Whether `url` is plain `http:` to this computer (only accepted when a test or dev build allows it). */
+export function isLoopbackHttpUrl(url: URL): boolean {
+  return url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname.toLowerCase())
+}
+
+export interface HttpsBoundedFetchOptions {
+  fetchImpl?: typeof fetch
+  /** Accept `http://127.0.0.1|localhost|[::1]` too (tests and local registries only). */
+  allowLoopbackHttp?: boolean
+}
+
+/** HTTPS-only GET with a byte cap that also holds for chunked bodies. Every redirect hop must stay on `https:`. */
+export function createHttpsBoundedFetch(options: HttpsBoundedFetchOptions = {}): BoundedFetch {
+  const check = (url: URL): URL => (options.allowLoopbackHttp && isLoopbackHttpUrl(url) && !url.username && !url.password ? url : assertHttpsUrl(url.toString()))
+  return async (url, { maxBytes, signal }) => {
+    const host = hostOf(url)
+    let response: Response
+    try {
+      response = await fetchWithCheckedRedirects(
+        url,
+        { signal, headers: { accept: 'application/json, image/*;q=0.9, */*;q=0.1' } },
+        check,
+        () => new ExtensionCatalogError('fetch_failed', `${host} redirected too many times.`),
+        options.fetchImpl
+      )
+    } catch (error) {
+      if (error instanceof ExtensionCatalogError) throw error
+      throw new ExtensionCatalogError('fetch_failed', `Could not reach ${host}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    const finalUrl = response.url || url
+    try {
+      check(new URL(finalUrl))
+      if (!response.ok) throw new ExtensionCatalogError('fetch_failed', `${host} answered HTTP ${response.status}.`)
+      const declared = Number(response.headers.get('content-length') ?? '')
+      if (Number.isFinite(declared) && declared > maxBytes) throw new ExtensionCatalogError('too_large', `${url} is larger than ${maxBytes} bytes.`)
+    } catch (error) {
+      await response.body?.cancel().catch(() => undefined)
+      throw error
+    }
+    const chunks: Uint8Array[] = []
+    let total = 0
+    if (response.body) {
+      const reader = response.body.getReader()
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        total += value.byteLength
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined)
+          throw new ExtensionCatalogError('too_large', `${url} is larger than ${maxBytes} bytes.`)
+        }
+        chunks.push(value)
+      }
+    }
+    return { bytes: Buffer.concat(chunks), contentType: response.headers.get('content-type') ?? undefined, url: finalUrl }
+  }
+}
+
+export const httpsBoundedFetch: BoundedFetch = createHttpsBoundedFetch()
 
 export function assertHttpsUrl(url: string): URL {
   let parsed: URL
@@ -196,6 +262,11 @@ export class ExtensionCatalogService {
   private readonly official: ExtensionRegistryConfig
   private readonly onSynced?: (registryIds: string[]) => Promise<void>
   private readonly cache = new Map<string, CachedCatalog | null>()
+  private readonly iconIndexes = new Map<string, Record<string, string>>()
+  /** registryId → tail of its accept chain (sync, accept, remove of one registry never interleave). */
+  private readonly registryLocks = new Map<string, Promise<unknown>>()
+  /** registryId → tail of its icon index writes. */
+  private readonly iconLocks = new Map<string, Promise<unknown>>()
 
   constructor(options: ExtensionCatalogServiceOptions) {
     this.store = options.store
@@ -204,7 +275,7 @@ export class ExtensionCatalogService {
     this.platform = options.platform ?? process.platform
     this.arch = options.arch ?? process.arch
     this.mousseVersion = options.mousseVersion
-    this.official = options.officialRegistry ?? { ...OFFICIAL_REGISTRY_CONFIG, publicKeys: { ...OFFICIAL_REGISTRY_CONFIG.publicKeys } }
+    this.official = options.officialRegistry ?? { ...OFFICIAL_REGISTRY_CONFIG, publicKeys: officialRegistryPublicKeys(options.env) }
     this.onSynced = options.onSynced
   }
 
@@ -262,8 +333,23 @@ export class ExtensionCatalogService {
     const before = await this.store.readRegistries()
     if (!before.some((row) => row.id === registryId)) throw new ExtensionCatalogError('registry_not_found', `No registry '${registryId}'.`)
     await this.store.updateRegistries((current) => current.filter((row) => row.id !== registryId))
-    await rm(this.cachePath(registryId), { force: true })
-    this.cache.delete(registryId)
+    await this.withRegistryLock(registryId, async () => {
+      await rm(this.cachePath(registryId), { force: true })
+      this.cache.delete(registryId)
+    })
+    await this.withIconLock(registryId, async () => {
+      await rm(this.iconIndexPath(registryId), { force: true })
+      this.iconIndexes.delete(registryId)
+    })
+  }
+
+  /** Runs `fn` alone for one registry: queued behind every earlier sync/accept/remove of it. */
+  private withRegistryLock<T>(registryId: string, fn: () => Promise<T>): Promise<T> {
+    return chainLock(this.registryLocks, registryId, fn)
+  }
+
+  private withIconLock<T>(registryId: string, fn: () => Promise<T>): Promise<T> {
+    return chainLock(this.iconLocks, registryId, fn)
   }
 
   // -------------------------------------------------------------------------------------------------------------------
@@ -272,6 +358,19 @@ export class ExtensionCatalogService {
 
   private cachePath(registryId: string): string {
     return join(this.store.catalogCacheDir, `${registryHash(registryId)}.json`)
+  }
+
+  private iconIndexPath(registryId: string): string {
+    return join(this.store.iconsDir, `index-${registryHash(registryId)}.json`)
+  }
+
+  private async readIconIndex(registryId: string): Promise<Record<string, string>> {
+    const known = this.iconIndexes.get(registryId)
+    if (known) return known
+    const file = await readJsonFile<IconIndex | null>(this.iconIndexPath(registryId), null).catch(() => null)
+    const icons = file && file.icons && typeof file.icons === 'object' ? { ...file.icons } : {}
+    this.iconIndexes.set(registryId, icons)
+    return icons
   }
 
   async getCached(registryId: string): Promise<CachedCatalog | undefined> {
@@ -315,7 +414,12 @@ export class ExtensionCatalogService {
   }
 
   /** Verifies raw catalog bytes and their signature for `registry` and persists them. Exposed for tests and sideloads. */
-  async acceptCatalog(registry: ExtensionRegistryConfig, rawCatalog: Uint8Array, rawSignature: Uint8Array): Promise<CachedCatalog> {
+  acceptCatalog(registry: ExtensionRegistryConfig, rawCatalog: Uint8Array, rawSignature: Uint8Array): Promise<CachedCatalog> {
+    return this.withRegistryLock(registry.id, () => this.acceptCatalogLocked(registry, rawCatalog, rawSignature))
+  }
+
+  /** The read-watermark → verify → write of one catalog. Call only under `withRegistryLock(registry.id)`. */
+  private async acceptCatalogLocked(registry: ExtensionRegistryConfig, rawCatalog: Uint8Array, rawSignature: Uint8Array): Promise<CachedCatalog> {
     let envelope: unknown
     try {
       envelope = JSON.parse(Buffer.from(rawSignature).toString('utf8'))
@@ -344,8 +448,7 @@ export class ExtensionCatalogService {
       verifiedAt: this.now().toISOString(),
       expiresAt: catalog.expiresAt,
       keyId,
-      catalog,
-      ...(previous?.icons ? { icons: previous.icons } : {})
+      catalog
     }
     await writeJsonAtomic(this.cachePath(registry.id), next)
     this.cache.set(registry.id, next)
@@ -359,29 +462,45 @@ export class ExtensionCatalogService {
       this.fetchBytes(catalogUrl.toString(), { maxBytes: EXTENSION_CATALOG_MAX_BYTES, signal }),
       this.fetchBytes(assertHttpsUrl(signatureUrl).toString(), { maxBytes: EXTENSION_SIGNATURE_MAX_BYTES, signal })
     ])
+    // The network stays outside the lock; the watermark read → verify → write is serialized per registry.
     const cached = await this.acceptCatalog(registry, catalog.bytes, signature.bytes)
+    // Outside the registry lock: icons never touch the catalog's trust state.
     await this.cacheIcons(registry.id, signal).catch(() => undefined)
     return cached
   }
 
-  /** Caches every listing icon not cached yet (bounded, safe types only); failures leave that icon out. */
+  /**
+   * Runs `fn` while no catalog of `registryIds` can be accepted or removed, so a check of their cached revocations
+   * and a commit made inside `fn` see one catalog version (the installer publishes a record here). Keep `fn` short.
+   */
+  withCatalogsSettled<T>(registryIds: readonly string[], fn: () => Promise<T>): Promise<T> {
+    const ids = [...new Set(registryIds)].sort()
+    const run = (index: number): Promise<T> => (index >= ids.length ? fn() : this.withRegistryLock(ids[index]!, () => run(index + 1)))
+    return run(0)
+  }
+
+  /**
+   * Caches every listing icon not cached yet (bounded, safe types only); failures leave that icon out. Only the icon
+   * index is written, merged under its own lock, so a slow download cannot undo a newer catalog or another icon.
+   */
   async cacheIcons(registryId: string, signal?: AbortSignal): Promise<void> {
     const cached = await this.getCached(registryId)
     if (!cached) return
-    const icons = { ...(cached.icons ?? {}) }
-    let changed = false
+    const known = await this.readIconIndex(registryId)
+    const fetched: Record<string, string> = {}
     for (const entry of cached.catalog.extensions) {
-      if (!entry.iconUrl || icons[entry.iconUrl]) continue
+      if (!entry.iconUrl || known[entry.iconUrl] || fetched[entry.iconUrl]) continue
       const file = await this.cacheIcon(entry.iconUrl, signal).catch(() => undefined)
-      if (file) {
-        icons[entry.iconUrl] = file
-        changed = true
-      }
+      if (file) fetched[entry.iconUrl] = file
     }
-    if (!changed) return
-    const next = { ...cached, icons }
-    await writeJsonAtomic(this.cachePath(registryId), next)
-    this.cache.set(registryId, next)
+    if (Object.keys(fetched).length === 0) return
+    await this.withIconLock(registryId, async () => {
+      this.iconIndexes.delete(registryId)
+      const icons = { ...(await this.readIconIndex(registryId)), ...fetched }
+      await mkdir(this.store.iconsDir, { recursive: true })
+      await writeJsonAtomic(this.iconIndexPath(registryId), { schemaVersion: 1, icons } satisfies IconIndex)
+      this.iconIndexes.set(registryId, icons)
+    })
   }
 
   /** Downloads one icon into `catalog-cache/icons/<sha256>.<ext>`; returns the file name. */
@@ -403,7 +522,8 @@ export class ExtensionCatalogService {
   async iconPath(registryId: string, extensionId: string): Promise<string | undefined> {
     const cached = await this.getCached(registryId)
     const entry = cached?.catalog.extensions.find((row) => row.id === extensionId)
-    const file = entry?.iconUrl ? cached?.icons?.[entry.iconUrl] : undefined
+    const file = entry?.iconUrl ? (await this.readIconIndex(registryId))[entry.iconUrl] : undefined
+    if (file && !/^[0-9a-f]{64}\.(png|webp|jpg|svg)$/.test(file)) return undefined
     if (!file) return undefined
     const path = join(this.store.iconsDir, file)
     return (await stat(path).catch(() => undefined))?.isFile() ? path : undefined
@@ -526,4 +646,24 @@ async function writeBytesAtomic(path: string, bytes: Uint8Array): Promise<void> 
     await handle.close()
   }
   await rename(temp, path)
+}
+
+/** Promise-chain mutex keyed by `key`: `fn` starts after every earlier holder of the key settled. */
+function chainLock<T>(locks: Map<string, Promise<unknown>>, key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = locks.get(key) ?? Promise.resolve()
+  const run = previous.catch(() => undefined).then(fn)
+  const tail = run.catch(() => undefined)
+  locks.set(key, tail)
+  void tail.then(() => {
+    if (locks.get(key) === tail) locks.delete(key)
+  })
+  return run
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host
+  } catch {
+    return 'the registry'
+  }
 }
