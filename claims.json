@@ -27,19 +27,6 @@
       "expiresAt": "2026-12-09T14:40:18.673Z"
     },
     {
-      "task": "bot-settings-stale-refusals",
-      "session": "animatrix-k-d3f2d4",
-      "machine": "animatrix-k",
-      "branch": "bot-settings-stale-refusals",
-      "paths": [
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/shared/bots/personal/methodTable.ts"
-      ],
-      "claimedAt": "2026-12-09T21:18:33.853Z",
-      "expiresAt": "2026-12-10T03:18:33.853Z"
-    },
-    {
       "task": "issue-888-regenerate-title-command",
       "session": "animatrix-k-93bf96",
       "machine": "animatrix-k",
