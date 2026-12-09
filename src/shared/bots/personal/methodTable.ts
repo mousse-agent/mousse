@@ -90,8 +90,8 @@ const chats = (required: readonly string[], optional?: readonly string[], versio
 const acts = (required: readonly string[], optional?: readonly string[]): BotMethodRemote => ({ capability: 'write', mutating: false, required, ...(optional ? { optional } : {}) })
 /**
  * The key a device's router adds to a person's answer from a Mousse window (`bots.chainHold.answer`), always `person`. The
- * bot's computer takes the answer only with it; a window never sets it itself. The same word as the routed thread rows'
- * `ROUTED_SEND_WINDOW_KEY`.
+ * bot's computer takes the answer only with it; a window never sets it itself. A phone sets it on its own calls: it
+ * carries only its person, and no agent runs on it. The same word as the routed thread rows' `ROUTED_SEND_WINDOW_KEY`.
  */
 export const BOT_PERSON_KEY = 'window'
 /** A bot's system instructions are read and edited in a Mousse window only. */
@@ -170,7 +170,9 @@ export const BOT_METHODS = {
   'bots.memory.list': { level: 'use', local: chat(['botId', 'history']), remote: reads(['botId']) },
   'bots.memory.forget': { level: 'full', local: chat(['botId', 'id']), remote: writes(['botId', 'id']) },
   // Writes a new folder into a folder of the bot's computer: from another device, one that could be a project for it.
-  'bots.memory.export': { level: 'full', local: chat(['botId', 'dir']), remote: writes(['botId', 'dir']) },
+  // Version 2: `askId`, an open memory export ask the export answers (`BotChatService.memoryExportForAsk`): claimed before
+  // anything is written, so a Not now elsewhere can't land in between, and answered Allow once the files are there.
+  'bots.memory.export': { level: 'full', local: chat(['botId', 'dir']), remote: writes(['botId', 'dir'], ['askId'], 2) },
 
   // ---------------------------------------------------------------- added after the Bot UI set (`BOTS_WORK_METHODS`)
   'bots.reminders.snooze': { level: 'use', local: chat(['botId', 'messageId', 'choice']), remote: chats(['botId', 'messageId', 'choice']) },

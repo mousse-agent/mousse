@@ -15,6 +15,13 @@ export interface BotReachPort {
   level(node: string): BotLevel
   isPhone?(node: string): boolean
   /**
+   * Whether `node` is a phone by its enrollment, not by what it says of itself: a phone the account's authority enrolled
+   * as one (`NetService.recordedNodeKind`, from the invite it issued, a Mousse ID phone's request or the owner's own
+   * statement), or a phone paired with this computer whose bot access the owner answered as a phone's
+   * (`netEngine.phoneBots.set`). A phone carries only its person, so it answers what only a person answers.
+   */
+  enrolledPhone?(node: string): boolean
+  /**
    * The level the gate here lets the device through now: its bot level, lowered where its grant lacks read (Off) or
    * write (Use), as `bridge.access.mine` answers it. Checked for the caller that last opened the device's bots feed;
    * undefined before one has, or when it can't be checked. What the feed tells the device's window; every call is

@@ -165,6 +165,8 @@ export class BridgeProfileService {
     const botReach: BotReachPort = {
       ...reach,
       isPhone: (node) => services.netEngine?.phoneBotChoice(node as NodeId) !== undefined,
+      enrolledPhone: (node) =>
+        services.netEngine?.phoneBotChoice(node as NodeId) === 'saved' || net.recordedNodeKind(node as NodeId) === 'phone',
       grant: (node) => {
         const caller = feedCallers.get(node)
         if (!caller) return undefined

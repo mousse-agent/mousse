@@ -84,6 +84,27 @@ it('only the local app window can flip a permission through the local protocol',
   await expect(domains.dispatch(routed, 'bots.permissions.set', params)).rejects.toMatchObject({ code: 'forbidden' })
 })
 
+it('only the local app window answers a let-alone ask through the local protocol; its command line is refused', async () => {
+  const botId = await created()
+  const activation = await f.bots.activate({ botId, input: 'Ask', clientRequestId: 'alone-local' })
+  const turn = await start(f, activation.id)
+  turn.prepared.authority.escalate!({ permission: { ask: 'export_memory' }, reason: 'Ask' })
+  await finish(f, turn.payload, 'completed', { text: 'Allow?' })
+  const ask = f.store.openAsks(botId)[0]!
+  f.store.run('UPDATE bot_escalations SET permission_json = ? WHERE id = ?', JSON.stringify({ ask: 'let_alone', scheduleId: 's', serverId: 'mail', tool: 'send' }), ask.id)
+  const params = { botId, askId: ask.id, answer: 'allow' }
+  for (const clientType of ['cli', 'agent', 'mcp', undefined]) {
+    const caller = { connection: { ...context.connection, clientType } } as unknown as HandlerContext
+    await expect(domains.dispatch(caller, 'bots.asks.answer', params)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(f.store.escalation(ask.id)?.status).toBe('open')
+  }
+  const routed = { connection: { ...context.connection, clientType: 'gui', bridgeCaller: { node: 'phone' } } } as unknown as HandlerContext
+  await expect(domains.dispatch(routed, 'bots.asks.answer', params)).rejects.toMatchObject({ code: 'forbidden' })
+  const gui = { connection: { ...context.connection, clientType: 'gui' } } as unknown as HandlerContext
+  await domains.dispatch(gui, 'bots.asks.answer', { ...params, answer: 'not_now' })
+  expect(f.store.escalation(ask.id)?.status).not.toBe('open')
+})
+
 describe('validation', () => {
   it('registers exactly the v2 methods', () => {
     for (const method of BOTS_PERSONAL_V2_METHODS) expect(domains.has(method)).toBe(true)

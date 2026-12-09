@@ -12,6 +12,7 @@ import { isNewBotAccess, type NewBotAccess } from '../../shared/bots/personal/de
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
 import { BotEngineError } from './activation/BotEngine'
 import type { BotChatService } from './chat/BotChatService'
+import type { HandlerContext } from '../protocol/handlers'
 import { botMemoryMethods } from './memory/methods'
 import { assertLocalCaller } from './localCallers'
 import { localBotMethod, localBotMethods } from '../../shared/bots/personal/methodTable'
@@ -345,6 +346,21 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
   }
 }
 
+/**
+ * Letting an automation call a tool without asking (a `let_alone` ask) is a person's answer: from this computer's window
+ * (or a phone, through Bridge), never from its command line, which an agent here can run.
+ */
+function assertLetAloneCaller(bots: BotChatService, p: Record<string, unknown>, connection: HandlerContext['connection']): void {
+  let kind: string | undefined
+  try {
+    kind = bots.askKind(p.botId as string, p.askId as string)
+  } catch {
+    return // An ask that is gone is refused by the answer itself.
+  }
+  if (kind === 'let_alone' && (connection?.clientType !== 'gui' || connection.bridgeCaller))
+    throw new DomainRpcError('forbidden', 'Answer this in the Mousse window.')
+}
+
 /** Bind once before server seal. The bots come from the daemon's admitted profile, never a client path. */
 export function registerPersonalBotMethods(domains: DomainHandlerRegistry, botsForProfile: (profileId: string) => BotChatService | null | undefined | Promise<BotChatService | null | undefined>): void {
   for (const method of localBotMethods('chat')) {
@@ -362,6 +378,7 @@ export function registerPersonalBotMethods(domains: DomainHandlerRegistry, botsF
           const bots = await botsForProfile(binding!.profileId)
           // The profile's bots.db could not be opened: bots are unavailable, nothing else is affected.
           if (!bots) throw new DomainRpcError('bots_unavailable', 'Bots are unavailable in this profile: their data could not be opened.')
+          if (method === 'bots.asks.answer') assertLetAloneCaller(bots, params as Record<string, unknown>, _context.connection)
           return await handle(method, params, bots)
         } catch (error) {
           if (error instanceof BotEngineError) throw new DomainRpcError(error.code, error.message, error.details)

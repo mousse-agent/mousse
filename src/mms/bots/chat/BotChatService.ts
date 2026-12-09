@@ -1311,6 +1311,12 @@ export class BotChatService {
     this.engine.chainHoldCheck(botId, holdId)
   }
 
+  /**
+   * What each memory export ask's export wrote, by ask (`bot:ask`): the folder it went to and its files. A retry into the
+   * same folder gets them, and nothing is written again; one into another folder is told the ask was answered.
+   */
+  private readonly exported = new Map<string, { dir: string; files: string[] }>()
+
   /** `bots.asks.answer` (§5.4). */
   async answer(botId: string, askId: string, answer: BotAskAnswer): Promise<{ message: BotChatMessage }> {
     this.engine.definitionOf(botId)
@@ -1328,6 +1334,7 @@ export class BotChatService {
     const escalation = this.store.escalation(askId)
     if (!escalation || escalation.botId !== botId) throw new BotEngineError('ask_not_found', 'No such ask.')
     if (escalation.status !== 'open') throw new BotEngineError('ask_answered', 'This was already answered.')
+    if (this.engine.askClaimed(askId)) throw new BotEngineError('ask_busy', 'This is being answered on another device.')
     if (escalation.mode === 'wall' && this.store.activation(escalation.activationId)?.status === 'running')
       throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
     if (isSpecialAsk(escalation.permission)) return escalation.permission.ask
@@ -1876,6 +1883,37 @@ export class BotChatService {
 
   memoryExport(botId: string, dir: string): Promise<{ files: string[] }> {
     return this.memoryFor(botId).export(botId, dir)
+  }
+
+  /** The folder and files an export already wrote for this memory export ask (`memoryExportForAsk`), if one did. */
+  exportedForAsk(botId: string, askId: string): { dir: string; files: string[] } | undefined {
+    return this.exported.get(`${botId}:${askId}`)
+  }
+
+  /**
+   * A memory export that answers its ask (`bots.memory.export` with `askId`): the open ask is claimed first, so no Not
+   * now (or second export) lands while the files are written; once they are, the ask is answered Allow. A failed write
+   * leaves the ask open. A retry after it was answered this way gets the same files, and nothing is written again.
+   */
+  async memoryExportForAsk(botId: string, askId: string, dir: string): Promise<{ files: string[] }> {
+    const key = `${botId}:${askId}`
+    const done = this.exported.get(key)
+    if (done) {
+      if (done.dir !== dir) throw new BotEngineError('ask_answered', 'This was already answered.')
+      return { files: done.files }
+    }
+    if (this.askKind(botId, askId) !== 'export_memory') throw new BotEngineError('ask_not_found', 'This ask is not a memory export.')
+    if (!this.engine.claimAsk(askId)) throw new BotEngineError('ask_busy', 'This is being answered on another device.')
+    try {
+      const { files } = await this.memoryExport(botId, dir)
+      await this.engine.answerAsk(botId, askId, 'allow', { claimed: true })
+      this.exported.set(key, { dir, files })
+      // Kept for retries only: the oldest go once there are many.
+      if (this.exported.size > 64) this.exported.delete(this.exported.keys().next().value!)
+      return { files }
+    } finally {
+      this.engine.releaseAsk(askId)
+    }
   }
 
   /** Prepares a bot on this computer for transfer to another computer (quiesce, lock, snapshot). */

@@ -23,6 +23,7 @@ import { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProfileSe
 import { accountDevices } from '../../../../src/mms/bridge/remote/botReach'
 import { NODE_KINDS_METHOD } from '../../../../src/mms/net/nodeKinds'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
+import type { RpcContext } from '../../../../src/mms/net/contracts'
 
 const cleanup: Array<() => void | Promise<void>> = []
 afterEach(async () => {
@@ -225,4 +226,51 @@ it('a refresh asked for while one is under way asks the authority once more when
   release()
   expect(await Promise.all([first, second])).toEqual([true, true])
   expect(asked).toBe(2)
+}, 120_000)
+
+it('a phone the authority enrolled answers a let-alone ask on the other computer, Allow and Not now, and the authority, a computer, is refused it', async () => {
+  const a = await account()
+  a.held.mockRestore()
+  const keeper = await a.make('Server keeper')
+  const pocket = await a.phone('pocket')
+  await vi.waitFor(() => expect(a.laptop.recordedNodeKind(pocket)).toBe('phone'), { timeout: 15_000 })
+  for (const node of [pocket, a.keeper]) await a.laptop.request('bridge.policy', { node, bots: 'full' })
+  a.services.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [pocket, a.keeper] })
+  // The ask itself is stood in for: what is checked here is who may answer it, from what this computer knows of each device.
+  const service = a.services.personalBots!.service
+  vi.spyOn(service, 'askKind').mockReturnValue('let_alone')
+  const answered = vi.spyOn(service, 'answer').mockResolvedValue({ message: { id: 'bm_1', seq: 1, author: 'bot', text: 'Allowed.', at: new Date().toISOString() } } as never)
+  const method = a.laptop.runtime().rpc.methodInfo('bots.asks.answer')!
+  const user = a.laptop.runtime().identity.self()!.user
+  const askId = 'esc_00000000-0000-4000-8000-000000000000'
+  const ask = async (node: NodeId, answer: 'allow' | 'not_now') => {
+    const context = { id: newId('rpc'), caller: { node, user }, signal: new AbortController().signal, deadlineAt: Date.now() + 60_000, progress: () => undefined } as unknown as RpcContext
+    const params = method.validate({ botId: keeper, askId, answer })
+    await method.authorize?.(params, context)
+    await method.authorizeNew?.(params, context)
+    return method.handle(params, context)
+  }
+  for (const answer of ['allow', 'not_now'] as const) {
+    await ask(pocket, answer)
+    expect(answered).toHaveBeenLastCalledWith(keeper, askId, answer)
+  }
+  await expect(ask(a.keeper, 'allow')).rejects.toMatchObject({ code: 'forbidden', details: { reason: 'answer_on_computer' } })
+  expect(answered).toHaveBeenCalledTimes(2)
+
+  // A device paired with this computer directly is a phone once the owner answered its bot access as a phone's; one
+  // that only said so in its hello, with that answer still pending, is not.
+  const paired = newId('node') as NodeId
+  const policy = a.laptop.runtime().policy
+  const real = policy.get.bind(policy)
+  vi.spyOn(policy, 'get').mockImplementation((node) => (node === paired ? { ...real(node), bots: 'full' } : real(node)))
+  a.services.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [pocket, a.keeper, paired] })
+  let choice: 'pending' | 'saved' | undefined
+  vi.spyOn(a.services.netEngine, 'phoneBotChoice').mockImplementation((node) => (node === paired ? choice : undefined))
+  choice = undefined
+  await expect(ask(paired, 'allow')).rejects.toMatchObject({ code: 'forbidden' })
+  choice = 'pending'
+  await expect(ask(paired, 'allow')).rejects.toMatchObject({ code: 'forbidden' })
+  choice = 'saved'
+  await ask(paired, 'allow')
+  expect(answered).toHaveBeenLastCalledWith(keeper, askId, 'allow')
 }, 120_000)

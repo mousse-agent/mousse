@@ -928,6 +928,8 @@ interface CommandApproval { until: number; used?: { activationId: string; at: nu
 
 export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly live = new Map<string, LiveDispatch>()
+  /** Asks a device's memory export is answering now (`claimAsk`): nothing else settles one meanwhile. Memory only. */
+  private readonly claimedAsks = new Set<string>()
   /** Work whose run database projection reads `running` (`projectWork`): each change looks at it again until it ends. */
   private readonly projectedWork = new Set<string>()
   /** Per context thread, the consult that runs or waits there last: consults there run one at a time. */
@@ -7271,10 +7273,30 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Not now records a deny; on a run's ask no new ask follows for 24 hours. A chat wall continues
    * once its last open card is answered; a run's ask needs no follow-up (the next run uses it).
    */
-  async answerAsk(botId: string, askId: string, answer: 'allow' | 'allow_once' | 'not_now'): Promise<BotChatMessage | undefined> {
+  /**
+   * Holds an open ask for the one answer a device's memory export gives it (`BotChatService.memoryExportForAsk`): until
+   * `releaseAsk`, no other answer settles it, neither an Allow or Not now from anywhere nor a message that continues the
+   * waiting chat. False when it is held already.
+   */
+  claimAsk(askId: string): boolean {
+    if (this.claimedAsks.has(askId)) return false
+    this.claimedAsks.add(askId)
+    return true
+  }
+
+  releaseAsk(askId: string): void {
+    this.claimedAsks.delete(askId)
+  }
+
+  askClaimed(askId: string): boolean {
+    return this.claimedAsks.has(askId)
+  }
+
+  async answerAsk(botId: string, askId: string, answer: 'allow' | 'allow_once' | 'not_now', options: { claimed?: true } = {}): Promise<BotChatMessage | undefined> {
     const escalation = this.store.escalation(askId)
     if (!escalation || escalation.botId !== botId) throw new BotEngineError('ask_not_found', 'No such ask.')
     if (escalation.status !== 'open') throw new BotEngineError('ask_answered', 'This was already answered.')
+    if (this.claimedAsks.has(askId) && !options.claimed) throw new BotEngineError('ask_busy', 'This is being answered on another device.')
     if (answer === 'allow_once') return this.allowCommandOnce(escalation)
     // A chat turn's asks are answered once its message (with their cards) is there.
     if (escalation.mode === 'wall' && this.store.activation(escalation.activationId)?.status === 'running')
@@ -7418,6 +7440,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   async continueChatWith(botId: string, text: string, owner?: BotOwnerTurn): Promise<boolean> {
     const walls = this.openChatWalls(botId)
     if (!walls.length) return false
+    // An ask a device's memory export is answering is not the message's to settle: the message waits its turn.
+    if (walls.some((wall) => this.claimedAsks.has(wall.id))) return false
     const activationId = walls[0]!.activationId
     // A limit answered Not now ends the walled turn: the message starts a chat of its own.
     const limit = walls.some((wall) => wall.activationId === activationId && 'budget' in wall.permission)
