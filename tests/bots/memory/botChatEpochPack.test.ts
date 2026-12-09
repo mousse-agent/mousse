@@ -3,7 +3,7 @@ import { botMessageRowText } from '../../../src/shared/bots/personal/botMessages
 import { estimateTokens } from '../../../src/shared/bots/personal/memory'
 import { createBotMemoryAdmin } from '../../../src/mms/bots/memory/admin'
 import { createBotJournal } from '../../../src/mms/bots/memory/capture'
-import { BOT_EPOCH_PROTOCOL_LINE, BOT_MEMORY_PROTOCOL, CHAT_EPOCH_KEY, createBotContextProvider, SITUATION_UPDATE_HEADING, type BotSituation } from '../../../src/mms/bots/memory/contextPack'
+import { BOT_EPOCH_PROTOCOL_LINE, BOT_MEMORY_PROTOCOL, CHAT_EPOCH_KEY, createBotContextProvider, IN_FLIGHT_ROWS_LINE, SITUATION_UPDATE_HEADING, type BotSituation } from '../../../src/mms/bots/memory/contextPack'
 import { BOT_CHAT_DIGEST_LEAD, BOT_CHAT_FOLD_TAIL_TOKENS, chatEpochEnd, contextBudget, type BotChatDigestState, type BotChatEpoch, type BotContextBudget, type BotChatEpochEnd, type BotChatEpochVerdict } from '../../../src/mms/bots/memory/contextBudget'
 import type { BotTurnUsageRow } from '../../../src/mms/bots/store/BotStore'
 import { contextCompactionPoint, settingCompactionPoint } from '../../../src/shared/settings'
@@ -379,5 +379,44 @@ describe('when the epoch ends (chatEpochEnd)', () => {
     expect(contextBudget({ contextWindow: 200_000, context: { compactionEnabled: false, compactionTokens: 120_000 } }).foldAt).toBe(contextCompactionPoint(200_000))
     expect(contextBudget({ contextWindow: 200_000 }).foldAt).toBe(contextCompactionPoint(200_000))
     expect(contextBudget({}).foldAt).toBe(Infinity)
+  })
+})
+
+describe('a message another chat turn is answering stays out of the pack until that turn ends', () => {
+  // The owner's turn and a notice turn run side by side (`ChatSide`). A wake-up that started while the owner's turn ran
+  // read the owner's message as unanswered and acted on it too: two replies, two messages to another bot, two threads.
+  it('a notice turn that starts while the owner turn runs does not see its message, and reads it once that turn ended', async () => {
+    const answering = new Set<string>()
+    const { fx, packs, settle } = setup(undefined, { answeredElsewhere: (_botId, readerId, row) => row.activationId !== null && row.activationId !== readerId && answering.has(row.activationId) })
+    const notice = (activationId: string) => packs.chatContext({ botId: 'ada', activationId, start: true, side: 'notices', selection: SEL, keep: () => undefined })
+    fx.message({ botId: 'ada', id: 'o1', author: 'owner', text: 'Ask Kuenji to copy the files and stop.', activationId: 'a1' })
+    answering.add('a1')
+    fx.message({ botId: 'ada', id: 'w1', author: 'bot', kind: 'notice', text: 'Your background command ended.', activationId: 'n1' })
+    const base = await notice('n1')
+    expect(base.fresh).toBe(true)
+    expect(base.text).not.toContain('Ask Kuenji')
+    expect(base.text).toContain(IN_FLIGHT_ROWS_LINE)
+    await settle('n1')
+    // The owner's turn ends with its reply: the next notice turn reads both.
+    fx.message({ botId: 'ada', id: 'b1', author: 'bot', text: 'I told Kuenji to copy the files and stop.', activationId: 'a1' })
+    answering.delete('a1')
+    fx.message({ botId: 'ada', id: 'w2', author: 'bot', kind: 'notice', text: 'Kuenji answered.', activationId: 'n2' })
+    const update = await notice('n2')
+    expect(update.fresh).toBe(false)
+    expect(update.text).toContain('Ask Kuenji to copy the files and stop.')
+    expect(update.text).toContain('I told Kuenji to copy the files and stop.')
+    expect(update.text).not.toContain(IN_FLIGHT_ROWS_LINE)
+    await settle('n2')
+    fx.message({ botId: 'ada', id: 'w3', author: 'bot', kind: 'notice', text: 'Another wake-up.', activationId: 'n3' })
+    expect((await notice('n3')).text).not.toContain('Ask Kuenji')
+  })
+
+  it('the whole pack (no epochs) leaves it out too', () => {
+    const { fx, packs } = setup(undefined, { answeredElsewhere: (_botId, _readerId, row) => row.activationId === 'a1' })
+    fx.message({ botId: 'ada', id: 'o1', author: 'owner', text: 'Start the fix thread.', activationId: 'a1' })
+    fx.message({ botId: 'ada', id: 'w1', author: 'bot', kind: 'notice', text: 'Mouskey wrote.', activationId: 'n1' })
+    const text = packs.chatPackNow({ botId: 'ada', activationId: 'n1' })
+    expect(text).not.toContain('Start the fix thread.')
+    expect(text).toContain(IN_FLIGHT_ROWS_LINE)
   })
 })

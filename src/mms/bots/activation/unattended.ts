@@ -1,5 +1,6 @@
+import { botMessageKeyOfRow } from '../../../shared/bots/personal/botMessages'
 import { THREAD_MESSAGE_KEY_PREFIX } from '../../../shared/bots/personal/jobs'
-import type { BotActivationRow } from '../store/BotStore'
+import type { BotActivationRow, BotStore } from '../store/BotStore'
 
 /**
  * The chat turns no person started and no person waits on: a wake-up (`wake:`), a thread's notice (`job:`) or message
@@ -47,4 +48,33 @@ export function hiddenChatActivity(row: Pick<BotActivationRow, 'lane' | 'idempot
 /** A notice that starts before the others that wait: a thread the bot started waits on it. */
 export function fastNotice(row: Pick<BotActivationRow, 'trigger'>): boolean {
   return row.trigger.kind === 'manual' && row.trigger.fast === true
+}
+
+/** How long a chat turn's reply waits for the executor's final message before it posts without it (`BotEngine`). */
+export const CHAT_REPLY_WAIT_MS = 5_000
+
+/**
+ * Whether a chat row is another chat turn's to answer, as chat turn `readerId` reads its pack. The row's turn is its
+ * `activationId`, or for another bot's message (whose chat row carries none, `botMessageRowId`) the turn it started. That
+ * turn answers it while it is queued or running, and when it ended done while its reply still waits for its final
+ * message (`CHAT_REPLY_WAIT_MS`), unless `readerId` took it in itself (a notice its batch merged). One parked on a wall
+ * or a question shows as before, so its question stays in view. The owner's side and the notices' side run side by side
+ * (`ChatSide`): without this, a notice turn that starts while the owner's turn runs reads the owner's message as
+ * unanswered and acts on it too, and the other way round.
+ */
+export function chatRowAnsweredElsewhere(store: Pick<BotStore, 'activation' | 'activationByKey' | 'dispatch' | 'lastMainDispatch' | 'message' | 'now'>, readerId: string, row: { activationId?: string | null; sourceKey: string }): boolean {
+  const key = row.activationId ? undefined : botMessageKeyOfRow(row.sourceKey.startsWith('bm:') ? row.sourceKey.slice(3) : '')
+  const id = row.activationId ?? (key ? store.activationByKey(key)?.id : undefined)
+  if (!id || id === readerId) return false
+  const turn = store.activation(id)
+  if (!turn || turn.lane !== 'chat' || !stillAnswering(store, turn)) return false
+  return !(store.dispatch(readerId, 1)?.prompt.merged ?? []).includes(id)
+}
+
+function stillAnswering(store: Pick<BotStore, 'lastMainDispatch' | 'message' | 'now'>, turn: BotActivationRow): boolean {
+  if (turn.status === 'queued' || turn.status === 'running') return true
+  if (turn.status !== 'done' || !turn.endedAt) return false
+  // Its reply (`bm_<id>_d<n>`) may post after it ended, once the executor's final message comes.
+  const main = store.lastMainDispatch(turn.id)
+  return main !== undefined && !store.message(`bm_${turn.id}_d${main.n}`) && Date.parse(store.now()) - Date.parse(turn.endedAt) < CHAT_REPLY_WAIT_MS
 }

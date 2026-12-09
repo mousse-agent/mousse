@@ -1160,6 +1160,8 @@ export class MmsProfileServices {
       // Memory (WP6) on `bots.db`, right after its migration: the journal, the packs and the owner's memory operations.
       const { memory, journal, pack } = createProfileBotMemory({
         memory: { db: store.db, log: (message, error) => console.warn(message, error instanceof Error ? error.message : error ?? '') },
+        // The owner's turns and notice turns run side by side: neither reads what the other still answers.
+        activations: store,
         journal: {
           asksFirstEnabled: () => botAsksFirst(this.settings.get()),
           readThread: (threadId) => this.threads.loadThreadData(threadId),
