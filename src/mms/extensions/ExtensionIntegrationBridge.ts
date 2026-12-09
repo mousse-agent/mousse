@@ -1,0 +1,267 @@
+/**
+ * Projects installed extensions into the profile's integrations (design §5): skills from `blobs/<sha256>/` with ids
+ * `ext:<extensionId>:<skillId>`, MCP servers `ext:<extensionId>:<serverId>` launched only through the restricted
+ * extension transport, and the connection rules (thread policy, project overrides, thread mutes) that decide where an
+ * extension is on.
+ *
+ * Bot connections are not stored or decided here: `BotManifest.extensions` in `BotStore` owns them (Mousse Extensions
+ * Rule 7). `isEnabledFor` asks the bot checker (`setBotExtensionChecker`) for a bot, and answers `false` without one.
+ */
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import {
+  extensionQualifiedSkillId,
+  networkPermissionHost,
+  resolveCommandForTarget
+} from '../../shared/extensions/manifest'
+import type { ExtensionMcpServerContribution, ExtensionsChangedEventData, InstalledExtensionRecord } from '../../shared/extensions/types'
+import type { McpServerConfig, SkillDescriptor } from '../../shared/integrations'
+import type { ExtensionMcpLaunch, ExtensionMcpLaunchResolver, ExtensionMcpServerConfig } from '../integrations/mcp/extensionTransport'
+import type { ExtensionMcpServerProvider } from '../integrations/mcp/McpRegistry'
+import type { ExtensionSkillProvider } from '../integrations/skills/SkillsRegistry'
+import { sha256Bytes } from '../integrations/revision'
+import { splitSkillMarkdown } from '../integrations/skills/yamlFrontmatter'
+import type { ExtensionStateStore, ProjectOverrides, ThreadMutes } from './ExtensionStateStore'
+import { isRecordRunning } from './ExtensionInstallerService'
+import { declaredSecretSlots } from './extensionSecrets'
+
+const EXTENSION_ROOT_PREFIX = '${extensionRoot}/'
+
+export interface ExtensionConnectionSubject {
+  projectId?: string
+  threadId?: string
+  /** Bot chats: decided by `BotManifest.extensions` (Slice 3), never by MMS extension state. */
+  botId?: string
+}
+
+export interface ExtensionIntegrationBridgeOptions {
+  store: ExtensionStateStore
+  /** The installer's fence: only the active generation of an extension may serve. */
+  isGenerationActive: (extensionId: string, generation: number) => boolean
+  platform?: string
+  arch?: string
+  /** Maps a project folder to its stable project id (for project overrides). */
+  resolveProjectId?: (projectPath: string) => string | undefined
+  /** Reads an `ext.<id>.<slot>` secret from the profile store only. */
+  readSecret?: (name: string) => string | undefined
+  invalidateSkills?: () => void
+  closeMcpConnections?: (extensionIds: string[]) => Promise<void>
+  emitChanged?: (data: ExtensionsChangedEventData) => void
+}
+
+/** Whether `extensionId` is connected to `botId` and switched on now (`BotStore.botExtensionConnected`). */
+export type BotExtensionChecker = (botId: string, extensionId: string) => boolean
+
+/**
+ * Whether an extension is on for a thread or project under its policy, project overrides and thread mutes; for a bot
+ * (its own chat, or a thread it launched, `ownBotOf`) only through `botConnected`, never the thread defaults.
+ */
+export function isExtensionEnabledFor(
+  record: InstalledExtensionRecord,
+  subject: ExtensionConnectionSubject,
+  connections: { overrides: ProjectOverrides; mutes: ThreadMutes },
+  botConnected?: BotExtensionChecker
+): boolean {
+  if (!isRecordRunning(record)) return false
+  if (subject.botId) {
+    try {
+      return botConnected?.(subject.botId, record.extensionId) === true
+    } catch {
+      return false
+    }
+  }
+  if (subject.threadId && connections.mutes[subject.threadId]?.includes(record.extensionId)) return false
+  const override = subject.projectId ? connections.overrides[subject.projectId]?.[record.extensionId] : undefined
+  if (override) return override.enabled
+  return record.threadPolicy === 'all'
+}
+
+export class ExtensionIntegrationBridge implements ExtensionSkillProvider, ExtensionMcpServerProvider, ExtensionMcpLaunchResolver {
+  private readonly store: ExtensionStateStore
+  private readonly options: ExtensionIntegrationBridgeOptions
+  private readonly runtimeTarget: string
+  private botChecker?: BotExtensionChecker
+
+  constructor(options: ExtensionIntegrationBridgeOptions) {
+    this.store = options.store
+    this.options = options
+    this.runtimeTarget = `${options.platform ?? process.platform}-${options.arch ?? process.arch}`
+  }
+
+  /**
+   * Who answers whether an extension is connected to a bot (`BotStore`, the one owner of bot connections). Without
+   * one, no bot is connected to anything (fail closed).
+   */
+  setBotExtensionChecker(checker: BotExtensionChecker | undefined): void {
+    this.botChecker = checker
+  }
+
+  /** Active records only: running status and the installer's current generation. */
+  private activeRecords(): InstalledExtensionRecord[] {
+    return this.store.listInstalled().filter((record) => isRecordRunning(record) && this.options.isGenerationActive(record.extensionId, record.generation))
+  }
+
+  private activeRecord(extensionId: string, generation?: number): InstalledExtensionRecord | undefined {
+    const record = this.store.getInstalled(extensionId)
+    if (!record || !isRecordRunning(record) || !this.options.isGenerationActive(extensionId, record.generation)) return undefined
+    if (generation !== undefined && record.generation !== generation) return undefined
+    return record
+  }
+
+  async isEnabledFor(extensionId: string, subject: ExtensionConnectionSubject): Promise<boolean> {
+    const record = this.activeRecord(extensionId)
+    if (!record) return false
+    // A bot's connection is read live from its owner (no MMS extension state): checked even before state is read.
+    if (subject.botId) return isExtensionEnabledFor(record, subject, { overrides: {}, mutes: {} }, this.botChecker)
+    return isExtensionEnabledFor(record, subject, await this.store.readConnections(), this.botChecker)
+  }
+
+  /** Records visible for a discovery scope (profile-wide or one project); thread mutes apply at turn time. */
+  private async visibleRecords(projectPath: string | undefined): Promise<InstalledExtensionRecord[]> {
+    const connections = await this.store.readConnections()
+    const projectId = projectPath ? this.options.resolveProjectId?.(projectPath) : undefined
+    return this.activeRecords().filter((record) => isExtensionEnabledFor(record, { projectId }, connections))
+  }
+
+  // -------------------------------------------------------------------------------------------------------------------
+  // Skills
+  // -------------------------------------------------------------------------------------------------------------------
+
+  async listSkills(options: { projectPath?: string }): Promise<SkillDescriptor[]> {
+    const skills: SkillDescriptor[] = []
+    for (const record of await this.visibleRecords(options.projectPath)) {
+      const root = this.store.blobDir(record.sha256)
+      for (const contribution of record.manifest.contributes?.skills ?? []) {
+        const rootPath = join(root, ...contribution.path.replace(/\/+$/, '').split('/'))
+        const skillPath = join(rootPath, 'SKILL.md')
+        const bytes = await readFile(skillPath).catch(() => undefined)
+        if (!bytes) continue
+        const parsed = splitSkillMarkdown(bytes.toString('utf8'))
+        const name = typeof parsed.attributes.name === 'string' ? parsed.attributes.name : contribution.id
+        const description = typeof parsed.attributes.description === 'string' ? parsed.attributes.description : ''
+        const id = extensionQualifiedSkillId(record.extensionId, contribution.id)
+        skills.push({
+          id,
+          name,
+          description,
+          rootPath,
+          skillPath,
+          scope: 'global',
+          source: 'extension',
+          installationId: id,
+          revision: `${record.generation}:${record.sha256}`,
+          contentHash: sha256Bytes(bytes),
+          metadata: { extensionId: record.extensionId, extensionName: record.manifest.name, generation: record.generation, sha256: record.sha256 },
+          ...(parsed.error ? { diagnostics: [{ level: 'warning' as const, message: parsed.error, source: 'extension', path: skillPath }] } : {})
+        })
+      }
+    }
+    return skills
+  }
+
+  async assertSkillReadable(skill: SkillDescriptor): Promise<void> {
+    const meta = skill.metadata ?? {}
+    const extensionId = typeof meta.extensionId === 'string' ? meta.extensionId : undefined
+    const generation = typeof meta.generation === 'number' ? meta.generation : undefined
+    const record = extensionId ? this.activeRecord(extensionId, generation) : undefined
+    if (!record || record.sha256 !== meta.sha256) throw new Error(`Skill installation is no longer available: ${skill.id}`)
+    if (!skill.skillPath.startsWith(this.store.blobDir(record.sha256))) throw new Error(`Skill installation is no longer available: ${skill.id}`)
+  }
+
+  // -------------------------------------------------------------------------------------------------------------------
+  // MCP servers
+  // -------------------------------------------------------------------------------------------------------------------
+
+  async listMcpServers(options: { projectPath?: string }): Promise<McpServerConfig[]> {
+    const servers: ExtensionMcpServerConfig[] = []
+    for (const record of await this.visibleRecords(options.projectPath)) {
+      for (const server of record.manifest.contributes?.mcpServers ?? []) {
+        const id = `ext:${record.extensionId}:${server.id}`
+        const launch = this.launchFor(record, server)
+        servers.push({
+          id,
+          name: server.name ?? `${record.manifest.name}: ${server.id}`,
+          source: 'extension',
+          scope: 'global',
+          transport: server.transport,
+          status: launch ? 'configured' : 'failed',
+          enabled: true,
+          installationId: id,
+          configRevision: sha256Bytes(`${record.generation}:${record.sha256}:${server.id}`),
+          authMode: 'static',
+          ...(launch ? {} : { diagnostics: [{ level: 'error' as const, message: `No command for ${this.runtimeTarget}.`, source: 'extension' }] }),
+          extensionId: record.extensionId,
+          extensionName: record.manifest.name,
+          extensionRoot: this.store.blobDir(record.sha256),
+          allowedSecretSlots: secretSlots(record),
+          allowedConnectHosts: allowedHosts(record),
+          extensionGeneration: record.generation
+        })
+      }
+    }
+    return servers
+  }
+
+  /** The launch MMS trusts: rebuilt from the active installed record, never from the config passed in. */
+  resolveLaunch(server: McpServerConfig): ExtensionMcpLaunch | undefined {
+    const match = /^ext:([^:]+):([^:]+)$/.exec(server.installationId ?? server.id)
+    if (!match) return undefined
+    const [, extensionId, serverId] = match
+    const generation = (server as Partial<ExtensionMcpServerConfig>).extensionGeneration
+    const record = this.activeRecord(extensionId!, generation)
+    const contribution = record?.manifest.contributes?.mcpServers?.find((item) => item.id === serverId)
+    return record && contribution ? this.launchFor(record, contribution) : undefined
+  }
+
+  private launchFor(record: InstalledExtensionRecord, server: ExtensionMcpServerContribution): ExtensionMcpLaunch | undefined {
+    const extensionRoot = this.store.blobDir(record.sha256)
+    const base = {
+      extensionId: record.extensionId,
+      generation: record.generation,
+      extensionRoot,
+      declaredSecretSlots: secretSlots(record),
+      allowedHosts: allowedHosts(record),
+      resolveSecret: (name: string) => (name.startsWith(`ext.${record.extensionId}.`) ? this.options.readSecret?.(name) : undefined)
+    }
+    if (server.transport !== 'stdio') return { ...base, transport: server.transport, url: server.url, headers: server.headers }
+    const target = record.target === 'universal' ? this.runtimeTarget : record.target
+    const command =
+      resolveCommandForTarget(server.command, target as InstalledExtensionRecord['target']) ?? resolveCommandForTarget(server.command, 'universal')
+    if (!command?.startsWith(EXTENSION_ROOT_PREFIX)) return undefined
+    return {
+      ...base,
+      transport: 'stdio',
+      command: join(extensionRoot, ...command.slice(EXTENSION_ROOT_PREFIX.length).split('/')),
+      args: (server.args ?? []).map((arg) => arg.split('${extensionRoot}').join(extensionRoot)),
+      env: server.env
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------------------------------
+  // Lifecycle hooks for the installer
+  // -------------------------------------------------------------------------------------------------------------------
+
+  /** Stops the extension's MCP processes and connections and waits for them to exit. */
+  async teardown(extensionId: string): Promise<void> {
+    await this.options.closeMcpConnections?.([extensionId])
+  }
+
+  /** Refreshes skills, MCP discovery (and through it the relay catalog) and tells clients. */
+  async reconcile(reason: ExtensionsChangedEventData['reason'], extensionIds: string[]): Promise<void> {
+    this.options.invalidateSkills?.()
+    await this.options.closeMcpConnections?.(extensionIds)
+    this.options.emitChanged?.({ extensionIds, reason })
+  }
+}
+
+function secretSlots(record: InstalledExtensionRecord): string[] {
+  return declaredSecretSlots(record)
+}
+
+function allowedHosts(record: InstalledExtensionRecord): string[] {
+  // The approved authority, not the manifest: a host the user never approved is never reachable.
+  return record.approvedAuthority.permissions.flatMap((permission) => {
+    const host = networkPermissionHost(permission)
+    return host ? [host] : []
+  })
+}

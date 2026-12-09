@@ -1,5 +1,6 @@
 import { canonicalJson, sha256Bytes } from '../revision'
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
+import * as z from 'zod/v4'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import type { OwnedWorkEntry } from '../../execution/OwnedWorkBarrier'
 import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -46,6 +47,15 @@ import {
   observePromise
 } from './mcpOwnedWork'
 import { OwnedStdioClientTransport } from './ownedStdioTransport'
+import {
+  assertCommandInsidePackage,
+  assertExtensionRemoteUrlAllowed,
+  buildExtensionChildEnv,
+  createExtensionFetch,
+  ExtensionTransportError,
+  resolveExtensionServerEnv,
+  type ExtensionMcpLaunchResolver
+} from './extensionTransport'
 import { logWarn } from '../../log/diag'
 
 const START_TIMEOUT_MS = 12_000
@@ -69,9 +79,14 @@ export interface InjectedMcpClient {
     nextCursor?: string
   }>
   callTool(
-    args: { name: string; arguments?: Record<string, unknown> },
+    args: { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> },
     options?: { signal?: AbortSignal; timeout?: number }
   ): Promise<unknown>
+  /**
+   * `notifications/mousse/panelEvent` from the server (only wired for `source: 'extension'` servers). Absent: the
+   * client cannot receive them.
+   */
+  onExtensionPanelEvent?(listener: (params: unknown) => void): void
   /** MCP `ping`: whether the server still answers (after a call timed out). Absent: it is taken as stuck. */
   ping?(options?: { signal?: AbortSignal; timeout?: number }): Promise<unknown>
   onToolsChanged?(listener: () => Promise<void>): void
@@ -106,7 +121,67 @@ export interface McpCallOptions {
   signIn?: false
   /** Internal held-call certainty: distinguish failure before transport dispatch. */
   trackDispatch?: true
+  /**
+   * The caller's panel session, sent to a `source: 'extension'` server as `_meta["mousse/session"]` (never to any
+   * other server). Absent: the extension session resolver may supply one for the actor.
+   */
+  extensionSession?: ExtensionMcpSession
 }
+
+/** The method an extension MCP server pushes live panel events with. */
+export const EXTENSION_PANEL_EVENT_METHOD = 'notifications/mousse/panelEvent'
+/** The `_meta` key of the caller's panel session on an extension server's `tools/call`. */
+export const EXTENSION_SESSION_META_KEY = 'mousse/session'
+
+/** Server-derived caller context an extension server receives on every call (design §5.1). */
+export interface ExtensionMcpSession {
+  extensionId: string
+  sessionKey: string
+  ownerKind: 'thread' | 'bot'
+  ownerId: string
+  workspaceRoot?: string
+}
+
+/** Who a call is for, as the session resolver reads it. */
+export interface ExtensionSessionLookup {
+  extensionId: string
+  actor: IntegrationActor
+  projectPath?: string
+}
+
+/** The extension id of a `source: 'extension'` server, or undefined for any other server. */
+export function extensionIdOfServer(server: Pick<McpServerConfig, 'source' | 'id' | 'installationId'>): string | undefined {
+  if (server.source !== 'extension') return undefined
+  const fromConfig = (server as { extensionId?: unknown }).extensionId
+  if (typeof fromConfig === 'string' && fromConfig) return fromConfig
+  return /^ext:([^:]+):[^:]+$/.exec(server.installationId ?? server.id)?.[1]
+}
+
+/**
+ * The `tools/call` params for a server: `_meta["mousse/session"]` only for an extension server and only with a session
+ * of that same extension. The session is copied field by field, so nothing else rides along.
+ */
+export function withExtensionSessionMeta(
+  server: Pick<McpServerConfig, 'source' | 'id' | 'installationId'>,
+  call: { name: string; arguments?: Record<string, unknown> },
+  session: ExtensionMcpSession | undefined
+): { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> } {
+  const extensionId = extensionIdOfServer(server)
+  if (!extensionId || !session || session.extensionId !== extensionId) return call
+  const meta: ExtensionMcpSession = {
+    extensionId: session.extensionId,
+    sessionKey: session.sessionKey,
+    ownerKind: session.ownerKind,
+    ownerId: session.ownerId,
+    ...(session.workspaceRoot ? { workspaceRoot: session.workspaceRoot } : {})
+  }
+  return { ...call, _meta: { [EXTENSION_SESSION_META_KEY]: meta } }
+}
+
+const PanelEventNotificationSchema = z.object({
+  method: z.literal(EXTENSION_PANEL_EVENT_METHOD),
+  params: z.record(z.string(), z.unknown()).optional()
+})
 
 /** One enabled server's tools (`getEnabledToolsByServer`). */
 export interface McpServerTools {
@@ -128,6 +203,10 @@ export interface McpManagerDependencies {
   now?: () => number
   /** How long the ping after a timed-out stdio call may take (default 5 s). */
   pingTimeoutMs?: number
+  /** Launch data of `source: 'extension'` servers (`ExtensionIntegrationBridge`); without it they never start. */
+  extensionLaunch?: ExtensionMcpLaunchResolver
+  /** Receives `notifications/mousse/panelEvent` from extension servers, with the extension id of the connection. */
+  onExtensionPanelEvent?: (extensionId: string, params: unknown) => void
 }
 
 interface ConnectedServer {
@@ -158,6 +237,9 @@ export class McpManager {
   private drain: Promise<void> | null = null
   private drainFinished = false
   private readonly discoveryListeners = new Set<() => void>()
+  private extensionLaunch?: ExtensionMcpLaunchResolver
+  private extensionPanelEvent?: (extensionId: string, params: unknown) => void
+  private extensionSessionResolver?: (lookup: ExtensionSessionLookup) => ExtensionMcpSession | undefined
 
   constructor(
     private registry: McpRegistry,
@@ -170,6 +252,63 @@ export class McpManager {
     this.context = deps.context ?? createLegacySingleProfileContext()
     this.clientFactory = deps.clientFactory
     this.pingTimeoutMs = deps.pingTimeoutMs ?? PING_TIMEOUT_MS
+    this.extensionLaunch = deps.extensionLaunch
+    this.extensionPanelEvent = deps.onExtensionPanelEvent
+  }
+
+  /** Wires where extension servers' live panel events go (`ExtensionPanelSessionService.pushPanelEvent`). */
+  setExtensionPanelEventHandler(handler: ((extensionId: string, params: unknown) => void) | undefined): void {
+    this.extensionPanelEvent = handler
+  }
+
+  /** Wires how an agent's call to an extension server finds its caller's panel session (`_meta["mousse/session"]`). */
+  setExtensionSessionResolver(resolver: ((lookup: ExtensionSessionLookup) => ExtensionMcpSession | undefined) | undefined): void {
+    this.extensionSessionResolver = resolver
+  }
+
+  /**
+   * Routes a panel event from one connection: only while it is still the live connection of an extension server, and
+   * always under that server's own extension id (never one the payload names).
+   */
+  private routeExtensionPanelEvent(connection: ConnectedServer, params: unknown): void {
+    const extensionId = extensionIdOfServer(connection.config)
+    if (!extensionId || connection.closing || this.connections.get(connection.key) !== connection) return
+    try {
+      this.extensionPanelEvent?.(extensionId, params)
+    } catch (error) {
+      logWarn('McpManager', `panel event from ${extensionId} refused: ${formatError(error)}`)
+    }
+  }
+
+  /** Listens for panel events on an extension server's connection. */
+  private listenForPanelEvents(connection: ConnectedServer): void {
+    if (connection.config.source !== 'extension') return
+    connection.client.onExtensionPanelEvent?.((params) => this.routeExtensionPanelEvent(connection, params))
+  }
+
+  /** Wires the extension launch resolver once the extension services exist (they are built after this manager). */
+  setExtensionLaunchResolver(resolver: ExtensionMcpLaunchResolver | undefined): void {
+    this.extensionLaunch = resolver
+  }
+
+  /**
+   * Closes every connection (and waits out every connect in progress) of the given extensions' servers, so their stdio
+   * processes have exited before an update, disable or uninstall continues. An empty list closes every extension's.
+   */
+  async closeExtensionConnections(extensionIds: readonly string[]): Promise<void> {
+    const matches = (config: McpServerConfig): boolean => {
+      if (config.source !== 'extension') return false
+      if (extensionIds.length === 0) return true
+      const id = mcpInstallationId(config)
+      return extensionIds.some((extensionId) => id.startsWith(`ext:${extensionId}:`))
+    }
+    await Promise.all([...this.connecting.values()].map((pending) => pending.catch(() => undefined)))
+    const targets = [...this.connections.values()].filter((connection) => matches(connection.config))
+    try {
+      await Promise.all(targets.map((connection) => this.closeConnected(connection)))
+    } finally {
+      this.invalidateDiscoveryCache()
+    }
   }
 
   beginShutdown(): void {
@@ -592,8 +731,12 @@ export class McpManager {
         signal,
         (callSignal) => {
           onDispatch?.()
+          const extensionId = extensionIdOfServer(server)
+          const session = extensionId
+            ? options?.extensionSession ?? this.extensionSessionResolver?.({ extensionId, actor, ...(projectPath ? { projectPath } : {}) })
+            : undefined
           return connection.client.callTool(
-            { name: descriptor.toolName, arguments: args },
+            withExtensionSessionMeta(server, { name: descriptor.toolName, arguments: args }, session),
             { signal: callSignal, timeout: timeoutMs }
           )
         }
@@ -1087,6 +1230,7 @@ export class McpManager {
           signal
         )
         const connection: ConnectedServer = { client, config: server, stderr: [], key, ownedStdio: false, inFlight: 0 }
+        this.listenForPanelEvents(connection)
         // An injected client has no `onclose`: closing it, by anyone, drops the connection.
         const close = client.close.bind(client)
         client.close = async () => {
@@ -1108,7 +1252,8 @@ export class McpManager {
       }
     }
 
-    const authMode = inferMcpAuthMode(server)
+    // Extension servers never sign in through Mousse's OAuth flow: their headers are their only credentials.
+    const authMode = server.source === 'extension' ? 'static' : inferMcpAuthMode(server)
     if (authMode === 'oauth') {
       await this.prepareOAuthProvider(server)
     }
@@ -1137,6 +1282,10 @@ export class McpManager {
 
     const wrapped: InjectedMcpClient = {
       onToolsChanged: listener => { client.setNotificationHandler(ToolListChangedNotificationSchema, listener) },
+      // Only an extension server's client listens for panel events (`listenForPanelEvents`).
+      onExtensionPanelEvent: listener => {
+        client.setNotificationHandler(PanelEventNotificationSchema, (notification) => listener(notification.params))
+      },
       listTools: async (options) => {
         const result = await requestWithSignal(
           client,
@@ -1166,6 +1315,7 @@ export class McpManager {
       inFlight: 0
     }
     client.onclose = () => this.evictClosed(connection)
+    this.listenForPanelEvents(connection)
     return connection
   }
 
@@ -1205,6 +1355,7 @@ export class McpManager {
     // `signal` is the connection's lifetime (`connectWithBackoff`): every request on it ends with that, never with the
     // call that opened it. A request's own signal (its timeout, a stop) reaches the SDK request, which cancels it.
     const abort = signal
+    if (server.source === 'extension') return this.createExtensionTransport(server, stderrLines, abort)
     if (server.transport === 'stdio') {
       if (!server.command) {
         throw new Error(`MCP server ${server.name} is missing a command.`)
@@ -1254,6 +1405,51 @@ export class McpManager {
       : new StreamableHTTPClientTransport(new URL(server.url), transportOptions)
   }
 
+  /**
+   * The restricted transport of an extension server (`extensionTransport.ts`): launch data comes from the active
+   * installed record, values expand only `${extensionRoot}` and declared `${secret:<slot>}`, the child starts from a
+   * minimal environment, and remote URLs (and redirects) must be HTTPS to a declared host.
+   */
+  private createExtensionTransport(server: McpServerConfig, stderrLines: string[], abort: AbortSignal): Transport {
+    const launch = this.extensionLaunch?.resolveLaunch(server)
+    if (!launch) throw new ExtensionTransportError('extension_inactive', `The extension behind ${server.name} is not active.`)
+    const ctx = {
+      extensionId: launch.extensionId,
+      extensionRoot: launch.extensionRoot,
+      declaredSecretSlots: launch.declaredSecretSlots,
+      // Only the launch's own store reader: the general adapter falls back to the daemon's environment.
+      resolveSecret: (name: string) => launch.resolveSecret?.(name)
+    }
+    if (launch.transport === 'stdio') {
+      if (!launch.command) throw new Error(`MCP server ${server.name} is missing a command.`)
+      const command = assertCommandInsidePackage(launch.command, launch.extensionRoot)
+      const { env } = buildExtensionChildEnv(launch.env, ctx)
+      const transport = new OwnedStdioClientTransport({
+        command,
+        args: launch.args ?? [],
+        env,
+        exactEnv: true,
+        cwd: launch.extensionRoot,
+        signal: abort
+      })
+      transport.stderr.on('data', (chunk) => {
+        stderrLines.push(redactSensitiveText(String(chunk).slice(0, 4_000)))
+        if (stderrLines.length > 20) stderrLines.shift()
+      })
+      return transport
+    }
+    if (!launch.url) throw new Error(`MCP server ${server.name} is missing a URL.`)
+    const url = assertExtensionRemoteUrlAllowed(launch.url, launch.allowedHosts)
+    const { env: headers } = resolveExtensionServerEnv(launch.headers, ctx)
+    const guarded = createExtensionFetch(launch.allowedHosts)
+    const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) =>
+      guarded(input, { ...init, signal: combineSignals([init?.signal ?? undefined, abort]) })) as typeof fetch
+    const transportOptions = { requestInit: { headers: pruneEmptyHeaders(headers), signal: abort }, fetch: fetchFn }
+    return launch.transport === 'sse'
+      ? new SSEClientTransport(url, transportOptions)
+      : new StreamableHTTPClientTransport(url, transportOptions)
+  }
+
   private async resolveServer(serverId: string, projectPath?: string): Promise<McpServerConfig | undefined> {
     const snapshot = await this.owned.run('mcp-discover', () =>
       this.registry.discover({ projectPath, redactSecrets: false })
@@ -1300,7 +1496,7 @@ async function requestWithSignal(
     return client.listTools((params ?? {}) as { cursor?: string }, requestOptions)
   }
   return client.callTool(
-    params as { name: string; arguments?: Record<string, unknown> },
+    params as { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> },
     undefined,
     requestOptions
   )
