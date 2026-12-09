@@ -27,6 +27,21 @@
       "expiresAt": "2026-12-09T14:40:18.673Z"
     },
     {
+      "task": "browser-passkey-capabilities",
+      "session": "animatrix-k-23c005",
+      "machine": "animatrix-k",
+      "branch": "browser-passkey-capabilities",
+      "paths": [
+        "src/main/index.ts",
+        "src/preload/browserGuest.ts",
+        "src/shared/browser/passkeyCapabilities.ts",
+        "electron.vite.config.ts",
+        "src/main/browser/browserPolicy.ts"
+      ],
+      "claimedAt": "2026-12-09T19:52:22.576Z",
+      "expiresAt": "2026-12-09T21:52:22.576Z"
+    },
+    {
       "task": "feat/mousse-extensions",
       "session": "agibook-45e2c3",
       "machine": "agibook",
