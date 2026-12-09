@@ -725,8 +725,9 @@ export class RemoteLaunchedThreads {
   }
 
   /**
-   * `thread_stop`: a marked `orchestrator.abort` there. That computer stops the run only when an agent of this
-   * computer started it; a thread a person took over is left as it is, and the answer says so.
+   * `thread_stop`: a marked `orchestrator.abort` there. A Stop that names the run stops it whoever started it on a
+   * thread that computer lets this one's agents change; one that names none (a launcher's Stop), or one on any other
+   * thread, stops it only when an agent of this computer started it. A run left running is said so in the answer.
    */
   async interrupt(target: RemoteTarget, runId: string | undefined, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'stopped' | 'left'; runId?: string; left?: string } | RemoteUncertain> {
     // An agent may always stop work it launched, even after the user turned agents on that computer off; any other

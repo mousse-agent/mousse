@@ -2219,8 +2219,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     return json({ threadId, intent: 'note', attention, ...decided, inboxId: row.inboxId, replayed, ...(chainNote ? { chainNote } : {}) })
   }
   /**
-   * `thread_stop` of a run of a thread this thread launched on another computer. That computer stops it only when an
-   * agent of this computer started it, and leaves a thread a person took over.
+   * `thread_stop` of a run of a thread on another computer. That computer stops it whoever started it on a thread it
+   * lets this computer's agents change; on any other thread only when an agent of this computer started it (and a
+   * computer before this rule only then, wherever the thread is).
    */
   const interruptOnComputer = (threadId: string, args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> => onComputer(async () => {
     const runId = requiredId(args, 'runId')
@@ -2229,9 +2230,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (result.status === 'uncertain') return json({ ok: false, status: 'uncertain', threadId: target.threadId, computer: target.computer, message: result.message })
     if (result.status === 'left') {
       if (result.left === 'not_started_by_this_computer')
-        throw new McpToolError('mousse_scope_denied', target.record
-          ? `Run ${runId} on ${target.computer} was not started by an agent of this computer (a person there has taken the thread over), so it was left running. Only a person there stops it.`
-          : `Run ${runId} on ${target.computer} was not started by an agent of this computer, so it was left running: an agent here stops only runs this computer's agents started there. Only a person there stops it.`, { conflict: 'not_started_by_this_computer' })
+        throw new McpToolError('mousse_scope_denied', `Run ${runId} on ${target.computer} was not started by an agent of this computer, and ${target.computer} lets this computer's agents stop only such runs on that thread (the person there chose which threads this computer's agents may change, or Mousse there is older), so it was left running. Only a person there stops it.`, { conflict: 'not_started_by_this_computer' })
       throw new McpToolError('mousse_conflict', `Run ${runId} is not the thread's active (or paused) run on ${target.computer}; nothing was stopped. Read the thread again.`, { conflict: 'run_not_active', expectedRunId: runId })
     }
     return json({ threadId: target.threadId, computer: target.computer, runId: result.runId ?? runId, stopped: true })
@@ -3070,7 +3069,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     {
       // Was `thread_interrupt`, which still calls it (`MOUSSE_TOOL_ALIASES`).
       name: 'thread_stop',
-      description: 'Stop a run of another thread: the run you name, which must still be the thread\'s active (or paused) run, and the subagents below it, as a Stop in the app does. Queued messages a person sent stay, held: nothing runs them by itself after the Stop. A personal bot\'s Stop does not hold the messages that bot queued there: they run after the stopped turn, and the rest then goes on after them. The result lists under held the queued messages the Stop left waiting (count, ids, first words); they wait until a person sends them or the thread runs a turn again. Name the run you read; if it has ended or another run started, nothing is stopped and you are told which run is active. A paused run is ended too. ' + REMOTE_REACH + ' There it stops only a run an agent of this computer started (yours, or one a message from an agent here started): a run a person there started is left running, whatever that computer lets this one\'s agents change, and only a person there stops it. ' + SUBAGENT_CANCEL,
+      description: 'Stop a run of another thread: the run you name, which must still be the thread\'s active (or paused) run, and the subagents below it, as a Stop in the app does. Queued messages a person sent stay, held: nothing runs them by itself after the Stop. A personal bot\'s Stop does not hold the messages that bot queued there: they run after the stopped turn, and the rest then goes on after them. The result lists under held the queued messages the Stop left waiting (count, ids, first words); they wait until a person sends them or the thread runs a turn again. Name the run you read; if it has ended or another run started, nothing is stopped and you are told which run is active. A paused run is ended too. ' + REMOTE_REACH + ' There it stops the run whoever started it on a thread that computer lets this one\'s agents change; on any other thread there it stops only a run an agent of this computer started (yours, or one a message from an agent here started), and a person\'s run is left to a person there. ' + SUBAGENT_CANCEL,
       inputSchema: {
         type: 'object',
         properties: {

@@ -388,7 +388,7 @@ The field carries `runId` too, and is honoured only for that run. A click that m
 - A second click with a new `clientRequestId` finds the generation consumed, or the field already set with another `requestId` for the same generation (it is then a no-op `applied`).
 - A second click with the same id replays the receipt.
 
-**Who may Send now:** a person who may steer the thread: a window on this computer, or one on another of the user's computers (a routed call with the `chat` capability), through `orchestrator.steerNow`. The handler refuses any other caller (`forbidden`). Agents may not: `thread_steer` has no `now`, so an agent never ends another thread's command. There is no CLI command in this design (scope, §8), and phones do not have it: a phone steers or stops only its own runs, which never hold. Windows on another computer hear the outcome as the `steer.now` event on their private stream.
+**Who may Send now:** a person who may steer the thread: a window on this computer, or one on another of the user's computers (a routed call with the `chat` capability), through `orchestrator.steerNow`. The handler refuses any other caller (`forbidden`). Agents may not: `thread_steer` has no `now`, so an agent never ends another thread's command. There is no CLI command in this design (scope, §8), and phones do not have it: a phone steers only its own runs, which never hold. Windows on another computer hear the outcome as the `steer.now` event on their private stream.
 
 ### 2.10 UI
 

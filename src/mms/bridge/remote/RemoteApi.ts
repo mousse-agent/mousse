@@ -50,10 +50,8 @@ export interface RemoteBackendPort {
   ): Promise<unknown>
   /** A device may need Reach to add input to a running turn. */
   steerRefusal?(threadId: string, caller: NodeId): string | undefined
-  /** A remote Stop also stops the thread and every subagent below it (the run's own signal ends only the turn it carries). */
+  /** A remote Stop stops the thread and every subagent below it, whoever runs its turn (the run's own signal ends only the turn it carries). */
   stop?(threadId: string): Promise<unknown>
-  /** Whether the thread has a turn running that is not a remote run (the desktop's, the CLI's, a channel's, a schedule's). */
-  isActive?(threadId: string): boolean
 }
 
 /** Messages in a phone's page of older messages when it does not say. */
@@ -288,31 +286,31 @@ export class RemoteApi {
         this.runs.delete(context.id)
       }
     }
-    if (method === 'orchestrator.abort' || method === 'orchestrator.steer') {
+    if (method === 'orchestrator.abort') {
+      const threadId = params.threadId as string
       const run = this.runs.get(params.run as RpcId)
-      if (!run) {
-        // No remote run to end: a Stop of the thread still ends its subagents and other work (an idle parent's).
-        if (method !== 'orchestrator.abort' || typeof params.threadId !== 'string') return { ok: false }
-        // Another caller's remote run on this thread is not this caller's to end, whatever run id it names.
-        if ([...this.runs.values()].some((other) => other.threadId === params.threadId && (other.caller !== context.caller.node || other.user !== context.caller.user)))
-          throw new NetError('forbidden')
-        // A turn someone else is running (the desktop user's, a CLI, channel or schedule) is not a remote caller's to end.
-        if (this.backend.isActive?.(params.threadId)) return { ok: false }
-        const stopped = (await this.backend.stop?.(params.threadId)) as { ok?: boolean } | undefined
-        return { ok: stopped?.ok === true }
-      }
+      // A run id names one run of one thread.
+      if (run && run.threadId !== threadId) throw new NetError('forbidden')
+      // A paired device's Stop is the window's Stop (`stopThread`): it ends the thread's turn whoever runs it (this
+      // device, another one, the desktop user, a CLI, channel or schedule), and every subagent and other work below it,
+      // an idle parent's too. The device still needs the chat capability, and the thread must be this profile's
+      // (`backend.stop`).
+      const own = run !== undefined && run.caller === context.caller.node && run.user === context.caller.user
+      // The caller's own remote turn ends with its signal.
+      if (own) run.abort.abort()
+      const stopped = (await this.backend.stop?.(threadId)) as { ok?: boolean } | undefined
+      return { ok: own || stopped?.ok === true }
+    }
+    if (method === 'orchestrator.steer') {
+      const run = this.runs.get(params.run as RpcId)
+      if (!run) return { ok: false }
+      // Input reaches only the caller's own remote run.
       if (
         run.threadId !== params.threadId ||
         run.caller !== context.caller.node ||
         run.user !== context.caller.user
       )
         throw new NetError('forbidden')
-      if (method === 'orchestrator.abort') {
-        run.abort.abort()
-        // The remote turn ends with its signal; the subagents the thread started end with the Stop.
-        await this.backend.stop?.(run.threadId)
-        return { ok: true }
-      }
       if (run.abort.signal.aborted) return { ok: false }
       const refusal = this.backend.steerRefusal?.(run.threadId, context.caller.node)
       if (refusal) return { ok: false, error: refusal }

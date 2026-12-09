@@ -433,7 +433,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     expect((await tool('thread_steer', { threadId: id, runId: run, text: 'Faster.' })).refusal).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded' } })
   }, 120_000)
 
-  it('stops a run an agent here started there, and leaves the run of a person who took the thread over', async () => {
+  it('stops a run there whoever started it while it may change the thread, and outside that reach only a run an agent here started', async () => {
     standInForTurns()
     const { tool, launch } = await launcher()
     const agentWork = await launch('Build it.')
@@ -443,10 +443,25 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     expect(stopped.body).toMatchObject({ threadId: agentWork.id, runId: agentWork.runId, stopped: true })
     await vi.waitFor(() => expect(isTerminal(agentWork.runId!)).toBe(true))
 
+    // A person there took the next thread over: it is still one an agent here started, so the agent's Stop ends their run.
     const taken = await launch()
     const person = await personRun(taken.far)
-    expect((await tool('thread_interrupt', { threadId: taken.id, runId: person })).refusal).toMatchObject({ code: 'mousse_scope_denied', message: expect.stringContaining('person'), refused: { retry: 'never' } })
-    expect(t.owner.runEngine.getRun(person)!.status).toBe('running')
+    const ended = await tool('thread_interrupt', { threadId: taken.id, runId: person })
+    expect(ended.isError, JSON.stringify(ended.body)).toBeUndefined()
+    expect(ended.body).toMatchObject({ threadId: taken.id, runId: person, stopped: true })
+    await vi.waitFor(() => expect(isTerminal(person)).toBe(true))
+
+    // Once the person there turns this computer's agents off, a person's run is left running, and the agent's own work
+    // still stops.
+    const kept = await launch()
+    const theirs = await personRun(kept.far)
+    const own = await launch('Build more.')
+    running(own.runId!)
+    policy.set(t.callerNode, { maxPermissionMode: 'accept_edits', agentReach: 'none' })
+    expect((await tool('thread_interrupt', { threadId: kept.id, runId: theirs })).refusal).toMatchObject({ code: 'mousse_scope_denied', details: { conflict: 'not_started_by_this_computer' }, refused: { retry: 'never' } })
+    expect(t.owner.runEngine.getRun(theirs)!.status).toBe('running')
+    expect((await tool('thread_interrupt', { threadId: own.id, runId: own.runId })).body).toMatchObject({ stopped: true })
+    await vi.waitFor(() => expect(isTerminal(own.runId!)).toBe(true))
   }, 120_000)
 
   it('a person\'s Stop of the launcher stops the work it started there, also when the link was down at the time', async () => {
@@ -764,7 +779,7 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     expect(turns).toHaveLength(0)
   }, 120_000)
 
-  it('with reach "all threads", the message arrives as the agent\'s; its Stop ends that run and leaves a person\'s', async () => {
+  it('with reach "all threads", the message arrives as the agent\'s; its Stop ends that run, and a person\'s too', async () => {
     standInForTurns()
     policy.set(t.callerNode, { maxPermissionMode: 'accept_edits', agentReach: 'all' })
     const { thread, runId: launcherRun, tool } = await launcher()
@@ -781,8 +796,8 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     await vi.waitFor(() => expect(isTerminal(sent.body.runId)).toBe(true))
 
     const person = await personRun(theirs.id)
-    expect((await tool('thread_interrupt', { threadId: t.qualified(theirs.id), runId: person })).refusal).toMatchObject({ code: 'mousse_scope_denied', details: { conflict: 'not_started_by_this_computer' } })
-    expect(t.owner.runEngine.getRun(person)!.status).toBe('running')
+    expect((await tool('thread_interrupt', { threadId: t.qualified(theirs.id), runId: person })).body).toMatchObject({ stopped: true })
+    await vi.waitFor(() => expect(isTerminal(person)).toBe(true))
   }, 120_000)
 
   it('with reach "nothing", no send or steer changes anything there', async () => {
