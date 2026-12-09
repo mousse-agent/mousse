@@ -75,7 +75,10 @@ export function readStoredQuickActions(profileId: string): QuickAction[] | null 
     if (!raw) return null
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return null
-    return parsed.map(sanitizeQuickAction).filter((action): action is QuickAction => action !== null)
+    const actions = parsed.map(sanitizeQuickAction).filter((action): action is QuickAction => action !== null)
+    // Only broken entries: this window read that as the built-in actions, as it does no list.
+    if (!actions.length && parsed.length) return null
+    return actions
   } catch {
     return null
   }

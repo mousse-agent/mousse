@@ -63,8 +63,8 @@ export function validateQuickAction(input: {
 export const QUICK_ACTIONS_MAX = 600
 
 /**
- * The actions for every project a profile starts with, built in: what this computer's service holds until a window
- * moves its own list there, or a person changes it.
+ * The actions for every project that come with Mousse. This computer's service does not store them: each shows unless
+ * the profile changed or removed it.
  */
 export function builtInQuickActions(timestamp: string): QuickAction[] {
   return [
@@ -100,13 +100,14 @@ export interface QuickActionsSnapshot {
 
 /**
  * A change to a profile's actions for every project (`quickActions.change`). `adopt` hands the service the list a
- * window kept in its own storage before the service kept it, merged in once per profile. A list too long for one
- * request goes in parts: each merges its new actions, and the one with `last` (the default) closes the merge.
+ * window kept in its own storage before the service kept it, merged in by id; `removed` names the built-in actions that
+ * list lacks (removed there). A merge only adds, so a list too long for one request goes in parts, and one sent again
+ * adds nothing twice.
  */
 export type QuickActionChange =
   | { op: 'save' | 'edit'; action: QuickAction }
   | { op: 'remove'; id: string }
-  | { op: 'adopt'; actions: QuickAction[]; last?: boolean }
+  | { op: 'adopt'; actions: QuickAction[]; removed?: string[] }
 
 /** What `quickActions.list` answers: the actions a thread's (or a project's) side card shows on this computer. */
 export interface SideCardQuickActions {

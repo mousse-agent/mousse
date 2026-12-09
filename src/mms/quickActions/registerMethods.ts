@@ -22,7 +22,7 @@ function profileOf(p: Record<string, unknown>): void {
 export function quickActionChangeOf(value: unknown): QuickActionChange {
   const p = domainObject(value ?? {}, ['profileId', 'change'])
   profileOf(p)
-  const change = domainObject(p.change ?? {}, ['op', 'action', 'id', 'actions', 'last'])
+  const change = domainObject(p.change ?? {}, ['op', 'action', 'id', 'actions', 'removed'])
   switch (change.op) {
     case 'save':
     case 'edit':
@@ -33,8 +33,10 @@ export function quickActionChangeOf(value: unknown): QuickActionChange {
       return { op: 'remove', id: change.id }
     case 'adopt':
       if (!Array.isArray(change.actions) || change.actions.length > 10_000) throw new DomainRpcError('invalid_params', 'change.actions is the window\'s list')
-      if (change.last !== undefined && typeof change.last !== 'boolean') throw new DomainRpcError('invalid_params', 'change.last says whether this is the list\'s last part')
-      return { op: 'adopt', actions: change.actions as QuickAction[], ...(change.last === false ? { last: false } : {}) }
+      if (change.removed !== undefined && (!Array.isArray(change.removed) || change.removed.length > 100 ||
+          change.removed.some((id) => typeof id !== 'string' || !id || id.length > 256)))
+        throw new DomainRpcError('invalid_params', 'change.removed names the built-in actions the window\'s list lacks')
+      return { op: 'adopt', actions: change.actions as QuickAction[], ...(change.removed ? { removed: change.removed as string[] } : {}) }
     default:
       throw new DomainRpcError('invalid_params', 'change.op is save, edit, remove or adopt')
   }
@@ -75,8 +77,8 @@ export function registerQuickActionMethods(domains: DomainHandlerRegistry, proje
       fromWindow(context)
       const { snapshot, changed } = (await projectsFor(binding!.profileId)).quickActions.change(change)
       if (changed) context.emitEvent?.(QUICK_ACTIONS_UPDATED_EVENT, { version: snapshot.version })
-      // `changed` tells a window whether its own list was taken (`adopt`): only then may it let go of its copy.
-      return { ...snapshot, changed }
+      // Answered once applied: for `adopt`, the window's list is merged in, so the window may let go of its copy.
+      return snapshot
     }
   })
 }

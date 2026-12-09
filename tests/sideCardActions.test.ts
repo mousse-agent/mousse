@@ -67,7 +67,7 @@ function fakeService() {
     if (method === 'quickActions.change') {
       const { snapshot, changed } = store.change(params.change as QuickActionChange)
       if (changed) tell(snapshot.version)
-      return { ...snapshot, changed }
+      return snapshot
     }
     return { ok: true }
   })
@@ -239,14 +239,28 @@ describe('moving a window’s own actions into the service', () => {
     expect(service.request.mock.calls.filter(([method, params]) => method === 'quickActions.change' && (params as { change: { op: string } }).change.op === 'adopt')).toHaveLength(1)
   })
 
-  it('merges this window’s list in after an agent’s action came first, then lets go of its copy', async () => {
+  it('merges this window’s list in after an agent’s action came first, with its change to the built-in action', async () => {
     const service = fakeService()
     service.storeOf('alice').change({ op: 'save', action: action('agent-1', 'From the agent') })
-    saveQuickActions([action('qa-lint', 'Lint'), action('qa-old', 'Old project entry', { projectId: 'p1' })], 'alice')
+    saveQuickActions([
+      action('built-in-commit-push', 'Commit', { kind: 'send-current', isBuiltIn: true }),
+      action('qa-lint', 'Lint'),
+      action('qa-old', 'Old project entry', { projectId: 'p1' })
+    ], 'alice')
     const store = await loaded()
-    expect(store.actions.map((entry) => entry.label)).toEqual(['Commit and push', 'From the agent', 'Lint'])
+    expect(store.actions.map((entry) => entry.label)).toEqual(['Commit', 'From the agent', 'Lint'])
     expect(stored('alice')?.map((entry) => entry.id)).toEqual(['qa-old'])
     expect(quickActionsMoved('alice')).toBe(true)
+  })
+
+  it('keeps the built-in action removed when this window had removed it, also after an agent’s action came first', async () => {
+    const service = fakeService()
+    service.storeOf('alice').change({ op: 'save', action: action('agent-1', 'From the agent') })
+    // This window's list began with the built-in action; without it, it was removed here.
+    saveQuickActions([action('qa-lint', 'Lint')], 'alice')
+    const store = await loaded()
+    expect(store.actions.map((entry) => entry.label)).toEqual(['From the agent', 'Lint'])
+    expect(service.storeOf('alice').snapshot().actions.map((entry) => entry.id)).toEqual(['agent-1', 'qa-lint'])
   })
 
   it('hands over a list too long for one request in parts, each within the limit, keeping every action', async () => {
@@ -257,25 +271,38 @@ describe('moving a window’s own actions into the service', () => {
     const adopts = service.request.mock.calls.filter(([method, params]) => method === 'quickActions.change' && (params as { change: { op: string } }).change.op === 'adopt')
     expect(adopts.length).toBeGreaterThan(1)
     for (const [, params] of adopts) expect(new TextEncoder().encode(JSON.stringify(params)).length).toBeLessThan(512 * 1024)
-    expect(adopts.map(([, params]) => (params as { change: { last?: boolean } }).change.last)).toEqual([...Array(adopts.length - 1).fill(false), undefined])
+    // The built-in action this list lacks goes once, with the first part.
+    expect(adopts.map(([, params]) => (params as { change: { removed?: string[] } }).change.removed)).toEqual([['built-in-commit-push'], ...Array(adopts.length - 1).fill(undefined)])
     expect(store.actions.map((entry) => entry.id)).toEqual(long.map((entry) => entry.id))
     expect(stored('alice')).toEqual([])
   })
 
-  it('never puts this window’s older list over one the service already has, from another window', async () => {
+  it('sends its whole list again after a move stopped partway, even once another window merged its own, adding nothing twice', async () => {
     const service = fakeService()
-    // Another window handed its list over first, and it changed since.
-    service.storeOf('alice').change({ op: 'adopt', actions: [action('qa-a', 'From the first window')] })
-    service.storeOf('alice').change({ op: 'save', action: action('qa-b', 'Added there later') })
-    saveQuickActions([action('qa-stale', 'This window’s older list')], 'alice')
-    const store = await loaded()
-    expect(store.actions.map((entry) => entry.label)).toEqual(['From the first window', 'Added there later'])
-    expect(service.storeOf('alice').snapshot().actions.map((entry) => entry.id)).toEqual(['qa-a', 'qa-b'])
-    // Not taken, so this window's copy stays where it was, unused.
-    expect(stored('alice')?.map((entry) => entry.id)).toEqual(['qa-stale'])
-    expect(quickActionsMoved('alice')).toBe(true)
+    // The first entry has no id in storage: it gets one, kept for every try.
+    const long = [{ ...action('', 'No id'), id: '' }, ...Array.from({ length: 100 }, (_, index) => action(`qa-${index}`, `Action ${index}`, { payload: 'x'.repeat(4000) }))]
+    saveQuickActions([action('built-in-commit-push', 'Commit and push', { kind: 'send-current', isBuiltIn: true }), ...long], 'alice')
+    const request = service.request.getMockImplementation()!
+    let adopts = 0
+    service.request.mockImplementation(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === 'quickActions.change' && (params.change as { op: string }).op === 'adopt' && ++adopts === 2)
+        throw Object.assign(new Error('The connection to the service closed'), { code: 'connection_closed' })
+      return request(method, params)
+    })
     await loaded()
-    expect(store.actions.map((entry) => entry.label)).toEqual(['From the first window', 'Added there later'])
+    // Stopped after the first part: the copy stays, and the move is not done.
+    expect(quickActionsMoved('alice')).toBe(false)
+    expect(stored('alice')).toHaveLength(long.length + 1)
+    // Another window merges its own list meanwhile.
+    service.changeElsewhere('alice', { op: 'adopt', actions: [action('qa-other', 'From the other window')] })
+    const store = await loaded()
+    expect(quickActionsMoved('alice')).toBe(true)
+    expect(stored('alice')).toEqual([])
+    const labelsThere = service.storeOf('alice').snapshot().actions.map((entry) => entry.label)
+    expect(labelsThere.filter((label) => label === 'No id')).toHaveLength(1)
+    expect(labelsThere).toContain('From the other window')
+    expect(labelsThere).toHaveLength(long.length + 2)
+    expect(store.actions).toHaveLength(long.length + 2)
   })
 
   it('never moves one profile’s list into another the window’s connection moved to first, nor lets go of it', async () => {
@@ -308,6 +335,13 @@ describe('moving a window’s own actions into the service', () => {
     // A list the service can never take is not sent again, and stays here.
     expect(quickActionsMoved('alice')).toBe(true)
     expect(stored('alice')?.map((entry) => entry.id)).toEqual(['qa-lint'])
+  })
+
+  it('takes a stored list of only broken entries for the built-in actions, as this window did, removing nothing', async () => {
+    const service = fakeService()
+    storage.set(profilePreferenceKey('alice', 'quickActions.v1'), JSON.stringify([{ label: '', kind: 'bash', payload: 'x' }]))
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
+    expect(service.request.mock.calls.map(([method]) => method)).not.toContain('quickActions.change')
   })
 
   it('hands nothing over when the window kept no list, and shows the service’s', async () => {
@@ -643,7 +677,7 @@ describe('actions section rendering', () => {
 
   it('shows only the add row when the list is empty', async () => {
     const service = fakeService()
-    service.storeOf('alice').change({ op: 'adopt', actions: [] })
+    service.storeOf('alice').change({ op: 'remove', id: 'built-in-commit-push' })
     await loaded()
     seedRender('alice')
     const html = render()

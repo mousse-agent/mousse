@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
 import {
+  builtInQuickActions,
   combineQuickActions,
   readProjectQuickAction,
   readQuickAction,
@@ -73,9 +74,8 @@ interface QuickActionsState {
   /** Load the active profile's list when it is not the one already held. */
   syncProfile: () => void
   /**
-   * Read the active profile's actions for every project from the service again (it said they changed, say). The first
-   * time for a profile, this window hands the service the list it kept in its own storage, which the service takes
-   * only if no window has handed one over yet.
+   * Read the active profile's actions for every project from the service again (it said they changed, say). Until it
+   * has, this window first hands the service the list it kept in its own storage, merged in by id.
    */
   refresh: () => Promise<void>
   /**
@@ -115,10 +115,10 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
   type Request = NonNullable<ReturnType<typeof requestOf>>
   const moves = new Map<string, Promise<void>>()
   /**
-   * Hands the service this window's own list for a profile, once (see `refresh`): the service merges in its new actions,
-   * once per profile. The window lets go of its copy only once the service says it merged it for that same profile; a
-   * list the service declines (another window's was merged in already) stays here, unused. Never throws: a move that
-   * failed is tried again on the next read.
+   * Hands the service this window's own list for a profile, once (see `refresh`): the service merges it in by id, never
+   * over an action it keeps or one removed there. The window lets go of its copy only once the service has merged all of
+   * it for that same profile; a move that stopped partway is sent again whole on the next read, adding nothing twice.
+   * Never throws.
    */
   const moveOwn = (profileId: string, request: Request): Promise<void> => {
     if (quickActionsMoved(profileId)) return Promise.resolve()
@@ -130,22 +130,27 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
         markQuickActionsMoved(profileId)
         return
       }
+      // Kept as read, so an entry stored without an id has the same one on every try.
+      saveQuickActions(stored, profileId)
+      const own = stored.filter((action) => !action.projectId)
+      // This window's list began with the built-in actions: one it lacks was removed here.
+      const removed = builtInQuickActions('').map((action) => action.id).filter((id) => !own.some((action) => action.id === id))
       try {
-        // In parts that each fit well inside a request; the last one closes the merge.
-        const parts = adoptionParts(stored.filter((action) => !action.projectId))
-        let answer: (QuickActionsSnapshot & { changed?: boolean }) | undefined
-        for (const [index, part] of parts.entries()) {
-          answer = await request<QuickActionsSnapshot & { changed?: boolean }>('quickActions.change', {
+        // In parts that each fit well inside a request.
+        let answer: QuickActionsSnapshot | undefined
+        for (const [index, part] of adoptionParts(own).entries()) {
+          answer = await request<QuickActionsSnapshot>('quickActions.change', {
             profileId,
-            change: { op: 'adopt', actions: part, ...(index < parts.length - 1 ? { last: false } : {}) }
+            change: { op: 'adopt', actions: part, ...(index === 0 && removed.length ? { removed } : {}) }
           })
         }
-        acceptOwn(profileId, answer)
-        // From now on this window keeps only its older entries made for a project, until each is moved there.
-        if (answer?.changed === true) saveQuickActions(stored.filter((action) => action.projectId), profileId)
+        // Marked before the copy goes, so another window sharing this storage never takes the emptied list for one
+        // that removed the built-in actions. From now on this window keeps only its older entries made for a project.
         markQuickActionsMoved(profileId)
+        saveQuickActions(stored.filter((action) => action.projectId), profileId)
+        acceptOwn(profileId, answer)
       } catch (error) {
-        // A list the service can never take (too large for one request, or a newer Mousse's list there) stays here,
+        // A list the service can never take (too large for a request, or a newer Mousse's list there) stays here,
         // unused; anything else is tried again.
         const code = (error as { code?: unknown } | null)?.code
         if (code === 'platform_params_too_large' || code === 'read_only') markQuickActionsMoved(profileId)

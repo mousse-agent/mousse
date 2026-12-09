@@ -13,34 +13,33 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 /** The layout of `quick-actions.json` this Mousse writes. */
 export const QUICK_ACTIONS_SCHEMA_VERSION = 1
 
-interface Kept {
-  /** Whether the profile has a list here (the file exists); until it has, it shows the built-in actions. */
-  stored: boolean
-  /** Whether a window's own list was merged in (`adopt`): after that, no window's list is taken again. */
-  windowsMerged: boolean
-  /** The ids removed here before a window's list was merged in: that merge never brings them back. */
-  removed: string[]
-  version: number
-  actions: QuickAction[]
-}
+/** The most removed ids kept, newest last: far more than anyone removes, so a removed action never comes back. */
+export const REMOVED_KEPT = 100_000
 
-/** The most removed ids kept for the merge, newest last. */
-const REMOVED_KEPT = 1000
+/** The built-in actions as this Mousse has them, shown unless a profile changed or removed them. */
+const BUILT_IN_LIST = builtInQuickActions(new Date(0).toISOString())
+const BUILT_IN_IDS = new Set(BUILT_IN_LIST.map((action) => action.id))
+const BUILT_INS = BUILT_IN_LIST.map(marked)
+
+interface Kept {
+  version: number
+  /** The profile's own actions, and its changed copies of built-in ones, in the order they came. */
+  actions: QuickAction[]
+  /** Every id removed here, built-in ones among them: never shown again, and never brought back by a window's list. */
+  removed: string[]
+}
 
 /**
  * A profile's quick actions for every project, the built-in ones among them, kept by this computer's service in the
- * profile's `quick-actions.json` (`{ schemaVersion, version, windowsMerged, removed, actions }`). Windows read and change them here,
+ * profile's `quick-actions.json` (`{ schemaVersion, version, removed, actions }`). Windows read and change them here,
  * and other devices read them with the projects' actions (`ProjectManager.sideCardQuickActions`).
  *
- * Until the file exists the profile has the built-in actions. Windows kept these actions in their own storage before:
- * the first window of this version hands its list over (`adopt`), merged in once per profile. Into a profile with no
- * list here it is taken as it is (the window's copy of the built-in actions, perhaps changed or removed, among it).
- * Into one with a list here (an agent's action, an edit or a removal came first) only its actions with new ids are
- * added: it never changes an action kept here, and never brings back one removed here. Every action handed over is
- * kept, beyond the limit too (which holds for adding one). A list too long for one request comes in parts: as each only
- * adds new ids, they merge as they come, and the last closes the merge; one a window stopped sending halfway is
- * finished by the next window's, with nothing twice. A file from a newer Mousse (a higher schema version) is read but
- * not changed.
+ * The built-in actions are not stored: each shows, first, unless the profile keeps a changed copy of it or removed it.
+ * Windows kept these actions in their own storage before: each window hands its own list over once (`adopt`), and it
+ * is merged by id. An action whose id is kept or removed here is left as it is here; a built-in one the window's list
+ * lacks was removed there, and is removed here too unless the profile changed it; every other action is added, beyond
+ * the limit too (which holds for adding one). As a merge only adds, a list sent again, or in parts, adds nothing twice.
+ * A file from a newer Mousse (a higher schema version) is read but not changed.
  */
 export class ProfileQuickActions {
   private kept: Kept
@@ -51,70 +50,66 @@ export class ProfileQuickActions {
   }
 
   snapshot(): QuickActionsSnapshot {
-    return { version: this.kept.version, actions: this.kept.actions.map((action) => ({ ...action })) }
+    return { version: this.kept.version, actions: this.shown().map((action) => ({ ...action })) }
   }
 
-  /**
-   * Applies a change; `changed` is false when it changed nothing. For an `adopt`, `changed` says the window's list was
-   * merged in now: only then may the window let go of its copy.
-   */
+  /** Applies a change; `changed` is false when it changed nothing. */
   change(change: QuickActionChange): { snapshot: QuickActionsSnapshot; changed: boolean } {
     if (this.readOnly) throw new DomainRpcError('read_only', 'These quick actions were saved by a newer Mousse. Update Mousse to change them.')
     const next = this.apply(change)
     if (!next) return { snapshot: this.snapshot(), changed: false }
-    const kept: Kept = { stored: true, windowsMerged: next.windowsMerged, removed: next.removed, version: this.kept.version + 1, actions: next.actions }
-    atomicWriteJsonSync(this.path, {
-      schemaVersion: QUICK_ACTIONS_SCHEMA_VERSION,
-      version: kept.version,
-      windowsMerged: kept.windowsMerged,
-      removed: kept.removed,
-      actions: kept.actions
-    })
+    const kept: Kept = { version: this.kept.version + 1, ...next }
+    atomicWriteJsonSync(this.path, { schemaVersion: QUICK_ACTIONS_SCHEMA_VERSION, version: kept.version, removed: kept.removed, actions: kept.actions })
     this.kept = kept
     return { snapshot: this.snapshot(), changed: true }
   }
 
-  private apply(change: QuickActionChange): Pick<Kept, 'windowsMerged' | 'removed' | 'actions'> | undefined {
-    const { windowsMerged, removed } = this.kept
-    const current = this.kept.actions
-    const keep = (actions: QuickAction[]) => ({ windowsMerged, removed, actions })
+  /** The list as shown: the built-in actions not removed (a changed copy in place of one), then the profile's own. */
+  private shown(): QuickAction[] {
+    const { actions, removed } = this.kept
+    const gone = new Set(removed)
+    const own = new Map(actions.map((action) => [action.id, action]))
+    return [
+      ...BUILT_INS.filter((action) => !gone.has(action.id)).map((action) => own.get(action.id) ?? action),
+      ...actions.filter((action) => !BUILT_IN_IDS.has(action.id))
+    ]
+  }
+
+  private apply(change: QuickActionChange): Omit<Kept, 'version'> | undefined {
+    const { actions, removed } = this.kept
     if (change.op === 'adopt') {
-      if (windowsMerged) return undefined
-      const handed = readActions(change.actions).filter((action) => !action.projectId)
-      // A window's list replaces the built-in actions a profile with no list here shows. Into a list kept here it adds
-      // only new ids: never over an action kept here, never one removed here. Nothing handed over is dropped.
-      const base = this.kept.stored ? current : []
-      const known = new Set([...base.map((action) => action.id), ...removed])
-      const added = handed.filter((action) => !known.has(action.id))
-      const last = change.last !== false
-      if (!last && !added.length) return undefined
-      return { windowsMerged: last, removed: last ? [] : removed, actions: [...base, ...added] }
+      const known = new Set([...actions.map((action) => action.id), ...removed])
+      const added = readActions(change.actions).filter((action) => !action.projectId && !known.has(action.id) && !sameAsBuiltIn(action))
+      const gone = [...new Set(change.removed ?? [])].filter((id) => BUILT_IN_IDS.has(id) && !known.has(id))
+      if (!added.length && !gone.length) return undefined
+      return { removed: [...removed, ...gone].slice(-REMOVED_KEPT), actions: [...actions, ...added.map(marked)] }
     }
+    const shown = this.shown()
     if (change.op === 'remove') {
-      if (!current.some((action) => action.id === change.id)) return undefined
-      // Until a window's list was merged in, a removal is kept so that merge does not bring the action back.
+      if (!shown.some((action) => action.id === change.id)) return undefined
       return {
-        windowsMerged,
-        removed: windowsMerged ? removed : [...removed.filter((id) => id !== change.id), change.id].slice(-REMOVED_KEPT),
-        actions: current.filter((action) => action.id !== change.id)
+        removed: [...removed.filter((id) => id !== change.id), change.id].slice(-REMOVED_KEPT),
+        actions: actions.filter((action) => action.id !== change.id)
       }
     }
-    const action = readQuickAction(change.action)
-    if (!action) throw new DomainRpcError('invalid_params', 'This quick action breaks a rule: check its name, kind and content.')
-    if (action.projectId) throw new DomainRpcError('invalid_params', 'A project\'s quick action is kept with the project (projects.setSettings).')
-    const index = current.findIndex((entry) => entry.id === action.id)
-    if (index < 0) {
+    const read = readQuickAction(change.action)
+    if (!read) throw new DomainRpcError('invalid_params', 'This quick action breaks a rule: check its name, kind and content.')
+    if (read.projectId) throw new DomainRpcError('invalid_params', 'A project\'s quick action is kept with the project (projects.setSettings).')
+    const action = marked(read)
+    const current = shown.find((entry) => entry.id === action.id)
+    if (!current) {
       if (change.op === 'edit') throw new DomainRpcError('not_found', 'This action was removed.')
-      if (current.length >= QUICK_ACTIONS_MAX)
+      if (shown.length >= QUICK_ACTIONS_MAX)
         throw new DomainRpcError('limit_reached', `You already have ${QUICK_ACTIONS_MAX} quick actions for every project. Remove one first.`)
-      return keep([...current, action])
+      return { removed: removed.filter((id) => id !== action.id), actions: [...actions, action] }
     }
-    if (JSON.stringify(current[index]) === JSON.stringify(action)) return undefined
-    return keep(current.map((entry, at) => (at === index ? action : entry)))
+    if (JSON.stringify(current) === JSON.stringify(action)) return undefined
+    const index = actions.findIndex((entry) => entry.id === action.id)
+    return { removed, actions: index < 0 ? [...actions, action] : actions.map((entry, at) => (at === index ? action : entry)) }
   }
 
   private load(): Kept {
-    const fresh = (): Kept => ({ stored: false, windowsMerged: false, removed: [], version: 0, actions: builtInQuickActions(new Date(0).toISOString()) })
+    const fresh = (): Kept => ({ version: 0, actions: [], removed: [] })
     try {
       if (!existsSync(this.path)) return fresh()
       const saved = JSON.parse(readFileSync(this.path, 'utf-8')) as Record<string, unknown> | null
@@ -124,12 +119,24 @@ export class ProfileQuickActions {
       this.readOnly = (schemaVersion as number) > QUICK_ACTIONS_SCHEMA_VERSION
       const version = Number.isSafeInteger(saved.version) && (saved.version as number) >= 0 ? (saved.version as number) : 0
       const removed = Array.isArray(saved.removed) ? saved.removed.filter((id): id is string => typeof id === 'string' && id.length <= 256).slice(-REMOVED_KEPT) : []
-      return { stored: true, windowsMerged: saved.windowsMerged === true, removed, version, actions: readActions(saved.actions) }
+      return { version, actions: readActions(saved.actions).filter((action) => !action.projectId).map(marked), removed }
     } catch (error) {
       quarantineUnreadableFileSync(this.path, error)
       return fresh()
     }
   }
+}
+
+/** Built in exactly when its id is a built-in action's. */
+function marked(action: QuickAction): QuickAction {
+  const { isBuiltIn: _isBuiltIn, ...rest } = action
+  return BUILT_IN_IDS.has(action.id) ? { ...rest, isBuiltIn: true } : rest
+}
+
+/** A window's copy of a built-in action it never changed: it stays built in, so it is not kept as a change. */
+function sameAsBuiltIn(action: QuickAction): boolean {
+  const builtIn = BUILT_INS.find((entry) => entry.id === action.id)
+  return !!builtIn && builtIn.label === action.label && builtIn.kind === action.kind && builtIn.payload === action.payload
 }
 
 /** The actions that keep the rules, at most once per id. */
