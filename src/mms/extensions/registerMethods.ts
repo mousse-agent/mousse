@@ -1,0 +1,427 @@
+/**
+ * `extensions.*` daemon methods (design §6): marketplace, installed extensions, registries, connections and settings.
+ * Reads answer any client of the profile; every change comes only from a Mousse window on this computer, since it
+ * installs or configures code that runs here. Bot connections live in `BotManifest.extensions` (`BotStore`), never here:
+ * `extensions.setConnection` with `kind: 'bot'` hands them to `setBotConnection`.
+ */
+import { compareSemver, diffEffectiveAuthority, EXTENSION_ID_PATTERN } from '../../shared/extensions/manifest'
+import type {
+  EffectiveAuthority,
+  ExtensionConnectionsView,
+  ExtensionInstallRequest,
+  ExtensionListResponse,
+  ExtensionSettingContribution,
+  ExtensionSettingsView,
+  ExtensionsChangedEventData,
+  ExtensionSummary,
+  ExtensionThreadPolicy,
+  InstalledExtensionRecord
+} from '../../shared/extensions/types'
+import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
+import type { HandlerContext } from '../protocol/handlers'
+import { ExtensionCatalogError, type ExtensionCatalogService } from './ExtensionCatalogService'
+import { ExtensionInstallError, type ExtensionInstallerService } from './ExtensionInstallerService'
+import { ExtensionSecretError, type ExtensionSecrets } from './extensionSecrets'
+import { ExtensionStoreError, type ExtensionStateStore } from './ExtensionStateStore'
+import { ExtensionTrustError } from './trust'
+import { isBotId } from '../../shared/bots/personal/remoteFiles'
+
+export const EXTENSIONS_CAPABILITY = 'extensions.v1'
+
+/** What the methods need from one profile. */
+export interface ExtensionDomainServices {
+  store: ExtensionStateStore
+  catalog: ExtensionCatalogService
+  installer: ExtensionInstallerService
+  secrets: ExtensionSecrets
+  /** Refreshes integrations for these extensions and emits `extensions.changed`. */
+  changed(reason: ExtensionsChangedEventData['reason'], extensionIds: string[]): Promise<void>
+  /** Bots connected to an extension, read from `BotManifest.extensions` (`BotStore.listExtensionConnections`). */
+  botConnections?(extensionId: string): Promise<ExtensionConnectionsView['bots']>
+  /**
+   * Connects an extension to a bot, or disconnects it (`BotEngine.setExtensionConnection`): the bot's grant is the one
+   * owner. Absent: bot connections can't be changed here.
+   */
+  setBotConnection?(botId: string, extensionId: string, connected: boolean): Promise<void>
+}
+
+const MAX_TEXT = 4096
+const MAX_SECRET = 64 * 1024
+
+function fromWindow(context: HandlerContext): void {
+  if (context.connection?.clientType !== 'gui') {
+    throw new DomainRpcError('forbidden', 'Extensions are installed and configured from a Mousse window on this computer.')
+  }
+}
+
+function refusal(error: unknown): never {
+  if (error instanceof DomainRpcError) throw error
+  if (
+    error instanceof ExtensionInstallError ||
+    error instanceof ExtensionCatalogError ||
+    error instanceof ExtensionTrustError ||
+    error instanceof ExtensionStoreError ||
+    error instanceof ExtensionSecretError
+  ) {
+    throw new DomainRpcError(error.code, error.message)
+  }
+  throw new DomainRpcError('extension_failed', error instanceof Error ? error.message : 'The extension action failed.')
+}
+
+function text(value: unknown, key: string, options: { optional?: boolean; max?: number } = {}): string | undefined {
+  if (value === undefined && options.optional) return undefined
+  if (typeof value !== 'string' || !value || value.length > (options.max ?? MAX_TEXT)) throw new DomainRpcError('invalid_params', `${key} must be text`)
+  return value
+}
+
+function extensionId(value: unknown): string {
+  const id = text(value, 'extensionId')!
+  if (!EXTENSION_ID_PATTERN.test(id)) throw new DomainRpcError('invalid_params', 'extensionId is not a valid extension id')
+  return id
+}
+
+function generation(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new DomainRpcError('invalid_params', 'expectedGeneration must be a whole number')
+  return value
+}
+
+function bool(value: unknown, key: string): boolean {
+  if (typeof value !== 'boolean') throw new DomainRpcError('invalid_params', `${key} must be true or false`)
+  return value
+}
+
+/** Structure only; the installer compares it canonically with what the package derives. */
+function authority(value: unknown): EffectiveAuthority {
+  const p = domainObject(value, ['permissions', 'localCommands', 'remoteOrigins', 'secretSlots', 'panelCapabilities', 'summonablePanels'])
+  for (const key of ['permissions', 'localCommands', 'remoteOrigins', 'secretSlots', 'panelCapabilities', 'summonablePanels']) {
+    if (!Array.isArray(p[key])) throw new DomainRpcError('invalid_params', `approvedAuthority.${key} must be a list`)
+  }
+  return p as unknown as EffectiveAuthority
+}
+
+function threadPolicy(value: unknown): ExtensionThreadPolicy {
+  if (value !== 'all' && value !== 'project-only' && value !== 'off') throw new DomainRpcError('invalid_params', 'threadPolicy must be all, project-only or off')
+  return value
+}
+
+function requireRecord(services: ExtensionDomainServices, id: string): InstalledExtensionRecord {
+  const record = services.store.getInstalled(id)
+  if (!record) throw new DomainRpcError('not_installed', `${id} is not installed.`)
+  return record
+}
+
+function settingsOf(record: InstalledExtensionRecord): ExtensionSettingContribution[] {
+  return record.manifest.contributes?.settings ?? []
+}
+
+/** Checks one non-secret value against its declared kind. */
+function settingValue(setting: ExtensionSettingContribution, value: unknown): string | number | boolean {
+  switch (setting.kind) {
+    case 'boolean':
+      if (typeof value === 'boolean') return value
+      break
+    case 'number':
+      if (typeof value === 'number' && Number.isFinite(value) && (setting.minimum === undefined || value >= setting.minimum) && (setting.maximum === undefined || value <= setting.maximum)) return value
+      break
+    case 'select':
+      if (typeof value === 'string' && (setting.options ?? []).some((option) => option.value === value)) return value
+      break
+    case 'string':
+      if (typeof value === 'string' && value.length <= MAX_TEXT) return value
+      break
+    case 'secret':
+      throw new DomainRpcError('invalid_params', `${setting.key} is a secret; set it with extensions.setSecret.`)
+  }
+  throw new DomainRpcError('invalid_params', `${setting.key} must be a valid ${setting.kind}.`)
+}
+
+async function settingsView(services: ExtensionDomainServices, record: InstalledExtensionRecord): Promise<ExtensionSettingsView> {
+  const stored = await services.store.readSettings(record.extensionId)
+  const values: ExtensionSettingsView['values'] = {}
+  for (const setting of settingsOf(record)) {
+    if (setting.kind === 'secret') continue
+    const value = Object.prototype.hasOwnProperty.call(stored, setting.key) ? stored[setting.key] : setting.default
+    if (value !== undefined) values[setting.key] = value
+  }
+  return { extensionId: record.extensionId, values, secretsSet: services.secrets.status(record) }
+}
+
+async function connectionsView(services: ExtensionDomainServices, record: InstalledExtensionRecord): Promise<ExtensionConnectionsView> {
+  const { overrides, mutes } = await services.store.readConnections()
+  return {
+    extensionId: record.extensionId,
+    threadPolicy: record.threadPolicy,
+    projectOverrides: Object.entries(overrides).flatMap(([projectId, row]) => (row[record.extensionId] ? [{ projectId, enabled: row[record.extensionId]!.enabled }] : [])),
+    mutedThreadIds: Object.entries(mutes).flatMap(([threadId, ids]) => (ids.includes(record.extensionId) ? [threadId] : [])),
+    bots: (await services.botConnections?.(record.extensionId)) ?? []
+  }
+}
+
+async function listView(services: ExtensionDomainServices): Promise<ExtensionListResponse> {
+  const extensions: ExtensionSummary[] = []
+  for (const record of services.store.listInstalled()) {
+    const summary: ExtensionSummary = { record, connectedBotIds: ((await services.botConnections?.(record.extensionId)) ?? []).filter((bot) => bot.connected).map((bot) => bot.botId) }
+    if (record.source.kind === 'registry') {
+      const cached = await services.catalog.getCached(record.source.registryId).catch(() => undefined)
+      const entry = cached?.catalog.extensions.find((item) => item.id === record.extensionId)
+      const resolved = entry ? services.catalog.resolveRelease(entry) : undefined
+      if (resolved && compareSemver(resolved.release.version, record.version) > 0) {
+        summary.availableUpdate = { version: resolved.release.version, authorityDiff: diffEffectiveAuthority(record.approvedAuthority, resolved.artifact.effectiveAuthority) }
+      }
+    }
+    extensions.push(summary)
+  }
+  return { extensions, registries: await services.catalog.listRegistries() }
+}
+
+export function registerExtensionMethods(domains: DomainHandlerRegistry, domainFor: (profileId: string) => Promise<ExtensionDomainServices | undefined>): void {
+  const bound = async (binding: { profileId: string } | undefined): Promise<ExtensionDomainServices> => {
+    if (!binding) throw new DomainRpcError('profile_required', 'Extensions need a profile')
+    const services = await domainFor(binding.profileId)
+    if (!services) throw new DomainRpcError('extensions_unavailable', 'Extensions are not available in this profile.')
+    return services
+  }
+  type Handler<P> = { method: string; write?: boolean; validate: (params: unknown) => P; handle: (services: ExtensionDomainServices, params: P, context: HandlerContext) => Promise<unknown> }
+  const register = <P>(handler: Handler<P>): void => {
+    domains.register({
+      method: handler.method,
+      scope: 'profile',
+      capability: EXTENSIONS_CAPABILITY,
+      validate: handler.validate,
+      async handle(context: HandlerContext, params: P, binding: { profileId: string } | undefined) {
+        if (handler.write) fromWindow(context)
+        try {
+          return await handler.handle(await bound(binding), params, context)
+        } catch (error) {
+          refusal(error)
+        }
+      }
+    } as Parameters<DomainHandlerRegistry['register']>[0])
+  }
+
+  register({
+    method: 'extensions.list',
+    validate: (params) => domainObject(params ?? {}, ['profileId']),
+    handle: (services) => listView(services)
+  })
+  register({
+    method: 'extensions.catalog',
+    validate: (params) => {
+      const p = domainObject(params ?? {}, ['profileId', 'registryId', 'query', 'cursor'])
+      return { registryId: text(p.registryId, 'registryId', { optional: true }), query: text(p.query, 'query', { optional: true, max: 200 }), cursor: text(p.cursor, 'cursor', { optional: true, max: 64 }) }
+    },
+    handle: (services, params) => services.catalog.list(params, services.store.listInstalled())
+  })
+  register({
+    method: 'extensions.syncCatalog',
+    write: true,
+    validate: (params) => ({ registryId: text(domainObject(params ?? {}, ['profileId', 'registryId']).registryId, 'registryId', { optional: true }) }),
+    handle: async (services, params) => ({ results: await services.catalog.sync(params.registryId) })
+  })
+  register({
+    method: 'extensions.inspectLocal',
+    write: true,
+    validate: (params) => ({ path: text(domainObject(params, ['profileId', 'path']).path, 'path')! }),
+    handle: (services, params) => services.installer.inspectLocalPackage(params.path)
+  })
+  register({
+    method: 'extensions.install',
+    write: true,
+    validate: (params): ExtensionInstallRequest => {
+      const p = domainObject(params, ['profileId', 'source', 'registryId', 'extensionId', 'version', 'approvedAuthority', 'path', 'developerOverride'])
+      if (p.source === 'registry') {
+        if (p.path !== undefined || p.developerOverride !== undefined) throw new DomainRpcError('invalid_params', 'A registry install takes no path')
+        return { source: 'registry', registryId: text(p.registryId, 'registryId')!, extensionId: extensionId(p.extensionId), version: text(p.version, 'version', { optional: true, max: 128 }), approvedAuthority: authority(p.approvedAuthority) }
+      }
+      if (p.source === 'local') {
+        if (p.registryId !== undefined || p.extensionId !== undefined || p.version !== undefined) throw new DomainRpcError('invalid_params', 'A local install takes only a path')
+        return { source: 'local', path: text(p.path, 'path')!, approvedAuthority: authority(p.approvedAuthority), ...(p.developerOverride !== undefined ? { developerOverride: bool(p.developerOverride, 'developerOverride') } : {}) }
+      }
+      throw new DomainRpcError('invalid_params', 'source must be registry or local')
+    },
+    handle: (services, params) => services.installer.install(params)
+  })
+  register({
+    method: 'extensions.update',
+    write: true,
+    validate: (params) => {
+      const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'approvedAuthority'])
+      return { extensionId: extensionId(p.extensionId), expectedGeneration: generation(p.expectedGeneration), ...(p.approvedAuthority !== undefined ? { approvedAuthority: authority(p.approvedAuthority) } : {}) }
+    },
+    handle: (services, params) => services.installer.update(params)
+  })
+  register({
+    method: 'extensions.setEnabled',
+    write: true,
+    validate: (params) => {
+      const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'enabled'])
+      return { extensionId: extensionId(p.extensionId), expectedGeneration: generation(p.expectedGeneration), enabled: bool(p.enabled, 'enabled') }
+    },
+    handle: (services, params) => services.installer.setEnabled(params)
+  })
+  register({
+    method: 'extensions.rollback',
+    write: true,
+    validate: (params) => {
+      const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration'])
+      return { extensionId: extensionId(p.extensionId), expectedGeneration: generation(p.expectedGeneration) }
+    },
+    handle: (services, params) => services.installer.rollback(params)
+  })
+  register({
+    method: 'extensions.uninstall',
+    write: true,
+    validate: (params) => {
+      const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'removeData'])
+      return { extensionId: extensionId(p.extensionId), expectedGeneration: generation(p.expectedGeneration), removeData: bool(p.removeData, 'removeData') }
+    },
+    handle: (services, params) => services.installer.uninstall(params)
+  })
+  register({
+    method: 'extensions.addRegistry',
+    write: true,
+    validate: (params) => {
+      const p = domainObject(params, ['profileId', 'name', 'catalogUrl', 'signatureUrl', 'publicKeys'])
+      const keys = domainObject(p.publicKeys, Object.keys((p.publicKeys as object | undefined) ?? {}).filter((key) => key.length <= 128))
+      for (const value of Object.values(keys)) text(value, 'publicKeys', { max: 2048 })
+      return { name: text(p.name, 'name', { max: 120 })!, catalogUrl: text(p.catalogUrl, 'catalogUrl', { max: 2048 })!, signatureUrl: text(p.signatureUrl, 'signatureUrl', { optional: true, max: 2048 }), publicKeys: keys as Record<string, string> }
+    },
+    handle: async (services, params) => {
+      const registry = await services.catalog.addRegistry(params)
+      await services.changed('registries', [])
+      return { registry }
+    }
+  })
+  register({
+    method: 'extensions.removeRegistry',
+    write: true,
+    validate: (params) => ({ registryId: text(domainObject(params, ['profileId', 'registryId']).registryId, 'registryId')! }),
+    handle: async (services, params) => {
+      await services.catalog.removeRegistry(params.registryId)
+      await services.changed('registries', [])
+      return { ok: true }
+    }
+  })
+  register({
+    method: 'extensions.connections',
+    validate: (params) => ({ extensionId: extensionId(domainObject(params, ['profileId', 'extensionId']).extensionId) }),
+    handle: (services, params) => connectionsView(services, requireRecord(services, params.extensionId))
+  })
+  register({
+    method: 'extensions.setConnection',
+    write: true,
+    validate: (params) => {
+      const p = domainObject(params, ['profileId', 'extensionId', 'kind', 'threadPolicy', 'projectId', 'enabled', 'threadId', 'muted', 'botId', 'connected'])
+      const id = extensionId(p.extensionId)
+      switch (p.kind) {
+        case 'threadPolicy':
+          return { extensionId: id, kind: 'threadPolicy' as const, threadPolicy: threadPolicy(p.threadPolicy) }
+        case 'project':
+          return { extensionId: id, kind: 'project' as const, projectId: text(p.projectId, 'projectId', { max: 256 })!, enabled: p.enabled === null ? null : bool(p.enabled, 'enabled') }
+        case 'threadMute':
+          return { extensionId: id, kind: 'threadMute' as const, threadId: text(p.threadId, 'threadId', { max: 256 })!, muted: bool(p.muted, 'muted') }
+        case 'bot': {
+          const botId = text(p.botId, 'botId', { max: 128 })!
+          if (!isBotId(botId)) throw new DomainRpcError('invalid_params', 'botId is not a bot id')
+          return { extensionId: id, kind: 'bot' as const, botId, connected: bool(p.connected, 'connected') }
+        }
+        default:
+          throw new DomainRpcError('invalid_params', 'kind must be threadPolicy, project, threadMute or bot')
+      }
+    },
+    handle: async (services, params) => {
+      requireRecord(services, params.extensionId)
+      if (params.kind === 'bot') {
+        if (!services.setBotConnection) throw new DomainRpcError('not_supported', 'Bots can\'t be connected to extensions here.')
+        try {
+          await services.setBotConnection(params.botId, params.extensionId, params.connected)
+        } catch (error) {
+          if (error instanceof DomainRpcError) throw error
+          const code = (error as { code?: unknown })?.code
+          throw new DomainRpcError(typeof code === 'string' ? code : 'extension_failed', error instanceof Error ? error.message : 'The bot could not be connected.')
+        }
+        await services.changed('connections', [params.extensionId])
+      } else if (params.kind === 'threadPolicy') {
+        await services.installer.setThreadPolicy(params.extensionId, params.threadPolicy)
+      } else if (params.kind === 'project') {
+        await services.store.updateProjectOverrides((current) => {
+          const row = { ...(current[params.projectId] ?? {}) }
+          if (params.enabled === null) delete row[params.extensionId]
+          else row[params.extensionId] = { enabled: params.enabled }
+          const next = { ...current, [params.projectId]: row }
+          if (Object.keys(row).length === 0) delete next[params.projectId]
+          return next
+        })
+        await services.changed('connections', [params.extensionId])
+      } else {
+        await services.store.updateThreadMutes((current) => {
+          const ids = new Set(current[params.threadId] ?? [])
+          if (params.muted) ids.add(params.extensionId)
+          else ids.delete(params.extensionId)
+          const next = { ...current, [params.threadId]: [...ids].sort() }
+          if (ids.size === 0) delete next[params.threadId]
+          return next
+        })
+        await services.changed('connections', [params.extensionId])
+      }
+      return connectionsView(services, requireRecord(services, params.extensionId))
+    }
+  })
+  register({
+    method: 'extensions.settings',
+    validate: (params) => ({ extensionId: extensionId(domainObject(params, ['profileId', 'extensionId']).extensionId) }),
+    handle: (services, params) => settingsView(services, requireRecord(services, params.extensionId))
+  })
+  register({
+    method: 'extensions.updateSettings',
+    write: true,
+    validate: (params) => {
+      const p = domainObject(params, ['profileId', 'extensionId', 'values'])
+      const values = domainObject(p.values ?? {}, Object.keys((p.values as object | undefined) ?? {}).filter((key) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key)))
+      return { extensionId: extensionId(p.extensionId), values }
+    },
+    handle: async (services, params) => {
+      const record = requireRecord(services, params.extensionId)
+      const declared = new Map(settingsOf(record).map((setting) => [setting.key, setting]))
+      const next = { ...(await services.store.readSettings(record.extensionId)) }
+      for (const [key, value] of Object.entries(params.values)) {
+        const setting = declared.get(key)
+        if (!setting) throw new DomainRpcError('invalid_params', `${record.extensionId} has no setting named '${key}'.`)
+        if (value === null) delete next[key]
+        else next[key] = settingValue(setting, value)
+      }
+      await services.store.writeSettings(record.extensionId, next)
+      await services.changed('settings', [record.extensionId])
+      return settingsView(services, record)
+    }
+  })
+  register({
+    method: 'extensions.setSecret',
+    write: true,
+    validate: (params) => {
+      const p = domainObject(params, ['profileId', 'extensionId', 'slot', 'value'])
+      return { extensionId: extensionId(p.extensionId), slot: text(p.slot, 'slot', { max: 64 })!, value: text(p.value, 'value', { max: MAX_SECRET })! }
+    },
+    handle: async (services, params) => {
+      const record = requireRecord(services, params.extensionId)
+      services.secrets.set(record, params.slot, params.value)
+      // Running servers keep the old value until they restart: close them so the next call starts with the new one.
+      await services.changed('settings', [record.extensionId])
+      return { ok: true }
+    }
+  })
+  register({
+    method: 'extensions.deleteSecret',
+    write: true,
+    validate: (params) => {
+      const p = domainObject(params, ['profileId', 'extensionId', 'slot'])
+      return { extensionId: extensionId(p.extensionId), slot: text(p.slot, 'slot', { max: 64 })! }
+    },
+    handle: async (services, params) => {
+      const record = requireRecord(services, params.extensionId)
+      services.secrets.delete(record, params.slot)
+      await services.changed('settings', [record.extensionId])
+      return { ok: true }
+    }
+  })
+}

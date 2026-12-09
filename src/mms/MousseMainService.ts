@@ -26,6 +26,8 @@ import { registerProfileDomain } from './profiles/profileDomain'
 import type { ProfileId } from '../shared/profiles/ids'
 import { registerEditorTunnelMethods, registerNetMethods } from './net/registerMethods'
 import { registerBridgeMethods } from './bridge/registerMethods'
+import { registerExtensionMethods } from './extensions/registerMethods'
+import { registerPanelMethods } from './extensions/registerPanelMethods'
 import { registerSpaceMethods } from './spaces/registerMethods'
 import { registerSpaceArchiveMethods } from './spaces/archive/registerMethods'
 import { registerBotMethods } from './bots/space/registerMethods'
@@ -324,6 +326,10 @@ export class MousseMainService extends MmsProfileServices {
     registerUpdateRolloutMethods(this.domains, async profileId => (await profile(profileId)).updateRollouts())
     registerNetEngineSshServe(this.domains, () => this.sshRemote())
     registerBridgeMethods(this.domains, async profileId => (await profile(profileId)).bridge)
+    // Settings → Extensions and the marketplace: installs, registries, connections and settings of this profile.
+    registerExtensionMethods(this.domains, async profileId => (await profile(profileId)).extensions)
+    // Extension side panels: sessions, views' leases, package files, media pieces and the panels' own tool calls.
+    registerPanelMethods(this.domains, async profileId => (await profile(profileId)).extensionPanels)
     this.domainCleanupSubscriptions.push(
       registerSpeechHostMethods(this.domains, async profileId => (await profile(profileId)).speechRelay),
       registerSpeechRemoteMethods(this.domains, async profileId => (await profile(profileId)).peers)
