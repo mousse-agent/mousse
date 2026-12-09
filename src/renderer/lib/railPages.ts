@@ -5,24 +5,28 @@ import { confirmNavigation } from '../services/navigationGuards'
 import { useAppStore } from '../stores/appStore'
 
 /** The pages the navigation rail opens over the workspace. The rail's Home item returns to the workspace. */
-export type RailPage = 'automations' | 'usage' | 'settings'
+export type RailPage = 'automations' | 'usage' | 'settings' | 'extensions'
 
 type RailState = Pick<ReturnType<typeof useAppStore.getState>, 'scheduledOpen' | 'usageOpen' | 'settingsOpen'>
+  & Partial<Pick<ReturnType<typeof useAppStore.getState>, 'extensionsOpen'>>
 
 /** The rail page that is open, or null while the workspace shows. One is open at most. */
 export function activeRailPage(state: RailState): RailPage | null {
   if (state.settingsOpen) return 'settings'
   if (state.usageOpen) return 'usage'
   if (state.scheduledOpen) return 'automations'
+  if (state.extensionsOpen) return 'extensions'
   return null
 }
 
 /**
- * Whether the expanded threads sidebar, and so its profile footer, is on screen. Automations and Usage replace the
- * workspace and hide it whatever the sidebar setting; a hover peek has no footer. The rail shows the profile otherwise.
+ * Whether the expanded threads sidebar, and so its profile footer, is on screen. Automations, Usage and Extensions
+ * replace the workspace and hide it whatever the sidebar setting; a hover peek has no footer. The rail shows the
+ * profile otherwise.
  */
-export const sidebarProfileShown = (state: Pick<ReturnType<typeof useAppStore.getState>, 'threadsSidebarOpen' | 'scheduledOpen' | 'usageOpen'>): boolean =>
-  state.threadsSidebarOpen && !state.scheduledOpen && !state.usageOpen
+export const sidebarProfileShown = (state: Pick<ReturnType<typeof useAppStore.getState>, 'threadsSidebarOpen' | 'scheduledOpen' | 'usageOpen'>
+  & Partial<Pick<ReturnType<typeof useAppStore.getState>, 'extensionsOpen'>>): boolean =>
+  state.threadsSidebarOpen && !state.scheduledOpen && !state.usageOpen && !state.extensionsOpen
 
 /** Closes every rail page at once, without asking the guards (the caller already did). */
 export function closeRailPages(): void {
@@ -30,6 +34,7 @@ export function closeRailPages(): void {
   store.setScheduledOpen(false)
   store.setUsageOpen(false)
   store.setSettingsOpen(false)
+  store.setExtensionsOpen(false)
 }
 
 function setRailPage(page: RailPage | null): void {
@@ -37,6 +42,7 @@ function setRailPage(page: RailPage | null): void {
   if (page === 'automations') store.setScheduledOpen(true)
   else if (page === 'usage') store.setUsageOpen(true)
   else if (page === 'settings') store.setSettingsOpen(true)
+  else if (page === 'extensions') store.setExtensionsOpen(true)
   else closeRailPages()
 }
 

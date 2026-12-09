@@ -94,7 +94,7 @@ describe('search in the navigation rail', () => {
 
   it('comes right after Home, styled like the others, and the title bar has none', () => {
     render()
-    expect(railLabels()).toEqual(['Home', 'Search everything', 'Automations', 'Subscription usage', 'Settings'])
+    expect(railLabels()).toEqual(['Home', 'Search everything', 'Automations', 'Extensions', 'Subscription usage', 'Settings'])
     expect(host.querySelector('[aria-label="Search everything"]')!.getAttribute('title')).toMatch(/^Search everything/)
     const titleBar = renderToStaticMarkup(createElement(TitleBar))
     expect(titleBar).not.toMatch(/aria-label="Search (threads|chats|everything)"/)

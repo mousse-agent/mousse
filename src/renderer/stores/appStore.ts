@@ -437,6 +437,12 @@ export interface AppState {
   setUsageOpen: (open: boolean) => void
   settingsOpen: boolean
   scheduledOpen: boolean
+  /** The Extensions rail page is open (one rail page at most, like Automations and Usage). */
+  extensionsOpen: boolean
+  /** The extension the Extensions page opens on (a "From <extension>" link); cleared when the page closes. */
+  extensionsInitialId: string | null
+  /** Opens or closes the Extensions page; `extensionId` opens it on that extension's page. */
+  setExtensionsOpen: (open: boolean, extensionId?: string | null) => void
   /** @deprecated use turnStates[threadId]?.phase instead â€” kept for compat */
   loading: boolean
   /** `deviceName` is the name this computer shows itself by: its nickname here (Settings → Devices), else `realDeviceName`. */
@@ -1200,9 +1206,14 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   mainAreaWidth: null,
   threadsSidebarWidth: DEFAULT_THREADS_SIDEBAR_WIDTH,
   usageOpen: false,
-  setUsageOpen: (usageOpen) => set(usageOpen ? { usageOpen, settingsOpen: false, scheduledOpen: false } : { usageOpen }),
+  setUsageOpen: (usageOpen) => set(usageOpen ? { usageOpen, settingsOpen: false, scheduledOpen: false, extensionsOpen: false } : { usageOpen }),
   settingsOpen: false,
   scheduledOpen: false,
+  extensionsOpen: false,
+  extensionsInitialId: null,
+  setExtensionsOpen: (extensionsOpen, extensionId = null) => set(extensionsOpen
+    ? { extensionsOpen, extensionsInitialId: extensionId, settingsOpen: false, scheduledOpen: false, usageOpen: false }
+    : { extensionsOpen, extensionsInitialId: null }),
   loading: false,
   appInfo: null,
   selfNickname: undefined,
@@ -1484,8 +1495,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setTasks: (tasks) => set((s) => (samePlainData(s.tasks, tasks) ? s : { tasks })),
   setMainAreaWidth: (width) => set({ mainAreaWidth: savedMainAreaWidth(width) }),
   setThreadsSidebarWidth: (threadsSidebarWidth) => set({ threadsSidebarWidth }),
-  setSettingsOpen: (settingsOpen) => set(settingsOpen ? { settingsOpen, scheduledOpen: false, usageOpen: false } : { settingsOpen }),
-  setScheduledOpen: (scheduledOpen) => set(scheduledOpen ? { scheduledOpen, settingsOpen: false, usageOpen: false } : { scheduledOpen }),
+  setSettingsOpen: (settingsOpen) => set(settingsOpen ? { settingsOpen, scheduledOpen: false, usageOpen: false, extensionsOpen: false } : { settingsOpen }),
+  setScheduledOpen: (scheduledOpen) => set(scheduledOpen ? { scheduledOpen, settingsOpen: false, usageOpen: false, extensionsOpen: false } : { scheduledOpen }),
   setLoading: (loading) => set({ loading }),
   setAppInfo: (appInfo) => set((state) => ({ appInfo: withSelfNickname(appInfo, state.selfNickname) })),
   setSelfNickname: (selfNickname) =>
@@ -1554,6 +1565,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     sidebarMode: 'projects',
     scheduledOpen: false,
     usageOpen: false,
+    extensionsOpen: false,
     openingComposerDraft: {
       token,
       previous: s.activeThreadId === null && s.openingThreadId === null && s.openingComposerDraft
@@ -1810,6 +1822,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
         ...state,
         profileId,
         usageOpen: false,
+        extensionsOpen: false,
+        extensionsInitialId: null,
         profileReady: true,
         workspaceReady: false,
         shortcuts: {},
@@ -1823,6 +1837,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       ...state,
       profileId,
       usageOpen: false,
+      extensionsOpen: false,
+      extensionsInitialId: null,
       profileReady: true,
       workspaceReady: false,
       warmView: null,
@@ -2130,5 +2146,6 @@ export function shouldCloseSideCardOverlay(state: AppState, previous: AppState, 
     || state.settingsOpen
     || state.usageOpen
     || state.scheduledOpen
+    || state.extensionsOpen
     || (state.sidebarMode === 'chats' && !botThreadShown)
 }

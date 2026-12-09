@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, useCallback, useState, startTransition, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { Suspense, lazy, useEffect, useRef, useCallback, useState, startTransition, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 
 import { useChatsStore } from './stores/chatsStore'
 import { followPushedList } from './lib/followPushedList'
@@ -15,6 +15,7 @@ import { SlidingThreadsPane } from './components/SlidingThreadsPane'
 import { RunStrip } from './components/automations/inbox/RunStrip'
 import { useInboxShowsThread } from './components/automations/inbox/inboxStore'
 import { NavigationRail } from './components/NavigationRail'
+import { connectExtensionsStore } from './stores/extensionsStore'
 import { useThreadsPeek } from './hooks/useThreadsPeek'
 import { ThreadSideCard } from './components/sideCard/ThreadSideCard'
 import { QuickActionEditorHost } from './components/QuickActionEditor'
@@ -100,6 +101,8 @@ const CHATS_FALLBACK_MS = 30_000
 // shows it. It is read once, from this computer only; the service is not asked and nothing in it is sent there.
 showSavedView()
 
+const ExtensionsPage = lazy(() => import('./components/extensions/ExtensionsPage').then((module) => ({ default: module.ExtensionsPage })))
+
 export default function App() {
 
   useCommandShortcuts()
@@ -118,7 +121,10 @@ export default function App() {
   const profileId = useAppStore((s) => s.profileId)
   const profileReady = useAppStore((s) => s.profileReady)
   const overlayOpen = useAppStore((s) => s.settingsOpen)
-  const railPageOpen = useAppStore((s) => s.scheduledOpen || s.usageOpen)
+  const extensionsOpen = useAppStore((s) => s.extensionsOpen)
+  const railPageOpen = useAppStore((s) => s.scheduledOpen || s.usageOpen || s.extensionsOpen)
+  // Installed extensions and open panels follow MMS for the bound profile (the rail's update dot reads them too).
+  useEffect(() => profileReady ? connectExtensionsStore() : undefined, [profileReady, profileId])
   const automationsOpen = useAppStore((s) => s.scheduledOpen)
   // The Automations page shows a run's thread: the workspace's conversation (and its panel) beside the Runs list,
   // which takes the threads sidebar's place.
@@ -700,6 +706,9 @@ export default function App() {
         {profileReady && usageOpen && <div className="usage-rail-page">
           <ChatWallpaper on="page" />
           <Suspense fallback={null}><SubscriptionUsagePage key={profileId} onClose={() => setUsageOpen(false)} /></Suspense>
+        </div>}
+        {profileReady && extensionsOpen && <div className="extensions-rail-page">
+          <Suspense fallback={null}><ExtensionsPage key={profileId} /></Suspense>
         </div>}
         <div className="app-workspace" data-workspace-swap={workspaceSwap ?? undefined} data-inbox-thread={inboxThread || undefined} style={{ display: railPageOpen && !inboxThread ? 'none' : 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>
         {!workspaceShown && <WorkspaceLoading
