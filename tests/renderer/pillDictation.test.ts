@@ -285,10 +285,11 @@ describe('starting dictation', () => {
   })
 
   it.each([
-    ['off by default, so dictation hears the raw microphone', undefined, false],
+    ['off by default, so dictation hears the raw microphone, even where voice chat\'s is on', undefined, false],
     ['turned on', true, true]
   ] as const)('opens the microphone with "Ignore other voices" %s', async (_name, saved, isolateVoice) => {
-    if (saved !== undefined) localStorage.setItem(profilePreferenceKey(PROFILE, 'speech'), JSON.stringify({ isolateVoice: saved }))
+    // An existing profile saved voice chat's filters on; dictation's are separate.
+    localStorage.setItem(profilePreferenceKey(PROFILE, 'speech'), JSON.stringify({ reduceNoise: true, isolateVoice: true, ...(saved === undefined ? {} : { dictationIsolateVoice: saved }) }))
     await mount()
     await dictate()
     expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: false, isolateVoice })
@@ -570,6 +571,37 @@ describe('finishing dictation', () => {
     await vi.waitFor(() => expect(bridge.pill.deliverText).toHaveBeenCalledWith('From the provider.'))
     expect(mocks.transcribeRecording).toHaveBeenCalledWith(expect.any(Blob), PROVIDER)
     released()
+  })
+
+  it('Cancel during the tail after Done releases the microphone at once and sends nothing to the provider', async () => {
+    choose(PROVIDER)
+    class FakeRecorder {
+      state = 'inactive'
+      mimeType = 'audio/webm'
+      ondataavailable: ((event: { data: Blob }) => void) | null = null
+      onstop: ((event: Event) => void) | null = null
+      onerror: ((event: Event) => void) | null = null
+      start() { this.state = 'recording' }
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable?.({ data: new Blob(['sound']) })
+        this.onstop?.(new Event('stop'))
+      }
+    }
+    vi.stubGlobal('MediaRecorder', FakeRecorder)
+    // The tail after the stop runs until the test ends it.
+    const tail = Promise.withResolvers<void>()
+    mic.drain.mockReturnValueOnce(tail.promise)
+    await mount()
+    await dictate()
+    await bridge.action('dictate')
+    expect(bridge.speech.releaseMicrophone).not.toHaveBeenCalled()
+    await click(button('Cancel dictation'))
+    released()
+    await act(async () => tail.resolve())
+    await settle()
+    expect(mocks.transcribeRecording).not.toHaveBeenCalled()
+    expect(bridge.pill.deliverText).not.toHaveBeenCalled()
   })
 
   it('records for the computer chosen to run dictation, with no model on this one, and types its text', async () => {

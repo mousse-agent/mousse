@@ -118,13 +118,6 @@ const LEARN_EVERY_HOPS = 4
 /** Enrollment frames this close in time are the same syllable, left out when measuring how far the voice strays. */
 const SAME_SYLLABLE_HOPS = 8
 const MIN_PITCH_DEVIATION = 1
-/**
- * A window whose voice shape is this close to the codebook (as a share of the spectral reference) is the primary
- * speaker's vocal tract: their pitch and loudness points count at `INFLECTION_WEIGHT`, so a question's 6–8 semitone
- * rise or a 12–14 dB trail-off is not taken for someone else. Between this and the reference the weight rises to 1.
- */
-const SHAPE_MATCH_BELOW = 0.95
-const INFLECTION_WEIGHT = 0.35
 
 /** Hop labels: what the gate decided for the 16 ms of audio at the middle of a frame. */
 const OPEN = 0
@@ -633,20 +626,16 @@ export class PrimarySpeakerGate {
     const louder = profile.provisional ? 0 : Math.min(PITCH_ALLOWANCE_LOUDER_MAX, Math.max(0, level - profile.levelDb) * PITCH_ALLOWANCE_PER_LOUDER_DB)
     const allowance = Math.min(PITCH_ALLOWANCE_MAX, Math.max(PITCH_ALLOWANCE_MIN, 2.5 * profile.semitoneDeviation))
     const offset = pitch - profile.semitones
+    const pitchPoints = Math.max(0, Math.abs(offset) - allowance - (offset > 0 ? louder : 0)) /
+      (profile.provisional ? PROVISIONAL_PITCH_SEMITONES_PER_POINT : PITCH_SEMITONES_PER_POINT)
+    const levelPoints = Math.max(0, profile.levelDb - level - LEVEL_ALLOWANCE_DB) / LEVEL_DB_PER_POINT
+    const harmonicityPoints = Math.max(0, profile.harmonicity - harmonicity - HARMONICITY_ALLOWANCE) / HARMONICITY_PER_POINT
+
     let distance = 0
     for (let i = 0; i < count; i++) distance += this.windowDistance[i]
     distance /= count
     const reference = profile.spectralReference[count]
     const spectralPoints = Math.min(SPECTRAL_POINTS_MAX, Math.max(0, distance - reference) / reference)
-    // The same voice shape is the same vocal tract: from it, a question's rise in pitch or a trailing-off drop in
-    // loudness is the primary speaker's own inflection, so those two cues count for less the closer the shape is.
-    // A lower pitch is not discounted: a deeper voice than the one enrolled is another person, not a question.
-    const shape = Number.isFinite(reference) ? Math.min(1, distance / reference) : 1
-    const inflection = INFLECTION_WEIGHT + (1 - INFLECTION_WEIGHT) * Math.max(0, shape - SHAPE_MATCH_BELOW) / (1 - SHAPE_MATCH_BELOW)
-    const pitchPoints = (Math.max(0, Math.abs(offset) - allowance - (offset > 0 ? louder : 0)) /
-      (profile.provisional ? PROVISIONAL_PITCH_SEMITONES_PER_POINT : PITCH_SEMITONES_PER_POINT)) * (offset > 0 ? inflection : 1)
-    const levelPoints = (Math.max(0, profile.levelDb - level - LEVEL_ALLOWANCE_DB) / LEVEL_DB_PER_POINT) * inflection
-    const harmonicityPoints = Math.max(0, profile.harmonicity - harmonicity - HARMONICITY_ALLOWANCE) / HARMONICITY_PER_POINT
     this.cuePoints = pitchPoints + levelPoints + harmonicityPoints
     return this.cuePoints + spectralPoints
   }

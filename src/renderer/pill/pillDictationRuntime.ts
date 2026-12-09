@@ -74,8 +74,8 @@ export async function openDictationCapture(
     if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Unavailable', 'NotSupportedError')
     // Load the model while the user speaks rather than after they stop.
     if (selection.source === 'local') warmLocalEngine(selection.modelId)
-    const { reduceNoise, isolateVoice } = currentSpeechPreferences()
-    device = await openMicrophone({ reduceNoise, isolateVoice })
+    const { dictationReduceNoise, dictationIsolateVoice } = currentSpeechPreferences()
+    device = await openMicrophone({ reduceNoise: dictationReduceNoise, isolateVoice: dictationIsolateVoice })
     const { levels, stream } = device
     if (selection.source === 'local') {
       const live = await startLiveTranscription(selection.modelId, stream).catch((error: unknown) => {
@@ -107,6 +107,7 @@ export async function openDictationCapture(
     if (typeof MediaRecorder === 'undefined') throw new DOMException('Unavailable', 'NotSupportedError')
     const recorder = new MediaRecorder(stream)
     const chunks: Blob[] = []
+    let cancelled = false
     const detach = () => {
       recorder.ondataavailable = null
       recorder.onstop = null
@@ -142,10 +143,12 @@ export async function openDictationCapture(
           else resolve(new Blob())
         })
       }).then((blob) => {
-        if (blob.size === 0) return ''
+        // Cancelled during the tail: nothing goes to a provider or another computer.
+        if (cancelled || blob.size === 0) return ''
         return selection.source === 'remote' ? transcribeOnRemoteComputer(selection.node, blob) : transcribeRecording(blob, selection)
       }),
       cancel: () => {
+        cancelled = true
         detach()
         if (recorder.state === 'recording') recorder.stop()
         stop()

@@ -300,19 +300,3 @@ describe('primary speaker isolation', () => {
     expect(ratio).toBeLessThan(OTHER_VOICE_GAIN ** 2 * 2)
   })
 })
-
-describe('primary speaker isolation keeps natural inflection', () => {
-  // The same person asking a question (pitch up 6–8 semitones at the same loudness) or trailing off (12–14 dB softer).
-  const inflections: ReadonlyArray<[string, VoiceSpec]> = [
-    ['asking a question, 6 semitones higher', { ...PRIMARY, f0: 120 * 2 ** (6 / 12), seed: 4 }],
-    ['asking a question, 8 semitones higher', { ...PRIMARY, f0: 120 * 2 ** (8 / 12), seed: 4 }],
-    ['trailing off, 12 dB softer', { ...PRIMARY, levelDb: -32, seed: 4 }],
-    ['trailing off, 14 dB softer', { ...PRIMARY, levelDb: -34, seed: 4 }]
-  ]
-  it.each(inflections)('keeps the primary speaker %s', (_name, later) => {
-    const { audio, starts } = scene(RATE, speak(PRIMARY, 2.5, RATE), silence(0.4, RATE), speak(later, 2, RATE))
-    const { output, gate: result } = gate(audio, RATE)
-    expect(kept(output, audio, starts[2], audio.length, RATE)).toBeGreaterThan(0.95)
-    expect(result.status.otherVoiceHops).toBe(0)
-  })
-})

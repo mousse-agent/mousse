@@ -11,7 +11,7 @@ export interface Microphone {
   /** Loudness of the audio being recorded, for the sound wave. */
   levels: AudioLevels
   /**
-   * Resolves once everything heard so far has come out of `stream`. RNNoise holds about 13 ms and the primary
+   * Resolves once everything heard so far has come out of `stream`. RNNoise holds about 21 ms and the primary
    * speaker gate runs 96 ms behind the microphone, so a recording cut without waiting would lose its last word.
    */
   drain: () => Promise<void>
@@ -25,10 +25,10 @@ const RNNOISE_SAMPLE_RATE = 48_000
 /** A suspended audio context never answers a drain; the stop does not wait longer than this. */
 const DRAIN_TIMEOUT_MS = 500
 /**
- * RNNoise works in 10 ms frames and holds one back (about 13 ms with the 128-sample render block); this covers it
- * with a render block to spare.
+ * RNNoise holds 992 samples at 48 kHz (20.67 ms: its frames plus the worklet's buffering). This covers that with
+ * render blocks to spare.
  */
-export const RNNOISE_DRAIN_MS = 20
+export const RNNOISE_DRAIN_MS = 40
 
 /** Audio kept after the user stops, because a stop often lands while the last word is still sounding. */
 export const RECORDING_TAIL_MS = 200
@@ -67,22 +67,26 @@ export function hearsSpeech(levels: AudioLevels): boolean {
 
 /**
  * Waits out the recording tail after a stop: `RECORDING_TAIL_MS`, then 50 ms more at a time while `speaking()`
- * says the last word is still sounding, up to `MAX_RECORDING_TAIL_MS`. `stopped()` ends it at once (a cancel).
- * Returns how long the tail ran. `sleep` is replaceable so tests do not wait in real time.
+ * says the last word is still sounding, never past `MAX_RECORDING_TAIL_MS` from the start by `now()`, however late a
+ * timer fires. `stopped()` ends it before the next step (a cancel). Returns how long the tail ran. `sleep` and `now`
+ * are replaceable so tests do not wait in real time.
  */
 export async function waitForRecordingTail(
   speaking: () => boolean,
-  { sleep = delay, stopped = () => false }: { sleep?: (ms: number) => Promise<void>; stopped?: () => boolean } = {}
+  {
+    sleep = delay,
+    now = () => performance.now(),
+    stopped = () => false
+  }: { sleep?: (ms: number) => Promise<void>; now?: () => number; stopped?: () => boolean } = {}
 ): Promise<number> {
+  const start = now()
   if (stopped()) return 0
+  const deadline = start + MAX_RECORDING_TAIL_MS
   await sleep(RECORDING_TAIL_MS)
-  let elapsed = RECORDING_TAIL_MS
-  while (elapsed < MAX_RECORDING_TAIL_MS && !stopped() && speaking()) {
-    const step = Math.min(RECORDING_TAIL_STEP_MS, MAX_RECORDING_TAIL_MS - elapsed)
-    await sleep(step)
-    elapsed += step
+  while (!stopped() && now() < deadline && speaking()) {
+    await sleep(Math.min(RECORDING_TAIL_STEP_MS, deadline - now()))
   }
-  return elapsed
+  return now() - start
 }
 
 /**

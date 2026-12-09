@@ -227,32 +227,41 @@ describe('the recording tail after a stop', () => {
   /** A clock that only moves when the tail sleeps, so no test waits in real time. */
   function clock() {
     const state = { now: 0 }
-    return { state, sleep: async (ms: number) => { state.now += ms } }
+    return { state, now: () => state.now, sleep: async (ms: number) => { state.now += ms } }
   }
 
   it('keeps the base tail when the room is quiet at the stop', async () => {
-    const { state, sleep } = clock()
-    expect(await waitForRecordingTail(() => false, { sleep })).toBe(RECORDING_TAIL_MS)
+    const { state, sleep, now } = clock()
+    expect(await waitForRecordingTail(() => false, { sleep, now })).toBe(RECORDING_TAIL_MS)
     expect(state.now).toBe(200)
   })
 
   it('grows while the last word is still sounding, and ends when it stops', async () => {
-    const { state, sleep } = clock()
+    const { state, sleep, now } = clock()
     // Speech goes on until 330 ms after the stop.
-    expect(await waitForRecordingTail(() => state.now < 330, { sleep })).toBe(350)
+    expect(await waitForRecordingTail(() => state.now < 330, { sleep, now })).toBe(350)
   })
 
   it('never grows past the longest tail, however long the speech goes on', async () => {
-    const { sleep } = clock()
-    expect(await waitForRecordingTail(() => true, { sleep })).toBe(MAX_RECORDING_TAIL_MS)
+    const { sleep, now } = clock()
+    expect(await waitForRecordingTail(() => true, { sleep, now })).toBe(MAX_RECORDING_TAIL_MS)
     expect(MAX_RECORDING_TAIL_MS).toBe(600)
   })
 
+  it('keeps to the longest tail by the clock when timers fire late', async () => {
+    const { state, now } = clock()
+    // Every timer fires 30 ms late; counting the steps asked for would run to 830 ms.
+    const sleep = async (ms: number) => { state.now += ms + 30 }
+    const ran = await waitForRecordingTail(() => true, { sleep, now })
+    expect(ran).toBeGreaterThanOrEqual(MAX_RECORDING_TAIL_MS)
+    expect(ran).toBeLessThanOrEqual(MAX_RECORDING_TAIL_MS + 30)
+  })
+
   it('ends at once on a cancel', async () => {
-    const { state, sleep } = clock()
-    expect(await waitForRecordingTail(() => true, { sleep, stopped: () => true })).toBe(0)
+    const { state, sleep, now } = clock()
+    expect(await waitForRecordingTail(() => true, { sleep, now, stopped: () => true })).toBe(0)
     let cancelled = false
-    const tail = waitForRecordingTail(() => true, { sleep: async (ms) => { state.now += ms; cancelled = true }, stopped: () => cancelled })
+    const tail = waitForRecordingTail(() => true, { now, sleep: async (ms) => { state.now += ms; cancelled = true }, stopped: () => cancelled })
     expect(await tail).toBe(RECORDING_TAIL_MS)
   })
 

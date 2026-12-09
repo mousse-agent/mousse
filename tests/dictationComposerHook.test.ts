@@ -12,14 +12,15 @@ const mocks = vi.hoisted(() => ({
   transcribeRecording: vi.fn(),
   claimMicrophone: vi.fn(),
   releaseMicrophone: vi.fn(),
-  warmLocalEngine: vi.fn()
+  warmLocalEngine: vi.fn(),
+  finishMicrophone: vi.fn()
 }))
 // The tail after a stop is covered in `speech/microphoneIsolation.test.ts`; here a stop waits for the drain alone.
-vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone, finishMicrophone: (microphone: { drain: () => Promise<void> }) => microphone.drain() }))
+vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone, finishMicrophone: mocks.finishMicrophone }))
 vi.mock('../src/renderer/dictation/liveTranscription', () => ({ startLiveTranscription: mocks.startLiveTranscription }))
 vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ warmLocalEngine: mocks.warmLocalEngine, disposeLocalEngine: vi.fn() }))
-vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true }) }))
+vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true, dictationReduceNoise: false, dictationIsolateVoice: true }) }))
 vi.mock('../src/renderer/stores/appStore', () => ({ useAppStore: { getState: () => ({ profileId: 'profile' }) } }))
 
 const { useDictation } = await import('../src/renderer/dictation/useDictation')
@@ -66,6 +67,7 @@ beforeEach(async () => {
   mocks.microphone.drain.mockReset()
   mocks.microphone.drain.mockResolvedValue(undefined)
   mocks.openMicrophone.mockResolvedValue(mocks.microphone)
+  mocks.finishMicrophone.mockReset().mockImplementation((microphone: { drain: () => Promise<void> }) => microphone.drain())
   mocks.startLiveTranscription.mockReset()
   mocks.transcribeRecording.mockReset()
   vi.stubGlobal('MediaRecorder', FakeRecorder)
@@ -90,6 +92,48 @@ const select = (selection: Parameters<ReturnType<typeof useDictationStore.getSta
   useDictationStore.setState({ selection, selectionProfileId: 'profile' })
 
 describe('the composer microphone', () => {
+  /** A local recording stopped and held in its tail: the tail ends only when the test says. */
+  async function stopIntoTail() {
+    select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
+    const live = { finish: vi.fn(), cancel: vi.fn() }
+    mocks.startLiveTranscription.mockResolvedValue(live)
+    const tail = Promise.withResolvers<void>()
+    let stopped: () => boolean = () => false
+    mocks.finishMicrophone.mockImplementation((_microphone: unknown, isStopped: () => boolean) => {
+      stopped = isStopped
+      return tail.promise
+    })
+    await act(async () => dictation.start())
+    await act(async () => dictation.stop())
+    expect(mocks.finishMicrophone).toHaveBeenCalledTimes(1)
+    return { live, tail, stopped: () => stopped() }
+  }
+
+  it('Cancel during the tail after a stop drops the recording and releases the microphone at once', async () => {
+    const { live, tail, stopped } = await stopIntoTail()
+    expect(stopped()).toBe(false)
+    await act(async () => dictation.cancel())
+    expect(stopped()).toBe(true)
+    expect(live.cancel).toHaveBeenCalledTimes(1)
+    expect(mocks.microphone.stop).toHaveBeenCalled()
+    expect(dictation.transcribing).toBe(false)
+    await act(async () => tail.resolve())
+    expect(live.finish).not.toHaveBeenCalled()
+    expect(transcripts).toEqual([])
+    expect(dictation.notice).toBeNull()
+  })
+
+  it('drops a recording in its tail when the composer goes away', async () => {
+    const { live, tail, stopped } = await stopIntoTail()
+    await act(async () => root.unmount())
+    expect(stopped()).toBe(true)
+    expect(live.cancel).toHaveBeenCalledTimes(1)
+    expect(mocks.microphone.stop).toHaveBeenCalled()
+    await act(async () => tail.resolve())
+    expect(live.finish).not.toHaveBeenCalled()
+    root = createRoot(host)
+  })
+
   it('shows which microphone use prevents dictation from starting', async () => {
     select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
     mocks.claimMicrophone.mockResolvedValue({ holder: 'meeting' })
@@ -106,7 +150,8 @@ describe('the composer microphone', () => {
     mocks.startLiveTranscription.mockResolvedValue({ finish, cancel: vi.fn() })
 
     await act(async () => dictation.start())
-    expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: true, isolateVoice: true })
+    // Dictation's own filters, not voice chat's.
+    expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: false, isolateVoice: true })
     expect(mocks.warmLocalEngine).toHaveBeenCalledWith('parakeet-tdt-110m')
     expect(mocks.startLiveTranscription).toHaveBeenCalledWith('parakeet-tdt-110m', mocks.microphone.stream)
     expect(dictation.isRecording).toBe(true)

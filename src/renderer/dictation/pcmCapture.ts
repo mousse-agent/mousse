@@ -15,10 +15,10 @@ const BATCH_SAMPLES = 1024
 /** A suspended context never answers a flush; the stop does not wait longer than this. */
 const FLUSH_TIMEOUT_MS = 500
 /**
- * Audio crosses from the microphone's context into this one through a media stream, which buffers a few render
- * blocks. A flush lets this much more of the audio clock pass, so what was heard before it was asked arrives too.
+ * Audio crosses from the microphone's context into this one through a media stream, which buffers up to
+ * about 48 ms in Chromium. A flush lets this much more of the audio clock pass, so what was heard before it was asked arrives too.
  */
-export const STREAM_HOP_SECONDS = 0.03
+export const STREAM_HOP_SECONDS = 0.064
 
 const PROCESSOR_NAME = 'mousse-pcm-capture'
 

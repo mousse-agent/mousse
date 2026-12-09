@@ -16,8 +16,10 @@ describe('parseSpeechPreferences', () => {
     expect(parseSpeechPreferences({ speed: 9, voices: { a: 3, b: 'x' }, reduceNoise: 'no', isolateVoice: 'off', serveRemoteSpeech: 'yes', readAloudNode: '   ', dictationNode: 12 })).toEqual({
       speed: 1,
       voices: { b: 'x' },
-      reduceNoise: false,
-      isolateVoice: false,
+      reduceNoise: true,
+      isolateVoice: true,
+      dictationReduceNoise: false,
+      dictationIsolateVoice: false,
       vocabulary: [],
       serveRemoteSpeech: true,
       readAloudNode: null,
@@ -30,8 +32,10 @@ describe('parseSpeechPreferences', () => {
       parseSpeechPreferences({
         speed: 1.5,
         voices: { 'local:kokoro-82m': 'bm_george' },
-        reduceNoise: true,
-        isolateVoice: true,
+        reduceNoise: false,
+        isolateVoice: false,
+        dictationReduceNoise: true,
+        dictationIsolateVoice: true,
         serveRemoteSpeech: false,
         readAloudNode: 'node_tts_1',
         dictationNode: 'node_stt_2'
@@ -39,8 +43,10 @@ describe('parseSpeechPreferences', () => {
     ).toEqual({
       speed: 1.5,
       voices: { 'local:kokoro-82m': 'bm_george' },
-      reduceNoise: true,
-      isolateVoice: true,
+      reduceNoise: false,
+      isolateVoice: false,
+      dictationReduceNoise: true,
+      dictationIsolateVoice: true,
       vocabulary: [],
       serveRemoteSpeech: false,
       readAloudNode: 'node_tts_1',
