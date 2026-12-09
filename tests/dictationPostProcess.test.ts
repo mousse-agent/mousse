@@ -12,7 +12,9 @@ const vocabulary = [
   { term: 'Mousse', soundsLike: ['moose'] },
   { term: 'wisprflow', soundsLike: ['whisper flow'] },
   { term: 'PostHog', soundsLike: [] },
-  { term: 'iOS', soundsLike: ['i o s'] }
+  { term: 'iOS', soundsLike: ['i o s'] },
+  { term: 'Effect', soundsLike: [] },
+  { term: 'WSL', soundsLike: [] }
 ]
 
 describe('stripHallucinatedCredits', () => {
@@ -21,9 +23,10 @@ describe('stripHallucinatedCredits', () => {
     ['Thank you for watching!', ''],
     ['  please SUBSCRIBE ', ''],
     ['Subtitles by the Amara.org community', ''],
-    ['Subtitles by John Smith', ''],
     ['Thanks for watching the kids while I was out.', 'Thanks for watching the kids while I was out.'],
     ['I said thank you for watching, then left.', 'I said thank you for watching, then left.'],
+    ['Subtitles by default are off.', 'Subtitles by default are off.'],
+    ['Subtitles by tomorrow, please.', 'Subtitles by tomorrow, please.'],
     ['', ''],
     ['...', '...']
   ])('%j -> %j', (input, output) => {
@@ -69,10 +72,20 @@ describe('applyVocabularyReplacements', () => {
     ['(moose)', '(Mousse)'],
     ['mooses and moosey stay', 'mooses and moosey stay'],
     ["the moose's antlers", "the moose's antlers"],
+    ['This has a side effect.', 'This has a side effect.'],
+    ['run it in wsl, then', 'run it in WSL, then'],
     ['', '']
   ])('%j -> %j', (input, output) => {
     expect(applyVocabularyReplacements(input, vocabulary)).toBe(output)
     expect(applyVocabularyReplacements(output, vocabulary)).toBe(output)
+  })
+
+  it('handles a full list: 500 terms with 16 spellings each', () => {
+    const big = Array.from({ length: 500 }, (_, term) => ({
+      term: `Term${term}X`,
+      soundsLike: Array.from({ length: 16 }, (_, alias) => `alias ${term} word ${alias}`)
+    }))
+    expect(applyVocabularyReplacements('say alias 499 word 15 and term7x now', big)).toBe('say Term499X and Term7X now')
   })
 
   it('leaves text alone with no vocabulary', () => {
@@ -87,6 +100,7 @@ describe('joinTranscriptParts', () => {
     [['hello', '', '   ', 'world'], 'hello world'],
     [['hello', ', world.'], 'hello, world.'],
     [['Done.', '. Next'], 'Done. Next'],
+    [["Wait... I'm checking", ', give me a second.'], "Wait... I'm checking, give me a second."],
     [[], '']
   ])('%j -> %j', (parts, output) => {
     expect(joinTranscriptParts(parts)).toBe(output)

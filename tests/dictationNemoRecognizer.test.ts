@@ -169,6 +169,14 @@ describe('recognizeNemo on an RNN-T model', () => {
     expect(await recognizeNemo(recognizer, new Float32Array(16000), [{ term: 'Mousse', soundsLike: ['moose'] }])).toBe('Mousse hi')
   })
 
+  it('still rescores the 128th vocabulary term', async () => {
+    const { recognizer } = rnntRecognizer()
+    const filler = Array.from({ length: 127 }, (_, index) => ({ term: `Unrelated${index}`, soundsLike: [] }))
+    const mousse = { term: 'Mousse', soundsLike: ['moose'] }
+    expect(await recognizeNemo(recognizer, new Float32Array(16000), [...filler, mousse])).toBe('Mousse hi')
+    expect(await recognizeNemo(recognizer, new Float32Array(16000), [...filler, { term: 'Unrelated127', soundsLike: [] }, mousse])).toBe('moose hi')
+  })
+
   it('gives the encoder the real frame count, without the extractor padding frame', async () => {
     const { recognizer, encoderLengths } = rnntRecognizer(101)
     await recognizeNemo(recognizer, new Float32Array(16000))

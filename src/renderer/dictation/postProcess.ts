@@ -24,7 +24,7 @@ const CREDITS = [
   'Like and subscribe',
   'Subscribe to my channel',
   'Subtitles by the Amara.org community',
-  'Subtitles by',
+  'Subtitles by Amara.org',
   'Sous-titres réalisés par la communauté d\'Amara.org',
   'Untertitel der Amara.org-Community',
   'Продолжение следует'
@@ -38,14 +38,13 @@ function creditKey(text: string): string {
 const CREDIT_KEYS = new Set(CREDITS.map(creditKey))
 
 /**
- * Empty when the whole utterance is a known hallucinated credit; otherwise `text` unchanged. A
- * "Subtitles by <name>" line counts too. The same words inside a longer sentence stay.
+ * Empty when the whole utterance is exactly a known hallucinated credit; otherwise `text`
+ * unchanged. The same words inside a longer sentence stay.
  */
 export function stripHallucinatedCredits(text: string): string {
   const key = creditKey(text)
   if (!key) return text
   if (CREDIT_KEYS.has(key)) return ''
-  if (/^subtitles by [\p{L}\p{N} ]{1,40}$/u.test(key) && key.split(' ').length <= 6) return ''
   return text
 }
 
@@ -148,30 +147,70 @@ export function stripFillerWords(text: string): string {
   return removed ? trimEnd(out, ',') : out
 }
 
-const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const WORD = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu
+
+/** Lower-case words of `text` with where each starts and ends. */
+function wordsOf(text: string): Array<{ key: string; start: number; end: number }> {
+  return Array.from(text.matchAll(WORD), (match) => ({ key: match[0].toLowerCase(), start: match.index, end: match.index + match[0].length }))
+}
 
 /**
- * Writes every "sounds like" spelling of a term as the term, and a term with capitals in its
- * listed casing ("posthog" → "PostHog"), on whole words only, case-insensitively. Longer phrases
- * win over shorter ones. Punctuation around a match stays.
+ * Whether a term's casing is worth writing even without a "sounds like" spelling: capitals inside
+ * a word ("PostHog", "iOS"), all capitals ("WSL", "T3"), or several capitalised words. A plain
+ * title-case word ("Effect") is not, so "side effect" stays.
+ */
+function distinctCasing(term: string): boolean {
+  if (/\p{Lu}/u.test(term.slice(1).replace(/\s+\p{Lu}/gu, ' '))) return true
+  const letters = term.replace(/[^\p{L}]/gu, '')
+  if (letters.length > 0 && /\p{Lu}/u.test(term) && letters === letters.toUpperCase() && term.trim().length > 1) return true
+  return /\s/u.test(term.trim()) && /\p{Lu}/u.test(term)
+}
+
+/**
+ * Writes every "sounds like" spelling of a term as the term, and a term with distinctive casing in
+ * its listed casing ("posthog" → "PostHog"), on whole words only, case-insensitively. Words of a
+ * phrase may be split by spaces or hyphens. Longer phrases win. Punctuation around a match stays.
+ * One pass over the words, so any list size works.
  */
 export function applyVocabularyReplacements(text: string, vocabulary: readonly DictationVocabularyTerm[]): string {
-  const rules: Array<{ phrase: string; term: string }> = []
+  const byPhrase = new Map<string, string>()
+  let longest = 0
+  const add = (phrase: string, term: string): void => {
+    const words = wordsOf(phrase).map((word) => word.key)
+    if (words.length === 0) return
+    const key = words.join(' ')
+    if (!byPhrase.has(key)) byPhrase.set(key, term)
+    longest = Math.max(longest, words.length)
+  }
   for (const { term, soundsLike } of vocabulary) {
     if (!term.trim()) continue
-    for (const phrase of soundsLike) if (phrase.trim()) rules.push({ phrase: phrase.trim(), term })
-    if (/\p{Lu}/u.test(term)) rules.push({ phrase: term.trim(), term })
+    for (const phrase of soundsLike) add(phrase, term)
+    if (distinctCasing(term)) add(term, term)
   }
-  if (rules.length === 0 || !text) return text
-  rules.sort((a, b) => b.phrase.length - a.phrase.length)
-  const byPhrase = new Map<string, string>()
-  for (const rule of rules) {
-    const key = rule.phrase.toLowerCase().replace(/[\s-]+/g, ' ')
-    if (!byPhrase.has(key)) byPhrase.set(key, rule.term)
+  if (byPhrase.size === 0 || !text) return text
+  const words = wordsOf(text)
+  let out = ''
+  let copied = 0
+  for (let index = 0; index < words.length; ) {
+    let matched = 0
+    let key = ''
+    for (let count = 1; count <= longest && index + count <= words.length; count += 1) {
+      const word = words[index + count - 1]
+      if (count > 1 && !/^[\s-]+$/u.test(text.slice(words[index + count - 2].end, word.start))) break
+      key = count === 1 ? word.key : `${key} ${word.key}`
+      if (byPhrase.has(key)) matched = count
+    }
+    if (!matched) {
+      index += 1
+      continue
+    }
+    const first = words[index]
+    const last = words[index + matched - 1]
+    out += text.slice(copied, first.start) + byPhrase.get(words.slice(index, index + matched).map((word) => word.key).join(' '))
+    copied = last.end
+    index += matched
   }
-  const pattern = [...byPhrase.keys()].map((key) => key.split(' ').map(escapeRegExp).join('[\\s-]+')).join('|')
-  const matcher = new RegExp(`(?<![\\p{L}\\p{N}'’])(?:${pattern})(?![\\p{L}\\p{N}]|['’]\\p{L})`, 'giu')
-  return text.replace(matcher, (match) => byPhrase.get(match.toLowerCase().replace(/[\s-]+/g, ' ')) ?? match)
+  return out + text.slice(copied)
 }
 
 /**
@@ -184,7 +223,7 @@ export function joinTranscriptParts(parts: readonly string[]): string {
     const part = raw.replace(/\s+/g, ' ').trim()
     if (!part) continue
     if (!out) out = part
-    else if (/^[.,;:!?)\]}…]/u.test(part)) out = `${out}${part}`.replace(/([.,;:!?])\1+/g, '$1')
+    else if (/^[.,;:!?)\]}…]/u.test(part)) out = out.endsWith(part[0]) && /[.,;:!?]/u.test(part[0]) ? `${out}${part.slice(1)}` : `${out}${part}`
     else out = `${out} ${part}`
   }
   return out

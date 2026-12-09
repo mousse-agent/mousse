@@ -12,7 +12,7 @@ import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 /** Spans longer than this many words are not compared with a term. */
 export const MAX_SPAN_WORDS = 4
 /** Most candidates scored per decode. */
-export const MAX_CANDIDATES = 64
+export const MAX_CANDIDATES = 32
 /** Most vocabulary terms a decode compares with the words heard; the first ones in the list. */
 export const MAX_RESCORED_TERMS = 128
 /** Natural-log bonus per term piece (Hexium's "Normal" strength). */
