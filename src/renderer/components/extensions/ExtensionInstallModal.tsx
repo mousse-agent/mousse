@@ -1,0 +1,140 @@
+import { useState } from 'react'
+import type { EffectiveAuthority, ExtensionCatalogListing, ExtensionSummary, ExtensionTrustTier } from '../../../shared/extensions/types'
+import { AlertTriangle, CircleAlert } from '../../lib/icons'
+import { extensionErrorText, useExtensionsStore, type InspectedLocalPackage } from '../../stores/extensionsStore'
+import { Modal } from '../ui/Modal'
+import { describeAuthority, describeAuthorityDiff, ExtensionGlyph, TrustBadge, type AuthorityLine } from './extensionUi'
+
+/** What the review sheet is for: a marketplace install, a sideloaded package, or an update that asks for more. */
+export type ExtensionInstallTarget =
+  | { kind: 'registry'; listing: ExtensionCatalogListing }
+  | { kind: 'local'; path: string; inspected: InspectedLocalPackage }
+  | { kind: 'update'; summary: ExtensionSummary }
+
+interface Review {
+  name: string
+  publisher: string
+  tier: ExtensionTrustTier
+  version: string
+  /** Exactly what the confirm button approves. */
+  authority: EffectiveAuthority
+  lines: AuthorityLine[]
+  note?: string
+  confirmLabel: string
+}
+
+function reviewOf(target: ExtensionInstallTarget): Review | null {
+  if (target.kind === 'registry') {
+    const resolved = target.listing.resolved
+    if (!resolved) return null
+    return {
+      name: target.listing.entry.name,
+      publisher: target.listing.publisher.displayName,
+      tier: target.listing.publisher.trustTier,
+      version: resolved.version,
+      authority: resolved.effectiveAuthority,
+      lines: describeAuthority(resolved.effectiveAuthority),
+      confirmLabel: 'Install'
+    }
+  }
+  if (target.kind === 'local') {
+    const { manifest, effectiveAuthority, claimedByRegistries } = target.inspected
+    return {
+      name: manifest.name,
+      publisher: manifest.publisher,
+      tier: 'local',
+      version: manifest.version,
+      authority: effectiveAuthority,
+      lines: describeAuthority(effectiveAuthority),
+      note: claimedByRegistries.length > 0 ? 'Replaces the marketplace version of this extension on this computer.' : undefined,
+      confirmLabel: 'Install'
+    }
+  }
+  const { record } = target.summary
+  const pending = record.pendingUpdate
+  if (!pending) return null
+  return {
+    name: record.manifest.name,
+    publisher: record.manifest.publisher,
+    tier: record.trustTier,
+    version: pending.version,
+    authority: pending.approvedAuthority,
+    lines: describeAuthorityDiff(pending.authorityDiff),
+    confirmLabel: 'Approve update'
+  }
+}
+
+/**
+ * The permission review before anything is installed or widened. It lists what the package may do, local programs
+ * first, and the confirm button sends exactly the authority shown: MMS refuses the install if the package derives
+ * anything else.
+ */
+export function ExtensionInstallModal({ target, onClose, onDone }: {
+  target: ExtensionInstallTarget
+  onClose: () => void
+  onDone?: (extensionId: string) => void
+}) {
+  const install = useExtensionsStore((s) => s.install)
+  const update = useExtensionsStore((s) => s.update)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const review = reviewOf(target)
+
+  const confirm = async () => {
+    if (!review) return
+    setBusy(true)
+    setError(null)
+    try {
+      if (target.kind === 'registry') {
+        await install({ source: 'registry', registryId: target.listing.registryId, extensionId: target.listing.entry.id, version: review.version, approvedAuthority: review.authority })
+        onDone?.(target.listing.entry.id)
+      } else if (target.kind === 'local') {
+        await install({
+          source: 'local',
+          path: target.path,
+          approvedAuthority: review.authority,
+          ...(target.inspected.claimedByRegistries.length > 0 ? { developerOverride: true } : {})
+        })
+        onDone?.(target.inspected.manifest.id)
+      } else {
+        await update({ extensionId: target.summary.record.extensionId, expectedGeneration: target.summary.record.generation, approvedAuthority: review.authority })
+        onDone?.(target.summary.record.extensionId)
+      }
+      onClose()
+    } catch (cause) {
+      setError(extensionErrorText(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const title = review ? `${target.kind === 'update' ? 'Update' : 'Install'} ${review.name}` : 'Install extension'
+  return <Modal open title={title} hideTitle onClose={onClose} closeDisabled={busy} className="extension-install-modal"
+    footer={review ? <>
+      <button type="button" className="settings-btn" disabled={busy} onClick={onClose}>Cancel</button>
+      <button type="button" className="settings-btn" data-action="confirm-install" disabled={busy} onClick={() => void confirm()}>{review.confirmLabel}</button>
+    </> : undefined}>
+    {!review ? <p className="settings-muted">Nothing here fits this computer.</p> : <>
+      <div className="extension-review-head">
+        <ExtensionGlyph />
+        <div className="extension-review-title">
+          <span className="extension-review-name">{review.name}</span>
+          <span className="extension-review-meta">{review.publisher} <TrustBadge tier={review.tier} /> · {review.version}</span>
+        </div>
+      </div>
+      {review.lines.length === 0
+        ? <p className="settings-muted extension-review-empty">{target.kind === 'update' ? 'Asks for nothing new.' : 'Asks for nothing beyond its own files.'}</p>
+        : <ul className="extension-review-list" aria-label={target.kind === 'update' ? 'New in this update' : 'This extension can'}>
+          {review.lines.map((line) => <li key={line.key} className={`extension-review-line${line.tone ? ` is-${line.tone}` : ''}`} data-authority={line.key}>
+            {line.tone === 'danger' ? <AlertTriangle size={14} aria-hidden="true" /> : line.tone === 'warn' ? <CircleAlert size={14} aria-hidden="true" /> : <span className="extension-review-bullet" aria-hidden="true" />}
+            <span className="extension-review-text">
+              <span>{line.text}</span>
+              {line.detail && <code className="extension-review-detail">{line.detail}</code>}
+            </span>
+          </li>)}
+        </ul>}
+      {review.note && <p className="settings-status-warn extension-review-note">{review.note}</p>}
+      {error && <p className="settings-status-bad extension-review-error" role="alert">{error}</p>}
+    </>}
+  </Modal>
+}

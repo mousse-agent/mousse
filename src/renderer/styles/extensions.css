@@ -1,0 +1,319 @@
+/* The Extensions rail page (components/extensions). Layout follows the settings rules in settings.css:
+   one readable column, one surface per group, no nesting, tokens for every gap. */
+
+.extensions-rail-page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.extensions-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  color: var(--text-primary);
+}
+
+.extensions-page-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable both-edges;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-24) var(--space-24) var(--space-48);
+}
+
+.extensions-content {
+  width: min(100%, var(--settings-content-w));
+  min-width: 0;
+}
+
+.extensions-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  margin-bottom: var(--space-16);
+}
+
+.extensions-head .settings-page-title {
+  margin: 0;
+  flex: 1;
+}
+
+.extensions-search {
+  margin-bottom: var(--space-16);
+}
+
+.extensions-error,
+.extensions-empty {
+  margin: var(--space-8) 0;
+}
+
+.extensions-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+}
+
+.extensions-loader {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-32) 0;
+}
+
+.extensions-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  margin-bottom: var(--space-12);
+}
+
+.extensions-category {
+  height: var(--settings-control-h);
+  padding: 0 var(--space-12);
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.extensions-category:hover { color: var(--text-primary); }
+
+.extensions-category.on {
+  background: var(--ui-selected-fill);
+  box-shadow: var(--ui-specular);
+  color: var(--text-primary);
+}
+
+.extension-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  color: var(--text-secondary);
+}
+
+.extension-row-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.extension-row-open:hover { text-decoration: underline; text-underline-offset: 2px; }
+
+.extension-line {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.extension-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  font-size: 12.5px;
+}
+
+.extension-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.extension-trust {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.extension-trust-official,
+.extension-trust-verified { color: var(--success); }
+
+.extension-group-line {
+  margin: 0;
+  padding: var(--space-8) var(--space-12);
+}
+
+/* One extension's page. */
+.extension-back { margin-bottom: var(--space-16); }
+
+.extension-detail-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+}
+
+.extension-detail-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.extension-detail-title .settings-page-title { margin: 0; }
+
+.extension-detail-meta {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.extension-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.extension-detail-desc {
+  margin: var(--space-12) 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.extension-danger-line {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.extension-setting-input { width: 220px; }
+
+/* The permission review sheet. */
+.extension-review-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  margin-bottom: var(--space-12);
+}
+
+.extension-review-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.extension-review-name { font-size: 15px; font-weight: 600; }
+
+.extension-review-meta { font-size: 12.5px; color: var(--text-secondary); }
+
+.extension-review-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.extension-review-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  font-size: 13px;
+}
+
+.extension-review-line > svg { flex: none; margin-top: 2px; }
+
+.extension-review-line.is-danger { color: var(--danger); }
+
+.extension-review-line.is-warn > svg { color: var(--warning); }
+
+.extension-review-bullet {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.extension-review-bullet::before {
+  content: '';
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+}
+
+.extension-review-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.extension-review-detail {
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.extension-review-empty,
+.extension-review-note,
+.extension-review-error { margin: var(--space-8) 0 0; }
+
+.extension-consent {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  font-size: 13px;
+}
+
+.extension-consent input { accent-color: var(--accent); }
+
+/* Sources dialog. */
+.extension-registry-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  margin-top: var(--space-16);
+}
+
+.extension-registry-form label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.extension-registry-form .settings-input { width: 100%; max-width: none; box-sizing: border-box; }
+
+.extension-registry-key { height: auto; font-family: var(--font-mono, monospace); }
+
+.extension-registry-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-8);
+}
+
+.extension-registry-add { margin-top: var(--space-16); }
+
+/* The rail's Extensions dot: an update waits for approval (status, so amber, not the accent). */
+.navigation-rail-notice-dot.is-warning { background: var(--warning); }
+
+/* Settings → Skills & MCP: an item an extension brings. */
+.extension-attribution {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
