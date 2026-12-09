@@ -13,6 +13,7 @@ import {
 import {
   createQuickAction,
   markQuickActionsMoved,
+  preProfileQuickActionsWaiting,
   quickActionsMoved,
   readStoredQuickActions,
   sanitizeQuickAction,
@@ -21,6 +22,7 @@ import {
   type QuickActionKind
 } from '../lib/quickActions'
 import { executeQuickAction } from '../lib/executeQuickAction'
+import { migrateLegacyProfilePreferences } from '../lib/profilePreferences'
 import { createRunController, type RunController, type RunFeedback } from '../components/sideCard/actionsRunLogic'
 import { useAppStore } from './appStore'
 
@@ -116,22 +118,34 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
   const moves = new Map<string, Promise<void>>()
   /**
    * Hands the service this window's own list for a profile, once (see `refresh`): the service merges it in by id, never
-   * over an action it keeps or one removed there. The window lets go of its copy only once the service has merged all of
-   * it for that same profile; a move that stopped partway is sent again whole on the next read, adding nothing twice.
-   * Never throws.
+   * over an action it keeps or one removed there. The window marks the move done only once the service has merged all
+   * of it for that same profile, and lets go of its copy only once that mark is saved; a move that stopped partway is
+   * sent again whole on the next read, adding nothing twice. Never throws.
    */
   const moveOwn = (profileId: string, request: Request): Promise<void> => {
     if (quickActionsMoved(profileId)) return Promise.resolve()
     const running = moves.get(profileId)
     if (running) return running
     const moving = (async () => {
+      // An installation from before profiles kept the list under one key, which the profile menu copies to the
+      // default profile's, perhaps only after this runs: copied here first, so it is never taken for no list. Until
+      // that is done (the service could not say which profile is the default, or storage refused the copy), nothing is
+      // marked and the move is tried again on the next read.
+      if (preProfileQuickActionsWaiting(profileId)) {
+        const profile = await Promise.resolve().then(() => window.mousse.profiles.list())
+          .then((listed) => listed.profiles.find((entry) => entry.id === profileId))
+          .catch(() => undefined)
+        if (!profile) return
+        if (profile.isDefault) {
+          migrateLegacyProfilePreferences(profile, ['quickActions.v1'])
+          if (preProfileQuickActionsWaiting(profileId)) return
+        }
+      }
       const stored = readStoredQuickActions(profileId)
       if (!stored) {
         markQuickActionsMoved(profileId)
         return
       }
-      // Kept as read, so an entry stored without an id has the same one on every try.
-      saveQuickActions(stored, profileId)
       const own = stored.filter((action) => !action.projectId)
       // This window's list began with the built-in actions: one it lacks was removed here.
       const removed = builtInQuickActions('').map((action) => action.id).filter((id) => !own.some((action) => action.id === id))
@@ -144,10 +158,10 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
             change: { op: 'adopt', actions: part, ...(index === 0 && removed.length ? { removed } : {}) }
           })
         }
-        // Marked before the copy goes, so another window sharing this storage never takes the emptied list for one
-        // that removed the built-in actions. From now on this window keeps only its older entries made for a project.
-        markQuickActionsMoved(profileId)
-        saveQuickActions(stored.filter((action) => action.projectId), profileId)
+        // The copy goes only once the mark is saved: a window that found the emptied list unmarked (storage full, say)
+        // would take it for one that removed the built-in actions. Without the mark the list stays, and is sent again
+        // on the next read, adding nothing. From now on this window keeps only its older entries made for a project.
+        if (markQuickActionsMoved(profileId)) saveQuickActions(stored.filter((action) => action.projectId), profileId)
         acceptOwn(profileId, answer)
       } catch (error) {
         // A list the service can never take (too large for a request, or a newer Mousse's list there) stays here,
@@ -326,6 +340,8 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
         if (useAppStore.getState().profileId !== profileId) return
         const existing = get().actions.find((action) => action.id === id)
         if (!existing) throw new Error('This action was removed.')
+        // Saved as it was: nothing changes, so a built-in action stays built in rather than becoming a changed copy.
+        if (existing.label === draft.label && existing.kind === draft.kind && existing.payload === draft.payload) return
         await changeOwn(profileId, { op: 'edit', action: { ...existing, ...draft } })
       }
     },

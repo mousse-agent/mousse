@@ -103,7 +103,8 @@ export class ProfileQuickActions {
         throw new DomainRpcError('limit_reached', `You already have ${QUICK_ACTIONS_MAX} quick actions for every project. Remove one first.`)
       return { removed: removed.filter((id) => id !== action.id), actions: [...actions, action] }
     }
-    if (JSON.stringify(current) === JSON.stringify(action)) return undefined
+    // Saved with nothing a person changes (name, kind, content) changed: nothing changes, so a built-in action stays built in.
+    if (sameContent(current, action)) return undefined
     const index = actions.findIndex((entry) => entry.id === action.id)
     return { removed, actions: index < 0 ? [...actions, action] : actions.map((entry, at) => (at === index ? action : entry)) }
   }
@@ -133,10 +134,15 @@ function marked(action: QuickAction): QuickAction {
   return BUILT_IN_IDS.has(action.id) ? { ...rest, isBuiltIn: true } : rest
 }
 
+/** Whether two actions say the same: name, kind and content (their times aside). */
+function sameContent(one: QuickAction, other: QuickAction): boolean {
+  return one.label === other.label && one.kind === other.kind && one.payload === other.payload
+}
+
 /** A window's copy of a built-in action it never changed: it stays built in, so it is not kept as a change. */
 function sameAsBuiltIn(action: QuickAction): boolean {
   const builtIn = BUILT_INS.find((entry) => entry.id === action.id)
-  return !!builtIn && builtIn.label === action.label && builtIn.kind === action.kind && builtIn.payload === action.payload
+  return !!builtIn && sameContent(builtIn, action)
 }
 
 /** The actions that keep the rules, at most once per id. */

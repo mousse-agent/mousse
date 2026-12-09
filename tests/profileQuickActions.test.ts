@@ -48,6 +48,17 @@ describe('a profile’s quick actions for every project', () => {
     expect(ids(new ProfileQuickActions(path))).toEqual(['agent-1'])
   })
 
+  it('changes nothing when an action is saved as it was, its times aside, so a built-in one stays built in', () => {
+    const path = file()
+    const store = new ProfileQuickActions(path)
+    const builtIn = store.snapshot().actions[0]!
+    expect(store.change({ op: 'edit', action: { ...builtIn, updatedAt: '2026-12-10T00:00:00Z' } })).toMatchObject({ changed: false })
+    expect(existsSync(path)).toBe(false)
+    // A window's old list that removed it, merged later, still removes it.
+    store.change({ op: 'adopt', actions: [], removed: ['built-in-commit-push'] })
+    expect(ids(store)).toEqual([])
+  })
+
   it('keeps a window’s change to a built-in action when an agent’s action came first', () => {
     const path = file()
     const store = new ProfileQuickActions(path)

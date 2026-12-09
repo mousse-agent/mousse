@@ -16,7 +16,7 @@ import type { QuickAction } from '../src/renderer/lib/quickActions'
 import { quickActionsMoved, saveQuickActions } from '../src/renderer/lib/quickActions'
 import { ProfileQuickActions } from '../src/mms/quickActions/ProfileQuickActions'
 import type { QuickActionChange } from '../src/shared/quickActions'
-import { profilePreferenceKey } from '../src/renderer/lib/profilePreferences'
+import { migrateLegacyProfilePreferences, profilePreferenceKey } from '../src/renderer/lib/profilePreferences'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import { startQuickActionsSync, useQuickActionsStore } from '../src/renderer/stores/quickActionsStore'
 
@@ -72,9 +72,15 @@ function fakeService() {
     return { ok: true }
   })
   let created: ((raw: unknown) => void) | undefined
+  /** The service's profiles, as the profile menu reads them: alice is the installation's default. */
+  const listProfiles = vi.fn(async () => ({
+    defaultProfileId: 'alice',
+    profiles: [{ id: 'alice', isDefault: true, status: 'active' }, { id: 'bob', isDefault: false, status: 'active' }]
+  }))
   vi.stubGlobal('window', {
     mousse: {
       platformRequest: { request },
+      profiles: { list: listProfiles },
       quickActions: {
         onUpdated: (listener: (update: unknown) => void) => { listeners.add(listener); return () => listeners.delete(listener) },
         onCreated: (listener: (raw: unknown) => void) => { created = listener; return () => { created = undefined } }
@@ -95,7 +101,7 @@ function fakeService() {
     held = new Promise<void>((resolve) => { release = resolve })
     return release
   }
-  return { request, storeOf, changeElsewhere, created: (raw: unknown) => created?.(raw), bindTo: (profileId: string | undefined) => { bound = profileId }, holdNextRead }
+  return { request, listProfiles, storeOf, changeElsewhere, created: (raw: unknown) => created?.(raw), bindTo: (profileId: string | undefined) => { bound = profileId }, holdNextRead }
 }
 
 /** The store, on the active profile, once it has read that profile's list from the service. */
@@ -116,11 +122,18 @@ const seedRender = (appProfile: string) => {
 }
 const render = () => renderToStaticMarkup(createElement(ActionsSection, { threadId: 't1', projectId: null }))
 
+/** Keys storage refuses to write, as when it is full. */
+const refused = new Set<string>()
+
 beforeEach(() => {
   storage.clear()
+  refused.clear()
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => { storage.set(key, value) }
+    setItem: (key: string, value: string) => {
+      if (refused.has(key)) throw Object.assign(new Error('The quota has been exceeded.'), { name: 'QuotaExceededError' })
+      storage.set(key, value)
+    }
   })
   useQuickActionsStore.setState({ profileId: null, actions: [], version: -1, legacy: [] })
   setProfile('alice')
@@ -163,6 +176,17 @@ describe('quick actions store', () => {
     await useQuickActionsStore.getState().remove(added!.id, 'alice')
     expect(labels()).toEqual(['Commit and push'])
     expect(service.storeOf('alice').snapshot().actions.map((entry) => entry.label)).toEqual(['Commit and push'])
+  })
+
+  it('sends nothing when an action is saved as it was, so a built-in one stays built in', async () => {
+    const service = fakeService()
+    const builtIn = (await loaded()).actions[0]!
+    service.request.mockClear()
+    await useQuickActionsStore.getState().update(builtIn.id, { label: builtIn.label, kind: builtIn.kind, payload: builtIn.payload }, 'alice')
+    expect(service.request.mock.calls.map(([method]) => method)).not.toContain('quickActions.change')
+    // So another window's old list, merged later, that removed it still removes it.
+    service.changeElsewhere('alice', { op: 'adopt', actions: [], removed: ['built-in-commit-push'] })
+    expect(service.storeOf('alice').snapshot().actions).toEqual([])
   })
 
   it('ignores add, update and remove made for a profile that is no longer active', async () => {
@@ -342,6 +366,65 @@ describe('moving a window’s own actions into the service', () => {
     storage.set(profilePreferenceKey('alice', 'quickActions.v1'), JSON.stringify([{ label: '', kind: 'bash', payload: 'x' }]))
     expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
     expect(service.request.mock.calls.map(([method]) => method)).not.toContain('quickActions.change')
+  })
+
+  it('moves a list kept under the key from before profiles, before the profile menu copies it', async () => {
+    const service = fakeService()
+    // Only the key from before profiles: the person removed the built-in action and added their own.
+    storage.set('mousse.quickActions.v1', JSON.stringify([action('qa-lint', 'Lint')]))
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Lint'])
+    expect(service.storeOf('alice').snapshot().actions.map((entry) => entry.id)).toEqual(['qa-lint'])
+    expect(quickActionsMoved('alice')).toBe(true)
+    expect(stored('alice')).toEqual([])
+    // The profile menu's copy later finds the profile's key there, and copies nothing over it.
+    migrateLegacyProfilePreferences({ id: 'alice', isDefault: true })
+    expect(stored('alice')).toEqual([])
+  })
+
+  it('marks nothing moved while it cannot tell whether that list is this profile’s, and leaves it to the default profile', async () => {
+    const service = fakeService()
+    storage.set('mousse.quickActions.v1', JSON.stringify([action('qa-lint', 'Lint')]))
+    service.listProfiles.mockRejectedValueOnce(new Error('The service is restarting'))
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
+    expect(quickActionsMoved('alice')).toBe(false)
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Lint'])
+    // Another profile is not the default: that list is not its, so it has nothing to move.
+    setProfile('bob')
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
+    expect(quickActionsMoved('bob')).toBe(true)
+    expect(service.storeOf('bob').snapshot().version).toBe(0)
+  })
+
+  it('keeps its copy when storage refuses the mark, so a later read never takes the emptied list for removals', async () => {
+    const service = fakeService()
+    saveQuickActions([action('built-in-commit-push', 'Commit and push', { kind: 'send-current', isBuiltIn: true, payload: 'Commit and push your changes feature wise' }), action('qa-lint', 'Lint')], 'alice')
+    refused.add(profilePreferenceKey('alice', 'quickActions.movedToService'))
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push', 'Lint'])
+    expect(quickActionsMoved('alice')).toBe(false)
+    expect(stored('alice')?.map((entry) => entry.id)).toEqual(['built-in-commit-push', 'qa-lint'])
+    // Read again: the list goes again, adding nothing, and the built-in action stays.
+    const version = service.storeOf('alice').snapshot().version
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push', 'Lint'])
+    expect(service.storeOf('alice').snapshot().version).toBe(version)
+  })
+
+  it('gives an entry stored without an id the same id on every try, even when storage refuses to save it', async () => {
+    const service = fakeService()
+    const long = [{ ...action('', 'No id'), id: '' }, ...Array.from({ length: 100 }, (_, index) => action(`qa-${index}`, `Action ${index}`, { payload: 'x'.repeat(4000) }))]
+    saveQuickActions(long, 'alice')
+    refused.add(profilePreferenceKey('alice', 'quickActions.v1'))
+    const request = service.request.getMockImplementation()!
+    let adopts = 0
+    service.request.mockImplementation(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === 'quickActions.change' && (params.change as { op: string }).op === 'adopt' && ++adopts === 2)
+        throw Object.assign(new Error('The connection to the service closed'), { code: 'connection_closed' })
+      return request(method, params)
+    })
+    await loaded()
+    expect(quickActionsMoved('alice')).toBe(false)
+    await loaded()
+    expect(quickActionsMoved('alice')).toBe(true)
+    expect(service.storeOf('alice').snapshot().actions.filter((entry) => entry.label === 'No id')).toHaveLength(1)
   })
 
   it('hands nothing over when the window kept no list, and shows the service’s', async () => {
