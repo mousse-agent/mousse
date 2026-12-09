@@ -59,6 +59,20 @@
       "expiresAt": "2026-12-09T08:24:33.151Z"
     },
     {
+      "task": "phone-speech-follows-run-on",
+      "session": "animatrix-k-7497df",
+      "machine": "animatrix-k",
+      "branch": "phone-speech-follows-run-on",
+      "paths": [
+        "src/renderer/speechRelay",
+        "src/mms/bridge/remote/speech.ts",
+        "src/mms/speech/SpeechRelay.ts",
+        "src/shared/speechRelay.ts"
+      ],
+      "claimedAt": "2026-12-09T07:03:59.721Z",
+      "expiresAt": "2026-12-09T09:03:59.721Z"
+    },
+    {
       "task": "pr-camo-images",
       "session": "animatrix-k-8ff453",
       "machine": "animatrix-k",
