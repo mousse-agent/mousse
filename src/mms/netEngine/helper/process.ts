@@ -169,9 +169,10 @@ export interface LaunchedHelper {
  * The helper's environment: the app's, without the app's own `MOUSSE_NET_*` variables the helper does not know
  * (it refuses to start on one; `MOUSSE_NET_ENGINE_*` and `MOUSSE_NET_HELPER` it ignores).
  *
- * Direct QUIC is on: `MOUSSE_NET_QUIC=1`, so a session that starts through a relay may move to a UDP path punched
- * through both routers. The kill switch is `MOUSSE_NET_QUIC=0` in this service's environment: the helper then gets no
- * `MOUSSE_NET_QUIC_*` variable either, and opens no UDP socket.
+ * Direct QUIC is on by default in the helper (engine v1.4.2), so a session that starts through a relay may move to a
+ * UDP path punched through both routers; the helper gets no `MOUSSE_NET_QUIC` then. The kill switch is
+ * `MOUSSE_NET_QUIC=0` in this service's environment: the helper then gets that and no `MOUSSE_NET_QUIC_*` variable,
+ * and opens no UDP socket.
  */
 export function helperEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const out = { ...env }
@@ -180,7 +181,7 @@ export function helperEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessE
     for (const name of Object.keys(out)) if (name.startsWith('MOUSSE_NET_QUIC_')) delete out[name]
     out.MOUSSE_NET_QUIC = '0'
   } else {
-    out.MOUSSE_NET_QUIC = '1'
+    delete out.MOUSSE_NET_QUIC
   }
   return out
 }
