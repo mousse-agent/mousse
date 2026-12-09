@@ -92,7 +92,8 @@ export function dictationPostProcessOptions(
   preferences: Pick<SpeechPreferences, 'vocabulary' | 'dictationLanguage' | 'dictationCleanUp'>,
   selection?: DictationChoice
 ): PostProcessOptions {
-  const english = isEnglishOnlyDictation(selection) || preferences.dictationLanguage === 'en'
+  // The saved language counts only for a model that takes it: Parakeet v3 ignores it and may hear German.
+  const english = isEnglishOnlyDictation(selection) || (supportsDictationLanguage(selection) && preferences.dictationLanguage === 'en')
   return { vocabulary: preferences.vocabulary, stripFillers: preferences.dictationCleanUp && english }
 }
 

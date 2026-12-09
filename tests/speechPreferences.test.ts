@@ -28,6 +28,9 @@ describe('dictationPostProcessOptions', () => {
       expect(options('auto', selection)).toEqual({ vocabulary, stripFillers: false })
     }
     expect(options('de', cohere).stripFillers).toBe(false)
+    // English saved for Whisper does not carry over to Parakeet v3, which takes no language.
+    expect(options('en', pick('parakeet-tdt-0.6b-v3')).stripFillers).toBe(false)
+    expect(options('en', { source: 'provider', modelId: 'whisper-1' }).stripFillers).toBe(false)
     // "er" is a real word in German and Dutch.
     expect(postProcessTranscript('Er kommt morgen.', options('auto', cohere))).toBe('Er kommt morgen.')
     expect(postProcessTranscript('Ik ben er nog.', options('auto', whisper))).toBe('Ik ben er nog.')

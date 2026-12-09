@@ -28,7 +28,7 @@ describe('a recording turned into text on this computer', () => {
     mocks.transcribeWithLocalModel.mockResolvedValue('Um, I love moose.')
     mocks.transcribeWithProvider.mockResolvedValue('Uh, moose works.')
     await expect(transcribeRecording(new Blob(['a']), LOCAL)).resolves.toBe('I love Mousse.')
-    await expect(transcribeRecording(new Blob(['a']), PROVIDER)).resolves.toBe('Mousse works.')
+    await expect(transcribeRecording(new Blob(['a']), PROVIDER)).resolves.toBe('Uh, Mousse works.')
     mocks.preferences.dictationLanguage = 'de'
     await expect(transcribeRecording(new Blob(['a']), ENGLISH_ONLY)).resolves.toBe('I love Mousse.')
   })
