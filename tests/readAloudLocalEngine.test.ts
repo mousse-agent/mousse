@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SpeakOptions } from '../src/renderer/readAloud/playback'
 import type { LocalTtsModelId, NativeSpeechResult } from '../src/shared/readAloud'
 import { PauseGate } from '../src/renderer/readAloud/playback'
-import { CLIP_GAP_SECONDS } from '../src/renderer/readAloud/localPlayback'
+import { CLIP_GAP_SECONDS, COMMA_GAP_SECONDS, PARAGRAPH_GAP_SECONDS } from '../src/renderer/readAloud/localPlayback'
 import { splitSpeechSegments } from '../src/renderer/readAloud/speechText'
 
 vi.mock('../src/renderer/speech/audioLevels', () => ({
@@ -621,6 +621,17 @@ describe('local synthesis for a phone', () => {
   const synthesize = (text: string, onClip: (samples: Float32Array, rate: number) => void | Promise<void>, controller = new AbortController()) =>
     engine.synthesizeWithLocalModel('kokoro-82m', text, { signal: controller.signal, voice: undefined, speed: 1, onClip })
 
+  it('ends every clip but the last with the pause after its segment, so a paragraph break is heard', async () => {
+    const clips: Float32Array[] = []
+    const done = synthesize('Done.\n\nNext step.', (samples) => { clips.push(samples) })
+    await answerAll()
+    await done
+    expect(clips).toHaveLength(2)
+    const rate = 24000
+    expect(clips[0].length - clips[1].length).toBe(Math.round(PARAGRAPH_GAP_SECONDS * rate))
+    expect(clips[0].subarray(clips[1].length).every((value) => value === 0)).toBe(true)
+  })
+
   it('hands over the next clip only after the receiver finished the one before', async () => {
     expect(splitSpeechSegments(LONG)).toHaveLength(2)
     const gates: Array<() => void> = []
@@ -808,7 +819,7 @@ describe('what local read aloud hands the voice', () => {
     expect(workers()[1].speakRequests().map((request) => request.text)).toEqual(['IDK, the PR is fine.'])
   })
 
-  it('tells the voice where a sentence was cut and joins its parts without the pause between sentences', async () => {
+  it('tells the voice where a sentence was cut and joins its parts with a comma pause, not a sentence pause', async () => {
     const read = startRead('When the model is ready, the first part plays at once. Then the next sentence is read.', new AbortController(), 'kitten-tts-micro')
     await answerAll()
     await vi.runAllTimersAsync()
@@ -819,9 +830,9 @@ describe('what local read aloud hands the voice', () => {
       { startsMidSentence: false, endsMidSentence: false }
     ])
     const [first, second, third] = FakeAudioContext.sources.map((source) => source.startedAt!)
-    // Each clip is 0.1 s of speech. The parts of one sentence follow each other at once; the next
-    // sentence comes after the usual pause.
-    expect(second - first).toBeCloseTo(0.1)
+    // Each clip is 0.1 s of speech. The parts of one sentence, cut at a comma, get a comma's pause;
+    // the next sentence comes after a sentence's pause.
+    expect(second - first).toBeCloseTo(0.1 + COMMA_GAP_SECONDS)
     expect(third - second).toBeCloseTo(0.1 + CLIP_GAP_SECONDS)
     for (const source of [...FakeAudioContext.sources]) source.onended?.()
     await read.done

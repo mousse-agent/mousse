@@ -10,6 +10,7 @@ import {
   parseKittenConfig
 } from '../src/renderer/readAloud/kittenTts'
 import { KITTEN_TTS_MICRO, KITTEN_TTS_MINI, KITTEN_TTS_NANO, LOCAL_TTS_MODELS, findLocalTtsModel } from '../src/shared/readAloud'
+import { CLIP_GAP_SECONDS } from '../src/renderer/readAloud/localPlayback'
 
 describe('kittenChunks', () => {
   it('splits sentences, drops their end marks and closes each with a comma', () => {
@@ -146,8 +147,8 @@ describe('createKittenSynthesizer', () => {
     expect(first.style.dims).toEqual([1, 256])
     expect(Array.from(first.style.data as Float32Array).every((value) => value === 2)).toBe(true)
     expect(first.speed.data[0]).toBeCloseTo(1.2)
-    // Each pass loses its last 5000 samples; the two are joined with a short gap.
-    expect(audio.length).toBe(2 * (KITTEN_SAMPLE_RATE - 5000) + Math.round(0.1 * KITTEN_SAMPLE_RATE))
+    // Each pass loses its last 5000 samples; the two are joined with the pause after a sentence.
+    expect(audio.length).toBe(2 * (KITTEN_SAMPLE_RATE - 5000) + Math.round(CLIP_GAP_SECONDS * KITTEN_SAMPLE_RATE))
   })
 
   it('spells numbers out before voicing them', async () => {
