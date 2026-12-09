@@ -365,6 +365,65 @@ describe('read-aloud instruction for voice mode turns and steers', () => {
     expect(drainedRemoteSteers[1]).toBe('Show full trace')
   })
 
+  it('runs a phone steer its provider never took as the next turn, spoken or typed, instead of dropping it', async () => {
+    const turnOpen = deferred()
+    const steersSent = deferred()
+    const { adapter, thread } = await setup(async (_turn, index) => {
+      if (index === 0) {
+        turnOpen.resolve()
+        // A provider that reads steers only between turns (OpenCode's `queue_only`) never drains them.
+        await steersSent.promise
+      }
+      return 'Phone reply.'
+    })
+
+    const api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
+    const call = (method: string, params: Record<string, unknown>, id = newId('rpc')) => {
+      const context = {
+        id,
+        caller: { node: 'phone-1' as NodeId, user: 'owner' },
+        signal: new AbortController().signal,
+        deadlineAt: Date.now() + 10_000
+      } as unknown as RpcContext
+      return api.methods().find((entry) => entry.method === method)!.handle(params, context)
+    }
+
+    const runRpcId = newId('rpc')
+    const remoteRun = call('orchestrator.send', { threadId: thread.id, content: 'Check logs' }, runRpcId)
+    await turnOpen.promise
+    await expect(call('orchestrator.steer', { threadId: thread.id, run: runRpcId, text: 'Keep it brief', spoken: true })).resolves.toEqual({ ok: true })
+    steersSent.resolve()
+    await remoteRun
+    await vi.waitFor(() => expect(adapter.turns).toHaveLength(2), { timeout: 10_000 })
+    expect(adapter.turns[1].input.prompt).toBe('Keep it brief')
+    expect(adapter.turns[1].bridge.turnPreamble).toContain(SPOKEN_REPLY_PREAMBLE)
+
+    // An older phone's steer, without `spoken`, runs too, as a typed turn.
+    const nextOpen = deferred()
+    const nextSent = deferred()
+    adapter.turns.length = 0
+    const script = adapter as unknown as { script: (turn: ScriptedTurn, index: number) => Promise<string> | string }
+    script.script = async (_turn, index) => {
+      if (index === 0) {
+        nextOpen.resolve()
+        await nextSent.promise
+      }
+      return 'Phone reply.'
+    }
+    const nextRpcId = newId('rpc')
+    const nextRun = call('orchestrator.send', { threadId: thread.id, content: 'Check again' }, nextRpcId)
+    await nextOpen.promise
+    await expect(call('orchestrator.steer', { threadId: thread.id, run: nextRpcId, text: 'Show the trace' })).resolves.toEqual({ ok: true })
+    nextSent.resolve()
+    await nextRun
+    await vi.waitFor(() => expect(adapter.turns).toHaveLength(2), { timeout: 10_000 })
+    expect(adapter.turns[1].input.prompt).toBe('Show the trace')
+    expect(adapter.turns[1].bridge.turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
+
+    const userMessages = mms.threads.loadThreadData(thread.id).messages.filter((m) => m.role === 'user').map((m) => m.content)
+    expect(userMessages).toEqual(['Check logs', 'Keep it brief', 'Check again', 'Show the trace'])
+  })
+
   it('supports spoken orchestrator.steer with and without runId, and keeps spoken when an itemless phone steer is handed back', async () => {
     const firstOpen = deferred()
     const firstSteerSent = deferred()

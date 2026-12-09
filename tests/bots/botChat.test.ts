@@ -314,6 +314,22 @@ describe('bots.chat.send answers once the message is saved', () => {
     expect(chatOf(f, botId).filter((row) => row.author === 'owner').every((row) => row.activationId === turns[0]!.id)).toBe(true)
   })
 
+  it('a spoken message that joins a typed turn carries the read-aloud line to the bot; a typed one does not', async () => {
+    const held = holdStarts()
+    const first = await f.bots.service.chatAccept({ botId, text: 'First', clientRequestId: 'j1' })
+    await f.bots.service.chatAccept({ botId, text: 'Typed extra', clientRequestId: 'j2' })
+    await f.bots.service.chatAccept({ botId, text: 'Spoken extra', clientRequestId: 'j3', spoken: true })
+    const notes = f.store.pendingWorkNotes(first.message.activationId!)
+    expect(notes).toHaveLength(2)
+    expect(notes[0]!.text).not.toContain(SPOKEN_REPLY_PREAMBLE)
+    expect(notes[1]!.text).toContain('Spoken extra')
+    expect(notes[1]!.text).toContain(SPOKEN_REPLY_PREAMBLE)
+    // The chat shows what the owner said, nothing more.
+    expect(chatOf(f, botId).filter((row) => row.author === 'owner').map((row) => row.text)).toEqual(['First', 'Typed extra', 'Spoken extra'])
+    held.release()
+    await flush()
+  })
+
   it('a start that fails after the answer says so in the chat; the message is kept', async () => {
     f.bots.startQueuedChat = async () => { throw new Error('the provider would not start') }
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Hello', clientRequestId: 'a1' })

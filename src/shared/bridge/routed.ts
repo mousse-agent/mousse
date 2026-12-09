@@ -152,8 +152,9 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   // typed message, as an older daemon here does. One from before Steer with the message takes the message alone, and
   // the router then asks it to send that message now (`ThreadRouter`), told by `RoutedCallOptions.onDropped`.
   'orchestrator.send': [ROUTED_SEND_WINDOW_KEY, 'agentBot', 'agentChain', 'spoken', 'steer', 'steerRunId'],
-  // An owner from before `spoken` queues it as a typed message.
+  // An owner from before `spoken` queues it as a typed message, or steers it in as typed text.
   'queue.enqueue': ['spoken'],
+  'orchestrator.steer': ['spoken'],
   // An owner from before it shows every thread; it never had a way to hide one. One from before `subagent` records the
   // thread as one an agent started, without saying it is that agent's subagent.
   'threads.create': ['hidden', 'subagent'],
@@ -241,6 +242,9 @@ export const ROUTED_SEND_STEER_SINCE = 13
 
 /** The version of `queue.enqueue` that added `spoken`. An older owner is sent the message without it (`ROUTED_DROPPABLE_KEYS`). */
 export const ROUTED_QUEUE_SPOKEN_SINCE = 6
+
+/** The version of `orchestrator.steer` that added `spoken`. An older owner is sent the steer without it (`ROUTED_DROPPABLE_KEYS`). */
+export const ROUTED_STEER_SPOKEN_SINCE = 4
 
 /** Keys of a routed send that only a person's (a window's) message carries: an agent's marked send never does. */
 export const ROUTED_SEND_PERSON_KEYS: readonly string[] = ['steer', 'steerRunId', 'spoken']
@@ -621,15 +625,16 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     { required: ['content'], owned: { steerRunId: 'run' }, ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_SEND_STEER_SINCE, since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'], steer: ROUTED_SEND_STEER_SINCE, steerRunId: ROUTED_SEND_STEER_SINCE, spoken: ROUTED_SEND_STEER_SINCE } }
   ),
   // Version 3 (both): `agent`, an agent's steer or Stop (`ROUTED_AGENT_KEY`).
+  // Version 4 (steer): `spoken`, a voice chat's steer whose reply is read aloud (person only, never with `agent`).
   'orchestrator.steer': chat(
     'thread',
-    ['threadId', 'text', 'runId', 'clientRequestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY],
+    ['threadId', 'text', 'runId', 'clientRequestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, 'spoken'],
     {
       required: ['text'],
       owned: { runId: 'run' },
       ...staging(['text']),
-      version: 3,
-      since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3 }
+      version: ROUTED_STEER_SPOKEN_SINCE,
+      since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, spoken: ROUTED_STEER_SPOKEN_SINCE }
     }
   ),
   [ROUTED_HELD_SEND_METHOD]: read('thread', ['threadId', 'clientRequestId', ROUTED_AGENT_KEY], { required: ['clientRequestId', ROUTED_AGENT_KEY] }),

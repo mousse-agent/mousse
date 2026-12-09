@@ -1316,6 +1316,18 @@ function botUsableTools(names: string[], held?: (names: readonly string[]) => bo
   return held?.(names) ? undefined : names
 }
 
+/** Everything a remote turn's steer source still holds, in order (bounded, so a source that never empties ends). */
+function takeAllExternalSteers(drain: () => string | SteerEntry[] | undefined): SteerEntry[] {
+  const taken: SteerEntry[] = []
+  for (let i = 0; i < 256; i++) {
+    const raw = drain()
+    const entries = typeof raw === 'string' ? (raw.trim() ? [{ text: raw.trim() }] : []) : (raw ?? []).filter((steer) => steer.text.trim())
+    if (entries.length === 0) break
+    taken.push(...entries)
+  }
+  return taken
+}
+
 /**
  * A bot turn's steer as the turn's remote steer source: what the engine offers goes in as an agent's steer (it waits
  * for a running tool, then goes in at the runtime's next step), each entry kept with the token the engine took it under.
@@ -15821,6 +15833,9 @@ export class OrchestratorService extends EventEmitter {
    * again as the turn settles.
    */
   private handOffUnreadSteers(session: ThreadSession, turn: NonNullable<ThreadSession['activeTurn']>): boolean {
+    // A remote turn's steers its provider never took go on with the thread's own.
+    const external = turn.takeExternalSteers?.() ?? []
+    if (external.length) turn.pendingSteer.push(...external)
     if (turn.pendingSteer.length === 0) return false
     this.withdrawSteerEchoes(session, turn.pendingSteer)
     const pending = turn.pendingSteer
@@ -15923,6 +15938,8 @@ export class OrchestratorService extends EventEmitter {
       }
       flush()
       for (const entry of remaining) this.runEngine?.inbox.release(entry.inboxIds, entry.effectId)
+      // The follow-ups run once the turn settles, a remote turn's too (it does not drain the queue on its own).
+      session.drainAfterSettle = true
     }
     return true
   }
@@ -17863,10 +17880,13 @@ export class OrchestratorService extends EventEmitter {
       }, turnStartSha, turnStartCheck)
     }
     turnBoundaryMark(session.threadId, 'beginTurn')
+    const externalDrain = opts?.bot ? undefined : opts?.externalDrainSteer
     const turn: ActiveTurnControl = {
       abort: turnAbort,
       pendingSteer: [] as SteerEntry[],
-      ...(engineRunId ? { runId: engineRunId } : {})
+      ...(engineRunId ? { runId: engineRunId } : {}),
+      // A bot turn's notes wait for its dispatch's end on their own (`botSteerSource`); a remote turn's would be lost.
+      ...(externalDrain ? { takeExternalSteers: () => takeAllExternalSteers(externalDrain) } : {})
     }
     // A turn has no limit on its total time; one whose runtime says nothing for `TURN_STALL_MS` is hung and ends as failed.
     let stallWatch: TurnProgressWatch | undefined

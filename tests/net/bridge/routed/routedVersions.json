@@ -465,8 +465,8 @@
     "security": "04f7c680ffd36337"
   },
   "orchestrator.steer": {
-    "version": 3,
-    "digest": "1a0db50919400888",
+    "version": 4,
+    "digest": "6c9cc9a1ac4cab72",
     "security": "da503b52b5c83a71"
   },
   "orchestrator.steerNow": {
