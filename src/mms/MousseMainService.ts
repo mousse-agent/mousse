@@ -330,13 +330,13 @@ export class MousseMainService extends MmsProfileServices {
     // Settings → Extensions and the marketplace: installs, registries, connections and settings of this profile.
     registerExtensionMethods(this.domains, async profileId => {
       const p = await profile(profileId)
-      await p.extensions.ready
+      await p.extensions?.ready
       return p.extensions
     })
     // Extension side panels: sessions, views' leases, package files, media pieces and the panels' own tool calls.
     registerPanelMethods(this.domains, async profileId => {
       const p = await profile(profileId)
-      await p.extensions.ready
+      await p.extensions?.ready
       return p.extensionPanels
     })
     this.domainCleanupSubscriptions.push(

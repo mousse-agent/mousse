@@ -3777,7 +3777,7 @@ export class MmsProfileServices {
       }
     }
     // Installed extensions load before any MCP server or run worker can start a turn and query extension tools/skills.
-    await startupPhase('start.extensions', () => this.extensions.ready)
+    await startupPhase('start.extensions', () => this.extensions?.ready)
     // Workers can start recovered turns immediately. Attach MCP before they can start a turn without it.
     await startupPhase('start.mcpServer', () => this.startMcpServer())
     // Wake rows of a kind no longer written (an earlier pull request watch's) are settled before any worker can run one.
@@ -4083,7 +4083,7 @@ export class MmsProfileServices {
     // constructing the array would let one synchronous throw prevent every
     // later owner from even receiving shutdown.
     const cleanups = [
-      () => this.extensions.ready,
+      () => this.extensions?.ready,
       () => this.deferredStartupWork,
       () => this.undoRetention.stop(),
       () => this.pullRequestWatch.stop(),
