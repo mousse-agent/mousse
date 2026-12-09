@@ -40,17 +40,6 @@
       "expiresAt": "2026-12-10T03:18:33.853Z"
     },
     {
-      "task": "ci-mac-signing-secrets-step-scope",
-      "session": "animatrix-k-ff4e73",
-      "machine": "animatrix-k",
-      "branch": "ci-mac-signing-secrets-step-scope",
-      "paths": [
-        ".github/workflows/package.yml"
-      ],
-      "claimedAt": "2026-12-09T21:17:33.282Z",
-      "expiresAt": "2026-12-09T23:17:33.282Z"
-    },
-    {
       "task": "issue-888-regenerate-title-command",
       "session": "animatrix-k-93bf96",
       "machine": "animatrix-k",
@@ -129,24 +118,6 @@
       ],
       "claimedAt": "2026-12-09T07:03:59.721Z",
       "expiresAt": "2026-12-09T09:03:59.721Z"
-    },
-    {
-      "task": "pr-camo-images",
-      "session": "animatrix-k-8ff453",
-      "machine": "animatrix-k",
-      "branch": "pr-camo-images",
-      "paths": [
-        "src/mms/git/GitHubCodeHost.ts",
-        "src/renderer/components/PullRequestMarkdown.tsx",
-        "src/renderer/components/pullRequestPanelLogic.ts",
-        "tests/githubPullRequestDetail.test.ts",
-        "tests/pullRequestPanel.test.ts",
-        "tests/fixtures/github",
-        "package.json",
-        "package-lock.json"
-      ],
-      "claimedAt": "2026-12-08T19:20:08.038Z",
-      "expiresAt": "2026-12-08T21:42:27.154Z"
     },
     {
       "task": "remote-stop-any-run",
