@@ -60,6 +60,10 @@ export type ExtensionPanelErrorCode =
   | 'needs_gesture'
   | 'rate_limited'
   | 'profile_mismatch'
+  /** The owner's agent would have to ask first for this tool: a panel click never stands in for that approval. */
+  | 'approval_required'
+  /** The owner may not run this tool now (blocked for the bot, or a read-only thread mode). */
+  | 'forbidden'
 
 export class ExtensionPanelError extends Error {
   constructor(readonly code: ExtensionPanelErrorCode, message: string) {
@@ -91,6 +95,16 @@ export interface ExtensionMcpSessionMeta {
   workspaceRoot?: string
 }
 
+/** What a panel's tool call is pinned to: the extension's generation, the server and tool, and a live fence. */
+export interface ExtensionPanelDispatch {
+  extensionId: string
+  generation: number
+  serverId: string
+  toolName: string
+  /** Throws (`lease_stale`, `lease_revoked`, `not_eligible`) once the call may no longer be sent. */
+  assertActive(): void
+}
+
 /** One of an extension's own tools as MMS knows it. */
 export interface ExtensionPanelToolInfo {
   /** The name the MCP manager dispatches by. */
@@ -115,7 +129,17 @@ export interface ExtensionPanelSessionServiceOptions {
   /** The folder an extension server works in for this owner (the thread's project, the bot's files folder). */
   workspaceRootOf?(owner: ExtensionPanelOwner): string | undefined
   describeTool?(extensionId: string, serverId: string, toolName: string): Promise<ExtensionPanelToolInfo | undefined>
-  callTool?(tool: ExtensionPanelToolInfo, args: Record<string, unknown>, session: ExtensionMcpSessionMeta, owner: ExtensionPanelOwner): Promise<MousseExtensionToolResult>
+  /**
+   * Runs a panel's call under its owner's rules (a bot's grant and Asks first, a thread's permission mode). `dispatch`
+   * pins it: `assertActive` throws once the lease, the generation or the owner's connection ended, and must be called
+   * right before the call is sent.
+   */
+  callTool?(tool: ExtensionPanelToolInfo, args: Record<string, unknown>, session: ExtensionMcpSessionMeta, owner: ExtensionPanelOwner, dispatch: ExtensionPanelDispatch): Promise<MousseExtensionToolResult>
+  /**
+   * Whether the extension is on for the owner now, read synchronously (`ExtensionIntegrationBridge.isEnabledForNow`):
+   * every lease check and media read asks it, so a disconnect or mute ends a live view at its very next step.
+   */
+  isOwnerEligibleNow?(extensionId: string, owner: ExtensionPanelOwner): boolean
   now?: () => number
   writeIntervalMs?: number
   newId?: () => string
@@ -305,6 +329,16 @@ export class ExtensionPanelSessionService {
   private async assertEligible(extensionId: string, owner: ExtensionPanelOwner): Promise<void> {
     if (!(await this.isOwnerEligible(extensionId, owner))) {
       throw new ExtensionPanelError('not_eligible', `${extensionId} is not connected to this ${owner.ownerKind === 'bot' ? 'bot' : 'thread'}.`)
+    }
+  }
+
+  /** `isOwnerEligibleNow`, failing closed; true when no synchronous policy is wired (the async check still runs). */
+  private ownerEligibleNow(extensionId: string, owner: ExtensionPanelOwner): boolean {
+    if (!this.options.isOwnerEligibleNow) return true
+    try {
+      return this.options.isOwnerEligibleNow(extensionId, { ownerKind: owner.ownerKind, ownerId: owner.ownerId })
+    } catch {
+      return false
     }
   }
 
@@ -595,7 +629,7 @@ export class ExtensionPanelSessionService {
       revoked: false
     }
     this.leases.set(lease.leaseId, lease)
-    this.options.media.openLease(lease.leaseId, { sessionKey: lease.sessionKey, extensionId: lease.extensionId })
+    this.options.media.openLease(lease.leaseId, { sessionKey: lease.sessionKey, extensionId: lease.extensionId, generation: lease.generation, ownerKind: lease.ownerKind, ownerId: lease.ownerId })
     if (!live.data.open) {
       live.data.open = true
       this.touch(live)
@@ -654,7 +688,8 @@ export class ExtensionPanelSessionService {
       record.generation !== lease.generation ||
       !this.options.isGenerationActive(lease.extensionId, lease.generation) ||
       (check.bindingEpoch !== undefined && check.bindingEpoch !== lease.bindingEpoch) ||
-      this.grantEpochOf(lease) !== lease.grantEpoch
+      this.grantEpochOf(lease) !== lease.grantEpoch ||
+      !this.ownerEligibleNow(lease.extensionId, lease)
     if (stale) {
       this.revokeLease(leaseId)
       throw new ExtensionPanelError('lease_stale', 'The panel was closed because the extension or its connection changed.')
@@ -829,7 +864,38 @@ export class ExtensionPanelSessionService {
     if (!tool.readOnly && request.userGesture !== true) throw new ExtensionPanelError('needs_gesture', 'This action needs a click in the panel.')
     // Anything may have changed while the tool was looked up.
     this.liveLease(request.leaseId, check)
-    return this.options.callTool(tool, request.args ?? {}, this.sessionMeta(record.extensionId, lease.sessionKey, owner), owner)
+    const dispatch: ExtensionPanelDispatch = {
+      extensionId: record.extensionId,
+      generation: lease.generation,
+      serverId: request.serverId,
+      toolName: request.toolName,
+      // The owner's own rules run in `callTool` (they may wait): the lease, generation and connection are read again.
+      assertActive: () => {
+        this.liveLease(request.leaseId, check)
+        if (!this.ownerEligibleNow(record.extensionId, owner)) {
+          throw new ExtensionPanelError('not_eligible', `${record.extensionId} is not connected to this ${owner.ownerKind === 'bot' ? 'bot' : 'thread'}.`)
+        }
+      }
+    }
+    return this.options.callTool(tool, request.args ?? {}, this.sessionMeta(record.extensionId, lease.sessionKey, owner), owner, dispatch)
+  }
+
+  /**
+   * An owner lost an extension (a bot disconnected from it on any switch, a thread muted): every lease and media lease
+   * of that owner for that extension ends now, before anything waits, then its own sessions close in every window.
+   * A profile-wide session stays open for others; only this owner's views of it end.
+   */
+  async revokeOwnerExtension(owner: ExtensionPanelOwner, extensionId: string): Promise<number> {
+    for (const lease of [...this.leases.values()]) {
+      if (lease.extensionId === extensionId && lease.ownerKind === owner.ownerKind && lease.ownerId === owner.ownerId) this.revokeLease(lease.leaseId)
+    }
+    let closed = 0
+    for (const session of await this.listSessions(owner)) {
+      if (session.key.extensionId !== extensionId || session.key.scopeKind !== owner.ownerKind || session.key.scopeId !== owner.ownerId) continue
+      await this.closePanel(session.sessionKey)
+      closed += 1
+    }
+    return closed
   }
 
   // -------------------------------------------------------------------------------------------------------------------

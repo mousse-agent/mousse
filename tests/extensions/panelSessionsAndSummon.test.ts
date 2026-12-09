@@ -164,7 +164,7 @@ describe('extension panel sessions', () => {
       }
       await walk(join(root, 'sessions'))
       expect(names.length).toBeGreaterThan(0)
-      for (const name of names) expect(name).toMatch(/^(?:[0-9a-f]+|(?:thread|bot|profile)-[0-9a-f]+\.json)$/)
+      for (const name of names) expect(name).toMatch(/^(?:(?:ext|panel)-)?[0-9a-f]+$|^(?:thread|bot|profile)-[0-9a-f]+\.json$/)
     })
 
     it('shares a profile-scoped panel across owners and refuses a bot that is not connected', async () => {
@@ -340,6 +340,112 @@ describe('extension panel sessions', () => {
       expect(calls[1]).toMatchObject({ tool: { providerName: 'p_render' }, session: { extensionId: EXT, sessionKey: grant.session.sessionKey, ownerKind: 'thread', ownerId: 't1' } })
       await tools.dispose()
     })
+
+    it('R3: hands the owner and a pin to the dispatcher, whose last check refuses once the owner lost the extension', async () => {
+      let connected = true
+      const seen: Array<{ owner: ExtensionPanelOwner; generation: number; serverId: string; toolName: string }> = []
+      const tools = new ExtensionPanelSessionService({
+        profileId: 'p1',
+        sessionsDir: join(root, 'sessions3'),
+        media,
+        getRecord: (id) => records.get(id),
+        isGenerationActive: () => true,
+        blobDir: (sha) => join(root, 'blobs', sha),
+        isOwnerEligible: () => connected,
+        isOwnerEligibleNow: () => connected,
+        describeTool: async (_id, _server, toolName) => ({ providerName: `p_${toolName}`, readOnly: false }),
+        callTool: async (_tool, _args, _session, owner, dispatch) => {
+          seen.push({ owner, generation: dispatch.generation, serverId: dispatch.serverId, toolName: dispatch.toolName })
+          // The bot is disconnected while its rules were read: the pin's last check refuses before anything is sent.
+          if (dispatch.toolName === 'late') connected = false
+          dispatch.assertActive()
+          return { isError: false, content: [] }
+        }
+      })
+      const grant = await tools.attach({ extensionId: EXT, panelId: 'studio', ownerKind: 'bot', ownerId: 'bot-a', windowId: 'w', bindingEpoch: 1, profileId: 'p1' }, windowConnection('c1'))
+      const call = (toolName: string) => tools.invokeTool({ leaseId: grant.lease.leaseId, serverId: 'engine', toolName, userGesture: true }, { connectionId: 'c1' })
+      await call('render')
+      expect(seen[0]).toEqual({ owner: { ownerKind: 'bot', ownerId: 'bot-a' }, generation: 1, serverId: 'engine', toolName: 'render' })
+      await expect(call('late')).rejects.toMatchObject({ code: 'lease_stale' })
+      // The lease is gone with the connection: every later call is refused before the dispatcher.
+      await expect(call('render')).rejects.toMatchObject({ code: 'lease_unknown' })
+      expect(seen).toHaveLength(2)
+      await tools.dispose()
+    })
+  })
+
+  describe('owner and generation fences (R9)', () => {
+    it('a bot losing the extension ends its leases, media and own sessions; another owner\'s stay', async () => {
+      const botWin = windowConnection('cb')
+      const threadWin = windowConnection('ct')
+      panels.noteConnection(botWin)
+      await panels.openPanel({ ownerKind: 'bot', ownerId: 'bot-a' }, { extensionId: EXT, panelId: 'studio' })
+      const botGrant = await attach({ ownerKind: 'bot', ownerId: 'bot-a' }, botWin)
+      const threadGrant = await attach({ ownerKind: 'thread', ownerId: 't1' }, threadWin)
+      const file = join(root, 'clip.mp4')
+      await writeFile(file, Buffer.from('0123456789'))
+      const [asset] = await media.registerFiles(botGrant.lease.leaseId, [file])
+
+      const ending = panels.revokeOwnerExtension({ ownerKind: 'bot', ownerId: 'bot-a' }, EXT)
+      // Revoked before anything waits: a read right after the call starts already fails.
+      expect(media.isActive(botGrant.lease.leaseId)).toBe(false)
+      await expect(media.readMediaPiece({ leaseId: botGrant.lease.leaseId, assetId: asset!.assetId, offset: 0, length: 4 })).rejects.toMatchObject({ code: 'lease_revoked' })
+      expect(await ending).toBe(1)
+      expect(() => panels.liveLease(botGrant.lease.leaseId)).toThrow()
+      expect(botWin.sent.at(-1)).toMatchObject({ type: 'extension.panelCommand', data: { kind: 'close', extensionId: EXT } })
+      expect(panels.liveLease(threadGrant.lease.leaseId).ownerId).toBe('t1')
+    })
+
+    it('a lease is stale the moment its owner is no longer eligible, read live', async () => {
+      let on = true
+      const live = new ExtensionPanelSessionService({
+        profileId: 'p1',
+        sessionsDir: join(root, 'sessions4'),
+        media,
+        getRecord: (id) => records.get(id),
+        isGenerationActive: () => true,
+        blobDir: (sha) => join(root, 'blobs', sha),
+        isOwnerEligible: () => true,
+        isOwnerEligibleNow: () => on
+      })
+      const grant = await live.attach({ extensionId: EXT, panelId: 'studio', ownerKind: 'thread', ownerId: 't1', windowId: 'w', bindingEpoch: 1, profileId: 'p1' }, windowConnection('c1'))
+      expect(live.liveLease(grant.lease.leaseId).ownerId).toBe('t1')
+      on = false
+      expect(() => live.liveLease(grant.lease.leaseId)).toThrow(expect.objectContaining({ code: 'lease_stale' }))
+      expect(media.isActive(grant.lease.leaseId)).toBe(false)
+      await live.dispose()
+    })
+  })
+})
+
+describe('media lease fence (R9)', () => {
+  it('a read admitted before the extension was fenced returns no bytes once the generation or the owner ends', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mousse-media-fence-'))
+    try {
+      const file = join(dir, 'clip.mp4')
+      await writeFile(file, Buffer.alloc(64, 7))
+      let generationActive = true
+      let ownerOn = true
+      const fenced = new ExtensionMediaLeaseStore({ fence: (lease) => lease.generation === 1 && generationActive && (lease.ownerKind !== 'bot' || ownerOn) })
+      fenced.openLease('l1', { sessionKey: 's1', extensionId: EXT, generation: 1, ownerKind: 'bot', ownerId: 'bot-a' })
+      fenced.openLease('l2', { sessionKey: 's2', extensionId: EXT, generation: 1, ownerKind: 'thread', ownerId: 't1' })
+      const [one] = await fenced.registerFiles('l1', [file])
+      const [two] = await fenced.registerFiles('l2', [file])
+      expect((await fenced.readMediaPiece({ leaseId: 'l1', assetId: one!.assetId, offset: 0, length: 4 })).data).toBe(Buffer.alloc(4, 7).toString('base64'))
+
+      // The bot is disconnected: its lease fails at once; the thread's still reads.
+      ownerOn = false
+      await expect(fenced.readMediaPiece({ leaseId: 'l1', assetId: one!.assetId, offset: 0, length: 4 })).rejects.toMatchObject({ code: 'lease_revoked' })
+      expect(fenced.isActive('l2')).toBe(true)
+
+      // The installer fences the generation while a read is in flight (before any teardown awaited MCP exit).
+      const reading = fenced.readMediaPiece({ leaseId: 'l2', assetId: two!.assetId, offset: 0, length: 4 })
+      generationActive = false
+      await expect(reading).rejects.toMatchObject({ code: 'lease_revoked' })
+      expect(fenced.isActive('l2')).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 
@@ -483,4 +589,3 @@ describe('extension summon tools', () => {
     expect(parse(await withWindow!.handler({ extensionId: EXT, panelId: 'p1', payload: { clip: 'a' } }, ctx()))).toEqual({ sessionKey: `${EXT}/p1/thread:t1`, shown: true })
   })
 })
-

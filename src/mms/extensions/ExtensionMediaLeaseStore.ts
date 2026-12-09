@@ -73,10 +73,23 @@ interface MediaAsset extends FileIdentity {
   mimeType: string
 }
 
-interface MediaLease {
-  leaseId: string
+/** Who a media lease serves: its panel session, the extension generation it was minted for, and the view's owner. */
+export interface ExtensionMediaLeaseOwner {
   sessionKey: string
   extensionId: string
+  generation?: number
+  ownerKind?: 'thread' | 'bot'
+  ownerId?: string
+}
+
+/**
+ * Whether a lease may still serve now, read synchronously on every step of a read: the extension's generation is still
+ * the active one and the owner is still connected. A fence that says no (or throws) revokes the lease.
+ */
+export type ExtensionMediaLeaseFence = (lease: Readonly<ExtensionMediaLeaseOwner>) => boolean
+
+interface MediaLease extends ExtensionMediaLeaseOwner {
+  leaseId: string
   revoked: boolean
   assets: Map<string, MediaAsset>
   /** Reads in progress; revoking aborts them. */
@@ -117,26 +130,56 @@ const READ_FLAGS = fsConstants.O_RDONLY | (process.platform === 'win32' ? 0 : (f
 export class ExtensionMediaLeaseStore {
   private readonly leases = new Map<string, MediaLease>()
   private readonly newAssetId: () => string
+  private fence?: ExtensionMediaLeaseFence
 
-  constructor(options: { newAssetId?: () => string } = {}) {
+  constructor(options: { newAssetId?: () => string; fence?: ExtensionMediaLeaseFence } = {}) {
     this.newAssetId = options.newAssetId ?? (() => `a_${randomBytes(12).toString('base64url').replace(/[^A-Za-z0-9_-]/g, '')}`)
+    this.fence = options.fence
+  }
+
+  /** Wires the live generation and owner check every read makes (`ExtensionMediaLeaseFence`). */
+  setFence(fence: ExtensionMediaLeaseFence | undefined): void {
+    this.fence = fence
   }
 
   /** Opens an empty lease for a panel attachment. Opening an id twice keeps the first (and its revocation). */
-  openLease(leaseId: string, owner: { sessionKey: string; extensionId: string }): void {
+  openLease(leaseId: string, owner: ExtensionMediaLeaseOwner): void {
     if (this.leases.has(leaseId)) return
-    this.leases.set(leaseId, { leaseId, sessionKey: owner.sessionKey, extensionId: owner.extensionId, revoked: false, assets: new Map(), reads: new Set() })
+    this.leases.set(leaseId, {
+      leaseId,
+      sessionKey: owner.sessionKey,
+      extensionId: owner.extensionId,
+      ...(owner.generation !== undefined ? { generation: owner.generation } : {}),
+      ...(owner.ownerKind ? { ownerKind: owner.ownerKind } : {}),
+      ...(owner.ownerId ? { ownerId: owner.ownerId } : {}),
+      revoked: false,
+      assets: new Map(),
+      reads: new Set()
+    })
   }
 
   isActive(leaseId: string): boolean {
     const lease = this.leases.get(leaseId)
-    return Boolean(lease && !lease.revoked)
+    return Boolean(lease && !lease.revoked && this.fenced(lease))
+  }
+
+  /** Whether the fence lets the lease serve now; one that says no (or throws) revokes it at once. */
+  private fenced(lease: MediaLease): boolean {
+    if (!this.fence) return true
+    let ok = false
+    try {
+      ok = this.fence(lease) === true
+    } catch {
+      ok = false
+    }
+    if (!ok) this.revokeLease(lease.leaseId)
+    return ok
   }
 
   private live(leaseId: string): MediaLease {
     const lease = this.leases.get(leaseId)
     if (!lease) throw new ExtensionMediaLeaseError('lease_unknown', 'The panel holds no media lease.')
-    if (lease.revoked) throw new ExtensionMediaLeaseError('lease_revoked', 'The media lease was revoked.')
+    if (lease.revoked || !this.fenced(lease)) throw new ExtensionMediaLeaseError('lease_revoked', 'The media lease was revoked.')
     return lease
   }
 
@@ -186,8 +229,10 @@ export class ExtensionMediaLeaseStore {
     if (!asset) throw new ExtensionMediaLeaseError('asset_unknown', 'The panel holds no such media file.')
     const abort = new AbortController()
     lease.reads.add(abort)
+    // Every step re-reads the lease, the extension's active generation and the owner's connection: a read admitted
+    // before a disable or a bot's disconnect returns no bytes once either happened.
     const checkLive = (): void => {
-      if (abort.signal.aborted || lease.revoked) throw new ExtensionMediaLeaseError('lease_revoked', 'The media lease was revoked.')
+      if (abort.signal.aborted || lease.revoked || !this.fenced(lease)) throw new ExtensionMediaLeaseError('lease_revoked', 'The media lease was revoked.')
     }
     let handle: Awaited<ReturnType<typeof open>> | undefined
     try {
