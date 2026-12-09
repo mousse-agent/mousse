@@ -2899,6 +2899,9 @@ const TurnRow = memo(function TurnRow({
             "\n\n",
           );
           const isTurnStreaming = replyActive && isLastTurn;
+          // When the turn's work ended (after any folded steps), shown in its toolbar.
+          const replyEndAt = isTurnStreaming ? null : savedWorkEndedAt(turn.assistantMsgs);
+          const replyEndTime = isMounted && replyEndAt != null ? formatMessageTime(new Date(replyEndAt)) : undefined;
           // A turn can span several assistant rows (text + tool
           // results); surface the latest completed-response
           // metadata so the popup reflects the visible reply.
@@ -3351,6 +3354,7 @@ const TurnRow = memo(function TurnRow({
                   alignClass="justify-start"
                   onCopied={() => markCopied(copyKey)}
                   metadata={turnMetadata}
+                  timestamp={replyEndTime}
                   speechKey={copyKey}
                   speechText={speechText}
                   forkTurnId={forkTurnId}
@@ -3365,6 +3369,7 @@ const TurnRow = memo(function TurnRow({
                   alignClass="justify-start"
                   onCopied={() => markCopied(copyKey)}
                   metadata={turnMetadata}
+                  timestamp={replyEndTime}
                   speechKey={copyKey}
                   speechText={speechText}
                   forkTurnId={forkTurnId}
