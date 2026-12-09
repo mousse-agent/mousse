@@ -183,7 +183,7 @@ async function options(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): Promise<Ph
     ...(voice ? { voice } : {}),
     ...(kind === 'readAloud'
       ? { speed: preferences.speed, voices: { ...preferences.voices } }
-      : { reduceNoise: preferences.reduceNoise }),
+      : { reduceNoise: preferences.dictationReduceNoise }),
     serveRemoteSpeech: preferences.serveRemoteSpeech,
     providers: providerModels(kind, providers),
     local

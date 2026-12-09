@@ -45,7 +45,8 @@ const windowDeps: PhoneSpeechDeps = {
       : useReadAloudStore.getState().deleteLocalModel(modelId as LocalTtsModelId),
   setSpeed: (speed) => useSpeechPreferences.getState().setSpeed(speed),
   setVoice: (selection, voice) => useSpeechPreferences.getState().setVoice(selection, voice),
-  setReduceNoise: (reduceNoise) => useSpeechPreferences.getState().setReduceNoise(reduceNoise),
+  // The wire name stays `reduceNoise`; on this computer it is dictation's own noise reduction.
+  setReduceNoise: (reduceNoise) => useSpeechPreferences.getState().setDictationReduceNoise(reduceNoise),
   onLocalStatus: (kind, listener) =>
     kind === 'dictation' ? window.mousse.dictation.onLocalModelStatus(listener) : window.mousse.readAloud.onLocalModelStatus(listener),
   transcribe: (...args) => {

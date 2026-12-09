@@ -108,6 +108,8 @@ export async function openDictationCapture(
     const recorder = new MediaRecorder(stream)
     const chunks: Blob[] = []
     let cancelled = false
+    /** Settles a finish in progress, which a cancel after the recorder's stop would otherwise leave waiting forever. */
+    let settleFinish: ((blob: Blob) => void) | null = null
     const detach = () => {
       recorder.ondataavailable = null
       recorder.onstop = null
@@ -125,6 +127,7 @@ export async function openDictationCapture(
     return {
       levels,
       finish: () => new Promise<Blob>((resolve, reject) => {
+        settleFinish = resolve
         recorder.onstop = () => {
           detach()
           stop()
@@ -149,6 +152,7 @@ export async function openDictationCapture(
       }),
       cancel: () => {
         cancelled = true
+        settleFinish?.(new Blob())
         detach()
         if (recorder.state === 'recording') recorder.stop()
         stop()

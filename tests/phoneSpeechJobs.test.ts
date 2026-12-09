@@ -684,7 +684,9 @@ describe('phone speech host loop', () => {
       fake.setPreferences({
         speed: 1.5,
         voices: { 'local:kokoro-82m': 'bm_george' },
-        reduceNoise: false,
+        // Voice chat's filter stays on; the remote Dictation switch reports dictation's own.
+        reduceNoise: true,
+        dictationReduceNoise: false,
         vocabulary: [{ term: 'Mousse', soundsLike: ['moose'] }],
         serveRemoteSpeech: false
       })
@@ -740,7 +742,7 @@ describe('phone speech host loop', () => {
       const setVoice = vi.fn((selection: ReadAloudSelection, voice: string) =>
         fake.setPreferences({ voices: { ...fake.deps.preferences().voices, [selection.modelId]: voice } })
       )
-      const setReduceNoise = vi.fn((reduceNoise: boolean) => fake.setPreferences({ reduceNoise }))
+      const setReduceNoise = vi.fn((reduceNoise: boolean) => fake.setPreferences({ dictationReduceNoise: reduceNoise }))
       const fake = fakeDeps({ setSpeed, setVoice, setReduceNoise })
 
       const result = await runPhoneSpeechJob(
