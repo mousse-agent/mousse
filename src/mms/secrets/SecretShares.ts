@@ -111,7 +111,13 @@ export class SecretShares extends EventEmitter {
       ...(expiresAt ? { expiresAt } : {}),
       ...(singleUse ? { singleUse: true as const } : {})
     }
-    this.write({ ...this.prune(this.read()), [shareId]: record })
+    try {
+      this.write({ ...this.prune(this.read()), [shareId]: record })
+    } catch (error) {
+      // No record, no way to revoke them: the values go too, so a share that failed leaves nothing usable behind.
+      for (const name of names) vault.delete(name)
+      throw error
+    }
     this.changed(record)
     return { ...this.view(shareId, record), usableIn }
   }
