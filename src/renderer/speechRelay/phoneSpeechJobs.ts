@@ -520,6 +520,11 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
     if (stop.signal.aborted) return cancelled()
     const refusal = refusalOf(answer)
     if (refusal) return forwardedRefusal(refusal, name, kind)
+    // The phone is served only while both computers serve speech: the other computer's models, this one's say too.
+    if (job.op === 'options' && answer && typeof answer === 'object') {
+      const remote = (answer as { serveRemoteSpeech?: unknown }).serveRemoteSpeech
+      return { ...answer, serveRemoteSpeech: deps.preferences().serveRemoteSpeech !== false && remote !== false }
+    }
     return answer
   } catch (error) {
     if (stop.signal.aborted) return cancelled()

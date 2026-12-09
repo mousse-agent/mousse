@@ -214,7 +214,7 @@ export interface SpeechJobNotice {
 /** Who sent a job: the device's node, and whether it is one of the user's computers rather than a phone. */
 export interface SpeechJobCaller {
   node: string
-  /** True for another computer, and whenever this one cannot tell. */
+  /** False only for a device this computer knows is a phone; true for another computer and for a device it cannot place. */
   computer: boolean
 }
 

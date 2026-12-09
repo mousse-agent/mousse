@@ -230,8 +230,8 @@ async function handlePhoneSpeech(
 }
 
 /**
- * The phone speech RPC methods, deny-default like the rest of the remote surface. `isComputer` tells
- * the user's other computers from phones; without it every caller counts as a computer, so the window
+ * The phone speech RPC methods, deny-default like the rest of the remote surface. `isComputer` is false
+ * only for a device known to be a phone; without it every caller counts as a computer, so the window
  * never sends a request on (see `SpeechJobCaller`).
  */
 export function phoneSpeechMethods(

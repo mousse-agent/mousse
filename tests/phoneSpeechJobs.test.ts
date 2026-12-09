@@ -427,7 +427,7 @@ describe('phone speech jobs', () => {
           return { ok: true, state: { status: 'downloaded' } }
         }
       })
-      expect(await runPhoneSpeechJob(fromPhone(job('options', 'dictation')), fake.deps, io().io)).toEqual(remoteOptions)
+      expect(await runPhoneSpeechJob(fromPhone(job('options', 'dictation')), fake.deps, io().io)).toEqual({ ...remoteOptions, serveRemoteSpeech: true })
       const choice = { source: 'local', modelId: 'moonshine-tiny' }
       expect(await runPhoneSpeechJob(fromPhone(job('choose', 'dictation', { selection: choice })), fake.deps, io().io)).toMatchObject({
         ok: true,
@@ -537,11 +537,16 @@ describe('phone speech jobs', () => {
       expect(fake.route.call).not.toHaveBeenCalled()
     })
 
-    it('refuses before sending on when this computer does not serve speech', async () => {
-      const fake = routed()
+    it('refuses before sending on when this computer does not serve speech, and says so with the other computer\'s models', async () => {
+      const fake = routed({ 'speech.options': { ok: true, kind: 'readAloud', selection: null, serveRemoteSpeech: true, providers: [], local: [] } })
       fake.setPreferences({ serveRemoteSpeech: false })
       expect(await runPhoneSpeechJob(fromPhone(job('speak', 'readAloud', { text: 'Hi' })), fake.deps, io().io)).toMatchObject({ ok: false, code: 'unavailable' })
-      expect(fake.route.call).not.toHaveBeenCalled()
+      expect(fake.calls).toEqual([])
+      expect(await runPhoneSpeechJob(fromPhone(job('options', 'readAloud')), fake.deps, io().io)).toMatchObject({ ok: true, serveRemoteSpeech: false })
+      // The other computer's own switch counts too.
+      fake.setPreferences({ serveRemoteSpeech: true })
+      const off = routed({ 'speech.options': { ok: true, kind: 'readAloud', selection: null, serveRemoteSpeech: false, providers: [], local: [] } })
+      expect(await runPhoneSpeechJob(fromPhone(job('options', 'readAloud')), off.deps, io().io)).toMatchObject({ ok: true, serveRemoteSpeech: false })
     })
   })
 
