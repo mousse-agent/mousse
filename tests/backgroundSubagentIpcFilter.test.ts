@@ -122,17 +122,29 @@ describe('background subagent and thread IPC filtering in main', () => {
     pushWindowEvent('questions.pending', question, 'sub-1')
     pushWindowEvent('questions.cleared', { requestId: question.requestId }, 'sub-1')
     pushWindowEvent('questions.pending', question, 'bg-1')
-    expect(sent.map(({ channel }) => channel)).toEqual([
+    // Every thread's questions also say only that they changed (`openQuestionsChanged`), covered below.
+    const shown = () => sent.filter(({ channel }) => channel !== 'orchestrator:openQuestionsChanged')
+    expect(shown().map(({ channel }) => channel)).toEqual([
       'orchestrator:thread-message', 'orchestrator:thread-message-updated',
       'orchestrator:questionsPending', 'orchestrator:questionsCleared'
     ])
-    expect(sent[2]?.data).toMatchObject({ threadId: 'sub-1', requestId: question.requestId })
+    expect(shown()[2]?.data).toMatchObject({ threadId: 'sub-1', requestId: question.requestId })
 
     sent.length = 0
     await invoke('threads:focus', 'sub-1', false)
     pushWindowEvent('thread.message-updated', { message: msg('m1', 'still running') }, 'sub-1')
     pushWindowEvent('questions.pending', question, 'sub-1')
-    expect(sent).toEqual([])
+    expect(shown()).toEqual([])
+  })
+
+  it('tells the main window when any thread\'s questions change, shown or not, with only the thread id', () => {
+    // A question asked without waiting leaves its thread working: the sidebar reads the open questions again on this.
+    pushWindowEvent('questions.pending', { requestId: 'q-open', questions: [{ question: 'Ship it?' }], wait: false }, 'bg-1')
+    pushWindowEvent('questions.cleared', { requestId: 'q-open' }, 'bg-1')
+    expect(sent).toEqual([
+      { channel: 'orchestrator:openQuestionsChanged', data: { threadId: 'bg-1' } },
+      { channel: 'orchestrator:openQuestionsChanged', data: { threadId: 'bg-1' } }
+    ])
   })
 
   it('drops streaming transcript updates for unselected subagents and background threads, while forwarding selected, side-chat, bot, and replace updates', () => {

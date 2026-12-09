@@ -398,11 +398,12 @@ describe('the row menu', () => {
     const approval = (threadId: string) =>
       [{ requestId: 'r-' + threadId, threadId, questions: [{ id: 'q', prompt: '?', options: [{ id: 'allow', label: 'Allow once', decision: 'allow', scope: 'once' }, { id: 'reject', label: 'Reject', decision: 'reject' }] }] }]
     let answerThere: (pending: unknown) => void = () => undefined
-    let asked: () => void = () => undefined
+    const askedListeners = new Set<() => void>()
+    const asked = () => { for (const listener of askedListeners) listener() }
     // This computer answers at once; the other computer only when the test says.
     const pendingQuestions = vi.fn((threadId?: string) => (threadId ? new Promise((resolve) => { answerThere = resolve }) : Promise.resolve(approval(here.id))))
     ;(window as unknown as { mousse: unknown }).mousse = preload({
-      orchestrator: { pendingQuestions, onQuestionsPending: (listener: () => void) => { asked = listener; return () => undefined }, onQuestionsCleared: () => () => undefined }
+      orchestrator: { pendingQuestions, onQuestionsPending: (listener: () => void) => { askedListeners.add(listener); return () => askedListeners.delete(listener) }, onQuestionsCleared: () => () => undefined }
     })
     useAppStore.setState({
       projects: [project('p1', 'Mousse'), there], threads: [here, remote], activeThreadId: null, threadsSidebarView: 'projects', sidebarMode: 'projects',
@@ -422,7 +423,7 @@ describe('the row menu', () => {
     // A request asked again reads both again: the other computer's thread says Approval until its new answer comes.
     act(() => asked())
     await settle()
-    expect(pendingQuestions).toHaveBeenCalledTimes(4)
+    expect(pendingQuestions.mock.calls.filter(([threadId]) => threadId === remote.id)).toHaveLength(2)
     expect(row(here.id).textContent).toContain('Approval')
     expect(row(remote.id).textContent).toContain('Approval')
   })

@@ -26,25 +26,50 @@ export function supervisedWaits(pending: readonly PendingUserQuestions[]): Set<s
 }
 
 /**
- * The threads that wait for the person (an answer or an approval, their own or a subagent's below them; or an archive
- * its agent asked for that was kept, `Thread.archiveKept`, which waits on their Stop and archive or Dismiss), newest
- * first. `hidden` holds threads another list shows (agent chats). A thread a bot keeps out of the sidebar is left out,
- * like its banners, unless the person chose to hear about bot threads (`notifyBotThreads`); its bot's chat lists it.
- * A thread whose own wait its bot answers (`supervised`) waits on no one, wherever it is listed; a subagent's
- * question below it still counts.
+ * The threads with a question the agent asked without waiting (`question_ask` with `wait: false`) still open for the
+ * person. Its turn carries on, so its activity stays working, but the person still owes an answer. A question the bot
+ * that started the thread answers (`supervised`) waits on no one. A question that waits shows in activity already.
+ */
+export function openQuestionThreads(pending: readonly PendingUserQuestions[]): Set<string> {
+  const out = new Set<string>()
+  for (const entry of pending) if (entry.threadId && entry.wait === false && entry.supervised !== true) out.add(entry.threadId)
+  return out
+}
+
+/**
+ * The activity the sidebar lists threads by: a wait the bot that started the thread answers (`supervised`) counts as
+ * work, and a thread with a question open for the person (`open`, `openQuestionThreads`) waits on them, though its turn
+ * may still run. Roll it up (`rollUpActivities`) for a parent to carry its subagents' too.
+ */
+export function standingActivity(
+  activity: ThreadActivitySnapshot,
+  supervised: ReadonlySet<string> = new Set(),
+  open: ReadonlySet<string> = new Set()
+): ThreadActivitySnapshot {
+  if (!supervised.size && !open.size) return activity
+  const standing: ThreadActivitySnapshot = { ...activity }
+  for (const threadId of supervised) if (standing[threadId] === 'awaiting_input') standing[threadId] = 'processing'
+  for (const threadId of open) standing[threadId] = 'awaiting_input'
+  return standing
+}
+
+/**
+ * The threads that wait for the person (an answer or an approval, their own or a subagent's below them, a question
+ * asked without waiting included (`open`); or an archive its agent asked for that was kept, `Thread.archiveKept`, which
+ * waits on their Stop and archive or Dismiss), newest first. `hidden` holds threads another list shows (agent chats).
+ * A thread a bot keeps out of the sidebar is left out, like its banners, unless the person chose to hear about bot
+ * threads (`notifyBotThreads`); its bot's chat lists it. A thread whose own wait its bot answers (`supervised`) waits
+ * on no one, wherever it is listed; a subagent's question below it still counts.
  */
 export function needsMeThreads(
   threads: readonly Thread[],
   activity: ThreadActivitySnapshot,
   hidden: ReadonlySet<string | undefined> = new Set(),
   notifyBotThreads = false,
-  supervised: ReadonlySet<string> = new Set()
+  supervised: ReadonlySet<string> = new Set(),
+  open: ReadonlySet<string> = new Set()
 ): Thread[] {
-  if (supervised.size) {
-    const quiet: ThreadActivitySnapshot = { ...activity }
-    for (const threadId of supervised) if (quiet[threadId] === 'awaiting_input') quiet[threadId] = 'processing'
-    activity = quiet
-  }
+  activity = standingActivity(activity, supervised, open)
   const rolledUp = rollUpActivities(threads, activity)
   const byId = new Map(threads.map((thread) => [thread.id, thread]))
   return visibleThreads(threads)
@@ -112,6 +137,46 @@ export function useSupervisedWaits(): ReadonlySet<string> {
   }, [read, key])
 }
 
+/**
+ * `openQuestionThreads` for the open profile: read when the sidebar mounts, the profile changes, or a question is asked
+ * or settled on any of its threads (`onOpenQuestionsChanged`, whichever thread a window shows). Threads of other
+ * computers are not read: their questions are held there, and this computer hears of them only while it shows them.
+ */
+export function useOpenQuestionThreads(): ReadonlySet<string> {
+  const profileId = useAppStore((state) => state.profileId)
+  const [threads, setThreads] = useState<ReadonlySet<string>>(() => new Set())
+  const [revision, setRevision] = useState(0)
+
+  useEffect(() => {
+    const orchestrator = window.mousse?.orchestrator
+    if (!orchestrator) return
+    const bump = () => setRevision((value) => value + 1)
+    const offs = [orchestrator.onOpenQuestionsChanged?.(bump), orchestrator.onQuestionsPending?.(bump), orchestrator.onQuestionsCleared?.(bump)]
+    return () => {
+      for (const off of offs) off?.()
+    }
+  }, [])
+
+  useEffect(() => {
+    const pendingQuestions = window.mousse?.orchestrator?.pendingQuestions
+    if (!pendingQuestions) return
+    let live = true
+    void pendingQuestions()
+      .then((pending) => {
+        if (!live) return
+        const next = openQuestionThreads(pending ?? [])
+        setThreads((current) => (current.size === next.size && [...next].every((threadId) => current.has(threadId)) ? current : next))
+      })
+      // Unread: keep what the last read found.
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [profileId, revision])
+
+  return threads
+}
+
 /** `needsMeThreads` for the open profile, kept current. */
 export function useNeedsMeThreads(): Thread[] {
   const threads = useAppStore((s) => s.threads)
@@ -119,9 +184,10 @@ export function useNeedsMeThreads(): Thread[] {
   const agentChats = useChatsStore((s) => s.snapshot.chats)
   const notifyBotThreads = useAppStore((s) => s.notifyBotThreads)
   const supervised = useSupervisedWaits()
+  const open = useOpenQuestionThreads()
   return useMemo(
-    () => needsMeThreads(threads, activity, new Set(agentChats.map((chat) => chat.threadId)), notifyBotThreads, supervised),
-    [threads, activity, agentChats, notifyBotThreads, supervised]
+    () => needsMeThreads(threads, activity, new Set(agentChats.map((chat) => chat.threadId)), notifyBotThreads, supervised, open),
+    [threads, activity, agentChats, notifyBotThreads, supervised, open]
   )
 }
 
