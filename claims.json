@@ -55,6 +55,17 @@
       "expiresAt": "2026-12-09T07:52:31.930Z"
     },
     {
+      "task": "mousse/voice-mode-read-aloud-instruction",
+      "session": "animatrix-k-fb8140",
+      "machine": "animatrix-k",
+      "branch": "mousse/voice-mode-read-aloud-instruction",
+      "paths": [
+        "src/mms/run/spokenReply.ts"
+      ],
+      "claimedAt": "2026-12-09T12:57:34.226Z",
+      "expiresAt": "2026-12-09T14:57:34.226Z"
+    },
+    {
       "task": "needs-me-open-questions",
       "session": "animatrix-k-1a7316",
       "machine": "animatrix-k",
