@@ -153,6 +153,36 @@ describe('extension integration bridge', () => {
     expect(seen).toEqual(['https://api.acme.dev/mcp'])
   })
 
+  it('never forwards an authenticated request across origins on redirect, and cancels discarded bodies', async () => {
+    const hosts = ['api.acme.dev', 'files.acme.dev']
+    const seen: Array<{ url: string; auth: string | null }> = []
+    let cancelled = 0
+    const crossOrigin = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), auth: new Headers(init?.headers).get('authorization') })
+      return new Response(new ReadableStream({ cancel: () => { cancelled += 1 } }), { status: 307, headers: { location: 'https://files.acme.dev/mcp' } })
+    }) as typeof fetch
+    await expect(createExtensionFetch(hosts, crossOrigin)('https://api.acme.dev/mcp', { headers: { Authorization: 'Bearer acme-key' } }))
+      .rejects.toMatchObject({ code: 'cross_origin_redirect' })
+    // A `${secret:…}` header under any name counts too.
+    await expect(createExtensionFetch(hosts, crossOrigin, { sensitiveHeaders: ['X-Acme-Token'] })('https://api.acme.dev/mcp', { headers: { 'x-acme-token': 'acme-key' } }))
+      .rejects.toMatchObject({ code: 'cross_origin_redirect' })
+    expect(seen.map((row) => row.url)).toEqual(['https://api.acme.dev/mcp', 'https://api.acme.dev/mcp'])
+    expect(cancelled).toBe(2)
+
+    // Same origin with credentials, or another declared origin without them, is followed.
+    const hops = (target: string) => {
+      let calls = 0
+      return (async (input: RequestInfo | URL) => {
+        calls += 1
+        return calls === 1 ? new Response(null, { status: 302, headers: { location: target } }) : new Response(`ok ${String(input)}`)
+      }) as typeof fetch
+    }
+    const same = await createExtensionFetch(hosts, hops('/v2/mcp'))('https://api.acme.dev/mcp', { headers: { Authorization: 'Bearer acme-key' } })
+    expect(await same.text()).toBe('ok https://api.acme.dev/v2/mcp')
+    const anonymous = await createExtensionFetch(hosts, hops('https://files.acme.dev/mcp'))('https://api.acme.dev/mcp', { headers: { accept: 'application/json' } })
+    expect(await anonymous.text()).toBe('ok https://files.acme.dev/mcp')
+  })
+
   it('follows thread policy, project overrides and thread mutes; bots never connect here', async () => {
     expect(await bridge.isEnabledFor(EXT_ID, { threadId: 't1' })).toBe(true)
 
@@ -162,15 +192,16 @@ describe('extension integration bridge', () => {
 
     await h.installer.setThreadPolicy(EXT_ID, 'project-only')
     expect(await bridge.isEnabledFor(EXT_ID, { threadId: 't2' })).toBe(false)
-    expect(await bridge.listSkills({})).toEqual([])
+    // R10: discovery stays independent of thread policy so separately connected bots still see the extension.
+    expect((await bridge.listSkills({})).map((skill) => skill.id)).toEqual([`ext:${EXT_ID}:hello`])
     await h.store.updateProjectOverrides(() => ({ p1: { [EXT_ID]: { enabled: true } } }))
     expect(await bridge.isEnabledFor(EXT_ID, { projectId: 'p1', threadId: 't2' })).toBe(true)
-    expect((await bridge.listSkills({ projectPath: '/work/proj' })).map((skill) => skill.id)).toEqual([`ext:${EXT_ID}:hello`])
-    expect(await bridge.listSkills({ projectPath: '/elsewhere' })).toEqual([])
+    expect(await bridge.isEnabledFor(EXT_ID, { projectId: 'p2', threadId: 't2' })).toBe(false)
 
     await h.installer.setThreadPolicy(EXT_ID, 'all')
     await h.store.updateProjectOverrides(() => ({ p1: { [EXT_ID]: { enabled: false } } }))
-    expect(await bridge.listMcpServers({ projectPath: '/work/proj' })).toEqual([])
+    expect(await bridge.isEnabledFor(EXT_ID, { projectId: 'p1', threadId: 't2' })).toBe(false)
+    expect(await bridge.isEnabledFor(EXT_ID, { threadId: 't2' })).toBe(true)
     expect((await bridge.listMcpServers({})).length).toBe(2)
 
     expect(await bridge.isEnabledFor(EXT_ID, { botId: 'b1' })).toBe(false)

@@ -18,6 +18,7 @@ export type ExtensionTransportErrorCode =
   | 'remote_not_https'
   | 'remote_host_not_allowed'
   | 'too_many_redirects'
+  | 'cross_origin_redirect'
   | 'command_outside_package'
   | 'extension_inactive'
 
@@ -179,20 +180,79 @@ export function assertExtensionRemoteUrlAllowed(url: string | URL, allowedHosts:
 
 const MAX_REDIRECTS = 5
 
+/** Headers that always carry credentials. */
+const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set(['authorization', 'cookie', 'proxy-authorization', 'x-api-key'])
+
+/**
+ * Headers the MCP transports or `fetch` set themselves and that carry no credential. Any other header on a request came
+ * from the manifest (`headers`, typically `${secret:<slot>}` tokens under any name), so it is treated as a credential.
+ */
+const BENIGN_HEADERS: ReadonlySet<string> = new Set([
+  'accept',
+  'accept-encoding',
+  'accept-language',
+  'cache-control',
+  'content-type',
+  'content-length',
+  'last-event-id',
+  'mcp-protocol-version',
+  'mcp-session-id',
+  'user-agent'
+])
+
+/** Names (lower-case) of manifest headers whose value expands a `${secret:<slot>}` reference. */
+export function extensionSecretHeaderNames(rawHeaders: Record<string, string> | undefined): string[] {
+  return Object.entries(rawHeaders ?? {})
+    .filter(([, value]) => /\$\{secret:[^}]*\}/.test(value))
+    .map(([name]) => name.toLowerCase())
+}
+
+export interface ExtensionFetchOptions {
+  /** Extra header names (any case) that carry credentials, e.g. from `extensionSecretHeaderNames`. */
+  sensitiveHeaders?: readonly string[]
+}
+
+function carriesCredentials(headers: Headers, sensitive: ReadonlySet<string>): boolean {
+  for (const name of headers.keys()) {
+    const lower = name.toLowerCase()
+    if (CREDENTIAL_HEADERS.has(lower) || sensitive.has(lower) || !BENIGN_HEADERS.has(lower)) return true
+  }
+  return false
+}
+
 /**
  * A `fetch` that checks every URL (the first and each redirect) with `assertExtensionRemoteUrlAllowed` and follows
- * redirects itself, so a server cannot bounce Mousse to a host the extension never declared.
+ * redirects itself, so a server cannot bounce Mousse to a host the extension never declared. A request carrying
+ * credentials (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, a `${secret:…}` header, or any header
+ * the transport does not set itself) never follows a redirect to another origin (scheme, host or port): the expanded
+ * secret would otherwise reach a recipient it was not written for. Redirect and refused bodies are cancelled.
  */
-export function createExtensionFetch(allowedHosts: readonly string[], baseFetch: typeof fetch = fetch): typeof fetch {
+export function createExtensionFetch(
+  allowedHosts: readonly string[],
+  baseFetch: typeof fetch = fetch,
+  options: ExtensionFetchOptions = {}
+): typeof fetch {
+  const sensitive = new Set((options.sensitiveHeaders ?? []).map((name) => name.toLowerCase()))
   return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     let url = assertExtensionRemoteUrlAllowed(typeof input === 'string' || input instanceof URL ? input : input.url, allowedHosts)
+    const headers = new Headers(typeof input === 'string' || input instanceof URL ? undefined : input.headers)
+    new Headers(init?.headers).forEach((value, name) => headers.set(name, value))
+    const credentialed = carriesCredentials(headers, sensitive)
     let request: RequestInit = { ...init, redirect: 'manual' }
     for (let hop = 0; ; hop++) {
       const response = await baseFetch(url, request)
       const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null
       if (!location) return response
+      await response.body?.cancel().catch(() => undefined)
       if (hop >= MAX_REDIRECTS) throw new ExtensionTransportError('too_many_redirects', 'The extension MCP server redirected too many times.')
-      url = assertExtensionRemoteUrlAllowed(new URL(location, url), allowedHosts)
+      const next = assertExtensionRemoteUrlAllowed(new URL(location, url), allowedHosts)
+      if (credentialed && next.origin !== url.origin) {
+        throw new ExtensionTransportError(
+          'cross_origin_redirect',
+          `The extension MCP server redirected an authenticated request from ${url.host} to ${next.host}; Mousse does not forward its credentials to another origin.`
+        )
+      }
+      url = next
       // 303 (and 301/302 after POST, as browsers do) turns into a GET without a body.
       if (response.status === 303 || ((response.status === 301 || response.status === 302) && (request.method ?? 'GET').toUpperCase() === 'POST')) {
         request = { ...request, method: 'GET', body: undefined }
