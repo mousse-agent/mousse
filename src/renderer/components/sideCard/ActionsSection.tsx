@@ -3,6 +3,7 @@ import { groupProjects } from '../../lib/projectGroups'
 import { useAppStore } from '../../stores/appStore'
 import { Check, Loader2, MessageSquare, MessageSquarePlus, Pencil, Plus, Terminal } from '../../lib/icons'
 import { quickActionKindLabel, type QuickAction, type QuickActionKind } from '../../lib/quickActions'
+import { quickActionsForProject } from '../../../shared/quickActions'
 import {
   useQuickActions,
   useQuickActionsStore,
@@ -31,8 +32,8 @@ export function ActionsSection({ threadId }: SideCardSectionContext) {
     state.composerWorkspaceDrafts[threadId ?? '__blank__']?.projectId ?? state.threads.find((thread) => thread.id === threadId)?.projectId
   )
   const { groupOf } = useMemo(() => groupProjects(projects), [projects])
-  const groupId = projectId ? groupOf.get(projectId) ?? projectId : undefined
-  const visible = actions.filter((action) => !action.projectId || (groupId && (groupOf.get(action.projectId) ?? action.projectId) === groupId))
+  // The same merge as the read other devices make (`ProjectManager.sideCardQuickActions`).
+  const visible = quickActionsForProject(actions, projectId ?? undefined, groupOf)
   return <ActionsList key={profileId} threadId={threadId} profileId={profileId} actions={visible} />
 }
 

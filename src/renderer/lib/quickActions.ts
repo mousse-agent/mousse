@@ -42,21 +42,6 @@ export function createQuickAction(input: {
   }
 }
 
-export function getDefaultSeed(): QuickAction[] {
-  const timestamp = now()
-  return [
-    {
-      id: 'built-in-commit-push',
-      label: 'Commit and push',
-      kind: 'send-current',
-      payload: 'Commit and push your changes feature wise',
-      isBuiltIn: true,
-      createdAt: timestamp,
-      updatedAt: timestamp
-    }
-  ]
-}
-
 /**
  * Validate an action from any source (localStorage, agent-created payloads).
  * Returns null for anything malformed — never throws.
@@ -80,32 +65,36 @@ export function sanitizeQuickAction(raw: unknown): QuickAction | null {
   }
 }
 
-export function loadQuickActions(profileId: string): QuickAction[] {
+/**
+ * The list this window kept in its own storage before this computer's service kept the actions for every project:
+ * those, and older entries made for a project not yet moved there. Null when there is none (or it is unreadable).
+ */
+export function readStoredQuickActions(profileId: string): QuickAction[] | null {
   try {
     const raw = localStorage.getItem(profilePreferenceKey(profileId, 'quickActions.v1'))
-    if (!raw) {
-      const seed = getDefaultSeed()
-      saveQuickActions(seed, profileId)
-      return seed
-    }
+    if (!raw) return null
     const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) {
-      const seed = getDefaultSeed()
-      saveQuickActions(seed, profileId)
-      return seed
-    }
-    const actions = parsed
-      .map(sanitizeQuickAction)
-      .filter((action): action is QuickAction => action !== null)
-    if (actions.length === 0 && parsed.length > 0) {
-      // Storage held only invalid entries — reset to seed rather than empty.
-      const seed = getDefaultSeed()
-      saveQuickActions(seed, profileId)
-      return seed
-    }
-    return actions
+    if (!Array.isArray(parsed)) return null
+    return parsed.map(sanitizeQuickAction).filter((action): action is QuickAction => action !== null)
   } catch {
-    return getDefaultSeed()
+    return null
+  }
+}
+
+/** Whether this window has handed its own list to the service for the profile; then it keeps only older project entries. */
+export function quickActionsMoved(profileId: string): boolean {
+  try {
+    return localStorage.getItem(profilePreferenceKey(profileId, 'quickActions.movedToService')) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function markQuickActionsMoved(profileId: string): void {
+  try {
+    localStorage.setItem(profilePreferenceKey(profileId, 'quickActions.movedToService'), '1')
+  } catch {
+    /* ignore quota / private mode */
   }
 }
 

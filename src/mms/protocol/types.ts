@@ -315,6 +315,7 @@ export const PROTOCOL_METHODS = [
   'projects.setIcon',
   'projects.setSettings',
   'projects.quickActions',
+  'quickActions.list',
   'projects.setPath',
   'appearance.wallpaperImport',
   'appearance.wallpaperImportBytes',
@@ -756,6 +757,7 @@ export type ProtocolEventType =
   | 'mcp.changed'
   | 'ui.focus-intent'
   | 'ui.quick-action-created'
+  | 'quickActions.updated'
   | 'ui.open-path'
   | 'ui.notify'
   | 'server.shutdown'

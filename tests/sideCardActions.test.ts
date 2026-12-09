@@ -1,7 +1,9 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QuickActionDialog } from '../src/renderer/components/QuickActionEditor'
 import { ActionsSection } from '../src/renderer/components/sideCard/ActionsSection'
 import {
@@ -11,7 +13,9 @@ import {
   type RunFeedback
 } from '../src/renderer/components/sideCard/actionsRunLogic'
 import type { QuickAction } from '../src/renderer/lib/quickActions'
-import { loadQuickActions, saveQuickActions } from '../src/renderer/lib/quickActions'
+import { quickActionsMoved, saveQuickActions } from '../src/renderer/lib/quickActions'
+import { ProfileQuickActions } from '../src/mms/quickActions/ProfileQuickActions'
+import type { QuickActionChange } from '../src/shared/quickActions'
 import { profilePreferenceKey } from '../src/renderer/lib/profilePreferences'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import { startQuickActionsSync, useQuickActionsStore } from '../src/renderer/stores/quickActionsStore'
@@ -23,6 +27,63 @@ const labels = () => useQuickActionsStore.getState().actions.map((action) => act
 const input = (label: string, payload = 'echo hi') => ({ label, kind: 'bash' as const, payload })
 
 const setProfile = (profileId: string) => useAppStore.setState({ profileId })
+
+const serviceFolder = mkdtempSync(join(tmpdir(), 'side-card-actions-'))
+afterAll(() => rmSync(serviceFolder, { recursive: true, force: true }))
+let serviceFiles = 0
+
+/**
+ * This computer's service as a window reaches it: each profile's actions for every project kept by the service's own
+ * store (`ProfileQuickActions`), and every window told when they change (`quickActions:updated`). The window is bound to
+ * the app's active profile.
+ */
+function fakeService() {
+  const stores = new Map<string, ProfileQuickActions>()
+  const storeOf = (profileId: string) => {
+    let store = stores.get(profileId)
+    if (!store) stores.set(profileId, (store = new ProfileQuickActions(join(serviceFolder, `${profileId}-${serviceFiles++}.json`))))
+    return store
+  }
+  const listeners = new Set<(update: unknown) => void>()
+  const tell = (version: number) => { for (const listener of [...listeners]) listener({ version }) }
+  const request = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
+    const store = storeOf(useAppStore.getState().profileId)
+    if (method === 'quickActions.get') return store.snapshot()
+    if (method === 'quickActions.change') {
+      const { snapshot, changed } = store.change(params.change as QuickActionChange)
+      if (changed) tell(snapshot.version)
+      return snapshot
+    }
+    return { ok: true }
+  })
+  let created: ((raw: unknown) => void) | undefined
+  vi.stubGlobal('window', {
+    mousse: {
+      platformRequest: { request },
+      quickActions: {
+        onUpdated: (listener: (update: unknown) => void) => { listeners.add(listener); return () => listeners.delete(listener) },
+        onCreated: (listener: (raw: unknown) => void) => { created = listener; return () => { created = undefined } }
+      }
+    },
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined
+  })
+  useAppStore.setState({ profileReady: true, projects: [] })
+  /** Another window, or an agent, changed a profile's list in the service. */
+  const changeElsewhere = (profileId: string, change: QuickActionChange) => {
+    const { snapshot, changed } = storeOf(profileId).change(change)
+    if (changed) tell(snapshot.version)
+  }
+  return { request, storeOf, changeElsewhere, created: (raw: unknown) => created?.(raw) }
+}
+
+/** The store, on the active profile, once it has read that profile's list from the service. */
+const loaded = async () => {
+  await useQuickActionsStore.getState().refresh()
+  return useQuickActionsStore.getState()
+}
+const action = (id: string, label: string, extra: Partial<QuickAction> = {}): QuickAction =>
+  ({ id, label, kind: 'bash', payload: 'echo hi', createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', ...extra })
 
 // Server rendering reads a store's initial state, so the seed goes there too.
 const initialApp = { ...useAppStore.getInitialState() }
@@ -40,89 +101,71 @@ beforeEach(() => {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => { storage.set(key, value) }
   })
-  useQuickActionsStore.setState({ profileId: null, actions: [] })
+  useQuickActionsStore.setState({ profileId: null, actions: [], version: -1, legacy: [] })
   setProfile('alice')
 })
 
 afterEach(() => {
   vi.unstubAllGlobals()
-  useAppStore.setState({ profileId: 'default' })
-  useQuickActionsStore.setState({ profileId: null, actions: [] })
+  useAppStore.setState({ profileId: 'default', profileReady: false, projects: [] })
+  useQuickActionsStore.setState({ profileId: null, actions: [], version: -1, legacy: [] })
   Object.assign(useAppStore.getInitialState(), initialApp)
   Object.assign(useQuickActionsStore.getInitialState(), initialActions)
 })
 
 describe('quick actions store', () => {
-  it('loads the seeded list for a profile and keeps profiles separate', () => {
-    useQuickActionsStore.getState().syncProfile()
-    expect(labels()).toEqual(['Commit and push'])
-
-    useQuickActionsStore.getState().add(input('Alice only'), 'alice')
-    setProfile('bob')
-    useQuickActionsStore.getState().syncProfile()
-    expect(labels()).toEqual(['Commit and push'])
-    expect(stored('alice')?.map((action) => action.label)).toEqual(['Commit and push', 'Alice only'])
-
-    setProfile('alice')
-    useQuickActionsStore.getState().syncProfile()
+  it('reads each profile’s list from the service, the built-in action first, and keeps profiles apart', async () => {
+    fakeService()
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
+    await useQuickActionsStore.getState().add(input('Alice only'), 'alice')
     expect(labels()).toEqual(['Commit and push', 'Alice only'])
-  })
 
-  it('writes a mutation to the active profile even if the profile changed since the last load', () => {
-    saveQuickActions([], 'bob')
-    useQuickActionsStore.getState().syncProfile()
     setProfile('bob')
-    useQuickActionsStore.getState().add(input('Bob action'), 'bob')
-    expect(stored('bob')?.map((action) => action.label)).toEqual(['Bob action'])
-    expect(stored('alice')?.map((action) => action.label)).toEqual(['Commit and push'])
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
+    setProfile('alice')
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push', 'Alice only'])
+    // Nothing is kept in the window's own storage any more.
+    expect(stored('alice')).toBeNull()
   })
 
-  it('adds, edits and removes through the store and persists each change', () => {
-    const store = useQuickActionsStore.getState()
-    store.add(input('Status', 'git status'), 'alice')
-    const added = useQuickActionsStore.getState().actions.find((action) => action.label === 'Status')
+  it('adds, edits and removes through the service', async () => {
+    const service = fakeService()
+    await loaded()
+    await useQuickActionsStore.getState().add(input('Status', 'git status'), 'alice')
+    const added = useQuickActionsStore.getState().actions.find((entry) => entry.label === 'Status')
     expect(added).toMatchObject({ kind: 'bash', payload: 'git status' })
 
-    useQuickActionsStore.getState().update(added!.id, { label: '  Status short  ', kind: 'send-current', payload: 'Show status' }, 'alice')
-    expect(useQuickActionsStore.getState().actions.find((action) => action.id === added!.id)).toMatchObject({
-      label: 'Status short', kind: 'send-current', payload: 'Show status'
-    })
-    expect(loadQuickActions('alice').some((action) => action.label === 'Status short')).toBe(true)
+    await useQuickActionsStore.getState().update(added!.id, { label: '  Status short  ', kind: 'send-current', payload: 'Show status' }, 'alice')
+    expect(useQuickActionsStore.getState().actions.find((entry) => entry.id === added!.id)).toMatchObject({ label: 'Status short', kind: 'send-current', payload: 'Show status' })
+    expect(service.storeOf('alice').snapshot().actions.map((entry) => entry.label)).toEqual(['Commit and push', 'Status short'])
 
-    useQuickActionsStore.getState().remove(added!.id, 'alice')
+    await useQuickActionsStore.getState().remove(added!.id, 'alice')
     expect(labels()).toEqual(['Commit and push'])
-    expect(stored('alice')?.map((action) => action.label)).toEqual(['Commit and push'])
+    expect(service.storeOf('alice').snapshot().actions.map((entry) => entry.label)).toEqual(['Commit and push'])
   })
 
-  it('ignores add, update and remove made for a profile that is no longer active', () => {
-    useQuickActionsStore.getState().syncProfile()
-    const builtIn = useQuickActionsStore.getState().actions[0]
-    expect(builtIn.label).toBe('Commit and push')
-
+  it('ignores add, update and remove made for a profile that is no longer active', async () => {
+    const service = fakeService()
+    const builtIn = (await loaded()).actions[0]!
     // The editor was opened in alice's profile, then the user switched to bob.
     setProfile('bob')
     const stale = useQuickActionsStore.getState()
-    stale.update(builtIn.id, { label: 'Edited in alice', kind: 'bash', payload: 'echo alice' }, 'alice')
-    stale.add(input('Added in alice'), 'alice')
-    stale.remove(builtIn.id, 'alice')
-
-    useQuickActionsStore.getState().syncProfile()
-    expect(useQuickActionsStore.getState().profileId).toBe('bob')
-    expect(labels()).toEqual(['Commit and push'])
-    expect(useQuickActionsStore.getState().actions[0]).toMatchObject({ id: builtIn.id, kind: 'send-current' })
-    // Neither profile's saved list changed.
-    expect(stored('alice')?.map((action) => action.label)).toEqual(['Commit and push'])
-    expect(stored('bob')?.map((action) => action.label)).toEqual(['Commit and push'])
+    await stale.update(builtIn.id, { label: 'Edited in alice', kind: 'bash', payload: 'echo alice' }, 'alice')
+    await stale.add(input('Added in alice'), 'alice')
+    await stale.remove(builtIn.id, 'alice')
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
+    expect(service.storeOf('alice').snapshot().version).toBe(0)
+    expect(service.storeOf('bob').snapshot().version).toBe(0)
   })
 
-  it('still applies an edit made for the active profile after another profile was open', () => {
-    useQuickActionsStore.getState().syncProfile()
-    const builtIn = useQuickActionsStore.getState().actions[0]
+  it('still applies an edit made for the active profile after another profile was open', async () => {
+    const service = fakeService()
+    const builtIn = (await loaded()).actions[0]!
     setProfile('bob')
-    useQuickActionsStore.getState().update(builtIn.id, { label: 'Bob edit', kind: 'bash', payload: 'echo bob' }, 'bob')
+    await loaded()
+    await useQuickActionsStore.getState().update(builtIn.id, { label: 'Bob edit', kind: 'bash', payload: 'echo bob' }, 'bob')
     expect(labels()).toEqual(['Bob edit'])
-    expect(stored('bob')?.map((action) => action.label)).toEqual(['Bob edit'])
-    expect(stored('alice')?.map((action) => action.label)).toEqual(['Commit and push'])
+    expect(service.storeOf('alice').snapshot().actions.map((entry) => entry.label)).toEqual(['Commit and push'])
   })
 
   it('keeps the new-action draft when the editor closes and drops it on a profile switch', () => {
@@ -135,30 +178,135 @@ describe('quick actions store', () => {
 
     // Reopening "Add action" offers the draft again; it is still not an action.
     useQuickActionsStore.getState().openEditor({ mode: 'add' }, 'alice')
-    expect(labels()).toEqual(['Commit and push'])
+    expect(useQuickActionsStore.getState().draft).not.toBeNull()
 
     setProfile('bob')
     useQuickActionsStore.getState().syncProfile()
     expect(useQuickActionsStore.getState().draft).toBeNull()
   })
 
-  it('adds an action created by the agent once and ignores malformed ones', () => {
+  it('adds an action an agent handed the windows once, and ignores malformed ones', async () => {
+    const service = fakeService()
+    await loaded()
     const created = { id: 'agent-1', label: 'Run tests', kind: 'bash', payload: 'npm test' }
-    const store = useQuickActionsStore.getState()
-    store.receiveCreated(created)
+    useQuickActionsStore.getState().receiveCreated(created)
+    await vi.waitFor(() => expect(labels()).toEqual(['Commit and push', 'Run tests']))
     useQuickActionsStore.getState().receiveCreated(created)
     useQuickActionsStore.getState().receiveCreated({ label: '', kind: 'bash', payload: 'x' })
     useQuickActionsStore.getState().receiveCreated(null)
-    expect(labels()).toEqual(['Commit and push', 'Run tests'])
-    expect(stored('alice')?.filter((action) => action.id === 'agent-1')).toHaveLength(1)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(service.storeOf('alice').snapshot().actions.filter((entry) => entry.id === 'agent-1')).toHaveLength(1)
+  })
+})
+
+describe('moving a window’s own actions into the service', () => {
+  it('hands an empty service this window’s list once, then keeps only its entries made for a project', async () => {
+    const service = fakeService()
+    saveQuickActions([
+      action('built-in-commit-push', 'Commit', { kind: 'send-current', isBuiltIn: true }),
+      action('qa-lint', 'Lint'),
+      action('qa-old', 'Old project entry', { projectId: 'p1' })
+    ], 'alice')
+    const store = await loaded()
+    expect(store.actions.map((entry) => entry.label)).toEqual(['Commit', 'Lint'])
+    expect(store.legacy.map((entry) => entry.id)).toEqual(['qa-old'])
+    expect(service.storeOf('alice').snapshot().actions.map((entry) => entry.label)).toEqual(['Commit', 'Lint'])
+    expect(stored('alice')?.map((entry) => entry.id)).toEqual(['qa-old'])
+    expect(quickActionsMoved('alice')).toBe(true)
+    // Done once: the service's list is read from now on.
+    await loaded()
+    expect(service.request.mock.calls.filter(([method, params]) => method === 'quickActions.change' && (params as { change: { op: string } }).change.op === 'adopt')).toHaveLength(1)
+  })
+
+  it('never puts this window’s older list over one the service already has, from another window', async () => {
+    const service = fakeService()
+    // Another window handed its list over first, and it changed since.
+    service.storeOf('alice').change({ op: 'adopt', actions: [action('qa-a', 'From the first window')] })
+    service.storeOf('alice').change({ op: 'save', action: action('qa-b', 'Added there later') })
+    saveQuickActions([action('qa-stale', 'This window’s older list')], 'alice')
+    const store = await loaded()
+    expect(store.actions.map((entry) => entry.label)).toEqual(['From the first window', 'Added there later'])
+    expect(service.storeOf('alice').snapshot().actions.map((entry) => entry.id)).toEqual(['qa-a', 'qa-b'])
+    expect(stored('alice')).toEqual([])
+    expect(quickActionsMoved('alice')).toBe(true)
+  })
+
+  it('hands nothing over when the window kept no list, and shows the service’s', async () => {
+    const service = fakeService()
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Commit and push'])
+    expect(service.request.mock.calls.map(([method]) => method)).not.toContain('quickActions.change')
+    expect(quickActionsMoved('alice')).toBe(true)
+  })
+
+  it('still moves an older entry made for a project to that project, then forgets it', async () => {
+    const service = fakeService()
+    const project = { id: 'p1', path: '/project', name: 'Project', createdAt: '', order: 0 }
+    const kept: QuickAction[] = []
+    service.request.mockImplementation(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === 'projects.setSettings') {
+        const { action: moved } = params.quickAction as { action: QuickAction }
+        kept.push(moved)
+        return { version: kept.length, actions: [...kept] }
+      }
+      if (method === 'projects.quickActions') return { version: kept.length, actions: [...kept] }
+      const store = service.storeOf('alice')
+      return method === 'quickActions.get' ? store.snapshot() : store.change((params as { change: QuickActionChange }).change).snapshot
+    })
+    saveQuickActions([action('qa-lint', 'Lint'), action('qa-old', 'Old project entry', { projectId: 'p1' })], 'alice')
+    useAppStore.setState({ projects: [project] })
+    await loaded()
+    useQuickActionsStore.getState().syncProjects()
+    await vi.waitFor(() => expect(useQuickActionsStore.getState().legacy).toEqual([]))
+    expect(service.request).toHaveBeenCalledWith('projects.setSettings', { projectId: 'p1', quickAction: { op: 'import', action: expect.objectContaining({ id: 'qa-old' }) } })
+    expect(stored('alice')).toEqual([])
+    expect(useQuickActionsStore.getState().actions.map((entry) => entry.id)).toEqual(['qa-lint'])
+  })
+
+  it('tries again later when the service could not take the list, keeping it meanwhile', async () => {
+    const service = fakeService()
+    saveQuickActions([action('qa-lint', 'Lint')], 'alice')
+    service.request.mockRejectedValueOnce(new Error('The service is restarting.'))
+    await expect(useQuickActionsStore.getState().refresh()).rejects.toThrow('restarting')
+    expect(quickActionsMoved('alice')).toBe(false)
+    expect(stored('alice')?.map((entry) => entry.id)).toEqual(['qa-lint'])
+    expect((await loaded()).actions.map((entry) => entry.label)).toEqual(['Lint'])
+  })
+})
+
+describe('live quick actions', () => {
+  it('shows a change another window or an agent made, as soon as the service says so', async () => {
+    const service = fakeService()
+    const stop = startQuickActionsSync()
+    try {
+      await vi.waitFor(() => expect(labels()).toEqual(['Commit and push']))
+      service.changeElsewhere('alice', { op: 'save', action: action('qa-elsewhere', 'From another window') })
+      await vi.waitFor(() => expect(labels()).toEqual(['Commit and push', 'From another window']))
+      service.changeElsewhere('alice', { op: 'remove', id: 'built-in-commit-push' })
+      await vi.waitFor(() => expect(labels()).toEqual(['From another window']))
+    } finally {
+      stop()
+    }
+  })
+
+  it('does not take another profile’s change for the active one', async () => {
+    const service = fakeService()
+    const stop = startQuickActionsSync()
+    try {
+      await vi.waitFor(() => expect(labels()).toEqual(['Commit and push']))
+      service.changeElsewhere('bob', { op: 'save', action: action('qa-bob', 'Bob only') })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(labels()).toEqual(['Commit and push'])
+    } finally {
+      stop()
+    }
   })
 
   it('loads linked checkout actions when its list revision changes, including deletions', async () => {
     const local = { id: 'local', path: '/project', name: 'Project', createdAt: '', order: 0 }
     const remote = { id: 'nod_remote:remote', node: 'nod_remote', checkoutOf: local.id, path: '/checkout', name: 'Project', createdAt: '', order: 1 }
     const action = { id: 'test-action', ...input('Run on either checkout'), createdAt: '', updatedAt: '' }
-    const request = vi.fn().mockResolvedValueOnce({ version: 1, actions: [action] })
-      .mockResolvedValueOnce({ version: 2, actions: [] })
+    const snapshots = [{ version: 1, actions: [action] }, { version: 2, actions: [] }]
+    const request = vi.fn(async (method: string) => (method === 'projects.quickActions' ? snapshots.shift() : undefined))
     vi.stubGlobal('window', { mousse: { platformRequest: { request } } })
     useAppStore.setState({ profileReady: true, projects: [local, { ...remote, quickActionsVersion: 1 }] })
     const stop = startQuickActionsSync()
@@ -174,32 +322,24 @@ describe('quick actions store', () => {
     }
   })
 
-  it('feeds onCreated events from the bridge into the store, and follows profile switches', () => {
-    let publish!: (raw: unknown) => void
-    const unsubscribe = vi.fn()
-    vi.stubGlobal('window', {
-      mousse: { quickActions: { onCreated: (cb: (raw: unknown) => void) => { publish = cb; return unsubscribe } } }
-    })
+  it('feeds onCreated events from the bridge into the service, for the active profile', async () => {
+    const service = fakeService()
     const stop = startQuickActionsSync()
     try {
       expect(startQuickActionsSync()).toBe(stop)
-      expect(useQuickActionsStore.getState().profileId).toBe('alice')
-
-      const created = { id: 'agent-2', label: 'Lint', kind: 'bash', payload: 'npm run lint' }
-      publish(created)
-      publish(created)
-      expect(labels()).toEqual(['Commit and push', 'Lint'])
+      await vi.waitFor(() => expect(labels()).toEqual(['Commit and push']))
+      service.created({ id: 'agent-2', label: 'Lint', kind: 'bash', payload: 'npm run lint' })
+      await vi.waitFor(() => expect(labels()).toEqual(['Commit and push', 'Lint']))
 
       setProfile('bob')
-      expect(useQuickActionsStore.getState().profileId).toBe('bob')
-      expect(labels()).toEqual(['Commit and push'])
-      publish({ id: 'agent-3', label: 'Bob lint', kind: 'bash', payload: 'npm run lint' })
-      expect(stored('bob')?.map((action) => action.id)).toContain('agent-3')
-      expect(stored('alice')?.map((action) => action.id)).not.toContain('agent-3')
+      await vi.waitFor(() => expect(useQuickActionsStore.getState().profileId).toBe('bob'))
+      await vi.waitFor(() => expect(labels()).toEqual(['Commit and push']))
+      service.created({ id: 'agent-3', label: 'Bob lint', kind: 'bash', payload: 'npm run lint' })
+      await vi.waitFor(() => expect(service.storeOf('bob').snapshot().actions.map((entry) => entry.id)).toContain('agent-3'))
+      expect(service.storeOf('alice').snapshot().actions.map((entry) => entry.id)).not.toContain('agent-3')
     } finally {
       stop()
     }
-    expect(unsubscribe).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -387,9 +527,10 @@ describe('quick action editor dialog', () => {
 })
 
 describe('actions section rendering', () => {
-  it('lists each action with an edit control, then the add row', () => {
-    useQuickActionsStore.getState().syncProfile()
-    useQuickActionsStore.getState().add(input('Run tests', 'npm test'), 'alice')
+  it('lists each action with an edit control, then the add row', async () => {
+    fakeService()
+    await loaded()
+    await useQuickActionsStore.getState().add(input('Run tests', 'npm test'), 'alice')
     seedRender('alice')
     const html = render()
     expect(html).toContain('Actions')
@@ -401,17 +542,19 @@ describe('actions section rendering', () => {
     expect(html).not.toContain('modal-overlay')
   })
 
-  it('shows only the add row when the list is empty', () => {
-    saveQuickActions([], 'alice')
-    useQuickActionsStore.getState().syncProfile()
+  it('shows only the add row when the list is empty', async () => {
+    const service = fakeService()
+    service.storeOf('alice').change({ op: 'adopt', actions: [] })
+    await loaded()
     seedRender('alice')
     const html = render()
     expect(html).toContain('Add action')
     expect(html).not.toContain('side-card-action-run')
   })
 
-  it('renders no list while the store still holds another profile', () => {
-    useQuickActionsStore.getState().syncProfile()
+  it('renders no list while the store still holds another profile', async () => {
+    fakeService()
+    await loaded()
     seedRender('bob')
     const html = render()
     expect(html).not.toContain('Commit and push')

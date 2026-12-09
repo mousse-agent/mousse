@@ -5658,12 +5658,18 @@ export class OrchestratorService extends EventEmitter {
   /**
    * Where an agent's new quick action goes. In a project: that project's Actions list, kept here with the project, so
    * every computer that shows the project reads it again (`projects.quickActions`) once the project list says it changed.
-   * With no project: this computer's windows, which add it to their own list.
+   * With no project: this profile's actions for every project, kept here too, which every window is told of.
    */
   private placeQuickAction(action: CreatedQuickAction, threadId?: string): QuickActionPlace {
     const project = threadId ? this.quickActionProject(threadId) : undefined
-    if (!project || !this.projectManager) {
+    if (!this.projectManager) {
       this.emit('quick-action-created', action)
+      return
+    }
+    if (!project) {
+      const { id, label, kind, payload, createdAt, updatedAt } = action
+      const { snapshot, changed } = this.projectManager.quickActions.change({ op: 'save', action: { id, label, kind, payload, createdAt, updatedAt } })
+      if (changed) this.emit('quick-actions-changed', { version: snapshot.version })
       return
     }
     const { id, label, kind, payload, createdAt, updatedAt } = action

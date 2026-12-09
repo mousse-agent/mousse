@@ -41,6 +41,9 @@ export const BRIDGE_REMOTE_METHODS = {
   'threads.setModel': { capability: 'chat', mutating: true },
   'attachments.stage': { capability: 'chat', mutating: true },
   'queue.list': { capability: 'read', mutating: false },
+  // The quick actions a thread's side card shows here (the profile's for every project, then its project's), as the
+  // routed row of the same name answers them; a reply too large for one RPC reply comes in pages (`reply.page`).
+  'quickActions.list': { capability: 'read', mutating: false },
   'queue.enqueue': { capability: 'chat', mutating: true },
   'queue.remove': { capability: 'chat', mutating: true },
   'queue.reorder': { capability: 'chat', mutating: true },
