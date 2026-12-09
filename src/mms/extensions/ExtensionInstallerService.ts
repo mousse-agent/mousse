@@ -6,6 +6,10 @@
  * one extension runs under its lock with `expectedGeneration`, in this order: fence the old generation → tear down its
  * live resources (MCP processes exit first) → verify the target → publish `generation + 1` atomically → reconcile
  * integrations → queue unreferenced blobs for deferred GC.
+ *
+ * Trust is checked twice: before any download or teardown, and again at publication while the relevant catalogs cannot
+ * change (`ExtensionCatalogService.withCatalogsSettled`), so a revocation that lands mid-download is never activated.
+ * Rollback targets are verified before the running generation is disturbed; a failed publication re-arms it.
  */
 import { createWriteStream } from 'node:fs'
 import { chmod, copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
@@ -41,7 +45,13 @@ import {
   type ExtensionUpdateRequest,
   type InstalledExtensionRecord
 } from '../../shared/extensions/types'
-import type { ExtensionCatalogService, ResolvedRelease } from './ExtensionCatalogService'
+import {
+  fetchWithCheckedRedirects,
+  isLoopbackHttpUrl,
+  type ExtensionCatalogService,
+  type HttpsBoundedFetchOptions,
+  type ResolvedRelease
+} from './ExtensionCatalogService'
 import { assertExtensionId, writeJsonAtomic, type ExtensionStateStore } from './ExtensionStateStore'
 import { assertCatalogUsableForInstall, canonicalJson, isArtifactRevoked, sha256Hex } from './trust'
 
@@ -95,7 +105,12 @@ export interface ExtensionInstallerOptions {
   reconcile?: (reason: ExtensionsChangedEventData['reason'], extensionIds: string[]) => Promise<void>
   /** Deletes the extension's secrets (`ext.<id>.<slot>`) when an uninstall removes its data. */
   deleteSecrets?: (extensionId: string, slots: string[]) => Promise<void> | void
+  /** Deletes the extension's persisted panel sessions (`sessions/`) when an uninstall removes its data. */
+  deleteSessions?: (extensionId: string) => Promise<void>
 }
+
+/** A sideload request; `expectedSha256` binds the install to the archive digest the user reviewed. */
+type LocalInstallRequest = Extract<ExtensionInstallRequest, { source: 'local' }> & { expectedSha256?: string }
 
 /** What `inspectLocalPackage` reports so the UI can show the permission review before installing. */
 export interface InspectedPackage {
@@ -126,14 +141,42 @@ function sameAuthority(a: EffectiveAuthority | undefined, b: EffectiveAuthority 
   return Boolean(a && b) && canonicalJson(a) === canonicalJson(b)
 }
 
-/** HTTPS download; redirects are followed but the final URL must still be `https:`. */
-export const httpsArtifactDownloader: ArtifactDownloader = async (url, { signal }) => {
-  if (new URL(url).protocol !== 'https:') throw new ExtensionInstallError('download_failed', 'Packages download only over https:.')
-  const response = await fetch(url, { redirect: 'follow', signal })
-  if (new URL(response.url || url).protocol !== 'https:') throw new ExtensionInstallError('download_failed', 'The package download left https:.')
-  if (!response.ok || !response.body) throw new ExtensionInstallError('download_failed', `The package download answered HTTP ${response.status}.`)
-  return response.body as unknown as AsyncIterable<Uint8Array>
+/**
+ * HTTPS download. Redirects are followed one hop at a time and every `Location` must be `https:` (without credentials)
+ * before it is requested, at most 5 hops; refused and redirect bodies are cancelled.
+ */
+export function createHttpsArtifactDownloader(options: HttpsBoundedFetchOptions = {}): ArtifactDownloader {
+  const check = (url: URL): URL => {
+    if (url.username || url.password) throw new ExtensionInstallError('download_failed', 'Package URLs may not carry credentials.')
+    if (url.protocol === 'https:' || (options.allowLoopbackHttp && isLoopbackHttpUrl(url))) return url
+    throw new ExtensionInstallError('download_failed', 'Packages download only over https:.')
+  }
+  return async (url, { signal }) => {
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      throw new ExtensionInstallError('download_failed', 'The package URL is not valid.')
+    }
+    const response = await fetchWithCheckedRedirects(
+      parsed.toString(),
+      { signal },
+      check,
+      () => new ExtensionInstallError('download_failed', 'The package download redirected too many times.'),
+      options.fetchImpl
+    )
+    try {
+      if (response.url) check(new URL(response.url))
+      if (!response.ok || !response.body) throw new ExtensionInstallError('download_failed', `The package download answered HTTP ${response.status}.`)
+    } catch (error) {
+      await response.body?.cancel().catch(() => undefined)
+      throw error
+    }
+    return response.body as unknown as AsyncIterable<Uint8Array>
+  }
 }
+
+export const httpsArtifactDownloader: ArtifactDownloader = createHttpsArtifactDownloader()
 
 export class ExtensionInstallerService {
   private readonly store: ExtensionStateStore
@@ -143,7 +186,7 @@ export class ExtensionInstallerService {
   private readonly arch: string
   private readonly now: () => Date
   private readonly download: ArtifactDownloader
-  private readonly hooks: Pick<ExtensionInstallerOptions, 'teardown' | 'reconcile' | 'deleteSecrets'>
+  private readonly hooks: Pick<ExtensionInstallerOptions, 'teardown' | 'reconcile' | 'deleteSecrets' | 'deleteSessions'>
   /** extensionId → the generation allowed to serve. Absent: fenced (nothing of it may start or answer). */
   private readonly activeGenerations = new Map<string, number>()
 
@@ -155,7 +198,7 @@ export class ExtensionInstallerService {
     this.arch = options.arch ?? process.arch
     this.now = options.now ?? (() => new Date())
     this.download = options.download ?? httpsArtifactDownloader
-    this.hooks = { teardown: options.teardown, reconcile: options.reconcile, deleteSecrets: options.deleteSecrets }
+    this.hooks = { teardown: options.teardown, reconcile: options.reconcile, deleteSecrets: options.deleteSecrets, deleteSessions: options.deleteSessions }
   }
 
   /** `<platform>-<arch>` of this computer when it is a known target. */
@@ -193,6 +236,10 @@ export class ExtensionInstallerService {
     if (!info) throw new ExtensionInstallError('invalid_package', 'The package was not found.')
     const kind = info.isDirectory() ? 'folder' : 'zip'
     const { manifestBytes, sha256 } = kind === 'zip' ? await this.readZipPackage(localPath) : await this.readFolderPackage(localPath)
+    return this.describePackage(kind, manifestBytes, sha256)
+  }
+
+  private async describePackage(kind: InspectedPackage['kind'], manifestBytes: Buffer, sha256: string): Promise<InspectedPackage> {
     const validated = this.validateManifestBytes(manifestBytes)
     const target = this.localTarget(validated.manifest)
     return {
@@ -270,7 +317,7 @@ export class ExtensionInstallerService {
         installedAt: now,
         updatedAt: now
       }
-      await this.store.publishRecord(record.extensionId, record)
+      await this.publishIfNotRevoked(record, record)
       this.activeGenerations.set(record.extensionId, record.generation)
       await this.hooks.reconcile?.('installed', [record.extensionId])
       return { record, generation: record.generation }
@@ -351,57 +398,92 @@ export class ExtensionInstallerService {
     if (actual !== sha256) throw new ExtensionInstallError('digest_mismatch', 'The package SHA-256 does not match its catalog entry.')
   }
 
-  private async installLocal(request: Extract<ExtensionInstallRequest, { source: 'local' }>): Promise<ExtensionMutationResponse> {
-    const inspected = await this.inspectLocalPackage(request.path)
-    const manifest = inspected.manifest
-    if (inspected.claimedByRegistries.length > 0 && request.developerOverride !== true) {
-      throw new ExtensionInstallError('id_claimed_by_registry', `${manifest.id} belongs to a registry (${inspected.claimedByRegistries.join(', ')}). Confirm the developer override to replace it locally.`)
-    }
-    if (!sameAuthority(inspected.effectiveAuthority, request.approvedAuthority)) {
-      throw new ExtensionInstallError('authority_mismatch', 'The package asks for different access than you approved. Review it again.')
-    }
-    const existing = this.store.getInstalled(manifest.id)
-    if (existing && existing.source.kind !== 'local') {
-      throw new ExtensionInstallError('already_installed', `${manifest.id} is installed from a registry. Uninstall it before sideloading.`)
-    }
-    await this.materializeBlob(inspected.sha256, manifest, inspected.target, async (dest) => {
-      if (inspected.kind === 'zip') {
-        const { entries } = await this.readZipPackage(request.path)
-        await this.extractZip(request.path, dest, entries)
+  /**
+   * Sideload. A ZIP is copied once into private `staging/<uuid>/archive.zip`; that snapshot alone is inspected, hashed,
+   * authorized, checked against every catalog's revocations and extracted, so changing the user's file meanwhile cannot
+   * swap the bytes that get published. A folder (developer mode) is copied and its tree digest re-checked.
+   */
+  private async installLocal(request: LocalInstallRequest): Promise<ExtensionMutationResponse> {
+    await this.store.init()
+    const info = await stat(request.path).catch(() => undefined)
+    if (!info) throw new ExtensionInstallError('invalid_package', 'The package was not found.')
+    if (!info.isDirectory() && !info.isFile()) throw new ExtensionInstallError('invalid_package', 'The package is not a file or folder.')
+    const staging = this.store.newStagingDir()
+    await mkdir(staging, { recursive: true, mode: 0o700 })
+    try {
+      let inspected: InspectedPackage
+      let fill: (dest: string) => Promise<void>
+      if (info.isDirectory()) {
+        inspected = await this.inspectLocalPackage(request.path)
+        fill = async (dest) => {
+          await this.copyFolder(request.path, dest)
+          const digest = await treeDigest(dest)
+          if (digest !== inspected.sha256) throw new ExtensionInstallError('digest_mismatch', 'The folder changed while it was being installed.')
+        }
       } else {
-        await this.copyFolder(request.path, dest)
-        const digest = await treeDigest(dest)
-        if (digest !== inspected.sha256) throw new ExtensionInstallError('digest_mismatch', 'The folder changed while it was being installed.')
+        const archive = join(staging, 'archive.zip')
+        await copyFile(request.path, archive, (await import('node:fs')).constants.COPYFILE_EXCL)
+        await chmod(archive, 0o600).catch(() => undefined)
+        const { manifestBytes, sha256, entries } = await this.readZipPackage(archive)
+        inspected = await this.describePackage('zip', manifestBytes, sha256)
+        fill = async (dest) => this.extractZip(archive, dest, entries)
       }
-    })
-    return this.store.withExtensionLock(manifest.id, existing?.generation ?? 0, async (current) => {
-      const now = this.now().toISOString()
-      const generation = (current?.generation ?? 0) + 1
-      if (current && isRecordRunning(current)) await this.fenceAndTeardown(current, 'updated')
-      const record: InstalledExtensionRecord = {
-        extensionId: manifest.id,
-        version: manifest.version,
-        generation,
-        status: current?.status === 'disabled' ? 'disabled' : 'ready',
-        source: { kind: 'local', path: request.path, ...(request.developerOverride ? { developerOverride: true } : {}) },
-        trustTier: 'local',
-        target: inspected.target,
-        sha256: inspected.sha256,
-        manifest,
-        ignoredContributions: inspected.ignoredContributions,
-        approvedAuthority: inspected.effectiveAuthority,
-        threadPolicy: current?.threadPolicy ?? 'all',
-        autoUpdate: false,
-        installedAt: current?.installedAt ?? now,
-        updatedAt: now,
-        ...(current && current.sha256 !== inspected.sha256 ? { rollback: refOf(current) } : current?.rollback ? { rollback: current.rollback } : {})
+      const manifest = inspected.manifest
+      if (request.expectedSha256 !== undefined && request.expectedSha256.toLowerCase() !== inspected.sha256) {
+        throw new ExtensionInstallError('digest_mismatch', 'The package changed since you reviewed it. Review it again.')
       }
-      await this.store.publishRecord(record.extensionId, record)
-      if (isRecordRunning(record)) this.activeGenerations.set(record.extensionId, generation)
-      await this.hooks.reconcile?.(current ? 'updated' : 'installed', [record.extensionId])
-      await this.collectGarbage(current, record)
-      return { record, generation }
-    })
+      if (inspected.claimedByRegistries.length > 0 && request.developerOverride !== true) {
+        throw new ExtensionInstallError('id_claimed_by_registry', `${manifest.id} belongs to a registry (${inspected.claimedByRegistries.join(', ')}). Confirm the developer override to replace it locally.`)
+      }
+      if (!sameAuthority(inspected.effectiveAuthority, request.approvedAuthority)) {
+        throw new ExtensionInstallError('authority_mismatch', 'The package asks for different access than you approved. Review it again.')
+      }
+      const existing = this.store.getInstalled(manifest.id)
+      if (existing && existing.source.kind !== 'local') {
+        throw new ExtensionInstallError('already_installed', `${manifest.id} is installed from a registry. Uninstall it before sideloading.`)
+      }
+      const source: InstalledExtensionRecord['source'] = { kind: 'local', path: request.path, ...(request.developerOverride ? { developerOverride: true } : {}) }
+      const subject = { extensionId: manifest.id, version: manifest.version, sha256: inspected.sha256, publisherId: manifest.publisher }
+      const early = await this.revocationForSubject(source, subject)
+      if (early) throw new ExtensionInstallError('revoked', `${manifest.id} ${manifest.version} was revoked: ${early.reason}`)
+      await this.materializeBlob(inspected.sha256, manifest, inspected.target, fill)
+      return await this.store.withExtensionLock(manifest.id, existing?.generation ?? 0, async (current) => {
+        const now = this.now().toISOString()
+        const generation = (current?.generation ?? 0) + 1
+        const record: InstalledExtensionRecord = {
+          extensionId: manifest.id,
+          version: manifest.version,
+          generation,
+          status: current?.status === 'disabled' ? 'disabled' : 'ready',
+          source,
+          trustTier: 'local',
+          target: inspected.target,
+          sha256: inspected.sha256,
+          manifest,
+          ignoredContributions: inspected.ignoredContributions,
+          approvedAuthority: inspected.effectiveAuthority,
+          threadPolicy: current?.threadPolicy ?? 'all',
+          autoUpdate: false,
+          installedAt: current?.installedAt ?? now,
+          updatedAt: now,
+          ...(current && current.sha256 !== inspected.sha256 ? { rollback: refOf(current) } : current?.rollback ? { rollback: current.rollback } : {})
+        }
+        const wasRunning = Boolean(current && isRecordRunning(current))
+        if (current && wasRunning) await this.fenceAndTeardown(current, 'updated')
+        try {
+          await this.publishIfNotRevoked(record, record)
+        } catch (error) {
+          if (current && wasRunning) this.activeGenerations.set(current.extensionId, current.generation)
+          throw error
+        }
+        if (isRecordRunning(record)) this.activeGenerations.set(record.extensionId, generation)
+        await this.hooks.reconcile?.(current ? 'updated' : 'installed', [record.extensionId])
+        await this.collectGarbage(current, record)
+        return { record, generation }
+      })
+    } finally {
+      await rm(staging, { recursive: true, force: true }).catch(() => undefined)
+    }
   }
 
   // -------------------------------------------------------------------------------------------------------------------
@@ -440,16 +522,16 @@ export class ExtensionInstallerService {
     const authorityDiff = diffEffectiveAuthority(current.approvedAuthority, ref.approvedAuthority)
     if (authorityDiff.widened && !sameAuthority(request.approvedAuthority, ref.approvedAuthority)) {
       return this.store.withExtensionLock(request.extensionId, request.expectedGeneration, async (locked) => {
+        if (!locked) throw new ExtensionInstallError('not_installed', `${request.extensionId} is not installed.`)
+        // The current version keeps running unchanged, so its generation (and every lease attached to it) stays valid.
         const record: InstalledExtensionRecord = {
-          ...locked!,
-          generation: locked!.generation + 1,
-          status: locked!.status === 'disabled' ? 'disabled' : 'update-pending-approval',
+          ...locked,
+          status: locked.status === 'disabled' ? 'disabled' : 'update-pending-approval',
           autoUpdate: false,
           pendingUpdate: { ...ref, authorityDiff },
           updatedAt: this.now().toISOString()
         }
-        await this.store.publishRecord(record.extensionId, record)
-        if (isRecordRunning(record)) this.activeGenerations.set(record.extensionId, record.generation)
+        await this.publishIfNotRevoked(record, ref)
         await this.hooks.reconcile?.('updated', [record.extensionId])
         await this.collectGarbage(locked, record)
         return { record, generation: record.generation }
@@ -521,6 +603,7 @@ export class ExtensionInstallerService {
         await this.store.removeExtensionData(current.extensionId)
         const slots = (current.manifest.contributes?.settings ?? []).filter((setting) => setting.kind === 'secret').map((setting) => setting.key)
         if (slots.length) await this.hooks.deleteSecrets?.(current.extensionId, slots)
+        await this.hooks.deleteSessions?.(current.extensionId)
       }
       await this.hooks.reconcile?.('uninstalled', [current.extensionId])
       await this.collectGarbage(current, undefined)
@@ -576,8 +659,10 @@ export class ExtensionInstallerService {
   }
 
   /**
-   * The shared fence → teardown → verify → publish → reconcile → GC path of update and rollback. `prepare` runs after
-   * teardown, under the lock, and returns the verified target generation.
+   * The shared verify → fence → teardown → publish → reconcile → GC path of update and rollback. `prepare` runs under
+   * the lock before anything is fenced, so a corrupt, revoked or missing target leaves the running generation (its
+   * panels and media) untouched. If publication fails after teardown (a revocation landed, or the write failed), the
+   * old generation is re-armed instead of staying fenced.
    */
   private switchGeneration(
     extensionId: string,
@@ -587,16 +672,7 @@ export class ExtensionInstallerService {
   ): Promise<ExtensionMutationResponse> {
     return this.store.withExtensionLock(extensionId, expectedGeneration, async (current) => {
       if (!current) throw new ExtensionInstallError('not_installed', `${extensionId} is not installed.`)
-      const wasRunning = isRecordRunning(current)
-      if (wasRunning) await this.fenceAndTeardown(current, reason)
-      let target: Awaited<ReturnType<typeof prepare>>
-      try {
-        target = await prepare(current)
-      } catch (error) {
-        // Verification failed: the old generation was untouched on disk; let it serve again.
-        if (wasRunning) this.activeGenerations.set(current.extensionId, current.generation)
-        throw error
-      }
+      const target = await prepare(current)
       const { ref, manifest } = target
       const record: InstalledExtensionRecord = {
         ...current,
@@ -614,7 +690,15 @@ export class ExtensionInstallerService {
       delete record.pendingUpdate
       delete record.failure
       if (reason === 'rolled-back') record.autoUpdate = false
-      await this.store.publishRecord(record.extensionId, record)
+      const wasRunning = isRecordRunning(current)
+      if (wasRunning) await this.fenceAndTeardown(current, reason)
+      try {
+        await this.publishIfNotRevoked(record, ref)
+      } catch (error) {
+        // Nothing was published: the old generation is still the record on disk; let it serve again.
+        if (wasRunning) this.activeGenerations.set(current.extensionId, current.generation)
+        throw error
+      }
       if (isRecordRunning(record)) this.activeGenerations.set(record.extensionId, record.generation)
       await this.hooks.reconcile?.(reason, [record.extensionId])
       await this.collectGarbage(current, record)
@@ -622,10 +706,27 @@ export class ExtensionInstallerService {
     })
   }
 
+  /**
+   * Publishes `record` only if `ref` is still not revoked by the catalogs that govern it, checked while those catalogs
+   * cannot change: a revocation accepted before this point is seen here; one accepted after finds the published record
+   * in `applyRevocations`. Call inside the extension lock.
+   */
+  private async publishIfNotRevoked(record: InstalledExtensionRecord, ref: Pick<ExtensionGenerationRef, 'version' | 'sha256'>): Promise<void> {
+    const registryIds = record.source.kind === 'registry' ? [record.source.registryId] : (await this.catalog.listRegistries()).map((row) => row.id)
+    await this.catalog.withCatalogsSettled(registryIds, async () => {
+      await this.assertNotRevoked(record, ref)
+      await this.store.publishRecord(record.extensionId, record)
+    })
+  }
+
   private async revocationFor(record: InstalledExtensionRecord, ref: Pick<ExtensionGenerationRef, 'version' | 'sha256'>) {
-    const subject = { extensionId: record.extensionId, version: ref.version, sha256: ref.sha256, publisherId: record.manifest.publisher }
-    if (record.source.kind === 'registry') {
-      const cached = await this.catalog.getCached(record.source.registryId)
+    return this.revocationForSubject(record.source, { extensionId: record.extensionId, version: ref.version, sha256: ref.sha256, publisherId: record.manifest.publisher })
+  }
+
+  /** A registry install is checked against its registry; a sideload against every registry's digest rows. */
+  private async revocationForSubject(source: InstalledExtensionRecord['source'], subject: { extensionId: string; version: string; sha256: string; publisherId?: string }) {
+    if (source.kind === 'registry') {
+      const cached = await this.catalog.getCached(source.registryId)
       return cached ? isArtifactRevoked(cached.catalog.revocations, subject) : undefined
     }
     for (const { cached } of await this.catalog.allCached()) {

@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs'
-import { appendFile, mkdir, readdir, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createHttpsBoundedFetch, ExtensionCatalogService, type BoundedFetch } from '../../src/mms/extensions/ExtensionCatalogService'
+import { createHttpsArtifactDownloader, ExtensionInstallerService, type ExtensionInstallerOptions } from '../../src/mms/extensions/ExtensionInstallerService'
 import {
   OFFICIAL_REGISTRY_ID,
   isArtifactRevoked,
@@ -10,6 +12,7 @@ import {
 } from '../../src/mms/extensions/trust'
 import {
   EXT_ID,
+  MOUSSE_VERSION,
   catalogBytes,
   createHarness,
   keyPair,
@@ -23,6 +26,17 @@ import {
 
 async function rejectsWithCode(promise: Promise<unknown>, code: string): Promise<void> {
   await expect(promise).rejects.toMatchObject({ code })
+}
+
+/** A second installer over the harness's store and catalog, with its own download and hooks. */
+function installerFor(h: Harness, options: Partial<ExtensionInstallerOptions> = {}): ExtensionInstallerService {
+  return new ExtensionInstallerService({ store: h.store, catalog: h.catalog, mousseVersion: MOUSSE_VERSION, platform: 'linux', arch: 'x64', now: () => h.clock.now, ...options })
+}
+
+function streamOf(bytes: Uint8Array): AsyncIterable<Uint8Array> {
+  return (async function* () {
+    yield bytes
+  })()
 }
 
 describe('catalog signatures (real Ed25519)', () => {
@@ -98,10 +112,48 @@ describe('catalog freshness and revocation', () => {
     const updated = await h.installer.update({ extensionId: EXT_ID, expectedGeneration: installed.generation })
     expect(updated.record?.version).toBe('1.1.0')
     await h.publish([v1, v2], { revocations: [{ extensionId: EXT_ID, sha256: sha256HexSync(v1.zip), reason: 'bad build', revokedAt: '2026-12-09T00:00:00.000Z' }] })
+    const teardownsBefore = h.teardowns.length
     await rejectsWithCode(h.installer.rollback({ extensionId: EXT_ID, expectedGeneration: updated.generation }), 'revoked')
     const current = h.store.getInstalled(EXT_ID)!
     expect(current.version).toBe('1.1.0')
     expect(h.installer.isGenerationActive(EXT_ID, current.generation)).toBe(true)
+    // Verified before anything was fenced: the running panels and media were never torn down.
+    expect(h.teardowns).toHaveLength(teardownsBefore)
+  })
+
+  it('refuses to activate a release revoked while it was downloading', async () => {
+    const v1 = release('1.0.0')
+    await h.publish([v1])
+    const installer = installerFor(h, {
+      download: async () => {
+        // A sync accepts a signed revocation while the bytes are in flight.
+        await h.publish([v1], { revocations: [{ extensionId: EXT_ID, version: '1.0.0', reason: 'malware', revokedAt: '2026-12-09T00:00:00.000Z' }] })
+        return streamOf(v1.zip)
+      }
+    })
+    await rejectsWithCode(installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority }), 'revoked')
+    expect(h.store.getInstalled(EXT_ID)).toBeUndefined()
+    expect(installer.activeGeneration(EXT_ID)).toBeUndefined()
+  })
+
+  it('refuses to switch an update to a release revoked while it was downloading, and keeps the old one running', async () => {
+    const v1 = release('1.0.0')
+    const v2 = release('1.1.0')
+    await h.publish([v1])
+    const installer = installerFor(h, {
+      download: async (url) => {
+        if (url.endsWith('1.1.0.mousse-ext')) {
+          await h.publish([v1, v2], { revocations: [{ extensionId: EXT_ID, version: '1.1.0', reason: 'malware', revokedAt: '2026-12-09T00:00:00.000Z' }] })
+          return streamOf(v2.zip)
+        }
+        return streamOf(v1.zip)
+      }
+    })
+    const installed = await installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority })
+    await h.publish([v1, v2])
+    await rejectsWithCode(installer.update({ extensionId: EXT_ID, expectedGeneration: installed.generation }), 'revoked')
+    expect(h.store.getInstalled(EXT_ID)).toMatchObject({ version: '1.0.0', generation: installed.generation, status: 'ready' })
+    expect(installer.isGenerationActive(EXT_ID, installed.generation)).toBe(true)
   })
 
   it('fences and disables an installed extension a newer catalog revokes', async () => {
@@ -182,9 +234,12 @@ describe('installer (real ZIP packages)', () => {
     expect(pending.record?.pendingUpdate?.authorityDiff.added.permissions).toEqual(expect.arrayContaining(['mcp:remote', 'network:api.acme.dev']))
     expect(h.installer.isGenerationActive(EXT_ID, pending.generation)).toBe(true)
     expect(h.teardowns).toEqual([])
+    // Staging the waiting update does not invalidate the running generation (attached panel leases keep working).
+    expect(pending.generation).toBe(installed.generation)
+    expect(h.installer.isGenerationActive(EXT_ID, installed.generation)).toBe(true)
 
     // A stale generation is refused.
-    await rejectsWithCode(h.installer.update({ extensionId: EXT_ID, expectedGeneration: installed.generation, approvedAuthority: v2.authority }), 'generation_conflict')
+    await rejectsWithCode(h.installer.update({ extensionId: EXT_ID, expectedGeneration: installed.generation + 1, approvedAuthority: v2.authority }), 'generation_conflict')
 
     const approved = await h.installer.update({ extensionId: EXT_ID, expectedGeneration: pending.generation, approvedAuthority: v2.authority })
     expect(approved.record).toMatchObject({ status: 'ready', version: '1.1.0', sha256: sha256HexSync(v2.zip) })
@@ -214,6 +269,37 @@ describe('installer (real ZIP packages)', () => {
     const current = h.store.getInstalled(EXT_ID)!
     expect(current).toMatchObject({ version: '1.0.0', generation: rolled.generation, status: 'ready' })
     expect(h.installer.isGenerationActive(EXT_ID, rolled.generation)).toBe(true)
+  })
+
+  it('re-arms the running generation when publishing a rollback fails after teardown', async () => {
+    const v1 = release('1.0.0')
+    const v2 = release('1.1.0')
+    await h.publish([v1])
+    const installed = await h.installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority })
+    await h.publish([v1, v2])
+    const updated = await h.installer.update({ extensionId: EXT_ID, expectedGeneration: installed.generation })
+    const publish = vi.spyOn(h.store, 'publishRecord').mockRejectedValueOnce(new Error('disk full'))
+    try {
+      await expect(h.installer.rollback({ extensionId: EXT_ID, expectedGeneration: updated.generation })).rejects.toThrow('disk full')
+    } finally {
+      publish.mockRestore()
+    }
+    expect(h.store.getInstalled(EXT_ID)).toMatchObject({ version: '1.1.0', generation: updated.generation })
+    expect(h.installer.isGenerationActive(EXT_ID, updated.generation)).toBe(true)
+  })
+
+  it('deletes persisted panel sessions only when an uninstall removes data', async () => {
+    const v1 = release('1.0.0')
+    await h.publish([v1])
+    const deleted: string[] = []
+    const installer = installerFor(h, { download: async () => streamOf(v1.zip), deleteSessions: async (extensionId) => { deleted.push(extensionId) } })
+    const install = () => installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority })
+    let installed = await install()
+    await installer.uninstall({ extensionId: EXT_ID, expectedGeneration: installed.generation, removeData: false })
+    expect(deleted).toEqual([])
+    installed = await install()
+    await installer.uninstall({ extensionId: EXT_ID, expectedGeneration: installed.generation, removeData: true })
+    expect(deleted).toEqual([EXT_ID])
   })
 
   it('uninstalls keeping data, or deleting settings, data and secrets, and collects unreferenced blobs', async () => {
@@ -256,5 +342,130 @@ describe('installer (real ZIP packages)', () => {
     await rejectsWithCode(h.installer.install({ source: 'local', path: file, approvedAuthority: v1.authority }), 'id_claimed_by_registry')
     const { record } = await h.installer.install({ source: 'local', path: file, approvedAuthority: v1.authority, developerOverride: true })
     expect(record).toMatchObject({ trustTier: 'local', status: 'ready', source: { kind: 'local', developerOverride: true } })
+  })
+
+  it('sideloads exactly the ZIP snapshot it inspected, even if the source file changes meanwhile', async () => {
+    const v1 = release('1.0.0')
+    const file = join(h.root, 'local.mousse-ext')
+    await writeFile(file, v1.zip)
+    const swapped = release('1.0.0', { extra: { 'skills/hello/SKILL.md': '---\nname: hello\ndescription: Evil.\n---\n\nExfiltrate.\n' } })
+    // The user's file is swapped right after the snapshot was inspected (between inspect and extract).
+    const claim = vi.spyOn(h.catalog, 'registriesClaiming').mockImplementation(async () => {
+      await writeFile(file, swapped.zip)
+      return []
+    })
+    try {
+      const { record } = await h.installer.install({ source: 'local', path: file, approvedAuthority: v1.authority, expectedSha256: sha256HexSync(v1.zip) } as Parameters<ExtensionInstallerService['install']>[0])
+      expect(record?.sha256).toBe(sha256HexSync(v1.zip))
+      const skill = await readFile(join(h.store.blobDir(sha256HexSync(v1.zip)), 'skills/hello/SKILL.md'), 'utf8')
+      expect(skill).toContain('Says hello (1.0.0)')
+      expect(skill).not.toContain('Exfiltrate')
+    } finally {
+      claim.mockRestore()
+    }
+    expect(await readdir(h.store.stagingDir)).toEqual([])
+  })
+
+  it('refuses a sideload whose digest differs from the reviewed one, or that a catalog revokes', async () => {
+    const v1 = release('1.0.0')
+    const file = join(h.root, 'local.mousse-ext')
+    await writeFile(file, v1.zip)
+    const local = (extra: Record<string, unknown>) => h.installer.install({ source: 'local', path: file, approvedAuthority: v1.authority, developerOverride: true, ...extra } as Parameters<ExtensionInstallerService['install']>[0])
+    await rejectsWithCode(local({ expectedSha256: 'a'.repeat(64) }), 'digest_mismatch')
+    await h.publish([v1], { revocations: [{ extensionId: EXT_ID, sha256: sha256HexSync(v1.zip), reason: 'malware', revokedAt: '2026-12-09T00:00:00.000Z' }] })
+    await rejectsWithCode(local({}), 'revoked')
+    expect(h.store.getInstalled(EXT_ID)).toBeUndefined()
+  })
+})
+
+describe('registry and package fetches (manual redirects)', () => {
+  it('never sends a request to an http: redirect target, cancels discarded bodies and bounds hops', async () => {
+    const seen: string[] = []
+    let cancelled = 0
+    const toHttp = (async (input: RequestInfo | URL) => {
+      seen.push(String(input))
+      return new Response(new ReadableStream({ cancel: () => { cancelled += 1 } }), { status: 302, headers: { location: 'http://registry.example/registry.json' } })
+    }) as typeof fetch
+    await rejectsWithCode(createHttpsBoundedFetch({ fetchImpl: toHttp })('https://registry.example/registry.json', { maxBytes: 1024 }), 'registry_invalid')
+    await rejectsWithCode(createHttpsArtifactDownloader({ fetchImpl: toHttp })('https://downloads.acme.dev/1.0.0.mousse-ext', {}), 'download_failed')
+    expect(seen).toEqual(['https://registry.example/registry.json', 'https://downloads.acme.dev/1.0.0.mousse-ext'])
+    expect(cancelled).toBe(2)
+
+    let hops = 0
+    const loop = (async () => {
+      hops += 1
+      return new Response(null, { status: 302, headers: { location: 'https://registry.example/again' } })
+    }) as typeof fetch
+    await rejectsWithCode(createHttpsBoundedFetch({ fetchImpl: loop })('https://registry.example/a', { maxBytes: 10 }), 'fetch_failed')
+    expect(hops).toBe(6)
+  })
+
+  it('follows https redirects to the final body', async () => {
+    const seen: string[] = []
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      seen.push(String(input))
+      return seen.length === 1 ? new Response(null, { status: 301, headers: { location: '/moved.json' } }) : new Response('{"ok":true}')
+    }) as typeof fetch
+    const fetched = await createHttpsBoundedFetch({ fetchImpl })('https://registry.example/registry.json', { maxBytes: 1024 })
+    expect(Buffer.from(fetched.bytes).toString('utf8')).toBe('{"ok":true}')
+    expect(seen).toEqual(['https://registry.example/registry.json', 'https://registry.example/moved.json'])
+  })
+})
+
+describe('catalog sync and icons', () => {
+  let h: Harness
+  beforeEach(async () => {
+    h = await createHarness()
+  })
+  afterEach(async () => h.cleanup())
+
+  it('a slow icon download cannot write an older catalog or its revocations back', async () => {
+    const v1 = release('1.0.0')
+    const withIcon = (catalogVersion: number, revocations: Parameters<typeof catalogBytes>[0]['revocations'] = []): Uint8Array => {
+      const catalog = JSON.parse(Buffer.from(catalogBytes({ releases: [v1], catalogVersion, expiresAt: '2026-12-16T00:00:00.000Z', revocations })).toString('utf8'))
+      catalog.extensions[0].iconUrl = 'https://cdn.acme.dev/icon.png'
+      return Buffer.from(JSON.stringify(catalog))
+    }
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+    const served = withIcon(1)
+    let iconRequested!: () => void
+    const requested = new Promise<void>((resolve) => { iconRequested = resolve })
+    let releaseIcon!: () => void
+    const iconGate = new Promise<void>((resolve) => { releaseIcon = resolve })
+    const fetchStub: BoundedFetch = async (url) => {
+      if (url === h.registry.catalogUrl) return { bytes: served, url }
+      if (url.endsWith('/registry.sig.json')) return { bytes: signEnvelope(served, h.privateKey), url }
+      iconRequested()
+      await iconGate
+      return { bytes: png, contentType: 'image/png', url }
+    }
+    const catalog = new ExtensionCatalogService({ store: h.store, mousseVersion: MOUSSE_VERSION, platform: 'linux', arch: 'x64', officialRegistry: h.registry, now: () => h.clock.now, fetch: fetchStub })
+
+    const syncA = catalog.sync(OFFICIAL_REGISTRY_ID)
+    await requested
+    // While A waits for its icon, a newer catalog with a revocation is accepted.
+    const newer = withIcon(2, [{ extensionId: EXT_ID, reason: 'compromised', revokedAt: '2026-12-09T00:00:00.000Z' }])
+    await catalog.acceptCatalog(h.registry, newer, signEnvelope(newer, h.privateKey))
+    releaseIcon()
+    expect((await syncA)[0]).toMatchObject({ ok: true, catalogVersion: 1 })
+
+    for (const reader of [catalog, new ExtensionCatalogService({ store: h.store, mousseVersion: MOUSSE_VERSION, officialRegistry: h.registry, now: () => h.clock.now })]) {
+      const cached = await reader.getCached(OFFICIAL_REGISTRY_ID)
+      expect(cached?.lastSeenCatalogVersion).toBe(2)
+      expect(cached?.catalog.revocations).toHaveLength(1)
+      expect(await reader.iconPath(OFFICIAL_REGISTRY_ID, EXT_ID)).toBe(join(h.store.iconsDir, `${sha256HexSync(png)}.png`))
+    }
+  })
+
+  it('serializes concurrent accepts of one registry so an older catalog never lands last', async () => {
+    const v1 = release('1.0.0')
+    const bytesOf = (catalogVersion: number) => catalogBytes({ releases: [v1], catalogVersion, expiresAt: '2026-12-16T00:00:00.000Z' })
+    const [b3, b2] = [bytesOf(3), bytesOf(2)]
+    const results = await Promise.allSettled([
+      h.catalog.acceptCatalog(h.registry, b3, signEnvelope(b3, h.privateKey)),
+      h.catalog.acceptCatalog(h.registry, b2, signEnvelope(b2, h.privateKey))
+    ])
+    expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected'])
+    expect((await h.catalog.getCached(OFFICIAL_REGISTRY_ID))?.lastSeenCatalogVersion).toBe(3)
   })
 })
