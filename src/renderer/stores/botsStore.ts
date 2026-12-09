@@ -462,6 +462,9 @@ const created = new Set<string>()
 const readSeq = new Map<string, number>()
 /** The bots of other computers whose chats this window shows, by how many views show each (`focusRemote`). */
 const focusedRemote = new Map<string, number>()
+/** This computer's bots whose `reach` this window asked for, read or not: a reconnect reads each again. */
+const reachAsked = new Set<string>()
+
 /** How many `bots.model.get` reads each bot's `modelInfo` has asked: only the newest one's answer is kept. */
 const modelReads = new Map<string, number>()
 /** Bots deleted in this profile: a list that was on its way when one was deleted never brings it back. */
@@ -835,8 +838,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
         // A connection opened again let go of the other computers' chats this window showed: it holds them again.
         if (event?.reread && !event.botId) for (const botId of focusedRemote.keys()) void bots().focus(botId, true).catch(() => undefined)
         // What a chat here may tag on other computers (`reach`) is read again too, after a reconnect: every chat this
-        // window holds, also one whose first read failed while disconnected (`loadReach` skips other computers' bots).
-        if (event?.reread && !event.botId) for (const botId of new Set([...Object.keys(get().reach), ...Object.keys(get().chats)])) void get().loadReach(botId)
+        // window asked for, also one whose first read failed while disconnected.
+        if (event?.reread && !event.botId) for (const botId of reachAsked) void get().loadReach(botId)
       }),
       events.onReply?.((event) => noteBotReply(event)),
       events.onUsage?.((event) => {
@@ -1129,6 +1132,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
     async loadReach(botId) {
       if (isRemoteBot(botId)) return
+      reachAsked.add(botId)
       const owner = epoch
       try {
         const view = await bots().reach(botId)
