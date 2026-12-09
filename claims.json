@@ -15,6 +15,18 @@
       "expiresAt": "2026-12-09T14:40:15.232Z"
     },
     {
+      "task": "bot-live-reply-stays-through-steps",
+      "session": "animatrix-k-8f1767",
+      "machine": "animatrix-k",
+      "branch": "bot-chat-work-bubble-alone-after-handoff",
+      "paths": [
+        "src/renderer/stores/botLiveReplies.ts",
+        "src/renderer/components/bots/BotChatView.tsx"
+      ],
+      "claimedAt": "2026-12-09T12:40:18.673Z",
+      "expiresAt": "2026-12-09T14:40:18.673Z"
+    },
+    {
       "task": "feat/mousse-extensions",
       "session": "agibook-45e2c3",
       "machine": "agibook",
