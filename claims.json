@@ -27,6 +27,25 @@
       "expiresAt": "2026-12-09T14:40:18.673Z"
     },
     {
+      "task": "dictation-raw-audio-and-tail",
+      "session": "animatrix-k-e1c9fd",
+      "machine": "animatrix-k",
+      "branch": "dictation-raw-audio-and-tail",
+      "paths": [
+        "src/renderer/dictation/microphone.ts",
+        "src/renderer/dictation/audio.ts",
+        "src/renderer/dictation/pcmCapture.ts",
+        "src/renderer/dictation/useDictation.ts",
+        "src/renderer/pill/pillDictationRuntime.ts",
+        "src/renderer/speech/primarySpeaker.ts",
+        "src/renderer/speech/speechPreferences.ts",
+        "src/renderer/speech/SpeechSettings.tsx",
+        "src/renderer/voice/VoiceSession.ts"
+      ],
+      "claimedAt": "2026-12-09T20:50:29.377Z",
+      "expiresAt": "2026-12-09T22:50:29.377Z"
+    },
+    {
       "task": "issue-888-regenerate-title-command",
       "session": "animatrix-k-93bf96",
       "machine": "animatrix-k",
