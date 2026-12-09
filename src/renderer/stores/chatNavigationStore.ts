@@ -2,8 +2,8 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 
 /**
- * Requests other parts of the app make of the open thread's transcript: show a message, or show the
- * thread's waiting request. A request waits until the transcript that has the message (or the thread
+ * Requests other parts of the app make of the open thread's transcript: show a message, show the
+ * message a reply's quote came from, or show the thread's waiting request. A request waits until the transcript that has the message (or the thread
  * with the request) is open, then the transcript takes it; one nobody takes in time is dropped, so a
  * stale request never moves the view later.
  */
@@ -25,6 +25,23 @@ export interface SubagentRequest {
   at: number
 }
 
+/**
+ * A reply's quote to show (#2041): the message it came from, by its id when known (a reply picked here and not sent
+ * yet), else by the quoted words.
+ */
+export interface QuoteRequest {
+  /** The thread whose transcript shows it: only that transcript takes the request. */
+  threadId: string
+  /** The quoted words, as the quote carries them. */
+  text: string
+  /** The message quoted, when known. */
+  messageId?: string
+  /** The message that quotes it: the words are looked for in the messages before it, nearest first. */
+  before?: string
+  seq: number
+  at: number
+}
+
 export interface PendingRequestFocus {
   threadId: string
   seq: number
@@ -39,17 +56,26 @@ interface ChatNavigationState {
    */
   subagent: SubagentRequest | null
   pendingRequest: PendingRequestFocus | null
+  quote: QuoteRequest | null
   /**
    * Scrolls the transcript to the message and briefly highlights it. The message may be in a thread
    * that is still opening: select the thread first, then call this.
    */
   scrollToMessage(messageId: string): void
+  /**
+   * Shows the message a reply's quote came from: the transcript loads earlier pages of a long thread until it has it,
+   * scrolls to it, and the message blinks twice while the quoted words in it light up. A quote whose message is gone
+   * shows nothing.
+   */
+  showQuote(quote: Omit<QuoteRequest, 'seq' | 'at'>): void
   /** Scrolls the open thread's transcript to a runtime's own subagent card, opens it and focuses it. */
   revealSubagent(toolCallId: string): void
   /** Shows the thread's waiting request (a permission request in the transcript) once the thread is open. */
   focusPendingRequest(threadId: string): void
   /** The transcript took the message request `seq` (or gave up on it). */
   settleMessage(seq: number): void
+  /** The transcript took the quote request `seq` (or gave up on it). */
+  settleQuote(seq: number): void
   /** The transcript showed the subagent request `seq` (or gave up on it). */
   settleSubagent(seq: number): void
   /** The chat took the focus request `seq` (or gave up on it). */
@@ -62,8 +88,12 @@ export const useChatNavigationStore = create<ChatNavigationState>((set, get) => 
   message: null,
   subagent: null,
   pendingRequest: null,
+  quote: null,
   scrollToMessage(messageId) {
     set({ message: { messageId, seq: ++seq, at: Date.now() } })
+  },
+  showQuote(quote) {
+    set({ quote: { ...quote, seq: ++seq, at: Date.now() } })
   },
   revealSubagent(toolCallId) {
     const request = { toolCallId, seq: ++seq, at: Date.now() }
@@ -76,6 +106,9 @@ export const useChatNavigationStore = create<ChatNavigationState>((set, get) => 
   },
   settleMessage(done) {
     if (get().message?.seq === done) set({ message: null })
+  },
+  settleQuote(done) {
+    if (get().quote?.seq === done) set({ quote: null })
   },
   settleSubagent(done) {
     if (get().subagent?.seq === done) set({ subagent: null })
@@ -93,6 +126,11 @@ export function isStale(request: { at: number }, now = Date.now()): boolean {
 /** See `ChatNavigationState.scrollToMessage`. */
 export function scrollToMessage(messageId: string): void {
   useChatNavigationStore.getState().scrollToMessage(messageId)
+}
+
+/** See `ChatNavigationState.showQuote`. */
+export function showQuote(quote: Omit<QuoteRequest, 'seq' | 'at'>): void {
+  useChatNavigationStore.getState().showQuote(quote)
 }
 
 /** See `ChatNavigationState.revealSubagent`. */

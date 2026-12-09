@@ -135,7 +135,9 @@ import { useThreadFind } from "./find/use-thread-find";
 import { FindRailButton } from "./find/FindRailButton";
 import { cappedWords, markdownPreviewText } from "./utils/preview-text";
 import { formatMessageTime } from "./utils/message-time";
-import { flashLocated, revealMessage } from "./reveal-message";
+import { flashLocated, messageElement, revealMessage } from "./reveal-message";
+import { findQuotedMessage, quoteRanges, quoteSpan, showQuoted } from "./quote-jump";
+import { revealMatch } from "./find/reveal";
 import { isStale, useChatNavigationStore } from "../../../stores/chatNavigationStore";
 import "../../../styles/prompt-visibility.css";
 
@@ -196,6 +198,8 @@ export type MessageListProps = {
 };
 
 const SCROLL_THRESHOLD = 80;
+/** The most pages of earlier messages a reply's quote loads while looking for the message it quotes. */
+const QUOTE_MAX_PAGES = 50;
 /**
  * The space under the newest text while a reply is in progress: about three lines above the
  * composer (with the list's end padding). A finished last turn's toolbar takes the same space,
@@ -2286,6 +2290,107 @@ export const MessageList = memo(function MessageList({
       if (element) flashLocated(element);
     });
   }, [messageRequest, turns, windowed, dispatchFollow, markProgrammaticScroll]);
+
+  // `showQuote` from a reply's quote (a sent message's quote pill, the composer's reply): this thread's transcript
+  // finds the message quoted (`quote-jump.ts`), loading a long thread's earlier pages while it is not among the loaded
+  // ones, lands its turn, brings the quoted words (else the message) into view and makes the message blink twice.
+  const quoteRequest = useChatNavigationStore((state) => state.quote);
+  const loadEarlier = turnActionsForEdit?.loadEarlier;
+  // The quote request pages of earlier messages are loading for; a page that came in looks again (`quotePass`).
+  const quotePageRef = useRef<{ seq: number; pages: number; loading: boolean; done: boolean } | null>(null);
+  const [quotePass, setQuotePass] = useState(0);
+  useEffect(() => {
+    if (!quoteRequest) return;
+    const { settleQuote } = useChatNavigationStore.getState();
+    if (isStale(quoteRequest)) {
+      settleQuote(quoteRequest.seq);
+      return;
+    }
+    if (!threadId || quoteRequest.threadId !== threadId) return;
+    const container = chatContainerRef.current;
+    const rows = rowsRef.current;
+    const virtualization = virtualizationRef.current;
+    if (!container || !rows || !virtualization) return;
+    const { seq, text } = quoteRequest;
+    if (quotePageRef.current?.seq !== seq) quotePageRef.current = { seq, pages: 0, loading: false, done: false };
+    const paging = quotePageRef.current;
+    if (paging.loading) return;
+    const found = findQuotedMessage(findTurns, quoteRequest);
+    // Not here whole: an earlier page of a long thread may hold it, and a message there with the whole quote comes
+    // before one here that only ends with its opening lines.
+    if (!found || found.partial) {
+      if (loadEarlier && !paging.done && paging.pages < QUOTE_MAX_PAGES) {
+        paging.loading = true;
+        paging.pages += 1;
+        void loadEarlier()
+          .catch(() => false)
+          .then((more) => {
+            paging.loading = false;
+            if (!more) paging.done = true;
+            setQuotePass((pass) => pass + 1);
+          });
+        return;
+      }
+      // Gone (deleted, compacted away) or never here: nothing is shown.
+      if (!found) {
+        settleQuote(seq);
+        return;
+      }
+    }
+    settleQuote(seq);
+    dispatchFollow({ type: "navigate" });
+    const navigation = virtualization.beginNavigation();
+    const { messageId, whole } = found;
+    const turnKey = findTurns[found.turnIndex]!.key;
+    const turnRow = () =>
+      Array.from(rows.children).find(
+        (child): child is HTMLElement => child instanceof HTMLElement && child.dataset.turnKey === turnKey,
+      ) ?? null;
+    const light = () => {
+      const row = turnRow();
+      const ranges = row && !whole ? quoteRanges(row, messageId, text) : [];
+      // The part of the message the words are in (a reply can have several), else the message.
+      const first = ranges[0]?.startContainer;
+      const part = (first instanceof Element ? first : first?.parentElement)?.closest<HTMLElement>("[data-find-text]");
+      const element = part ?? messageElement(rows, messageId) ?? row;
+      if (element) showQuoted(element, ranges);
+    };
+    const scrollToKey = windowed
+      ? (key: string, target: { align: "start" }) => virtualization.scrollToKey(key, target, navigation)
+      : undefined;
+    if (whole) {
+      void revealMessage({ turnKey, messageId }, navigation, {
+        container,
+        rows,
+        scrollToKey,
+        onProgrammaticScroll: markProgrammaticScroll,
+      }).then((element) => {
+        if (element) light();
+      });
+      return;
+    }
+    // The quoted words are brought into view by their own place, as a find match is: a tall message does not show its
+    // top instead, and a folded prompt opens on them. Words not found in the page fall back to the message.
+    const words = (): Range | null => {
+      const row = turnRow();
+      if (!row) return null;
+      const span = quoteSpan(quoteRanges(row, messageId, text));
+      if (span) return span;
+      const element = messageElement(row, messageId);
+      if (!element) return null;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range;
+    };
+    void revealMatch({ turnKey, messageId, partIndex: 0, ordinal: 0 }, navigation, {
+      container,
+      painter: { row: turnRow, locate: words, locateFirstInPart: () => null, setActive: () => {} },
+      scrollToKey: scrollToKey ?? (async () => true),
+      onProgrammaticScroll: markProgrammaticScroll,
+    }).then((result) => {
+      if (result === "revealed") light();
+    });
+  }, [quoteRequest, quotePass, threadId, findTurns, loadEarlier, windowed, dispatchFollow, markProgrammaticScroll]);
 
   // `revealSubagent` from Nest: a runtime's own subagent has no thread, so its card is what opens. The request
   // waits in the store while its turn lands, so the folded group and the card open themselves as they mount.

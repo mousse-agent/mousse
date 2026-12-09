@@ -27,6 +27,7 @@ import { promptSegments } from "./prompt-links";
 import { WithSentQuotes } from "../../../components/QuotePill";
 import { Bot, File as FileIcon, IconPhoto } from "../../../lib/icons";
 import { useAppStore } from "../../../stores/appStore";
+import { showQuote } from "../../../stores/chatNavigationStore";
 import { botIdHere, threadIdHere, useSelfNode } from "../../../lib/computers";
 import { useBotsStore } from "../../../stores/botsStore";
 import { useChatsStore } from "../../../stores/chatsStore";
@@ -401,6 +402,10 @@ export const UserMessage = memo(function UserMessage({
     else openFileInPanel({ path, threadId: threadId ?? undefined });
   };
   const chipResolver = sentChipResolver(images, files, references, openImage, openFile);
+  // In a thread's transcript a quote pill shows the message its words came from, the nearest before this one.
+  const showQuoteOf = transcriptThreadId
+    ? (quote: string) => showQuote({ threadId: transcriptThreadId, text: quote, before: message.id })
+    : undefined;
   const dragFile = (event: React.DragEvent, path: string, name: string) => {
     const started = startDragOut(event, { name, threadId, item: { kind: "attachment", path, name } });
     // A thread on another computer: the chip has nothing to drag.
@@ -528,7 +533,7 @@ export const UserMessage = memo(function UserMessage({
           data-message-id={message.id}
           data-part-index="0"
         >
-          <WithSentQuotes text={text} render={(part) => <PromptText text={part} chips={chipResolver} />} />
+          <WithSentQuotes text={text} render={(part) => <PromptText text={part} chips={chipResolver} />} onShowQuote={showQuoteOf} />
         </p>
       )}
       {text && foldable && (

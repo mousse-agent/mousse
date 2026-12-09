@@ -3063,6 +3063,23 @@ html .composer-input.composer-input-mirrored[data-voice-words]::placeholder {
   margin-bottom: 0;
 }
 
+/* A quote in a thread shows the message its words came from: the same pill, a touch brighter under the pointer. */
+button.sent-quote-pill {
+  font: inherit;
+  text-align: left;
+  transition: background-color var(--ui-dur-fast) ease, color var(--ui-dur-fast) ease;
+}
+
+button.sent-quote-pill:hover {
+  background: color-mix(in srgb, var(--text-primary) 13%, transparent);
+  color: var(--text-primary);
+}
+
+button.sent-quote-pill:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
 .sent-quote-icon {
   flex-shrink: 0;
   margin-top: calc((1lh - 13px) / 2);
