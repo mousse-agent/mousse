@@ -30,6 +30,21 @@
       "expiresAt": "2026-12-09T07:52:31.930Z"
     },
     {
+      "task": "mousse/desktop-direct-quic-labs-setting",
+      "session": "animatrix-k-fbf657",
+      "machine": "animatrix-k",
+      "branch": "mousse/desktop-direct-quic-labs-setting",
+      "paths": [
+        "native/net-helper/ENGINE_COMMIT",
+        "src/mms/netEngine",
+        "src/renderer/components/settings/LabsSettings.tsx",
+        "src/shared/settings.ts",
+        "src/renderer/components/netEngine"
+      ],
+      "claimedAt": "2026-12-09T05:52:47.294Z",
+      "expiresAt": "2026-12-09T07:52:47.294Z"
+    },
+    {
       "task": "pr-camo-images",
       "session": "animatrix-k-8ff453",
       "machine": "animatrix-k",
