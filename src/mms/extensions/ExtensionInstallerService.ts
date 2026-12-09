@@ -48,6 +48,7 @@ import {
 import {
   fetchWithCheckedRedirects,
   isLoopbackHttpUrl,
+  readPackageImageDataUrl,
   type ExtensionCatalogService,
   type HttpsBoundedFetchOptions,
   type ResolvedRelease
@@ -123,6 +124,8 @@ export interface InspectedPackage {
   target: ExtensionPlatformTarget
   /** Registries whose catalogs list this id: installing needs `developerOverride`. */
   claimedByRegistries: string[]
+  /** Validated logo data URL read from the local package when present. */
+  iconDataUrl?: string
 }
 
 interface ArchiveEntryInfo {
@@ -236,7 +239,12 @@ export class ExtensionInstallerService {
     if (!info) throw new ExtensionInstallError('invalid_package', 'The package was not found.')
     const kind = info.isDirectory() ? 'folder' : 'zip'
     const { manifestBytes, sha256 } = kind === 'zip' ? await this.readZipPackage(localPath) : await this.readFolderPackage(localPath)
-    return this.describePackage(kind, manifestBytes, sha256)
+    const described = await this.describePackage(kind, manifestBytes, sha256)
+    if (kind === 'folder' && described.manifest.icon) {
+      const iconDataUrl = await readPackageImageDataUrl(localPath, described.manifest.icon, 'icon').catch(() => undefined)
+      if (iconDataUrl) described.iconDataUrl = iconDataUrl
+    }
+    return described
   }
 
   private async describePackage(kind: InspectedPackage['kind'], manifestBytes: Buffer, sha256: string): Promise<InspectedPackage> {

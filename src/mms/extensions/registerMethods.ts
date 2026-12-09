@@ -10,6 +10,8 @@ import type {
   ExtensionConnectionsView,
   ExtensionInstallRequest,
   ExtensionListResponse,
+  ExtensionMediaResponse,
+  ExtensionPreviewScreenshot,
   ExtensionSettingContribution,
   ExtensionSettingsView,
   ExtensionsChangedEventData,
@@ -19,7 +21,7 @@ import type {
 } from '../../shared/extensions/types'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
-import { ExtensionCatalogError, type ExtensionCatalogService } from './ExtensionCatalogService'
+import { ExtensionCatalogError, readPackageImageDataUrl, type ExtensionCatalogService } from './ExtensionCatalogService'
 import { ExtensionInstallError, type ExtensionInstallerService } from './ExtensionInstallerService'
 import { ExtensionSecretError, type ExtensionSecrets } from './extensionSecrets'
 import { ExtensionStoreError, type ExtensionStateStore } from './ExtensionStateStore'
@@ -161,6 +163,8 @@ async function listView(services: ExtensionDomainServices): Promise<ExtensionLis
   const extensions: ExtensionSummary[] = []
   for (const record of services.store.listInstalled()) {
     const summary: ExtensionSummary = { record, connectedBotIds: ((await services.botConnections?.(record.extensionId)) ?? []).filter((bot) => bot.connected).map((bot) => bot.botId) }
+    let entryScreenshots = 0
+    let catalogIcon: string | undefined
     if (record.source.kind === 'registry') {
       const cached = await services.catalog.getCached(record.source.registryId).catch(() => undefined)
       const entry = cached?.catalog.extensions.find((item) => item.id === record.extensionId)
@@ -168,10 +172,48 @@ async function listView(services: ExtensionDomainServices): Promise<ExtensionLis
       if (resolved && compareSemver(resolved.release.version, record.version) > 0) {
         summary.availableUpdate = { version: resolved.release.version, authorityDiff: diffEffectiveAuthority(record.approvedAuthority, resolved.artifact.effectiveAuthority) }
       }
+      entryScreenshots = entry?.screenshots?.length ?? 0
+      catalogIcon = await services.catalog.iconDataUrl(record.source.registryId, record.extensionId).catch(() => undefined)
     }
+    const packageIcon = record.manifest.icon
+      ? await readPackageImageDataUrl(services.store.blobDir(record.sha256), record.manifest.icon, 'icon').catch(() => undefined)
+      : undefined
+    const iconDataUrl = packageIcon ?? catalogIcon
+    if (iconDataUrl) summary.iconDataUrl = iconDataUrl
+    const screenshotCount = (record.manifest.screenshots?.length ?? 0) || entryScreenshots
+    if (screenshotCount > 0) summary.screenshotCount = screenshotCount
     extensions.push(summary)
   }
   return { extensions, registries: await services.catalog.listRegistries() }
+}
+
+async function mediaView(services: ExtensionDomainServices, extensionId: string, registryId?: string): Promise<ExtensionMediaResponse> {
+  if (registryId) {
+    const [iconDataUrl, screenshots] = await Promise.all([
+      services.catalog.iconDataUrl(registryId, extensionId).catch(() => undefined),
+      services.catalog.screenshotDataUrls(registryId, extensionId).catch(() => [] as ExtensionPreviewScreenshot[])
+    ])
+    return { ...(iconDataUrl ? { iconDataUrl } : {}), screenshots }
+  }
+  const record = services.store.getInstalled(extensionId)
+  if (!record) return { screenshots: [] }
+  const blobDir = services.store.blobDir(record.sha256)
+  let iconDataUrl = record.manifest.icon
+    ? await readPackageImageDataUrl(blobDir, record.manifest.icon, 'icon').catch(() => undefined)
+    : undefined
+  const screenshots: ExtensionPreviewScreenshot[] = []
+  for (const shot of record.manifest.screenshots ?? []) {
+    const dataUrl = await readPackageImageDataUrl(blobDir, shot.path, 'screenshot').catch(() => undefined)
+    if (dataUrl) screenshots.push({ dataUrl, ...(shot.alt ? { alt: shot.alt } : {}) })
+  }
+  if (record.source.kind === 'registry') {
+    if (!iconDataUrl) iconDataUrl = await services.catalog.iconDataUrl(record.source.registryId, record.extensionId).catch(() => undefined)
+    if (screenshots.length === 0) {
+      const remote = await services.catalog.screenshotDataUrls(record.source.registryId, record.extensionId).catch(() => [] as ExtensionPreviewScreenshot[])
+      screenshots.push(...remote)
+    }
+  }
+  return { ...(iconDataUrl ? { iconDataUrl } : {}), screenshots }
 }
 
 export function registerExtensionMethods(domains: DomainHandlerRegistry, domainFor: (profileId: string) => Promise<ExtensionDomainServices | undefined>): void {
@@ -211,6 +253,14 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
       return { registryId: text(p.registryId, 'registryId', { optional: true }), query: text(p.query, 'query', { optional: true, max: 200 }), cursor: text(p.cursor, 'cursor', { optional: true, max: 64 }) }
     },
     handle: (services, params) => services.catalog.list(params, services.store.listInstalled())
+  })
+  register({
+    method: 'extensions.media',
+    validate: (params) => {
+      const p = domainObject(params, ['profileId', 'extensionId', 'registryId'])
+      return { extensionId: extensionId(p.extensionId), registryId: text(p.registryId, 'registryId', { optional: true }) }
+    },
+    handle: (services, params) => mediaView(services, params.extensionId, params.registryId)
   })
   register({
     method: 'extensions.syncCatalog',

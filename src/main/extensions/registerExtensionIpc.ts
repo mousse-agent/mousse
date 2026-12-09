@@ -20,6 +20,7 @@ import {
 export const EXTENSION_RENDERER_METHODS: Readonly<Record<string, string>> = {
   'extensions:list': 'extensions.list',
   'extensions:catalog': 'extensions.catalog',
+  'extensions:media': 'extensions.media',
   'extensions:sync-catalog': 'extensions.syncCatalog',
   'extensions:inspect-local': 'extensions.inspectLocal',
   'extensions:install': 'extensions.install',

@@ -125,6 +125,7 @@ export class ExtensionStateStore {
   readonly dataDir: string
   readonly catalogCacheDir: string
   readonly iconsDir: string
+  readonly screenshotsDir: string
 
   private installed: Record<string, InstalledExtensionRecord> | undefined
   private readonly locks = new Map<string, Promise<unknown>>()
@@ -143,12 +144,13 @@ export class ExtensionStateStore {
     this.dataDir = join(root, 'data')
     this.catalogCacheDir = join(root, 'catalog-cache')
     this.iconsDir = join(root, 'catalog-cache', 'icons')
+    this.screenshotsDir = join(root, 'catalog-cache', 'screenshots')
   }
 
   /** Creates the folders, loads `installed.json` and empties `staging/` (left over from an interrupted install). */
   init(): Promise<void> {
     this.initialized ??= (async () => {
-      for (const dir of [this.root, this.blobsDir, this.stagingDir, this.settingsDir, this.dataDir, this.catalogCacheDir, this.iconsDir]) {
+      for (const dir of [this.root, this.blobsDir, this.stagingDir, this.settingsDir, this.dataDir, this.catalogCacheDir, this.iconsDir, this.screenshotsDir]) {
         await mkdir(dir, { recursive: true })
       }
       for (const entry of await readdir(this.stagingDir).catch(() => [] as string[])) {

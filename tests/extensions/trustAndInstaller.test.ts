@@ -516,4 +516,42 @@ describe('catalog sync and icons', () => {
     expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected'])
     expect((await h.catalog.getCached(OFFICIAL_REGISTRY_ID))?.lastSeenCatalogVersion).toBe(3)
   })
+
+  it('serves cached logos on catalog.list and lazily caches raster-only preview screenshots (rejecting SVG screenshots)', async () => {
+    const v1 = release('1.0.0')
+    const catalogObj = JSON.parse(Buffer.from(catalogBytes({ releases: [v1], catalogVersion: 1, expiresAt: '2026-12-16T00:00:00.000Z' })).toString('utf8'))
+    catalogObj.extensions[0].iconUrl = 'https://cdn.acme.dev/logo.png'
+    catalogObj.extensions[0].screenshots = [
+      { url: 'https://cdn.acme.dev/shot1.png', alt: 'Timeline editor' },
+      { url: 'https://cdn.acme.dev/bad.svg', alt: 'Should be rejected' }
+    ]
+    const raw = Buffer.from(JSON.stringify(catalogObj))
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1])
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>')
+    let shotFetches = 0
+    const fetchStub: BoundedFetch = async (url) => {
+      if (url === h.registry.catalogUrl) return { bytes: raw, url }
+      if (url.endsWith('/registry.sig.json')) return { bytes: signEnvelope(raw, h.privateKey), url }
+      if (url.endsWith('/logo.png')) return { bytes: png, contentType: 'image/png', url }
+      if (url.endsWith('/shot1.png')) {
+        shotFetches += 1
+        return { bytes: png, contentType: 'image/png', url }
+      }
+      return { bytes: svg, contentType: 'image/svg+xml', url }
+    }
+    const catalog = new ExtensionCatalogService({ store: h.store, mousseVersion: MOUSSE_VERSION, platform: 'linux', arch: 'x64', officialRegistry: h.registry, now: () => h.clock.now, fetch: fetchStub })
+    await catalog.sync(OFFICIAL_REGISTRY_ID)
+
+    const listed = await catalog.list({})
+    expect(listed.listings[0]?.iconDataUrl).toBe(`data:image/png;base64,${png.toString('base64')}`)
+    expect(shotFetches).toBe(0)
+
+    const shots = await catalog.screenshotDataUrls(OFFICIAL_REGISTRY_ID, EXT_ID)
+    expect(shots).toEqual([{ dataUrl: `data:image/png;base64,${png.toString('base64')}`, alt: 'Timeline editor' }])
+    expect(shotFetches).toBe(1)
+
+    // Second call uses the disk cache without re-fetching shot1.png.
+    await catalog.screenshotDataUrls(OFFICIAL_REGISTRY_ID, EXT_ID)
+    expect(shotFetches).toBe(1)
+  })
 })

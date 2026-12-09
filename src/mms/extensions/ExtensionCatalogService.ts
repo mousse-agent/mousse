@@ -8,14 +8,15 @@
  * registry never race. Icons live apart from that trust state (`catalog-cache/icons/<sha256>.<ext>` plus a per-registry
  * `index-<registryHash>.json`): a slow icon download can never write an older catalog or revocation list back.
  */
-import { mkdir, open, rename, rm, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, open, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import { join, resolve, sep } from 'node:path'
 import {
   compareSemver,
   resolveTargetPlatform,
   satisfiesEngineRange,
   validateExtensionCatalog
 } from '../../shared/extensions/manifest'
+import { validateArchiveEntryPath } from '../../shared/extensions/pathSafety'
 import type {
   ExtensionCatalog,
   ExtensionCatalogArtifact,
@@ -25,6 +26,7 @@ import type {
   ExtensionCatalogListResponse,
   ExtensionCatalogPublisher,
   ExtensionCatalogVersion,
+  ExtensionPreviewScreenshot,
   ExtensionRegistryAddRequest,
   ExtensionRegistryConfig,
   InstalledExtensionRecord
@@ -49,6 +51,8 @@ export const EXTENSION_CATALOG_MAX_BYTES = 16 * 1024 * 1024
 export const EXTENSION_SIGNATURE_MAX_BYTES = 8 * 1024
 /** Largest catalog icon cached. */
 export const EXTENSION_ICON_MAX_BYTES = 256 * 1024
+/** Largest preview screenshot cached (raster only). */
+export const EXTENSION_SCREENSHOT_MAX_BYTES = 1536 * 1024
 const PAGE_SIZE = 50
 
 export type ExtensionCatalogErrorCode =
@@ -238,6 +242,41 @@ const ICON_TYPES: Record<string, string> = {
   'image/svg+xml': 'svg'
 }
 
+const SCREENSHOT_TYPES: Record<string, string> = {
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/jpeg': 'jpg'
+}
+
+/** Converts validated image bytes into a renderer-safe `data:` URL (`svg` allowed for icons only). */
+export function imageBytesToDataUrl(bytes: Uint8Array, kind: 'icon' | 'screenshot'): string | undefined {
+  const maxBytes = kind === 'icon' ? EXTENSION_ICON_MAX_BYTES : EXTENSION_SCREENSHOT_MAX_BYTES
+  if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) return undefined
+  let mime: string | undefined
+  if (matchesMagic('png', bytes)) mime = 'image/png'
+  else if (matchesMagic('jpg', bytes)) mime = 'image/jpeg'
+  else if (matchesMagic('webp', bytes)) mime = 'image/webp'
+  else if (kind === 'icon' && isSafeSvg(Buffer.from(bytes).toString('utf8'))) mime = 'image/svg+xml'
+  if (!mime) return undefined
+  return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`
+}
+
+/** Reads a package-relative icon or preview screenshot strictly inside `packageRoot` as a validated `data:` URL. */
+export async function readPackageImageDataUrl(packageRoot: string, relativePath: string, kind: 'icon' | 'screenshot'): Promise<string | undefined> {
+  const normalized = validateArchiveEntryPath(relativePath)
+  if (!normalized.ok || normalized.isDirectory) return undefined
+  const rootReal = await realpath(packageRoot).catch(() => undefined)
+  if (!rootReal) return undefined
+  const target = resolve(rootReal, normalized.path)
+  const targetReal = await realpath(target).catch(() => undefined)
+  if (!targetReal || (targetReal !== rootReal && !targetReal.startsWith(`${rootReal}${sep}`))) return undefined
+  const info = await stat(targetReal).catch(() => undefined)
+  const maxBytes = kind === 'icon' ? EXTENSION_ICON_MAX_BYTES : EXTENSION_SCREENSHOT_MAX_BYTES
+  if (!info?.isFile() || info.size === 0 || info.size > maxBytes) return undefined
+  const bytes = await readFile(targetReal).catch(() => undefined)
+  return bytes ? imageBytesToDataUrl(bytes, kind) : undefined
+}
+
 /** An SVG with no script, event handler, foreign content or external reference. */
 export function isSafeSvg(text: string): boolean {
   if (!/<svg[\s>]/i.test(text)) return false
@@ -263,10 +302,13 @@ export class ExtensionCatalogService {
   private readonly onSynced?: (registryIds: string[]) => Promise<void>
   private readonly cache = new Map<string, CachedCatalog | null>()
   private readonly iconIndexes = new Map<string, Record<string, string>>()
+  private readonly screenshotIndexes = new Map<string, Record<string, string>>()
   /** registryId → tail of its accept chain (sync, accept, remove of one registry never interleave). */
   private readonly registryLocks = new Map<string, Promise<unknown>>()
   /** registryId → tail of its icon index writes. */
   private readonly iconLocks = new Map<string, Promise<unknown>>()
+  /** registryId → tail of its screenshot index writes. */
+  private readonly screenshotLocks = new Map<string, Promise<unknown>>()
 
   constructor(options: ExtensionCatalogServiceOptions) {
     this.store = options.store
@@ -340,6 +382,8 @@ export class ExtensionCatalogService {
     await this.withIconLock(registryId, async () => {
       await rm(this.iconIndexPath(registryId), { force: true })
       this.iconIndexes.delete(registryId)
+      await rm(this.screenshotIndexPath(registryId), { force: true })
+      this.screenshotIndexes.delete(registryId)
     })
   }
 
@@ -352,6 +396,10 @@ export class ExtensionCatalogService {
     return chainLock(this.iconLocks, registryId, fn)
   }
 
+  private withScreenshotLock<T>(registryId: string, fn: () => Promise<T>): Promise<T> {
+    return chainLock(this.screenshotLocks, registryId, fn)
+  }
+
   // -------------------------------------------------------------------------------------------------------------------
   // Sync and cache
   // -------------------------------------------------------------------------------------------------------------------
@@ -362,6 +410,19 @@ export class ExtensionCatalogService {
 
   private iconIndexPath(registryId: string): string {
     return join(this.store.iconsDir, `index-${registryHash(registryId)}.json`)
+  }
+
+  private screenshotIndexPath(registryId: string): string {
+    return join(this.store.screenshotsDir, `index-${registryHash(registryId)}.json`)
+  }
+
+  private async readScreenshotIndex(registryId: string): Promise<Record<string, string>> {
+    const known = this.screenshotIndexes.get(registryId)
+    if (known) return known
+    const file = await readJsonFile<IconIndex | null>(this.screenshotIndexPath(registryId), null).catch(() => null)
+    const icons = file && file.icons && typeof file.icons === 'object' ? { ...file.icons } : {}
+    this.screenshotIndexes.set(registryId, icons)
+    return icons
   }
 
   private async readIconIndex(registryId: string): Promise<Record<string, string>> {
@@ -531,6 +592,66 @@ export class ExtensionCatalogService {
     return (await stat(path).catch(() => undefined))?.isFile() ? path : undefined
   }
 
+  /** The cached icon of a listing as a validated `data:` URL, when cached. */
+  async iconDataUrl(registryId: string, extensionId: string): Promise<string | undefined> {
+    const path = await this.iconPath(registryId, extensionId)
+    if (!path) return undefined
+    const bytes = await readFile(path).catch(() => undefined)
+    return bytes ? imageBytesToDataUrl(bytes, 'icon') : undefined
+  }
+
+  /** Downloads one raster preview screenshot into `catalog-cache/screenshots/<sha256>.<ext>`; returns the file name. */
+  async cacheScreenshot(url: string, signal?: AbortSignal): Promise<string> {
+    assertHttpsUrl(url)
+    const fetched = await this.fetchBytes(url, { maxBytes: EXTENSION_SCREENSHOT_MAX_BYTES, signal })
+    const type = (fetched.contentType ?? '').split(';')[0]!.trim().toLowerCase()
+    const ext = SCREENSHOT_TYPES[type]
+    if (!ext) throw new ExtensionCatalogError('catalog_invalid', `Screenshot type '${type}' is not allowed.`)
+    if (!matchesMagic(ext, fetched.bytes)) throw new ExtensionCatalogError('catalog_invalid', 'Screenshot bytes do not match their type.')
+    const file = `${sha256HexSync(fetched.bytes)}.${ext}`
+    await mkdir(this.store.screenshotsDir, { recursive: true })
+    await writeBytesAtomic(join(this.store.screenshotsDir, file), fetched.bytes)
+    return file
+  }
+
+  /** Lazily caches and returns validated preview screenshots for a catalog listing. */
+  async screenshotDataUrls(registryId: string, extensionId: string, signal?: AbortSignal): Promise<ExtensionPreviewScreenshot[]> {
+    const cached = await this.getCached(registryId)
+    const entry = cached?.catalog.extensions.find((row) => row.id === extensionId)
+    const specs = entry?.screenshots ?? []
+    if (specs.length === 0) return []
+    const known = await this.readScreenshotIndex(registryId)
+    const fetched: Record<string, string> = {}
+    const results: ExtensionPreviewScreenshot[] = []
+    for (const spec of specs) {
+      let file: string | undefined = known[spec.url] ?? fetched[spec.url]
+      const validFile = (name: string | undefined): boolean => Boolean(name && /^[0-9a-f]{64}\.(png|webp|jpg)$/.test(name))
+      let path = validFile(file) ? join(this.store.screenshotsDir, file!) : undefined
+      let bytes = path ? await readFile(path).catch(() => undefined) : undefined
+      if (!bytes) {
+        const downloaded = await this.cacheScreenshot(spec.url, signal).catch(() => undefined)
+        if (downloaded && validFile(downloaded)) {
+          file = downloaded
+          fetched[spec.url] = downloaded
+          path = join(this.store.screenshotsDir, downloaded)
+          bytes = await readFile(path).catch(() => undefined)
+        }
+      }
+      const dataUrl = bytes ? imageBytesToDataUrl(bytes, 'screenshot') : undefined
+      if (dataUrl) results.push({ dataUrl, ...(spec.alt ? { alt: spec.alt } : {}) })
+    }
+    if (Object.keys(fetched).length > 0) {
+      await this.withScreenshotLock(registryId, async () => {
+        this.screenshotIndexes.delete(registryId)
+        const icons = { ...(await this.readScreenshotIndex(registryId)), ...fetched }
+        await mkdir(this.store.screenshotsDir, { recursive: true })
+        await writeJsonAtomic(this.screenshotIndexPath(registryId), { schemaVersion: 1, icons } satisfies IconIndex)
+        this.screenshotIndexes.set(registryId, icons)
+      })
+    }
+    return results
+  }
+
   // -------------------------------------------------------------------------------------------------------------------
   // Listing and resolution
   // -------------------------------------------------------------------------------------------------------------------
@@ -612,6 +733,14 @@ export class ExtensionCatalogService {
       || a.entry.id.localeCompare(b.entry.id))
     const start = decodeCursor(request.cursor)
     const page = listings.slice(start, start + PAGE_SIZE)
+    // Attach locally cached logo data URLs to the current page (bounded, zero network calls).
+    await Promise.all(
+      page.map(async (listing) => {
+        if (!listing.entry.iconUrl) return
+        const iconDataUrl = await this.iconDataUrl(listing.registryId, listing.entry.id).catch(() => undefined)
+        if (iconDataUrl) listing.iconDataUrl = iconDataUrl
+      })
+    )
     const next = start + PAGE_SIZE < listings.length ? String(start + PAGE_SIZE) : undefined
     return { listings: page, ...(next ? { nextCursor: next } : {}), staleRegistryIds }
   }

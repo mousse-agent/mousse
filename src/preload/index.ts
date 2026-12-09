@@ -31,6 +31,8 @@ import type {
   ExtensionConnectionsView,
   ExtensionInstallRequest,
   ExtensionListResponse,
+  ExtensionMediaRequest,
+  ExtensionMediaResponse,
   ExtensionMutationResponse,
   ExtensionPanelCommand,
   ExtensionPanelEvent,
@@ -291,6 +293,7 @@ export type ExtensionPanelAttachResult =
 export interface ExtensionsApi {
   list(): Promise<ExtensionListResponse>
   catalog(request?: ExtensionCatalogListRequest): Promise<ExtensionCatalogListResponse>
+  media(request: ExtensionMediaRequest): Promise<ExtensionMediaResponse>
   syncCatalog(request?: { registryId?: string }): Promise<unknown>
   inspectLocal(request: { path: string }): Promise<unknown>
   install(request: ExtensionInstallRequest): Promise<ExtensionMutationResponse>
@@ -390,6 +393,7 @@ const api = {
   extensions: {
     list: () => invoke('extensions:list'),
     catalog: request => invoke('extensions:catalog', request),
+    media: request => invoke('extensions:media', request),
     syncCatalog: request => invoke('extensions:sync-catalog', request),
     inspectLocal: request => invoke('extensions:inspect-local', request),
     install: request => invoke('extensions:install', request),
