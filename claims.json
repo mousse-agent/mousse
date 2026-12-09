@@ -27,6 +27,20 @@
       "expiresAt": "2026-12-09T14:40:18.673Z"
     },
     {
+      "task": "dictation-pause-segmentation-and-framing",
+      "session": "animatrix-k-e1c9fd",
+      "machine": "animatrix-k",
+      "branch": "dictation-pause-segmentation-and-framing",
+      "paths": [
+        "src/renderer/dictation/liveChunker.ts",
+        "src/renderer/dictation/liveTranscription.ts",
+        "src/renderer/dictation/audioFraming.ts",
+        "src/renderer/dictation/localEngine.ts"
+      ],
+      "claimedAt": "2026-12-09T20:50:32.588Z",
+      "expiresAt": "2026-12-09T22:50:32.588Z"
+    },
+    {
       "task": "dictation-raw-audio-and-tail",
       "session": "animatrix-k-e1c9fd",
       "machine": "animatrix-k",
