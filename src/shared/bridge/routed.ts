@@ -152,6 +152,8 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   // typed message, as an older daemon here does. One from before Steer with the message takes the message alone, and
   // the router then asks it to send that message now (`ThreadRouter`), told by `RoutedCallOptions.onDropped`.
   'orchestrator.send': [ROUTED_SEND_WINDOW_KEY, 'agentBot', 'agentChain', 'spoken', 'steer', 'steerRunId'],
+  // An owner from before `spoken` queues it as a typed message.
+  'queue.enqueue': ['spoken'],
   // An owner from before it shows every thread; it never had a way to hide one. One from before `subagent` records the
   // thread as one an agent started, without saying it is that agent's subagent.
   'threads.create': ['hidden', 'subagent'],
@@ -236,6 +238,9 @@ export const ROUTED_DEADLINE_KEY = 'deadlineMinutes'
  * here did before.
  */
 export const ROUTED_SEND_STEER_SINCE = 13
+
+/** The version of `queue.enqueue` that added `spoken`. An older owner is sent the message without it (`ROUTED_DROPPABLE_KEYS`). */
+export const ROUTED_QUEUE_SPOKEN_SINCE = 6
 
 /** Keys of a routed send that only a person's (a window's) message carries: an agent's marked send never does. */
 export const ROUTED_SEND_PERSON_KEYS: readonly string[] = ['steer', 'steerRunId', 'spoken']
@@ -661,10 +666,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 3: `agent`, a message an agent queues (`ROUTED_AGENT_KEY`).
   // Version 4: `files`, as `orchestrator.send` version 11.
   // Version 5: `files` may hold short videos, as `orchestrator.send` version 12; same keys.
+  // Version 6: `spoken`, a voice chat's queued message whose reply is read aloud (person only, never with `agent`).
   'queue.enqueue': chat(
     'thread',
-    ['threadId', 'content', 'mode', 'images', 'requestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, ROUTED_FILES_KEY],
-    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_VIDEO_FILES_SINCE['queue.enqueue'], since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'] } }
+    ['threadId', 'content', 'mode', 'images', 'requestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, ROUTED_FILES_KEY, 'spoken'],
+    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_QUEUE_SPOKEN_SINCE, since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'], spoken: ROUTED_QUEUE_SPOKEN_SINCE } }
   ),
   'queue.edit': chat(
     'thread',

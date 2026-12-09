@@ -51,6 +51,8 @@ export interface SteerEntry {
   /** The promoted item's chat mode and images, so a steer the turn never reads comes back as the message it was. */
   mode?: ChatMode
   images?: ChatImageAttachment[]
+  /** A voice chat message steered mid-turn: the provider gets the read-aloud instruction for this reply. */
+  spoken?: true
   /** An agent promoted the item: nothing here may settle a question or approval the user has been asked. */
   byAgent?: true
   /**

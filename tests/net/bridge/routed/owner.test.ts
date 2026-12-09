@@ -199,6 +199,10 @@ describe('the routed methods the owner registers', () => {
     for (const key of ['steer', 'steerRunId', 'spoken'])
       expect(() => validateRoutedParams('orchestrator.send', row, { ...send, [key]: key === 'steerRunId' ? 'run-1' : true, [ROUTED_AGENT_KEY]: agent }), key)
         .toThrow(expect.objectContaining({ code: 'bad_request' }))
+    const queueRow = ROUTED_METHODS['queue.enqueue']!
+    expect(() => validateRoutedParams('queue.enqueue', queueRow, { ...send, spoken: true })).not.toThrow()
+    expect(() => validateRoutedParams('queue.enqueue', queueRow, { ...send, spoken: true, [ROUTED_AGENT_KEY]: agent }))
+      .toThrow(expect.objectContaining({ code: 'bad_request' }))
   })
 
   it('refuses the extra key over the wire before anything is admitted', async () => {

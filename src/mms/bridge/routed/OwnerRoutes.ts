@@ -322,7 +322,7 @@ export function validateRoutedParams(
   if (value[ROUTED_AGENT_CHAIN_KEY] !== undefined && value[ROUTED_AGENT_KEY] === undefined)
     throw new NetError('bad_request', `${ROUTED_AGENT_CHAIN_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
   // A person's Steer and a voice chat's message come from a window: an agent's message never carries them.
-  if (method === 'orchestrator.send' && value[ROUTED_AGENT_KEY] !== undefined) {
+  if ((method === 'orchestrator.send' || method === 'queue.enqueue') && value[ROUTED_AGENT_KEY] !== undefined) {
     const personal = ROUTED_SEND_PERSON_KEYS.find((key) => value[key] !== undefined)
     if (personal) throw new NetError('bad_request', `${personal} never comes with ${ROUTED_AGENT_KEY}.`)
   }

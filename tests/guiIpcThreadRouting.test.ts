@@ -611,28 +611,41 @@ describe('a call to another computer that was not confirmed', () => {
       method: 'orchestrator.send',
       invokeSend: () => invoke('orchestrator:sendToThread', 'local-thread', { content: 'Hello', requestId: 'voice-1', spoken: true }),
       code: 'invalid_params',
-      message: 'spoken is not allowed'
+      message: 'spoken is not allowed',
+      idKey: 'clientRequestId',
+      reply: { message: 'Accepted' },
+      expected: { message: 'Accepted' }
+    },
+    {
+      method: 'queue.enqueue',
+      invokeSend: () => invoke('queue:enqueue', 'local-thread', { content: 'Hello', requestId: 'voice-1', spoken: true }),
+      code: 'invalid_params',
+      message: 'spoken is not allowed',
+      idKey: 'requestId',
+      reply: { item: { id: 'q-1', content: 'Hello' } },
+      expected: { id: 'q-1', content: 'Hello' }
     },
     {
       method: 'bots.chat.send',
       invokeSend: () => invoke('platform:request', { method: 'bots.chat.send', params: { botId: 'local-bot', text: 'Hello', clientRequestId: 'voice-1', spoken: true } }),
       code: 'unknown_field',
-      message: 'Unexpected field: spoken'
+      message: 'Unexpected field: spoken',
+      idKey: 'clientRequestId',
+      reply: { message: 'Accepted' },
+      expected: { ok: true, value: { message: 'Accepted' } }
     }
-  ])('retries $method with the same request ID when the daemon does not accept the spoken field', async ({ method, invokeSend, code, message }) => {
+  ])('retries $method with the same request ID when the daemon does not accept the spoken field', async ({ method, invokeSend, code, message, idKey, reply, expected }) => {
     request.mockImplementationOnce(async (calledMethod, params) => {
       calls.push({ method: calledMethod, params })
       throw new MmsProtocolError(code, message)
     }).mockImplementationOnce(async (calledMethod, params) => {
       calls.push({ method: calledMethod, params })
-      return { message: 'Accepted' }
+      return reply
     })
 
-    await expect(invokeSend()).resolves.toMatchObject(method === 'bots.chat.send'
-      ? { ok: true, value: { message: 'Accepted' } }
-      : { message: 'Accepted' })
+    await expect(invokeSend()).resolves.toMatchObject(expected)
     const [initial, fallback] = sent(method)
-    expect(initial.params).toMatchObject({ clientRequestId: 'voice-1', spoken: true })
+    expect(initial.params).toMatchObject({ [idKey]: 'voice-1', spoken: true })
     const { spoken: _spoken, ...rest } = initial.params as Record<string, unknown>
     expect(fallback.params).toEqual(rest)
   })

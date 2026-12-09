@@ -9,6 +9,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
+import { SPOKEN_REPLY_PREAMBLE } from '../../src/mms/run/spokenReply'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
@@ -46,7 +47,6 @@ describe('bots.chat.send', () => {
     registerPersonalBotMethods(domains, () => f.bots.service)
     const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set() } } as unknown as HandlerContext
     const text = 'What came in today?'
-    const spokenPreamble = /brief and easy to read aloud/
 
     const sendChat = async (clientRequestId: string, spoken?: true) => {
       const { message } = await domains.dispatch(context, 'bots.chat.send', {
@@ -58,11 +58,11 @@ describe('bots.chat.send', () => {
     }
     const spoken = await sendChat('voice', true)
     expect(spoken.prepared.prompt).toBe(text)
-    expect(spoken.prepared.preamble).toMatch(spokenPreamble)
+    expect(spoken.prepared.preamble).toContain(SPOKEN_REPLY_PREAMBLE)
     await finish(f, spoken.payload, 'completed', { text: 'Two invoices.' })
 
     const typed = await sendChat('typed')
-    expect(typed.prepared.preamble).not.toMatch(spokenPreamble)
+    expect(typed.prepared.preamble ?? '').not.toContain(SPOKEN_REPLY_PREAMBLE)
     await finish(f, typed.payload, 'completed', { text: 'Two invoices.' })
 
     const stored = f.store.messages(botId, { limit: 100 }).filter((row) => row.author === 'owner')

@@ -855,8 +855,8 @@
     "security": "b4dd46cdf246cfd1"
   },
   "queue.enqueue": {
-    "version": 5,
-    "digest": "8f8b3394da3c3533",
+    "version": 6,
+    "digest": "aed7e592d78595bd",
     "security": "be5412b6059d3319"
   },
   "queue.list": {

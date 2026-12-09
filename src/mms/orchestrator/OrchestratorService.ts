@@ -143,7 +143,7 @@ import { postNote } from '../run/mcp/appTools/threadNotes'
 import type { PlannedQueueCommand, QueueEffects } from '../queue/queueJournal'
 import { modeFactsFor, prepareSkills, sessionInstructions, settingsToolEnabled, turnPreamble, type SkillsContext } from '../run/mcp/appTools/assemble'
 import { threadCatalogueUsable, toolCatalogueOn } from '../run/mcp/appTools/threadCatalogue'
-import { SPOKEN_REPLY_PREAMBLE } from '../run/spokenReply'
+import { SPOKEN_REPLY_PREAMBLE, stripSpokenSteerPreamble, withSpokenSteerPreamble } from '../run/spokenReply'
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
 import type { AppearanceToolHost } from '../run/mcp/appTools/appearance'
 import { AUTOMATION_MANAGER_INSTRUCTIONS } from '../automations/automationManager'
@@ -795,7 +795,7 @@ export interface RemoteTurnOptions {
   verifiedOwner?: true
   /** Ends the turn; without one, only the profile's shutdown does. */
   signal?: AbortSignal
-  drainSteer?: () => string | undefined
+  drainSteer?: () => string | SteerEntry[] | undefined
   /**
    * What `drainSteer` would return now, without taking it. Without it a person's steer cannot wait for a running tool
    * (the hold could not see the steer without taking it), so the whole turn cuts in at once, as before the hold.
@@ -804,6 +804,8 @@ export interface RemoteTurnOptions {
   /** The mode the sender chose; agent when absent. */
   mode?: ChatMode
   images?: ChatImageAttachment[]
+  /** Ask for a reply formatted to be read aloud on this turn. */
+  spoken?: true
   /** Called once the user's message is stored on the thread; not called if the turn never starts. */
   onUserInputAccepted?: () => void
 }
@@ -5258,7 +5260,7 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** Steer a specific run. Only the thread's active run receives the text; anything else is ignored. */
-  async steerRun(runId: string, text: string, clientRequestId: string, threadId?: string, actor?: AgentSender, ceiling?: PermissionMode, deviceLimit?: PermissionMode, sender?: TurnSender): Promise<CommandResult> {
+  async steerRun(runId: string, text: string, clientRequestId: string, threadId?: string, actor?: AgentSender, ceiling?: PermissionMode, deviceLimit?: PermissionMode, sender?: TurnSender, spoken?: true): Promise<CommandResult> {
     const engine = this.requireRunEngine()
     const target = threadId ?? engine.getRun(runId)?.threadId
     if (!target) return { status: 'ignored', reason: 'run_not_found', runId, sequence: 0 }
@@ -5272,11 +5274,11 @@ export class OrchestratorService extends EventEmitter {
       // A person on another computer carries that computer's limit with the text, wherever it ends up.
       const limit = actor ? ceiling ?? 'ask' : deviceLimit
       // The computer it came from goes with it too (a person's, or an agent's there), so blocking that computer removes it.
-      this.enqueueControlEffect('turn.steer', target, runId, { runId, threadId: target, text, ...(origin ? { origin, permissionMode: limit } : deviceLimit ? { deviceLimit } : {}), ...sender }, () => {
-        if (this.steerThread(target, text, undefined, undefined, origin, limit, undefined, sender, { durable: !origin })) return
+      this.enqueueControlEffect('turn.steer', target, runId, { runId, threadId: target, text, ...(spoken && !origin ? { spoken: true } : {}), ...(origin ? { origin, permissionMode: limit } : deviceLimit ? { deviceLimit } : {}), ...sender }, () => {
+        if (this.steerThread(target, text, undefined, undefined, origin, limit, undefined, sender, { durable: !origin, ...(spoken && !origin ? { spoken: true } : {}) })) return
         // The run's answer is complete: the steer is the next turn, as the effect makes it.
         if (this.turnInputClosed(target, runId) || this.answeredAsSteerRefusal(target, sender))
-          this.enqueueLateSteer(target, text, undefined, undefined, runId, origin, limit, sender, true)
+          this.enqueueLateSteer(target, text, undefined, undefined, runId, origin, limit, sender, true, spoken && !origin ? true : undefined)
         else console.warn('run engine steer accepted but the legacy turn did not take it', { runId })
       })
       // The run's answer is complete and it only saves it now: the text runs as the next turn, and the answer says so.
@@ -8707,7 +8709,7 @@ export class OrchestratorService extends EventEmitter {
   }
 
   private executeTurnSteerEffect(effect: EffectRecord): void {
-    const { runId, threadId, text, inboxIds, origin, permissionMode, deviceLimit, ...sender } = effect.payload as TurnSender & { runId: string; threadId: string; text: string; inboxIds?: string[]; origin?: AgentOrigin; permissionMode?: PermissionMode; deviceLimit?: PermissionMode }
+    const { runId, threadId, text, inboxIds, origin, permissionMode, deviceLimit, spoken, ...sender } = effect.payload as TurnSender & { runId: string; threadId: string; text: string; inboxIds?: string[]; origin?: AgentOrigin; permissionMode?: PermissionMode; deviceLimit?: PermissionMode; spoken?: true }
     // An agent's steer always carries its sender's mode; one that lost it (a damaged payload) reads as the strictest.
     // A person's steer from another computer carries that computer's limit.
     const limit = origin ? (isPermissionMode(permissionMode) ? permissionMode : 'ask') : isPermissionMode(deviceLimit) ? deviceLimit : undefined
@@ -8735,7 +8737,7 @@ export class OrchestratorService extends EventEmitter {
     // without reading it, when the follow-up turn it leaves takes them.
     const run = engine.getRun(runId)
     // A person's run-bound steer is saved with the queue while it waits (`durable`); a notice or an agent's steer is not.
-    if (run && !TERMINAL_RUN_STATUSES.has(run.status) && this.steerThread(threadId, content, notice, carried, origin, limit, undefined, sender, { durable: true })) return
+    if (run && !TERMINAL_RUN_STATUSES.has(run.status) && this.steerThread(threadId, content, notice, carried, origin, limit, undefined, sender, { durable: true, ...(spoken && !origin ? { spoken: true } : {}) })) return
     // Notes sent with `attention: none` alone never start a turn: they go back to wait for a turn something else starts.
     if (carried && this.quietRowsOnly(carried.inboxIds)) {
       engine.inbox.release(carried.inboxIds, effect.effectId)
@@ -8743,7 +8745,7 @@ export class OrchestratorService extends EventEmitter {
     }
     // The run's provider turn is over while it still saves its answer: the steer is the next turn, ahead of what was
     // queued, as a steer the turn never read is.
-    this.enqueueLateSteer(threadId, content, carried, notice, runId, origin, limit, sender, this.turnInputClosed(threadId, runId))
+    this.enqueueLateSteer(threadId, content, carried, notice, runId, origin, limit, sender, this.turnInputClosed(threadId, runId), spoken && !origin ? true : undefined)
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -9133,14 +9135,14 @@ export class OrchestratorService extends EventEmitter {
    * item (`queue:<id>`), so exactly one delivery owns them at a time: the reconciler does not hand
    * them to a wake, and the item rebuilds its text from the rows that are still its own when it runs.
    */
-  private enqueueLateSteer(threadId: string, text: string, carried?: { inboxIds: string[]; effectId: string }, subagentNotice?: SubagentNoticeItem[], runId?: string, origin?: AgentOrigin, permissionMode?: PermissionMode, sender?: TurnSender, atFront = false): void {
+  private enqueueLateSteer(threadId: string, text: string, carried?: { inboxIds: string[]; effectId: string }, subagentNotice?: SubagentNoticeItem[], runId?: string, origin?: AgentOrigin, permissionMode?: PermissionMode, sender?: TurnSender, atFront = false, spoken?: true): void {
     const content = text.trim()
     const session = this.getOrCreateSession(threadId)
     if (!content || session.deleted) return
     // Stamped with the generation of the run it was meant for, never the current one: the Stop fence must
     // still see a steer of an older run as older.
     const stopGeneration = runId && this.runEngine ? runStopGeneration(this.runEngine.store, runId) : undefined
-    this.enqueueCarrying(threadId, { content, mode: getLastUserChatMode(session.messages) ?? 'agent' }, { source: 'steer-late', ...(stopGeneration !== undefined ? { stopGeneration } : {}), ...(origin ? { origin } : {}), ...(permissionMode ? { permissionMode } : {}), sentFrom: sender?.sentFrom, localSender: sender?.localSender, ...(atFront ? { atFront } : {}) }, carried ? [carried] : [], subagentNotice)
+    this.enqueueCarrying(threadId, { content, mode: getLastUserChatMode(session.messages) ?? 'agent', ...(spoken ? { spoken: true } : {}) }, { source: 'steer-late', ...(stopGeneration !== undefined ? { stopGeneration } : {}), ...(origin ? { origin } : {}), ...(permissionMode ? { permissionMode } : {}), sentFrom: sender?.sentFrom, localSender: sender?.localSender, ...(atFront ? { atFront } : {}) }, carried ? [carried] : [], subagentNotice)
     if (session.isTurnRunning()) session.drainAfterSettle = true
     else this.scheduleQueueDrain(session)
   }
@@ -12233,14 +12235,14 @@ export class OrchestratorService extends EventEmitter {
   enqueueExternalSteer(
     threadId: string,
     text: string,
-    opts?: TurnSender & { source?: string; permissionMode?: PermissionMode }
+    opts?: TurnSender & { source?: string; permissionMode?: PermissionMode; spoken?: true }
   ): QueuedMessage | null {
     const trimmed = text.trim()
     if (!trimmed) return null
     if (this.threadStore && !this.threadStore.getThread(threadId)) return null
     return this.enqueueForThread(
       threadId,
-      { content: trimmed },
+      { content: trimmed, ...(opts?.spoken ? { spoken: true } : {}) },
       { source: opts?.source ?? 'cli-steer', intent: 'steer', ...(opts?.permissionMode ? { permissionMode: opts.permissionMode } : {}), sentFrom: opts?.sentFrom, localSender: opts?.localSender }
     )
   }
@@ -13527,7 +13529,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private deliverPromotedItem(session: ThreadSession, item: QueuedMessage, steerRunId: string | undefined, byAgent = false): boolean {
     const threadId = session.threadId
-    const steered = this.steerThread(threadId, item.content, undefined, undefined, item.origin?.kind === 'agent' ? item.origin : undefined, item.permissionMode, { id: item.id, ...(steerRunId ? { runId: steerRunId } : {}), ...(item.mode ? { mode: item.mode } : {}), ...(item.images?.length ? { images: item.images } : {}), ...(byAgent ? { byAgent } : {}) }, item)
+    const steered = this.steerThread(threadId, item.content, undefined, undefined, item.origin?.kind === 'agent' ? item.origin : undefined, item.permissionMode, { id: item.id, ...(steerRunId ? { runId: steerRunId } : {}), ...(item.mode ? { mode: item.mode } : {}), ...(item.images?.length ? { images: item.images } : {}), ...(item.spoken ? { spoken: true as const } : {}), ...(byAgent ? { byAgent } : {}) }, item)
     if (steered) {
       // The item stays queued as steering until the turn's steer drain consumes its content. Dropping it here
       // would lose the message when the turn is aborted (which discards pendingSteer) before the next drain.
@@ -15968,6 +15970,7 @@ export class OrchestratorService extends EventEmitter {
           // The message as it was: its own chat mode and its images, not the thread's latest mode.
           mode: entry.mode ?? mode,
           ...(entry.images?.length ? { images: entry.images } : {}),
+          ...(entry.spoken ? { spoken: true } : {}),
           source: 'steer-followup',
           ...(entry.permissionMode ? { permissionMode: entry.permissionMode } : {}),
           ...(entry.origin ? { origin: entry.origin } : {})
@@ -16026,7 +16029,7 @@ export class OrchestratorService extends EventEmitter {
    * `item`: the queue item this steer is (a promotion), and the run it was checked against. A steer for another
    * run than `item.runId` is refused, so a promotion never reaches a turn it was not checked against.
    */
-  steerThread(threadId: string | undefined, text: string, subagentNotice?: SubagentNoticeItem[], carried?: { inboxIds: string[]; effectId: string }, origin?: AgentOrigin, permissionMode?: PermissionMode, item?: { id: string; runId?: string; mode?: ChatMode; images?: ChatImageAttachment[]; byAgent?: boolean }, sender?: TurnSender, opts?: { durable?: boolean }): boolean {
+  steerThread(threadId: string | undefined, text: string, subagentNotice?: SubagentNoticeItem[], carried?: { inboxIds: string[]; effectId: string }, origin?: AgentOrigin, permissionMode?: PermissionMode, item?: { id: string; runId?: string; mode?: ChatMode; images?: ChatImageAttachment[]; spoken?: true; byAgent?: boolean }, sender?: TurnSender, opts?: { durable?: boolean; spoken?: true }): boolean {
     const trimmed = text.trim()
     if (!trimmed || !threadId) return false
     // Nothing is steered into a bot's turn: it runs exactly what its dispatch sent.
@@ -16039,11 +16042,13 @@ export class OrchestratorService extends EventEmitter {
     if (session?.activeTurn && session.takesSteer()) {
       if (item?.runId && session.activeTurn.runId !== item.runId) return false
       if (this.answeredAsSteerRefusal(threadId, sender)) return false
+      const spoken = item?.spoken || opts?.spoken ? (true as const) : undefined
       // An agent's steer is remembered with its sender and the mode it may run in, and a promoted item with its
       // id and what it carried, so a turn that never reads it runs it as a turn of its own with the same limits.
       const entry: SteerEntry = {
         text: trimmed,
         ...(item ? { itemId: item.id, ...(item.mode ? { mode: item.mode } : {}), ...(item.images?.length ? { images: item.images } : {}), ...(item.byAgent ? { byAgent: true as const } : {}) } : {}),
+        ...(spoken ? { spoken } : {}),
         ...(origin ? { origin } : {}),
         ...(origin || permissionMode ? { permissionMode: permissionMode ?? 'ask' } : {}),
         ...(sender?.sentFrom ? { sentFrom: sender.sentFrom } : {})
@@ -16055,7 +16060,7 @@ export class OrchestratorService extends EventEmitter {
       // turn of its own; unread at the turn's end it is the queued message a window's steer would be. Plain text steered
       // in process keeps its own follow-up (a queued run from the start, SPEC §14.7).
       if (opts?.durable && !item && !origin && !carried && !subagentNotice) {
-        const durable = this.persistItemlessSteer(session, threadId, trimmed, permissionMode, sender)
+        const durable = this.persistItemlessSteer(session, threadId, trimmed, permissionMode, sender, spoken)
         if (durable) entry.itemId = durable
       }
       session.activeTurn.pendingSteer.push(entry)
@@ -16089,13 +16094,13 @@ export class OrchestratorService extends EventEmitter {
    * write, so it is never pending (nothing else runs it) and never needs a run of its own. Returns its id, or undefined
    * when there is no thread store, no engine run, or the write fails (the steer then lives in memory, as before).
    */
-  private persistItemlessSteer(session: ThreadSession, threadId: string, text: string, permissionMode?: PermissionMode, sender?: TurnSender): string | undefined {
+  private persistItemlessSteer(session: ThreadSession, threadId: string, text: string, permissionMode?: PermissionMode, sender?: TurnSender, spoken?: true): string | undefined {
     const runId = session.activeTurn?.runId
     if (!this.threadStore || threadId === '__unbound__' || !runId) return undefined
     try {
       let id: string | undefined
       session.queue = mutateDurableQueue(this.threadStore, threadId, (items) => {
-        const added = enqueueMessage(items, { threadId, content: text, intent: 'steer', source: 'steer', ...(permissionMode ? { permissionMode } : {}), sentFrom: sender?.sentFrom, localSender: sender?.localSender })
+        const added = enqueueMessage(items, { threadId, content: text, intent: 'steer', source: 'steer', ...(spoken ? { spoken: true } : {}), ...(permissionMode ? { permissionMode } : {}), sentFrom: sender?.sentFrom, localSender: sender?.localSender })
         const promoted = promoteQueuedMessageToSteer(added.items, added.item.id, { steerRunId: runId })
         id = promoted.item.id
         return promoted.items
@@ -16117,7 +16122,7 @@ export class OrchestratorService extends EventEmitter {
     // `permissionMode`: a device's limit. It travels with the text wherever it ends up: a steer the running turn
     // never reads, or one that has to wait, becomes a turn of its own at no more than the limit. A steer the turn
     // does read joins that turn at its mode (the limit cannot narrow a turn that is running).
-    opts?: TurnSender & { source?: string; permissionMode?: PermissionMode }
+    opts?: TurnSender & { source?: string; permissionMode?: PermissionMode; spoken?: true }
   ): { steered: boolean; queued: boolean; item?: QueuedMessage } {
     this.assertNotBotThread(threadId)
     this.assertAnsweredAsSteer(threadId, opts)
@@ -16128,7 +16133,7 @@ export class OrchestratorService extends EventEmitter {
     if (text.trim() && !opts?.permissionMode && session?.isTurnRunning() && !session.stopping && !session.abortRequested && !this.isThreadLeaseHeldExternally(threadId, session.executionLease?.owner.token)) {
       // The answer is complete and the turn only saves it: the text is the next turn, first in the queue, and says so.
       const followUp = Boolean(session.activeTurn?.inputClosed)
-      const item = this.enqueueForThread(threadId, { content: text.trim() }, {
+      const item = this.enqueueForThread(threadId, { content: text.trim(), ...(opts?.spoken ? { spoken: true } : {}) }, {
         source: opts?.source ?? 'steer',
         sentFrom: opts?.sentFrom,
         localSender: opts?.localSender
@@ -16140,14 +16145,14 @@ export class OrchestratorService extends EventEmitter {
       }
       return { steered: false, queued: true, item }
     }
-    if (this.steerThread(threadId, text, undefined, undefined, undefined, opts?.permissionMode, undefined, opts, { durable: Boolean(opts?.permissionMode) })) {
+    if (this.steerThread(threadId, text, undefined, undefined, undefined, opts?.permissionMode, undefined, opts, { durable: Boolean(opts?.permissionMode), ...(opts?.spoken ? { spoken: true } : {}) })) {
       return { steered: true, queued: false }
     }
     // The turn's answer is complete and it only saves it now: the text is the next turn, first in the queue, with the
     // device's limit.
     const closed = session?.activeTurn?.inputClosed ? session.activeTurn : undefined
     if (closed && text.trim()) {
-      this.enqueueLateSteer(threadId, text, undefined, undefined, closed.runId, undefined, opts?.permissionMode, opts, true)
+      this.enqueueLateSteer(threadId, text, undefined, undefined, closed.runId, undefined, opts?.permissionMode, opts, true, opts?.spoken)
       return { steered: false, queued: true }
     }
     if (this.isThreadLeaseHeldExternally(threadId)) {
@@ -16158,7 +16163,7 @@ export class OrchestratorService extends EventEmitter {
     // sent now does, held until the compaction ends (Send now on it is what skips the compaction).
     if (text.trim() && this.compactionHoldsQueue(threadId)) {
       this.assertQueueOpen(threadId)
-      const item = this.enqueueForThread(threadId, { content: text.trim() }, {
+      const item = this.enqueueForThread(threadId, { content: text.trim(), ...(opts?.spoken ? { spoken: true } : {}) }, {
         source: opts?.source,
         ...(opts?.permissionMode ? { permissionMode: opts.permissionMode } : {}),
         sentFrom: opts?.sentFrom,
@@ -16171,7 +16176,7 @@ export class OrchestratorService extends EventEmitter {
     // (`executeTurnSteerEffect`): it runs after the continue turn and the pause stays, as a message sent now does.
     const paused = this.runEngine?.store.getPausedRun(threadId)
     if (paused && text.trim()) {
-      this.enqueueLateSteer(threadId, text, undefined, undefined, paused.runId, undefined, opts?.permissionMode, opts)
+      this.enqueueLateSteer(threadId, text, undefined, undefined, paused.runId, undefined, opts?.permissionMode, opts, false, opts?.spoken)
       return { steered: false, queued: true }
     }
     return { steered: false, queued: false }
@@ -18527,8 +18532,12 @@ export class OrchestratorService extends EventEmitter {
             }
             drained.clear()
           }
+          // Keep only the user's words in history (without any per-turn spoken steer instruction).
+          const savedText = entry
+            ? entry.entries.map((steer) => steer.text.trim()).join('\n').trim()
+            : stripSpokenSteerPreamble(text).text
           // The saved history keeps the images with the text, so a later turn sees them too.
-          this.nativeContext = appendNativeMessage(this.nativeContext, userMessage(text, images))
+          this.nativeContext = appendNativeMessage(this.nativeContext, userMessage(savedText, images))
           this.nativeContext.acceptedSteerItemIds = Array.from(new Set([
             ...(this.nativeContext.acceptedSteerItemIds ?? []), ...ids
           ]))
@@ -18592,7 +18601,9 @@ export class OrchestratorService extends EventEmitter {
         this.setHeldSteer(session.threadId, undefined)
         // The images go with the text: a steer sent with a screenshot reaches the model with it.
         const images = steerImages(entries)
-        return { text: entries.map((steer) => steer.text.trim()).join('\n').trim(), token, cut, ...(forced ? { forced: true } : {}), ...(images.length ? { images } : {}) }
+        const rawText = entries.map((steer) => steer.text.trim()).join('\n').trim()
+        const text = entries.some((steer) => steer.spoken) ? withSpokenSteerPreamble(rawText) : rawText
+        return { text, token, cut, ...(forced ? { forced: true } : {}), ...(images.length ? { images } : {}) }
       }
       // A late drain would take the newer turn's steers into this one: dropped, as a late sink call is.
       const turnControl = this.inTurn<TurnControl>(session, turn, turnId, 'control', {
@@ -18647,7 +18658,11 @@ export class OrchestratorService extends EventEmitter {
             returnedAhead += own.length
           }
           // Text with no drain of a bot turn is the engine's (unread, it waits there): nothing is queued for it.
-          if (!entry) return opts?.bot ? undefined : put({ text })
+          if (!entry) {
+            if (opts?.bot) return undefined
+            const stripped = stripSpokenSteerPreamble(text)
+            return put({ text: stripped.text, ...(stripped.spoken ? { spoken: true } : {}) })
+          }
           // The items these entries stand for are not taken: the next acknowledgement must not drop them.
           for (const steer of entry.entries) if (steer.itemId) session.drainedExternalSteerIds.delete(steer.itemId)
           // In the order they were drained: the external steers first, then the thread's own.
@@ -19360,7 +19375,8 @@ export class OrchestratorService extends EventEmitter {
         ...(item.permissionMode ? { permissionMode: item.permissionMode } : {}),
         ...(item.origin?.kind === 'agent' ? { origin: item.origin } : {}),
         ...(item.mode ? { mode: item.mode } : {}),
-        ...(item.images?.length ? { images: item.images } : {})
+        ...(item.images?.length ? { images: item.images } : {}),
+        ...(item.spoken ? { spoken: true as const } : {})
       })
       session.drainedExternalSteerIds.add(item.id)
     }
@@ -19418,7 +19434,7 @@ export class OrchestratorService extends EventEmitter {
     )
     return [
       ...own,
-      ...disk.map((item): SteerEntry => ({ text: item.content, itemId: item.id, ...(item.origin?.kind === 'agent' ? { origin: item.origin } : {}) }))
+      ...disk.map((item): SteerEntry => ({ text: item.content, itemId: item.id, ...(item.origin?.kind === 'agent' ? { origin: item.origin } : {}), ...(item.spoken ? { spoken: true as const } : {}) }))
     ]
   }
 
@@ -21489,7 +21505,7 @@ export class OrchestratorService extends EventEmitter {
       admittedSession = null
       const result = await this.runTurnOnSession(
         session,
-        { content, mode: opts?.mode ?? 'agent', ...(opts?.images?.length ? { images: opts.images } : {}) },
+        { content, mode: opts?.mode ?? 'agent', ...(opts?.images?.length ? { images: opts.images } : {}), ...(opts?.spoken ? { spoken: true } : {}) },
         false,
         true,
         {
