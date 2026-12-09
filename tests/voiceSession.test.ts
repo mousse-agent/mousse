@@ -181,7 +181,8 @@ function frames(count: number, probability: number, level = probability ? 0.25 :
 it.each([true, false])('opens the microphone keeping only the first voice when "Ignore other voices" is %s', async (isolateVoice) => {
   mocks.preferences = { isolateVoice }
   await start()
-  expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: true, isolateVoice })
+  // The bot's voice plays while the microphone is open, so voice chat keeps the browser's echo cancellation.
+  expect(mocks.openMicrophone).toHaveBeenCalledWith({ reduceNoise: true, isolateVoice, browserProcessing: true })
 })
 
 it('shows live words, sends a completed turn, and streams and finishes just its reply', async () => {

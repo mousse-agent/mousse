@@ -310,7 +310,7 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
   const dictationSelection = toDictationSelection(snapshot.dictation.selection)
   const remoteSpeed = snapshot.readAloud.speed ?? DEFAULT_SPEECH_PREFERENCES.speed
   const remoteVoices = snapshot.readAloud.voices ?? {}
-  const remoteReduceNoise = snapshot.dictation.reduceNoise ?? DEFAULT_SPEECH_PREFERENCES.reduceNoise
+  const remoteReduceNoise = snapshot.dictation.reduceNoise ?? DEFAULT_SPEECH_PREFERENCES.dictationReduceNoise
   const remoteServe = snapshot.readAloud.serveRemoteSpeech ?? snapshot.dictation.serveRemoteSpeech ?? true
 
   const remotePreferences: SpeechPreferences = {

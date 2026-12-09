@@ -78,10 +78,15 @@ export function splitIntoSegments(samples: Float32Array, sampleRate: number, max
   return segments
 }
 
-/** Decodes a recorded Blob into mono PCM at `targetRate`. */
+/**
+ * Decodes a recorded Blob into mono PCM at `targetRate`. The decode itself runs at `targetRate`, so the browser
+ * resamples with its band-limited (sinc) resampler; resampling the decoded audio by playing it through an offline
+ * context interpolates linearly and folds high frequencies back into the speech band. That path is kept only for a
+ * browser that decodes at another rate anyway.
+ */
 export async function decodeRecording(blob: Blob, targetRate: number): Promise<Float32Array> {
   const bytes = await blob.arrayBuffer()
-  const context = new AudioContext()
+  const context = new AudioContext({ sampleRate: targetRate })
   let decoded: AudioBuffer
   try {
     decoded = await context.decodeAudioData(bytes)

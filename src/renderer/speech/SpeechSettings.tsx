@@ -436,11 +436,12 @@ function DictationSpeechSettings({
   const selection = useDictationStore((state) => state.selection)
   const setSelection = useDictationStore((state) => state.setSelection)
   const syncDictation = useDictationStore((state) => state.syncProfile)
-  const reduceNoise = useSpeechPreferences((state) => state.preferences.reduceNoise)
+  // Dictation's own filters: voice chat keeps `reduceNoise` and `isolateVoice` on.
+  const reduceNoise = useSpeechPreferences((state) => state.preferences.dictationReduceNoise)
   const syncPreferences = useSpeechPreferences((state) => state.syncProfile)
-  const setReduceNoise = useSpeechPreferences((state) => state.setReduceNoise)
-  const isolateVoice = useSpeechPreferences((state) => state.preferences.isolateVoice)
-  const setIsolateVoice = useSpeechPreferences((state) => state.setIsolateVoice)
+  const setReduceNoise = useSpeechPreferences((state) => state.setDictationReduceNoise)
+  const isolateVoice = useSpeechPreferences((state) => state.preferences.dictationIsolateVoice)
+  const setIsolateVoice = useSpeechPreferences((state) => state.setDictationIsolateVoice)
   const vocabulary = useSpeechPreferences((state) => state.preferences.vocabulary)
   const setVocabulary = useSpeechPreferences((state) => state.setVocabulary)
   const remoteNode = useSpeechPreferences((state) => state.preferences.dictationNode)
@@ -528,7 +529,7 @@ function DictationSpeechSettings({
         <SettingsRow
           title="Reduce background noise"
           anchor="speech-noise"
-          description="Removes fans, typing and street noise before your speech is turned into text."
+          description="For noisy rooms: removes fans, typing and street noise before your speech is turned into text. Off by default, since a quiet room is transcribed best as it is."
           htmlFor={noiseSwitchId}
           control={<Switch id={noiseSwitchId} checked={reduceNoise} onChange={setReduceNoise} />}
         />
@@ -537,7 +538,7 @@ function DictationSpeechSettings({
         <SettingsRow
           title="Ignore other voices"
           anchor="speech-isolate-voice"
-          description="Listens to whoever starts speaking and leaves out other people talking nearby."
+          description="For when others talk nearby: listens to whoever starts speaking and turns other voices down. Off by default."
           htmlFor={voiceSwitchId}
           control={<Switch id={voiceSwitchId} checked={isolateVoice} onChange={setIsolateVoice} />}
         />

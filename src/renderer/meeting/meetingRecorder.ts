@@ -77,7 +77,7 @@ export async function startMeetingRecorder(options: MeetingRecorderOptions): Pro
     sources.push({
       kind: 'microphone',
       label: 'You',
-      open: () => openMicrophone({ reduceNoise: options.reduceNoise ?? false })
+      open: () => openMicrophone({ reduceNoise: options.reduceNoise ?? false, browserProcessing: true })
     })
   }
   if (computer) {

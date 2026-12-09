@@ -71,6 +71,8 @@ let generation = 0
 interface Finishing {
   cancelled: boolean
   interrupted: boolean
+  /** The recording, still open through the tail after the stop; a Cancel stops it and releases the microphone at once. */
+  capture: DictationCapture
 }
 
 let finishing: Finishing | null = null
@@ -147,7 +149,7 @@ export function finishPillDictation(): void {
   if (!running || phase() !== 'recording' || !runtime) return
   const loaded = runtime
   capture = null
-  const job: Finishing = { cancelled: false, interrupted: false }
+  const job: Finishing = { cancelled: false, interrupted: false, capture: running }
   finishing = job
   set({ phase: 'transcribing', levels: null })
   void (async () => {
@@ -204,7 +206,10 @@ export function cancelPillDictation(): void {
   const current = phase()
   if (current === null || current === 'typing') return
   generation += 1
-  if (finishing) finishing.cancelled = true
+  if (finishing) {
+    finishing.cancelled = true
+    finishing.capture.cancel()
+  }
   finishing = null
   endWith(null)
 }
@@ -259,7 +264,10 @@ export function clearPillDictationToast(): void {
 /** Resets dictation, for tests. */
 export function resetPillDictation(): void {
   generation += 1
-  if (finishing) finishing.cancelled = true
+  if (finishing) {
+    finishing.cancelled = true
+    finishing.capture.cancel()
+  }
   finishing = null
   capture?.cancel()
   capture = null
