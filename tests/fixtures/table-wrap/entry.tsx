@@ -44,9 +44,9 @@ window.addEventListener('unhandledrejection', (event) => errors.push(String(even
 
 const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()))
 
-/** The widest single word of a cell's text, measured as laid out. */
-function widestWord(cell: Element): number {
-  let widest = 0
+/** The laid-out boxes of each word of a cell's text: one box for a word on one line, one per line for a broken word. */
+function wordBoxes(cell: Element): DOMRect[][] {
+  const words: DOMRect[][] = []
   const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT)
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node.textContent ?? ''
@@ -54,12 +54,20 @@ function widestWord(cell: Element): number {
       const range = document.createRange()
       range.setStart(node, match.index!)
       range.setEnd(node, match.index! + match[0].length)
-      // A word laid out on one line has one box; a broken word has one per line.
-      const boxes = Array.from(range.getClientRects())
-      if (boxes.length === 1) widest = Math.max(widest, boxes[0]!.width)
+      words.push(Array.from(range.getClientRects()).filter((box) => box.width > 0))
     }
   }
-  return widest
+  return words
+}
+
+/** The widest word of a cell that lies on one line. */
+function widestWord(cell: Element): number {
+  return Math.max(0, ...wordBoxes(cell).filter((boxes) => boxes.length === 1).map((boxes) => boxes[0]!.width))
+}
+
+/** Whether any single word of a cell spans more than one line. */
+function hasBrokenWord(cell: Element): boolean {
+  return wordBoxes(cell).some((boxes) => new Set(boxes.map((box) => Math.round(box.top))).size > 1)
 }
 
 function measure() {
@@ -83,7 +91,7 @@ function measure() {
         lines: lines(cell),
         wrap: `${style.overflowWrap} ${style.wordBreak}`,
         widestWord: widestWord(cell),
-        brokenWords: Array.from((cell.textContent ?? '').matchAll(/\S+/g)).length > 0 && widestWord(cell) === 0,
+        brokenWords: hasBrokenWord(cell),
       }
     }),
   }
