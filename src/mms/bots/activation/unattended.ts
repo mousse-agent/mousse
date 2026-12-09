@@ -52,8 +52,9 @@ export function fastNotice(row: Pick<BotActivationRow, 'trigger'>): boolean {
 /**
  * Whether the chat rows of `rowActivationId` are another chat turn's to answer, as `readerId` reads its pack: a chat
  * turn of the bot that is queued or running and that `readerId` did not take in itself (a notice its batch merged). One
- * parked on a wall or a question shows as before, so its question stays in view. The owner's side and the notices' side run side by side (`ChatSide`): without this, a notice turn
- * that starts while the owner's turn runs reads the owner's message as unanswered and acts on it too.
+ * parked on a wall or a question shows as before, so its question stays in view. The owner's side and the notices'
+ * side run side by side (`ChatSide`): without this, a notice turn that starts while the owner's turn runs reads the
+ * owner's message as unanswered and acts on it too.
  */
 export function chatRowAnsweredElsewhere(store: Pick<BotStore, 'activation' | 'dispatch'>, readerId: string, rowActivationId: string): boolean {
   if (rowActivationId === readerId) return false

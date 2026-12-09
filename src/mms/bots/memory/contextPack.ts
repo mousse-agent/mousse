@@ -190,9 +190,9 @@ export interface BotContextPackOptions {
   jobOn?: (botId: string, threadId: string) => BotJob | undefined
   /**
    * Whether the chat row of `rowActivationId` belongs to another chat turn of the bot that is queued or running and is
-   * not one `readerId` took in itself: that turn answers it. A chat turn's pack leaves such
-   * rows out (`IN_FLIGHT_ROWS_LINE`) until that turn ends, so the owner's turn and a notice turn running side by side
-   * never both act on one message. Absent: every row shows.
+   * not one `readerId` took in itself: that turn answers it. A chat turn's pack leaves such rows out
+   * (`IN_FLIGHT_ROWS_LINE`) until that turn ends, so the owner's turn and a notice turn running side by side never both
+   * act on one message. Absent: every row shows.
    */
   answeredElsewhere?: (botId: string, readerId: string, rowActivationId: string) => boolean
 }
