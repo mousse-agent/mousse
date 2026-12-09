@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({
   session: { fromPartition: vi.fn() },
-  dialog: { showOpenDialog: vi.fn() }
+  dialog: { showOpenDialog: vi.fn() },
+  contextBridge: { executeInMainWorld: vi.fn(), exposeInMainWorld: vi.fn() },
+  ipcRenderer: { sendSync: vi.fn(() => undefined), on: vi.fn(), invoke: vi.fn() }
 }))
 
 const {
@@ -12,7 +14,8 @@ const {
   isExtensionPanelWebviewSource,
   isExtensionRequestAllowed,
   ExtensionPanelRuntimeManager,
-  ExtensionPanelSlotsBusyError
+  ExtensionPanelSlotsBusyError,
+  EXTENSION_PANEL_WEBRTC_IP_POLICY
 } = await import('../../src/main/extensions/ExtensionPanelRuntimeManager')
 const { ExtensionMediaProxy, mediaDialogFilters } = await import('../../src/main/extensions/ExtensionMediaProxy')
 import type { ExtensionPanelAttachGrant, ExtensionPanelRuntimeEvent } from '../../src/main/extensions/ExtensionPanelRuntimeManager'
@@ -344,7 +347,7 @@ describe('ExtensionPanelRuntimeManager guest policy', () => {
       const guest = guestFor(name)
       guest.session = (manager as unknown as { sessions: Map<number, unknown> }).sessions.get(manager.get(mountId)!.slot)
       expect(manager.adopt(guest as never)).toBe(true)
-      expect(guest.setWebRTCIPHandlingPolicy).toHaveBeenCalledWith('disable_non_proxied_udp')
+      expect(guest.setWebRTCIPHandlingPolicy).toHaveBeenCalledWith(EXTENSION_PANEL_WEBRTC_IP_POLICY)
     }
     const event = { extensionId: 'acme.video', panelId: 'editor', sessionKey: 'session-a', seq: 4, event: 'timeline.patched', payload: { at: 14 }, ts: 'now' }
     expect(manager.deliverEvent(event)).toBe(1)
@@ -450,7 +453,7 @@ describe('ExtensionMediaProxy', () => {
 
 describe('registerExtensionIpc guest channels', async () => {
   const electron = await import('electron')
-  const { registerExtensionIpc, resetExtensionPanelOwnersForTest, adoptExtensionPanelWebview, attachExtensionPanelWebview } = await import('../../src/main/extensions/registerExtensionIpc')
+  const { registerExtensionIpc, resetExtensionPanelOwnersForTest, adoptExtensionPanelWebview, attachExtensionPanelWebview, extensionGuestMount: extensionGuestMountFor } = await import('../../src/main/extensions/registerExtensionIpc')
 
   async function window() {
     resetExtensionPanelOwnersForTest()
@@ -498,7 +501,7 @@ describe('registerExtensionIpc guest channels', async () => {
       forcefullyCrashRenderer: vi.fn()
     })
     expect(adoptExtensionPanelWebview(contents as never, guest as never)).toBe(true)
-    return { handlers, guest, contents, request, pick, token: new URL(attached.src).hostname }
+    return { handlers, guest, contents, request, pick, gui, token: new URL(attached.src).hostname }
   }
 
   it('opens the file dialog only for the mounted guest after a click, and leases files through MMS', async () => {
@@ -528,5 +531,70 @@ describe('registerExtensionIpc guest channels', async () => {
     const foreign = { sender: guest, senderFrame: { url: 'mousse-ext://other/x' }, returnValue: undefined as unknown }
     bootstrap(foreign)
     expect(foreign.returnValue).toEqual({ ok: false })
+  })
+
+  it('ends the guests when the daemon connection is lost, and tells the page to reattach once it is back', async () => {
+    const { guest, contents, gui } = await window()
+    gui.emit('window-connection-lost', { senderId: 99 })
+    expect(guest.close).not.toHaveBeenCalled()
+
+    gui.emit('window-connection-lost', { senderId: 7 })
+    expect(guest.close).toHaveBeenCalledTimes(1)
+    expect(contents.send).toHaveBeenCalledWith('extensions:panel-runtime', expect.objectContaining({ type: 'released', reason: 'reconnected', extensionId: 'acme.video' }))
+    // The stale guest is gone: its own channels find no mount.
+    const event = { sender: guest, senderFrame: guest.mainFrame, returnValue: undefined as unknown }
+    expect(extensionGuestMountFor(event as never)).toBeNull()
+
+    gui.emit('window-session-reopened', { senderId: 7 })
+    expect(contents.send).toHaveBeenCalledWith('extensions:changed', { extensionIds: [], reason: 'reconnected' })
+  })
+})
+
+describe('guest WebRTC guard', () => {
+  const fakeWindow = () => {
+    class FakeNavigator {}
+    Object.defineProperty(FakeNavigator.prototype, 'mediaDevices', { get: () => ({ getUserMedia: () => undefined }), configurable: true })
+    return {
+      RTCPeerConnection: class {},
+      webkitRTCPeerConnection: class {},
+      RTCDataChannel: class {},
+      RTCIceCandidate: class {},
+      Navigator: FakeNavigator,
+      navigator: new FakeNavigator() as Record<string, unknown>
+    } as Record<string, unknown>
+  }
+
+  it('runs in the main world before the bootstrap, and removes peer connections, data channels and capture for good', async () => {
+    const electron = await import('electron')
+    await import('../../src/preload/extensionPanelGuest')
+    const guard = await import('../../src/preload/extensionGuestWebRtc')
+    const executeInMainWorld = vi.mocked(electron.contextBridge.executeInMainWorld)
+    expect(executeInMainWorld).toHaveBeenCalledWith({ func: guard.disableGuestWebRtc, args: [undefined, [...guard.GUEST_WEBRTC_GLOBALS]] })
+    expect(executeInMainWorld.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(electron.ipcRenderer.sendSync).mock.invocationCallOrder[0])
+
+    const win = fakeWindow()
+    const locked = guard.disableGuestWebRtc(win, guard.GUEST_WEBRTC_GLOBALS)
+    expect(locked).toEqual(expect.arrayContaining(['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCIceCandidate']))
+    expect(win.RTCPeerConnection).toBeUndefined()
+    expect(win.RTCDataChannel).toBeUndefined()
+    expect(() => { win.RTCPeerConnection = class {} }).toThrow(TypeError)
+    expect(() => Object.defineProperty(win, 'RTCDataChannel', { value: class {} })).toThrow(TypeError)
+    expect(win.RTCPeerConnection).toBeUndefined()
+    expect((win.navigator as Record<string, unknown>).mediaDevices).toBeUndefined()
+    const Navigator = win.Navigator as { prototype: object }
+    expect(Object.getOwnPropertyDescriptor(Navigator.prototype, 'mediaDevices')!.get!.call(win.navigator)).toBeUndefined()
+  })
+
+  it('neuters a same-origin child frame the page reaches through contentWindow', async () => {
+    const child = fakeWindow()
+    class FakeIFrame {}
+    Object.defineProperty(FakeIFrame.prototype, 'contentWindow', { get: () => child, configurable: true, enumerable: true })
+    const win = { ...fakeWindow(), HTMLIFrameElement: FakeIFrame }
+    const { disableGuestWebRtc, GUEST_WEBRTC_GLOBALS } = await import('../../src/preload/extensionGuestWebRtc')
+    disableGuestWebRtc(win, GUEST_WEBRTC_GLOBALS)
+    const frameWindow = (new FakeIFrame() as { contentWindow: Record<string, unknown> }).contentWindow
+    expect(frameWindow).toBe(child)
+    expect(frameWindow.RTCPeerConnection).toBeUndefined()
+    expect(frameWindow.RTCDataChannel).toBeUndefined()
   })
 })

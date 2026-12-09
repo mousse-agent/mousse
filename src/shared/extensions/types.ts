@@ -672,5 +672,5 @@ export interface ExtensionSettingsUpdateRequest {
 export interface ExtensionsChangedEventData {
   /** Empty when everything may have changed (e.g. registries). */
   extensionIds: string[]
-  reason: 'installed' | 'updated' | 'enabled' | 'disabled' | 'uninstalled' | 'revoked' | 'rolled-back' | 'connections' | 'registries' | 'catalog' | 'settings'
+  reason: 'installed' | 'updated' | 'enabled' | 'disabled' | 'uninstalled' | 'revoked' | 'rolled-back' | 'connections' | 'registries' | 'catalog' | 'settings' | 'reconnected'
 }

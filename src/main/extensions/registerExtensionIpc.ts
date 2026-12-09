@@ -1,7 +1,7 @@
 import { dialog, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents, type WebPreferences } from 'electron'
 import { validateAppletAppearance } from '../../shared/appletAppearance'
 import { APPLET_ICON_ALIASES, APPLET_ICON_GEOMETRY } from '../../shared/appletIcons'
-import type { ExtensionMediaAssetRef, ExtensionPanelCommand, ExtensionPanelEvent } from '../../shared/extensions/types'
+import type { ExtensionMediaAssetRef, ExtensionPanelCommand, ExtensionPanelEvent, ExtensionsChangedEventData } from '../../shared/extensions/types'
 import { EXTENSION_PANEL_SNAPSHOT_MAX_BYTES } from '../../shared/extensions/types'
 import { MOUSSE_EXTENSION_SDK_VERSION, type MousseExtensionAppearance } from '../../shared/extensions/sdk'
 import type { GuiMmsController } from '../mms/GuiMmsController'
@@ -170,6 +170,15 @@ export function registerExtensionIpc(ipc: ExtensionIpcRegistrar, gui: GuiMmsCont
     owners.delete(senderId)
   }
   gui.on('window-profile-changing', ({ senderId }: { senderId: number }) => drop(senderId))
+  // The daemon ended this window's connection (it restarted, or dropped it): its panel leases are gone, so the guests
+  // go now, and the page reattaches the panels it still shows under fresh leases when the connection is back.
+  gui.on('window-connection-lost', ({ senderId }: { senderId: number }) => {
+    owners.get(senderId)?.manager.releaseAll('reconnected')
+  })
+  gui.on('window-session-reopened', ({ senderId }: { senderId: number }) => {
+    const win = options.allowedWindows().find((candidate) => candidate && !candidate.isDestroyed() && candidate.webContents.id === senderId)
+    if (win) win.webContents.send(EXTENSION_RENDERER_EVENTS.changed, { extensionIds: [], reason: 'reconnected' } satisfies ExtensionsChangedEventData)
+  })
 
   const current = (own: Owner) => {
     const binding = gui.getWindowBindingForSender(own.window.webContents.id)

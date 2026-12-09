@@ -25,6 +25,12 @@ export const EXTENSION_SCHEME_PRIVILEGES: CustomScheme[] = [
 export const EXTENSION_PANEL_MAX_SLOTS = 4
 /** How long a click or key press in a panel counts as the person asking for what the panel then does. */
 export const EXTENSION_PANEL_GESTURE_MS = 5000
+/**
+ * The guest's WebRTC IP-handling policy. It only narrows ICE; the guest preload (`disableGuestWebRtc`) removes the
+ * peer-connection, data-channel and capture APIs from the page's main world before its scripts run, so no WebRTC
+ * transport can carry traffic past the HTTPS request allowlist.
+ */
+export const EXTENSION_PANEL_WEBRTC_IP_POLICY = 'disable_non_proxied_udp' as const
 /** Guest calls per second a mount may make; the rest are refused. */
 const GUEST_CALLS_PER_SECOND = 60
 
@@ -153,7 +159,7 @@ export interface ExtensionPanelRuntimeEvent {
   panelId: string
   sessionKey: string
   type: 'released' | 'error' | 'conversation-input'
-  reason?: 'evicted' | 'closed' | 'teardown' | 'crashed' | 'destroyed'
+  reason?: 'evicted' | 'closed' | 'teardown' | 'crashed' | 'destroyed' | 'reconnected'
   message?: string
   text?: string
   ownerKind?: string
@@ -397,7 +403,7 @@ export class ExtensionPanelRuntimeManager {
     if (!mount) return false
     mount.guest = guest
     const { mountId } = mount
-    guest.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
+    guest.setWebRTCIPHandlingPolicy(EXTENSION_PANEL_WEBRTC_IP_POLICY)
     guest.setWindowOpenHandler(() => ({ action: 'deny' }))
     guest.on('will-navigate', (event) => event.preventDefault())
     guest.on('will-frame-navigate', (event) => event.preventDefault())
@@ -515,6 +521,16 @@ export class ExtensionPanelRuntimeManager {
     } catch {
       /* MMS revokes on its own when the window goes. */
     }
+  }
+
+  /**
+   * The window's daemon connection ended, and its leases with it: every guest goes (`released` / `reconnected`), and the
+   * page mounts the panels it still shows again under fresh leases once the window reconnects.
+   */
+  releaseAll(reason: 'reconnected' = 'reconnected'): number {
+    const ids = [...this.mounts.keys()]
+    for (const id of ids) this.unmount(id, reason)
+    return ids.length
   }
 
   destroy(): void {

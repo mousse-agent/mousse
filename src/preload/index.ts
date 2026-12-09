@@ -270,9 +270,12 @@ export interface ExtensionPanelRuntimeUiEvent {
   extensionId: string
   panelId: string
   sessionKey: string
-  /** `released`: the guest is gone (evicted, closed, torn down, crashed); `conversation-input`: text offered to the composer. */
+  /**
+   * `released`: the guest is gone (evicted, closed, torn down, crashed, or `reconnected`: the daemon connection that
+   * leased it ended); `conversation-input`: text offered to the composer.
+   */
   type: 'released' | 'error' | 'conversation-input'
-  reason?: 'evicted' | 'closed' | 'teardown' | 'crashed' | 'destroyed'
+  reason?: 'evicted' | 'closed' | 'teardown' | 'crashed' | 'destroyed' | 'reconnected'
   message?: string
   text?: string
   ownerKind?: ExtensionPanelOwnerKind

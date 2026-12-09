@@ -1048,6 +1048,8 @@ export class GuiMmsController extends EventEmitter {
     if (session.closing || this.quitting || this.held || sender.isDestroyed()) return
     if (this.windowSessions.get(sender.id) !== session) return
     this.log('window.lost', { window: sender.id, error: describeLinkError(error), lastSequence: session.client.lastKnownSequence })
+    // Whatever the service granted on this connection (extension panel leases) ended with it.
+    this.emit('window-connection-lost', { senderId: sender.id })
     // A service restart closes this connection and the main one together. When the window notices first, it hands the
     // loss to the main connection's path rather than connecting around it.
     this.mainConnectionLost('window')
