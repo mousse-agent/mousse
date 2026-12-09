@@ -234,3 +234,14 @@ export function botServersSystemLine(hold: BotServersHold, servers: BotSandboxSe
     : ' Your owner chose "Inside only" under Local servers: keep them inside and don\'t ask to open one. If they want to see one, say they can choose "Ask to open" under Local servers in Sandbox in About.'
   return `${reach}${own}${choice} Never open one another way (a tunnel, ssh -R, binding 0.0.0.0, network settings).`
 }
+
+/**
+ * The refusals of a change to a bot's settings from another device that the bot's computer makes before anything changes:
+ * a view that is no longer current, a kept command no longer waiting, an ask answered elsewhere or whose folder leads
+ * elsewhere now, a server that can't be opened or is closed already. Each crosses the wire as a reason (a fixed word),
+ * on every link, so the device says it in its own words and reads the setting again.
+ */
+export const BOT_SETTING_REFUSAL_REASONS = ['stale', 'launch_gone', 'ask_answered', 'ask_changed', 'port_in_use', 'forward_failed', 'forward_unavailable', 'forward_not_found'] as const
+export function isBotSettingRefusalReason(value: unknown): value is (typeof BOT_SETTING_REFUSAL_REASONS)[number] {
+  return typeof value === 'string' && (BOT_SETTING_REFUSAL_REASONS as readonly string[]).includes(value)
+}

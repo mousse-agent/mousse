@@ -519,6 +519,33 @@ describe('bot methods on a real bot', () => {
     expect(await call(methods, 'bots.work.stop', { botId, workId: 'act_00000000-0000-0000-0000-000000000000' })).toEqual({ stopped: false })
   })
 
+  it('a device\'s change of the system instructions or the sandbox made from an old view is refused plainly as stale', async () => {
+    const read = async () => (await call(methods, 'bots.systemInstructions.get', { botId, window: 'person' })) as { text: string; edited: boolean; revision: string }
+    const before = await read()
+    expect(before.revision).toMatch(/^[0-9a-f]{16}$/)
+    const saved = (await call(methods, 'bots.systemInstructions.set', { botId, text: 'My own rules.', window: 'person', expectedRevision: before.revision })) as { edited: boolean; revision: string }
+    expect(saved).toMatchObject({ edited: true })
+    expect(saved.revision).not.toBe(before.revision)
+    // A draft made from the old instructions: refused, as a refusal with its reason (never an uncertain outcome), and
+    // nothing changes.
+    const handle = (name: RemoteBotMethod, params: Record<string, unknown>) => methods.find((entry) => entry.method === name)!.handle(params, context)
+    await expect(handle('bots.systemInstructions.set', { botId, text: 'An older draft.', window: 'person', expectedRevision: before.revision })).rejects.toSatisfy((error: unknown) => error instanceof RpcRefusal && error.reason === 'stale')
+    await expect(handle('bots.systemInstructions.set', { botId, text: null, window: 'person', expectedRevision: before.revision })).rejects.toBeInstanceOf(RpcRefusal)
+    expect(await read()).toMatchObject({ text: 'My own rules.', revision: saved.revision })
+    // A device that names no revision saves as before.
+    expect(await call(methods, 'bots.systemInstructions.set', { botId, text: 'Newer rules.', window: 'person' })).toMatchObject({ edited: true })
+    expect(() => validateRemoteBotParams('bots.systemInstructions.set', { botId, text: 'x', window: 'person', expectedRevision: '' })).toThrow()
+    // The sandbox, from a view that is no longer current: a refusal with its reason too.
+    const { setting } = (await call(methods, 'bots.sandbox.get', { botId })) as { setting: { revision: number } }
+    await expect(handle('bots.sandbox.set', { botId, window: 'person', sandbox: 'off', expectedRevision: setting.revision + 1 })).rejects.toSatisfy((error: unknown) => error instanceof RpcRefusal && error.reason === 'stale')
+    await expect(handle('bots.sandbox.forward', { botId, window: 'person', change: { open: { port: 3000, to: 'browser' } }, expectedRevision: setting.revision + 1 })).rejects.toSatisfy((error: unknown) => error instanceof RpcRefusal && error.reason === 'stale')
+    // A server another device closed already: that refusal is known too.
+    await expect(handle('bots.sandbox.forward', { botId, window: 'person', change: { close: 'fwd_gone' }, expectedRevision: setting.revision })).rejects.toSatisfy((error: unknown) => error instanceof RpcRefusal && error.reason === 'forward_not_found')
+    // Keep allowing that saved its allowance before the command was dropped changed something: never a plain refusal.
+    vi.spyOn(f.bots.service, 'sandboxLaunch').mockRejectedValueOnce(Object.assign(new Error('The sandbox setting changed again before this command started, so it was dropped.'), { code: 'stale', details: { allowanceSaved: true } }))
+    await expect(handle('bots.sandbox.launch', { botId, window: 'person', launchId: 'rem_1', answer: 'keep_allowing', expectedRevision: setting.revision })).rejects.toSatisfy((error: unknown) => !(error instanceof RpcRefusal))
+  })
+
   it('saves a memory export into a folder here another computer could make a project, then answers its ask', async () => {
     await f.bots.service.chatSend({ botId, text: 'Export your memory', clientRequestId: 'm1' })
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!

@@ -61,7 +61,8 @@ export function BotSystemInstructions({ bot }: { bot: Pick<BotSummary, 'id' | 'n
     setBusy(kind)
     setError(null)
     try {
-      const next = await botsClient().setSystemInstructions(bot.id, text)
+      // Made from the text as it was read: an edit saved since (on another device) is refused, and this draft stays open.
+      const next = await botsClient().setSystemInstructions(bot.id, text, loaded?.revision)
       setLoaded(next)
       if (kind === 'reset') { setDraft(next.text); setBusy(null) } else close()
     } catch (cause) {
