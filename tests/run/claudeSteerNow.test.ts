@@ -426,6 +426,26 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     await waiter
   })
 
+  it('clears a queued admission saved behind awaiting_input when setup fails before the turn runs', async () => {
+    const w = await running()
+    const idleThread = w.d.store.createThread('FailedAdmission')
+    const session = w.d.orch.getOrCreateSession(idleThread.id)
+    const waiter = w.d.questions.requestAnswers([{ id: 'q1', prompt: 'Pick one', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }], idleThread.id).catch(() => undefined)
+    w.d.orch.setAwaitingInput(idleThread.id)
+    const internal = w.d.orch as unknown as {
+      publishTurnAdmission: (s: typeof session, runId: string) => void
+      clearTurnAdmission: (s: typeof session, runId: string | undefined, stopped: boolean) => void
+    }
+    internal.publishTurnAdmission(session, 'run:aborted-setup')
+    expect(w.d.orch.getTurnState(idleThread.id)).toMatchObject({ phase: 'awaiting_input', turnId: 'run:aborted-setup' })
+    internal.clearTurnAdmission(session, 'run:aborted-setup', false)
+    w.d.orch.inputAnswered(idleThread.id)
+    expect(w.d.orch.getTurnState(idleThread.id).phase).toBe('idle')
+    const requestId = w.d.questions.listPendingForThread(idleThread.id)[0]!.requestId
+    w.d.questions.settle(requestId, { q1: 'a' }, { kind: 'user' })
+    await waiter
+  })
+
   it('a person\'s steer with no queue item (a device with a permission limit) is saved as a queue row bound to the run, and goes in at once', async () => {
     const w = await running()
     w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))

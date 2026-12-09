@@ -3154,6 +3154,8 @@ export class OrchestratorService extends EventEmitter {
     this.setupSteps.delete(threadId)
     const current = this.turnStates.get(threadId)
     if (abandoned && current?.phase === 'queued' && current.turnId === entry.turnId && current.step?.kind === 'preparing') this.setTurnPhase(threadId, 'idle')
+    const saved = this.phaseBeforeInput.get(threadId)?.state
+    if (abandoned && saved?.phase === 'queued' && saved.turnId === entry.turnId && saved.step?.kind === 'preparing') this.phaseBeforeInput.delete(threadId)
   }
 
   /**
@@ -3274,7 +3276,7 @@ export class OrchestratorService extends EventEmitter {
     // Asked from a phase that was not a running turn's (a turn's end can leave its session's turn set a moment longer).
     const askedInTurn = !before || isTurnActivePhase(before.phase)
     if (!askedInTurn || !existing.turnId || !this.sessions.get(threadId)?.activeTurn) {
-      if (!before || before.phase === 'completed' || before.phase === 'idle') {
+      if (!before || before.phase === 'completed' || before.phase === 'idle' || isTurnActivePhase(before.phase)) {
         this.setTurnPhase(threadId, 'idle')
         return
       }
@@ -13416,6 +13418,8 @@ export class OrchestratorService extends EventEmitter {
     session.admissionRunId = undefined
     const state = this.turnStates.get(session.threadId)
     if (runId && state?.phase === 'queued' && state.turnId === runId) this.setTurnPhase(session.threadId, 'idle')
+    const saved = this.phaseBeforeInput.get(session.threadId)?.state
+    if (runId && saved?.phase === 'queued' && saved.turnId === runId) this.phaseBeforeInput.delete(session.threadId)
 
     if (this.threadStore && session.threadId !== '__unbound__' && (runId || legacyIds.length)) {
       try {
