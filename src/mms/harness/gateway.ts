@@ -4604,7 +4604,9 @@ export class Harness implements HarnessGateway {
       }
       if (signal.aborted) throw new Error('Update cancelled.')
       const updateEnv = binary?.path && binary.owner ? record.driver.updateEnv?.(binary.owner, binary.path) : undefined
-      await runOwnerUpdate({ command, binary, env: record.env, ...(updateEnv ? { updateEnv } : {}), signal, onProgress, label: record.driver.label })
+      // The latest PATH reading, as the check that found the binary used: the entry's copy can predate it.
+      const env = { ...record.env, searchPath: [...this.searchPath, ...(record.env.driverSearchPath ?? [])] }
+      await runOwnerUpdate({ command, binary, env, ...(updateEnv ? { updateEnv } : {}), signal, onProgress, label: record.driver.label })
     } finally {
       if (replacing) this.replacing.delete(replacing)
       for (const other of sharing) other.runtime.holdExecutable?.(false)
