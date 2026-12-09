@@ -15,7 +15,7 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: native/net-helper/target/nightly-cache
-        key: net-helper-${{ steps.toolchain.outputs.id }}-${{ hashFiles('native/net-helper/ENGINE_COMMIT', 'scripts/build-net-helper.mjs', 'scripts/net-helper-build.mjs', '.github/actions/cache-net-helper/action.yml', '.github/workflows/package.yml') }}
+        key: net-helper-${{ steps.toolchain.outputs.id }}-${{ hashFiles('native/net-helper/ENGINE_COMMIT', 'scripts/build-net-helper.mjs', 'scripts/net-helper-build.mjs', '.github/actions/cache-net-helper/action.yml') }}
     - shell: bash
       if: steps.toolchain.outputs.id != ''
       env:
