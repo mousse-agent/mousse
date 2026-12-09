@@ -72,6 +72,8 @@ export class VoiceSession {
   private cutting = 0
   private started = false
   private awaitingReply = false
+  /** Turns whose end was already reported. */
+  private readonly endedTurns = new Set<string>()
   private sends = Promise.resolve()
   private captureGeneration = 0
   private preparing = 0
@@ -462,7 +464,9 @@ export class VoiceSession {
 
   private finishReply(turnId: string, error?: string): void {
     if (this.lifetime.signal.aborted) return
-    this.awaitingReply = false
+    // A late reply ends its turn again; a message sent since then is still waiting for its own reply.
+    if (!this.endedTurns.has(turnId)) this.awaitingReply = false
+    this.endedTurns.add(turnId)
     if (error) this.error = error
     if (this.reply?.turnId === turnId) {
       this.reply.speaker?.finish()

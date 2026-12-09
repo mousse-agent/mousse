@@ -67,8 +67,13 @@ export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe,
           emit(row)
           visible.delete(row.rowId)
         }
-        if (turnId === late) silentlyEnded = null
-        else if (!completed.has(turnId)) silentlyEnded = emittedTurns.has(turnId) ? null : turnId
+        // Delivering a late reply clears only its own allowance; a turn that settles silently arms one, unless a newer
+        // turn is already active.
+        if (turnId === late) {
+          if (silentlyEnded === turnId) silentlyEnded = null
+        } else if (!completed.has(turnId)) {
+          silentlyEnded = emittedTurns.has(turnId) || next.activeTurnId ? null : turnId
+        }
         completed.add(turnId)
         for (const listener of endListeners) listener(turnId, error)
       }

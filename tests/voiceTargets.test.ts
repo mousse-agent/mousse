@@ -120,6 +120,24 @@ describe('a reply that lands after its turn settled', () => {
     replies.stop()
   })
 
+  it('is dropped when a newer turn took over straight from it', () => {
+    const replies = open()
+    useAppStore.setState({ turnStates: { thread: turn('a', 'thinking') } })
+    useAppStore.setState({ turnStates: { thread: turn('b', 'streaming') } })
+    useAppStore.setState({ turnStates: { thread: turn('b', 'completed') }, messages: [old, assistant('late-a', 'a', 'Stale A.')] })
+    expect(replies.texts()).toEqual(['end a', 'end b'])
+    replies.stop()
+  })
+
+  it('keeps a silently settled turn’s allowance when an earlier late reply lands in the same update', () => {
+    const replies = open()
+    settle('a')
+    useAppStore.setState({ turnStates: { thread: turn('b', 'completed') }, messages: [old, assistant('late-a', 'a', 'Late A.')] })
+    useAppStore.setState({ messages: [old, assistant('late-a', 'a', 'Late A.'), assistant('late-b', 'b', 'Late B.')] })
+    expect(replies.texts()).toEqual(['end a', 'end b', 'Late A.', 'end a', 'Late B.', 'end b'])
+    replies.stop()
+  })
+
   it('is dropped for a turn that already spoke, so an interrupted reply does not resume', () => {
     const replies = open()
     useAppStore.setState({ turnStates: { thread: turn('spoke', 'streaming') }, messages: [old, assistant('first', 'spoke', 'First.')] })

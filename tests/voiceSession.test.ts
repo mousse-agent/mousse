@@ -288,6 +288,20 @@ it('speaks a short reply whose message reaches the thread after its turn settled
   expect(finishAudio).toHaveBeenCalledOnce()
 })
 
+it('keeps waiting for a new message’s reply when an earlier turn’s late reply ends that turn again', async () => {
+  const session = await start()
+  chat.end('a')
+  frames(5, 0.9)
+  session.sendNow()
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalled())
+  await vi.waitFor(() => expect(session.snapshot.state).toBe('thinking'))
+  chat.reply('Late answer.', 'a')
+  chat.end('a')
+  expect(finishAudio).toHaveBeenCalledOnce()
+  await afterFlush()
+  expect(session.snapshot.state).toBe('thinking')
+})
+
 it('ignores a short noise during playback, then interrupts only the audio after 250 ms of speech', async () => {
   const session = await start(true)
   chat.reply('An answer.')
