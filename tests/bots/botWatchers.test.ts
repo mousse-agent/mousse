@@ -45,7 +45,8 @@ beforeAll(() => {
 const [mode, pidFile] = process.argv.slice(2)
 require('fs').writeFileSync(pidFile, String(process.pid))
 if (mode === 'exit') { console.log('compiling'); console.error('warning: slow disk'); console.log('done'); process.exit(3) }
-if (mode === 'long') { console.log('FATAL: config file missing'); for (let i = 1; i <= 400; i++) console.log('step ' + i + ' of 400'); process.exit(2) }
+// Exits once its output is written: process.exit() at once would drop what a full pipe had not taken yet.
+if (mode === 'long') process.stdout.write(['FATAL: config file missing', ...Array.from({ length: 400 }, (_, i) => 'step ' + (i + 1) + ' of 400')].join('\\n') + '\\n', () => process.exit(2))
 if (mode === 'match') { console.log('step 1'); setTimeout(() => console.log('build passed in 12s'), 50) }
 if (mode === 'gate') setInterval(() => { if (require('fs').existsSync(pidFile + '.go')) { console.log('built'); process.exit(0) } }, 25)
 setInterval(() => {}, 1000)
