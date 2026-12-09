@@ -376,6 +376,8 @@ export class ExtensionCatalogService {
   async getCached(registryId: string): Promise<CachedCatalog | undefined> {
     if (this.cache.has(registryId)) return this.cache.get(registryId) ?? undefined
     const cached = await readJsonFile<CachedCatalog | null>(this.cachePath(registryId), null).catch(() => null)
+    // R20: a concurrent sync may have populated a newer in-memory catalog while this cold disk read was in flight.
+    if (this.cache.has(registryId)) return this.cache.get(registryId) ?? undefined
     const valid = cached && cached.registryId === registryId && cached.catalog ? cached : null
     this.cache.set(registryId, valid)
     return valid ?? undefined

@@ -503,6 +503,10 @@ export class ExtensionInstallerService {
     // Approving an update that is already downloaded and waiting.
     if (current.pendingUpdate && request.approvedAuthority && sameAuthority(current.pendingUpdate.approvedAuthority, request.approvedAuthority)) {
       const pending = current.pendingUpdate
+      // R18: bind approval to the exact pending digest the user saw so a newer pending release with the same authority cannot slip in.
+      if (request.expectedSha256 && request.expectedSha256 !== pending.sha256) {
+        throw new ExtensionInstallError('digest_conflict', 'A different update is waiting now. Review the new update before installing.')
+      }
       const resolved = await this.catalog.findRelease(current.source.registryId, current.extensionId, pending.version)
       this.assertReleaseInstallable(resolved)
       if (resolved.artifact.sha256 !== pending.sha256) throw new ExtensionInstallError('digest_conflict', 'The waiting update no longer matches the catalog. Check for updates again.')
@@ -598,13 +602,14 @@ export class ExtensionInstallerService {
     return this.store.withExtensionLock(request.extensionId, request.expectedGeneration, async (current) => {
       if (!current) throw new ExtensionInstallError('not_installed', `${request.extensionId} is not installed.`)
       await this.fenceAndTeardown(current, 'uninstalled')
-      await this.store.publishRecord(current.extensionId, undefined)
+      // R16: delete sessions and user data BEFORE deleting the installed record so a crash or failure stays retryable.
       if (request.removeData) {
+        await this.hooks.deleteSessions?.(current.extensionId)
         await this.store.removeExtensionData(current.extensionId)
         const slots = (current.manifest.contributes?.settings ?? []).filter((setting) => setting.kind === 'secret').map((setting) => setting.key)
         if (slots.length) await this.hooks.deleteSecrets?.(current.extensionId, slots)
-        await this.hooks.deleteSessions?.(current.extensionId)
       }
+      await this.store.publishRecord(current.extensionId, undefined)
       await this.hooks.reconcile?.('uninstalled', [current.extensionId])
       await this.collectGarbage(current, undefined)
       return { generation: current.generation + 1 }
@@ -691,14 +696,23 @@ export class ExtensionInstallerService {
       delete record.failure
       if (reason === 'rolled-back') record.autoUpdate = false
       const wasRunning = isRecordRunning(current)
-      if (wasRunning) await this.fenceAndTeardown(current, reason)
-      try {
-        await this.publishIfNotRevoked(record, ref)
-      } catch (error) {
-        // Nothing was published: the old generation is still the record on disk; let it serve again.
-        if (wasRunning) this.activeGenerations.set(current.extensionId, current.generation)
-        throw error
-      }
+      // R15: hold the settled catalog lock across revocation check, teardown and publish so a revocation cannot arrive
+      // after teardown and kill the running panel without switching generations.
+      const registryIds = record.source.kind === 'registry' ? [record.source.registryId] : (await this.catalog.listRegistries()).map((row) => row.id)
+      await this.catalog.withCatalogsSettled(registryIds, async () => {
+        await this.assertNotRevoked(record, ref)
+        if (wasRunning) await this.fenceAndTeardown(current, reason)
+        try {
+          await this.store.publishRecord(record.extensionId, record)
+        } catch (error) {
+          // Nothing was published: the old generation is still the record on disk; restore it and reconcile clients.
+          if (wasRunning) {
+            this.activeGenerations.set(current.extensionId, current.generation)
+            await this.hooks.reconcile?.('enabled', [current.extensionId]).catch(() => undefined)
+          }
+          throw error
+        }
+      })
       if (isRecordRunning(record)) this.activeGenerations.set(record.extensionId, record.generation)
       await this.hooks.reconcile?.(reason, [record.extensionId])
       await this.collectGarbage(current, record)

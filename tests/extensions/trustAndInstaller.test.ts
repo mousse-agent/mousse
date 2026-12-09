@@ -288,6 +288,47 @@ describe('installer (real ZIP packages)', () => {
     expect(h.installer.isGenerationActive(EXT_ID, updated.generation)).toBe(true)
   })
 
+  it('keeps the installed record retryable if deleting panel sessions fails during uninstall (R16)', async () => {
+    const v1 = release('1.0.0')
+    await h.publish([v1])
+    let attempts = 0
+    const installer = installerFor(h, {
+      download: async () => streamOf(v1.zip),
+      deleteSessions: async () => {
+        attempts += 1
+        if (attempts === 1) throw new Error('session busy')
+      }
+    })
+    const installed = await installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority })
+    await expect(installer.uninstall({ extensionId: EXT_ID, expectedGeneration: installed.generation, removeData: true })).rejects.toThrow('session busy')
+    expect(h.store.getInstalled(EXT_ID)).toBeDefined()
+    await installer.uninstall({ extensionId: EXT_ID, expectedGeneration: installed.generation, removeData: true })
+    expect(attempts).toBe(2)
+    expect(h.store.getInstalled(EXT_ID)).toBeUndefined()
+  })
+
+  it('refuses a stale pending-update approval when a newer pending release replaced it (R18)', async () => {
+    const v1 = release('1.0.0')
+    const v2 = release('2.0.0', { remote: true })
+    const v3 = release('3.0.0', { remote: true })
+    await h.publish([v1])
+    const installed = await h.installer.install({ source: 'registry', registryId: OFFICIAL_REGISTRY_ID, extensionId: EXT_ID, approvedAuthority: v1.authority })
+    await h.publish([v1, v2])
+    const pendingV2 = await h.installer.update({ extensionId: EXT_ID, expectedGeneration: installed.generation })
+    expect(pendingV2.record?.pendingUpdate?.version).toBe('2.0.0')
+    const v2Sha = pendingV2.record!.pendingUpdate!.sha256
+    // Another window stages v3 with the exact same wider authority; generation stayed equal.
+    await h.publish([v1, v2, v3])
+    const pendingV3 = await h.installer.update({ extensionId: EXT_ID, expectedGeneration: installed.generation })
+    expect(pendingV3.record?.pendingUpdate?.version).toBe('3.0.0')
+    // Approving v2's digest must not silently install v3.
+    await rejectsWithCode(
+      h.installer.update({ extensionId: EXT_ID, expectedGeneration: installed.generation, approvedAuthority: v2.authority, expectedSha256: v2Sha }),
+      'digest_conflict'
+    )
+    expect(h.store.getInstalled(EXT_ID)?.version).toBe('1.0.0')
+  })
+
   it('deletes persisted panel sessions only when an uninstall removes data', async () => {
     const v1 = release('1.0.0')
     await h.publish([v1])
