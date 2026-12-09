@@ -379,12 +379,16 @@ describe('a thread of another computer, end to end', () => {
         .slice(from)
         .filter((event) => event.threadId === id && event.type === 'thread.messages')
         .flatMap((event) => ((event.data as Loose).messages as Loose[]).map((row) => row.id))
-    // The owner lets the stream go, and this computer's sixteen places there are all taken before it can open it
-    // again: every attempt is refused as busy.
+    // The owner lets the stream go, and before this computer can open it again the owner's 32 thread streams are all
+    // taken by other computers that read them: nothing can be closed to make room, so every attempt is refused as busy.
     const owner = t.ownerThreads()
     owner.closePrivate({ reader: t.callerNode, kind: 'thread', subject: thread.id })
-    const fillers = Array.from({ length: 16 }, (_, n) => t.thread(`Filler ${n}`).id)
-    for (const subject of fillers) owner.openPrivate({ reader: t.callerNode, kind: 'thread', subject })
+    const fillers = Array.from({ length: 32 }, (_, n) => t.thread(`Filler ${n}`).id)
+    const others = [newId('node'), newId('node')] as NodeId[]
+    const read = new Set(fillers.map((subject, n) => owner.openPrivate({ reader: others[n % 2], kind: 'thread', subject }).id))
+    const options = (owner as unknown as { options: { isRead?: (stream: never, holder?: string) => boolean } }).options
+    const isRead = options.isRead
+    options.isRead = (stream, holder) => read.has(stream) || !!isRead?.(stream, holder)
     say('two')
     // Longer than the few seconds of attempts there used to be.
     await new Promise((resolve) => setTimeout(resolve, 8_000))
@@ -392,7 +396,8 @@ describe('a thread of another computer, end to end', () => {
     expect(told().at(-1)).toMatchObject({ threadId: id, cached: true, refreshing: true })
     expect(shown()).not.toContain('two')
     // A place frees up. Nobody opens the thread again: it is read again by itself.
-    owner.closePrivate({ reader: t.callerNode, where: (spec) => fillers.includes(spec.subject) })
+    owner.closePrivate({ reader: others[0], where: (spec) => fillers.includes(spec.subject) })
+    options.isRead = isRead
     await vi.waitFor(() => expect(shown()).toContain('two'), { timeout: 30_000, interval: 200 })
     await vi.waitFor(() => expect(told().at(-1)).toEqual({ threadId: id, cached: false }), { timeout: 5_000 })
     // Each freshness reaches the windows on their own channel, whichever thread is selected.
