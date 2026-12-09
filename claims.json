@@ -174,19 +174,6 @@
       "expiresAt": "2026-12-10T01:37:18.049Z"
     },
     {
-      "task": "speed-up-nightly-packaging",
-      "session": "animatrix-k-de147c",
-      "machine": "animatrix-k",
-      "branch": "speed-up-nightly-packaging",
-      "paths": [
-        ".github/workflows/package.yml",
-        "scripts/build-net-helper.mjs",
-        "package.json"
-      ],
-      "claimedAt": "2026-12-09T10:57:17.527Z",
-      "expiresAt": "2026-12-09T21:50:58.891Z"
-    },
-    {
       "task": "voice-silent-short-reply-fix",
       "session": "animatrix-k-e1c9fd",
       "machine": "animatrix-k",
