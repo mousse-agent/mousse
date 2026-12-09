@@ -130,19 +130,22 @@ async function main() {
           shown = await execute<string | null>('qa.status()') === status
           if (!shown) await delay(20)
         }
-        // Across the shimmer's first cycle and a half (it starts about half a second in, then takes 1.2 s), at many points of it.
+        // The shimmer held at points across its pass, both ends included.
         const samples: unknown[] = []
-        for (let index = 0; index < 16; index++) { await delay(110); samples.push(await execute('qa.measure()')) }
-        typing[`${kind} at ${px}`] = { shown, samples, notice: await execute('qa.notice()') }
-        // Scrolled sideways as far as it goes, so a picture shows any overflow (the window draws no scrollbars).
+        let shimmers = 0
+        for (let step = 0; step <= 10; step++) {
+          shimmers = await execute<number>(`qa.shimmerAt(${step / 10})`)
+          await execute('qa.frames(1)')
+          samples.push(await execute('qa.measure()'))
+        }
+        typing[`${kind} at ${px}`] = { shown, shimmers, samples, notice: await execute('qa.notice()') }
+        // For a picture: near the end of its pass, its band's box outlined in red, and the transcript scrolled as far
+        // right as it goes, so any overflow shows (the window draws no scrollbars).
         if (process.env.MOUSSE_BOT_CHAT_WIDTH_CAPTURE) {
-          // The shimmer held near the end of its pass, its band outlined in red, the transcript scrolled as far right as it goes.
+          await execute('qa.shimmerAt(0.9)')
           await execute(`(() => {
             const glint = document.querySelector('.bot-typing-glint')
-            for (const animation of glint ? glint.getAnimations() : []) { animation.pause(); animation.currentTime = animation.effect.getTiming().delay + 1100 }
-            for (const animation of glint && glint.firstElementChild ? glint.firstElementChild.getAnimations() : []) { animation.pause(); animation.currentTime = animation.effect.getTiming().delay + 1100 }
-            const lane = document.querySelector('.bot-conversation .chat-transcript')
-            lane.scrollLeft = 1e6
+            document.querySelector('.bot-conversation .chat-transcript').scrollLeft = 1e6
             if (glint) { const box = glint.getBoundingClientRect(); const mark = document.createElement('div'); mark.dataset.mark = ''; mark.style.cssText = 'position:fixed;pointer-events:none;border:2px solid red;z-index:99;left:' + box.left + 'px;top:' + box.top + 'px;width:' + box.width + 'px;height:' + box.height + 'px'; document.body.append(mark) }
           })()`)
           await execute('qa.frames(2)')

@@ -31,7 +31,7 @@ type Evidence = {
   keyboard: Record<string, { focused: boolean; reached: string[]; measured: Record<string, Measured> }>
   roomy: Measured; narrowed: Measured; pageErrors: string[]; rendererErrors: string[]
   appletNarrow: AppletWidth; appletRoomy: AppletWidth; quickReactions: Hits; allReactions: Hits
-  typing: Record<string, { shown: boolean; samples: Measured[]; notice: { text: string; scrollWidth: number; clientWidth: number } | null }>
+  typing: Record<string, { shown: boolean; shimmers: number; samples: Measured[]; notice: { text: string; scrollWidth: number; clientWidth: number } | null }>
 }
 
 it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by pointer or keyboard, open while it narrows), opens the reaction row above the messages below, with applets across the whole reply, and a long typing status inside it', async () => {
@@ -105,11 +105,13 @@ it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by poin
     // A reply with a wide table takes the whole width, so the table shows more columns before it scrolls sideways.
     expect(evidence.appletNarrow.table, `table, narrow: ${all}`).toBeGreaterThanOrEqual(evidence.appletNarrow.tableReply - 1)
 
-    // A long status beside the typing dots (prose, or one long path), narrow and wide, all through the shimmer's cycle.
+    // A long status beside the typing dots (prose, or one long path), narrow and wide, at points across the shimmer's whole pass.
     expect(Object.keys(evidence.typing)).toHaveLength(4)
     // Above it, an answered ask's quiet line that names one long path wraps inside its own pill.
-    for (const [where, { shown, samples, notice }] of Object.entries(evidence.typing)) {
+    for (const [where, { shown, shimmers, samples, notice }] of Object.entries(evidence.typing)) {
       expect(shown, `typing ${where}: ${all}`).toBe(true)
+      // The shimmer runs (its band and the copy in it), so the samples hold it across the whole pass.
+      expect(shimmers, `typing ${where}: ${all}`).toBe(2)
       expect(notice?.text, `notice ${where}: ${all}`).toContain('You let alpha run')
       expect(notice!.scrollWidth, `notice ${where}: ${all}`).toBeLessThanOrEqual(notice!.clientWidth)
       for (const measured of samples) noSidewaysScroll(measured, `typing ${where}`)

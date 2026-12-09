@@ -136,6 +136,20 @@ function render(px: number) {
   },
   /** The answered ask's quiet line, against the transcript's width. */
   notice: () => { const line = document.querySelector<HTMLElement>('.bot-system-line > span'); return line ? { text: line.textContent, width: line.getBoundingClientRect().width, scrollWidth: line.scrollWidth, clientWidth: line.clientWidth } : null },
+  /**
+   * The status's shimmer held `fraction` of the way through its pass (0: one width left of the words, 1: one width
+   * right), its band and the copy in it together. Returns how many shimmer animations there are: 2 while it runs.
+   */
+  shimmerAt: (fraction: number) => {
+    const glint = document.querySelector<HTMLElement>('.bot-typing-glint')
+    const animations = glint ? [...glint.getAnimations(), ...(glint.firstElementChild?.getAnimations() ?? [])] : []
+    for (const animation of animations) {
+      const timing = animation.effect!.getComputedTiming()
+      animation.pause()
+      animation.currentTime = Number(timing.delay ?? 0) + fraction * Number(timing.duration)
+    }
+    return animations.length
+  },
   /** The status's words as shown, once they are in. */
   status: () => document.querySelector('.bot-typing-status')?.firstChild?.textContent ?? null,
   errors: () => errors,
