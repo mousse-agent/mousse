@@ -12,6 +12,7 @@
     "tests/chatService.test.ts",
     "tests/conversationForkRetirement.test.ts",
     "tests/darwinOwnedProcess.test.ts",
+    "tests/extensions/endToEndExtensionFlow.test.ts",
     "tests/gitBaseTemplate.test.ts",
     "tests/gitDaemonMethods.test.ts",
     "tests/gitFoundationIntegration.test.ts",
