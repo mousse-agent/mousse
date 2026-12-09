@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -112,7 +112,8 @@ describe('owner update command', () => {
   describe.skipIf(process.platform === 'win32')('npm of the global prefix the CLI is installed under (fnm, nvm, Homebrew Node)', () => {
     /** A global prefix with its own `bin/node` (a launcher of this Node) and npm, and Codex's nested vendor binary. */
     function prefixWithNpm(withNode = true) {
-      const prefix = mkdtempSync(join(tmpdir(), 'mousse-npm-prefix-'))
+      // Real path: a linked binary is read through its link (macOS's /var is /private/var).
+      const prefix = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-npm-prefix-')))
       dirs.push(prefix)
       mkdirSync(join(prefix, 'bin'))
       const node = join(prefix, 'bin', 'node')

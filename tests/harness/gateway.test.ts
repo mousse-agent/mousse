@@ -852,21 +852,24 @@ describe('harness gateway: update available', () => {
     const captured = new Promise<void>((resolve) => { release = resolve })
     const base = adapterDriver(fake('claude'), { runtime: { managed: () => ({ path: process.execPath, version: existsSync(marker) ? '2.2.0' : '2.1.0' }), auth: async () => ({ state: 'signed_in' }) } })
     const driver: HarnessDriver = { ...base, latestVersion: { kind: 'npm', package: '@anthropic-ai/claude-code' }, updateCommand: () => 'npm install -g @anthropic-ai/claude-code@latest' }
+    let harness: ReturnType<typeof testHarness> | undefined
     try {
-      const harness = testHarness({
+      harness = testHarness({
         drivers: [adapterDriver(pi()), driver, adapterDriver(fake('codex')), adapterDriver(fake('antigravity'))],
         instances: instances(),
         profileHome: dir,
         latest,
-        // The reading arrives after the entries were made.
+        // The reading arrives only once the test lets it.
         shellPath: async () => {
           await captured
           return { entries: [shellBin], source: 'login_shell' }
         }
       })
+      // The entry exists first, with no PATH reading yet; then the reading arrives.
+      harness.findBinaryFor('claude')
+      release()
       const events: HarnessGatewayEvent[] = []
       harness.instances.subscribe((event) => events.push(event))
-      setTimeout(release, 50)
       expect((await harness.instances.snapshots(device)).find((entry) => entry.instanceId === 'claude')?.update?.kind).toBe('advisory')
       const started = await harness.instances.update('claude')
       const ended = () => events.find((event) => event.type === 'operation' && event.data.operationId === started.operationId && (event.data.phase === 'completed' || event.data.phase === 'failed'))
@@ -874,9 +877,10 @@ describe('harness gateway: update available', () => {
       const event = ended()
       expect(event?.type === 'operation' && event.data.phase === 'failed' ? event.data.error.message : 'completed').toBe('completed')
       expect(readFileSync(marker, 'utf8')).toBe('install -g @anthropic-ai/claude-code@latest')
-      harness.stop()
     } finally {
-      process.env.PATH = inherited
+      harness?.stop()
+      if (inherited === undefined) delete process.env.PATH
+      else process.env.PATH = inherited
     }
   })
 
