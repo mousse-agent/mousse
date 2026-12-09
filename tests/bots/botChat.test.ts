@@ -359,6 +359,29 @@ describe('bots.chat.send answers once the message is saved', () => {
     await finish(f, running.payload, 'completed', { text: 'Done.' })
   })
 
+  it('a spoken message a running typed turn never read goes on as a continuation that asks for a reply read aloud; a typed one does not', async () => {
+    const run = async (id: string, extra: string, spoken?: true) => {
+      const first = await f.bots.service.chatAccept({ botId, text: 'First', clientRequestId: `${id}-1` })
+      await flush()
+      const activationId = first.message.activationId!
+      const running = await start(f, activationId)
+      running.prepared.steer!.attached()
+      await f.bots.service.chatAccept({ botId, text: extra, clientRequestId: `${id}-2`, ...(spoken ? { spoken } : {}) })
+      // Taken, then the reply ends before the model reads it.
+      expect(running.prepared.steer!.take()?.text).toContain(extra)
+      await finish(f, running.payload, 'completed', { text: 'Done.' })
+      expect(f.store.dispatch(activationId, 2)?.prompt.text).toContain(extra)
+      const next = await start(f, activationId, 2)
+      await finish(f, next.payload, 'completed', { text: 'Done.' })
+      return next.prepared
+    }
+    const spoken = await run('s', 'Spoken extra', true)
+    expect(spoken.preamble).toContain(SPOKEN_REPLY_PREAMBLE)
+    expect(spoken.prompt).not.toContain(SPOKEN_REPLY_PREAMBLE)
+    const typed = await run('t', 'Typed extra')
+    expect(typed.preamble ?? '').not.toContain(SPOKEN_REPLY_PREAMBLE)
+  })
+
   it('a start that fails after the answer says so in the chat; the message is kept', async () => {
     f.bots.startQueuedChat = async () => { throw new Error('the provider would not start') }
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Hello', clientRequestId: 'a1' })

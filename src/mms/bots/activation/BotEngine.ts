@@ -1145,6 +1145,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly spokenNoteMessages = new Set<string>()
   /** Chat activations whose start took a voice chat's message that joined before it started. */
   private readonly spokenStarts = new Set<string>()
+  /** Continuations of a chat turn (`<activation>:d<n>`) that carry a voice chat's message the turn never read. */
+  private readonly spokenDispatches = new Set<string>()
   /**
    * Per notice turn, the queued notices offered to it at its next step (`steerNext`) and not yet confirmed read or handed
    * back: no other turn takes them meanwhile (`noticesTaken`). Once read they are its merged notices (`addMergedNotices`);
@@ -4123,7 +4125,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A chat turn that only reads the owner's threads (no typed message of theirs started it) is told so, and why, in
     // its preamble: the system text stays the same on every turn, so a runtime keeps its thread and cache.
     const readOnlyThreads = row.lane === 'chat' && compiled.permissions.threads !== undefined && !this.threadsActFor(row) ? BOT_THREADS_READ_ONLY_TURN_NOTE : undefined
-    const spoken = dispatch.kind === 'start' && row.lane === 'chat' && ((row.trigger.kind === 'manual' && row.trigger.spoken) || this.spokenStarts.has(row.id))
+    const spoken = row.lane === 'chat' && (dispatch.kind === 'start'
+      ? (row.trigger.kind === 'manual' && row.trigger.spoken) || this.spokenStarts.has(row.id)
+      : this.spokenDispatches.has(`${row.id}:d${dispatch.n}`))
     // A later turn of a running chat epoch is not sent the list of Mousse tools again when its conversation holds it.
     const epochTools = epoch ? this.host.context?.epochTools?.(row.botId, epoch.id) : undefined
     const usableToolsHeld = epochTools ? (names: readonly string[]): boolean => {
@@ -8499,6 +8503,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // A run takes what the owner added since its last dispatch with whatever continues it.
       const notes = input.usageRetry ? undefined : this.workNotes(current, input.restart === true, durableWork)
       if (notes && !readAtStart) this.store.applyWorkNotes(notes.ids)
+      // A voice chat's message the turn never read goes on in this continuation, which asks for its reply read aloud; a
+      // usage retry repeats the previous dispatch, and with it whether that one did.
+      if (row.lane === 'chat' && (notes?.spoken || (input.usageRetry && previous && this.spokenDispatches.has(`${row.id}:d${previous.n}`)))) remember(this.spokenDispatches, `${row.id}:d${n}`)
       // A chat turn that asked a question and then for a permission: its question was never shown, so it asks again now.
       const again = answers.length && current.lane === 'chat' && !input.usageRetry ? this.store.questionsToAskAgain(row.id) : []
       if (again.length) this.store.markQuestionsRead(again.map((question) => question.id))
