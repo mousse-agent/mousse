@@ -383,7 +383,8 @@ export interface SynthesizeOptions {
   /** Speaking pace, applied by the model. */
   speed: number
   /**
-   * Receives each segment's speech, trimmed of the model's padding, in order. The next segment is
+   * Receives each segment's speech, trimmed of the model's padding, in order. Every clip but the
+   * last ends with the pause `gapAfter` gives its segment, so clips can play back to back. The next segment is
    * handed over only after this returns, and voicing runs only a few segments ahead of what was
    * handed over, so a slow receiver does not pile up audio.
    */
@@ -471,7 +472,11 @@ export function synthesizeWithLocalModel(
         while (!settled && nextEmit < segments.length && results[nextEmit]) {
           const clip = results[nextEmit]!
           results[nextEmit] = undefined
-          if (clip.samples.length > 0) await onClip(clip.samples, clip.sampleRate, segments[nextEmit])
+          if (clip.samples.length > 0) {
+            // The receiver plays clips back to back, so the pause trimming removed is put back here.
+            const last = nextEmit === segments.length - 1
+            await onClip(last ? clip.samples : withTrailingGap(clip.samples, clip.sampleRate, gapAfter(segments[nextEmit])), clip.sampleRate, segments[nextEmit])
+          }
           // Counted done only now, so voicing stays within the lookahead of what was handed over.
           nextEmit++
           if (signal.aborted || settled) return
@@ -665,4 +670,13 @@ function playLocalClip(
     signal.addEventListener('abort', abort, { once: true })
     onStart()
   })
+}
+
+/** `samples` followed by `seconds` of silence. */
+function withTrailingGap(samples: Float32Array, sampleRate: number, seconds: number): Float32Array {
+  const pad = Math.round(seconds * sampleRate)
+  if (pad <= 0) return samples
+  const out = new Float32Array(samples.length + pad)
+  out.set(samples)
+  return out
 }

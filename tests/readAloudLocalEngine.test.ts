@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SpeakOptions } from '../src/renderer/readAloud/playback'
 import type { LocalTtsModelId, NativeSpeechResult } from '../src/shared/readAloud'
 import { PauseGate } from '../src/renderer/readAloud/playback'
-import { CLIP_GAP_SECONDS, COMMA_GAP_SECONDS } from '../src/renderer/readAloud/localPlayback'
+import { CLIP_GAP_SECONDS, COMMA_GAP_SECONDS, PARAGRAPH_GAP_SECONDS } from '../src/renderer/readAloud/localPlayback'
 import { splitSpeechSegments } from '../src/renderer/readAloud/speechText'
 
 vi.mock('../src/renderer/speech/audioLevels', () => ({
@@ -620,6 +620,17 @@ describe('local read aloud when a read is cut short', () => {
 describe('local synthesis for a phone', () => {
   const synthesize = (text: string, onClip: (samples: Float32Array, rate: number) => void | Promise<void>, controller = new AbortController()) =>
     engine.synthesizeWithLocalModel('kokoro-82m', text, { signal: controller.signal, voice: undefined, speed: 1, onClip })
+
+  it('ends every clip but the last with the pause after its segment, so a paragraph break is heard', async () => {
+    const clips: Float32Array[] = []
+    const done = synthesize('Done.\n\nNext step.', (samples) => { clips.push(samples) })
+    await answerAll()
+    await done
+    expect(clips).toHaveLength(2)
+    const rate = 24000
+    expect(clips[0].length - clips[1].length).toBe(Math.round(PARAGRAPH_GAP_SECONDS * rate))
+    expect(clips[0].subarray(clips[1].length).every((value) => value === 0)).toBe(true)
+  })
 
   it('hands over the next clip only after the receiver finished the one before', async () => {
     expect(splitSpeechSegments(LONG)).toHaveLength(2)

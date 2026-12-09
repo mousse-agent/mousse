@@ -38,7 +38,8 @@ export function gapAfter(segment: GapSource): number {
   if (segment.endsParagraph && !segment.endsMidSentence) return PARAGRAPH_GAP_SECONDS
   const end = segment.text?.trim().replace(/["'’”)\]]+$/, '').at(-1)
   if (end === undefined) return segment.endsMidSentence ? CUT_GAP_SECONDS : CLIP_GAP_SECONDS
-  if (/[.!?…]/.test(end)) return CLIP_GAP_SECONDS
+  // A cut after "Dr." or "e.g." ends on a period that does not end the sentence.
+  if (/[.!?…]/.test(end)) return segment.endsMidSentence ? CUT_GAP_SECONDS : CLIP_GAP_SECONDS
   if (/[:;—–-]/.test(end)) return CLAUSE_GAP_SECONDS
   if (end === ',') return COMMA_GAP_SECONDS
   return segment.endsMidSentence ? CUT_GAP_SECONDS : CLIP_GAP_SECONDS

@@ -86,6 +86,9 @@ describe('gapAfter', () => {
     ['an em dash', { text: 'It loads —', endsMidSentence: true }, CLAUSE_GAP_SECONDS],
     ['a comma', { text: 'When it is ready,', endsMidSentence: true }, COMMA_GAP_SECONDS],
     ['a cut between words', { text: 'When it is', endsMidSentence: true }, CUT_GAP_SECONDS],
+    ['a cut after an abbreviation', { text: 'Yesterday I called medical specialist Dr.', endsMidSentence: true }, CUT_GAP_SECONDS],
+    ['a comma in closing quotes', { text: 'He said "wait,"', endsMidSentence: true }, COMMA_GAP_SECONDS],
+    ['a colon in a closing bracket', { text: 'It says (see below:)', endsMidSentence: true }, CLAUSE_GAP_SECONDS],
     ['a cut without text', { endsMidSentence: true }, CUT_GAP_SECONDS],
     ['a sentence without text', { endsMidSentence: false }, CLIP_GAP_SECONDS]
   ])('after %s', (_name, segment, gap) => {
@@ -93,6 +96,7 @@ describe('gapAfter', () => {
   })
 
   it('orders the pauses paragraph > sentence > colon > comma > word cut', () => {
+    expect([PARAGRAPH_GAP_SECONDS, CLIP_GAP_SECONDS, CLAUSE_GAP_SECONDS, COMMA_GAP_SECONDS, CUT_GAP_SECONDS]).toEqual([0.5, 0.25, 0.15, 0.05, 0])
     expect(PARAGRAPH_GAP_SECONDS).toBeGreaterThan(CLIP_GAP_SECONDS)
     expect(CLIP_GAP_SECONDS).toBeGreaterThan(CLAUSE_GAP_SECONDS)
     expect(CLAUSE_GAP_SECONDS).toBeGreaterThan(COMMA_GAP_SECONDS)
@@ -182,6 +186,18 @@ describe('splitSpeechSegments', () => {
       'Hi there. This is short. And so on.',
       'But this last one is too long for the first.'
     ])
+  })
+
+  it('keeps a long fourth sentence whole once the larger ramp allows it', () => {
+    const sentences = [
+      'Sure, this opening sentence runs to about sixty-four characters.',
+      'The second sentence fills the next segment with plenty of ordinary words to reach ninety.',
+      'The third sentence is longer again, since the segment after that one may hold about one hundred and forty characters in total here.',
+      'The fourth sentence is long on purpose, so that it only fits once the segments have grown past the size they had when they started from one hundred characters, which cut sentences like this one in two parts.'
+    ]
+    // With a base of 100 the fourth segment held only 195 characters, so this 207-character sentence was cut.
+    expect(sentences[3].length).toBeGreaterThan(195)
+    expect(texts(splitSpeechSegments(sentences.join(' ')))).toEqual(sentences)
   })
 
   it('starts short and grows to the largest segment', () => {
