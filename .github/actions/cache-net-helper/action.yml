@@ -1,0 +1,23 @@
+name: Cache the nightly network helper
+description: Reuse the raw helper for this engine commit and native runner image
+runs:
+  using: composite
+  steps:
+    - id: toolchain
+      shell: bash
+      run: |
+        [[ -n "$ImageOS" && -n "$ImageVersion" ]] || exit 0
+        target=$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')
+        test -n "$target"
+        echo "id=$ImageOS-$ImageVersion-$target-$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+    - id: cache
+      if: steps.toolchain.outputs.id != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: native/net-helper/target/nightly-cache
+        key: net-helper-${{ steps.toolchain.outputs.id }}-${{ hashFiles('native/net-helper/ENGINE_COMMIT', 'scripts/build-net-helper.mjs', 'scripts/net-helper-build.mjs', '.github/actions/cache-net-helper/action.yml', '.github/workflows/package.yml') }}
+    - shell: bash
+      if: steps.toolchain.outputs.id != ''
+      env:
+        MODE: ${{ steps.cache.outputs.cache-hit == 'true' && 'restore' || 'save' }}
+      run: echo "MOUSSE_NIGHTLY_HELPER_CACHE=$MODE" >> "$GITHUB_ENV"
