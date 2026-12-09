@@ -3670,8 +3670,16 @@ export class MmsProfileServices {
       // The owner's rules again at the last moment: a disconnect, mute, disable or new generation sends nothing.
       assertDispatchActive: () => {
         dispatch.assertActive()
-        if (owner.ownerKind === 'bot' && this.personalBots?.extensionToolLevel(owner.ownerId, dispatch.extensionId, dispatch.serverId, dispatch.toolName) !== 'allowed') {
-          throw new ExtensionPanelError('forbidden', `This bot may not use ${dispatch.toolName} now.`)
+        if (owner.ownerKind === 'bot') {
+          if (this.personalBots?.extensionToolLevel(owner.ownerId, dispatch.extensionId, dispatch.serverId, dispatch.toolName) !== 'allowed') {
+            throw new ExtensionPanelError('forbidden', `This bot may not use ${dispatch.toolName} now.`)
+          }
+        } else if (!tool.readOnly) {
+          // R3: recheck thread permission mode after awaited tool lookup so leaving Full access mid-wait sends nothing.
+          const currentMode = this.orchestrator?.threadPermissionMode(owner.ownerId)
+          if (!currentMode || !permissionModeAllows(currentMode, 'tool')) {
+            throw new ExtensionPanelError('approval_required', `${dispatch.toolName} changes things, and this thread asks before tools run. Run it from the chat instead.`)
+          }
         }
       }
     }
