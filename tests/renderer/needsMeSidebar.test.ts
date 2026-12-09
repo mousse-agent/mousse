@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ThreadsSidebar } from '../../src/renderer/components/ThreadsSidebar'
 import { TitleBar } from '../../src/renderer/components/TitleBar'
-import { needsMeThreads, supervisedWaits } from '../../src/renderer/lib/needsMe'
+import { needsMeThreads, openQuestionThreads, supervisedWaits } from '../../src/renderer/lib/needsMe'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { Project, Thread, ThreadActivitySnapshot } from '../../src/shared/types'
 
@@ -72,6 +72,26 @@ describe('needsMeThreads', () => {
     expect(needsMeThreads(threads, waiting, new Set(), false, supervised).map((entry) => entry.id)).toEqual(['b'])
     const withChild = [...threads, thread('child', 'Reviewer', { projectId: 'p1', lineage: { parentThreadId: 'a', rootThreadId: 'a', relationship: 'subagent' } })]
     expect(needsMeThreads(withChild, { ...waiting, child: 'awaiting_input' }, new Set(), false, supervised).map((entry) => entry.id)).toEqual(['b', 'a'])
+  })
+})
+
+describe('a question the agent asked without waiting', () => {
+  const ask = (threadId: string, over: { wait?: false; supervised?: true } = {}) => ({ requestId: `${threadId}-q`, threadId, questions: [], ...over })
+  const withChild = [...threads, thread('child', 'Child', { lineage: { parentThreadId: 'c', rootThreadId: 'c', relationship: 'subagent' } })]
+  const working: ThreadActivitySnapshot = { a: 'processing', b: 'completed', c: 'processing', child: 'processing' }
+  it.each([
+    ['its own, while its turn runs', [ask('a', { wait: false })], ['a']],
+    ['its own, after its turn ended', [ask('b', { wait: false })], ['b']],
+    ['a subagent\'s below it', [ask('child', { wait: false })], ['c']],
+    ['one its bot answers', [ask('a', { wait: false, supervised: true })], []]
+  ])('lists the thread in Needs me: %s', (_case, pending, listed) => {
+    const open = openQuestionThreads(pending)
+    expect(needsMeThreads(withChild, working, new Set(), false, new Set(), open).map((entry) => entry.id)).toEqual(listed)
+  })
+
+  it('counts when the thread\'s own wait is one its bot answers', () => {
+    const pending = [ask('a', { supervised: true }), { ...ask('a', { wait: false }), requestId: 'a-open' }]
+    expect(needsMeThreads(threads, { a: 'awaiting_input' }, new Set(), false, supervisedWaits(pending), openQuestionThreads(pending)).map((entry) => entry.id)).toEqual(['a'])
   })
 })
 

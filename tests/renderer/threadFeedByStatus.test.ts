@@ -30,12 +30,20 @@ const thread = (id: string, name: string, over: Partial<Thread> = {}): Thread =>
 
 /** The questions waiting threads ask, as the bridge reports them; `supervised` ones the starting bot answers. */
 let pendingQuestions: unknown[] = []
+/** Who hears that a question was asked or settled on any thread (`onOpenQuestionsChanged`). */
+const openQuestionListeners = new Set<(payload: { threadId?: string }) => void>()
 
 function preload(): unknown {
   const call = (name: string) => (name.startsWith('on') ? () => () => {} : async () => undefined)
   const group = () => new Proxy({}, { get: (_target, key: string) => call(key) })
   return new Proxy({
-    orchestrator: new Proxy({ pendingQuestions: async () => pendingQuestions }, { get: (target, key: string) => (target as Record<string, unknown>)[key] ?? call(key) }),
+    orchestrator: new Proxy({
+      pendingQuestions: async () => pendingQuestions,
+      onOpenQuestionsChanged: (listener: (payload: { threadId?: string }) => void) => {
+        openQuestionListeners.add(listener)
+        return () => openQuestionListeners.delete(listener)
+      }
+    }, { get: (target, key: string) => (target as Record<string, unknown>)[key] ?? call(key) }),
     git: new Proxy({ heads: async () => ({ threads: {}, projects: {} }) }, { get: (target, key: string) => (target as Record<string, unknown>)[key] ?? call(key) }) } as Record<string, unknown>, {
     get: (target, key: string) => target[key] ?? group()
   })
@@ -57,6 +65,7 @@ beforeEach(() => {
 
 afterEach(() => {
   pendingQuestions = []
+  openQuestionListeners.clear()
   act(() => root.unmount())
   host.remove()
   document.body.innerHTML = ''
@@ -156,6 +165,72 @@ describe('Group by status', () => {
     expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(['Ask'])
     expect(titles(feedList())).toEqual(['Fix', 'Docs'])
     expect(workingToggle().textContent).toBe('Working · 3')
+  })
+
+  it('lists a thread whose agent asked without waiting in Needs me, out of Working, until the question is answered', async () => {
+    // Build's agent asked and carries on: its activity stays working (the service keeps it so).
+    pendingQuestions = [{ requestId: 'q1', threadId: 'build', questions: [], wait: false }]
+    await show({ byStatus: true })
+    const needsMe = () => host.querySelector('.threads-sidebar-needs-me')
+    expect(titles(needsMe())).toEqual(expect.arrayContaining(['Build', 'Ask']))
+    expect(workingToggle().textContent).toBe('Working · 2')
+    // Its row says why it is there, as Needs me rows do.
+    expect(needsMe()!.querySelector('button[data-thread-id="build"]')?.textContent).toContain('Input')
+
+    // Answered: the service clears it, and the thread goes back to Working.
+    pendingQuestions = []
+    await act(async () => {
+      for (const listener of openQuestionListeners) listener({ threadId: 'build' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(titles(needsMe())).toEqual(['Ask'])
+    expect(workingToggle().textContent).toBe('Working · 3')
+  })
+
+  it('puts the open thread back in Working once its question asked without waiting is answered, while it still works', async () => {
+    await show({ byStatus: true })
+    act(() => useAppStore.setState({ activeThreadId: 'build' }))
+    expect(workingToggle().textContent).toBe('Working · 3')
+    const changed = () => act(async () => {
+      for (const listener of openQuestionListeners) listener({ threadId: 'build' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    pendingQuestions = [{ requestId: 'q1', threadId: 'build', questions: [], wait: false }]
+    await changed()
+    expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toContain('Build')
+    expect(workingToggle().textContent).toBe('Working · 2')
+    pendingQuestions = []
+    await changed()
+    expect(titles(feedList())).toEqual(['Fix', 'Docs'])
+    expect(workingToggle().textContent).toBe('Working · 3')
+  })
+
+  it('tries a failed read of the open questions again, so the thread still reaches Needs me', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const orchestrator = (window as unknown as { mousse: { orchestrator: Record<string, unknown> } }).mousse.orchestrator
+      let failing = true
+      orchestrator.pendingQuestions = async () => {
+        if (failing) throw new Error('read interrupted')
+        return [{ requestId: 'q1', threadId: 'build', questions: [], wait: false }]
+      }
+      await show({ byStatus: true })
+      expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(['Ask'])
+      failing = false
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toContain('Build')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('lists a parent in Needs me while a subagent\'s question asked without waiting is open', async () => {
+    pendingQuestions = [{ requestId: 'q1', threadId: 'reviewer', questions: [], wait: false }]
+    await show({ byStatus: true })
+    expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(expect.arrayContaining(['Review', 'Ask']))
+    expect(workingToggle().textContent).toBe('Working · 2')
   })
 
   it('keeps a thread being renamed where it is, with the typed name, when its work ends', async () => {

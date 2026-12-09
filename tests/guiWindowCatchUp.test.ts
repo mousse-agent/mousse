@@ -359,7 +359,17 @@ describe('a window that missed the end of a turn', () => {
     expect(ofChannel('threads:updated').at(-1)).toEqual(lists.threads)
     expect(ofChannel('bots:changed').at(-1)).toEqual({ reread: true })
     expect(ofChannel('chats:changed')).toHaveLength(1)
+    // A question asked or answered meanwhile, on any thread: the sidebar reads the open ones again.
+    expect(ofChannel('orchestrator:openQuestionsChanged')).toEqual([{}])
     expect(logLines.find((line) => line.event === 'catch-up')?.fields.changed).toEqual(expect.arrayContaining(['lists']))
+  })
+
+  it('a reopened window reads its open questions again though its thread statuses could not be read', async () => {
+    startTurn()
+    guiMms.activityForSender.mockRejectedValueOnce(new Error('Status read interrupted'))
+    for (const listener of listeners.get('window-session-reopened') ?? []) listener({ senderId: WINDOW })
+    await vi.waitFor(() => expect(logLines.find((line) => line.event === 'catch-up.failed')).toBeDefined())
+    expect(ofChannel('orchestrator:openQuestionsChanged')).toEqual([{}])
   })
 
   it('a catch-up asked while the window\'s connection is down waits for its reopening and never opens it itself', async () => {
