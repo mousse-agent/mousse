@@ -438,6 +438,18 @@ export function ChatComposer({
     seenReplyFocusRef.current = replyFocusKey
     composerInputRef.current?.focus()
   }, [replyFocusKey])
+  // A box disabled while it had focus (a new thread's first send prepares its workspace) gets focus back once enabled,
+  // unless focus has gone somewhere else meanwhile.
+  const focusedWhenDisabledRef = useRef(false)
+  useLayoutEffect(() => {
+    const node = composerInputRef.current
+    if (disabled) return
+    if (focusedWhenDisabledRef.current && node && document.activeElement === document.body) node.focus()
+    focusedWhenDisabledRef.current = false
+  }, [disabled])
+  if (disabled && !focusedWhenDisabledRef.current && composerInputRef.current && document.activeElement === composerInputRef.current) {
+    focusedWhenDisabledRef.current = true
+  }
   const backdropRef = useRef<HTMLDivElement>(null)
   const resizeDraft = useCallback(() => {
     const inputElement = composerInputRef.current
