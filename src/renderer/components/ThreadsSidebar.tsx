@@ -1158,7 +1158,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       const attention = threadAttention(shown)
       const needsInput = attention === 'needs-me' || Boolean(thread.archiveKept)
       const held = thread.id === heldRenameId || (thread.id === heldOpenId && !needsInput)
-      const atWork = held ? lastWorkingIds.current.has(thread.id) : attention === 'working'
+      const atWork = held ? lastWorkingIds.current.has(thread.id) : !needsInput && attention === 'working'
       ;(atWork ? working : idle).push(thread)
     }
     return { feedRows: withUnsentChats(idle, unsentChats), workingRows: working }

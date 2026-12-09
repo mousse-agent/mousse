@@ -411,6 +411,21 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     expect(w.d.orch.getTurnState(w.thread.id)).toMatchObject({ phase: 'streaming', turnId: w.runId })
   })
 
+  it('rebinds awaiting_input to a newer turn started while a pending question is open, and restores that turn on answer', async () => {
+    const w = await running()
+    const waiter = w.d.questions.requestAnswers([{ id: 'q1', prompt: 'Pick one', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }], w.thread.id).catch(() => undefined)
+    // Simulate a question that opened before the live turn id was bound.
+    w.d.orch.setAwaitingInput(w.thread.id)
+    ;(w.d.orch as unknown as { setTurnPhase: (threadId: string, phase: string, patch?: Record<string, unknown>) => void })
+      .setTurnPhase(w.thread.id, 'tool_running', { turnId: 'run:newer' })
+    expect(w.d.orch.getTurnState(w.thread.id)).toMatchObject({ phase: 'awaiting_input', turnId: 'run:newer' })
+    w.d.orch.inputAnswered(w.thread.id)
+    expect(w.d.orch.getTurnState(w.thread.id)).toMatchObject({ phase: 'tool_running', turnId: 'run:newer' })
+    const requestId = w.d.questions.listPendingForThread(w.thread.id)[0]!.requestId
+    w.d.questions.settle(requestId, { q1: 'a' }, { kind: 'user' })
+    await waiter
+  })
+
   it('a person\'s steer with no queue item (a device with a permission limit) is saved as a queue row bound to the run, and goes in at once', async () => {
     const w = await running()
     w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
