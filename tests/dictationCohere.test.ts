@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { CohereAsrSttModel } from '../src/shared/dictation'
 import {
   cohereFeatures,
+  cohereRepetitionCut,
   detokenizeCohere,
   greedyCohereDecode,
   parseCohereFrontend,
@@ -117,6 +118,78 @@ describe('greedyCohereDecode', () => {
     const ids = await greedyCohereDecode({ prompt: [1, 2], eosTokenId: 3, maxTokens: 5, step: async () => Float32Array.from([0, 0, 0, 0, 1]) })
     expect(ids).toEqual([4, 4, 4])
   })
+
+  it('stops as soon as a loop forms instead of running to the token limit, and cuts the loop', async () => {
+    // Says 7 8, then loops on 9 10 11 forever.
+    const script = [7, 8, ...Array.from({ length: 600 }, (_, index) => [9, 10, 11][index % 3])]
+    let generatedSteps = 0
+    const ids = await greedyCohereDecode({
+      prompt: [1, 2],
+      eosTokenId: 3,
+      maxTokens: 512,
+      step: async () => {
+        const scores = new Float32Array(12)
+        // The step for the last prompt token scores the first generated one.
+        scores[script[Math.max(generatedSteps - 1, 0)]] = 1
+        generatedSteps += 1
+        return scores
+      }
+    })
+    expect(ids).toEqual([7, 8, 9, 10, 11])
+    // Six copies of the cycle after the prefix, not 510 tokens.
+    expect(generatedSteps).toBeLessThan(25)
+  })
+})
+
+describe('greedyCohereDecode with emphatic speech', () => {
+  it('keeps "I know I know I know I know, wait." whole', async () => {
+    const script = [50, 51, 50, 51, 50, 51, 50, 51, 52, 53, 54, 3]
+    let steps = 0
+    const ids = await greedyCohereDecode({
+      prompt: [1, 2],
+      eosTokenId: 3,
+      maxTokens: 512,
+      step: async () => {
+        const scores = new Float32Array(60)
+        scores[script[Math.max(steps - 1, 0)]] = 1
+        steps += 1
+        return scores
+      }
+    })
+    expect(ids).toEqual(script.slice(0, -1))
+  })
+})
+
+describe('cohereRepetitionCut', () => {
+  const loop = (prefix: number[], cycle: number[], copies: number) => [...prefix, ...Array.from({ length: copies }, () => cycle).flat()]
+
+  it.each([
+    ['one token 8 times', loop([1, 2], [5], 8), 3],
+    ['one token many times', loop([1], [5], 40), 2],
+    ['two tokens 6 times', loop([1, 2, 3], [5, 6], 6), 5],
+    ['two tokens 6 times with no prefix', loop([], [5, 6], 6), 2],
+    ['two tokens 9 times with no prefix', loop([], [5, 6], 9), 2],
+    ['three tokens 6 times', loop([1], [5, 6, 7], 6), 4],
+    ['twelve tokens 6 times', loop([9], [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31], 6), 13],
+    ['a loop that starts mid-cycle', [1, 6, ...loop([], [5, 6], 6)], 3]
+  ])('cuts %s down to the prefix and one copy', (_name, tokens, keep) => {
+    expect(cohereRepetitionCut(tokens)).toBe(keep)
+  })
+
+  it.each([
+    ['"very very good"', [1, 40, 40, 41]],
+    ['"no no"', [1, 42, 42]],
+    ['"that that"', [43, 43, 44]],
+    ['"ha ha ha ha ha ha ha" (one token 7 times)', loop([1], [45], 7)],
+    ['"no no no" as a two-token cycle 3 times', loop([1], [42, 46], 3)],
+    ['"I know I know I know I know, wait."', [...loop([], [50, 51], 4), 52, 53, 54]],
+    ['"I know I know I know I know" before the comma', loop([], [50, 51], 4)],
+    ['a three-token phrase 5 times', loop([1], [5, 6, 7], 5)],
+    ['an ending that repeats once', [1, 2, 3, 4, 1, 2, 3, 4]],
+    ['no tokens', []]
+  ])('keeps %s', (_name, tokens) => {
+    expect(cohereRepetitionCut(tokens)).toBeNull()
+  })
 })
 
 /** The parts of onnxruntime-web the recognizer uses: tensors that keep what they were given. */
@@ -133,6 +206,28 @@ type Feeds = Record<string, FakeTensor>
 const session = (inputNames: string[], run: (feeds: Feeds) => Record<string, unknown>) => ({ inputNames, run: async (feeds: Feeds) => run(feeds) })
 
 describe('recognizeCohere', () => {
+  it('feeds the decoder the prompt for the language and style asked for', async () => {
+    const model = { label: 'Test', featureSize: SPECTRUM_BINS, prompt: [13764, 7, 4, 5, 222, 21], eosTokenId: 3, maxTokens: 20, decoderHeads: 2, headSize: 4 } as unknown as CohereAsrSttModel
+    const fed: number[] = []
+    const logits = new Float32Array(8)
+    logits[3] = 1
+    const recognizer = {
+      model,
+      ort: fakeOrt,
+      frontend: parseCohereFrontend(identityFrontend(), SPECTRUM_BINS),
+      tokenizer: parseCohereTokenizer(JSON.stringify({ model: { vocab: {} } })),
+      encoder: session([], () => ({ last_hidden_state: new FakeTensor('float32', [], [1, 13, 8]), 'output.attention_mask': new FakeTensor('int32', [], [1, 13]) })),
+      cacheInit: session([], () => ({})),
+      decoder: session(['decoder_input_ids', 'encoder_outputs.attention_mask'], (feeds) => {
+        fed.push(Number((feeds.decoder_input_ids.data as BigInt64Array)[0]))
+        return { logits: new FakeTensor('float32', logits, [1, 1, 8]) }
+      })
+    } as unknown as CohereRecognizer
+
+    expect(await recognizeCohere(recognizer, tone(500, 0.1), { language: 'de', style: 'verbatim' })).toBe('')
+    expect(fed).toEqual([13764, 7, 4, 5, 221, 76])
+  })
+
   it('feeds the cross-attention cache from cache_init and carries each step’s self-attention cache to the next', async () => {
     const model = { label: 'Test', featureSize: SPECTRUM_BINS, prompt: [100, 101], eosTokenId: 3, maxTokens: 20, decoderHeads: 2, headSize: 4 } as unknown as CohereAsrSttModel
     const hidden = new FakeTensor('float32', [], [1, 13, 8])
