@@ -71,7 +71,7 @@ import { LoopbackBrowserProxy, type BrowserProxyAccess } from './browserProxy'
 import type { LoopbackClientTunnel, LoopbackTarget } from './loopback'
 import type { EngineConnection, EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
-import { EngineHelper } from './helper/connections'
+import { EngineHelper, deviceRoute } from './helper/connections'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
 import {
@@ -1954,9 +1954,9 @@ export class NetEngineService implements EngineDirectoryPort {
         const inDown = held(`${node} in`, paired && !serving) >= stuckMs
         const unreachable = outDown && serving ? 'out' : inDown && online ? 'in' : undefined
         // The class of the route its connection came up on (§7 `conn.up.route`), this computer's dial first; a
-        // relay connection names its relay.
+        // relay connection names its relay, a Direct QUIC path reads as QUIC.
         const connectedOn = started.sessions.route(node)
-        const route = connectedOn?.kind === 'relay' ? 'relay' : (connectedOn?.class as NetEngineDevice['route'])
+        const route = deviceRoute(connectedOn)
         const via = connectedOn?.kind === 'relay' && connectedOn.destination ? relayText(connectedOn.destination) : undefined
         const relay = this.relayView
           ? deviceRelay(this.relayView, row.endpoint, now, this.dismissed(), engineLimits().relayOffersShown)

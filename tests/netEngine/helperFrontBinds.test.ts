@@ -1,8 +1,9 @@
 /**
  * The real helper as the service runs it (`serve --app --front`), with what the OS says it listens on: with no saved
- * Reach it listens on loopback only, and with LAN on it still opens nothing beyond loopback, TCP or UDP (no mDNS
- * socket); its hello hands the LAN address to the service instead. The service's own front is not started here, so
- * nothing in this run listens beyond this computer (on Windows that would raise a firewall prompt). Runs the helper
+ * Reach it listens on loopback only, and with LAN on it still opens no TCP listener or mDNS socket beyond loopback;
+ * its hello hands the LAN address to the service instead. The one exception is Direct QUIC's UDP socket (one per
+ * address family, on a port of its own, never mDNS's), which it opens unless the kill switch `MOUSSE_NET_QUIC=0` is
+ * set; with it set, nothing beyond loopback at all. The service's own front is not started here. Runs the helper
  * `MOUSSE_NET_HELPER` names, else the one `scripts/build-net-helper.mjs` built; skipped without one.
  */
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -23,10 +24,20 @@ import { offLoopbackBinds } from './checks/binds'
 const binary = findNetHelper()
 const PROFILE = helperProfileId('7a1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f')
 delete process.env.MOUSSE_NET_ENGINE_HELPER_LISTEN_IP
+const quicBefore = process.env.MOUSSE_NET_QUIC
+
+/** Only Direct QUIC's UDP sockets: no TCP listener and no mDNS socket. */
+function onlyQuic(binds: Array<{ proto: string; port: number }>): void {
+  expect(binds.filter((bind) => bind.proto !== 'udp' || bind.port === 5353)).toEqual([])
+}
 
 describe.skipIf(!binary)('what the helper listens on', () => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'helper-front-binds-')))
-  afterAll(() => rmSync(folder, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }))
+  afterAll(() => {
+    if (quicBefore === undefined) delete process.env.MOUSSE_NET_QUIC
+    else process.env.MOUSSE_NET_QUIC = quicBefore
+    rmSync(folder, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
+  })
 
   async function run(state: string, routes?: Record<string, unknown>) {
     await initEndpoint(binary!, state, PROFILE, true)
@@ -47,17 +58,28 @@ describe.skipIf(!binary)('what the helper listens on', () => {
   }
 
   it('listens on loopback only, and hands the service nothing, with no saved Reach', async () => {
+    delete process.env.MOUSSE_NET_QUIC
     const { binds, front, features } = await run(join(folder, 'default'))
     expect(features).toContain('front')
     expect(front?.addrs).toEqual([])
     expect(front?.mdns).toBeUndefined()
-    expect(binds).toEqual([])
+    onlyQuic(binds)
   }, 60_000)
 
   it('with LAN on, opens no LAN or mDNS socket itself and hands the LAN address to the service', async () => {
+    delete process.env.MOUSSE_NET_QUIC
     const { binds, front } = await run(join(folder, 'lan'), { lan: true })
     expect(front?.addrs).toEqual(['0.0.0.0'])
     expect(front?.mdns?.name).toMatch(/^mousse-[a-z2-7]{12}$/)
-    expect(binds).toEqual([])
+    onlyQuic(binds)
+  }, 60_000)
+
+  it('opens Direct QUIC’s UDP socket unless the kill switch is set, and then nothing beyond loopback', async () => {
+    delete process.env.MOUSSE_NET_QUIC
+    const on = await run(join(folder, 'quic-on'), { lan: true })
+    expect(on.binds.some((bind) => bind.proto === 'udp')).toBe(true)
+    process.env.MOUSSE_NET_QUIC = '0'
+    const off = await run(join(folder, 'quic-off'), { lan: true })
+    expect(off.binds).toEqual([])
   }, 60_000)
 })

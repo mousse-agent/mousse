@@ -79,14 +79,18 @@ export interface EngineStream {
  */
 /**
  * A connection's route (Phase 1b §7): its pipe kind and the class of the address it reached. A relay connection
- * (Phase 3) has kind `relay`, class `relay` or `relay_bulk`, and the relay's `relay://host:port`.
+ * (Phase 3) has kind `relay`, class `relay` or `relay_bulk`, and the relay's `relay://host:port`. A Direct QUIC path
+ * (Phase 7, a relayed session punched through to UDP) has kind `quic`; the side that dialled it also names the class
+ * of the address it reached (`lan` or `public`), the side that answered names none.
  */
-export interface EngineRoute {
-  kind: 'tcp' | 'ws' | 'ssh' | 'relay'
-  class: 'lan' | 'tailnet' | 'public' | 'tunnel' | 'ssh' | 'relay' | 'relay_bulk'
-  /** A relay connection's destination, `relay://host:port`. */
-  destination?: string
-}
+export type EngineRoute =
+  | {
+      kind: 'tcp' | 'ws' | 'ssh' | 'relay'
+      class: 'lan' | 'tailnet' | 'public' | 'tunnel' | 'ssh' | 'relay' | 'relay_bulk'
+      /** A relay connection's destination, `relay://host:port`. */
+      destination?: string
+    }
+  | { kind: 'quic'; class?: 'lan' | 'public' }
 
 export interface EngineConnection {
   readonly id: string

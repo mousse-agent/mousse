@@ -168,11 +168,26 @@ export interface LaunchedHelper {
 /**
  * The helper's environment: the app's, without the app's own `MOUSSE_NET_*` variables the helper does not know
  * (it refuses to start on one; `MOUSSE_NET_ENGINE_*` and `MOUSSE_NET_HELPER` it ignores).
+ *
+ * Direct QUIC is on: `MOUSSE_NET_QUIC=1`, so a session that starts through a relay may move to a UDP path punched
+ * through both routers. The kill switch is `MOUSSE_NET_QUIC=0` in this service's environment: the helper then gets no
+ * `MOUSSE_NET_QUIC_*` variable either, and opens no UDP socket.
  */
 export function helperEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const out = { ...env }
   for (const name of ['MOUSSE_NET_QA_OPT_IN', 'MOUSSE_NET_REPO']) delete out[name]
+  if (directQuicOff(env)) {
+    for (const name of Object.keys(out)) if (name.startsWith('MOUSSE_NET_QUIC_')) delete out[name]
+    out.MOUSSE_NET_QUIC = '0'
+  } else {
+    out.MOUSSE_NET_QUIC = '1'
+  }
   return out
+}
+
+/** Whether Direct QUIC is turned off for this service (`MOUSSE_NET_QUIC=0`, the kill switch). */
+export function directQuicOff(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.MOUSSE_NET_QUIC?.trim() === '0'
 }
 
 /** The arguments of a helper for `state`; the identity key goes to a plain file only when `insecureFileKey`. */
