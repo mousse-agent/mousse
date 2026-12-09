@@ -54,11 +54,40 @@ function verifiedRelease(installationHome: string, ref: ActiveRef | undefined, t
   if (!record || record.version !== ref.version || record.target !== target || record.sha512.slice(0, 32) !== ref.id) return undefined
   if (record.executable !== nativeExecutableName(target)) return undefined
   const binary = join(dir, record.executable)
-  try {
-    const info = statSync(binary)
-    if (!info.isFile() || info.size !== record.executableSize) return undefined
-  } catch { return undefined }
+  if (!hasRecordedSize(binary, record) && !restoreReplacedExecutable(dir, record)) return undefined
   return { binary, version: record.version, id: ref.id }
+}
+
+function hasRecordedSize(path: string, record: VerifiedRecord): boolean {
+  try {
+    const info = statSync(path)
+    return info.isFile() && info.size === record.executableSize
+  } catch { return false }
+}
+
+/**
+ * An `agy` started before launches told it not to update itself (`AGY_NO_SELF_UPDATE`) may have written a newer
+ * release over the verified one, keeping that as `<executable>.<n>.old`. The verified one goes back in place and the
+ * replacement is removed (left as `<executable>.replaced` while it still runs). False when no kept file has the
+ * recorded size, or the files cannot be moved.
+ */
+function restoreReplacedExecutable(dir: string, record: VerifiedRecord): boolean {
+  const binary = join(dir, record.executable)
+  const prefix = `${record.executable}.`
+  let kept: string | undefined
+  try {
+    kept = readdirSync(dir).find((name) => name.startsWith(prefix) && /^\d+\.old$/.test(name.slice(prefix.length)) && hasRecordedSize(join(dir, name), record))
+  } catch { return false }
+  if (!kept) return false
+  const replaced = `${binary}.replaced`
+  try {
+    rmSync(replaced, { force: true })
+    if (existsSync(binary)) renameSync(binary, replaced)
+    renameSync(join(dir, kept), binary)
+  } catch { return false }
+  // A replacement that still runs (a turn started on it) cannot be removed on Windows; the next restore removes it.
+  try { rmSync(replaced, { force: true }) } catch { /* kept until then */ }
+  return hasRecordedSize(binary, record)
 }
 
 /**
