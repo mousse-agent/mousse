@@ -17,6 +17,7 @@ export type CommandId =
   | 'thread.forward'
   | 'threads.search'
   | 'thread.rename'
+  | 'thread.regenerateTitle'
   | 'thread.pin'
   | 'thread.archive'
   | 'project.open'
@@ -262,6 +263,18 @@ export const COMMANDS: readonly CommandDefinition[] = [
     title: 'Rename thread',
     category: 'Threads',
     searchTerms: ['title', 'name'],
+    defaultBinding: null,
+    scope: 'app',
+    textInput: 'allow',
+    terminal: 'deny',
+    guest: 'allow',
+    when: threadIsOpen
+  },
+  {
+    id: 'thread.regenerateTitle',
+    title: 'Regenerate title',
+    category: 'Threads',
+    searchTerms: ['title', 'name', 'rename', 'refresh'],
     defaultBinding: null,
     scope: 'app',
     textInput: 'allow',

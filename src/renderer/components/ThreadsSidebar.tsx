@@ -29,8 +29,7 @@ import { useShownBotThread } from '../lib/botThread'
 import { draftedThreadIds, draftedThreadsKey, unsentChatTitle, withUnsentChats } from '../lib/sidebarDrafts'
 import { dropPendingThreadRows, isPendingRowId, pruneRowKeys, servedPendingRows, usePendingThreadRows, withPendingRows } from '../lib/pendingThreadRows'
 import { runWithToast } from '../lib/actionToast'
-import { readableError } from '../lib/errorText'
-import { errorCodeOf } from '../lib/threadSetup'
+import { regenerateThreadTitle, useTitleRegenerationStore } from '../lib/titleRegeneration'
 import { showToast } from './ui/Toast'
 import { copyThreadReference } from '../lib/threadReference'
 import { PillTabs, type PillTab } from './ui/PillTabs'
@@ -994,8 +993,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   }
   useEffect(() => () => clearTimeout(hoverCardTimer.current), [])
   const [pendingTitleIds, setPendingTitleIds] = useState<Set<string>>(new Set())
-  const [regeneratingTitleIds, setRegeneratingTitleIds] = useState<ReadonlySet<string>>(new Set())
-  const titleRegenerations = useRef(new Set<string>())
+  const regeneratingTitleIds = useTitleRegenerationStore((state) => state.ids)
   const pendingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
 
   const draggedItem = useRef<DraggedSidebarItem | null>(null)
@@ -1696,30 +1694,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     const { target } = contextMenu
     closeContextMenu()
     void setArchived(target.id, !target.archived)
-  }
-
-  const regenerateThreadTitle = async (threadId: string) => {
-    const pending = titleRegenerations.current
-    await runWithToast('regenerate the title', async () => {
-      if (pending.has(threadId)) return
-      pending.add(threadId)
-      setRegeneratingTitleIds(new Set(pending))
-      try {
-        await window.mousse.threads.regenerateTitle(threadId)
-      } catch (error) {
-        if (errorCodeOf(error) === 'title_unchanged') {
-          showToast({
-            message: readableError(error, 'No different title was generated. Kept the current title.'),
-            action: { label: 'Retry', run: () => void regenerateThreadTitle(threadId) }
-          })
-          return
-        }
-        throw error
-      } finally {
-        pending.delete(threadId)
-        setRegeneratingTitleIds(new Set(pending))
-      }
-    }, { retry: true })
   }
 
   const handleRegenerateTitle = () => {

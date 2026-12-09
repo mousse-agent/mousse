@@ -17,6 +17,7 @@ import {
   selectAdjacentThread,
   togglePinOpenThread
 } from '../lib/threadActions'
+import { regeneratableOpenThreadId, regenerateOpenThreadTitle } from '../lib/titleRegeneration'
 import { attachMouseHistory, canOpenFromHistory, stepHistory, stepTarget, trackThreadHistory, useThreadHistoryStore } from '../lib/threadHistory'
 import { useAppStore } from '../stores/appStore'
 import { runCommand, useCommand, useCommands } from './commandRegistry'
@@ -52,6 +53,7 @@ export function useAppCommands(): void {
     const thread = openStartedThread()
     if (thread) openThreadRenameDialog(thread.id)
   }, () => openStartedThread() !== null)
+  useCommand('thread.regenerateTitle', () => void regenerateOpenThreadTitle(), () => regeneratableOpenThreadId() !== null)
   useCommand('thread.pin', () => void togglePinOpenThread().catch(logFailure('Pinning the thread')), () => openStartedThread() !== null)
   useCommand(
     'thread.archive',
