@@ -46,6 +46,22 @@ describe('detectSpeechRange', () => {
     expect(detectSpeechRange(probs, FRAME, probs.length * FRAME)).toEqual({ startSample: 2 * FRAME, endSample: 14 * FRAME })
   })
 
+  it('keeps a 3-frame short word like "hi"', () => {
+    const probs = [0.05, 0.1, 0.924, 0.906, 0.678, 0.1, 0.05]
+    expect(detectSpeechRange(probs, FRAME, probs.length * FRAME)).toEqual({ startSample: 2 * FRAME, endSample: 5 * FRAME })
+  })
+
+  it('keeps a short opening word before a pause and a longer phrase, through trimming', () => {
+    const probs = [0, 0.924, 0.906, 0.678, ...Array(20).fill(0.05), ...Array(30).fill(0.95), ...Array(30).fill(0.02)]
+    const total = probs.length * FRAME
+    const range = detectSpeechRange(probs, FRAME, total)!
+    expect(range).toEqual({ startSample: FRAME, endSample: 54 * FRAME })
+    const clip = Float32Array.from({ length: total }, (_, i) => i)
+    const trimmed = trimSamplesToSpeech(clip, RATE, range)
+    expect(trimmed[0]).toBe(0)
+    expect(trimmed[trimmed.length - 1]).toBe(54 * FRAME + RATE / 2 - 1)
+  })
+
   it('clamps the end to the clip length when the last frame was padded', () => {
     expect(detectSpeechRange([0.9, 0.9, 0.9, 0.9, 0.9], FRAME, 5 * FRAME - 100)).toEqual({ startSample: 0, endSample: 5 * FRAME - 100 })
   })
@@ -79,6 +95,21 @@ describe('Silero speech gate on the bundled model', () => {
     expect(result.range!.startSample).toBeLessThan(RATE + 0.3 * RATE)
     expect(result.range!.endSample).toBeLessThanOrEqual(RATE + speech.length + 0.3 * RATE)
     expect(result.range!.endSample).toBeGreaterThan(RATE + speech.length / 2)
+  })
+
+  it('hears a 128 ms slice of real speech between silences', async () => {
+    const clip = new Float32Array(RATE + 2048)
+    clip.set(speech.subarray(1024, 3072), RATE / 2)
+    const result = await realGate().analyze(clip, RATE)
+    expect(result.hasSpeech).toBe(true)
+    expect(result.range!.startSample).toBeLessThanOrEqual(RATE / 2 + FRAME)
+    expect(result.range!.endSample).toBeGreaterThanOrEqual(RATE / 2 + 2048 - FRAME)
+  })
+
+  it('rejects a single 32 ms burst of noise', async () => {
+    const clip = new Float32Array(RATE)
+    clip.set(noise(1, 0.4).subarray(0, FRAME), RATE / 2)
+    expect(await realGate().analyze(clip, RATE)).toEqual({ hasSpeech: false, range: null })
   })
 
   it('rejects white noise and room hum, reusing one session with a fresh state per clip', async () => {

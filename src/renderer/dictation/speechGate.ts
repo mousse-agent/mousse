@@ -13,8 +13,8 @@ const CONTEXT_SAMPLES = 64
  * hears it and still rejects room silence.
  */
 export const SPEECH_THRESHOLD = 0.4
-/** Speech shorter than this is ignored: it keeps a short "Ok" and rejects clicks, keys and room noise. */
-export const MIN_SPEECH_MS = 160
+/** Speech shorter than this (two 32 ms frames) is ignored: it keeps a short "hi" or "ok" and rejects single-frame clicks. */
+export const MIN_SPEECH_MS = 64
 /** Audio kept on each side of the speech when a clip is trimmed for Whisper. */
 export const SPEECH_MARGIN_SECONDS = 0.5
 
