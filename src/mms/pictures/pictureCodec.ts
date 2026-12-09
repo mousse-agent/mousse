@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import { imageTypeOfBytes } from '../../shared/replyImages'
 
 /**
  * Pictures drawn smaller and their one colour, made with Sharp (libvips) on the computer that has them, so another
@@ -19,6 +20,9 @@ interface SharpChain {
   resize(options: Record<string, unknown> | number, height?: number, more?: Record<string, unknown>): SharpChain
   flatten(options: { background: string }): SharpChain
   webp(options: Record<string, unknown>): SharpChain
+  png(options?: Record<string, unknown>): SharpChain
+  jpeg(options?: Record<string, unknown>): SharpChain
+  metadata(): Promise<{ width?: number; height?: number; orientation?: number; hasAlpha?: boolean; pages?: number; format?: string }>
   raw(): SharpChain
   toBuffer(options: { resolveWithObject: true }): Promise<{ data: Buffer; info: { width: number; height: number; channels: number } }>
 }
@@ -87,6 +91,109 @@ export async function thumbnail(from: string | Buffer, width: number): Promise<T
       .webp({ quality: THUMBNAIL_QUALITY, effort: 3 })
       .toBuffer({ resolveWithObject: true })
     return { data, width: info.width, height: info.height }
+  } catch {
+    return undefined
+  }
+}
+
+export interface DeliveryImageFitOptions {
+  maxEdgePx: number
+  maxBase64Chars?: number
+  /** When false (e.g. local inference servers), output only PNG or JPEG — never WebP. Defaults to true. */
+  allowWebp?: boolean
+}
+
+export interface FittedDeliveryImage {
+  data: Buffer
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp'
+  width: number
+  height: number
+}
+
+type DeliveryFormat = 'png' | 'jpeg' | 'webp'
+
+const DELIVERY_SOFT_BYTES = 3.5 * 1024 * 1024
+const DELIVERY_MIN_EDGE = 128
+const DELIVERY_MAX_STEPS = 8
+
+const base64Chars = (bytes: number): number => 4 * Math.ceil(bytes / 3)
+
+/**
+ * The picture fitted for sending to a model: at most `maxEdgePx` on its long side (upright by EXIF) and, when given,
+ * at most `maxBase64Chars` as base64. Undefined when the original already fits (send it as is), or when Sharp is
+ * missing or can't read it (the caller sends the original).
+ */
+const isBmpBytes = (bytes: Uint8Array): boolean => bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d
+
+export async function fitImageForDelivery(
+  from: Buffer,
+  mimeType: string,
+  options: DeliveryImageFitOptions
+): Promise<FittedDeliveryImage | undefined> {
+  const sharp = sharpModule()
+  if (!sharp) return undefined
+  // Reject non-raster bytes (e.g. SVG disguised with a raster MIME type) before handing to libvips.
+  const detectedMime = imageTypeOfBytes(from) ?? (isBmpBytes(from) ? 'image/bmp' : undefined)
+  if (!detectedMime) return undefined
+  const mime = mimeType.toLowerCase()
+  const allowWebp = options.allowWebp !== false
+  const maxChars = options.maxBase64Chars
+  try {
+    const meta = await sharp(from, { limitInputPixels: PICTURE_MAX_PIXELS, failOn: 'error' }).metadata()
+    const swap = (meta.orientation ?? 1) >= 5 && (meta.orientation ?? 1) <= 8
+    const width = swap ? meta.height : meta.width
+    const height = swap ? meta.width : meta.height
+    const longEdge = width && height ? Math.max(width, height) : undefined
+    const edgeOk = longEdge !== undefined && longEdge <= options.maxEdgePx
+    const sizeOk = !maxChars || base64Chars(from.length) <= maxChars
+    const mimeOk = allowWebp || mime !== 'image/webp'
+    if (edgeOk && sizeOk && mimeOk) return undefined
+
+    const hasAlpha = Boolean(meta.hasAlpha)
+    const fits = (bytes: number, soft: boolean): boolean =>
+      (!maxChars || base64Chars(bytes) <= maxChars) && (!soft || bytes <= DELIVERY_SOFT_BYTES)
+
+    const encode = async (edge: number, format: DeliveryFormat, quality?: number) => {
+      let chain = sharp(from, { limitInputPixels: PICTURE_MAX_PIXELS, failOn: 'error', animated: false })
+        .rotate()
+        .resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true })
+      if (format === 'png') chain = chain.png({ compressionLevel: 6 })
+      else if (format === 'webp') chain = chain.webp({ quality: quality ?? 90, effort: 3 })
+      else chain = (hasAlpha ? chain.flatten({ background: '#ffffff' }) : chain).jpeg({ quality: quality ?? 88 })
+      const { data, info } = await chain.toBuffer({ resolveWithObject: true })
+      return { data, mimeType: `image/${format}` as FittedDeliveryImage['mimeType'], width: info.width, height: info.height }
+    }
+
+    /** Candidate encodings in order; the first that fits wins, else the last one is the result at this edge. */
+    const plan: Array<{ format: DeliveryFormat; quality?: number; soft?: boolean }> = []
+    if (mime === 'image/jpeg' || mime === 'image/jpg') {
+      plan.push({ format: 'jpeg', quality: 88 }, { format: 'jpeg', quality: 80 })
+    } else if (mime === 'image/webp' && allowWebp) {
+      plan.push({ format: 'webp', quality: 90 }, { format: 'webp', quality: 80 })
+    } else if (mime === 'image/webp') {
+      plan.push(hasAlpha ? { format: 'png' } : { format: 'png', soft: true }, { format: 'jpeg', quality: 88 })
+    } else {
+      plan.push({ format: 'png', soft: true })
+      if (allowWebp) plan.push({ format: 'webp', quality: 90 }, { format: 'webp', quality: 80 })
+      else plan.push({ format: 'jpeg', quality: 88 }, { format: 'jpeg', quality: 80 })
+    }
+
+    const startEdge = Math.min(options.maxEdgePx, longEdge ?? options.maxEdgePx)
+    let edge = startEdge
+    let best: FittedDeliveryImage | undefined
+    for (let step = 0; step <= DELIVERY_MAX_STEPS; step++) {
+      for (const candidate of plan) {
+        const out = await encode(edge, candidate.format, candidate.quality)
+        best = out
+        if (fits(out.data.length, Boolean(candidate.soft))) return out
+      }
+      if (!maxChars || edge <= DELIVERY_MIN_EDGE) break
+      const chars = base64Chars(best!.data.length)
+      if (chars <= maxChars) return best
+      const factor = Math.min(0.85, Math.sqrt(maxChars / chars) * 0.95)
+      edge = Math.max(DELIVERY_MIN_EDGE, Math.floor(Math.min(edge, Math.max(best!.width, best!.height)) * factor))
+    }
+    return best
   } catch {
     return undefined
   }
