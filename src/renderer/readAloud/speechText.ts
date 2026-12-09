@@ -265,6 +265,8 @@ export interface SentenceCut {
 
 export interface SpeechSegment extends SentenceCut {
   text: string
+  /** Another paragraph follows this segment, so it gets the longest pause. Absent otherwise. */
+  endsParagraph?: true
 }
 
 /** The first local segment packs whole sentences up to this, so audio starts within about two seconds. */
@@ -277,7 +279,7 @@ export const FIRST_SENTENCE_CHARS = 66
 /** A shorter first segment still sizes the next ones as if it were this long. */
 const MIN_FIRST_SEGMENT_CHARS = 30
 /** Later segments grow from this size to the largest one. */
-const SEGMENT_CHARS = 100
+const SEGMENT_CHARS = 140
 export const MAX_SEGMENT_CHARS = 220
 const SEGMENT_GROWTH = 1.25
 const RAMP_GROWTH = 1.5
@@ -285,32 +287,41 @@ const RAMP_GROWTH = 1.5
 interface Sentence {
   text: string
   startsMidSentence: boolean
+  endsParagraph: boolean
 }
 
-/** Ends a cut-off part with a comma unless it has punctuation, so the voice keeps the sentence going. */
-const keepGoing = (text: string): string => (/[.!?…,;:—–-]["'’”)\]]*$/.test(text) ? text : `${text},`)
+/**
+ * The first part of a cut sentence, as written. Only a spaced hyphen or en dash left dangling at
+ * the cut becomes an em dash, which the voices read as a pause instead of a stray symbol.
+ * No comma is added: the gap at the cut comes from `gapAfter`.
+ */
+const headAt = (text: string, at: number): string => text.slice(0, at).trim().replace(/\s[-–]$/, ' —')
 
 /**
  * Cuts text into the segments a local model voices one at a time, each spoken in one pass. A
  * paragraph's last sentence ends with punctuation, so paragraph breaks become sentence ends.
  *
- * Whole sentences stay together whenever they fit. The first segment takes whole sentences up to
- * `FIRST_SEGMENT_CHARS`; a longer first sentence, or a short opener such as "Sure." followed by a
- * long one, is cut at the clause nearest that length within `FIRST_SENTENCE_CHARS`, else kept
- * whole when it fits there, else cut between words near that length. Each later segment k may be `min(MAX_SEGMENT_CHARS, 100 × 1.25^k,
- * L0 × 1.5^k)` long, where L0 is the first segment's length (at least 30): growing by 1.5× at most
- * keeps synthesis ahead of playback from the first clip on. Only a sentence longer than its
- * segment is cut, at a clause when it has one, else between words; a cut part ends with a comma,
- * never a period, and says so in `endsMidSentence`.
+ * Whole sentences stay together whenever they fit, so the voice keeps its intonation across them.
+ * The first segment takes whole sentences up to `FIRST_SEGMENT_CHARS`; a longer first sentence, or
+ * a short opener such as "Sure." followed by a long one, is cut at the clause nearest that length
+ * within `FIRST_SENTENCE_CHARS`, else kept whole when it fits there, else cut between words near
+ * that length, so audio starts quickly. Later segments pack whole sentences up to
+ * `min(MAX_SEGMENT_CHARS, 140 × 1.25^k, L0 × 1.5^k)`, where L0 is the first segment's length (at
+ * least 30): growing by 1.5× at most keeps synthesis ahead of playback, and the limit reaches
+ * `MAX_SEGMENT_CHARS` within a few segments. Only a sentence longer than its segment is cut, at a
+ * clause when it has one, else between words. A paragraph break always ends a segment. Text is
+ * never changed at a cut (no comma is added); `endsMidSentence` says where a sentence goes on, and
+ * `gapAfter` picks the pause from the punctuation there.
  */
 export function splitSpeechSegments(text: string): SpeechSegment[] {
   const sentences: Sentence[] = []
-  for (const paragraph of text.split(/\n{2,}/)) {
-    const inParagraph = splitSentences(paragraph.replace(/\s+/g, ' ').trim())
-    inParagraph.forEach((sentence, index) =>
-      sentences.push({ text: index === inParagraph.length - 1 ? endWithPunctuation(sentence) : sentence, startsMidSentence: false })
-    )
-  }
+  const paragraphs = text.split(/\n{2,}/).map((paragraph) => splitSentences(paragraph.replace(/\s+/g, ' ').trim())).filter((p) => p.length > 0)
+  paragraphs.forEach((inParagraph, p) => {
+    inParagraph.forEach((sentence, index) => {
+      const last = index === inParagraph.length - 1
+      sentences.push({ text: last ? endWithPunctuation(sentence) : sentence, startsMidSentence: false, endsParagraph: last && p < paragraphs.length - 1 })
+    })
+  })
 
   const segments: SpeechSegment[] = []
   let first = MIN_FIRST_SEGMENT_CHARS
@@ -322,32 +333,41 @@ export function splitSpeechSegments(text: string): SpeechSegment[] {
     const pack = index === 0 ? FIRST_SEGMENT_CHARS : limit(index)
     const startsMidSentence = sentences[next].startsMidSentence
     let body = ''
+    let endsParagraph = false
     const joined = (part: string): string => (body ? `${body} ${part}` : part)
-    while (next < sentences.length && joined(sentences[next].text).length <= pack) body = joined(sentences[next++].text)
+    const add = (): void => {
+      endsParagraph = sentences[next].endsParagraph
+      body = joined(sentences[next++].text)
+    }
+    // A paragraph break ends a segment, so its longer pause is kept.
+    while (next < sentences.length && joined(sentences[next].text).length <= pack) {
+      add()
+      if (endsParagraph) break
+    }
 
     let endsMidSentence = false
-    const sentence = sentences[next]
+    const sentence = endsParagraph ? undefined : sentences[next]
     // Takes the part of the sentence before `at`; the rest starts the next segment.
-    // A dash at the cut is dropped; the comma that ends the part takes its place.
     const take = (at: number): void => {
-      body = joined(keepGoing(sentence.text.slice(0, at).trim().replace(/\s*[-–—]$/, '')))
-      sentences[next] = { text: sentence.text.slice(at).trim(), startsMidSentence: true }
+      body = joined(headAt(sentence!.text, at))
+      sentences[next] = { ...sentence!, text: sentence!.text.slice(at).trim(), startsMidSentence: true }
       endsMidSentence = true
     }
     if (sentence && index === 0 && body.length < FIRST_SEGMENT_CHARS / 2) {
       // An opener alone would make a tiny first clip that the next one cannot keep up with, so it
       // takes the next sentence along, or the start of it.
       const offset = body ? body.length + 1 : 0
-      const room = FIRST_SENTENCE_CHARS - offset - 1
+      const room = FIRST_SENTENCE_CHARS - offset
       const clause = clauseCut(sentence.text, room, FIRST_SEGMENT_CHARS - offset)
       if (clause !== null) take(clause)
-      else if (offset + sentence.text.length <= FIRST_SENTENCE_CHARS) body = joined(sentences[next++].text)
+      else if (offset + sentence.text.length <= FIRST_SENTENCE_CHARS) add()
       else take(cutAt(sentence.text, room, FIRST_SEGMENT_CHARS - offset))
     } else if (sentence && !body) {
-      // One character is kept free for the comma that ends the cut part.
-      take(cutAt(sentence.text, pack - 1, pack - 1))
+      // While segments still ramp up, a sentence longer than the segment is cut so synthesis keeps
+      // ahead of playback; past the ramp this happens only beyond the model's comfortable window.
+      take(cutAt(sentence.text, pack, pack))
     }
-    segments.push({ text: body, startsMidSentence, endsMidSentence })
+    segments.push({ text: body, startsMidSentence, endsMidSentence, ...(endsParagraph && !endsMidSentence ? { endsParagraph: true as const } : {}) })
     if (index === 0) first = Math.max(body.length, MIN_FIRST_SEGMENT_CHARS)
   }
   return segments
@@ -363,8 +383,8 @@ export interface SpeechPiece {
 /**
  * Cuts a streamed reply into the segments a local model voices, one piece at a time, with the
  * sizes `splitSpeechSegments` gives a whole text: the reply's first segment is cut near
- * `FIRST_SEGMENT_CHARS` so audio starts early, and later ones may grow. Sentences are not packed
- * together, since each is voiced as soon as it arrives instead of waiting for the next one.
+ * `FIRST_SEGMENT_CHARS` so audio starts early, and later ones may grow to `MAX_SEGMENT_CHARS`. Sentences are not packed together, since each is voiced as soon as it
+ * arrives instead of waiting for the next one.
  */
 export function createStreamSegmenter(): (piece: SpeechPiece) => SpeechSegment[] {
   let count = 0
@@ -379,14 +399,14 @@ export function createStreamSegmenter(): (piece: SpeechPiece) => SpeechSegment[]
       const index = count
       let at: number | null = null
       if (index === 0 && rest.length > FIRST_SENTENCE_CHARS) {
-        at = clauseCut(rest, FIRST_SENTENCE_CHARS - 1, FIRST_SEGMENT_CHARS) ?? cutAt(rest, FIRST_SENTENCE_CHARS - 1, FIRST_SEGMENT_CHARS)
+        at = clauseCut(rest, FIRST_SENTENCE_CHARS, FIRST_SEGMENT_CHARS) ?? cutAt(rest, FIRST_SENTENCE_CHARS, FIRST_SEGMENT_CHARS)
       } else if (index === 0 && rest.length > FIRST_SEGMENT_CHARS) {
-        at = clauseCut(rest, FIRST_SENTENCE_CHARS - 1, FIRST_SEGMENT_CHARS)
+        at = clauseCut(rest, FIRST_SENTENCE_CHARS, FIRST_SEGMENT_CHARS)
       } else if (index > 0 && rest.length > limit(index)) {
-        at = cutAt(rest, limit(index) - 1, limit(index) - 1)
+        at = cutAt(rest, limit(index), limit(index))
       }
       const cut = at !== null && at > 0 && at < rest.length
-      const body = cut ? keepGoing(rest.slice(0, at!).trim().replace(/\s*[-–—]$/, '')) : continues ? keepGoing(rest) : rest
+      const body = cut ? headAt(rest, at!) : rest
       segments.push({ text: body, startsMidSentence: midSentence, endsMidSentence: cut || continues })
       midSentence = cut || continues
       if (index === 0) first = Math.max(body.length, MIN_FIRST_SEGMENT_CHARS)

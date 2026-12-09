@@ -2,7 +2,7 @@
  * Timing for local read aloud. The local models pad every clip with silence (Kokoro about 0.3 s
  * before the speech and 0.45 s after it; Kitten, Supertonic and Pocket 0.3 to 0.6 s on each side),
  * which sounds like a long pause wherever two clips meet. Clips are trimmed to the speech and
- * joined with a short gap, close to the pause Kokoro leaves between sentences inside one clip. The
+ * joined with a gap that matches the punctuation where the first one ends. The
  * pure helpers here are tested without audio.
  */
 
@@ -11,16 +11,36 @@ export const SILENCE_THRESHOLD = 0.005
 /** Silence kept before the first and after the last loud sample, so onsets and decays stay whole. */
 export const LEAD_SECONDS = 0.02
 export const TRAIL_SECONDS = 0.06
-/** Pause added between two clips at a sentence end. */
-export const CLIP_GAP_SECONDS = 0.1
 /**
- * Pause added where a long sentence was cut in two. The silence kept around each clip (about 0.08 s)
- * is already about a comma's pause.
+ * Pauses added between two clips, matched to the punctuation where the first one ends, since
+ * trimming removed the pause the model would have left there. The silence kept around each clip
+ * (about 0.08 s) comes on top.
  */
+export const PARAGRAPH_GAP_SECONDS = 0.5
+/** After a sentence end: `.`, `!`, `?` or `…`. */
+export const CLIP_GAP_SECONDS = 0.25
+/** After a colon, semicolon or dash. */
+export const CLAUSE_GAP_SECONDS = 0.15
+/** After a comma. */
+export const COMMA_GAP_SECONDS = 0.05
+/** Where a long sentence was cut between words: the parts follow each other at once. */
 export const CUT_GAP_SECONDS = 0
 
-/** The pause after a segment: shorter when its sentence goes on in the next one. */
-export function gapAfter(segment: { endsMidSentence: boolean }): number {
+/** What `gapAfter` reads from a segment. Without `text`, a cut gets no pause and anything else a sentence's. */
+export interface GapSource {
+  text?: string
+  endsMidSentence: boolean
+  endsParagraph?: boolean
+}
+
+/** The pause after a segment, from where it ends: paragraph > sentence > colon, semicolon or dash > comma > word. */
+export function gapAfter(segment: GapSource): number {
+  if (segment.endsParagraph && !segment.endsMidSentence) return PARAGRAPH_GAP_SECONDS
+  const end = segment.text?.trim().replace(/["'’”)\]]+$/, '').at(-1)
+  if (end === undefined) return segment.endsMidSentence ? CUT_GAP_SECONDS : CLIP_GAP_SECONDS
+  if (/[.!?…]/.test(end)) return CLIP_GAP_SECONDS
+  if (/[:;—–-]/.test(end)) return CLAUSE_GAP_SECONDS
+  if (end === ',') return COMMA_GAP_SECONDS
   return segment.endsMidSentence ? CUT_GAP_SECONDS : CLIP_GAP_SECONDS
 }
 

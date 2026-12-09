@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CLAUSE_GAP_SECONDS,
   CLIP_GAP_SECONDS,
+  COMMA_GAP_SECONDS,
+  CUT_GAP_SECONDS,
+  PARAGRAPH_GAP_SECONDS,
+  gapAfter,
   LEAD_SECONDS,
   MAX_START_DELAY_SECONDS,
   TRAIL_SECONDS,
@@ -9,7 +14,7 @@ import {
   type SegmentTiming
 } from '../src/renderer/readAloud/localPlayback'
 import { PauseGate } from '../src/renderer/readAloud/playback'
-import { FIRST_SEGMENT_CHARS, MAX_SEGMENT_CHARS, splitSentences, splitSpeechSegments, type SpeechSegment } from '../src/renderer/readAloud/speechText'
+import { FIRST_SEGMENT_CHARS, FIRST_SENTENCE_CHARS, MAX_SEGMENT_CHARS, splitSentences, splitSpeechSegments, type SpeechSegment } from '../src/renderer/readAloud/speechText'
 
 const RATE = 1000
 
@@ -70,12 +75,37 @@ describe('startDelaySeconds', () => {
 })
 
 const texts = (segments: readonly SpeechSegment[]): string[] => segments.map((segment) => segment.text)
-/** The text with the commas taken out, so a comma added at a cut does not count as a change. */
-const words = (text: string): string => text.replace(/,/g, '')
+
+describe('gapAfter', () => {
+  it.each([
+    ['a paragraph end', { text: 'Done.', endsMidSentence: false, endsParagraph: true }, PARAGRAPH_GAP_SECONDS],
+    ['a period', { text: 'It works.', endsMidSentence: false }, CLIP_GAP_SECONDS],
+    ['a question mark in quotes', { text: 'He asked "why?"', endsMidSentence: false }, CLIP_GAP_SECONDS],
+    ['a colon', { text: 'Here is the plan:', endsMidSentence: true }, CLAUSE_GAP_SECONDS],
+    ['a semicolon', { text: 'It loads;', endsMidSentence: true }, CLAUSE_GAP_SECONDS],
+    ['an em dash', { text: 'It loads —', endsMidSentence: true }, CLAUSE_GAP_SECONDS],
+    ['a comma', { text: 'When it is ready,', endsMidSentence: true }, COMMA_GAP_SECONDS],
+    ['a cut between words', { text: 'When it is', endsMidSentence: true }, CUT_GAP_SECONDS],
+    ['a cut without text', { endsMidSentence: true }, CUT_GAP_SECONDS],
+    ['a sentence without text', { endsMidSentence: false }, CLIP_GAP_SECONDS]
+  ])('after %s', (_name, segment, gap) => {
+    expect(gapAfter(segment)).toBe(gap)
+  })
+
+  it('orders the pauses paragraph > sentence > colon > comma > word cut', () => {
+    expect(PARAGRAPH_GAP_SECONDS).toBeGreaterThan(CLIP_GAP_SECONDS)
+    expect(CLIP_GAP_SECONDS).toBeGreaterThan(CLAUSE_GAP_SECONDS)
+    expect(CLAUSE_GAP_SECONDS).toBeGreaterThan(COMMA_GAP_SECONDS)
+    expect(COMMA_GAP_SECONDS).toBeGreaterThan(CUT_GAP_SECONDS)
+  })
+})
 
 describe('splitSpeechSegments', () => {
-  it('turns paragraph breaks inside a segment into sentence ends', () => {
-    expect(texts(splitSpeechSegments('Done\n\nNext step.'))).toEqual(['Done. Next step.'])
+  it('ends a segment at a paragraph break, with a sentence end, and marks it for the longer pause', () => {
+    expect(splitSpeechSegments('Done\n\nNext step.')).toEqual([
+      { text: 'Done.', startsMidSentence: false, endsMidSentence: false, endsParagraph: true },
+      { text: 'Next step.', startsMidSentence: false, endsMidSentence: false }
+    ])
   })
 
   it('never ends the cut part of a sentence with a period, and marks where it goes on', () => {
@@ -84,10 +114,10 @@ describe('splitSpeechSegments', () => {
       'Later segments grow to the largest size, which keeps synthesis well ahead of playback for the rest of the reply, even when a sentence runs on for much longer than any segment could hold, as this one does on purpose.'
     const segments = splitSpeechSegments(text)
     const cuts = segments.filter((segment) => segment.endsMidSentence)
-    expect(cuts.length).toBeGreaterThan(1)
+    expect(cuts.length).toBeGreaterThan(0)
     for (const cut of cuts) expect(cut.text).not.toMatch(/[.!?]$/)
-    // Nothing but a comma at the cuts is added or lost.
-    expect(words(texts(segments).join(' '))).toBe(words(text))
+    // Nothing is added or lost at the cuts.
+    expect(texts(segments).join(' ')).toBe(text)
     segments.forEach((segment, index) => expect(segment.startsMidSentence).toBe(index > 0 && segments[index - 1].endsMidSentence))
   })
 
@@ -126,12 +156,25 @@ describe('splitSpeechSegments', () => {
     ).toEqual(['Sure. The read aloud button now starts speaking much sooner,', 'because the voice model runs natively instead of in WebAssembly.'])
   })
 
-  it('drops a dash at a cut, so no part ends on a dangling dash', () => {
+  it('keeps a dash at a cut as an em dash instead of swapping in a comma', () => {
     expect(texts(splitSpeechSegments('Loading the model takes a little while - about a second on most computers - and then the first part plays.'))).toEqual([
-      'Loading the model takes a little while,',
-      'about a second on most computers,',
+      'Loading the model takes a little while —',
+      'about a second on most computers —',
       'and then the first part plays.'
     ])
+  })
+
+  it('cuts only the first sentence for a quick start, then groups whole sentences and never cuts at colons', () => {
+    const text =
+      'Sure, here is how the new read aloud flow works in practice today. ' +
+      'First: the reply is split into sentences. Then whole sentences are grouped. ' +
+      'Each group is voiced in one pass, so the voice keeps its intonation from one sentence to the next. That is all.'
+    const segments = splitSpeechSegments(text)
+    expect(segments[0].text.length).toBeLessThanOrEqual(FIRST_SENTENCE_CHARS)
+    expect(segments.filter((segment) => segment.endsMidSentence)).toHaveLength(segments[0].endsMidSentence ? 1 : 0)
+    expect(segments.slice(1).some((segment) => segment.text.includes('sentences. Then whole'))).toBe(true)
+    expect(segments.some((segment) => segment.text.endsWith(':'))).toBe(false)
+    expect(texts(segments).join(' ')).toBe(text)
   })
 
   it('joins short sentences into the first segment', () => {
@@ -150,7 +193,7 @@ describe('splitSpeechSegments', () => {
     expect(segments.join(' ')).toBe(sentence.repeat(40).trim())
   })
 
-  it('keeps the segment after a 30-character first sentence within 1.5 times its length', () => {
+  it('keeps the segment after a 30-character first sentence within 1.5 times its length, without adding a comma', () => {
     const text =
       'So here is what changed today. ' +
       'The engine that was still voicing the old text is now shut down at once, so a new read never waits. ' +
@@ -158,6 +201,8 @@ describe('splitSpeechSegments', () => {
     const segments = texts(splitSpeechSegments(text))
     expect(segments[0]).toBe('So here is what changed today.')
     expect(segments[1].length).toBeLessThanOrEqual(45)
+    // The cut adds no comma; the text reads exactly as written.
+    expect(segments.join(' ')).toBe(text)
     // Even sized from a 30-character first segment, the ramp keeps every segment in time.
     const { hold, stall } = modelledStart(segments)
     expect(hold).toBeLessThanOrEqual(0.5)
