@@ -157,6 +157,7 @@ describe('explicit profile store roots', () => {
       stopOperation: undefined as Promise<void> | undefined,
       profileId: 'profile-fixture',
       beginShutdown: () => { calls.push('begin') },
+      extensions: { ready: Promise.resolve() },
       undoRetention: { stop: async () => { calls.push('undoRetention'); if (failed === 'undoRetention') throw new Error('undoRetention failed') } },
       pullRequestWatch: { stop: () => { calls.push('pullRequestWatch') } },
       storageCleanup: { stop: async () => { calls.push('storageCleanup') } },
@@ -197,6 +198,7 @@ describe('explicit profile store roots', () => {
       profileId: 'profile-fixture',
       homeDir: join(tmpdir(), 'mousse-profile-fixture'),
       beginShutdown: () => { calls.push('begin') },
+      extensions: { ready: Promise.resolve() },
       undoRetention: { stop: async () => { calls.push('undoRetention') } },
       pullRequestWatch: { stop: () => undefined },
       storageCleanup: { stop: async () => undefined },
@@ -241,7 +243,7 @@ describe('explicit profile store roots', () => {
 })
 
 describe('profile start order (H4)', () => {
-  it('recovers the run engine before scheduled jobs or the network can send a turn, and leaves the network engine for after readiness', async () => {
+  it('recovers the run engine and loads installed extensions before scheduled jobs or the network can send a turn, and leaves the network engine for after readiness', async () => {
     const profileHome = home('start-order')
     const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome })) })
     const meeting = new MeetingStore(profileHome).start(['microphone'])
@@ -277,6 +279,8 @@ describe('profile start order (H4)', () => {
         startPreparedWorkspaceCleanup: () => undefined
       },
       runEngine: engine,
+      // Installed extensions finish loading a moment later: no worker may start a turn before they have.
+      extensions: { ready: new Promise((resolve) => setTimeout(resolve, 20)).then(() => { calls.push('extensions') }) },
       startRunEngineWorkers: () => { calls.push('workers') },
       monitors: { recoverOnBoot: async () => undefined },
       threadWakes: { start: () => undefined },
@@ -295,7 +299,7 @@ describe('profile start order (H4)', () => {
     try {
       const startOwned = (MmsProfileServices.prototype as unknown as { startOwned: (this: typeof service) => Promise<void> }).startOwned
       await startOwned.call(service)
-      expect(calls).toEqual(['recover', 'workers', 'scheduled', 'net'])
+      expect(calls).toEqual(['recover', 'extensions', 'workers', 'scheduled', 'net'])
       expect(meetings.get(meeting.id).state).toBe('interrupted')
       // Boot recovery ran first, so the remote send's live run was not interrupted as a leftover.
       expect(engine.getRun(netRunId)!.status).toBe('running')
