@@ -426,6 +426,17 @@ describe('launching each runtime', () => {
     // Settings only the 1.1.1 server reads are not passed on.
     expect(call.env.AGY_ACP_FORCE_FILE_STORAGE).toBeUndefined()
     expect(call.env.ANTIGRAVITY_HARNESS_PATH).toBeUndefined()
+    // agy would otherwise write a newer release over Mousse's verified install, which then reads as not installed.
+    expect(call.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('1')
+  })
+
+  it("keeps agy from updating itself when a saved provider variable turns that off, in any spelling", () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-launch-'))
+    homes.push(dir)
+    const connect = antigravityConnectionFactory({ profileDir: dir, profileHome: dir, runtime: () => ({ kind: 'native', binary: join(dir, 'agy.exe'), source: 'managed' }), args: () => [], env: (base) => ({ ...base, agy_cli_disable_auto_update: '' }) })
+    connect({ handlers: {} } as never)
+    const env = spawned.calls.at(-1)!.env
+    expect(Object.entries(env).filter(([key]) => key.toUpperCase() === 'AGY_CLI_DISABLE_AUTO_UPDATE')).toEqual([['AGY_CLI_DISABLE_AUTO_UPDATE', '1']])
   })
 
   describe('a one-shot', () => {
@@ -477,6 +488,7 @@ describe('launching each runtime', () => {
       expect(call.env.USER_VAR).toBeUndefined()
       expect(call.env.GEMINI_HOME).toBe(home)
       expect(call.env.PATH ?? call.env.Path).toBeDefined()
+      expect(call.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('1')
       const settings = JSON.parse(readFileSync(join(geminiHome, 'antigravity-acp', `one-shot-${PLACE}`, 'settings.json'), 'utf8')) as Record<string, unknown>
       expect(settings).toMatchObject({ toolPermission: 'strict', allowNonWorkspaceAccess: false, agentMode: '', permissions: { deny: expect.arrayContaining(['command(*)', 'write_file(*)', 'read_file(*)', 'mcp(*)']) } })
       // The home's own settings and skill links are left as they are.

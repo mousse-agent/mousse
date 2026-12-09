@@ -248,6 +248,40 @@ describe('installing the native CLI', () => {
     expect(activeNativeRuntime(home, target, withdrawn ?? [])).toEqual(one)
   })
 
+  // What agy 1.5.26 did on Windows: it wrote 1.5.27 over itself and kept itself as `agy.exe.<n>.old`.
+  it('puts the verified executable back when agy replaced itself and kept it as .old', async () => {
+    const home = newHome()
+    const one = await install(home, release, payload)
+    writeFileSync(`${one.binary}.1796788514476479000.old`, payload)
+    writeFileSync(one.binary, Buffer.concat([payload, Buffer.from('a newer agy')]))
+    expect(activeNativeRuntime(home, target)).toEqual(one)
+    expect(readFileSync(one.binary)).toEqual(payload)
+    expect(readdirSync(join(one.binary, '..')).filter((name) => name.endsWith('.old') || name.endsWith('.replaced'))).toEqual([])
+  })
+
+  it('restores again after a second self-update, past a replacement left from the first', async () => {
+    const home = newHome()
+    const one = await install(home, release, payload)
+    writeFileSync(`${one.binary}.0f3c.replaced`, 'a replacement that ran during the first restore')
+    writeFileSync(`${one.binary}.2.old`, payload)
+    writeFileSync(one.binary, Buffer.concat([payload, Buffer.from('yet another agy')]))
+    expect(activeNativeRuntime(home, target)).toEqual(one)
+    expect(readFileSync(one.binary)).toEqual(payload)
+    expect(readdirSync(join(one.binary, '..')).filter((name) => name.endsWith('.old') || name.endsWith('.replaced'))).toEqual([])
+  })
+
+  it.each([
+    ['nothing is kept', () => undefined],
+    ['the kept file is not the verified size', (binary: string) => writeFileSync(`${binary}.1.old`, 'short')],
+    ['the kept file has another name', (binary: string) => writeFileSync(`${binary}.old`, payload)]
+  ])('reads a replaced executable as not installed when %s', async (_case, keep) => {
+    const home = newHome()
+    const one = await install(home, release, payload)
+    keep(one.binary)
+    writeFileSync(one.binary, Buffer.concat([payload, Buffer.from('a newer agy')]))
+    expect(activeNativeRuntime(home, target)).toBeUndefined()
+  })
+
   it('accepts a macOS or Linux archive holding only the executable, and refuses any other entry', async () => {
     const make = async (dir: string, files: Record<string, string>) => {
       mkdirSync(dir, { recursive: true })

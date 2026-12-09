@@ -16,7 +16,7 @@ import { isAuthRequired } from '../../auth'
 import { initializeAgent } from '../../capabilities'
 import { closeAcpConnection, type AcpConnectionFactory } from '../../connection'
 import { hasAvailableModelList, mergeModelOptions, modelOptions, thoughtConfigOption } from '../../models'
-import { ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_AUTH_METHOD, ANTIGRAVITY_LABEL, ANTIGRAVITY_QUIRKS, antigravityConnectionFactory, antigravityGeminiHome, antigravityLoginLauncher, readAgyAcpFlags, forwardAntigravityCallback, privateSignInEnv, scrubbedAntigravityEnv, terminalLoginAnswer, terminalLoginState, type AntigravityLaunchOptions, type AntigravityLoginLauncher, type AntigravityLoginRun, type AntigravityRuntimeChoice } from '../antigravity'
+import { ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_AUTH_METHOD, ANTIGRAVITY_LABEL, ANTIGRAVITY_QUIRKS, antigravityConnectionFactory, antigravityGeminiHome, antigravityLoginLauncher, readAgyAcpFlags, forwardAntigravityCallback, privateSignInEnv, scrubbedAntigravityEnv, withoutAgySelfUpdate, terminalLoginAnswer, terminalLoginState, type AntigravityLaunchOptions, type AntigravityLoginLauncher, type AntigravityLoginRun, type AntigravityRuntimeChoice } from '../antigravity'
 import { keepOption } from '../../permissions'
 import { AcpSessions, type AcpChatInput, type AcpProcess, type SavedAcpSession } from '../../session'
 import type { LoginSession } from '../../../../providers/LoginSession'
@@ -1020,7 +1020,7 @@ export class AntigravityProviderService {
     const runtime = this.runtime()
     if (!runtime) throw new Error(NOT_INSTALLED_MESSAGE)
     if (runtime.kind !== 'native') return { status: 'unavailable', windows: [], message: 'Google\'s 1.1.1 ACP server reports no limits. Run agy to see them.' }
-    const env = withUserEnv(scrubbedAntigravityEnv(process.env), storedCliEnv(this.launchSettings()))
+    const env = withoutAgySelfUpdate(withUserEnv(scrubbedAntigravityEnv(process.env), storedCliEnv(this.launchSettings())))
     if (this.options.entry) privateSignInEnv(env, runtime.kind)
     const managed = this.managedRuntime()
     const version = managed?.path === runtime.binary ? managed.version : await this.versions.version(directLaunch(runtime.binary), env)

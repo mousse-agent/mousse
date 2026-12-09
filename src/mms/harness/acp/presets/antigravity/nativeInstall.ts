@@ -54,11 +54,46 @@ function verifiedRelease(installationHome: string, ref: ActiveRef | undefined, t
   if (!record || record.version !== ref.version || record.target !== target || record.sha512.slice(0, 32) !== ref.id) return undefined
   if (record.executable !== nativeExecutableName(target)) return undefined
   const binary = join(dir, record.executable)
-  try {
-    const info = statSync(binary)
-    if (!info.isFile() || info.size !== record.executableSize) return undefined
-  } catch { return undefined }
+  if (!hasRecordedSize(binary, record) && !restoreReplacedExecutable(dir, record)) return undefined
   return { binary, version: record.version, id: ref.id }
+}
+
+function hasRecordedSize(path: string, record: VerifiedRecord): boolean {
+  try {
+    const info = statSync(path)
+    return info.isFile() && info.size === record.executableSize
+  } catch { return false }
+}
+
+/**
+ * An `agy` started before launches told it not to update itself (`AGY_NO_SELF_UPDATE`) may have written a newer
+ * release over the verified one, keeping that as `<executable>.<n>.old`. The verified one goes back in place and the
+ * replacement is removed. A replacement that still runs cannot be removed on Windows: it waits as
+ * `<executable>.<id>.replaced`, a name of its own, and a later restore removes it. False when no kept file has the
+ * recorded size, or the files cannot be moved; whatever was in place then stays in place.
+ */
+function restoreReplacedExecutable(dir: string, record: VerifiedRecord): boolean {
+  const binary = join(dir, record.executable)
+  const prefix = `${record.executable}.`
+  let names: string[]
+  try { names = readdirSync(dir) } catch { return false }
+  for (const name of names) {
+    if (name.startsWith(prefix) && name.endsWith('.replaced')) try { rmSync(join(dir, name), { force: true }) } catch { /* still runs */ }
+  }
+  const kept = names.find((name) => name.startsWith(prefix) && /^\d+\.old$/.test(name.slice(prefix.length)) && hasRecordedSize(join(dir, name), record))
+  if (!kept) return false
+  const parked = `${binary}.${randomUUID()}.replaced`
+  let moved = false
+  try {
+    if (existsSync(binary)) { renameSync(binary, parked); moved = true }
+    renameSync(join(dir, kept), binary)
+  } catch {
+    // Another reader restored it first (the kept file is gone): what was in place goes back.
+    if (moved && !existsSync(binary)) try { renameSync(parked, binary) } catch { /* nothing more to try */ }
+    return hasRecordedSize(binary, record)
+  }
+  if (moved) try { rmSync(parked, { force: true }) } catch { /* still runs: a later restore removes it */ }
+  return hasRecordedSize(binary, record)
 }
 
 /**
