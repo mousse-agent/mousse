@@ -51,27 +51,6 @@
       "expiresAt": "2026-12-09T23:17:33.282Z"
     },
     {
-      "task": "dictation-postprocess-language-and-vocab-ui",
-      "session": "animatrix-k-aa99b4",
-      "machine": "animatrix-k",
-      "branch": "dictation-postprocess-language-and-vocab-ui",
-      "paths": [
-        "src/shared/dictationVocabulary.ts",
-        "src/renderer/speech/speechPreferences.ts",
-        "src/renderer/speech/SpeechSettings.tsx",
-        "src/renderer/speech/VocabularySetting.tsx",
-        "src/renderer/dictation/localEngine.ts",
-        "src/renderer/dictation/liveTranscription.ts",
-        "src/renderer/dictation/transcribe.ts",
-        "src/renderer/dictation/useDictation.ts",
-        "src/renderer/pill/pillDictationRuntime.ts",
-        "src/renderer/dictation/whisperWorker.ts",
-        "src/renderer/dictation/whisperRecognizer.ts"
-      ],
-      "claimedAt": "2026-12-09T21:14:29.267Z",
-      "expiresAt": "2026-12-09T23:14:29.267Z"
-    },
-    {
       "task": "issue-888-regenerate-title-command",
       "session": "animatrix-k-93bf96",
       "machine": "animatrix-k",
