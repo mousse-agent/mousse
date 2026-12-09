@@ -27,6 +27,11 @@ import { motionOff } from '../../lib/motion'
 import { Collapse } from '../ui/Collapse'
 import { useOwnerModels } from './botOwnerModels'
 import { canonicalModelName, modelNameFromId, shortModelName } from '../../../shared/modelNames'
+import type { ExtensionManifest, ExtensionSummary } from '../../../shared/extensions/types'
+import { extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
+import { Puzzle } from '../extensions/extensionIcons'
+import { statusLabel } from '../extensions/extensionUi'
+import '../extensions/extensionPanels.css'
 
 type Icon = ComponentType<{ size?: number; strokeWidth?: number; className?: string; 'aria-hidden'?: boolean }>
 
@@ -124,6 +129,78 @@ const OPEN_KEY = 'mousse:bot-about-open'
 type FoldId = 'context' | 'prompt' | 'permissions' | 'automations' | 'reminders' | 'setup'
 /** What opens by default: what the bot is spending; everything else waits for a click. */
 const DEFAULT_OPEN: FoldId[] = ['context']
+
+// ---------------------------------------------------------------------------------------------------------------
+// Can use → Extensions: each installed extension is one row whose switch connects it to this bot (`BotManifest.extensions`).
+
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
+
+/** What an extension bundles, in one quiet line: "2 skills · 1 MCP server · Side panel". */
+export function extensionBundleText(manifest: ExtensionManifest): string {
+  const contributes = manifest.contributes ?? {}
+  const parts: string[] = []
+  if (contributes.skills?.length) parts.push(plural(contributes.skills.length, 'skill', 'skills'))
+  if (contributes.mcpServers?.length) parts.push(plural(contributes.mcpServers.length, 'MCP server', 'MCP servers'))
+  if (contributes.sidePanels?.length) parts.push(contributes.sidePanels.length === 1 ? 'Side panel' : plural(contributes.sidePanels.length, 'side panel', 'side panels'))
+  return parts.join(' · ')
+}
+
+/** The bundled parts by name, for a connected extension's disclosure. */
+function extensionParts(manifest: ExtensionManifest): string[] {
+  const contributes = manifest.contributes ?? {}
+  const named = (list: Array<{ id: string; name?: string; title?: string }> | undefined, kind: string) =>
+    (list ?? []).map((item) => `${kind} · ${item.title ?? item.name ?? item.id}`)
+  return [...named(contributes.skills, 'Skill'), ...named(contributes.mcpServers, 'MCP server'), ...named(contributes.sidePanels, 'Side panel')]
+}
+
+function BotExtensionRow({ botId, summary }: { botId: string; summary: ExtensionSummary }) {
+  const { record } = summary
+  const stored = summary.connectedBotIds.includes(botId)
+  // The switch moves at once; the list read after the change confirms it (or puts it back on failure).
+  const [pending, setPending] = useState<boolean | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  useEffect(() => { setPending(null) }, [stored])
+  const connected = pending ?? stored
+  const bundle = extensionBundleText(record.manifest)
+  const parts = extensionParts(record.manifest)
+  const status = statusLabel(record.status) ?? (record.status === 'disabled' ? { text: 'Off', tone: 'warn' as const } : null)
+  const toggle = (next: boolean) => {
+    setPending(next)
+    setError(null)
+    const store = useExtensionsStore.getState()
+    void store.setConnection({ extensionId: record.extensionId, kind: 'bot', botId, connected: next })
+      .then(() => store.refresh())
+      .catch((cause: unknown) => { setPending(null); setError(extensionErrorText(cause)) })
+  }
+  const desc = connected && parts.length
+    ? <button type="button" className="bot-about-extension-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {bundle || 'Contents'}<ChevronRight size={12} aria-hidden />
+    </button>
+    : bundle || undefined
+  return <>
+    <Row icon={Puzzle} title={record.manifest.name} className={`bot-about-extension${connected ? '' : ' is-off'}`} testId={`bot-extension-${record.extensionId}`}
+      {...(desc ? { desc } : {})}
+      {...(error ? { status: { text: error, tone: 'bad' as const } } : status ? { status: { text: status.text, tone: status.tone === 'bad' ? 'bad' as const : 'warn' as const } } : {})}>
+      <Switch label={`Connect ${record.manifest.name}`} checked={connected} onChange={toggle} />
+    </Row>
+    {connected && expanded && parts.length > 0 && <ul className="bot-about-extension-parts" aria-label={`${record.manifest.name} contents`}>
+      {parts.map((part) => <li key={part}>{part}</li>)}
+    </ul>}
+  </>
+}
+
+/** The installed extensions, each connectable to this bot; nothing while none is installed. */
+function BotExtensions({ botId }: { botId: string }) {
+  const installed = useExtensionsStore((s) => s.installed)
+  if (installed.length === 0) return null
+  return <>
+    <p className="bot-about-subhead">Extensions</p>
+    <div className="settings-group-rows bot-about-surface bot-about-extensions">
+      {installed.map((summary) => <BotExtensionRow key={summary.record.extensionId} botId={botId} summary={summary} />)}
+    </div>
+  </>
+}
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -574,6 +651,8 @@ function BotAboutFull({ bot, inPanel }: { bot: BotSummary; inPanel: boolean }) {
       </Fold>
 
       <Fold id="permissions" icon={ShieldCheck} title="Can use" open={permissionsOpen} onToggle={toggle} summary={detail?.fullTrust ? 'Everything' : permissionsSummary(detail)}>
+        {/* A bot of another computer uses that computer's extensions, which this one does not list. */}
+        {bot.lives ? null : <BotExtensions botId={bot.id} />}
         {detail?.permissions.length || detail?.fullTrust !== undefined
           ? <div className="settings-group-rows bot-about-surface">
             {/* Allow everything: on asks first in a dialog, as any grant is approved; off narrows at once. */}

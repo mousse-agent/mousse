@@ -271,6 +271,13 @@ export interface BotAuthority {
   skills: ReadonlySet<string>
   /** Every skill the owner has is this turn's too (skills are on by default): `skills` names none of them. */
   allSkills?: true
+  /**
+   * The installed extensions this turn holds (Mousse Extensions Rule 7): only their skills and MCP servers reach it, and
+   * `allSkills` never includes an extension's skill. Absent: none.
+   */
+  extensions?: ReadonlySet<string>
+  /** Whether a held extension is still connected and switched on now, read at every call of its skills or tools. */
+  extensionLive?(extensionId: string): boolean
   /** Granted MCP tools, as `<server id>::<tool name>`. */
   mcp: ReadonlySet<`${string}::${string}`>
   /**

@@ -24,6 +24,12 @@ import { botSetupBlock } from './botSetup'
 import { ThreadBrowserPane } from '../browser/ThreadBrowserView'
 import { BotFilePane, fileActions, useBotFiles } from './BotFiles'
 import type { WatchedBrowserFullScreen } from '../browser/WatchedBrowserPane'
+import { panelOwnerKey, useExtensionsStore } from '../../stores/extensionsStore'
+import { ExtensionPanelView } from '../extensions/ExtensionPanelView'
+import { Puzzle } from '../extensions/extensionIcons'
+import { botPanelChoices, followPanelCommandOwners, openExtensionPanel, ownerPanelTabs, panelInputText, useProfilePanelOwners } from '../extensions/panelHosts'
+import type { ExtensionPanelTab } from '../../lib/surfaces'
+import '../extensions/extensionPanels.css'
 import '../filesPanel.css'
 import './botSidePanel.css'
 
@@ -39,7 +45,7 @@ const SideThreadColumn = lazy(() => import('../sideChats/SideThreadColumn').then
  * opens. The browser can go full screen: the panel then takes the chat pane's place, the browser alone, until it leaves.
  */
 
-export type BotSideView = 'browser' | 'terminal' | 'files' | 'settings' | 'thread'
+export type BotSideView = 'browser' | 'terminal' | 'files' | 'settings' | 'thread' | 'extensionPanel'
 
 const VIEWS: ReadonlyArray<{ view: BotSideView; label: string; icon: typeof Globe }> = [
   { view: 'browser', label: 'Browser', icon: Globe },
@@ -52,7 +58,7 @@ const VIEWS: ReadonlyArray<{ view: BotSideView; label: string; icon: typeof Glob
  * A tab of the panel: one of its views, or the picker (`view` null) until one is picked in it. A Terminal tab names the
  * terminal it shows (`botTerminalsStore`), which outlives the tab's view: only closing the tab ends it.
  */
-export interface BotSideTab { id: number; view: BotSideView | null; terminal?: string }
+export interface BotSideTab { id: number; view: BotSideView | null; terminal?: string; /** An extension panel's session. */ session?: string }
 
 /** One tab of the strip: a panel tab, or one browser the Browser tab shows (a page of the bot's, a started thread's). */
 interface StripItem {
@@ -104,6 +110,37 @@ const opening = (botId: string, nextId: { current: number }): SideState => {
   return tabs.length ? { open: false, tabs, active: tabs[0]!.id } : pickerOnly(nextId.current++)
 }
 const activeView = (state: SideState) => state.tabs.find((tab) => tab.id === state.active)?.view ?? null
+
+/** The bot's open extension panels, read from the extensions store (the same list for the hook and the panel). */
+export function useBotPanelTabs(botId: string): ExtensionPanelTab[] {
+  const installed = useExtensionsStore((s) => s.installed)
+  const sessions = useExtensionsStore((s) => s.openSessions)
+  const owners = useProfilePanelOwners((s) => s.owners)
+  return useMemo(() => ownerPanelTabs('bot', botId, sessions, installed, owners), [botId, sessions, installed, owners])
+}
+
+/**
+ * The tabs with one tab per open extension panel of the bot: a new panel joins at the end (a closed panel that shows
+ * only the picker opens on it instead), a closed one leaves. Unchanged state when nothing differs.
+ */
+function reconcilePanelTabs(state: SideState, sessions: readonly string[], nextId: { current: number }): SideState {
+  const live = new Set(sessions)
+  let tabs = state.tabs.filter((tab) => tab.view !== 'extensionPanel' || live.has(tab.session!))
+  const missing = sessions.filter((session) => !tabs.some((tab) => tab.session === session))
+  if (tabs.length === state.tabs.length && missing.length === 0) return state
+  let active = state.active
+  if (!tabs.some((tab) => tab.id === active)) {
+    const index = state.tabs.findIndex((tab) => tab.id === active)
+    active = (tabs[Math.max(0, index - 1)] ?? tabs[0])?.id ?? -1
+  }
+  const onlyPicker = !state.open && tabs.length === 1 && tabs[0]!.view === null
+  if (onlyPicker && missing.length) tabs = []
+  const added = missing.map((session): BotSideTab => ({ id: nextId.current++, view: 'extensionPanel', session }))
+  tabs = [...tabs, ...added]
+  if (tabs.length === 0) return pickerOnly(nextId.current++)
+  if (!tabs.some((tab) => tab.id === active)) active = tabs[0]!.id
+  return { ...state, tabs, active }
+}
 
 export function useBotSidePanel(botId: string): BotSidePanelState {
   const aboutOpen = useBotsStore((s) => s.aboutOpen)
@@ -163,6 +200,7 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     // A Terminal tab closing ends its shell; nothing else does.
     const tab = state.tabs[index]!
     if (tab.view === 'thread') useSideThreadStore.getState().closeBotThread(botId)
+    if (tab.session) void useExtensionsStore.getState().closePanel(tab.session).catch(() => {})
     const terminal = tab.terminal
     if (terminal) useBotTerminals.getState().close(terminal)
     const tabs = state.tabs.filter((tab) => tab.id !== tabId)
@@ -218,6 +256,40 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     setSide(reset)
   }, [botId])
 
+  // Extension panels: each open session of the bot is a tab, those an agent summoned while another chat showed too. One
+  // brought to the front (picked here, or summoned with focus) opens the panel on it; the picker in front becomes it.
+  const panelSessions = useBotPanelTabs(botId).map((panel) => panel.sessionKey)
+  const panelSignature = panelSessions.join('\n')
+  const frontSession = useExtensionsStore((s) => s.activePanelSessionByOwner[panelOwnerKey('bot', botId)] ?? null)
+  const seenFront = useRef<{ botId: string; session: string | null }>({ botId, session: frontSession })
+  const pendingFront = useRef<string | null>(null)
+  useEffect(() => { followPanelCommandOwners() }, [])
+  useEffect(() => {
+    if (seenFront.current.botId !== botId) seenFront.current = { botId, session: frontSession }
+    else if (seenFront.current.session !== frontSession) {
+      seenFront.current.session = frontSession
+      pendingFront.current = frontSession
+    }
+    const sessions = panelSignature ? panelSignature.split('\n') : []
+    let next = current.current
+    const focus = pendingFront.current
+    if (focus && sessions.includes(focus) && !next.tabs.some((tab) => tab.session === focus)) {
+      // The picker in front becomes the new panel, as picking a view there does.
+      if (activeView(next) === null && next.tabs.some((tab) => tab.id === next.active))
+        next = { ...next, tabs: next.tabs.map((tab) => (tab.id === next.active ? { ...tab, view: 'extensionPanel', session: focus } : tab)) }
+    }
+    next = reconcilePanelTabs(next, sessions, nextId)
+    if (focus) {
+      const tab = next.tabs.find((entry) => entry.session === focus)
+      if (tab) {
+        pendingFront.current = null
+        next = { ...next, open: true, active: tab.id }
+      }
+      // Not listed yet: the refetch after the open brings it, and this runs again.
+    }
+    if (next !== current.current) apply(next)
+  }, [botId, panelSignature, frontSession, apply])
+
   const threadId = useOpenBotSideThread(botId)
   const threadRequest = useSideThreadStore((s) => s.botThreadSeq[botId])
   useEffect(() => {
@@ -243,6 +315,13 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
   }, [paneOpen, show, closeTab])
 
   return { open: side.open, tabs: side.tabs, active: side.active, view: activeView(side), show, pick, select, closeTab, addPicker, openTerminal, close, toggle }
+}
+
+/** Text an extension panel offered, added to the bot's composer as an applet's is. */
+function addToBotDraft(botId: string, text: string) {
+  const store = useBotsStore.getState()
+  const draft = store.drafts[botId] ?? ''
+  store.setDraft(botId, draft ? `${draft}\n\n${text}` : text)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -492,6 +571,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
     setWidth(width + (event.key === 'ArrowLeft' ? 16 : -16), rowWidthOf(event.currentTarget))
   }
 
+  const extensionTabs = useBotPanelTabs(bot.id)
+  const installedExtensions = useExtensionsStore((s) => s.installed)
+  // Extensions connected to this bot offer their panels in the picker; a bot of another computer has none here.
+  const panelChoices = views ? [] : botPanelChoices(installedExtensions, bot.id)
   const sideThreadId = useOpenBotSideThread(bot.id)
   const threadTitle = useAppStore((s) => s.threads.find((thread) => thread.id === sideThreadId)?.name)
     ?? bot.threads?.find((thread) => thread.threadId === sideThreadId)?.title
@@ -516,6 +599,14 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
       key: `panel:${tab.id}`, label: threadTitle, icon: MessageSquare, selected: front,
       select: () => state.select(tab.id), close: () => state.closeTab(tab.id)
     }]
+    if (tab.view === 'extensionPanel') {
+      const panel = extensionTabs.find((entry) => entry.sessionKey === tab.session)
+      const label = panel?.title ?? 'Extension'
+      return [{
+        key: `panel:${tab.id}`, label, title: panel ? `${panel.title} · ${panel.extensionName}` : label, icon: Puzzle, selected: front,
+        select: () => state.select(tab.id), close: () => state.closeTab(tab.id)
+      }]
+    }
     if (tab.view !== 'browser') {
       const entry = VIEWS.find((item) => item.view === tab.view)
       const label = tab.view === 'terminal' ? botTerminalTabLabel(computerName(tab.terminal)) : entry?.label ?? 'New tab'
@@ -552,8 +643,11 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   })
 
   let body: ReactNode
+  const frontPanel = view === 'extensionPanel' ? extensionTabs.find((entry) => entry.sessionKey === state.tabs.find((tab) => tab.id === state.active)?.session) : undefined
   // A view no longer offered (a bot of another computer down to Use) shows nothing until another is picked.
-  if (view === 'thread') body = open && sideThreadId ? (
+  if (view === 'extensionPanel') body = frontPanel ? <ExtensionPanelView sessionKey={frontPanel.sessionKey} extensionId={frontPanel.extensionId} panelId={frontPanel.panelId}
+    ownerKind="bot" ownerId={bot.id} visible={open} onConversationInput={(text) => addToBotDraft(bot.id, panelInputText(frontPanel.title, text))} /> : null
+  else if (view === 'thread') body = open && sideThreadId ? (
     <Suspense fallback={null}>
       <SideThreadColumn key={sideThreadId} threadId={sideThreadId} kind="botThread" fallbackTitle={threadTitle}
         onOpenFull={() => { state.closeTab(state.active); openLinkedThread(sideThreadId) }} />
@@ -574,6 +668,11 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   else if (view === 'files') body = <FilesView bot={bot} folder={folder} file={file} opened={opened} onFile={onFile} />
   else body = <PanelPicker>
     {VIEWS.filter((entry) => !views || views.includes(entry.view)).map(({ view: entry, label, icon }) => <li key={entry}><PanelPickerRow icon={icon} label={label} onPick={() => pickView(entry)} /></li>)}
+    {panelChoices.length > 0 && <li role="presentation" className="surface-menu-heading">Extensions</li>}
+    {panelChoices.map((choice) => <li key={`${choice.extensionId}:${choice.panel.id}`}>
+      <PanelPickerRow icon={Puzzle} label={choice.panel.title}
+        onPick={() => void openExtensionPanel({ extensionId: choice.extensionId, panelId: choice.panel.id, ownerKind: 'bot', ownerId: bot.id }).catch(() => {})} />
+    </li>)}
   </PanelPicker>
   // The picker alone has no tab: as the app panel's, it shows by itself.
   const strip = stripItems(state.tabs.length === 1 && view === null ? [] : state.tabs)

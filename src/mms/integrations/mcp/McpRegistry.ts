@@ -34,11 +34,25 @@ export interface McpDiscoveryOptions {
 
 export type CursorMcpConfigPatch = Record<string, unknown>
 
+/**
+ * MCP servers declared by installed extensions (`ExtensionIntegrationBridge`). They are listed with
+ * `source: 'extension'`, never read from or written to a config file, and launched only through the restricted
+ * extension transport.
+ */
+export interface ExtensionMcpServerProvider {
+  listMcpServers(options: { projectPath?: string }): Promise<McpServerConfig[]>
+}
+
 export class McpRegistry {
   private readonly context: IntegrationRuntimeContext
+  private extensionServers?: ExtensionMcpServerProvider
 
   constructor(context?: IntegrationRuntimeContext) {
     this.context = context ?? createLegacySingleProfileContext()
+  }
+
+  setExtensionServerProvider(provider: ExtensionMcpServerProvider | undefined): void {
+    this.extensionServers = provider
   }
 
   async discover(options: McpDiscoveryOptions = {}): Promise<McpRegistrySnapshot> {
@@ -109,6 +123,14 @@ export class McpRegistry {
           path: source.path,
           message: `Failed to read MCP config: ${formatError(err)}`
         })
+      }
+    }
+
+    if (this.extensionServers) {
+      try {
+        servers.push(...(await this.extensionServers.listMcpServers({ projectPath })).filter((server) => server.source === 'extension'))
+      } catch (err) {
+        diagnostics.push({ level: 'error', source: 'extension', message: `Failed to list extension MCP servers: ${formatError(err)}` })
       }
     }
 
@@ -664,7 +686,8 @@ function sourceRank(source: McpConfigSource): number {
     'codex-project': 4,
     'opencode-project': 5,
     'mousse-project-external': 6,
-    'cursor-global': 7
+    'cursor-global': 7,
+    extension: 8
   }
   return ranks[source]
 }

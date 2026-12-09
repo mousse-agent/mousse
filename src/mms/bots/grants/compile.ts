@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { realpathSync } from 'node:fs'
 import type { BotManifest, BotThreadSpec } from '../../../shared/bots/personal/definition'
 import { BOT_OFFER_TOOL } from '../../../shared/bots/personal/offers'
-import { BOT_APP_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, BOT_RETIRED_APP_TOOLS, BOT_APPLET_TOOL, BOT_READ_APPLET_TOOL, BOT_PREVIEW_APPLET_TOOL, BOT_ATTACH_TOOL, BOT_CARD_TOOL, BOT_FILE_TOOLS, BOT_REPORT_BUG_TOOL, BOT_GROUP_PERMISSIONS, BOT_MESSAGE_TOOLS, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_COMPUTER_REQUEST_TOOL, BOT_COMPUTER_TOOLS, BOT_IMAGE_TOOL, BOT_BROWSER_TOOLS, BOT_MCP_LIST_TOOL, BOT_PROFILE_TOOL, BOT_RUNNING_TOOL, BOT_PROFILER_CHAT_TOOLS, BOT_PROFILER_TOOLS, BOT_QUICK_ACTION_TOOLS, BOT_SCHEDULE_ACT_TOOLS, BOT_SCHEDULE_READ_TOOLS, BOT_SECRET_TOOLS, BOT_THEME_TOOLS, BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, BOT_WORK_TOOLS, BOT_OWNER_NAME_TOOL, canonicalManifest, intersectManifest, narrowManifest, BOT_SUBAGENT_APP_TOOLS, BOT_SUBAGENT_TOOLS } from '../../../shared/bots/personal/manifest'
+import { BOT_APP_TOOLS, BOT_EXTENSION_PANEL_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, BOT_RETIRED_APP_TOOLS, BOT_APPLET_TOOL, BOT_READ_APPLET_TOOL, BOT_PREVIEW_APPLET_TOOL, BOT_ATTACH_TOOL, BOT_CARD_TOOL, BOT_FILE_TOOLS, BOT_REPORT_BUG_TOOL, BOT_GROUP_PERMISSIONS, BOT_MESSAGE_TOOLS, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_COMPUTER_REQUEST_TOOL, BOT_COMPUTER_TOOLS, BOT_IMAGE_TOOL, BOT_BROWSER_TOOLS, BOT_MCP_LIST_TOOL, BOT_PROFILE_TOOL, BOT_RUNNING_TOOL, BOT_PROFILER_CHAT_TOOLS, BOT_PROFILER_TOOLS, BOT_QUICK_ACTION_TOOLS, BOT_SCHEDULE_ACT_TOOLS, BOT_SCHEDULE_READ_TOOLS, BOT_SECRET_TOOLS, BOT_THEME_TOOLS, BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, BOT_WORK_TOOLS, BOT_OWNER_NAME_TOOL, canonicalManifest, intersectManifest, narrowManifest, BOT_SUBAGENT_APP_TOOLS, BOT_SUBAGENT_TOOLS } from '../../../shared/bots/personal/manifest'
 import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from '../../../shared/bots/personal/catalogue'
 import { BOT_MEMORY_TOOLS } from '../../../shared/bots/personal/memory'
 import { BOT_ITEM_TOOLS } from '../../../shared/bots/personal/items'
@@ -42,6 +42,12 @@ export interface BotPermissions {
   skills: string[]
   /** Every skill the owner has (skills are on by default; About can switch them off): `skills` lists none of them. */
   allSkills?: true
+  /**
+   * The installed extensions this turn may use (Mousse Extensions Rule 7): the grant's `extensions` held inside the
+   * revision, narrowed by the thread, less what the owner switched off. Only these extensions' skills
+   * (`ext:<id>:<skill>`) and MCP servers (`ext:<id>:<server>`) reach the turn; `allSkills` never includes them.
+   */
+  extensions?: string[]
   /**
    * The bot's own folders: its scratch folder and its files folder (`files`), both writable, and nothing else. A bot
    * has no folder beyond them ("use files on this computer" was removed), so `roots` and `writeRoots` are empty, and a
@@ -232,7 +238,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
   const shared = subagent ? { threads: input.botTools?.threads, profiler: input.botTools?.profiler, subagents: input.botTools?.subagents, cards: input.botTools?.cards, bots: input.botTools?.bots } : own
   const manifest = subagent ? subagentManifest(held) : own?.frontDesk ? frontDeskManifest(held) : held
   // Checked again here, so a grant stored before a tool was refused can never widen later.
-  const refusedApp = manifest.appTools.find((tool) => !BOT_APP_TOOLS.has(tool))
+  const refusedApp = manifest.appTools.find((tool) => !BOT_APP_TOOLS.has(tool) && !BOT_EXTENSION_PANEL_TOOLS.has(tool))
   if (refusedApp !== undefined) return unenforceable(`The Mousse tool ${refusedApp} would reach other threads, act in your name or ask you.`)
   // The owner's MCP tools (every server set up now unless switched off for the bot, `BotEngine.effectiveManifest`, and any
   // an older grant names per tool) reach every runtime through Mousse, which checks each
@@ -274,6 +280,8 @@ export function compileBotThread(input: CompileInput): CompileResult {
   const narrowSkills = input.thread.narrow?.skills
   const allSkills = input.allSkills === true && !narrowSkills
   const skills = [...new Set([...manifest.skills, ...(input.allSkills === true && narrowSkills ? narrowSkills : [])])].sort()
+  // Connected extensions (opt-in): already narrowed by the revision and the thread (`narrowManifest` only removes).
+  const extensions = [...new Set(manifest.extensions ?? [])].sort()
   // Turning automations on (`automation_enable`): only a main turn that may act for the owner (`threads: 'all'`, its start
   // then checked at the call, `turnRefusals`), never a consult, whose words the owner never sees.
   const enablesAutomations = own?.threads === 'all'
@@ -294,7 +302,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
     // bound service's read is a quick call: the chat makes it too, within its budgets.
     ...(secrets ? BOT_SECRET_TOOLS.filter((tool) => tool !== 'secret_run' || manifest.tools.includes('shell')) : []),
     ...(quickActions ? BOT_QUICK_ACTION_TOOLS : []),
-    ...(skills.length || allSkills ? ['skill_list', 'skill_load'] : []),
+    ...(skills.length || allSkills || extensions.length ? ['skill_list', 'skill_load'] : []),
     ...(own?.escalate ? ['permission_ask'] : []),
     ...(own?.consult ? ['consult'] : []),
     ...(own?.workWaiting ? ['work_wait'] : []),
@@ -343,6 +351,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
       mcp,
       skills,
       ...(allSkills ? { allSkills: true as const } : {}),
+      ...(extensions.length ? { extensions } : {}),
       ...(browser ? { browser: true as const } : {}),
       ...(threads ? { threads } : {}),
       ...(profiler ? { profiler: true as const } : {}),

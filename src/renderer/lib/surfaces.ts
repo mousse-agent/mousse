@@ -7,7 +7,7 @@ import type { TerminalLocation } from './folderLabel'
 import { isPrivateBrowserTab } from './localTabs'
 
 export interface SurfaceChoice {
-  id: Exclude<MainView, 'subagent'>
+  id: Exclude<MainView, 'subagent' | 'extensionPanel'>
   label: string
   /** The registry command that opens this surface; its binding is what the menu rows show. */
   commandId: CommandId
@@ -38,6 +38,15 @@ export interface SurfaceTabItem {
   back?: boolean
 }
 
+/** One open extension panel session, as a tab strip names it. */
+export interface ExtensionPanelTab {
+  sessionKey: string
+  extensionId: string
+  extensionName: string
+  panelId: string
+  title: string
+}
+
 /** A terminal title the app gave it, rather than a quick action's name. Older builds stored "Terminal N". */
 const DEFAULT_TERMINAL_TITLE = /^Terminal( \d+)?$/
 
@@ -58,6 +67,8 @@ export function surfaceTabItems(input: {
   openSideChat?: string
   /** A subagent open beside the active thread in the side panel, when one is open. */
   openSubagent?: { id: string; title: string }
+  /** Extension panels open in the active thread, each a tab of its own (`extensionPanel`, by session). */
+  extensionPanels?: ReadonlyArray<ExtensionPanelTab>
 }): SurfaceTabItem[] {
   const items: SurfaceTabItem[] = []
   const appendFiles = () => input.files?.forEach((path) => items.push({
@@ -121,6 +132,16 @@ export function surfaceTabItems(input: {
       view: 'documents',
       label: tab.title || 'Document',
       resourceId: tab.id,
+      closable: true
+    })
+  })
+  input.extensionPanels?.forEach((panel) => {
+    items.push({
+      key: `extensionPanel:${panel.sessionKey}`,
+      view: 'extensionPanel',
+      label: panel.title,
+      title: `${panel.title} · ${panel.extensionName}`,
+      resourceId: panel.sessionKey,
       closable: true
     })
   })

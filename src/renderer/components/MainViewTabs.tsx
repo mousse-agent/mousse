@@ -21,6 +21,10 @@ import { terminalLocations } from '../lib/folderLabel'
 import { UNKNOWN_COMPUTER_NAME, useComputers } from '../lib/computers'
 import { SurfaceChoiceList } from './OpenSurfaceMenu'
 import { useThreadBrowserStore } from '../stores/threadBrowserStore'
+import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
+import { Puzzle } from './extensions/extensionIcons'
+import { openExtensionPanel, ownerPanelTabs, threadPanelChoices, useProfilePanelOwners } from './extensions/panelHosts'
+import './extensions/extensionPanels.css'
 
 const TAB_ICONS = {
   browser: Globe,
@@ -30,7 +34,8 @@ const TAB_ICONS = {
   pullRequest: GitPullRequest,
   sideChats: MessagesSquare,
   documents: FileText,
-  subagent: RowSubagent
+  subagent: RowSubagent,
+  extensionPanel: Puzzle
 } as const
 
 export function MainViewTabs() {
@@ -51,6 +56,12 @@ export function MainViewTabs() {
   const openSideChat = useOpenSideChat(activeThreadId)
   const openSubagent = useOpenSubagent(activeThreadId)
   const subagentOnly = useShownBotThread() !== null
+  const installedExtensions = useExtensionsStore((state) => state.installed)
+  const panelSessions = useExtensionsStore((state) => state.openSessions)
+  const extensionConnections = useExtensionsStore((state) => state.connections)
+  const profilePanelOwners = useProfilePanelOwners((state) => state.owners)
+  const activePanelSession = useExtensionsStore((state) => (activeThreadId ? state.activePanelSessionByOwner[panelOwnerKey('thread', activeThreadId)] : undefined))
+  const extensionPanels = activeThreadId ? ownerPanelTabs('thread', activeThreadId, panelSessions, installedExtensions, profilePanelOwners) : []
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 })
   const addRef = useRef<HTMLDivElement>(null)
@@ -89,6 +100,7 @@ export function MainViewTabs() {
     ...(openSideChat ? { openSideChat: sideChatTitle(openSideChat) } : {}),
     ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
     ...(devices ? { devices } : {}),
+    extensionPanels,
     terminalLocations: terminalLocations(terminalNodes.map(({ tab, node }) => ({
       id: tab.id,
       cwd: tab.cwd,
@@ -137,8 +149,10 @@ export function MainViewTabs() {
     if (item.view !== useAppStore.getState().mainView && !await confirmNavigation()) return
     const store = useAppStore.getState()
     if (store.activeThreadId !== activeThreadId || store.profileId !== profileId) return
-    if (item.view === 'subagent') useAppStore.setState({ mainView: item.view })
+    if (item.view === 'subagent' || item.view === 'extensionPanel') useAppStore.setState({ mainView: item.view })
     else store.setMainView(item.view)
+    if (item.view === 'extensionPanel' && item.resourceId && activeThreadId)
+      useExtensionsStore.getState().setActivePanelSession(panelOwnerKey('thread', activeThreadId), item.resourceId)
     store.setMainAreaOpen(true)
     if (item.view === 'files') {
       const files = useFileWorkspaceStore.getState()
@@ -204,6 +218,10 @@ export function MainViewTabs() {
       if (activeThreadId) closeSubagentSideTab(activeThreadId)
       return
     }
+    if (item.view === 'extensionPanel' && item.resourceId) {
+      void useExtensionsStore.getState().closePanel(item.resourceId).then(closePanelIfLast, () => {})
+      return
+    }
     store.closeSurfaceKind(item.view)
     closePanelIfLast()
   }
@@ -214,10 +232,23 @@ export function MainViewTabs() {
     if (item.view === 'browser') return !agentView && (item.resourceId === activeBrowserId || (!activeBrowserId && item === items.find((entry) => entry.view === 'browser')))
     if (item.view === 'files') return (item.resourceId ?? null) === (workspace?.activePath ?? null)
     if (item.view === 'documents') return item.resourceId === activeDocumentId
+    if (item.view === 'extensionPanel') return item.resourceId === activePanelSession || (!extensionPanels.some((panel) => panel.sessionKey === activePanelSession) && item === items.find((entry) => entry.view === 'extensionPanel'))
     return true
   }
 
   const openViews = new Set<MainView>(items.map((item) => item.view))
+  // The + menu's Extensions: panels of extensions on for this thread. A thread of another computer runs its own.
+  const activeProjectId = threads.find((thread) => thread.id === activeThreadId)?.projectId ?? null
+  const panelChoices = activeThreadId && !threadNode ? threadPanelChoices(installedExtensions, extensionConnections, { id: activeThreadId, projectId: activeProjectId }) : []
+  const openPanelChoice = async (extensionId: string, panelId: string) => {
+    setMenuOpen(false)
+    if (!activeThreadId) return
+    if (useAppStore.getState().mainView !== 'extensionPanel' && !await confirmNavigation()) return
+    const sessionKey = await openExtensionPanel({ extensionId, panelId, ownerKind: 'thread', ownerId: activeThreadId }).catch(() => null)
+    const store = useAppStore.getState()
+    if (!sessionKey || store.activeThreadId !== activeThreadId || store.profileId !== profileId) return
+    useAppStore.setState({ mainView: 'extensionPanel', mainAreaOpen: true })
+  }
   // An open panel's menu row focuses its tab; of several browser tabs, the one last selected.
   const focusOpen = (view: MainView) => {
     const tabs = items.filter((item) => item.view === view)
@@ -305,6 +336,20 @@ export function MainViewTabs() {
           <div ref={menuRef} className="surface-menu-popover" role="menu" aria-label="Add panel"
             style={{ position: 'fixed', ...menuPosition }} onKeyDown={onMenuKeyDown}>
             <SurfaceChoiceList menu openViews={openViews} threadComputer={threadComputer} onFocusOpen={focusOpen} onPick={() => setMenuOpen(false)} />
+            {panelChoices.length > 0 && <>
+              <p className="surface-menu-heading" role="presentation">Extensions</p>
+              <ul className="surface-menu-list" role="none">
+                {panelChoices.map((choice) => (
+                  <li key={`${choice.extensionId}:${choice.panel.id}`} role="none">
+                    <button type="button" role="menuitem" className="surface-menu-row" title={`${choice.panel.title} · ${choice.extensionName}`}
+                      onClick={() => void openPanelChoice(choice.extensionId, choice.panel.id)}>
+                      <span className="surface-menu-row-label"><Puzzle size={16} strokeWidth={1.8} />{choice.panel.title}</span>
+                      {choice.panel.title !== choice.extensionName && <span className="surface-menu-state">{choice.extensionName}</span>}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>}
           </div>,
           document.body
         )}

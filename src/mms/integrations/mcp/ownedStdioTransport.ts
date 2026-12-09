@@ -20,6 +20,8 @@ export interface OwnedStdioServerParameters {
    * a GUI server reaches the display the desktop has now, not none or the one Mousse started with.
    */
   desktop?: () => Promise<Record<string, string>>
+  /** Start the child with exactly `env`: no inherited defaults, no desktop variables (extension servers). */
+  exactEnv?: boolean
 }
 
 const DEFAULT_CLOSE_TIMEOUT_MS = 15_000
@@ -83,11 +85,13 @@ export class OwnedStdioClientTransport implements Transport {
         else resolve()
       }
       const child = spawn(this.server.command, this.server.args ?? [], {
-        env: {
-          ...getDefaultEnvironment(),
-          ...desktop,
-          ...this.server.env
-        },
+        env: this.server.exactEnv
+          ? { ...this.server.env }
+          : {
+              ...getDefaultEnvironment(),
+              ...desktop,
+              ...this.server.env
+            },
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: false,
         windowsHide: process.platform === 'win32',

@@ -23,7 +23,8 @@ import { delegationTools } from './delegation'
 import { familyRelation, threadFamily } from './family'
 import { goalTools } from './goal'
 import { devGuiTools } from './devGui'
-import type { AppToolHost } from './host'
+import { extensionPanelTools } from './extensions'
+import type { AppToolHost, ExtensionToolHost } from './host'
 import { monitorTools } from './monitors'
 import { profilerTools } from './profiler'
 import { projectGitTools } from './projectGit'
@@ -67,6 +68,8 @@ export { MONITOR_PERMISSION_KEY, MONITOR_TOOL_NAMES } from './monitors'
 export { projectGitToolDefinitions, runProjectGitTool } from './projectGit'
 export type { ProfilerToolHost } from './profiler'
 export type { ComputerUseToolHost } from './computer'
+export type { ExtensionSummonablePanel, ExtensionToolHost } from './host'
+export { bindExtensionToolHost, EXTENSION_PANEL_LIST_TOOL, EXTENSION_PANEL_OPEN_TOOL, EXTENSION_TOOL_NAMES, summonPayloadProblem } from './extensions'
 export {
   delegationToolDefinitions,
   dispatchDelegationTool,
@@ -81,7 +84,7 @@ export {
 } from './delegation'
 
 /** The tool families in the order runtimes are sent them, after the delegation tools. */
-export const APP_TOOL_FAMILIES = ['skills', 'questions', 'tasks', 'quickActions', 'devGui', 'web', 'browser', 'computer', 'applets', 'delegation', 'thread', 'schedules', 'bots', 'projectGit', 'profiler', 'appearance', 'terminals'] as const
+export const APP_TOOL_FAMILIES = ['skills', 'questions', 'tasks', 'quickActions', 'devGui', 'web', 'browser', 'computer', 'applets', 'delegation', 'thread', 'schedules', 'bots', 'projectGit', 'profiler', 'appearance', 'terminals', 'extensions'] as const
 export type AppToolFamily = (typeof APP_TOOL_FAMILIES)[number]
 
 /** What the central check of `readsOthers` and `managesOthers` tools reads (SPEC §15.1), all of it at call time. */
@@ -193,6 +196,11 @@ export function createAppToolRegistry(input: {
   bots?: () => BotAppToolDeps | undefined
   /** The bots' memory tools (WP6), read at call time (the memory store opens with `bots.db`, later); absent: not registered. */
   botMemory?: BotMemoryToolHost | (() => BotMemoryToolHost | undefined)
+  /**
+   * Extension panels for `extension_panel_list` / `extension_panel_open`, read at call time; absent: whatever
+   * `bindExtensionToolHost` later binds to the registry, else the tools answer unavailable.
+   */
+  extensions?: ExtensionToolHost | (() => ExtensionToolHost | undefined)
 }): { registry: ToolRegistry; families: Record<AppToolFamily, string[]> } {
   const { host, engine } = input
   const botMemory = typeof input.botMemory === 'function' ? input.botMemory : () => input.botMemory as BotMemoryToolHost | undefined
@@ -266,5 +274,7 @@ export function createAppToolRegistry(input: {
   add('profiler', profilerTools(host, engine))
   add('appearance', appearanceTools(host))
   add('terminals', terminalTools(host))
+  const extensions = typeof input.extensions === 'function' ? input.extensions : () => input.extensions as ExtensionToolHost | undefined
+  add('extensions', extensionPanelTools(extensions, () => registry))
   return { registry, families }
 }

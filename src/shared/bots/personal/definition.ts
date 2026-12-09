@@ -39,6 +39,13 @@ export interface BotManifest {
    * first; limits stay as they are.
    */
   fullTrust?: true
+  /**
+   * Installed Mousse extensions connected to this bot (strict opt-in, Mousse Extensions Rule 7): sorted unique
+   * extension ids. An extension's skills and MCP servers reach a bot only when its id is here and its connection is
+   * not switched off (`BotStore.disabledPermissions`, `extension:<id>`). Left out when empty, so a grant without it
+   * keeps the digest it was approved under.
+   */
+  extensions?: string[]
 }
 
 export interface BotWorkspace {
@@ -219,7 +226,7 @@ export interface BotThreadSpec {
    */
   slots?: BotStoredSlots
   /** Removes permissions for this thread only; never adds any. */
-  narrow?: Partial<Pick<BotManifest, 'tools' | 'mcp' | 'skills' | 'workspace'>>
+  narrow?: Partial<Pick<BotManifest, 'tools' | 'mcp' | 'skills' | 'workspace' | 'extensions'>>
 }
 
 /** The format a definition is written in. Format 1 files are upgraded on read (Bot Phase 1 §5.2). */
@@ -296,7 +303,7 @@ export interface BotThreadSpecV1 {
   agent: { definitionId: string; pinRevision: string } | { instructions: string }
   selection: ProviderSelection
   /** Removes permissions for this thread only; never adds any. */
-  narrow?: Partial<Pick<BotManifest, 'tools' | 'mcp' | 'skills' | 'workspace'>>
+  narrow?: Partial<Pick<BotManifest, 'tools' | 'mcp' | 'skills' | 'workspace' | 'extensions'>>
 }
 
 /**
@@ -568,7 +575,7 @@ export interface BotApprovalView {
 
 /** A permission of a manifest, as the approval dialog states it. */
 export interface BotPermissionLine {
-  kind: 'tool' | 'app_tool' | 'mcp' | 'skill' | 'workspace' | 'budget' | 'full_trust'
+  kind: 'tool' | 'app_tool' | 'mcp' | 'skill' | 'workspace' | 'budget' | 'full_trust' | 'extension'
   text: string
 }
 

@@ -5,7 +5,7 @@ import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { ProfileDatabase, type Migration, type ProfileDatabaseFault } from '../../run/db/ProfileDatabase'
 import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotOwnerTurn, BotSchedule } from '../../../shared/bots/personal/definition'
-import { canonicalManifest } from '../../../shared/bots/personal/manifest'
+import { botExtensionSwitch, canonicalManifest } from '../../../shared/bots/personal/manifest'
 import type { ActivationLimits } from './scopes'
 import type { BotThreadRole } from '../../../shared/bots/personal/authority'
 import type { BotAskMode, BotAskRequest, BotEscalationStatus, BotPermissionRequest, BotWallKind } from '../../../shared/bots/personal/escalation'
@@ -1852,6 +1852,65 @@ export class BotStore {
 
   forgetDisabledPermission(botId: string, id: string): void {
     this.run('DELETE FROM bot_grants WHERE bot_id = ? AND revoked_at = ?', botId, `off:${id}`)
+  }
+
+  // -- Extension connections (Mousse Extensions Rule 7) ---------------------------------------------
+
+  /**
+   * The extensions connected to the bot now: those its active grant names (`BotManifest.extensions`) that the owner has
+   * not switched off (`extension:<id>` in `disabledPermissions`). The one owner of a bot's extension connections: MMS
+   * extension state never stores them.
+   */
+  botExtensions(botId: string): string[] {
+    const named = this.activeGrant(botId)?.manifest.extensions ?? []
+    if (!named.length) return []
+    const off = new Set(this.disabledPermissions(botId).map((row) => row.id))
+    return named.filter((id) => !off.has(botExtensionSwitch(id)))
+  }
+
+  /** Whether `extensionId` is connected to the bot and switched on now; read at every call (`botExtensions`). */
+  botExtensionConnected(botId: string, extensionId: string): boolean {
+    return this.botExtensions(botId).includes(extensionId)
+  }
+
+  /**
+   * Every bot whose active grant names `extensionId`, with whether it is switched on: the extension page's Bots list.
+   * A bot whose grant does not name it is not connected and is not listed.
+   */
+  listExtensionConnections(extensionId: string): Array<{ botId: string; connected: boolean }> {
+    const rows = this.all('SELECT bot_id, manifest_json FROM bot_grants WHERE revoked_at IS NULL ORDER BY bot_id')
+    const out: Array<{ botId: string; connected: boolean }> = []
+    for (const row of rows) {
+      const botId = row.bot_id as string
+      if (out.some((entry) => entry.botId === botId)) continue
+      const manifest = JSON.parse(row.manifest_json as string) as BotManifest
+      if (!manifest.extensions?.includes(extensionId)) continue
+      out.push({ botId, connected: this.botExtensionConnected(botId, extensionId) })
+    }
+    return out
+  }
+
+  /**
+   * Switches an extension the bot's grant names on or off, keeping the grant and its digest as they are: off keeps an
+   * `extension:<id>` row beside the grant (every next skill load and MCP call is refused), on forgets it. Returns
+   * `needsGrant` when connecting an extension the active grant does not name: only an owner-approved grant adds one
+   * (`BotEngine.setExtensionConnection`). Throws without an active grant.
+   */
+  setBotExtensionConnection(botId: string, extensionId: string, connected: boolean): { changed: boolean; needsGrant?: true } {
+    const grant = this.activeGrant(botId)
+    if (!grant) throw new Error('This bot has no approved permissions.')
+    const id = botExtensionSwitch(extensionId)
+    const off = this.disabledPermissions(botId).some((row) => row.id === id)
+    const named = grant.manifest.extensions?.includes(extensionId) === true
+    if (connected) {
+      if (!named) return { changed: false, needsGrant: true }
+      if (!off) return { changed: false }
+      this.forgetDisabledPermission(botId, id)
+      return { changed: true }
+    }
+    if (!named || off) return { changed: false }
+    this.keepDisabledPermission(botId, id, grant.manifest)
+    return { changed: true }
   }
 
   /** Records an approval, in canonical form; it replaces the earlier grant, if any. */

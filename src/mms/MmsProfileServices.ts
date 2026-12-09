@@ -125,7 +125,7 @@ import { sharedShellPath } from './harness/shellPath'
 import { syncProcessGraphicalSession } from './harness/graphicalSession'
 import { postNote } from './run/mcp/appTools/threadNotes'
 import { McpRegistry } from './integrations/mcp/McpRegistry'
-import { McpManager } from './integrations/mcp/McpManager'
+import { McpManager, type McpToolExecutionPin } from './integrations/mcp/McpManager'
 import { SkillsRegistry } from './integrations/skills/SkillsRegistry'
 import { FileService } from './files/FileService'
 import { GitService } from './git/GitService'
@@ -144,6 +144,21 @@ import { inboxCountsOf, type AutomationInbox, type InboxCounts } from '../shared
 import { AUTOMATION_MANAGER_NAME, AUTOMATION_MANAGER_THREAD_KEY, automationManagerWorkspace } from './automations/automationManager'
 import { computerNameIfKnown } from './computerName'
 import { mousseVersion } from './appVersion'
+import { ExtensionStateStore } from './extensions/ExtensionStateStore'
+import { ExtensionCatalogService } from './extensions/ExtensionCatalogService'
+import { ExtensionInstallerService } from './extensions/ExtensionInstallerService'
+import { ExtensionIntegrationBridge } from './extensions/ExtensionIntegrationBridge'
+import { ExtensionSecrets } from './extensions/extensionSecrets'
+import type { ExtensionDomainServices } from './extensions/registerMethods'
+import { ExtensionMediaLeaseStore } from './extensions/ExtensionMediaLeaseStore'
+import { ExtensionPanelError, ExtensionPanelSessionService, type ExtensionMcpSessionMeta, type ExtensionPanelDispatch, type ExtensionPanelOwner, type ExtensionPanelToolInfo } from './extensions/ExtensionPanelSessionService'
+import type { MousseExtensionToolResult } from '../shared/extensions/sdk'
+import { permissionModeAllows } from '../shared/permissionMode'
+import type { ExtensionPanelDomainServices } from './extensions/registerPanelMethods'
+import { isRecordRunning } from './extensions/ExtensionInstallerService'
+import { bindExtensionToolHost, type ExtensionSummonablePanel, type ExtensionToolHost } from './run/mcp/appTools'
+import { ownBotOf } from '../shared/threadLineage'
+import type { ExtensionsChangedEventData, InstalledExtensionRecord } from '../shared/extensions/types'
 import type { NodeId } from '../shared/net'
 import type { SshRecordView } from '../shared/net/local'
 import type { ProfileHost } from './profiles/ProfileHost'
@@ -504,6 +519,10 @@ export class MmsProfileServices {
   readonly mcpRegistry: McpRegistry
   readonly mcpManager: McpManager
   readonly skillsRegistry: SkillsRegistry
+  /** Installed extensions, their registries and connections (`extensions.*`). */
+  readonly extensions: ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; ready: Promise<unknown> }
+  /** Extension side panel sessions and media leases (`extensions.panel.*`); set with `extensions`. */
+  extensionPanels!: ExtensionPanelDomainServices
   readonly fileService: FileService
   readonly gitService: GitService
   readonly lineEditStats: LineEditStatsStore
@@ -773,6 +792,7 @@ export class MmsProfileServices {
     })
     this.projects.setThreadStore(this.threads)
     this.platform = new MmsProfilePlatform(this)
+    this.extensions = this.createExtensions(homeDir)
 
     this.orchestrator = new OrchestratorService(
       this.agents,
@@ -802,10 +822,13 @@ export class MmsProfileServices {
     this.orchestrator.setThreadStore(this.threads)
     this.runEngine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: homeDir })) })
     this.orchestrator.setRunEngine(this.runEngine)
+    // Extensions (Mousse Extensions Rule 7): discovery lists every active extension; an ordinary thread gets one only
+    // under its thread policy, project override and mute, read here, at listing and at dispatch (relay, Pi, skills).
+    this.orchestrator.setThreadExtensionChecker((extensionId, subject) => this.extensions.bridge.isEnabledForNow(extensionId, subject))
     this.mcpCredentials = new McpCredentials(this.runEngine.store)
     this.mcpServer = new MousseMcpServer({
       credentials: this.mcpCredentials,
-      registry: this.orchestrator.mcpToolRegistry(),
+      registry: this.bindExtensionPanelTools(this.orchestrator.mcpToolRegistry()),
       relay: this.orchestrator.relayHandler(),
       boundary: this.orchestrator.mcpToolBoundary(),
       attribute: (threadId, meta) => this.orchestrator.attributeMcpCall(threadId, meta),
@@ -1270,6 +1293,17 @@ export class MmsProfileServices {
       }
     }
     this.personalBots = opened?.engine ?? null
+    if (opened) {
+      const botExtChecker = (botId: string, extensionId: string) => opened.store.botExtensionConnected(botId, extensionId)
+      this.extensions.bridge.setBotExtensionChecker(botExtChecker)
+      this.orchestrator.setBotExtensionChecker(botExtChecker)
+      // A bot's call to an extension server carries that bot's panel session (`_meta["mousse/session"]`).
+      this.orchestrator.botMcp()?.setExtensionSessionResolver((botId, extensionId) => this.extensionPanels?.panels.agentSessionMeta(extensionId, { ownerKind: 'bot', ownerId: botId }))
+      // Every switch that disconnects a bot (About → Can use, the extension's page) ends its panels and media at once.
+      opened.engine.onExtensionDisconnected = (botId, extensionId) => {
+        void this.extensionPanels?.panels.revokeOwnerExtension({ ownerKind: 'bot', ownerId: botId }, extensionId).catch(() => undefined)
+      }
+    }
     // `/secform` for a bot, from a window here or on another device (`bots.secrets.*`), kept in the profile's secret store.
     this.personalBots?.service.setSecretShares(() => this.secretShares)
     // A bot muted or hidden on this computer tells nothing here (`bot-marks.json`); the marks are read once a row is due.
@@ -2477,7 +2511,10 @@ export class MmsProfileServices {
     this.threads.assertLifecycleMutationAvailable()
     // After the start's lifecycle pass, which finishes the deletes a crash cut short and reads the same records.
     await this.startupLifecycleDone
-    return this.threadDeletes.delete(taskId, options)
+    const record = await this.threadDeletes.delete(taskId, options)
+    // A deleted thread's panel sessions go with it.
+    void this.extensionPanels?.panels.deleteOwnerSessions('thread', taskId).catch(() => undefined)
+    return record
   }
 
   /**
@@ -3438,6 +3475,260 @@ export class MmsProfileServices {
       ? undefined
       : 'The scheduler is off, so requests are refused (503) until it is turned on (scheduled.enabled).'
     return { job, ...(secret ? { secret } : {}), url: this.scheduledWebhookUrl(jobId), listening: error === undefined, ...(error ? { error } : {}), ...(warning ? { warning } : {}) }
+  }
+
+  /**
+   * Extensions of this profile under `<profile>/extensions/`: the installer fences and verifies packages, the bridge
+   * projects active ones into skills and MCP servers (launched only through the restricted extension transport).
+   */
+  private createExtensions(homeDir: string): ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; ready: Promise<unknown> } {
+    const store = new ExtensionStateStore(join(homeDir, 'extensions'))
+    const secrets = new ExtensionSecrets(homeDir)
+    const emitChanged = (data: ExtensionsChangedEventData): void => {
+      this.events.emit({ channel: 'protocol:event', data: { type: 'extensions.changed', data } })
+    }
+    let installer: ExtensionInstallerService | undefined
+    const bridge = new ExtensionIntegrationBridge({
+      store,
+      isGenerationActive: (extensionId, generation) => installer?.isGenerationActive(extensionId, generation) ?? false,
+      resolveProjectId: (projectPath) => this.projects?.listProjects().find((project) => project.path === projectPath)?.id,
+      readSecret: (name) => secrets.read(name),
+      invalidateSkills: () => this.skillsRegistry.invalidateDiscoveryCache(),
+      closeMcpConnections: (extensionIds) => this.mcpManager.closeExtensionConnections(extensionIds),
+      emitChanged
+    })
+    const catalog = new ExtensionCatalogService({
+      store,
+      mousseVersion: mousseVersion(),
+      // A fresh catalog may revoke what is installed: fence and disable it before anyone sees the new listing.
+      onSynced: async () => {
+        await installer?.applyRevocations().catch(() => undefined)
+        emitChanged({ extensionIds: [], reason: 'catalog' })
+      }
+    })
+    installer = new ExtensionInstallerService({
+      store,
+      catalog,
+      mousseVersion: mousseVersion(),
+      // The bridge closes the extension's servers; the panels revoke every lease and tear the guests down.
+      // Leases and media end first (synchronously, before anything waits), then the servers are awaited to exit: no read
+      // admitted before the fence can hand bytes over while the MCP processes stop.
+      teardown: async (extensionId, reason, generation) => {
+        await this.extensionPanels?.panels.teardownExtension(extensionId, generation, reason)
+        await bridge.teardown(extensionId)
+      },
+      reconcile: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),
+      deleteSecrets: (extensionId, slots) => secrets.deleteSlots(extensionId, slots),
+      // Uninstall with its data: panel session files go too, so a reinstall never reopens an old session.
+      deleteSessions: (extensionId) => this.extensionPanels?.panels.deleteExtensionSessions(extensionId) ?? Promise.resolve()
+    })
+    this.skillsRegistry.setExtensionSkillProvider(bridge)
+    this.mcpRegistry.setExtensionServerProvider(bridge)
+    this.mcpManager.setExtensionLaunchResolver(bridge)
+    // Loading what is already installed changes nothing a client shows: refresh discovery quietly, no event.
+    const ready = installer.startup().then(
+      async () => {
+        await bridge.refreshConnections()
+        this.skillsRegistry.invalidateDiscoveryCache()
+        this.mcpManager.invalidateDiscoveryCache()
+      },
+      (error: unknown) => console.warn('extensions could not be loaded', error instanceof Error ? error.message : String(error))
+    )
+    this.extensionPanels = this.createExtensionPanels(homeDir, store, bridge, installer)
+    this.platform.onDispose(() => {
+      this.skillsRegistry.setExtensionSkillProvider(undefined)
+      this.mcpRegistry.setExtensionServerProvider(undefined)
+      this.mcpManager.setExtensionLaunchResolver(undefined)
+      this.mcpManager.setExtensionPanelEventHandler(undefined)
+      this.mcpManager.setExtensionSessionResolver(undefined)
+      void this.extensionPanels.panels.dispose().catch(() => undefined)
+    })
+    const services: ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; ready: Promise<unknown> } = {
+      store,
+      catalog,
+      installer,
+      secrets,
+      bridge,
+      ready,
+      changed: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),
+      botConnections: async (extensionId) => this.personalBots?.extensionConnections(extensionId) ?? [],
+      setBotConnection: async (botId, extensionId, connected) => {
+        if (!this.personalBots) throw new Error('Personal bots are not enabled in this profile.')
+        // A disconnect ends the bot's panels through `BotEngine.onExtensionDisconnected`; awaited here as well, so the
+        // reply comes once its windows were told.
+        this.personalBots.setExtensionConnection(botId, extensionId, connected)
+        if (!connected) await this.extensionPanels?.panels.revokeOwnerExtension({ ownerKind: 'bot', ownerId: botId }, extensionId)
+      }
+    }
+    return services
+  }
+
+  /**
+   * Who a thread's panels belong to: the bot of this computer behind it (one that started it, or started a thread above
+   * it: a subagent's whole parent chain, `OrchestratorService.lineageBotOf`), else the thread itself. A subagent below a
+   * bot-launched thread is that bot's, never a thread with the thread defaults.
+   */
+  private extensionPanelOwnerOf(threadId: string): ExtensionPanelOwner | undefined {
+    const thread = this.threads?.getThread(threadId)
+    if (!thread) return undefined
+    const botId = ownBotOf(thread)?.botId ?? this.orchestrator?.lineageBotOf(thread.id)
+    return botId ? { ownerKind: 'bot', ownerId: botId } : { ownerKind: 'thread', ownerId: thread.id }
+  }
+
+  /** `isEnabledForNow` for a panel owner: a bot by its connection, a thread by its policy, project and mute. */
+  private extensionOwnerEligibleNow(bridge: ExtensionIntegrationBridge, extensionId: string, owner: ExtensionPanelOwner): boolean {
+    if (owner.ownerKind === 'bot') return bridge.isEnabledForNow(extensionId, { botId: owner.ownerId })
+    const thread = this.threads?.getThread(owner.ownerId)
+    if (!thread) return false
+    // A thread a bot is behind is never a Thread owner: refused, its panels belong to the bot.
+    if (this.orchestrator?.lineageBotOf(thread.id)) return false
+    return bridge.isEnabledForNow(extensionId, { threadId: thread.id, ...(thread.projectId ? { projectId: thread.projectId } : {}) })
+  }
+
+  /**
+   * Panel sessions under `<profile>/extensions/sessions/`, the media leases of their views, and the MCP wiring: live
+   * events an extension server pushes, and the caller's session on every call to one (`_meta["mousse/session"]`).
+   */
+  private createExtensionPanels(
+    homeDir: string,
+    store: ExtensionStateStore,
+    bridge: ExtensionIntegrationBridge,
+    installer: ExtensionInstallerService
+  ): ExtensionPanelDomainServices {
+    // Every media read re-reads the extension's active generation and the owner's connection (R9): a disable or a
+    // disconnect fails a read already admitted, before it hands a byte over.
+    const media = new ExtensionMediaLeaseStore({
+      fence: (lease) =>
+        lease.generation !== undefined &&
+        installer.isGenerationActive(lease.extensionId, lease.generation) &&
+        (!lease.ownerKind || !lease.ownerId || this.extensionOwnerEligibleNow(bridge, lease.extensionId, { ownerKind: lease.ownerKind, ownerId: lease.ownerId }))
+    })
+    const panels = new ExtensionPanelSessionService({
+      profileId: this.profileId,
+      sessionsDir: join(homeDir, 'extensions', 'sessions'),
+      media,
+      getRecord: (extensionId) => store.getInstalled(extensionId),
+      isGenerationActive: (extensionId, generation) => installer.isGenerationActive(extensionId, generation),
+      blobDir: (sha256) => store.blobDir(sha256),
+      isOwnerEligible: async (extensionId, owner) => {
+        if (owner.ownerKind === 'bot') return bridge.isEnabledFor(extensionId, { botId: owner.ownerId })
+        const thread = this.threads?.getThread(owner.ownerId)
+        if (!thread || this.orchestrator?.lineageBotOf(thread.id)) return false
+        return bridge.isEnabledFor(extensionId, { threadId: thread.id, ...(thread.projectId ? { projectId: thread.projectId } : {}) })
+      },
+      isOwnerEligibleNow: (extensionId, owner) => this.extensionOwnerEligibleNow(bridge, extensionId, owner),
+      workspaceRootOf: (owner) =>
+        owner.ownerKind === 'bot' ? botFilesFolder(homeDir, owner.ownerId) : (resolveThreadProjectPath(this.projects, this.threads, owner.ownerId) ?? undefined),
+      describeTool: async (extensionId, serverId, toolName) => {
+        const tools = await this.mcpManager.listTools(`ext:${extensionId}:${serverId}`).catch(() => [])
+        const tool = tools.find((candidate) => candidate.toolName === toolName)
+        return tool ? { providerName: tool.providerName, readOnly: tool.readOnlyHint === true } : undefined
+      },
+      callTool: (tool, args, session, owner, dispatch) => this.callExtensionPanelTool(tool, args, session, owner, dispatch)
+    })
+    this.mcpManager.setExtensionPanelEventHandler((extensionId, params) => {
+      void panels.pushPanelEvent(extensionId, params).catch(() => undefined)
+    })
+    this.mcpManager.setExtensionSessionResolver(({ extensionId, actor }) => {
+      const threadId = actor.runId ? this.runEngine?.store.getRun(actor.runId)?.threadId : undefined
+      const owner = threadId ? this.extensionPanelOwnerOf(threadId) : undefined
+      return owner ? panels.agentSessionMeta(extensionId, owner) : undefined
+    })
+    return { panels, media }
+  }
+
+  /**
+   * A panel's `invokeTool`, under its owner's own rules (R3), pinned to the lease's generation, server and tool:
+   * - a bot: the extension still connected to it, and the tool neither blocked for it nor one it must ask its owner
+   *   about first (`BotEngine.extensionToolLevel`): a click in the panel never stands in for the owner's approval;
+   * - a thread: a tool that changes anything only where the thread's own mode runs tools unasked (Full access); in
+   *   any other mode it is refused (`approval_required`) rather than run past the thread's approval.
+   * The extension's generation, the lease and the owner's connection are read again right before the call is sent.
+   */
+  private async callExtensionPanelTool(
+    tool: ExtensionPanelToolInfo,
+    args: Record<string, unknown>,
+    session: ExtensionMcpSessionMeta,
+    owner: ExtensionPanelOwner,
+    dispatch: ExtensionPanelDispatch
+  ): Promise<MousseExtensionToolResult> {
+    if (owner.ownerKind === 'bot') {
+      const level = this.personalBots?.extensionToolLevel(owner.ownerId, dispatch.extensionId, dispatch.serverId, dispatch.toolName) ?? 'forbidden'
+      if (level === 'forbidden') throw new ExtensionPanelError('forbidden', `This bot may not use ${dispatch.toolName} now.`)
+      if (level === 'asks_first') throw new ExtensionPanelError('approval_required', `${dispatch.toolName} asks the bot's owner first, so the panel can't run it.`)
+    } else if (!tool.readOnly) {
+      const mode = this.orchestrator?.threadPermissionMode(owner.ownerId)
+      if (!mode || !permissionModeAllows(mode, 'tool')) {
+        throw new ExtensionPanelError('approval_required', `${dispatch.toolName} changes things, and this thread asks before tools run. Run it from the chat instead.`)
+      }
+    }
+    const installationId = `ext:${dispatch.extensionId}:${dispatch.serverId}`
+    const descriptor = (await this.mcpManager.listTools(installationId).catch(() => [])).find((candidate) => candidate.providerName === tool.providerName)
+    if (!descriptor?.configRevision || descriptor.toolName !== dispatch.toolName) throw new ExtensionPanelError('unknown_tool', `No tool ${dispatch.toolName} on ${dispatch.serverId}.`)
+    const pin: McpToolExecutionPin = {
+      installationId,
+      configRevision: descriptor.configRevision,
+      toolName: dispatch.toolName,
+      // The owner's rules again at the last moment: a disconnect, mute, disable or new generation sends nothing.
+      assertDispatchActive: () => {
+        dispatch.assertActive()
+        if (owner.ownerKind === 'bot') {
+          if (this.personalBots?.extensionToolLevel(owner.ownerId, dispatch.extensionId, dispatch.serverId, dispatch.toolName) !== 'allowed') {
+            throw new ExtensionPanelError('forbidden', `This bot may not use ${dispatch.toolName} now.`)
+          }
+        } else if (!tool.readOnly) {
+          // R3: recheck thread permission mode after awaited tool lookup so leaving Full access mid-wait sends nothing.
+          const currentMode = this.orchestrator?.threadPermissionMode(owner.ownerId)
+          if (!currentMode || !permissionModeAllows(currentMode, 'tool')) {
+            throw new ExtensionPanelError('approval_required', `${dispatch.toolName} changes things, and this thread asks before tools run. Run it from the chat instead.`)
+          }
+        }
+      }
+    }
+    dispatch.assertActive()
+    const projectPath = owner.ownerKind === 'thread' ? session.workspaceRoot : undefined
+    const result = await this.mcpManager.callTool(tool.providerName, args, projectPath, undefined, { kind: 'main' }, pin, { extensionSession: session, ...(owner.ownerKind === 'bot' ? { signIn: false as const } : {}) })
+    return { isError: result.isError, content: result.content, ...(result.structuredContent !== undefined ? { structuredContent: result.structuredContent } : {}) }
+  }
+
+  /** `extension_panel_list` / `extension_panel_open` of the profile's MCP registry, bound to this profile's panels. */
+  private bindExtensionPanelTools<R extends Parameters<typeof bindExtensionToolHost>[0]>(registry: R): R {
+    const summonableOf = (record: InstalledExtensionRecord): ExtensionSummonablePanel[] => {
+      const authority = record.approvedAuthority
+      if (!authority.permissions.includes('sidePanel') || !authority.permissions.includes('agent:summon-panel')) return []
+      return (record.manifest.contributes?.sidePanels ?? [])
+        .filter((panel) => panel.summonable && authority.summonablePanels.includes(panel.id))
+        .map((panel) => ({
+          extensionId: record.extensionId,
+          extensionName: record.manifest.name,
+          panelId: panel.id,
+          title: panel.title,
+          description: panel.summonDescription ?? panel.title,
+          ...(panel.summonPayloadSchema ? { payloadSchema: panel.summonPayloadSchema } : {})
+        }))
+    }
+    const running = (): InstalledExtensionRecord[] =>
+      this.extensions.store.listInstalled().filter((record) => isRecordRunning(record) && this.extensions.installer.isGenerationActive(record.extensionId, record.generation))
+    const host: ExtensionToolHost = {
+      anySummonable: () => running().some((record) => summonableOf(record).length > 0),
+      summonable: async ({ threadId }) => {
+        const owner = threadId ? this.extensionPanelOwnerOf(threadId) : undefined
+        if (!owner) return []
+        const found: ExtensionSummonablePanel[] = []
+        for (const record of running()) {
+          const panels = summonableOf(record)
+          if (panels.length && (await this.extensionPanels.panels.isOwnerEligible(record.extensionId, owner))) found.push(...panels)
+        }
+        return found
+      },
+      open: async ({ threadId }, request) => {
+        const owner = threadId ? this.extensionPanelOwnerOf(threadId) : undefined
+        if (!owner) throw new Error('Extension panels open only beside a conversation.')
+        return this.extensionPanels.panels.openPanel(owner, request)
+      }
+    }
+    bindExtensionToolHost(registry, () => host)
+    return registry
   }
 
   async start(): Promise<void> {

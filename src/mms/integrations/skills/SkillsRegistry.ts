@@ -40,6 +40,16 @@ export interface SkillsDiscoveryOptions {
   stale?: boolean
 }
 
+/**
+ * Skills bundled in installed extensions (`ExtensionIntegrationBridge`): read from each active extension's verified
+ * `blobs/<sha256>/` folder with ids `ext:<extensionId>:<skillId>`, never through the managed skill state.
+ */
+export interface ExtensionSkillProvider {
+  listSkills(options: { projectPath?: string }): Promise<SkillDescriptor[]>
+  /** Throws when the skill's extension is no longer active at the generation and digest it was listed from. */
+  assertSkillReadable(skill: SkillDescriptor): Promise<void>
+}
+
 interface ScannedSource {
   skills: SkillDescriptor[]
   diagnostics: IntegrationDiagnostic[]
@@ -78,9 +88,15 @@ export class SkillsRegistry {
   private static readonly DISCOVERY_TTL_MS = 30_000
   static readonly MAX_DISCOVERY_ENTRIES = 16
   private readonly context: IntegrationRuntimeContext
+  private extensionSkills?: ExtensionSkillProvider
 
   constructor(context?: IntegrationRuntimeContext) {
     this.context = context ?? createLegacySingleProfileContext()
+  }
+
+  setExtensionSkillProvider(provider: ExtensionSkillProvider | undefined): void {
+    this.extensionSkills = provider
+    this.invalidateDiscoveryCache()
   }
 
   invalidateDiscoveryCache(): void {
@@ -208,6 +224,15 @@ export class SkillsRegistry {
 
     if (generation !== this.sharedGeneration) return undefined
     await scanSlot(() => this.applyManagedState(skills), background)
+    // Added after the managed state: extension skills are enabled by their extension, not by `skills.json`.
+    if (this.extensionSkills) {
+      try {
+        skills.push(...(await this.extensionSkills.listSkills({ projectPath })).filter((skill) => skill.source === 'extension'))
+      } catch (err) {
+        diagnostics.push({ level: 'error', source: 'extension', message: `Failed to list extension skills: ${formatError(err)}` })
+      }
+      if (generation !== this.sharedGeneration) return undefined
+    }
     const visible = options.includeDisabled === false
       ? skills.filter((skill) => skill.enabled !== false && skill.archived !== true)
       : skills.filter((skill) => skill.archived !== true)
@@ -287,6 +312,7 @@ export class SkillsRegistry {
     if (!skill) {
       throw new Error(`Skill not found: ${skillId}`)
     }
+    if (skill.source === 'extension') return this.readExtensionSkill(skill)
     const pinned = await this.readPinnedRevision(skill, options)
     if (pinned) return pinned
     return this.readSkillFile(skill)
@@ -294,6 +320,7 @@ export class SkillsRegistry {
 
   /** The turn's descriptor identifies the file. The file and its installation decide whether it may still be used. */
   async readSkillForModel(skill: SkillDescriptor, grant?: EffectiveAgentGrantEntry): Promise<SkillReadResult> {
+    if (skill.source === 'extension') return this.readExtensionSkill(skill, grant)
     const skillPath = skill.managed
       ? await assertOwnedPathAsync(this.context.profileRoot, skill.skillPath, 'managed skill file')
       : skill.skillPath
@@ -307,6 +334,20 @@ export class SkillsRegistry {
       throw new Error(`Skill installation is no longer available: ${skill.installationId ?? skill.id}`)
     }
     if (grant) await this.checkSkillGrant(result.skill, grant, sha256Bytes(bytes), state)
+    return result
+  }
+
+  /** An extension skill: its extension must still be active at the listed generation, and the file its listed bytes. */
+  private async readExtensionSkill(skill: SkillDescriptor, grant?: EffectiveAgentGrantEntry): Promise<SkillReadResult> {
+    if (!this.extensionSkills) throw new Error(`Skill installation is no longer available: ${skill.id}`)
+    await this.extensionSkills.assertSkillReadable(skill)
+    const bytes = await readFile(skill.skillPath)
+    const hash = sha256Bytes(bytes)
+    if (skill.contentHash && skill.contentHash !== hash) throw new Error(`Extension skill changed on disk: ${skill.id}`)
+    if (grant?.hash && grant.hash !== hash) throw new Error(`Granted skill changed after agent resolution: ${grant.id}.`)
+    const result = this.parseSkillFile(skill, bytes.toString('utf-8'))
+    const diagnostics = skillFrontmatterDiagnostics(result.frontmatter ?? {})
+    if (diagnostics.length) throw new Error(diagnostics.map((item) => item.message).join('; '))
     return result
   }
 
@@ -640,7 +681,8 @@ function sourceRank(source: SkillSource): number {
     'agents-global': 10,
     'claude-global': 11,
     'codex-global': 12,
-    'opencode-global': 13
+    'opencode-global': 13,
+    extension: 14
   }
   return ranks[source]
 }

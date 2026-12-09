@@ -150,6 +150,9 @@ import { AUTOMATION_MANAGER_INSTRUCTIONS } from '../automations/automationManage
 import { RelayCatalog, relayTurnContext } from '../run/mcp/relay/catalog'
 import { RelayHandler } from '../run/mcp/relay/handler'
 import { BotMcp } from '../bots/mcp/BotMcp'
+import { extensionServerOf, extensionSkillOf } from '../bots/authority/botAuthority'
+import type { BotAuthority } from '../../shared/bots/personal/authority'
+import type { SkillDescriptor } from '../../shared/integrations'
 import { mousseCallAsksPerson } from '../run/mcp/attachment'
 import { APPLET_GENERATION_GUIDANCE } from '../../shared/appletGuidance'
 import { defaultIntegrationActor } from '../../shared/integrations/actor'
@@ -1346,12 +1349,52 @@ function botSteerSource(steer: BotTurnSteer): { externalDrainSteer: () => SteerE
 }
 
 /** A bot turn's skills: only the granted ones are listed, and only those may be loaded. */
-function grantedSkills(skills: Pick<AppToolTurn, 'enabledSkills' | 'loadedSkills'>, granted: ReadonlySet<string>): Pick<AppToolTurn, 'enabledSkills' | 'loadedSkills'> {
-  const enabledSkills = skills.enabledSkills.filter((skill) => granted.has(skill.id))
+function skillsWhere(skills: Pick<AppToolTurn, 'enabledSkills' | 'loadedSkills'>, keep: (skill: SkillDescriptor) => boolean): Pick<AppToolTurn, 'enabledSkills' | 'loadedSkills'> {
+  const enabledSkills = skills.enabledSkills.filter(keep)
   // Loaded skills carry only a name: one that an ungranted skill shares is dropped, never guessed.
-  const ungranted = new Set(skills.enabledSkills.filter((skill) => !granted.has(skill.id)).map((skill) => skill.name))
+  const ungranted = new Set(skills.enabledSkills.filter((skill) => !keep(skill)).map((skill) => skill.name))
   const names = new Set(enabledSkills.map((skill) => skill.name).filter((name) => !ungranted.has(name)))
   return { enabledSkills, loadedSkills: skills.loadedSkills.filter((loaded) => names.has(loaded.name)) }
+}
+
+/** The extension a skill comes from (`source: 'extension'`, id `ext:<extensionId>:<skillId>`), else undefined. */
+export function skillExtensionOf(skill: Pick<SkillDescriptor, 'id' | 'source' | 'metadata'>): string | undefined {
+  const fromId = extensionSkillOf(skill.id)
+  if (skill.source !== 'extension') return fromId
+  const named = skill.metadata?.extensionId
+  // An extension skill that names no extension, or another than its id says, belongs to none: never offered to a bot.
+  return typeof named === 'string' && (fromId === undefined || fromId === named) ? named : ''
+}
+
+/**
+ * What a personal bot's turn lists and loads (Mousse Extensions Rule 7): every skill of the owner's unless skills are
+ * switched off for the bot (`allSkills`), else only those granted; an extension's skills never through `allSkills`,
+ * only while that extension is connected to the bot (`bot.extensions`, read again now through `extensionLive`).
+ */
+export function botTurnSkills(skills: Pick<AppToolTurn, 'enabledSkills' | 'loadedSkills'>, bot: Pick<BotAuthority, 'allSkills' | 'skills' | 'extensions' | 'extensionLive'>): Pick<AppToolTurn, 'enabledSkills' | 'loadedSkills'> {
+  return skillsWhere(skills, (skill) => {
+    const extensionId = skillExtensionOf(skill)
+    if (extensionId !== undefined) return extensionId !== '' && bot.extensions?.has(extensionId) === true && bot.extensionLive?.(extensionId) === true
+    return bot.allSkills === true || bot.skills.has(skill.id)
+  })
+}
+
+/**
+ * What a thread launched by one of the owner's bots lists and loads (its own turn, or a subagent below it): the
+ * thread's skills, less every extension skill whose extension is not connected to that bot now. Such a thread never
+ * inherits an extension the profile turns on for threads by default. `connected` absent: no extension skill at all.
+ */
+export function lineageBotSkills(skills: Pick<AppToolTurn, 'enabledSkills' | 'loadedSkills'>, botId: string, connected: ((botId: string, extensionId: string) => boolean) | undefined): Pick<AppToolTurn, 'enabledSkills' | 'loadedSkills'> {
+  return skillsWhere(skills, (skill) => {
+    const extensionId = skillExtensionOf(skill)
+    if (extensionId === undefined) return true
+    if (extensionId === '' || !connected) return false
+    try {
+      return connected(botId, extensionId)
+    } catch {
+      return false
+    }
+  })
 }
 
 /** Who delivers inbox rows while a queue item carries them (no effect: the reconciler leaves them alone). */
@@ -2582,6 +2625,102 @@ export class OrchestratorService extends EventEmitter {
 
   setBotComputer(holds: ((botId: string) => boolean) | null): void {
     this.botComputer = holds
+  }
+
+  /**
+   * Whether an installed extension is connected to a bot and switched on now (`BotStore.botExtensionConnected`, the one
+   * owner). Null: no bots, so no bot (nor a thread a bot launched) reaches any extension.
+   */
+  private botExtensionChecker: ((botId: string, extensionId: string) => boolean) | null = null
+
+  setBotExtensionChecker(checker: ((botId: string, extensionId: string) => boolean) | null): void {
+    this.botExtensionChecker = checker
+  }
+
+  /**
+   * Whether an installed extension is on for an ordinary thread now: its thread policy, the project's override and the
+   * thread's mute (`ExtensionIntegrationBridge.isEnabledForNow`). Discovery lists every active extension, so this is
+   * the thread side of the one caller-aware policy every dispatcher applies (`extensionAllowedFor`). Null: no
+   * extension reaches any thread (fail closed).
+   */
+  private threadExtensionChecker: ((extensionId: string, subject: { threadId: string; projectId?: string }) => boolean) | null = null
+
+  setThreadExtensionChecker(checker: ((extensionId: string, subject: { threadId: string; projectId?: string }) => boolean) | null): void {
+    this.threadExtensionChecker = checker
+  }
+
+  /**
+   * The one caller-aware extension policy (Mousse Extensions Rule 7): on a thread one of the owner's bots launched (or a
+   * subagent below one) only what is connected to that bot now, never the thread defaults; on any other thread the
+   * extension's thread policy, project override and thread mute. Fails closed.
+   */
+  extensionAllowedFor(threadId: string, extensionId: string): boolean {
+    if (!extensionId) return false
+    const botId = this.lineageBotOf(threadId)
+    if (botId) return this.botExtensionConnected(botId, extensionId)
+    try {
+      const projectId = this.threadStore?.getThread(threadId)?.projectId ?? undefined
+      return this.threadExtensionChecker?.(extensionId, { threadId, ...(projectId ? { projectId } : {}) }) === true
+    } catch {
+      return false
+    }
+  }
+
+  /** `botExtensionChecker`, failing closed. */
+  private botExtensionConnected(botId: string, extensionId: string): boolean {
+    try {
+      return this.botExtensionChecker?.(botId, extensionId) === true
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * The owner's bot on this computer behind a thread: the one that started it, or that started a thread above it (a
+   * subagent's parent chain up to its root), resolved with `ownBotOf`. Undefined for the owner's own threads.
+   */
+  lineageBotOf(threadId: string): string | undefined {
+    try {
+      let thread = this.threadStore?.getThread(threadId)
+      for (let depth = 0; thread && depth < 64; depth++) {
+        const botId = ownBotOf(thread)?.botId
+        if (botId) return botId
+        const parentId = thread.lineage?.parentThreadId
+        if (!parentId) break
+        thread = this.threadStore?.getThread(parentId)
+      }
+      const root = threadId ? this.threadStore?.getThread(threadId)?.lineage?.rootThreadId : undefined
+      return root ? ownBotOf(this.threadStore?.getThread(root))?.botId : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * A turn's skills (Mousse Extensions Rule 7): a bot's own turn holds its grant (`botTurnSkills`); a thread a bot
+   * launched, or a subagent below one, keeps only extension skills connected to that bot (`lineageBotSkills`).
+   */
+  private skillsForTurn(registered: AppToolTurn, skills: Pick<AppToolTurn, 'enabledSkills' | 'loadedSkills'>): Pick<AppToolTurn, 'enabledSkills' | 'loadedSkills'> {
+    if (registered.bot) return botTurnSkills(skills, registered.bot)
+    if (!skills.enabledSkills.some((skill) => skillExtensionOf(skill) !== undefined)) return skills
+    const botId = this.lineageBotOf(registered.threadId)
+    if (botId) return lineageBotSkills(skills, botId, (owner, extensionId) => this.botExtensionConnected(owner, extensionId))
+    // An ordinary thread: discovery lists every active extension's skills, so its thread policy, project override and
+    // the thread's mute decide here (`skill_load` reads only what is kept).
+    return skillsWhere(skills, (skill) => {
+      const extensionId = skillExtensionOf(skill)
+      return extensionId === undefined || this.extensionAllowedFor(registered.threadId, extensionId)
+    })
+  }
+
+  /**
+   * Whether an MCP server is hidden from a thread (relay and Pi's proxy alike, at listing and at dispatch): an
+   * extension's server (`ext:<id>:<server>`) the caller-aware policy does not allow (`extensionAllowedFor`).
+   */
+  relayServerHidden(threadId: string, installationId: string): boolean {
+    const extensionId = extensionServerOf(installationId)
+    if (extensionId === undefined) return false
+    return !this.extensionAllowedFor(threadId, extensionId)
   }
 
   private computerDriver?: ComputerUseDriver
@@ -5455,7 +5594,8 @@ export class OrchestratorService extends EventEmitter {
       // A run nobody answers: Mousse tools that wait for the user are refused, on every transport.
       ...(input.approvals === 'never' ? { approvals: 'never' as const } : {}),
       // A bot lists and loads every skill unless its owner switched skills off (then none), else only those it was granted.
-      ...(registered.bot ? (registered.bot.allSkills ? turnSkills : grantedSkills(turnSkills, registered.bot.skills)) : turnSkills),
+      // An extension's skills: only those of extensions connected to the bot (its own turn, or a thread it launched).
+      ...this.skillsForTurn(registered, turnSkills),
       // Whether the model sees images in tool results: a bot's MCP results carry them only then, and `preview_applet`
       // takes a screenshot for any turn only then.
       toolImages: this.harness.catalog.toolImages(input.instanceId, input.model),
@@ -5575,7 +5715,8 @@ export class OrchestratorService extends EventEmitter {
       bots: () => this.botAppTools?.bots,
       botMemory: () => this.botAppTools?.memory,
       // The user's own MCP servers, proxied for Pi's agent (`userMcp: 'proxy'`), and a bot's granted ones on Pi.
-      ...(this.mcpManager ? { options: { userMcp: userMcpProxy(this.mcpManager), ...(this.botMcp() ? { botMcp: this.botMcp()! } : {}) } } : {})
+      // Extension servers follow the same caller-aware policy as the relay's (`relayServerHidden`), listed and called.
+      ...(this.mcpManager ? { options: { userMcp: userMcpProxy(this.mcpManager), hiddenServer: (threadId: string, installationId: string) => this.relayServerHidden(threadId, installationId), ...(this.botMcp() ? { botMcp: this.botMcp()! } : {}) } } : {})
     }).registry
     return this.mcpRegistry
   }
@@ -5600,7 +5741,7 @@ export class OrchestratorService extends EventEmitter {
     const catalog = this.relayCatalog()
     const manager = this.mcpManager
     if (!catalog || !manager) return undefined
-    this.botMcpImpl ??= new BotMcp({ catalog, manager, enabled: () => this.settingsStore.get().integrations.mcp.enabled })
+    this.botMcpImpl ??= new BotMcp({ catalog, manager, enabled: () => this.settingsStore.get().integrations.mcp.enabled, extensionConnected: (botId, extensionId) => this.botExtensionConnected(botId, extensionId) })
     return this.botMcpImpl
   }
 
@@ -5616,6 +5757,8 @@ export class OrchestratorService extends EventEmitter {
       registry: this.mcpToolRegistry(),
       projectPathFor: (threadId) => host.projectPathFor!(threadId),
       readOnlyThread: host.readOnlyThread,
+      // A thread a bot launched never inherits an extension's servers that bot is not connected to.
+      hiddenServer: (threadId, installationId) => this.relayServerHidden(threadId, installationId),
       permissionModeFor: host.permissionModeFor,
       askApproval: host.askApproval,
       toolLedger: host.toolLedger,

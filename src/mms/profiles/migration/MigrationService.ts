@@ -665,6 +665,7 @@ export class ProfileMigrationService {
       presentationDir: join(root, 'presentation'),
       mcpOAuthDir: join(root, 'secrets', 'mcp-oauth'),
       agentConfigsDir: join(root, 'agent-configs'),
+      extensionsDir: join(root, 'extensions'),
       lineEditsJson: join(root, 'line-edits.json'),
       controlStoreHome: root,
       threadStorageHome: root

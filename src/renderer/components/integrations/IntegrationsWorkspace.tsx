@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { IntegrationPlatformClient, IntegrationPlatformSnapshot } from '../../../shared/integrationPlatform'
 import type { McpServerConfig, SkillDescriptor } from '../../../shared/integrations'
-import { AlertTriangle, CircleAlert, CircleCheck, Plug, Plus, RotateCcw, Sparkles, X } from '../../lib/icons'
+import { AlertTriangle, ArrowUpRight, CircleAlert, CircleCheck, Plug, Plus, RotateCcw, Sparkles, X } from '../../lib/icons'
+import { useAppStore } from '../../stores/appStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { asError, downloadPackage, snapshotItems } from './integrationUi'
 import { AddSkillDialog, SkillEditorDialog, type TestSkill } from './SkillDialogs'
@@ -71,11 +72,13 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
 
   const items = snapshotItems(snapshot)
   const byName = <T extends { name: string }>(list: T[]) => [...list].sort((a, b) => a.name.localeCompare(b.name))
+  // Extensions' skills and servers are listed with the person's own, attributed and managed on the Extensions page.
+  const fromExtension = <T extends SkillDescriptor | McpServerConfig>(item: T) => item.source === 'extension'
   // One row per name: other apps' read-only skills and servers get their own collapsed groups.
-  const skillGroups = groupSkills(items.skills)
-  const skills = byName(skillGroups.own)
-  const serverGroups = groupMcpServers(items.servers)
-  const servers = byName(serverGroups.own)
+  const skillGroups = groupSkills(items.skills.filter((skill) => !fromExtension(skill)))
+  const skills = byName<SkillDescriptor>([...skillGroups.own, ...items.skills.filter(fromExtension)])
+  const serverGroups = groupMcpServers(items.servers.filter((server) => !fromExtension(server)))
+  const servers = byName<McpServerConfig>([...serverGroups.own, ...items.servers.filter(fromExtension)])
   const selectedSkill = dialog?.kind === 'skill-edit' ? items.skills.find((skill) => itemId(skill) === dialog.id) : undefined
   const selectedMcp = dialog?.kind === 'mcp-edit' ? items.servers.find((server) => itemId(server) === dialog.id) : undefined
 
@@ -116,7 +119,7 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
     >
       {loading ? <p className="skills-mcp-state" role="status">Loading skills…</p>
         : skills.length === 0 ? <p className="skills-mcp-state">No skills yet.</p>
-          : skills.map((skill) => <SkillRow key={itemId(skill)} skill={skill} on={isOn('skills', skill)} busy={pending === itemId(skill)}
+          : skills.map((skill) => fromExtension(skill) ? <ExtensionItemRow key={itemId(skill)} kind="skill" item={skill} /> : <SkillRow key={itemId(skill)} skill={skill} on={isOn('skills', skill)} busy={pending === itemId(skill)}
             onToggle={(next) => void toggle('skills', skill, next)} onEdit={() => setDialog({ kind: 'skill-edit', id: itemId(skill) })}
             onExport={() => void exportZip(skill)} onArchive={() => archive(skill)} />)}
     </SettingsGroup>
@@ -130,7 +133,7 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
     >
       {loading ? <p className="skills-mcp-state" role="status">Loading servers…</p>
         : servers.length === 0 ? <p className="skills-mcp-state">No MCP servers yet.</p>
-          : servers.map((server) => <McpRow key={itemId(server)} server={server} on={isOn('mcp', server)} busy={pending === itemId(server)}
+          : servers.map((server) => fromExtension(server) ? <ExtensionItemRow key={itemId(server)} kind="mcp" item={server} /> : <McpRow key={itemId(server)} server={server} on={isOn('mcp', server)} busy={pending === itemId(server)}
             check={mcpConnections.checks[itemId(server)]}
             onToggle={(next) => void toggle('mcp', server, next)} onEdit={() => setDialog({ kind: 'mcp-edit', id: itemId(server) })}
             onSignIn={() => void mcpConnections.authenticate(server)} onCancelSignIn={() => void mcpConnections.cancel(server)}
@@ -146,6 +149,36 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
       }}
       onConnectionChanged={() => { mcpConnections.reset(); void load(true) }} /> : null}
   </div>
+}
+
+/** The extension a skill or server came with: MMS puts it on servers, and in a skill's metadata. */
+export function extensionOrigin(item: SkillDescriptor | McpServerConfig): { id: string; name: string } | null {
+  if (item.source !== 'extension') return null
+  const carried = item as { extensionId?: unknown; extensionName?: unknown; metadata?: Record<string, unknown> }
+  const id = carried.extensionId ?? carried.metadata?.extensionId
+  const name = carried.extensionName ?? carried.metadata?.extensionName
+  if (typeof id !== 'string' || !id) return null
+  return { id, name: typeof name === 'string' && name ? name : id }
+}
+
+/**
+ * A skill or server an installed extension brings: its name and where it came from, and one link to that extension's
+ * page. It is turned on, set up and removed there, so the row has no controls of its own.
+ */
+function ExtensionItemRow({ kind, item }: { kind: 'skill' | 'mcp'; item: SkillDescriptor | McpServerConfig }) {
+  const origin = extensionOrigin(item)
+  const label = origin ? `From ${origin.name}` : 'From an extension'
+  return <SettingsRow
+    className="skills-mcp-row"
+    data-skill-card={kind === 'skill' ? itemId(item) : undefined}
+    data-mcp-card={kind === 'mcp' ? itemId(item) : undefined}
+    data-extension-item={origin?.id ?? ''}
+    title={item.name}
+    description={<span className="skills-mcp-line" title={label}>{label}</span>}
+    control={origin ? <button type="button" className="settings-icon-btn" data-action="open-extension"
+      title={`Open ${origin.name}`} aria-label={`Open ${origin.name} in Extensions`}
+      onClick={() => useAppStore.getState().setExtensionsOpen(true, origin.id)}><ArrowUpRight size={14} /></button> : undefined}
+  />
 }
 
 function SkillRow({ skill, on, busy, onToggle, onEdit, onExport, onArchive }: {
