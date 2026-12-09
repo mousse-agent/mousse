@@ -484,7 +484,12 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     t.owner.runEngine.markRunning(theirs.runId)
     const subtree = vi.spyOn(t.owner.runEngine, 'subtreeDepths').mockReturnValue(new Map([[id, 0], [below.id, 1]]))
     expect(await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-b', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
+    // So is a Stop of a run that device's own agents started, named or not: it would end that person's run too.
+    const own = vi.spyOn(t.owner.orchestrator as unknown as { runStartedByAgentOf: () => boolean }, 'runStartedByAgentOf').mockReturnValue(true)
+    expect(await call('orchestrator.abort', { threadId: id, runId: person.runId, clientRequestId: 'a-o', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
+    expect(await call('orchestrator.abort', { threadId: id, clientRequestId: 'a-o2', agent: mark() })).toMatchObject({ ok: true, stopped: false, left: 'not_started_by_this_computer' })
     expect(stop).not.toHaveBeenCalled()
+    own.mockRestore()
     subtree.mockRestore()
     // A thread the agents may change, with nothing of a person's below it: the Stop of the run it names ends it, whoever
     // started it.

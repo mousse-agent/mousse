@@ -278,15 +278,15 @@ export class RemoteAgentCalls {
         const actor = this.actor(call, mode, 1)
         const runId = typeof params.runId === 'string' ? params.runId : undefined
         // A Stop that names the run (`thread_stop` names the run it read) on a thread this computer lets that one's agents
-        // change stops it whoever started it, as a person's Stop here does, while every thread below it where a person's
-        // work would end is one they may change too. One that names no run (a launcher's Stop reaching what it launched,
-        // which here too leaves a thread a person took over), or one on any other thread, stops only work that
-        // computer's agents started (even after agents there were turned off), and leaves a person's run as it is.
-        const mayStop = runId === undefined ? undefined : (id: string): boolean => {
+        // change stops it whoever started it, as a person's Stop here does. One that names no run (a launcher's Stop
+        // reaching what it launched, which here too leaves a thread a person took over), or one on any other thread,
+        // stops only work that computer's agents started (even after agents there were turned off). Every Stop ends what
+        // runs below the thread too, so it stops nothing while a person's work runs below in a thread they may not change.
+        const reaches = (id: string): boolean => {
           const target = id === threadId ? thread : services.threads.getThread(id)
           return target !== null && target !== undefined && this.reaches(target, call.node, policy.agentReach)
         }
-        const stopped = await services.orchestrator.stopForRemoteAgent(threadId, runId, { clientRequestId: key, actor, ...(mayStop ? { mayStop } : {}) })
+        const stopped = await services.orchestrator.stopForRemoteAgent(threadId, runId, { clientRequestId: key, actor, anyRun: runId !== undefined, reaches })
         return { ok: true, ...stopped }
       }
     }

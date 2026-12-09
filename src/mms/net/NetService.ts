@@ -832,6 +832,10 @@ export class NetService {
           threadFiles: threadFilesInfo(),
           // `bridge.access.mine` is here, so a refusal of it is a refusal, not an older build.
           access: 1,
+          // A device's Stop may name the run it saw (`orchestrator.abort`'s `runId`, on the device link and routed), and
+          // ends that run alone, one being set up included. Absent: an older computer, which takes no `runId` on the device
+          // link and refuses a routed Stop of a run still being set up.
+          stopRun: 1,
           // Its channel and whether it updates itself, so another computer can say how to update it. Absent: an
           // older computer, which is never assumed either way, and a caller this computer blocks.
           ...(this.options.selfUpdate && !policy.isBlocked(context.caller.node) ? { update: this.selfUpdateNow() } : {})

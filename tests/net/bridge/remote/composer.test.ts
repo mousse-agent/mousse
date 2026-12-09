@@ -948,11 +948,28 @@ describe('remote composer methods on a real profile', () => {
     mms.runEngine.markRunning(sent.runId)
     // The snapshot names the run, for the device's Stop.
     expect((backend.snapshot(thread.id) as { activeTurn: { runId?: string } }).activeTurn.runId).toBe(sent.runId)
-    // A Stop of a run the thread no longer runs (it ended, and this one started since) stops nothing.
+    // A Stop of a run the thread no longer runs (it ended, and this one started since) stops nothing, not even its goal.
+    const goal = vi.spyOn(mms.orchestrator.goals, 'stopped')
     await expect(backend.stop(thread.id, { runId: 'run-gone', key: 'stop-gone' })).resolves.toEqual({ ok: false })
     expect(mms.runEngine.getRun(sent.runId)!.outcome?.stopRequested).toBeFalsy()
+    expect(goal).not.toHaveBeenCalled()
     await expect(backend.stop(thread.id, { runId: sent.runId, key: 'stop-seen' })).resolves.toEqual({ ok: true })
     expect(mms.runEngine.getRun(sent.runId)!.outcome?.stopRequested).toBe(true)
+    expect(goal).toHaveBeenCalledWith(thread.id)
+  })
+
+  it('a device\'s Stop of the run it saw being set up stops it; one that only waits in the queue is no such run', async () => {
+    const { mms } = await profile()
+    const backend = new MmsRemoteBackend(mms)
+    const thread = mms.threads.createThread('Being set up')
+    const sent = await mms.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'setting-up', source: 'gui' })
+    if (sent.status !== 'accepted') throw new Error('send rejected')
+    // Only waiting: no start asked for yet.
+    await expect(backend.stop(thread.id, { runId: sent.runId, key: 'stop-waiting' })).resolves.toEqual({ ok: false })
+    // Admitted to start, its folder still being set up.
+    mms.runEngine.outbox.enqueue({ threadId: thread.id, runId: sent.runId, kind: 'turn.start', payload: { threadId: thread.id, runId: sent.runId } })
+    expect(mms.runEngine.getRun(sent.runId)!.status).toBe('queued')
+    await expect(backend.stop(thread.id, { runId: sent.runId, key: 'stop-setting-up' })).resolves.toEqual({ ok: true })
   })
 
   it('sets one thread model without changing the computer default', async () => {

@@ -2230,7 +2230,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (result.status === 'uncertain') return json({ ok: false, status: 'uncertain', threadId: target.threadId, computer: target.computer, message: result.message })
     if (result.status === 'left') {
       if (result.left === 'not_started_by_this_computer')
-        throw new McpToolError('mousse_scope_denied', `Run ${runId} on ${target.computer} was not started by an agent of this computer, and ${target.computer} lets this computer's agents stop only such runs on that thread (the person there chose which threads this computer's agents may change and a person's work below it is outside that, or Mousse there is older), so it was left running. Only a person there stops it.`, { conflict: 'not_started_by_this_computer' })
+        throw new McpToolError('mousse_scope_denied', `Run ${runId} on ${target.computer} was left running. An agent here stops a run there only when an agent of this computer started it or ${target.computer} lets this computer's agents change that thread, and only while no person's work in a thread below it is outside the threads they may change (the person there chose which; an older Mousse there stops only runs this computer's agents started). Only a person there stops it.`, { conflict: 'not_started_by_this_computer' })
       throw new McpToolError('mousse_conflict', `Run ${runId} is not the thread's active (or paused) run on ${target.computer}; nothing was stopped. Read the thread again.`, { conflict: 'run_not_active', expectedRunId: runId })
     }
     return json({ threadId: target.threadId, computer: target.computer, runId: result.runId ?? runId, stopped: true })
