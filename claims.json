@@ -16,20 +16,6 @@
       "expiresAt": "2026-12-09T00:38:39.483Z"
     },
     {
-      "task": "fix-question-awaiting-input",
-      "session": "animatrix-k-9ae6de",
-      "machine": "animatrix-k",
-      "branch": "fix-question-awaiting-input",
-      "paths": [
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/protocol/server.ts",
-        "src/mms/runtime/ThreadRuntimeManager.ts",
-        "src/renderer/components/ThreadsSidebar.tsx"
-      ],
-      "claimedAt": "2026-12-09T06:21:04.074Z",
-      "expiresAt": "2026-12-09T08:21:04.074Z"
-    },
-    {
       "task": "issue-888-regenerate-title-command",
       "session": "animatrix-k-93bf96",
       "machine": "animatrix-k",
