@@ -35,6 +35,8 @@ export interface EngineHostPort {
   revoked(caller: EngineCaller): AbortSignal
   /** §4.4: throws `forbidden` unless the caller may read `stream` now. Checked for every batch. */
   assertReadable(stream: StreamId, caller: EngineCaller): void
+  /** The latest delta of each reply in progress on a stream, sent right after its `caughtUp`. */
+  latestDeltas?(stream: StreamId): Array<{ data: unknown; key: string }>
   canFetchBlob(stream: StreamId, blob: BlobId, caller: EngineCaller): boolean
   /** Request artifacts: the only streams a caller writes into (its own input artifacts). */
   artifacts: {
@@ -562,6 +564,8 @@ class HostSubscription {
     this.channel.send({ t: 'caughtUp' })
     this.cursor = cursor
     this.live = true
+    // A reply in progress is shown at once, not only with its next update.
+    for (const delta of this.port.latestDeltas?.(this.stream) ?? []) this.delta(delta.data, delta.key)
     this.pump()
   }
 

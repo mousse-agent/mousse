@@ -1120,6 +1120,8 @@ export class ThreadStreamAdapter {
       if (thread.threadId === threadId) {
         thread.dispose?.()
         this.stopDeltas(thread)
+        // A reply's kept latest delta (`PeerDirectory.latestDeltas`) is not replayed once the stream is let go.
+        this.options.onDeltaDiscard?.(stream, isMessageKey)
         this.dropBatch(thread)
         this.active.delete(stream)
         return

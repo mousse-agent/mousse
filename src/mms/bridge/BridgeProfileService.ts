@@ -1126,6 +1126,7 @@ export class BridgeProfileService {
     return {
       ...this.domain,
       store: this.threads.store,
+      latestDeltas: (stream) => this.peers.latestDeltas(stream),
       privateStreams: {
         access: (stream) => this.threads.privateAccess(stream),
         close: (filter) => {

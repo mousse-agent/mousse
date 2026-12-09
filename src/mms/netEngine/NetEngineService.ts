@@ -2255,6 +2255,7 @@ export class NetEngineService implements EngineDirectoryPort {
           return controller.signal
         },
         assertReadable: (stream, caller) => this.assertReadable(stream, caller),
+        latestDeltas: (stream) => bridge().peers.latestDeltas(stream),
         canFetchBlob: (stream, blob, caller) => this.canFetchBlob(stream, blob, caller),
         artifacts: {
           acceptBlob: (...args) => bridge().artifacts.acceptBlob(...args),
