@@ -37,6 +37,34 @@ function pdfjsCmapsPlugin() {
   }
 }
 
+/**
+ * A sandboxed preload cannot load an ES module, and the preload build has one output format (ES, for the main window's
+ * `index.mjs`). The named entries import nothing but `electron`, so their chunk is rewritten to CommonJS
+ * (`require('electron')`) and written as `<name>.cjs`. Any other import (a shared chunk) fails the build instead of
+ * shipping a guest preload that cannot run.
+ */
+function sandboxedPreloadPlugin(names: string[]) {
+  return {
+    name: 'sandboxed-preload-cjs',
+    generateBundle(_options: unknown, bundle: Record<string, { type: string; name?: string; isEntry?: boolean; imports?: string[]; code?: string; fileName: string }>) {
+      for (const [fileName, chunk] of Object.entries(bundle)) {
+        if (chunk.type !== 'chunk' || !chunk.isEntry || !chunk.name || !names.includes(chunk.name)) continue
+        const shared = (chunk.imports ?? []).filter((id) => id !== 'electron')
+        if (shared.length) throw new Error(`${chunk.name} preload must not share chunks: ${shared.join(', ')}`)
+        let code = chunk.code ?? ''
+        code = code.replace(/import\s*\{([^}]*)\}\s*from\s*["']electron["'];?/g, (_match, names: string) =>
+          `const {${names.replace(/\s+as\s+/g, ': ')}} = require("electron");`)
+        code = code.replace(/^export\s*\{\s*\};?\s*$/m, '')
+        if (/^\s*(import|export)\b/m.test(code)) throw new Error(`${chunk.name} preload kept an ES import or export`)
+        chunk.code = code
+        delete bundle[fileName]
+        chunk.fileName = `${chunk.name}.cjs`
+        bundle[chunk.fileName] = chunk
+      }
+    }
+  }
+}
+
 const mousseVersion: string = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf-8')).version
 const rendererPort = process.env.MOUSSE_RENDERER_PORT ? Number(process.env.MOUSSE_RENDERER_PORT) : 5713
 if (!Number.isInteger(rendererPort) || rendererPort < 1024 || rendererPort > 65535) {
@@ -88,9 +116,11 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {
-        plugins: [asciiSourcePlugin()],
+        plugins: [asciiSourcePlugin(), sandboxedPreloadPlugin(['extensionPanelGuest'])],
         input: {
-          index: resolve(__dirname, 'src/preload/index.ts')
+          index: resolve(__dirname, 'src/preload/index.ts'),
+          // Extension panel guests (`<webview src="mousse-ext://…">`) run sandboxed; see sandboxedPreloadPlugin.
+          extensionPanelGuest: resolve(__dirname, 'src/preload/extensionPanelGuest.ts')
         }
       }
     }
