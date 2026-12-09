@@ -135,13 +135,18 @@ export function antigravityStdout(onAuthUrl: (url: string) => void): Transform {
  */
 export const AGY_NO_SELF_UPDATE = 'AGY_CLI_DISABLE_AUTO_UPDATE'
 
+/** Sets {@link AGY_NO_SELF_UPDATE} in `env`, over any spelling of it a saved provider variable gave. */
+export function withoutAgySelfUpdate(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  setVariable(env, AGY_NO_SELF_UPDATE, '1')
+  return env
+}
+
 /** The environment every Antigravity launch starts from: Mousse's own, without Google credentials or agent settings. */
 export function scrubbedAntigravityEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = { ...base }
   // Windows treats environment keys as case-insensitive: aliases go too.
   for (const key of Object.keys(env)) if (ISOLATED_KEYS.includes(key.toUpperCase())) delete env[key]
-  setVariable(env, AGY_NO_SELF_UPDATE, '1')
-  return env
+  return withoutAgySelfUpdate(env)
 }
 
 /**
@@ -307,7 +312,8 @@ function prepareAntigravityLaunch(options: AntigravityLaunchOptions, request: Pi
     : [...antigravityRuntimeArgs(kind, geminiHome), ...(request.bot ? ['--include-default-customizations=false'] : options.args())]
   // The flag belongs to `agy acp`, and applies to bot and one-shot launches as well.
   if (kind === 'native') args.push(...(options.telemetryArgs?.() ?? []))
-  const launchEnv = request.bot || oneShot ? env : options.env(env)
+  // After the user's saved variables, which may not switch it back on.
+  const launchEnv = withoutAgySelfUpdate(request.bot || oneShot ? env : options.env(env))
   if (options.privateHome) privateSignInEnv(launchEnv, kind)
   return { binary, kind, args, env: launchEnv, tempDir, ...(place ? { place } : {}) }
 }
@@ -596,6 +602,5 @@ export function oneShotAntigravityEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEn
     const upper = key.toUpperCase()
     if (value !== undefined && (ONE_SHOT_ENV_KEYS.has(upper) || upper.startsWith('LC_'))) env[key] = value
   }
-  env[AGY_NO_SELF_UPDATE] = '1'
-  return env
+  return withoutAgySelfUpdate(env)
 }

@@ -430,6 +430,15 @@ describe('launching each runtime', () => {
     expect(call.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('1')
   })
 
+  it("keeps agy from updating itself when a saved provider variable turns that off, in any spelling", () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-launch-'))
+    homes.push(dir)
+    const connect = antigravityConnectionFactory({ profileDir: dir, profileHome: dir, runtime: () => ({ kind: 'native', binary: join(dir, 'agy.exe'), source: 'managed' }), args: () => [], env: (base) => ({ ...base, agy_cli_disable_auto_update: '' }) })
+    connect({ handlers: {} } as never)
+    const env = spawned.calls.at(-1)!.env
+    expect(Object.entries(env).filter(([key]) => key.toUpperCase() === 'AGY_CLI_DISABLE_AUTO_UPDATE')).toEqual([['AGY_CLI_DISABLE_AUTO_UPDATE', '1']])
+  })
+
   describe('a one-shot', () => {
     const HELP = 'Flags:\n  --cli_dir_name   Subdirectory under app_data_dir\n  --include-default-customizations  Include default customizations (default true)\n'
     /** A place's id (`oneShot/places.ts`). */
