@@ -579,6 +579,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     // A full path; which folder it may be is the bot computer's check (`remoteSaveFolder`).
     case 'bots.memory.export':
       ok(text(p.dir, 4096) && !(p.dir as string).includes('\0') && isAbsolute(p.dir as string))
+      if (p.askId !== undefined) ok(typeof p.askId === 'string' && ASK_ID.test(p.askId))
       break
     // The bot's computer says in plain words what is wrong with a name or a description; this keeps the shape.
     case 'bots.model.setCustom':
@@ -969,7 +970,7 @@ export function remoteBotMethods(options: {
    * gate a computer named but not calling (a thread message's `from`) passes, as a bot turn held to it does: not blocked
    * here, still on the account, reaching the bot; without it only the bot level and the bot's Devices are checked.
    */
-  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit' | 'isPhone'>>
+  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit' | 'isPhone' | 'enrolledPhone'>>
   /**
    * A bot a device just made: it is kept within reach of that device (its choice gains the device), so the device is not
    * locked out of what it made. A bot with a choice of its own saved (asked for at creation, or set since) is left as it
@@ -1102,6 +1103,14 @@ export function remoteBotMethods(options: {
   const phone = (context: RpcContext): boolean => {
     try {
       return options.reach?.isPhone?.(context.caller.node) === true
+    } catch {
+      return false
+    }
+  }
+  /** A phone by its enrollment (`BotReachPort.enrolledPhone`), never by what the device says of itself. */
+  const enrolledPhone = (context: RpcContext): boolean => {
+    try {
+      return options.reach?.enrolledPhone?.(context.caller.node) === true
     } catch {
       return false
     }
@@ -1614,9 +1623,10 @@ export function remoteBotMethods(options: {
       first((p, port, context) => {
         const kind = port.askKind(botId(p), p.askId as string)
         // Letting an automation call a tool without asking is a person's answer: on this computer, or from a phone, which
-        // carries only its person (no agent runs on a phone). Another computer's call may come from its command line,
-        // which an agent there can run, and this row carries no window's mark (`BOT_PERSON_KEY`).
-        if (kind === 'let_alone' && !phone(context)) throw onComputerOnly()
+        // carries only its person (no agent runs on a phone), known as one by its enrollment rather than by what it says.
+        // Another computer's call may come from its command line, which an agent there can run, and this row carries no
+        // window's mark (`BOT_PERSON_KEY`).
+        if (kind === 'let_alone' && !enrolledPhone(context)) throw onComputerOnly()
         // "Use your threads" starts threads that run with full access: only a device this computer lets run Full access
         // may allow it. Not now works from any device.
         if (kind === 'threads' && p.answer === 'allow' && limitOf(context) !== 'full') throw fullAccessNeeded()
@@ -1784,11 +1794,17 @@ export function remoteBotMethods(options: {
     method('bots.memory.wipe', async (p, port) => port.memoryWipe(botId(p), p.keep === 'saved' ? 'saved' : undefined)),
     // The memory export from another device, into a new folder of the one it picked here. It names the files it wrote
     // by their place in that folder, never by their full paths here.
+    // With `askId`, the export answers that memory export ask: it is claimed before anything is written, answered Allow
+    // once the files are there, and a retry gets the same files without writing them again.
     method('bots.memory.export', async (p, port) => {
       const folder = saveFolderOf(p)
-      const { files } = await port.memoryExport(botId(p), folder)
+      const { files } = typeof p.askId === 'string' ? await port.memoryExportForAsk(botId(p), p.askId, folder) : await port.memoryExport(botId(p), folder)
       return { files: files.map((file) => relative(folder, file)) }
-    }, first((p) => void saveFolderOf(p))),
+    }, first((p, port) => {
+      saveFolderOf(p)
+      if (typeof p.askId === 'string' && !port.exportedForAsk(botId(p), p.askId) && port.askKind(botId(p), p.askId) !== 'export_memory')
+        throw new NetError('bad_request', 'This ask is not a memory export.')
+    })),
     method('bots.reset', async (p, port) => ({ bot: remoteBotSummary((await port.reset(botId(p))).bot) })),
     // An automation the owner gives the bot from this device. It grants no permission: its runs use the permissions the
     // bot holds, and act on the owner's threads no wider than this device may here, at each run (its limit saved now and

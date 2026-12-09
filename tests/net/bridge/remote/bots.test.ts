@@ -591,6 +591,45 @@ describe('bot methods on a real bot', () => {
     expect(f.store.activeGrant(botId)!.digest).toBe(before)
   })
 
+  it('a memory export that names its ask claims it first: a Not now meanwhile is refused, and a retry writes nothing again', async () => {
+    await f.bots.service.chatSend({ botId, text: 'Export your memory', clientRequestId: 'm-claim' })
+    const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const { payload, prepared } = await start(f, activation.id)
+    prepared.authority.escalate!({ permission: { ask: 'export_memory' }, reason: 'You asked.' })
+    await finish(f, payload, 'completed', { text: 'Pick a folder.' })
+    const askId = chatOf(f, botId).at(-1)!.ask!.askId
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-export-claim-')))
+    try {
+      const place = join(root, 'exports')
+      mkdirSync(place, { recursive: true })
+      const exporting = remoteBotMethods({ bots: () => f.bots.service, saveFolders: { homes: () => [join(root, 'data')], rules: () => ({ platform: process.platform, home: join(root, 'home'), env: {} }) } })
+      let write!: () => void
+      const exported = vi.spyOn(f.bots.service, 'memoryExport').mockImplementation(async (_bot, dir) => {
+        await new Promise<void>((resolve) => (write = resolve))
+        return { files: [join(dir, 'bot-memory-penny', 'memory.md')] }
+      })
+      // A failed write leaves the ask open.
+      exported.mockRejectedValueOnce(new Error('disk full'))
+      await expect(call(exporting, 'bots.memory.export', { botId, dir: place, askId })).rejects.toBeDefined()
+      expect(f.store.escalation(askId)?.status).toBe('open')
+      const saving = call(exporting, 'bots.memory.export', { botId, dir: place, askId })
+      await vi.waitFor(() => expect(write).toBeTypeOf('function'))
+      // The owner taps Not now on another device while the files are written: refused, the ask stays the export's.
+      await expect(call(methods, 'bots.asks.answer', { botId, askId, answer: 'not_now' })).rejects.toBeDefined()
+      expect(f.store.escalation(askId)?.status).toBe('open')
+      write()
+      expect(await saving).toEqual({ files: [join('bot-memory-penny', 'memory.md')] })
+      expect(f.store.escalation(askId)?.status).not.toBe('open')
+      // A retry gets the same files, and nothing is written again.
+      expect(await call(exporting, 'bots.memory.export', { botId, dir: place, askId })).toEqual({ files: [join('bot-memory-penny', 'memory.md')] })
+      expect(exported).toHaveBeenCalledTimes(2)
+      // An ask that is no memory export is refused before anything is written.
+      expect(() => validateRemoteBotParams('bots.memory.export', { botId, dir: place, askId: 'nope' })).toThrow()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('refuses a let-alone answer from another computer without changing authority, and takes it from a phone', async () => {
     await f.bots.service.chatSend({ botId, text: 'Ask', clientRequestId: 'alone' })
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
@@ -606,7 +645,10 @@ describe('bot methods on a real bot', () => {
     expect(f.store.all('SELECT * FROM bot_memory_state')).toEqual(before)
     // A phone carries only its person: its answer is taken, as one on this computer is.
     const phone = { caller: { node: 'phone', user: 'u' } } as unknown as RpcContext
-    const fromPhone = remoteBotMethods({ bots: () => f.bots.service, reach: { canReach: () => true, level: () => 'full', isPhone: (node: string) => node === 'phone' } })
+    // A device that only says it is a phone (`isPhone`) is refused like any other computer.
+    const saysPhone = remoteBotMethods({ bots: () => f.bots.service, reach: { canReach: () => true, level: () => 'full', isPhone: () => true, enrolledPhone: () => false } })
+    expect(await refused(() => call(saysPhone, 'bots.asks.answer', { botId, askId: ask.id, answer: 'allow' }, phone))).toMatchObject({ details: { reason: 'answer_on_computer' } })
+    const fromPhone = remoteBotMethods({ bots: () => f.bots.service, reach: { canReach: () => true, level: () => 'full', isPhone: () => true, enrolledPhone: (node: string) => node === 'phone' } })
     const answered = vi.spyOn(f.bots.service, 'answer')
     await call(fromPhone, 'bots.asks.answer', { botId, askId: ask.id, answer: 'not_now' }, phone)
     expect(answered).toHaveBeenCalledWith(botId, ask.id, 'not_now')

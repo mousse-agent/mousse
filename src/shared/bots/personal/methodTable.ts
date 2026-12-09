@@ -169,7 +169,9 @@ export const BOT_METHODS = {
   'bots.memory.list': { level: 'use', local: chat(['botId', 'history']), remote: reads(['botId']) },
   'bots.memory.forget': { level: 'full', local: chat(['botId', 'id']), remote: writes(['botId', 'id']) },
   // Writes a new folder into a folder of the bot's computer: from another device, one that could be a project for it.
-  'bots.memory.export': { level: 'full', local: chat(['botId', 'dir']), remote: writes(['botId', 'dir']) },
+  // Version 2: `askId`, an open memory export ask the export answers (`BotChatService.memoryExportForAsk`): claimed before
+  // anything is written, so a Not now elsewhere can't land in between, and answered Allow once the files are there.
+  'bots.memory.export': { level: 'full', local: chat(['botId', 'dir']), remote: writes(['botId', 'dir'], ['askId'], 2) },
 
   // ---------------------------------------------------------------- added after the Bot UI set (`BOTS_WORK_METHODS`)
   'bots.reminders.snooze': { level: 'use', local: chat(['botId', 'messageId', 'choice']), remote: chats(['botId', 'messageId', 'choice']) },

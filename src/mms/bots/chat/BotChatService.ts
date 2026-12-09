@@ -1298,9 +1298,15 @@ export class BotChatService {
     this.engine.chainHoldCheck(botId, holdId)
   }
 
+  /** Memory export asks a device's export is answering now (`memoryExportForAsk`): no other answer lands meanwhile. */
+  private readonly exporting = new Set<string>()
+  /** The files each memory export ask's export wrote, by ask (`bot:ask`): a retry gets them, and nothing is written again. */
+  private readonly exported = new Map<string, string[]>()
+
   /** `bots.asks.answer` (§5.4). */
   async answer(botId: string, askId: string, answer: BotAskAnswer): Promise<{ message: BotChatMessage }> {
     this.engine.definitionOf(botId)
+    if (this.exporting.has(`${botId}:${askId}`)) throw new BotEngineError('ask_not_ready', 'This is being answered on another device.')
     const message = await this.engine.answerAsk(botId, askId, answer)
     if (!message) throw new BotEngineError('ask_not_found', 'No such ask.')
     return { message }
@@ -1843,6 +1849,35 @@ export class BotChatService {
 
   memoryExport(botId: string, dir: string): Promise<{ files: string[] }> {
     return this.memoryFor(botId).export(botId, dir)
+  }
+
+  /** The files an export already wrote for this memory export ask (`memoryExportForAsk`), if one did. */
+  exportedForAsk(botId: string, askId: string): string[] | undefined {
+    return this.exported.get(`${botId}:${askId}`)
+  }
+
+  /**
+   * A memory export that answers its ask (`bots.memory.export` with `askId`): the open ask is claimed first, so no Not
+   * now (or second export) lands while the files are written; once they are, the ask is answered Allow. A failed write
+   * leaves the ask open. A retry after it was answered this way gets the same files, and nothing is written again.
+   */
+  async memoryExportForAsk(botId: string, askId: string, dir: string): Promise<{ files: string[] }> {
+    const key = `${botId}:${askId}`
+    const done = this.exported.get(key)
+    if (done) return { files: done }
+    if (this.exporting.has(key)) throw new BotEngineError('ask_not_ready', 'This is being answered on another device.')
+    if (this.askKind(botId, askId) !== 'export_memory') throw new BotEngineError('ask_not_found', 'This ask is not a memory export.')
+    this.exporting.add(key)
+    try {
+      const { files } = await this.memoryExport(botId, dir)
+      await this.engine.answerAsk(botId, askId, 'allow')
+      this.exported.set(key, files)
+      // Kept for retries only: the oldest go once there are many.
+      if (this.exported.size > 64) this.exported.delete(this.exported.keys().next().value!)
+      return { files }
+    } finally {
+      this.exporting.delete(key)
+    }
   }
 
   /** Prepares a bot on this computer for transfer to another computer (quiesce, lock, snapshot). */
