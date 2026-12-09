@@ -72,9 +72,8 @@ or the login entry starts it, and the app bundle's executable on macOS.
 What Mousse decides:
 
 - With LAN, Tailnet and port forwarding off in Settings → Reach, no TCP listener opens beyond loopback and no
-  multicast socket opens. Direct QUIC's UDP socket still opens (one per address family): on Windows that can raise a
-  firewall prompt for the helper (`mousse-helper.exe`, shown as Mousse). Cancelling it leaves punched paths that
-  depend on inbound UDP failing, and the relay keeps the session. This is the default until Reach is saved; a saved Reach is kept.
+  multicast socket opens. Direct QUIC's UDP socket still opens (one per address family). On Windows 11 a UDP socket
+  raises no firewall prompt (only a TCP listener does), so this adds no prompt. This is the default until Reach is saved; a saved Reach is kept.
 - Turning one of them on is the opt-in: only then does the service listen beyond loopback.
 - mDNS names the helper's port only while a socket listens on it. A kept port another program holds on a LAN address
   moves to a free one, which the helper keeps from then on; a port set by hand never moves.
