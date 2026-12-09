@@ -210,6 +210,8 @@ function typedBotNames<T extends { id: string; name: string }>(text: string, bot
       return !!name && rest.slice(0, name.length).toLowerCase() === name.toLowerCase() && !NAME_GOES_ON.test(rest.charAt(name.length))
     })
     if (!bot) continue
+    // Inside a name matched before it (a name may hold `@`): part of that one.
+    if (found.length && start < found[found.length - 1]!.end) continue
     const end = start + 1 + bot.name.trim().length
     // Already a tag (`[@Name](mousse://bot/…)`): left as it is.
     if (text.charAt(start - 1) === '[' && text.startsWith('](', end)) continue

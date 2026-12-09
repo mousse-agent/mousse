@@ -11604,7 +11604,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const sent = this.outboxEntries(botId).flatMap((entry): BotTagDelivery[] => {
       if (entry.kind !== 'tag' || !entry.waitsFor || !entry.messageId) return []
       const computer = this.computerNameOf(entry.waitsFor.node)
-      return [{ messageId: entry.messageId, state: entry.state, name: entry.toName || entry.waitsFor.name, ...(computer ? { computer } : {}) }]
+      const state = entry.state === 'waiting' && entry.waitsForRefused ? 'refused' as const : entry.state
+      return [{ messageId: entry.messageId, state, name: entry.toName || entry.waitsFor.name, ...(computer ? { computer } : {}) }]
     })
     return { bots, sent }
   }
@@ -11686,7 +11687,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         ...(typeof read.replyTo === 'string' ? { replyTo: read.replyTo } : {}),
         ...(typeof read.seq === 'number' ? { seq: read.seq } : {}),
         ...(read.waitsFor && typeof read.waitsFor.node === 'string' && typeof read.waitsFor.botId === 'string' && typeof read.waitsFor.name === 'string' ? { waitsFor: { node: read.waitsFor.node, botId: read.waitsFor.botId, name: read.waitsFor.name } } : {}),
-        ...(typeof read.messageId === 'string' ? { messageId: read.messageId } : {})
+        ...(typeof read.messageId === 'string' ? { messageId: read.messageId } : {}),
+        ...(read.waitsForRefused === true ? { waitsForRefused: true as const } : {})
       }
     } catch {
       return undefined
@@ -11830,21 +11832,41 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const entry = this.outboxEntry(input.botId, input.id)
     if (!entry || !this.outboxFor_(entry, input.node)) throw new BotEngineError('bot_not_found', 'No such message waits for this computer.')
     if (entry.state !== 'waiting') return
-    // The computer of the bot it was for refused it (its switch is off, or it is paused): settled, and the `@` list leaves it out.
-    const refusedThere = entry.kind === 'tag' && input.state === 'refused' && entry.waitsFor?.node === input.node
-    if (entry.kind === 'tag' && input.state !== 'delivered' && !refusedThere) {
-      this.writeOutbox(input.botId, { ...entry, declined: [...entry.declined, input.node] })
+    // The bot this computer knows it was for: a reply's, or the one a tag's chip named, only from that bot's computer.
+    const target = entry.kind === 'reply' && entry.node && entry.to ? qualifyId(entry.node, entry.to)
+      : entry.waitsFor && entry.waitsFor.node === input.node ? qualifyId(entry.waitsFor.node, entry.waitsFor.botId) : undefined
+    if (entry.kind === 'tag' && input.state !== 'delivered') {
+      // A tag waits for each computer that may have a bot it names: a refusal declines it there alone, and others may
+      // still take it. Refused by the computer of the bot its chip named (its switch is off, or it is paused), the
+      // owner's message says Not delivered (unless another delivers it) and the `@` list leaves that bot out.
+      const refusedThere = input.state === 'refused' && target !== undefined
+      this.writeOutbox(input.botId, { ...entry, declined: [...entry.declined, input.node], ...(refusedThere ? { waitsForRefused: true } : {}) })
+      if (refusedThere) this.reachRefused(input.botId, target!, entry.at)
       this.changed({ botId: input.botId })
       return
     }
     const state = input.state === 'delivered' ? 'delivered' as const : 'refused' as const
     // No row in the chat: the owner's tagged message shows it as a quiet mark (`reachable`'s `sent`).
     this.writeOutbox(input.botId, { ...entry, state, ...(entry.kind === 'tag' && input.name ? { toName: input.name } : {}) })
-    // The bot it was for: a refusal leaves it out of the `@` list until it writes again; a delivery takes that back.
-    const target = entry.kind === 'reply' && entry.node && entry.to ? qualifyId(entry.node, entry.to) : entry.waitsFor ? qualifyId(entry.waitsFor.node, entry.waitsFor.botId) : undefined
-    if (target && state === 'refused') this.store.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', input.botId, `${REACH_REFUSED_KEY}${target}`, JSON.stringify({ at: new Date(this.now()).toISOString() }))
-    if (target && state === 'delivered') this.store.run('DELETE FROM bot_memory_state WHERE key = ?', `${REACH_REFUSED_KEY}${target}`)
+    // A refusal leaves that bot out of the `@` list until it writes again; a delivery of a message no older than the one
+    // refused takes that back (an older one, pulled late, does not).
+    if (target && state === 'refused') this.reachRefused(input.botId, target, entry.at)
+    if (target && state === 'delivered') this.store.run("DELETE FROM bot_memory_state WHERE key = ? AND COALESCE(json_extract(value, '$.msgAt'), '') <= ?", `${REACH_REFUSED_KEY}${target}`, entry.at)
     this.changed({ botId: input.botId })
+  }
+
+  /** Bot `target` of another computer refused a message bot `botId` wrote at `msgAt`: kept for `reachable`. */
+  private reachRefused(botId: string, target: string, msgAt: string): void {
+    const key = `${REACH_REFUSED_KEY}${target}`
+    const held = this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, key)?.value
+    const heldAt = (() => {
+      try {
+        return typeof held === 'string' ? String((JSON.parse(held) as { msgAt?: unknown }).msgAt ?? '') : ''
+      } catch {
+        return ''
+      }
+    })()
+    this.store.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, key, JSON.stringify({ at: new Date(this.now()).toISOString(), msgAt: heldAt > msgAt ? heldAt : msgAt }))
   }
 
   /**
@@ -16694,6 +16716,8 @@ interface OutboxEntry {
   /** The owner's `tag` of a bot this computer knows (`reachable`): which, never sent across; and the owner's message. */
   waitsFor?: { node: string; botId: string; name: string }
   messageId?: string
+  /** `waitsFor`'s computer refused it; other computers may still take it. */
+  waitsForRefused?: true
 }
 /** A bot of another computer that messaged a bot here asking for replies (`BotEngine.reachable`). */
 interface ReachKnown { node: string; botId: string; name: string; at: string }

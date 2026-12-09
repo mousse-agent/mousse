@@ -54,6 +54,16 @@ describe('a typed @Name', () => {
     expect(chipped.value.charAt(chipped.map(10) - 1)).toBe(' ')
   })
 
+  it('a name that holds another known name is one chip, not two', () => {
+    const { kept, register } = registry()
+    const alpha: TaggableBot = { id: 'alpha', name: 'Alpha @Beta', look: DEFAULT_BOT_LOOK }
+    const beta: TaggableBot = { id: 'beta', name: 'Beta', look: DEFAULT_BOT_LOOK }
+    const chipped = chipTypedBotNames('@Alpha @Beta ', [alpha, beta], register, { start: 12, end: 12 })
+    expect(findBotChips(chipped.value, kept).map((chip) => chip.botId)).toEqual(['alpha'])
+    expect(chipped.map(13)).toBe(chipped.value.length)
+    expect(tagTypedBots('@Alpha @Beta hi', [alpha, beta])).toBe('[@Alpha @Beta](mousse://bot/alpha) hi')
+  })
+
   it('stays text away from where typing just finished, or when it names no bot offered', () => {
     const { register } = registry()
     expect(chipTypedBotNames('@Loki was here, then more', [LOKI], register, { start: 20, end: 20 }).value).toBe('@Loki was here, then more')

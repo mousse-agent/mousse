@@ -504,6 +504,35 @@ describe("the @ list across computers: bots the Mac mini already knows", () => {
     expect(waiting).toMatchObject([{ kind: 'tag', waitsFor: { node: pc.node, botId: loki } }])
   })
 
+  it('one computer refusing a tag leaves it for another computer that has a bot it names', async () => {
+    await lokiKnown()
+    pc.closed.add(loki)
+    await tagLoki('are you there?', 'm1')
+    const id = mac.f.bots.outboxFor(orthivo, pc.node).items[0]!.id
+    mac.f.bots.outboxOutcome({ botId: orthivo, node: pc.node, id, state: 'refused' })
+    expect(mac.f.bots.reachable(orthivo).sent).toMatchObject([{ state: 'refused' }])
+    // A third computer with its own Loki can still take it.
+    expect(mac.f.bots.outboxFor(orthivo, third).items.map((item) => item.id)).toEqual([id])
+    mac.f.bots.outboxOutcome({ botId: orthivo, node: third, id, state: 'delivered', name: 'Loki' })
+    expect(mac.f.bots.reachable(orthivo).sent).toMatchObject([{ state: 'delivered' }])
+    // Another computer's delivery doesn't bring back the bot animatrix-k refused for.
+    expect(mac.f.bots.reachable(orthivo).bots).toEqual([])
+  })
+
+  it('a late delivery of an older message keeps a newer refusal', async () => {
+    await lokiKnown()
+    reach = statusOf('offline')
+    const turn1 = await tagLoki('first', 'm1')
+    const [first] = mac.f.bots.outboxFor(orthivo, pc.node).items
+    await finish(mac.f, turn1.payload, 'completed', { text: 'Ok.' })
+    mac.f.clock.now += 1000
+    await tagLoki('second', 'm2')
+    const second = mac.f.bots.outboxFor(orthivo, pc.node).items.find((item) => item.id !== first!.id)!
+    mac.f.bots.outboxOutcome({ botId: orthivo, node: pc.node, id: second.id, state: 'refused' })
+    mac.f.bots.outboxOutcome({ botId: orthivo, node: pc.node, id: first!.id, state: 'delivered', name: 'Loki' })
+    expect(mac.f.bots.reachable(orthivo).bots).toEqual([])
+  })
+
   it('a plain @Loki typed without picking shows its delivery too', async () => {
     await lokiKnown()
     await chat(mac, orthivo, '@Loki ping', 'm1')

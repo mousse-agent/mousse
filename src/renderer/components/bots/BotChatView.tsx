@@ -1616,6 +1616,15 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       if (timer) clearInterval(timer)
     }
   }, [bot.id, bot.lives, reachMessages, reachWaits, store])
+  // Read again as `@` starts a tag, and when the window comes back (a switch changed elsewhere, a reconnect).
+  const tagging = /(^|\s)@\S*$/.test(draft)
+  useEffect(() => {
+    if (bot.lives) return
+    if (tagging) void store().loadReach(bot.id)
+    const onFocus = () => void store().loadReach(bot.id)
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [bot.id, bot.lives, tagging, store])
   const mentionBots = useMemo<TaggableBot[]>(() => [
     ...ownBots
       .filter((other) => other.id !== bot.id && !other.lives?.offline && (!botNode || other.lives?.node === botNode))
