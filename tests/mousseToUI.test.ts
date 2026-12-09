@@ -902,6 +902,32 @@ describe('provider events through the assembler into the cards', () => {
     })
   })
 
+  it("shows a Claude PowerShell call as a command row with its full command, output and exit code", () => {
+    // Claude Code's PowerShell tool (on Windows) sends `command` and `description`, as Bash does.
+    const command = 'Test-Path J:\\projects\\mousse\\worktrees\\a-rather-long-worktree-name; Get-ChildItem J:\\projects\\mousse\\worktrees | Measure-Object'
+    const input = { command, description: 'Check how many worktrees exist' }
+    const call = (id: string, structured: unknown, text: string, isError: boolean) => {
+      const done = claudeActivityComplete(claudeCallContext('PowerShell', input, true), structured, text, isError)
+      return replay([
+        event('start', id, 'PowerShell', { activity: claudeActivityStart('PowerShell', input, true) }),
+        event('complete', id, 'PowerShell', { ...(done.activity ? { activity: done.activity } : {}) }),
+      ])
+    }
+    const ok = partOf(mousseToUIMessages(call('toolu_p', { stdout: 'True\nCount : 3\n', stderr: '', interrupted: false }, 'True\nCount : 3', false))[0]!)
+    expect(ok).toMatchObject({ type: 'tool-Bash', state: 'output-available', input: { command }, output: { stdout: 'True\nCount : 3\n' } })
+    const failed = partOf(mousseToUIMessages(call('toolu_q', undefined, 'Exit code 1\nGet-ChildItem: Cannot find path', true))[0]!)
+    expect(failed).toMatchObject({ type: 'tool-Bash', input: { command }, output: { stdout: 'Get-ChildItem: Cannot find path', exitCode: 1 } })
+  })
+
+  it('shows a PowerShell row saved without typed fields as a command row', () => {
+    const command = 'Get-ChildItem -Recurse -Filter *.ts C:\\Users\\me\\projects\\mousse\\src | Select-Object -First 5'
+    const messages = replay([
+      event('start', 'toolu_r', 'PowerShell', { input: { command, description: 'List some files' } }),
+      event('complete', 'toolu_r', 'PowerShell'),
+    ])
+    expect(partOf(mousseToUIMessages(messages)[0]!)).toMatchObject({ type: 'tool-Bash', input: { command } })
+  })
+
   it('counts a Claude Grep in content mode by its matching lines, and a cut Glob by its real total', () => {
     const grepInput = { pattern: 'TODO', output_mode: 'content' }
     const grepContext = claudeCallContext('Grep', grepInput, true)

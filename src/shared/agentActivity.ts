@@ -465,6 +465,7 @@ export function knownToolName(rawName: string | undefined): string | undefined {
     case 'bash':
     case 'bashoutput':
     case 'killshell':
+    case 'powershell':
       return 'Bash'
     case 'grep':
       return 'Grep'
