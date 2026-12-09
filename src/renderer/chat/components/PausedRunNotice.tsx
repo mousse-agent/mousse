@@ -260,10 +260,19 @@ export function PausedRunNotice({ threadId, client }: { threadId?: string | null
   const islandNotice = onIsland && pause && runId
     ? pausedIslandNotice({ pause, now, busy, error, onResume, onDismissError, subagents: subagents.length, threadIds: [...new Set(subagents.map((entry) => entry.under))] })
     : null
+  // Handed on only when what it says changes, not on every render of the chat: its buttons call the latest handlers.
+  const latest = useRef(islandNotice)
+  latest.current = islandNotice
+  const islandKey = islandNotice ? JSON.stringify({ ...islandNotice, action: { ...islandNotice.action, onClick: null }, onDismiss: Boolean(islandNotice.onDismiss) }) : ''
   useEffect(() => {
-    if (!threadId || !islandNotice) return
-    setIslandNotice(threadId, islandNotice)
-  })
+    const notice = latest.current
+    if (!threadId || !notice) return
+    setIslandNotice(threadId, {
+      ...notice,
+      action: { ...notice.action, onClick: () => latest.current?.action.onClick() },
+      ...(notice.onDismiss ? { onDismiss: () => latest.current?.onDismiss?.() } : {})
+    })
+  }, [threadId, islandKey])
   useEffect(() => {
     if (!threadId || !onIsland || !runId) return
     return () => setIslandNotice(threadId, null)

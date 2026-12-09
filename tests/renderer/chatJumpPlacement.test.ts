@@ -18,5 +18,9 @@ describe('Go to latest', () => {
 
   it('hides while a composer menu or the notice slot is open', () => {
     expect(rule(polish, '.chat:has(.chat-composer-stack [aria-expanded="true"], .composer-notice-slot) .chat-jump')).toContain('display: none')
+    // The background work island carrying a notice (paused subagents) stays in view as a notice row does.
+    expect(rule(polish, '.chat:has(.bgi[data-notice]) .chat-jump')).toContain('display: none')
+    const island = readFileSync(new URL('../../src/renderer/components/backgroundWorkIsland.css', import.meta.url), 'utf8')
+    expect(island).toContain('.chat:has(.chat-jump:not([data-hidden])) .bgi:not([data-open], [data-notice]) {')
   })
 })

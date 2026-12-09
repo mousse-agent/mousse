@@ -34,8 +34,8 @@
 }
 
 /* Scrolled up to read (Go to latest shows), the closed capsule slides down under the composer, out of sight, and Go to
-   latest takes its place; back at the end, it slides up again. */
-.chat:has(.chat-jump:not([data-hidden])) .bgi:not([data-open]) {
+   latest takes its place; back at the end, it slides up again. One that carries a notice stays, as a notice row does. */
+.chat:has(.chat-jump:not([data-hidden])) .bgi:not([data-open], [data-notice]) {
   visibility: hidden;
   pointer-events: none;
   transform: translate(-50%, 56px);
