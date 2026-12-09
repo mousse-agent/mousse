@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Message } from '@earendil-works/pi-ai'
+import type { Message } from '../../shared/transcript'
 import { IMAGE_MAX_DATA_CHARS } from '../../shared/imageLimits'
 import { piProviderIdOf } from '../../shared/providerInstances'
 import type { HarnessDriverKind } from '../../shared/harness/types'

@@ -72,6 +72,7 @@ import { questionsPrompter, refusingPrompter } from './acp/permissions'
 import { admit, isPlan, opOfTask, routeFactsText, type AdmissionEntry, type AdmissionView, type NotAdmitted, type OneShotBinding, type OneShotIdentity, type OneShotPlan } from './oneShot/admission'
 import { executableKey, ONE_SHOT_INACTIVITY_MS, runPlan } from './oneShot/runner'
 import { boundOneShotImages, type OneShotOp, type OneShotTransport } from './oneShot/route'
+import { countPriorTranscriptImages, ImageDeliveryCache, prepareImagesForDelivery } from './imageDelivery'
 import { checkPermissionMode, checkPolicy, type CheckPolicyOptions, freezePolicy, hasSpendLimit, mapNeutralTools, permissionModeRefusal, policyDigest, purposeAllowed, toolControlLevel } from './policy'
 import { budgetLimitsOf, RunCounterBook, type CounterScope, type SpendScope } from './budget'
 import { definitionAuthorityDigest, type DefinitionAuthority } from '../agentDefinitions/definitionGate'
@@ -1028,6 +1029,8 @@ export class Harness implements HarnessGateway {
   private readonly toolNotices = new Set<string>()
   /** Each run's own request and tool-call counts (`budgets: 'hard'`), shared by its attempts. */
   private readonly runCounters = new RunCounterBook()
+  /** Fitted copies of attached images shared across retries, steers and one-shots. */
+  private readonly imageDeliveryCache = new ImageDeliveryCache()
   /** Bindings made for a selection that named a moved entry: their thread is told once. */
   private readonly boundMoves = new WeakMap<ExecutionBinding, { from: string; model?: { from: string; to: string } }>()
   private readonly operations = new Map<string, Operation>()
@@ -1653,8 +1656,22 @@ export class Harness implements HarnessGateway {
         const wallMs = spec.binding.policy.budget?.maxWallMs
         if (wallMs !== undefined) signal = AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, wallMs))])
         // The agent is given the model with its reasoning level attached (`modelSelection.ts`).
+        let priorImageCount = countPriorTranscriptImages(spec.input.messages)
+        const deliveryTarget = { driver: record.driver.kind, instanceId: record.instanceId, model: spec.binding.model }
+        const preparedImages = spec.input.images?.length
+          ? await prepareImagesForDelivery(
+              spec.input.images,
+              { ...deliveryTarget, priorImageCount, incomingImageCount: spec.input.images.length },
+              this.imageDeliveryCache
+            )
+          : undefined
+        if (preparedImages) {
+          this.refuseStopped(record, entry)
+          priorImageCount += preparedImages.length
+        }
         const input: TurnInput = {
           ...spec.input,
+          ...(preparedImages ? { images: preparedImages } : {}),
           model: agentModelId(spec.binding.model, spec.binding.effort),
           signal,
           ...(spec.session ? { session: spec.session } : {}),
@@ -1687,6 +1704,16 @@ export class Harness implements HarnessGateway {
         delete base.bot
         const host: AdapterHost = {
           ...base,
+          prepareImages: base.prepareImages ?? (async (images) => {
+            if (!images.length) return []
+            const prepared = await prepareImagesForDelivery(
+              images,
+              { ...deliveryTarget, priorImageCount, incomingImageCount: images.length },
+              this.imageDeliveryCache
+            )
+            priorImageCount += prepared.length
+            return prepared
+          }),
           ...(minted ? { bridge: minted.bridge } : {}),
           ...(spec.app?.definition ? { definition: spec.app.definition } : {}),
           ...(spec.app?.bot ? { bot: spec.app.bot } : {}),
@@ -1968,8 +1995,15 @@ export class Harness implements HarnessGateway {
     const candidateImages = record.driver.kind === 'acp' || record.driver.kind === 'antigravity'
       ? request.images?.filter((image) => typeof image?.mimeType === 'string' && image.mimeType.toLowerCase() !== 'image/gif')
       : request.images
-    const images = candidateImages?.length && this.supportsOneShotImages(plan.instanceId, plan.model, candidateImages)
+    const boundedImages = candidateImages?.length && this.supportsOneShotImages(plan.instanceId, plan.model, candidateImages)
       ? boundOneShotImages(candidateImages)
+      : []
+    const images = boundedImages.length
+      ? await prepareImagesForDelivery(
+          boundedImages,
+          { driver: record.driver.kind, instanceId: plan.instanceId, model: plan.model, oneShot: true },
+          this.imageDeliveryCache
+        )
       : []
     const text = await runPlan({
       plan,
