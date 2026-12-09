@@ -133,6 +133,24 @@ describe('phone speech jobs', () => {
     expect(channel.sent).toEqual([{ type: 'status', state: { status: 'downloading', receivedBytes: 10, totalBytes: 100 } }])
   })
 
+  it('only stops following a download that was already running when the phone stops, leaving it to finish', async () => {
+    const cancelDownload = vi.fn(async () => undefined)
+    // Started in Settings (or for another device) before the phone asked: the phone's request joins it.
+    const fake = fakeDeps({
+      states: { 'kokoro-82m': { status: 'downloading', receivedBytes: 10, totalBytes: 100 } },
+      download: () => new Promise(() => undefined),
+      cancelDownload
+    })
+    const abort = new AbortController()
+    const running = runPhoneSpeechJob(job('download', 'readAloud', { modelId: 'kokoro-82m' }), fake.deps, io(abort.signal).io)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    abort.abort()
+    // The request ends at once, without waiting for the download, and the download goes on.
+    expect(await running).toMatchObject({ ok: false, code: 'failed', error: 'The request was cancelled.' })
+    expect(cancelDownload).not.toHaveBeenCalled()
+    expect(fake.listening()).toBe(false)
+  })
+
   it('asks for a model before transcribing, then uses the chosen one with the recording type', async () => {
     const transcribe = vi.fn(async (recording: Blob, _selection: DictationSelection, onPartial: (text: string) => void) => {
       onPartial('hello')

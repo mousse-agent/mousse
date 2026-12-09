@@ -250,12 +250,21 @@ async function download(kind: PhoneSpeechKind, modelId: string, deps: PhoneSpeec
     lastStatus = status.state.status
     notify({ type: 'status', state: status.state })
   })
+  // A download already running here (started in Settings, or for another device) is joined, not owned: a request
+  // that stops only stops following it. One this request started is cancelled with it.
+  const startedHere = current?.status !== 'downloading'
+  let stopFollowing: () => void = () => undefined
+  const stopped = new Promise<null>((resolve) => (stopFollowing = () => resolve(null)))
   const onAbort = (): void => {
-    void deps.cancelDownload(kind, modelId).catch(() => undefined)
+    if (startedHere) void deps.cancelDownload(kind, modelId).catch(() => undefined)
+    else stopFollowing()
   }
   io.signal.addEventListener('abort', onAbort, { once: true })
   try {
-    const status = await deps.download(kind, modelId)
+    const running = deps.download(kind, modelId)
+    running.catch(() => undefined)
+    const status = await Promise.race([running, stopped])
+    if (!status) return cancelled()
     if (status.state.status === 'error') return refuse('failed', status.state.message)
     if (status.state.status !== 'downloaded') return refuse('failed', 'The download stopped before it finished.')
     return { ok: true, state: status.state }
