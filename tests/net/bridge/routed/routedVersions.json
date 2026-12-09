@@ -465,8 +465,8 @@
     "security": "04f7c680ffd36337"
   },
   "orchestrator.steer": {
-    "version": 3,
-    "digest": "1a0db50919400888",
+    "version": 4,
+    "digest": "6c9cc9a1ac4cab72",
     "security": "da503b52b5c83a71"
   },
   "orchestrator.steerNow": {
@@ -855,8 +855,8 @@
     "security": "b4dd46cdf246cfd1"
   },
   "queue.enqueue": {
-    "version": 5,
-    "digest": "8f8b3394da3c3533",
+    "version": 6,
+    "digest": "aed7e592d78595bd",
     "security": "be5412b6059d3319"
   },
   "queue.list": {

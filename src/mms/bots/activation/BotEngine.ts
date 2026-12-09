@@ -1141,6 +1141,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * they may be repeats. Delivery is at least once, usually once.
    */
   private readonly offeredNotes = new Map<string, Set<number>>()
+  /** Voice chat messages that joined a chat turn (`joinChatTurnInTx`), by id: the turn's steer or start asks for a reply read aloud. */
+  private readonly spokenNoteMessages = new Set<string>()
+  /** Chat activations whose start took a voice chat's message that joined before it started. */
+  private readonly spokenStarts = new Set<string>()
   /**
    * Per notice turn, the queued notices offered to it at its next step (`steerNext`) and not yet confirmed read or handed
    * back: no other turn takes them meanwhile (`noticesTaken`). Once read they are its merged notices (`addMergedNotices`);
@@ -3248,6 +3252,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           // A chat turn takes the owner's messages that joined it while it waited to start (`joinChatTurnInTx`).
           const notes = this.workNotes(row)
           if (notes) this.store.applyWorkNotes(notes.ids)
+          // A voice chat's message that joined the turn before it started asks for its reply read aloud.
+          if (notes?.spoken) remember(this.spokenStarts, row.id)
           // A chat turn takes in the notices that wait (`noticeBatchInTx`), listed with its dispatch so they end with it.
           const batch = row.lane === 'chat' ? this.noticeBatchInTx(row) : undefined
           const skipped = row.trigger.kind === 'schedule' && row.trigger.missed ? Math.max(0, row.trigger.missed.count - 1) : 0
@@ -4117,7 +4123,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A chat turn that only reads the owner's threads (no typed message of theirs started it) is told so, and why, in
     // its preamble: the system text stays the same on every turn, so a runtime keeps its thread and cache.
     const readOnlyThreads = row.lane === 'chat' && compiled.permissions.threads !== undefined && !this.threadsActFor(row) ? BOT_THREADS_READ_ONLY_TURN_NOTE : undefined
-    const spoken = dispatch.kind === 'start' && row.lane === 'chat' && row.trigger.kind === 'manual' && row.trigger.spoken
+    const spoken = dispatch.kind === 'start' && row.lane === 'chat' && ((row.trigger.kind === 'manual' && row.trigger.spoken) || this.spokenStarts.has(row.id))
     // A later turn of a running chat epoch is not sent the list of Mousse tools again when its conversation holds it.
     const epochTools = epoch ? this.host.context?.epochTools?.(row.botId, epoch.id) : undefined
     const usableToolsHeld = epochTools ? (names: readonly string[]): boolean => {
@@ -4259,7 +4265,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           for (const id of next.ids) offered.add(id)
           this.offeredNotes.set(row.id, offered)
         }
-        return { text: next.text, token }
+        return { text: next.text, token, ...(next.spoken ? { spoken: next.spoken } : {}) }
       },
       accepted: (token) => {
         const live = ownLive()
@@ -4349,7 +4355,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * for a notice turn the notices that came while it ran (`noticesToSteer`). Notes and notices wait for the dispatch's
    * end with under 30 seconds of its window left, as they did before.
    */
-  private steerNext(row: BotActivationRow, live: LiveDispatch): { text: string; ids: number[]; regiveFor?: number; subagents?: string[]; notices?: string[] } | undefined {
+  private steerNext(row: BotActivationRow, live: LiveDispatch): { text: string; ids: number[]; regiveFor?: number; subagents?: string[]; notices?: string[]; spoken?: true } | undefined {
     const outstanding = [...live.steering.values()]
     const taken = new Set(outstanding.flatMap((entry) => entry.ids))
     const regive = live.compactions > live.regiven && !outstanding.some((entry) => entry.regiveFor !== undefined) ? this.regiveText(row) : undefined
@@ -4365,7 +4371,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!regive && !notes.length && !ended.length && !notices) return undefined
     const noteText = row.lane === 'chat' ? chatSteerText(notes.map((note) => note.text)) : noteSteerText(notes.map((note) => ({ text: note.text, fromOwner: !botAuthoredNote(note.fromMessage) })))
     const parts = [...(regive ? [regive] : []), ...(notes.length ? [noteText] : []), ...ended.map(subagentNoticeText), ...(notices ? [notices.text] : [])]
-    return { text: parts.join('\n\n'), ids: notes.map((note) => note.id), ...(regive ? { regiveFor: live.compactions } : {}), ...(ended.length ? { subagents: ended.map((entry) => entry.childRunId) } : {}), ...(notices ? { notices: notices.ids } : {}) }
+    return { text: parts.join('\n\n'), ids: notes.map((note) => note.id), ...(regive ? { regiveFor: live.compactions } : {}), ...(ended.length ? { subagents: ended.map((entry) => entry.childRunId) } : {}), ...(notices ? { notices: notices.ids } : {}), ...(row.lane === 'chat' && this.notesSpoken(notes) ? { spoken: true as const } : {}) }
   }
 
   /**
@@ -13203,9 +13209,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
   }
 
-  joinChatTurnInTx(botId: string, activationId: string, messageId: string, input: string): void {
+  joinChatTurnInTx(botId: string, activationId: string, messageId: string, input: string, spoken?: true): void {
     this.store.addWorkNote(activationId, botId, input, messageId)
-    this.store.db.afterCommit(() => this.changed({ botId, activationId }))
+    this.store.db.afterCommit(() => {
+      if (spoken) remember(this.spokenNoteMessages, messageId)
+      this.changed({ botId, activationId })
+    })
+  }
+
+  /** Whether a voice chat's message is among these notes of a chat turn (`joinChatTurnInTx`). */
+  private notesSpoken(notes: ReadonlyArray<{ fromMessage: string | null }>): boolean {
+    return notes.some((note) => note.fromMessage !== null && this.spokenNoteMessages.has(note.fromMessage))
   }
 
   /**
@@ -13882,7 +13896,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * after a restart, any note: what the process before knew is gone), or a note carried in a started
    * dispatch without confirmed output, says it may be a repeat.
    */
-  private workNotes(row: BotActivationRow, restart = false, redeliver = false): { text: string; ids: number[]; events?: Array<{ at: string; text: string }>; fromOwner?: boolean } | undefined {
+  private workNotes(row: BotActivationRow, restart = false, redeliver = false): { text: string; ids: number[]; events?: Array<{ at: string; text: string }>; fromOwner?: boolean; spoken?: true } | undefined {
     // A note a live turn took and has not read yet is that turn's until it reads it or hands it back.
     const taken = new Set([...(this.live.get(row.id)?.steering.values() ?? [])].flatMap((entry) => entry.ids))
     const notes = (redeliver ? this.store.unreadWorkNotes(row.id) : this.store.pendingWorkNotes(row.id)).filter((note) => !taken.has(note.id))
@@ -13896,7 +13910,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const repeats = repeated.some(Boolean)
     this.notOffered(row.id, ids)
     // The owner's messages to a chat turn, whole and in order: each may run to several lines.
-    if (row.lane === 'chat') return { text: `The owner also wrote:\n\n${marked.join('\n\n')}${repeats ? `\n\n${CHAT_NOTE_REPEAT_LINE}` : ''}`, ids }
+    if (row.lane === 'chat') return { text: `The owner also wrote:\n\n${marked.join('\n\n')}${repeats ? `\n\n${CHAT_NOTE_REPEAT_LINE}` : ''}`, ids, ...(this.notesSpoken(notes) ? { spoken: true as const } : {}) }
     // The owner's notes, then what the bot's own chat passed on from a turn the owner did not start: never credited to
     // them, and quoted as data whatever tags its text holds (`ownNotesText`).
     const own = notes.map((note) => botAuthoredNote(note.fromMessage))
@@ -16978,6 +16992,12 @@ function managedWorkFinding(text?: string | null): string | undefined {
  */
 export function chatSteerText(messages: readonly string[]): string {
   return `${mousseMessage({ from: 'owner', reply: 'required' }, messages.join('\n\n'))}\n\nThe owner wrote this while you were answering. Read it together with their earlier message and answer both in the one reply you are writing.`
+}
+
+/** Keeps `key` in a small in-memory set, dropping the oldest past 512 (a restart forgets: the reply is then written as typed). */
+function remember(set: Set<string>, key: string): void {
+  set.add(key)
+  if (set.size > 512) set.delete(set.values().next().value!)
 }
 
 /**

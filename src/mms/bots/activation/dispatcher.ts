@@ -122,8 +122,8 @@ export interface BotTurnSteer {
   attached(): void
   /** What waits to go in now, without taking it. */
   peek(): string | undefined
-  /** Takes what waits: its text, and the token it is accepted or handed back by. */
-  take(): { text: string; token: string } | undefined
+  /** Takes what waits: its text, the token it is accepted or handed back by, and whether a voice chat's message is in it. */
+  take(): { text: string; token: string; spoken?: true } | undefined
   /** The model read what `token` names: delivered, once. */
   accepted(token: string): void
   /** The runtime could not give it to the turn: it waits again. */

@@ -531,7 +531,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
             : {}),
           ...(Array.isArray(params.images)
             ? { images: params.images as OrchestratorSendRequest['images'] }
-            : {})
+            : {}),
+          ...(params.spoken === true ? { spoken: true as const } : {})
         }
         try {
           await this.assertSkillMode(threadId, input.mode)
@@ -828,12 +829,19 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     return mmsJson(
       await this.services.orchestrator.runRemoteTurn(threadId, content, this.services.threads, {
         signal: control.signal,
-        drainSteer: control.drainSteer,
+        drainSteer: () => {
+          if (control.drainSteerEntry) {
+            const entry = control.drainSteerEntry()
+            return entry ? [entry] : undefined
+          }
+          return control.drainSteer()
+        },
         onUserInputAccepted: control.onAccepted,
         ...(control.caller ? { sentFrom: { node: control.caller } } : {}),
         ...(control.verifiedOwner === true ? { verifiedOwner: true as const } : {}),
         ...(extras.mode !== undefined ? { mode: extras.mode } : {}),
-        ...(extras.images?.length ? { images: extras.images } : {})
+        ...(extras.images?.length ? { images: extras.images } : {}),
+        ...(extras.spoken ? { spoken: true as const } : {})
       })
     )
   }

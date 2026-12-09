@@ -658,7 +658,7 @@ export function registerGuiIpc(
   // Bot names seen in the Bot UI's replies, and the bot rows already announced, for bot notifications.
   const botNotifications = new BotNotificationIndex()
   async function sendWithSpokenHint<T>(
-    method: 'orchestrator.send' | 'bots.chat.send',
+    method: 'orchestrator.send' | 'queue.enqueue' | 'bots.chat.send',
     params: Record<string, unknown>,
     spoken?: true
   ): Promise<T> {
@@ -668,9 +668,9 @@ export function registerGuiIpc(
       return await guiMms.request<T>(method, { ...params, spoken })
     } catch (error) {
       // Older daemons reject the field before admission. Retry that refusal with the same request ID.
-      const [code, message] = method === 'orchestrator.send'
-        ? ['invalid_params', 'spoken is not allowed']
-        : ['unknown_field', 'Unexpected field: spoken']
+      const [code, message] = method === 'bots.chat.send'
+        ? ['unknown_field', 'Unexpected field: spoken']
+        : ['invalid_params', 'spoken is not allowed']
       if (!(error instanceof MmsProtocolError) || error.code !== code || error.message !== message) throw error
       return guiMms.request<T>(method, params)
     }
@@ -2538,15 +2538,19 @@ export function registerGuiIpc(
     'queue:enqueue',
     async (_e, threadId: string, request: OrchestratorSendInput) => {
       const body = normalizeSendContent(request)
-      const res = await guiMms.request<{ item: unknown }>('queue.enqueue', {
-        threadId,
-        content: body.content,
-        requestId: body.requestId ?? randomUUID(),
-        mode: body.mode,
-        images: body.images,
-        ...routedSendFiles(threadId, body.files),
-        source: 'gui'
-      })
+      const res = await sendWithSpokenHint<{ item: unknown }>(
+        'queue.enqueue',
+        {
+          threadId,
+          content: body.content,
+          requestId: body.requestId ?? randomUUID(),
+          mode: body.mode,
+          images: body.images,
+          ...routedSendFiles(threadId, body.files),
+          source: 'gui'
+        },
+        body.spoken
+      )
       return res.item
     }
   )

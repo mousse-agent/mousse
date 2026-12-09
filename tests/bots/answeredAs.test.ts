@@ -20,6 +20,7 @@ import { slotsAllOn, withSlots } from '../../src/shared/bots/personal/modelSlots
 import type { NodeId } from '../../src/shared/net/ids'
 import { lastUsedChatModel } from '../../src/shared/settings'
 import type { Thread } from '../../src/shared/types'
+import { SPOKEN_REPLY_PREAMBLE } from '../../src/mms/run/spokenReply'
 import { VendorAdapter } from '../run/appToolVendorFixture'
 
 const TALK = { instanceId: 'claude', model: 'sonnet' }
@@ -106,8 +107,7 @@ describe('threads answered as a bot', () => {
       expect(row.content).toBe(content)
       expect(row).not.toHaveProperty('spoken')
     }
-    const spokenPreamble = /brief and easy to read aloud/
-    expect(vendor.bridges.map((bridge) => spokenPreamble.test(bridge.turnPreamble))).toEqual([true, true, false])
+    expect(vendor.bridges.map((bridge) => bridge.turnPreamble.includes(SPOKEN_REPLY_PREAMBLE))).toEqual([true, true, false])
   })
 
   it('refuses projects, unknown or foreign bots, deleted bots and callers on another computer before writing a thread', async () => {

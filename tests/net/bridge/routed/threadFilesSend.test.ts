@@ -11,7 +11,7 @@ import { threadAttachmentsRoot } from '../../../../src/mms/bridge/routed/threadF
 import type { RoutedStaging } from '../../../../src/mms/bridge/routed/staging'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { attachedFilesIn } from '../../../../src/shared/attachedFilesMarker'
-import { ROUTED_SEND_STEER_SINCE, routedNetMethod, routedVersions } from '../../../../src/shared/bridge/routed'
+import { ROUTED_QUEUE_SPOKEN_SINCE, ROUTED_SEND_STEER_SINCE, routedNetMethod, routedVersions } from '../../../../src/shared/bridge/routed'
 import { ROUTED_VIDEO_FILES_SINCE, THREAD_FILES_MAX_BYTES } from '../../../../src/shared/bridge/threadFiles'
 import { newId, type NodeId } from '../../../../src/shared/net'
 import { cleanup } from '../hub/fixture'
@@ -190,6 +190,6 @@ describe('a paired device sends documents to a thread', () => {
   it('is advertised: the send and queue rows that take files, the read, and what a message may carry', async () => {
     // Version 12 and 5 take videos in `files`, so a sender offers one only to an owner at these versions or later.
     expect(ROUTED_VIDEO_FILES_SINCE).toEqual({ 'orchestrator.send': 12, 'queue.enqueue': 5 })
-    expect(routedVersions()).toMatchObject({ 'orchestrator.send': ROUTED_SEND_STEER_SINCE, 'queue.enqueue': 5, 'thread.attachedFile': 1 })
+    expect(routedVersions()).toMatchObject({ 'orchestrator.send': ROUTED_SEND_STEER_SINCE, 'queue.enqueue': ROUTED_QUEUE_SPOKEN_SINCE, 'thread.attachedFile': 1 })
   })
 })
