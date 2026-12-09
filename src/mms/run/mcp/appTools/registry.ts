@@ -1678,6 +1678,8 @@ export class ToolRegistry {
     const checked = withoutTransportFields(args)
     const allowed = await proxy.allowed(name, turn.projectPath, turn.actor)
     if (!allowed.allowed) return refused('not_granted', allowed.reason ?? 'MCP tool is not enabled for this actor.')
+    // R1 & R10: recheck live caller policy after awaited authorization/grant checks so a mid-wait Bot disconnect or Thread mute sends nothing.
+    if (this.serverHidden(at.threadId, tool)) throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
     const ledger = this.options.toolLedger?.(active)
     const ledgerId = ledger?.start({ type: 'toolCall', id: request.toolCallId, name, arguments: checked } as ToolCall)
     let outcome: ToolOutcome
