@@ -2894,6 +2894,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const { version, actions } = ctx.mms.projects.getQuickActions(projectId)
       return { version, actions }
     }
+    // The actions a thread's side card shows here: the profile's actions for every project and its project group's.
+    case 'quickActions.list': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'profileId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const thread = ctx.mms.threads.getThread(threadId)
+      if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      return ctx.mms.projects.sideCardQuickActions(thread.projectId)
+    }
     case 'projects.setSettings': {
       const p = isObject(params) ? params : {}
       const projectId = asString(p.projectId, 'projectId', 256)

@@ -229,6 +229,7 @@ export function validateRemoteParams(
       text('projectId', 256, true)
       break
     case 'queue.list':
+    case 'quickActions.list':
       keys(['threadId'])
       text('threadId')
       break

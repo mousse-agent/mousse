@@ -1002,6 +1002,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'projects.rename': write('project', ['projectId', 'name'], { required: ['name'] }),
   'projects.setSettings': write('project', ['projectId', 'model', 'worktreeEnabled', 'repositories', 'permissionMode', 'quickAction'], { version: 2, since: { permissionMode: 2, quickAction: 2 } }),
   'projects.quickActions': read('project', ['projectId']),
+  // The actions a thread's side card shows: the profile's actions for every project (the built-in ones among them) and
+  // its project group's. A thread with no project has those for every project alone, so this is a thread row.
+  'quickActions.list': read('thread', ['threadId']),
   'projects.pin': write('project', ['projectId', 'pinned']),
   'projects.remove': write('project', ['projectId']),
   // Trust this repository's Git settings: its own filters (git-crypt, a local Git LFS) as they are now are the person's, and
@@ -1666,6 +1669,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     prefixes: ['chats.', 'spaces.', 'bots.'],
     reason: 'Shared chats, spaces and bots are their own Net features with their own routing.'
+  },
+  {
+    methods: ['quickActions.get', 'quickActions.change'],
+    reason: "A window reads and changes its own computer's quick actions; another computer reads them with quickActions.list."
   },
   {
     prefixes: ['agentDefinitions.', 'workflows.'],

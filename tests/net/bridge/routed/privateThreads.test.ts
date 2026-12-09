@@ -46,6 +46,7 @@ describe('a private thread seen from another computer', () => {
     for (const [method, params] of [
       ['threads.get', { threadId: secret.id }],
       ['queue.list', { threadId: secret.id }],
+      ['quickActions.list', { threadId: secret.id }],
       ['thread.snapshot', { threadId: secret.id }],
       ['threads.rename', { threadId: secret.id, name: 'Seen' }]
     ] as const) {
@@ -63,6 +64,7 @@ describe('a private thread seen from another computer', () => {
     for (const [method, params] of [
       ['threads.get', { threadId: bot.id }],
       ['queue.list', { threadId: bot.id }],
+      ['quickActions.list', { threadId: bot.id }],
       ['thread.snapshot', { threadId: bot.id }],
       ['threads.rename', { threadId: bot.id, name: 'Seen' }]
     ] as const) {
