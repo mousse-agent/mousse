@@ -21,7 +21,7 @@ import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifes
 import type { BotChatService } from '../../bots/chat/BotChatService'
 import type { RpcContext, RpcMethod } from '../../net/contracts'
 import { RpcRefusal } from '../../net/sync/rpcDispatcher'
-import { BotCreateModelRefused, BotFileAccessRefusal } from '../../bots/activation/BotEngine'
+import { BotCreateModelRefused, BotEngineError, BotFileAccessRefusal } from '../../bots/activation/BotEngine'
 import { isStricter, type PermissionMode } from '../../../shared/permissionMode'
 import { canonicalJson } from '../../net/sync/codec'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
@@ -898,13 +898,28 @@ function refusal(error: unknown): never {
   // A kept background command no longer waiting (answered on another device, dropped): nothing started.
   if (code === 'launch_gone') throw new NetError('conflict', message, { details: { reason: 'launch_gone' } })
   // A folder ask answered on another device, or whose folder leads elsewhere since: the card says so in these words.
-  if (code === 'ask_answered' || code === 'ask_changed') throw new NetError('conflict', message, { details: { reason: code } })
+  // One a device's memory export is answering now (`ask_busy`): nothing was changed, and the card says so.
+  if (code === 'ask_answered' || code === 'ask_changed' || code === 'ask_busy') throw new NetError('conflict', message, { details: { reason: code } })
   // A server that can't be opened (its port here taken, its sandbox network not running): the card says so in these words.
   if (code === 'port_in_use' || code === 'forward_failed' || code === 'forward_unavailable') throw new NetError('conflict', message, { details: { reason: code } })
   // Held bot messages already answered (here or on another device): the window shows what waits now.
   if (code === 'hold_settled') throw new NetError('conflict', message, { details: { reason: 'hold_settled' } })
   if (code.endsWith('_not_found') || code === 'not_found') throw new NetError('stream_unknown', message)
   throw new NetError(code === 'invalid_params' || code === 'transfer_invalid' || code === 'transfer_corrupt' ? 'bad_request' : 'conflict', message)
+}
+
+/**
+ * An ask's answer as it runs: one answered meanwhile (`ask_answered`), or held by a device's memory export (`ask_busy`),
+ * changed nothing, so it is a refusal with its reason (`RpcRefusal`), never an uncertain outcome.
+ */
+async function answeredOrRefused<T>(answer: () => Promise<T>): Promise<T> {
+  try {
+    return await answer()
+  } catch (error) {
+    const code = (error as { code?: unknown } | undefined)?.code
+    if (code === 'ask_answered' || code === 'ask_busy') throw new RpcRefusal('conflict', code)
+    throw error
+  }
 }
 
 /** Words for a refusal of a message's files, as a device shows them; the routed staging's own speak of threads. */
@@ -1617,7 +1632,7 @@ export function remoteBotMethods(options: {
     method(
       'bots.asks.answer',
       async (p, port, context) => {
-        const { message } = await port.answer(botId(p), p.askId as string, p.answer as BotAskAnswer)
+        const { message } = await answeredOrRefused(() => port.answer(botId(p), p.askId as string, p.answer as BotAskAnswer))
         return { message: fitted(remoteBotMessage(message, botId(p), context.caller.node)) }
       },
       first((p, port, context) => {
@@ -1798,12 +1813,15 @@ export function remoteBotMethods(options: {
     // once the files are there, and a retry gets the same files without writing them again.
     method('bots.memory.export', async (p, port) => {
       const folder = saveFolderOf(p)
-      const { files } = typeof p.askId === 'string' ? await port.memoryExportForAsk(botId(p), p.askId, folder) : await port.memoryExport(botId(p), folder)
+      const { files } = typeof p.askId === 'string' ? await answeredOrRefused(() => port.memoryExportForAsk(botId(p), p.askId as string, folder)) : await port.memoryExport(botId(p), folder)
       return { files: files.map((file) => relative(folder, file)) }
     }, first((p, port) => {
-      saveFolderOf(p)
-      if (typeof p.askId === 'string' && !port.exportedForAsk(botId(p), p.askId) && port.askKind(botId(p), p.askId) !== 'export_memory')
-        throw new NetError('bad_request', 'This ask is not a memory export.')
+      const folder = saveFolderOf(p)
+      if (typeof p.askId !== 'string') return
+      // A retry into the folder the export went to gets its files; any other folder is told the ask was answered.
+      const done = port.exportedForAsk(botId(p), p.askId)
+      if (done && done.dir !== folder) throw new BotEngineError('ask_answered', 'This was already answered.')
+      if (!done && port.askKind(botId(p), p.askId) !== 'export_memory') throw new NetError('bad_request', 'This ask is not a memory export.')
     })),
     method('bots.reset', async (p, port) => ({ bot: remoteBotSummary((await port.reset(botId(p))).bot) })),
     // An automation the owner gives the bot from this device. It grants no permission: its runs use the permissions the

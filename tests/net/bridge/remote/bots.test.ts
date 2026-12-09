@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RpcRefusal } from '../../../../src/mms/net/sync/rpcDispatcher'
 import { NetError, newId } from '../../../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../../../src/mms/net/contracts'
 import { systemClock } from '../../../../src/mms/net/clock'
@@ -591,7 +592,7 @@ describe('bot methods on a real bot', () => {
     expect(f.store.activeGrant(botId)!.digest).toBe(before)
   })
 
-  it('a memory export that names its ask claims it first: a Not now meanwhile is refused, and a retry writes nothing again', async () => {
+  it('a memory export that names its ask claims it first: a Not now or a message meanwhile settles nothing, and a retry writes nothing again', async () => {
     await f.bots.service.chatSend({ botId, text: 'Export your memory', clientRequestId: 'm-claim' })
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     const { payload, prepared } = await start(f, activation.id)
@@ -614,14 +615,27 @@ describe('bot methods on a real bot', () => {
       expect(f.store.escalation(askId)?.status).toBe('open')
       const saving = call(exporting, 'bots.memory.export', { botId, dir: place, askId })
       await vi.waitFor(() => expect(write).toBeTypeOf('function'))
-      // The owner taps Not now on another device while the files are written: refused, the ask stays the export's.
-      await expect(call(methods, 'bots.asks.answer', { botId, askId, answer: 'not_now' })).rejects.toBeDefined()
+      // The owner taps Not now on another device, or a second export comes, while the files are written: each is refused
+      // with its reason, plainly, and the ask stays the export's.
+      expect(await refused(() => call(methods, 'bots.asks.answer', { botId, askId, answer: 'not_now' }))).toMatchObject({ code: 'conflict', details: { reason: 'ask_busy' } })
+      expect(await refused(() => call(exporting, 'bots.memory.export', { botId, dir: place, askId }))).toMatchObject({ code: 'conflict', details: { reason: 'ask_busy' } })
+      // Past the checks too (a claim taken after them): a refusal, never an uncertain outcome.
+      await expect(f.bots.service.answer(botId, askId, 'not_now')).rejects.toMatchObject({ code: 'ask_busy' })
+      const answer = methods.find((entry) => entry.method === 'bots.asks.answer')!
+      await expect(answer.handle({ botId, askId, answer: 'not_now' }, context)).rejects.toBeInstanceOf(RpcRefusal)
+      // A message to the bot meanwhile does not count as Not now for it.
+      expect(await f.bots.continueChatWith(botId, 'Never mind')).toBe(false)
       expect(f.store.escalation(askId)?.status).toBe('open')
       write()
       expect(await saving).toEqual({ files: [join('bot-memory-penny', 'memory.md')] })
       expect(f.store.escalation(askId)?.status).not.toBe('open')
       // A retry gets the same files, and nothing is written again.
       expect(await call(exporting, 'bots.memory.export', { botId, dir: place, askId })).toEqual({ files: [join('bot-memory-penny', 'memory.md')] })
+      expect(exported).toHaveBeenCalledTimes(2)
+      // Another folder for the same ask (a second device's stale picker) is told it was answered, and nothing is written.
+      const other = join(root, 'elsewhere')
+      mkdirSync(other, { recursive: true })
+      expect(await refused(() => call(exporting, 'bots.memory.export', { botId, dir: other, askId }))).toMatchObject({ code: 'conflict', details: { reason: 'ask_answered' } })
       expect(exported).toHaveBeenCalledTimes(2)
       // An ask that is no memory export is refused before anything is written.
       expect(() => validateRemoteBotParams('bots.memory.export', { botId, dir: place, askId: 'nope' })).toThrow()
