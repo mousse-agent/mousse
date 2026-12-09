@@ -6,12 +6,13 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { BRIDGE_REMOTE_METHODS, MmsRemoteBackend, RemoteApi } from '../../../../src/mms/bridge/remote'
 import type { RpcContext } from '../../../../src/mms/net/contracts'
 import { newId, type NodeId, type UserId } from '../../../../src/shared/net'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
+import { LocalMmsClient, MmsProtocolServer } from '../../../../src/mms/protocol'
 import type { HandlerContext } from '../../../../src/mms/protocol/handlers'
 import { ProjectManager } from '../../../../src/mms/data/ProjectManager'
 import { registerQuickActionMethods } from '../../../../src/mms/quickActions/registerMethods'
@@ -108,18 +109,31 @@ describe('quickActions.setWindowCopy', () => {
     return { projects, domains, call, kept }
   }
 
-  it('takes a window’s list, leaving out actions that break a rule', async () => {
-    const { call, kept } = setup()
-    expect(await call('gui', { copy: 1, part: 0, parts: 1, actions: [action('built-in-commit-push', 'Commit and push', { isBuiltIn: true }), { ...action('bad id!', 'Bad') }, { ...action('qa-empty', 'Empty'), payload: ' ' }] })).toEqual({ ok: true, saved: true })
-    expect(kept()).toEqual(['built-in-commit-push'])
+  it('takes a window’s list, leaving out actions that break a rule, and lets go of it when a part breaks one', async () => {
+    const { call, kept, projects } = setup()
+    const keep = async () => {
+      expect(await call('gui', { copy: next++, part: 0, parts: 1, actions: [action('built-in-commit-push', 'Commit and push', { isBuiltIn: true }), { ...action('bad id!', 'Bad') }, { ...action('qa-empty', 'Empty'), payload: ' ' }] })).toEqual({ ok: true, saved: true })
+      expect(kept()).toEqual(['built-in-commit-push'])
+    }
+    let next = 1
     for (const params of [
       { copy: 2, part: 0, parts: 1, actions: 'all' },
       { copy: 2, part: 1, parts: 1, actions: [] },
       { copy: 2, part: 0, parts: 65, actions: [] },
       { copy: 0, part: 0, parts: 1, actions: [] },
       { copy: 2, part: 0, parts: 1, actions: Array.from({ length: 501 }, (_, index) => action(`qa-${index}`, 'Many')) }
-    ]) await expect(call('gui', params), JSON.stringify(params).slice(0, 60)).rejects.toMatchObject({ code: 'invalid_params' })
-    await expect(call('gui', { copy: 2, part: 0, parts: 1, actions: [], extra: true })).rejects.toMatchObject({ code: 'unknown_field' })
+    ]) {
+      await keep()
+      // The window's list may have changed with that part: none is served until a copy arrives whole.
+      await expect(call('gui', { ...params, ...(params.copy ? { copy: next++ } : {}) }), JSON.stringify(params).slice(0, 60)).rejects.toMatchObject({ code: 'invalid_params' })
+      expect(projects.sideCardQuickActions().windowCopy).toBe(false)
+    }
+    await keep()
+    await expect(call('gui', { copy: next++, part: 0, parts: 1, actions: [], extra: true })).rejects.toMatchObject({ code: 'unknown_field' })
+    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
+    // Nothing but a window can let go of it.
+    await keep()
+    await expect(call('cli', { copy: next++, part: 0, parts: 1, actions: 'all' })).rejects.toMatchObject({ code: 'forbidden' })
     expect(kept()).toEqual(['built-in-commit-push'])
   })
 
@@ -150,14 +164,59 @@ describe('quickActions.setWindowCopy', () => {
     await expect(part(4, 0, 3, ['g'])).rejects.toMatchObject({ code: 'invalid_params' })
   })
 
+  it('lets go of a profile’s list when a window there moves to another profile', async () => {
+    const { domains, call, kept, projects } = setup()
+    const from = { profileId: 'prf_1', epoch: 1 }
+    await call('gui', { copy: 1, part: 0, parts: 1, actions: [action('a', 'a')] })
+    // Bound again to the same profile, or another kind of connection moving: the list stays.
+    domains.notifyConnectionRebound('conn-1', { from, to: { profileId: 'prf_1', epoch: 2 }, clientType: 'gui' })
+    domains.notifyConnectionRebound('conn-2', { from, to: { profileId: 'prf_2', epoch: 1 }, clientType: 'cli' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(kept()).toEqual(['a'])
+    // The window moved before its newer list arrived, and can no longer send it: none is served until a window here
+    // sends one whole.
+    domains.notifyConnectionRebound('conn-1', { from, to: { profileId: 'prf_2', epoch: 1 }, clientType: 'gui' })
+    await vi.waitFor(() => expect(projects.sideCardQuickActions().windowCopy).toBe(false))
+    await call('gui', { copy: 2, part: 0, parts: 1, actions: [action('b', 'b')] }, undefined, 'conn-3')
+    expect(kept()).toEqual(['b'])
+  })
+
+  it('is let go of when the daemon binds a window to another profile', async () => {
+    const home = join(folder, `rebind-${Date.now()}`)
+    mkdirSync(home, { recursive: true })
+    const main = await MousseMainService.create({ homeDir: home, repoRoot: folder, requireOwnership: false })
+    const host = main.getInstallationHost()!
+    const first = host.getDefaultProfileId()
+    host.manager.create({ displayName: 'Bob', slug: 'bob' })
+    const ownerToken = 'fixture-owner-token'
+    const server = new MmsProtocolServer({ mms: main, ownerToken })
+    const endpoint = await server.start()
+    const window = new LocalMmsClient({ homeDir: home, endpoint, ownerToken, clientType: 'gui', requestedCapabilities: ['profiles-v1'] })
+    try {
+      await window.connect()
+      await window.request('profiles.bind', { profile: first })
+      expect(await window.request('quickActions.setWindowCopy', { profileId: first, copy: 1, part: 0, parts: 1, actions: [action('a', 'a')] })).toEqual({ ok: true, saved: true })
+      const projects = (await main.getProfileServices(first)).projects
+      expect(projects.sideCardQuickActions().actions.map((entry) => entry.id)).toEqual(['a'])
+      await window.request('profiles.bind', { profile: 'bob' })
+      await vi.waitFor(() => expect(projects.sideCardQuickActions().windowCopy).toBe(false))
+    } finally {
+      await window.close()
+      await server.stop()
+      await main.stop()
+    }
+  })
+
   it('refuses a part for another profile than the one the window is on', async () => {
-    const { call, kept } = setup()
+    const { call, kept, projects } = setup()
     await call('gui', { copy: 1, part: 0, parts: 1, actions: [action('a', 'a')] })
     // A window moved to profile prf_1 there still sending profile prf_0's list: refused, and nothing of it kept.
     await expect(call('gui', { profileId: 'prf_0', copy: 2, part: 0, parts: 1, actions: [action('from-a', 'From A')] })).rejects.toMatchObject({ code: 'profile_mismatch' })
-    // A part that does not name its profile is refused too.
-    await expect(call('gui', { profileId: undefined, copy: 2, part: 0, parts: 1, actions: [] })).rejects.toMatchObject({ code: 'invalid_params' })
+    // (The window's move there let go of prf_0's list.) This profile's is untouched.
     expect(kept()).toEqual(['a'])
+    // A part that does not name its profile is refused too, and lets go of the list, as any refused part does.
+    await expect(call('gui', { profileId: undefined, copy: 2, part: 0, parts: 1, actions: [] })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
   })
 
   it('refuses a copy past the window’s limit, or a part sent twice with other actions, and then serves no list', async () => {
@@ -172,11 +231,26 @@ describe('quickActions.setWindowCopy', () => {
     await call('gui', { copy: 3, part: 0, parts: 2, actions: [action('d', 'd')] })
     await expect(call('gui', { copy: 3, part: 0, parts: 2, actions: [action('x', 'x')] })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(projects.sideCardQuickActions().windowCopy).toBe(false)
+    // No part of a refused copy is taken again, so it is never kept, however it is sent again.
+    await expect(call('gui', { copy: 3, part: 0, parts: 2, actions: [action('x', 'x')] })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(call('gui', { copy: 3, part: 1, parts: 2, actions: [action('y', 'y')] })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
+    // Nor one refused at its first part.
+    await expect(call('gui', { copy: 6, part: 0, parts: 1, actions: 'all' })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(call('gui', { copy: 6, part: 0, parts: 1, actions: [action('z', 'z')] })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
+    // A part of a kept copy sent again with other actions: the kept list cannot be trusted either.
+    await call('gui', { copy: 7, part: 0, parts: 1, actions: [action('k', 'k')] })
+    expect(kept()).toEqual(['k'])
+    expect(await call('gui', { copy: 7, part: 0, parts: 1, actions: [action('k', 'k')] })).toEqual({ ok: true, saved: false })
+    expect(kept()).toEqual(['k'])
+    await expect(call('gui', { copy: 7, part: 0, parts: 1, actions: [action('other', 'other')] })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(projects.sideCardQuickActions().windowCopy).toBe(false)
     // More actions than a window keeps, across parts each within their own limit.
-    await call('gui', { copy: 4, part: 0, parts: 1, actions: [action('e', 'e')] })
+    await call('gui', { copy: 8, part: 0, parts: 1, actions: [action('e', 'e')] })
     const many = (from: number) => Array.from({ length: 301 }, (_, index) => action(`qa-${from + index}`, 'Many'))
-    await call('gui', { copy: 5, part: 0, parts: 2, actions: many(0) })
-    await expect(call('gui', { copy: 5, part: 1, parts: 2, actions: many(301) })).rejects.toMatchObject({ code: 'invalid_params' })
+    await call('gui', { copy: 9, part: 0, parts: 2, actions: many(0) })
+    await expect(call('gui', { copy: 9, part: 1, parts: 2, actions: many(301) })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(projects.sideCardQuickActions().windowCopy).toBe(false)
   })
 

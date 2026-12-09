@@ -227,6 +227,25 @@ describe('quick actions store', () => {
     }
   })
 
+  it('sends its list again on coming back to a profile, which the computer let go of as the window left', async () => {
+    const request = vi.fn(async () => ({ ok: true, saved: true }))
+    vi.stubGlobal('window', { mousse: { platformRequest: { request }, quickActions: {} }, addEventListener: () => undefined, removeEventListener: () => undefined })
+    const sent = () => request.mock.calls.filter(([method]) => method === 'quickActions.setWindowCopy').map((call) => (call as unknown as [string, { profileId: string }])[1].profileId)
+    useAppStore.setState({ profileReady: true, projects: [] })
+    const stop = startQuickActionsSync()
+    try {
+      await vi.waitFor(() => expect(sent()).toEqual(['alice']))
+      // Off to another profile and back before that one was ready: the same list goes again.
+      useAppStore.setState({ profileId: 'bob', profileReady: false })
+      useAppStore.setState({ profileId: 'alice' })
+      useAppStore.setState({ profileReady: true })
+      await vi.waitFor(() => expect(sent()).toEqual(['alice', 'alice']))
+    } finally {
+      stop()
+      useAppStore.setState({ profileReady: false })
+    }
+  })
+
   it('keeps the window’s own list within what reaches other devices whole', async () => {
     const many = Array.from({ length: 600 }, (_, index) => ({ id: `qa-${index}`, label: `Action ${index}`, kind: 'bash' as const, payload: 'echo hi', createdAt: '', updatedAt: '' }))
     saveQuickActions(many, 'alice')

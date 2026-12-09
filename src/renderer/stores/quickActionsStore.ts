@@ -309,7 +309,12 @@ function shareWindowCopy(): void {
 export function startQuickActionsSync(): () => void {
   if (stopSync) return stopSync
   const unsubscribeProfile = useAppStore.subscribe((state, previous) => {
-    if (state.profileId !== previous.profileId) useQuickActionsStore.getState().syncProfile()
+    if (state.profileId !== previous.profileId) {
+      // The computer lets go of a profile's list when this window moves to another: back on it, the list is sent again
+      // even if it did not change.
+      sharedCopy = null
+      useQuickActionsStore.getState().syncProfile()
+    }
     else if (state.projects !== previous.projects || (state.profileReady && !previous.profileReady)) useQuickActionsStore.getState().syncProjects()
     if (state.profileReady && !previous.profileReady) shareWindowCopy()
   })
