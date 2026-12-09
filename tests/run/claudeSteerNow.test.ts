@@ -386,6 +386,31 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     expect(w.d.orch.listQueue(w.thread.id).filter((item) => item.state === 'pending')).toEqual([])
   })
 
+  it('keeps awaiting_input when tool, text or sibling-tool events arrive while a question is open, then restores the latest active phase on answer', async () => {
+    const w = await running()
+    w.d.orch.setAwaitingInput(w.thread.id)
+    expect(w.d.orch.getTurnState(w.thread.id).phase).toBe('awaiting_input')
+
+    // Tool call starts after the question already opened (e.g. MCP question_ask or ACP elicitation beating tool_call).
+    w.claude.emit(toolStart('ask-1', 'mcp__mousse__question_ask', w.prompt))
+    await waitFor(() => w.d.orch.getOrCreateSession(w.thread.id).messages.some((m) => m.activity?.callId === 'ask-1'), 'the tool row')
+    expect(w.d.orch.getTurnState(w.thread.id).phase).toBe('awaiting_input')
+
+    // A parallel sibling tool starts and completes while the question is still unanswered.
+    w.claude.emit(toolStart('read-1', 'Read', w.prompt), toolResult('read-1', 'ok'))
+    await waitFor(() => w.d.orch.getOrCreateSession(w.thread.id).messages.some((m) => m.activity?.callId === 'read-1' && m.activity.status === 'done'), 'sibling tool done')
+    expect(w.d.orch.getTurnState(w.thread.id).phase).toBe('awaiting_input')
+
+    // Streaming text also leaves awaiting_input intact while waiting on the person.
+    w.claude.emit(textDelta('still waiting', w.prompt))
+    await waitFor(() => w.d.orch.getOrCreateSession(w.thread.id).messages.some((m) => m.role === 'assistant' && m.content.includes('still waiting')), 'streamed text')
+    expect(w.d.orch.getTurnState(w.thread.id).phase).toBe('awaiting_input')
+
+    // Once answered, the turn resumes with the latest active phase recorded while waiting.
+    w.d.orch.inputAnswered(w.thread.id)
+    expect(w.d.orch.getTurnState(w.thread.id)).toMatchObject({ phase: 'streaming', turnId: w.runId })
+  })
+
   it('a person\'s steer with no queue item (a device with a permission limit) is saved as a queue row bound to the run, and goes in at once', async () => {
     const w = await running()
     w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
