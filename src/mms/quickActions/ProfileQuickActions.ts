@@ -14,24 +14,30 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 export const QUICK_ACTIONS_SCHEMA_VERSION = 1
 
 interface Kept {
-  /**
-   * Whether the profile has a list here (the file exists): once it has any, from a window's move, an edit, a removal or
-   * an agent, no window's own list is taken again (`adopt`).
-   */
+  /** Whether the profile has a list here (the file exists); until it has, it shows the built-in actions. */
   stored: boolean
+  /** Whether a window's own list was merged in (`adopt`): after that, no window's list is taken again. */
+  windowsMerged: boolean
+  /** The ids removed here before a window's list was merged in: that merge never brings them back. */
+  removed: string[]
   version: number
   actions: QuickAction[]
 }
 
+/** The most removed ids kept for the merge, newest last. */
+const REMOVED_KEPT = 1000
+
 /**
  * A profile's quick actions for every project, the built-in ones among them, kept by this computer's service in the
- * profile's `quick-actions.json` (`{ schemaVersion, version, actions }`). Windows read and change them here,
+ * profile's `quick-actions.json` (`{ schemaVersion, version, windowsMerged, removed, actions }`). Windows read and change them here,
  * and other devices read them with the projects' actions (`ProjectManager.sideCardQuickActions`).
  *
  * Until the file exists the profile has the built-in actions. Windows kept these actions in their own storage before:
- * the first window of this version hands its list over (`adopt`), which is taken only while the profile has no list
- * here at all, so it never undoes an edit or a removal made here, or brings back what was removed. A file from a newer
- * Mousse (a higher schema version) is read but not changed.
+ * the first window of this version hands its list over (`adopt`), merged in once per profile. Into a profile with no
+ * list here it is taken as it is (the window's copy of the built-in actions, perhaps changed or removed, among it).
+ * Into one with a list here (an agent's action, an edit or a removal came first) only its actions with new ids are
+ * added: it never changes an action kept here, and never brings back one removed here. A file from a newer Mousse (a
+ * higher schema version) is read but not changed.
  */
 export class ProfileQuickActions {
   private kept: Kept
@@ -45,27 +51,48 @@ export class ProfileQuickActions {
     return { version: this.kept.version, actions: this.kept.actions.map((action) => ({ ...action })) }
   }
 
-  /** Applies a change; `changed` is false when it changed nothing (an `adopt` once the profile has a list, say). */
+  /**
+   * Applies a change; `changed` is false when it changed nothing. For an `adopt`, `changed` says the window's list was
+   * merged in now: only then may the window let go of its copy.
+   */
   change(change: QuickActionChange): { snapshot: QuickActionsSnapshot; changed: boolean } {
     if (this.readOnly) throw new DomainRpcError('read_only', 'These quick actions were saved by a newer Mousse. Update Mousse to change them.')
     const next = this.apply(change)
     if (!next) return { snapshot: this.snapshot(), changed: false }
-    const kept: Kept = { stored: true, version: this.kept.version + 1, actions: next }
-    atomicWriteJsonSync(this.path, { schemaVersion: QUICK_ACTIONS_SCHEMA_VERSION, version: kept.version, actions: kept.actions })
+    const kept: Kept = { stored: true, windowsMerged: next.windowsMerged, removed: next.removed, version: this.kept.version + 1, actions: next.actions }
+    atomicWriteJsonSync(this.path, {
+      schemaVersion: QUICK_ACTIONS_SCHEMA_VERSION,
+      version: kept.version,
+      windowsMerged: kept.windowsMerged,
+      removed: kept.removed,
+      actions: kept.actions
+    })
     this.kept = kept
     return { snapshot: this.snapshot(), changed: true }
   }
 
-  private apply(change: QuickActionChange): QuickAction[] | undefined {
+  private apply(change: QuickActionChange): Pick<Kept, 'windowsMerged' | 'removed' | 'actions'> | undefined {
+    const { windowsMerged, removed } = this.kept
     const current = this.kept.actions
+    const keep = (actions: QuickAction[]) => ({ windowsMerged, removed, actions })
     if (change.op === 'adopt') {
-      // Only into a profile with no list here: the window's list replaces the built-in actions it started with.
-      if (this.kept.stored) return undefined
-      return readActions(change.actions).filter((action) => !action.projectId).slice(0, QUICK_ACTIONS_MAX)
+      if (windowsMerged) return undefined
+      const handed = readActions(change.actions).filter((action) => !action.projectId)
+      // A window's list replaces the built-in actions a profile with no list here shows. Into a list kept here it adds
+      // only new ids: never over an action kept here, never one removed here.
+      const base = this.kept.stored ? current : []
+      const known = new Set([...base.map((action) => action.id), ...removed])
+      const merged = [...base, ...handed.filter((action) => !known.has(action.id))].slice(0, Math.max(QUICK_ACTIONS_MAX, base.length))
+      return { windowsMerged: true, removed: [], actions: merged }
     }
     if (change.op === 'remove') {
       if (!current.some((action) => action.id === change.id)) return undefined
-      return current.filter((action) => action.id !== change.id)
+      // Until a window's list was merged in, a removal is kept so that merge does not bring the action back.
+      return {
+        windowsMerged,
+        removed: windowsMerged ? removed : [...removed.filter((id) => id !== change.id), change.id].slice(-REMOVED_KEPT),
+        actions: current.filter((action) => action.id !== change.id)
+      }
     }
     const action = readQuickAction(change.action)
     if (!action) throw new DomainRpcError('invalid_params', 'This quick action breaks a rule: check its name, kind and content.')
@@ -75,14 +102,14 @@ export class ProfileQuickActions {
       if (change.op === 'edit') throw new DomainRpcError('not_found', 'This action was removed.')
       if (current.length >= QUICK_ACTIONS_MAX)
         throw new DomainRpcError('limit_reached', `You already have ${QUICK_ACTIONS_MAX} quick actions for every project. Remove one first.`)
-      return [...current, action]
+      return keep([...current, action])
     }
     if (JSON.stringify(current[index]) === JSON.stringify(action)) return undefined
-    return current.map((entry, at) => (at === index ? action : entry))
+    return keep(current.map((entry, at) => (at === index ? action : entry)))
   }
 
   private load(): Kept {
-    const fresh = (): Kept => ({ stored: false, version: 0, actions: builtInQuickActions(new Date(0).toISOString()) })
+    const fresh = (): Kept => ({ stored: false, windowsMerged: false, removed: [], version: 0, actions: builtInQuickActions(new Date(0).toISOString()) })
     try {
       if (!existsSync(this.path)) return fresh()
       const saved = JSON.parse(readFileSync(this.path, 'utf-8')) as Record<string, unknown> | null
@@ -91,7 +118,8 @@ export class ProfileQuickActions {
         throw new Error('quick-actions.json is not a list of quick actions')
       this.readOnly = (schemaVersion as number) > QUICK_ACTIONS_SCHEMA_VERSION
       const version = Number.isSafeInteger(saved.version) && (saved.version as number) >= 0 ? (saved.version as number) : 0
-      return { stored: true, version, actions: readActions(saved.actions) }
+      const removed = Array.isArray(saved.removed) ? saved.removed.filter((id): id is string => typeof id === 'string' && id.length <= 256).slice(-REMOVED_KEPT) : []
+      return { stored: true, windowsMerged: saved.windowsMerged === true, removed, version, actions: readActions(saved.actions) }
     } catch (error) {
       quarantineUnreadableFileSync(this.path, error)
       return fresh()

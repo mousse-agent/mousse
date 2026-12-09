@@ -239,6 +239,16 @@ describe('moving a window’s own actions into the service', () => {
     expect(service.request.mock.calls.filter(([method, params]) => method === 'quickActions.change' && (params as { change: { op: string } }).change.op === 'adopt')).toHaveLength(1)
   })
 
+  it('merges this window’s list in after an agent’s action came first, then lets go of its copy', async () => {
+    const service = fakeService()
+    service.storeOf('alice').change({ op: 'save', action: action('agent-1', 'From the agent') })
+    saveQuickActions([action('qa-lint', 'Lint'), action('qa-old', 'Old project entry', { projectId: 'p1' })], 'alice')
+    const store = await loaded()
+    expect(store.actions.map((entry) => entry.label)).toEqual(['Commit and push', 'From the agent', 'Lint'])
+    expect(stored('alice')?.map((entry) => entry.id)).toEqual(['qa-old'])
+    expect(quickActionsMoved('alice')).toBe(true)
+  })
+
   it('never puts this window’s older list over one the service already has, from another window', async () => {
     const service = fakeService()
     // Another window handed its list over first, and it changed since.

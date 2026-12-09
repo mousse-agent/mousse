@@ -57,22 +57,30 @@ describe('a profile’s quick actions for every project', () => {
     expect(again.snapshot().version).toBe(2)
   })
 
-  it('takes no window’s list once the profile has any here: an edit, a removal or an agent’s action', () => {
-    // A window with no list of its own removed the built-in action; a later window's move must not bring it back.
-    const removed = new ProfileQuickActions(file())
-    removed.change({ op: 'remove', id: 'built-in-commit-push' })
-    expect(removed.change({ op: 'adopt', actions: [action('built-in-commit-push', 'Commit and push', { isBuiltIn: true })] })).toMatchObject({ changed: false })
-    expect(ids(removed)).toEqual([])
-    // Nor undo an edit made here.
-    const edited = new ProfileQuickActions(file())
-    edited.change({ op: 'edit', action: action('built-in-commit-push', 'Edited here', { isBuiltIn: true }) })
-    expect(edited.change({ op: 'adopt', actions: [action('built-in-commit-push', 'Older copy', { isBuiltIn: true })] })).toMatchObject({ changed: false })
-    expect(edited.snapshot().actions.map((entry) => entry.label)).toEqual(['Edited here'])
-    // Nor go over an agent's action.
-    const added = new ProfileQuickActions(file())
-    added.change({ op: 'save', action: action('agent-1', 'From the agent') })
-    expect(added.change({ op: 'adopt', actions: [action('qa-mine', 'Mine')] })).toMatchObject({ changed: false })
-    expect(ids(added)).toEqual(['built-in-commit-push', 'agent-1'])
+  it('merges a window’s list in after an agent’s action came first, adding its new actions only', () => {
+    const path = file()
+    const store = new ProfileQuickActions(path)
+    store.change({ op: 'save', action: action('agent-1', 'From the agent') })
+    // The first window of this version, with the list it kept: its own actions are added, nothing kept here changes.
+    const merged = store.change({ op: 'adopt', actions: [action('agent-1', 'Older copy of the agent’s'), action('qa-lint', 'Lint'), action('qa-tests', 'Tests')] })
+    expect(merged).toMatchObject({ changed: true })
+    expect(store.snapshot().actions.map((entry) => entry.label)).toEqual(['Commit and push', 'From the agent', 'Lint', 'Tests'])
+    expect(JSON.parse(readFileSync(path, 'utf-8'))).toMatchObject({ windowsMerged: true })
+    // Once merged, no window's list is taken again, also after a restart.
+    expect(new ProfileQuickActions(path).change({ op: 'adopt', actions: [action('qa-late', 'Late')] })).toMatchObject({ changed: false })
+  })
+
+  it('never changes an action kept here, or brings back one removed here, when it merges a window’s list', () => {
+    const store = new ProfileQuickActions(file())
+    // A window with no list of its own removed the built-in action and edited nothing else; another edited one here.
+    store.change({ op: 'remove', id: 'built-in-commit-push' })
+    store.change({ op: 'save', action: action('qa-mine', 'Edited here') })
+    expect(store.change({ op: 'adopt', actions: [
+      action('built-in-commit-push', 'Commit and push', { isBuiltIn: true }),
+      action('qa-mine', 'Older copy'),
+      action('qa-new', 'New from the window')
+    ] })).toMatchObject({ changed: true })
+    expect(store.snapshot().actions.map((entry) => entry.label)).toEqual(['Edited here', 'New from the window'])
   })
 
   it('saves, edits and removes, refusing a broken action, one made for a project and more than the limit', () => {

@@ -115,9 +115,10 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
   type Request = NonNullable<ReturnType<typeof requestOf>>
   const moves = new Map<string, Promise<void>>()
   /**
-   * Hands the service this window's own list for a profile, once (see `refresh`). The window lets go of its copy only
-   * once the service says it took the list for that same profile; a list the service declines (it already has one for
-   * the profile) stays here, unused. Never throws: a move that failed is tried again on the next read.
+   * Hands the service this window's own list for a profile, once (see `refresh`): the service merges in its new actions,
+   * once per profile. The window lets go of its copy only once the service says it merged it for that same profile; a
+   * list the service declines (another window's was merged in already) stays here, unused. Never throws: a move that
+   * failed is tried again on the next read.
    */
   const moveOwn = (profileId: string, request: Request): Promise<void> => {
     if (quickActionsMoved(profileId)) return Promise.resolve()
