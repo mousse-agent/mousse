@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
@@ -829,6 +829,59 @@ describe('harness gateway: update available', () => {
     const event = failed()
     expect(event?.type === 'operation' && event.data.phase === 'failed' && event.data.error.message).toMatch(/^Still 2\.1\.0 after /)
     harness.stop()
+  })
+
+  it.skipIf(process.platform === 'win32')('an npm update runs with the PATH read after the entry was made, so npm and the Node it names are found', async () => {
+    const fetchImpl = vi.fn(async () => response('2.2.0')) as unknown as typeof fetch
+    const dir = home()
+    const latest = new LatestVersionCache(dir, { fetchImpl })
+    await latest.refresh({ kind: 'npm', package: '@anthropic-ai/claude-code' })
+    // The login shell's folder: a stand-in `npm` whose `#!/usr/bin/env` interpreter is found only there.
+    const shellBin = join(dir, 'shell-bin')
+    mkdirSync(shellBin)
+    symlinkSync(process.execPath, join(shellBin, 'mousse-test-node'))
+    const marker = join(dir, 'updated.txt')
+    writeFileSync(join(shellBin, 'npm'), `#!/usr/bin/env mousse-test-node\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)}, process.argv.slice(2).join(' '))\n`)
+    chmodSync(join(shellBin, 'npm'), 0o755)
+    // Mousse's own PATH has neither.
+    const empty = join(dir, 'empty-bin')
+    mkdirSync(empty)
+    const inherited = process.env.PATH
+    process.env.PATH = empty
+    let release!: () => void
+    const captured = new Promise<void>((resolve) => { release = resolve })
+    const base = adapterDriver(fake('claude'), { runtime: { managed: () => ({ path: process.execPath, version: existsSync(marker) ? '2.2.0' : '2.1.0' }), auth: async () => ({ state: 'signed_in' }) } })
+    const driver: HarnessDriver = { ...base, latestVersion: { kind: 'npm', package: '@anthropic-ai/claude-code' }, updateCommand: () => 'npm install -g @anthropic-ai/claude-code@latest' }
+    let harness: ReturnType<typeof testHarness> | undefined
+    try {
+      harness = testHarness({
+        drivers: [adapterDriver(pi()), driver, adapterDriver(fake('codex')), adapterDriver(fake('antigravity'))],
+        instances: instances(),
+        profileHome: dir,
+        latest,
+        // The reading arrives only once the test lets it.
+        shellPath: async () => {
+          await captured
+          return { entries: [shellBin], source: 'login_shell' }
+        }
+      })
+      // The entry exists first, with no PATH reading yet; then the reading arrives.
+      harness.findBinaryFor('claude')
+      release()
+      const events: HarnessGatewayEvent[] = []
+      harness.instances.subscribe((event) => events.push(event))
+      expect((await harness.instances.snapshots(device)).find((entry) => entry.instanceId === 'claude')?.update?.kind).toBe('advisory')
+      const started = await harness.instances.update('claude')
+      const ended = () => events.find((event) => event.type === 'operation' && event.data.operationId === started.operationId && (event.data.phase === 'completed' || event.data.phase === 'failed'))
+      await waitFor(() => Boolean(ended()), 10_000)
+      const event = ended()
+      expect(event?.type === 'operation' && event.data.phase === 'failed' ? event.data.error.message : 'completed').toBe('completed')
+      expect(readFileSync(marker, 'utf8')).toBe('install -g @anthropic-ai/claude-code@latest')
+    } finally {
+      harness?.stop()
+      if (inherited === undefined) delete process.env.PATH
+      else process.env.PATH = inherited
+    }
   })
 
   it('two entries on one executable update it once: the second Update joins the first, and neither is checked while it is replaced', async () => {
