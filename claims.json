@@ -57,19 +57,6 @@
       "expiresAt": "2026-12-09T22:50:29.377Z"
     },
     {
-      "task": "dictation-rnnt-vocab-and-postprocess",
-      "session": "animatrix-k-e1c9fd",
-      "machine": "animatrix-k",
-      "branch": "dictation-rnnt-vocab-and-postprocess",
-      "paths": [
-        "src/renderer/dictation/vocabularyRescoring.ts",
-        "src/renderer/dictation/nemoRecognizer.ts",
-        "src/renderer/dictation/postProcess.ts"
-      ],
-      "claimedAt": "2026-12-09T20:50:39.580Z",
-      "expiresAt": "2026-12-09T22:50:39.580Z"
-    },
-    {
       "task": "issue-888-regenerate-title-command",
       "session": "animatrix-k-93bf96",
       "machine": "animatrix-k",
