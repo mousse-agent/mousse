@@ -7,6 +7,7 @@
  * so this file imports nothing but `electron` (and types).
  */
 import { contextBridge, ipcRenderer } from 'electron'
+import { disableGuestWebRtc, GUEST_WEBRTC_GLOBALS } from './extensionGuestWebRtc'
 import type {
   MousseExtensionAppearance,
   MousseExtensionEventSubscription,
@@ -28,6 +29,13 @@ interface Bootstrap {
   snapshot?: unknown
   seq: number
   media: { scheme: string; token: string } | null
+}
+
+// Before anything else, and whether or not the bootstrap succeeds: the page's scripts must never see WebRTC.
+try {
+  contextBridge.executeInMainWorld({ func: disableGuestWebRtc, args: [undefined, [...GUEST_WEBRTC_GLOBALS]] })
+} catch (error) {
+  console.error('Could not disable WebRTC in the extension panel', error)
 }
 
 const boot = ipcRenderer.sendSync('ext-guest:bootstrap') as Bootstrap | undefined
