@@ -27,6 +27,17 @@
       "expiresAt": "2026-12-09T14:40:18.673Z"
     },
     {
+      "task": "ci-mac-signing-secrets-step-scope",
+      "session": "animatrix-k-ff4e73",
+      "machine": "animatrix-k",
+      "branch": "ci-mac-signing-secrets-step-scope",
+      "paths": [
+        ".github/workflows/package.yml"
+      ],
+      "claimedAt": "2026-12-09T21:17:33.282Z",
+      "expiresAt": "2026-12-09T23:17:33.282Z"
+    },
+    {
       "task": "dictation-postprocess-language-and-vocab-ui",
       "session": "animatrix-k-aa99b4",
       "machine": "animatrix-k",
