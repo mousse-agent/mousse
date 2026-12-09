@@ -11,7 +11,7 @@ import { MessageList } from '../../src/renderer/chat/components/agent-elements/m
 import { BackgroundNotice, OpenableNoticeRow } from '../../src/renderer/chat/components/agent-elements/tools/SubagentNotice'
 import { collapseBackgroundRepeats } from '../../src/renderer/chat/adapters/nativeSubagents'
 import { SubagentCardsContext } from '../../src/renderer/chat/components/agent-elements/tools/subagent-cards-context'
-import { collapseMonitorRepeats, isMonitorOnlyNotice, monitorNoticeLine } from '../../src/renderer/chat/adapters/subagentNotice'
+import { collapseMonitorRepeats, collapseThreadRepeats, isMonitorOnlyNotice, monitorNoticeLine, noticeItemThread, noticeOutcome } from '../../src/renderer/chat/adapters/subagentNotice'
 import { planWakeNotice } from '../../src/mms/run/delegation/notice'
 import type { AgentNotePayload, InboxRecord, MonitorEventPayload, ThreadWakePayload } from '../../src/mms/run/types'
 import type { SubagentNoticeItem } from '../../src/shared/subagents'
@@ -136,6 +136,19 @@ describe('commands in a finished turn', () => {
   it('a notice that also reports a subagent is left as it is', () => {
     const result: SubagentNoticeItem = { delegationId: 'd', childThreadId: 'c', title: 'Reviewer', runStatus: 'completed', fullyShown: true }
     expect(collapseMonitorRepeats([[nightly(1), result], [nightly(2)]])).toEqual([[nightly(1), result], [{ ...nightly(2) }]])
+  })
+
+  it('a subagent that reported several times shows once: its latest report, counting only the reports that said the same; notes and monitors stay', () => {
+    const asked: SubagentNoticeItem = { delegationId: 'd', childThreadId: 'c', title: 'Reviewer', runStatus: 'running', event: 'question', requestId: 'q1', fullyShown: true }
+    const done: SubagentNoticeItem = { delegationId: 'd', childThreadId: 'c', title: 'Reviewer', runStatus: 'completed', fullyShown: true }
+    const other: SubagentNoticeItem = { delegationId: 'e', childThreadId: 'e', title: 'Docs', runStatus: 'completed', fullyShown: true }
+    const note: SubagentNoticeItem = { delegationId: 'n', childThreadId: 'c', title: 'Reviewer', runStatus: 'completed', event: 'note', note: { from: 'subagent', text: 'hi' }, fullyShown: true }
+    const verb = (item: SubagentNoticeItem) => noticeOutcome(item).verb
+    // Asked, then finished: one row that says it finished, not "finished ×2".
+    expect(collapseThreadRepeats([[asked], [note], [other, done], null, [nightly(1)]], noticeItemThread, verb))
+      .toEqual([[], [note], [other, done], null, [nightly(1)]])
+    // Finished twice around a question: "finished ×2".
+    expect(collapseThreadRepeats([[done], [asked], [done]], noticeItemThread, verb)).toEqual([[], [], [{ ...done, repeats: 2 }]])
   })
 
   it('fold behind "Worked for" instead of piling up above the answer, one row per command with its count', () => {

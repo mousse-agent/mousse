@@ -64,8 +64,8 @@ import { BackgroundNotice, SettleNotice, SubagentNotice, WakeNoticeGroup } from 
 import { SteerGroup } from "./steer-group";
 import { isRunningSubagent } from "../../../../shared/subagents";
 import { useSubagentCards } from "./tools/subagent-cards-context";
-import { collapseMonitorRepeats, isMonitorOnlyNotice, readSubagentNotice } from "../../adapters/subagentNotice";
-import { readSettleNoticeMeta } from "../../adapters/settleNotice";
+import { collapseMonitorRepeats, collapseThreadRepeats, isMonitorOnlyNotice, noticeItemThread, noticeOutcome, readSubagentNotice } from "../../adapters/subagentNotice";
+import { readSettleNoticeMeta, settleNoticeOutcome, type ShownSettleItem } from "../../adapters/settleNotice";
 import { collapseBackgroundRepeats, readBackgroundNotice } from "../../adapters/nativeSubagents";
 import { openThread } from "../../../lib/openThread";
 import { normalizeAssistantToolParts } from "./utils/tool-part-normalizer";
@@ -2939,20 +2939,27 @@ const TurnRow = memo(function TurnRow({
           const collapsedBackground = collapseBackgroundRepeats(replyMessages.map((msg) =>
             readBackgroundNotice(msg)?.filter((item) => !cardedSubagents.has(item.taskId)) ?? null,
           ));
+          // A subagent or watched thread that reported several times in the turn shows once: its latest report, with a count.
+          const keptNotices = collapseThreadRepeats(collapsedNotices.map((notice) => notice && notice.filter((item) =>
+            item.event === "note" || item.event === "monitor" || item.event === "wake" ? true
+              : item.delegationId ? !cardedSubagents.has(item.delegationId) : !cardedThreads.has(item.childThreadId),
+          )), noticeItemThread, (item) => noticeOutcome(item).verb);
+          const keptSettled = collapseThreadRepeats<ShownSettleItem>(replyMessages.map((msg) => readSettleNoticeMeta(msg)), (item) => item.threadId, (item) => settleNoticeOutcome(item).verb);
           const turnMsgs = settleEarlierThoughts(replyMessages.flatMap((msg, msgIndex) => {
             const background = collapsedBackground[msgIndex];
             if (background) {
               if (background.length === 0) return [];
               return [{ ...msg, metadata: { ...(msg.metadata as object | undefined), backgroundNotice: background } }];
             }
-            const notice = collapsedNotices[msgIndex];
-            if (!notice) return [msg];
-            const rest = notice.filter((item) =>
-              item.event === "note" || item.event === "monitor" || item.event === "wake" ? true
-                : item.delegationId ? !cardedSubagents.has(item.delegationId) : !cardedThreads.has(item.childThreadId),
-            );
-            if (rest.length === 0) return [];
-            return [{ ...msg, metadata: { ...(msg.metadata as object | undefined), subagentNotice: rest } }];
+            const notice = keptNotices[msgIndex];
+            if (notice) {
+              if (notice.length === 0) return [];
+              return [{ ...msg, metadata: { ...(msg.metadata as object | undefined), subagentNotice: notice } }];
+            }
+            const settled = keptSettled[msgIndex];
+            if (!settled) return [msg];
+            if (settled.length === 0) return [];
+            return [{ ...msg, metadata: { ...(msg.metadata as object | undefined), settleNotice: settled } }];
           }));
           const turnAnalyses = turnMsgs.map((msg) =>
             analyzeAssistantMessage(
@@ -3197,6 +3204,34 @@ const TurnRow = memo(function TurnRow({
             if (group.length === 1 && group[0]!.items.length === 1) continue;
             rows[run[0]!]!.node = <WakeNoticeGroup key={group[0]!.id} notices={group} />;
             for (const index of run.slice(1)) rows[index]!.node = null;
+          }
+          // Notices with nothing in view between them draw as one block, so their rows keep the notice's own tight
+          // spacing instead of the gap between turn rows. A part's start and a change of fold end the block.
+          const partStarts = new Set(parts.map(({ from }) => from));
+          // Rows a wake-up group took in draw nothing now, so they part no blocks.
+          const unseenRows = rows.map((row, index) => hiddenRows[index]! || row.node == null);
+          const noticeRows = segments.map((segment, index) => segment.kind === "message" && rows[index]!.node != null && isResultNotice(answerMsgs[segment.msgIndex]!));
+          const rowMsgId = (index: number) => { const segment = segments[index]!; return segment.kind === "message" ? answerMsgs[segment.msgIndex]!.id : ""; };
+          for (const run of wakeNoticeRuns(noticeRows, unseenRows)) {
+            let block: number[] = [];
+            const close = () => {
+              // A single notice is wrapped too, so the block keeps its first row's element as more notices join it.
+              if (block.length > 0) {
+                rows[block[0]!]!.node = (
+                  <div key={`notices-${rowMsgId(block[0]!)}`} className="subagent-notice-run">
+                    {block.map((index) => rows[index]!.node)}
+                  </div>
+                );
+                for (const index of block.slice(1)) rows[index]!.node = null;
+              }
+              block = [];
+            };
+            for (const index of run) {
+              if (unseenRows[index]) continue;
+              if (block.length > 0 && (partStarts.has(index) || folded[index] !== folded[block[0]!])) close();
+              block.push(index);
+            }
+            close();
           }
           const partFolds = parts.map(({ from, to }) => {
             let has = false;
