@@ -2,6 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { stubImageWorker } from './imageWorkerStub'
 import type { PendingUserQuestions } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -103,6 +104,7 @@ const screenQuestion = { id: 'screen', prompt: 'Which screen do you mean?', opti
 const wrongQuestion = { id: 'wrong', prompt: 'What looks wrong?', options: [{ id: 'colors', label: 'Colors' }, { id: 'layout', label: 'Layout' }] }
 
 beforeEach(async () => {
+  stubImageWorker()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   // jsdom has no object URLs; the composer only uses them for previews.
   URL.createObjectURL = () => 'blob:preview'

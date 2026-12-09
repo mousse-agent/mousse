@@ -2,6 +2,7 @@
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { stubImageWorker, wholePng } from './imageWorkerStub'
 import type { OrchestratorResponse, OrchestratorSendRequest, QueuedMessage } from '../../src/shared/types'
 import { SERVICE_LOST_RECONNECT, SERVICE_LOST_TITLE } from '../../src/renderer/components/ServiceLostNotice'
 
@@ -95,6 +96,7 @@ async function send(text: string, init: KeyboardEventInit = {}): Promise<void> {
 }
 
 beforeEach(async () => {
+  stubImageWorker()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   listeners = {}
   orchestrator = {}
@@ -294,7 +296,7 @@ describe('a steer with an image', () => {
 
     // A screenshot pasted into the composer.
     const input = host.querySelector<HTMLTextAreaElement>('.composer-input')!
-    const shot = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' })
+    const shot = new File([wholePng()], 'shot.png', { type: 'image/png' })
     const paste = new Event('paste', { bubbles: true, cancelable: true })
     Object.defineProperty(paste, 'clipboardData', { value: { items: [{ kind: 'file', getAsFile: () => shot }], files: [], getData: () => '' } })
     await act(async () => { input.dispatchEvent(paste) })
@@ -308,7 +310,7 @@ describe('a steer with an image', () => {
     const [threadId, request] = (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0] as [string, { content: string; steer?: boolean; images?: Array<{ mimeType: string; data: string }> }]
     expect(threadId).toBe('thread-a')
     expect(request.content).toMatch(/^Look at this\n\n\[Attached files: /)
-    expect(request.images).toEqual([expect.objectContaining({ mimeType: 'image/png', data: 'iVBORw==' })])
+    expect(request.images).toEqual([expect.objectContaining({ mimeType: 'image/png', data: Buffer.from(wholePng()).toString('base64') })])
     expect(request.steer).toBe(true)
     expect(promoteToSteer).not.toHaveBeenCalled()
   })
@@ -332,7 +334,7 @@ describe('a steer with an image', () => {
     bridge.queue.list = vi.fn(async () => [])
 
     const input = host.querySelector<HTMLTextAreaElement>('.composer-input')!
-    const shot = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' })
+    const shot = new File([wholePng()], 'shot.png', { type: 'image/png' })
     const paste = new Event('paste', { bubbles: true, cancelable: true })
     Object.defineProperty(paste, 'clipboardData', { value: { items: [{ kind: 'file', getAsFile: () => shot }], files: [], getData: () => '' } })
     await act(async () => { input.dispatchEvent(paste) })
@@ -783,7 +785,7 @@ describe('follow-ups while switching between starting threads', () => {
   it('restores a refused Steer and its attachment to A while B remains open', async () => {
     const w = await openThreads()
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:refused', revokeObjectURL: () => undefined }))
-    const shot = new File([new Uint8Array([137, 80, 78, 71])], 'refused.png', { type: 'image/png' })
+    const shot = new File([wholePng()], 'refused.png', { type: 'image/png' })
     const paste = new Event('paste', { bubbles: true, cancelable: true })
     Object.defineProperty(paste, 'clipboardData', { value: { items: [{ kind: 'file', getAsFile: () => shot }], files: [], getData: () => '' } })
     await act(async () => { composerInput().dispatchEvent(paste) })

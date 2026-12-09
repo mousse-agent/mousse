@@ -2,6 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { stubImageWorker, wholePng } from './imageWorkerStub'
 import { LONG_PASTE_BYTES } from '../../src/renderer/lib/longPaste'
 import { attachmentChipTokenFor } from '../../src/renderer/lib/composerAttachmentChips'
 
@@ -97,6 +98,7 @@ const chipNames = () => [...host.querySelectorAll('.composer-attachments [title]
 
 beforeEach(async () => {
   Element.prototype.scrollIntoView = () => {}
+  stubImageWorker()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() }))
   orchestrator = {
@@ -149,14 +151,8 @@ function caretBefore(text: string): void {
 
 /** The box's text with each chip as `[name]`: what a person reads in it. */
 const shown = () => box().value.replace(/\u2068[\u2003\u2060\u00a0]*([^\u2068\u2069]*?)\u2060*\u2069/g, (_, name: string) => `[${name.replace(/\u00a0/g, ' ').replace(/\u2011/g, '-')}]`)
-/** A PNG as far as its header goes: what the composer reads of it before sending it as it is. */
-function image(name: string): File {
-  const bytes = new Uint8Array(64)
-  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])
-  new DataView(bytes.buffer).setUint32(16, 32)
-  new DataView(bytes.buffer).setUint32(20, 32)
-  return new File([bytes], name, { type: 'image/png' })
-}
+/** A whole PNG, which the composer checks before sending it as it is. */
+const image = (name: string) => new File([wholePng()], name, { type: 'image/png' })
 const text = (name: string) => new File(['hello'], name, { type: 'text/plain' })
 const lastSent = () => (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1] as { content: string } | undefined
 const removeButton = (name: string) => host.querySelector(`.composer-attachments [aria-label="Remove ${name}"]`)
