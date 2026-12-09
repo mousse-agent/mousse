@@ -190,3 +190,16 @@ it('takes the values back when the share\'s record can\'t be saved, so nothing u
   // Shared again, the values keep their own names: nothing was left under them.
   expect((await share()).share.names).toEqual(['EMAIL', 'PASSWORD', 'OPENROUTER_API_KEY'])
 })
+
+it('when the full folder that stopped the share also stops taking values back, it tries every one and names what is left', async () => {
+  const { vault, shares, share } = setup()
+  vi.spyOn(shares as unknown as { write: (records: unknown) => void }, 'write').mockImplementation(() => { throw new Error('disk full') })
+  const remove = vault.delete.bind(vault)
+  vi.spyOn(vault, 'delete').mockImplementation((name: string) => {
+    if (name === 'EMAIL') throw new Error('disk full')
+    return remove(name)
+  })
+  await expect(share()).rejects.toMatchObject({ message: expect.stringContaining('EMAIL could not be removed') })
+  // The others went all the same.
+  expect([vault.value('PASSWORD'), vault.value('OPENROUTER_API_KEY')]).toEqual([undefined, undefined])
+})
