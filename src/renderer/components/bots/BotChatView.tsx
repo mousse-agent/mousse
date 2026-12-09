@@ -374,13 +374,14 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botNa
       </div>
     </div>
     {marks?.passedOn && <p className="bot-receipt" title={marks.title}>Noted</p>}
-    {/* A tag of a bot of another computer: its delivery as a quiet mark, never a line in the chat. */}
+    {/* A tag of a bot of another computer that was not delivered: a quiet mark, never a line in the chat. */}
     {delivery && <DeliveryMark delivery={delivery} />}
   </article>
 })
 
 function DeliveryMark({ delivery }: { delivery: BotTagDelivery }) {
   const mark = tagDeliveryMark(delivery)
+  if (!mark) return null
   return <p className="bot-receipt bot-across-receipt" data-state={delivery.state} title={mark.title}>{mark.text}</p>
 }
 

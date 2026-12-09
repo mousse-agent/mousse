@@ -207,17 +207,15 @@ export function workBubbleLine(item: Pick<BotWorkItem, 'title' | 'status' | 'wai
 export interface OwnerMarks { reaction?: string; passedOn?: boolean; title?: string }
 
 /**
- * The quiet mark under the owner's message that tagged a bot of another computer (`bots.reach.list`'s `sent`): waiting
- * until that computer picks it up (offline, it waits), then delivered, or why not. No line in the chat says it.
+ * The quiet mark under the owner's message that tagged a bot of another computer (`bots.reach.list`'s `sent`), only when
+ * it was not delivered: refused there, or not picked up within 24 hours. Waiting and delivered show nothing beyond the
+ * message and its chip, and no line in the chat says it.
  */
-export function tagDeliveryMark(delivery: Pick<BotTagDelivery, 'state' | 'name' | 'computer'>): { text: string; title: string } {
+export function tagDeliveryMark(delivery: Pick<BotTagDelivery, 'state' | 'name' | 'computer'>): { text: string; title: string } | undefined {
   const where = delivery.computer ?? 'its computer'
-  switch (delivery.state) {
-    case 'delivered': return { text: `Delivered to ${delivery.name}`, title: `${delivery.name} on ${where} got this message.` }
-    case 'refused': return { text: `Not delivered`, title: `${delivery.name} on ${where} didn't take it.` }
-    case 'expired': return { text: `Not delivered`, title: `${where} didn't pick it up within 24 hours.` }
-    default: return { text: `Waiting for ${where}`, title: `Goes to ${delivery.name} once ${where} picks it up; if it's offline, when it's back.` }
-  }
+  if (delivery.state === 'refused') return { text: 'Not delivered', title: `${delivery.name} on ${where} didn't take it.` }
+  if (delivery.state === 'expired') return { text: 'Not delivered', title: `${where} didn't pick it up within 24 hours.` }
+  return undefined
 }
 
 /**

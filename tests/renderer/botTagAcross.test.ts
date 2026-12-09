@@ -91,13 +91,12 @@ describe('the sent message', () => {
   })
 })
 
-describe('delivery, as a quiet mark on the owner\'s message', () => {
-  it.each([
-    ['waiting', 'Waiting for animatrix-k'],
-    ['delivered', 'Delivered to Loki'],
-    ['refused', 'Not delivered'],
-    ['expired', 'Not delivered']
-  ] as const)('%s reads "%s"', (state, text) => {
-    expect(tagDeliveryMark({ state, name: 'Loki', computer: 'animatrix-k' }).text).toBe(text)
+describe('delivery, on the owner\'s message', () => {
+  it.each(['waiting', 'delivered'] as const)('%s shows nothing beyond the message and its chip', (state) => {
+    expect(tagDeliveryMark({ state, name: 'Loki', computer: 'animatrix-k' })).toBeUndefined()
+  })
+
+  it.each(['refused', 'expired'] as const)('%s shows a quiet "Not delivered"', (state) => {
+    expect(tagDeliveryMark({ state, name: 'Loki', computer: 'animatrix-k' })?.text).toBe('Not delivered')
   })
 })
