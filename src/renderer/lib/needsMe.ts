@@ -27,8 +27,9 @@ export function supervisedWaits(pending: readonly PendingUserQuestions[]): Set<s
 
 /**
  * The threads with a question the agent asked without waiting (`question_ask` with `wait: false`) still open for the
- * person. Its turn carries on, so its activity stays working, but the person still owes an answer. A question the bot
- * that started the thread answers (`supervised`) waits on no one. A question that waits shows in activity already.
+ * person. Its turn carries on, so its activity stays working, but the person still owes an answer. A question that
+ * waits shows in activity already. The service marks only waits as answered by the starting bot (`supervised`); one
+ * marked so would wait on no one, so it is left out here too.
  */
 export function openQuestionThreads(pending: readonly PendingUserQuestions[]): Set<string> {
   const out = new Set<string>()
@@ -138,9 +139,9 @@ export function useSupervisedWaits(): ReadonlySet<string> {
 }
 
 /**
- * `openQuestionThreads` for the open profile: read when the sidebar mounts, the profile changes, or a question is asked
- * or settled on any of its threads (`onOpenQuestionsChanged`, whichever thread a window shows). Threads of other
- * computers are not read: their questions are held there, and this computer hears of them only while it shows them.
+ * `openQuestionThreads` for the open profile: read when the sidebar mounts, the profile changes, a question is asked
+ * or settled on any of its threads (`onOpenQuestionsChanged`, whichever thread a window shows), or the window catches up
+ * after missed updates. Threads of other computers are not read: their questions are held there.
  */
 export function useOpenQuestionThreads(): ReadonlySet<string> {
   const profileId = useAppStore((state) => state.profileId)
@@ -148,13 +149,7 @@ export function useOpenQuestionThreads(): ReadonlySet<string> {
   const [revision, setRevision] = useState(0)
 
   useEffect(() => {
-    const orchestrator = window.mousse?.orchestrator
-    if (!orchestrator) return
-    const bump = () => setRevision((value) => value + 1)
-    const offs = [orchestrator.onOpenQuestionsChanged?.(bump), orchestrator.onQuestionsPending?.(bump), orchestrator.onQuestionsCleared?.(bump)]
-    return () => {
-      for (const off of offs) off?.()
-    }
+    return window.mousse?.orchestrator?.onOpenQuestionsChanged?.(() => setRevision((value) => value + 1))
   }, [])
 
   useEffect(() => {

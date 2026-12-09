@@ -351,11 +351,12 @@ const api = {
       return () => ipcRenderer.removeListener('orchestrator:questionsPending', handler)
     },
     /**
-     * A question was asked or settled on any thread of the profile, shown or not (only its id travels): read
-     * `pendingQuestions` again. `onQuestionsPending` carries the question, for the thread a window shows only.
+     * A question was asked or settled on any thread of the profile, shown or not (only its id travels), or the window
+     * caught up after missed updates (no id): read `pendingQuestions` again. `onQuestionsPending` carries the question,
+     * for the thread a window shows only.
      */
-    onOpenQuestionsChanged: (cb: (payload: { threadId: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string }) => cb(payload)
+    onOpenQuestionsChanged: (cb: (payload: { threadId?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: { threadId?: string }) => cb(payload)
       ipcRenderer.on('orchestrator:openQuestionsChanged', handler)
       return () => ipcRenderer.removeListener('orchestrator:openQuestionsChanged', handler)
     },

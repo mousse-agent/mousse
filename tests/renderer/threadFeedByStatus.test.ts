@@ -31,7 +31,7 @@ const thread = (id: string, name: string, over: Partial<Thread> = {}): Thread =>
 /** The questions waiting threads ask, as the bridge reports them; `supervised` ones the starting bot answers. */
 let pendingQuestions: unknown[] = []
 /** Who hears that a question was asked or settled on any thread (`onOpenQuestionsChanged`). */
-const openQuestionListeners = new Set<(payload: { threadId: string }) => void>()
+const openQuestionListeners = new Set<(payload: { threadId?: string }) => void>()
 
 function preload(): unknown {
   const call = (name: string) => (name.startsWith('on') ? () => () => {} : async () => undefined)
@@ -39,7 +39,7 @@ function preload(): unknown {
   return new Proxy({
     orchestrator: new Proxy({
       pendingQuestions: async () => pendingQuestions,
-      onOpenQuestionsChanged: (listener: (payload: { threadId: string }) => void) => {
+      onOpenQuestionsChanged: (listener: (payload: { threadId?: string }) => void) => {
         openQuestionListeners.add(listener)
         return () => openQuestionListeners.delete(listener)
       }
@@ -193,13 +193,6 @@ describe('Group by status', () => {
     await show({ byStatus: true })
     expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(expect.arrayContaining(['Review', 'Ask']))
     expect(workingToggle().textContent).toBe('Working · 2')
-  })
-
-  it('leaves a question asked without waiting that its bot answers in Working', async () => {
-    pendingQuestions = [{ requestId: 'q1', threadId: 'build', questions: [], wait: false, supervised: true }]
-    await show({ byStatus: true })
-    expect(titles(host.querySelector('.threads-sidebar-needs-me'))).toEqual(['Ask'])
-    expect(workingToggle().textContent).toBe('Working · 3')
   })
 
   it('keeps a thread being renamed where it is, with the typed name, when its work ends', async () => {

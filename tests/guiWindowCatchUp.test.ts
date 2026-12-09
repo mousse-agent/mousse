@@ -359,6 +359,8 @@ describe('a window that missed the end of a turn', () => {
     expect(ofChannel('threads:updated').at(-1)).toEqual(lists.threads)
     expect(ofChannel('bots:changed').at(-1)).toEqual({ reread: true })
     expect(ofChannel('chats:changed')).toHaveLength(1)
+    // A question asked or answered meanwhile, on any thread: the sidebar reads the open ones again.
+    expect(ofChannel('orchestrator:openQuestionsChanged')).toEqual([{}])
     expect(logLines.find((line) => line.event === 'catch-up')?.fields.changed).toEqual(expect.arrayContaining(['lists']))
   })
 

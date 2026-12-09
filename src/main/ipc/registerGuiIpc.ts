@@ -1683,7 +1683,7 @@ export function registerGuiIpc(
     }
     // Any thread's questions, shown or not: one asked without waiting leaves its thread working, so the sidebar reads
     // the open questions again to list the thread in Needs me (`useOpenQuestionThreads`). Only the thread id travels.
-    if (isMain && (event.type === 'questions.pending' || event.type === 'questions.cleared') && event.threadId) {
+    if ((event.type === 'questions.pending' || event.type === 'questions.cleared') && event.threadId) {
       target('orchestrator:openQuestionsChanged', { threadId: event.threadId })
     }
     if (event.type === 'questions.pending' && event.threadId && isThreadActivityActive(tracker.getState(event.threadId))) {
@@ -1936,6 +1936,8 @@ export function registerGuiIpc(
       const moved = await readStatuses(win, profileId, !activeId || threadWaits)
       if (moved) changed.push(`activity:${moved}`)
       target('threads:activity', tracker.getSnapshot())
+      // Questions asked or settled meanwhile were missed too: the sidebar reads the open ones again.
+      target('orchestrator:openQuestionsChanged', {})
     } catch (error) {
       failed = describeLinkError(error)
       console.error('window thread statuses could not be read again:', failed)
