@@ -172,7 +172,8 @@ async function handlePhoneSpeech(
   relay: SpeechRelay,
   method: string,
   params: Record<string, unknown>,
-  context: RpcContext
+  context: RpcContext,
+  isComputer: (node: string) => boolean
 ): Promise<unknown> {
   if (context.signal.aborted) throw new NetError('cancelled')
   const submit = (
@@ -184,6 +185,7 @@ async function handlePhoneSpeech(
     relay.submit(op, speechKind, jobParams, {
       signal: context.signal,
       progress: (data) => context.progress(data),
+      from: { node: context.caller.node, computer: isComputer(context.caller.node) },
       ...(audio ? { audio } : {})
     })
   switch (method) {
@@ -227,9 +229,14 @@ async function handlePhoneSpeech(
   }
 }
 
-/** The phone speech RPC methods, deny-default like the rest of the remote surface. */
+/**
+ * The phone speech RPC methods, deny-default like the rest of the remote surface. `isComputer` tells
+ * the user's other computers from phones; without it every caller counts as a computer, so the window
+ * never sends a request on (see `SpeechJobCaller`).
+ */
 export function phoneSpeechMethods(
-  relay: SpeechRelay
+  relay: SpeechRelay,
+  isComputer: (node: string) => boolean = () => true
 ): Array<RpcMethod & { validate(params: unknown): unknown }> {
   return (
     Object.keys(PHONE_SPEECH_CAPABILITIES) as Array<keyof typeof PHONE_SPEECH_CAPABILITIES>
@@ -238,6 +245,6 @@ export function phoneSpeechMethods(
     ...PHONE_SPEECH_CAPABILITIES[method],
     validate: (params) => validatePhoneSpeechParams(method, params),
     handle: (params, context) =>
-      handlePhoneSpeech(relay, method, validatePhoneSpeechParams(method, params), context)
+      handlePhoneSpeech(relay, method, validatePhoneSpeechParams(method, params), context, isComputer)
   }))
 }

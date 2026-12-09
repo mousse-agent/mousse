@@ -139,6 +139,11 @@ export interface PhoneSpeechLocalModel {
   homepage: string
   bytes: number
   state: LocalModelState
+  /**
+   * Dictation only: the local model a first recording uses when nothing is chosen yet and no provider offers a
+   * speech-to-text model, downloaded first when it is not there (the desktop's first-use rule). Absent on others.
+   */
+  recommended?: true
 }
 
 export interface PhoneSpeechSelection {
@@ -206,10 +211,19 @@ export interface SpeechJobNotice {
   kind: PhoneSpeechKind
 }
 
+/** Who sent a job: the device's node, and whether it is one of the user's computers rather than a phone. */
+export interface SpeechJobCaller {
+  node: string
+  /** True for another computer, and whenever this one cannot tell. */
+  computer: boolean
+}
+
 /** A job as `speech.host.take` hands it over. */
 export interface SpeechJobInput extends SpeechJobNotice {
   /** `choose`: the choice; `download`: `{ modelId }`; `speak`: `{ text }`; `transcribe`: `{ mimeType }`. */
   params: Record<string, unknown>
+  /** The device that asked; absent from a daemon that predates it. */
+  from?: SpeechJobCaller
   /** `transcribe` only: the recording. */
   audioBase64?: string
 }

@@ -453,7 +453,13 @@ export class BridgeProfileService {
         family: 'bridge',
         handle: (params, context) => this.track(method.handle(params, context))
       })
-    for (const method of phoneSpeechMethods(services.speechRelay))
+    // A phone's speech follows this computer's "Run on" choice; another computer's is served here, so a
+    // request is sent on at most once. A device this computer cannot place counts as a computer.
+    const speechCallerIsComputer = (node: string): boolean => {
+      const computers = this.peers.computers({ notUsed: true })
+      return !computers || computers.some((computer) => computer.node === node)
+    }
+    for (const method of phoneSpeechMethods(services.speechRelay, speechCallerIsComputer))
       rt.rpc.register({
         ...method,
         family: 'bridge',
