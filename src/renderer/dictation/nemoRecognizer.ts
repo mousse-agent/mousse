@@ -1,9 +1,9 @@
 import { ParakeetFeatureExtractor } from '@huggingface/transformers'
 import type * as OrtWeb from 'onnxruntime-web'
 import type { NemoTransducerSttModel } from '../../shared/dictation'
-import { MAX_RESCORED_TERMS, type DictationVocabularyTerm } from '../../shared/dictationVocabulary'
+import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { detokenize, greedyTdtSearch, parseTokens } from './tdtSearch'
-import { DEFAULT_BOOST, decodedWords, findCandidates, tdtSequenceScore, tokenizeTerm, type VocabularyCandidate } from './vocabularyRescoring'
+import { DEFAULT_BOOST, MAX_RESCORED_TERMS, decodedWords, findCandidates, tdtSequenceScore, tokenizeTerm, type VocabularyCandidate } from './vocabularyRescoring'
 
 /**
  * Parakeet TDT runs as three ONNX models: the FastConformer encoder turns log-mel features into
@@ -90,9 +90,12 @@ export async function recognizeNemo(
   const { model, ort, features, encoder, decoder, joiner, vocabulary } = recognizer
   const { input_features: input } = await features(samples)
   const [, frames, bins] = input.dims as number[]
+  // The extractor pads one extra frame (frames = samples / hop + 1); NeMo gives the encoder the
+  // real count without it.
+  const validFrames = Math.min(frames, Math.max(1, Math.floor(samples.length / 160)))
   const encoded = await encoder.run({
     [encoder.inputNames[0]]: new ort.Tensor('float32', toEncoderInput(input.data as Float32Array, frames, bins), [1, bins, frames]),
-    [encoder.inputNames[1]]: new ort.Tensor('int64', BigInt64Array.from([BigInt(frames)]), [1])
+    [encoder.inputNames[1]]: new ort.Tensor('int64', BigInt64Array.from([BigInt(validFrames)]), [1])
   })
   const output = encoded[encoder.outputNames[0]]
   const length = Number((encoded[encoder.outputNames[1]].data as BigInt64Array)[0])
@@ -175,7 +178,10 @@ export async function recognizeNemo(
     const first = words[candidate.startWord]
     const last = words[candidate.endWord - 1]
     const from = emitted[first.start].frame
-    const to = candidate.endWord < words.length ? emitted[words[candidate.endWord].start].frame : usable
+    // The next word may start on the frame of this span's last piece (a duration-0 or RNN-T
+    // emission); the span always keeps that frame.
+    const next = candidate.endWord < words.length ? emitted[words[candidate.endWord].start].frame : usable
+    const to = Math.min(usable, Math.max(next, emitted[last.end - 1].frame + 1))
     const termPieces = tokenizeTerm(candidate.term.term, recognizer.pieces, recognizer.longestPiece)
     if (to <= from || !termPieces) continue
     const written = [...termPieces, ...tokens.slice(last.end - last.punctuation, last.end)]
