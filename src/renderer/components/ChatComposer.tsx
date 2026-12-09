@@ -113,6 +113,7 @@ import {
   botChipParts,
   botChipRegistry,
   chipBotTags,
+  chipTypedBotNames,
   expandComposerBotChips,
   findBotChips,
   matchTaggableBots,
@@ -240,6 +241,8 @@ export interface ChatComposerProps {
    * by Up becomes its chip too.
    */
   mentionBots?: readonly TaggableBot[]
+  /** A bot's chat: `@Name` typed for one of `mentionBots`, then a space or a new line, becomes its chip as a pick would. */
+  chipTypedBots?: boolean
   /**
    * Turns on `#` thread tags (agent threads and bot chats): `#` lists the owner's threads on every computer by title, and
    * a pick leaves the thread's chip, its link naming the thread's computer. Says why a thread can't be tagged in this
@@ -384,6 +387,7 @@ export function ChatComposer({
   disableSkillsPicker = false,
   banner,
   mentionBots,
+  chipTypedBots = false,
   searchMentions,
   mentionScope,
   permission,
@@ -612,11 +616,16 @@ export function ChatComposer({
     if (!mentionBots?.length) return threads
     const range = within && { start: threads.map(within.start), end: threads.map(within.end) }
     const bots = chipBotTags(threads.value, (botId) => mentionBots.find((bot) => bot.id === botId)?.name ?? null, registerBotChip, range)
-    return bots.value === threads.value ? threads : { value: bots.value, map: (offset: number) => bots.map(threads.map(offset)) }
+    const tagged = bots.value === threads.value ? threads : { value: bots.value, map: (offset: number) => bots.map(threads.map(offset)) }
+    // A name typing just finished (`within`): `@Name` for one of the bots offered becomes its chip, as a pick would.
+    if (!chipTypedBots || !within) return tagged
+    const typedRange = { start: tagged.map(within.start), end: tagged.map(within.end) }
+    const named = chipTypedBotNames(tagged.value, mentionBots, registerBotChip, typedRange)
+    return named.value === tagged.value ? tagged : { value: named.value, map: (offset: number) => named.map(tagged.map(offset)) }
   }
   const hasChipLinks = (text: string) => {
     const lower = text.toLowerCase()
-    return lower.includes('mousse://thread/') || (Boolean(mentionBots?.length) && lower.includes('mousse://bot/'))
+    return lower.includes('mousse://thread/') || (Boolean(mentionBots?.length) && (lower.includes('mousse://bot/') || (chipTypedBots && text.includes('@'))))
   }
   // The text box's value as its own typing last left it; any other `input` was set from outside (a draft, Up, a
   // queued message given back), and its links become chips.
@@ -2219,7 +2228,8 @@ function ComposerBotChip({ token, look }: { token: string; look?: BotLook }) {
  */
 function BotMentionRow({ bot, query = '' }: { bot: TaggableBot; query?: string }) {
   const where = bot.computer ? (bot.offline ? `${bot.computer} · offline` : bot.computer) : undefined
-  const line = [where, bot.description].filter(Boolean).join(' · ')
+  // A bot of another computer not shared with this one: the message goes there, to be picked up.
+  const line = [where, bot.across ? 'goes to your other computer' : undefined, bot.description].filter(Boolean).join(' · ')
   return (
     <span className="composer-suggestion-row" {...(bot.offline ? { 'data-offline': '' } : {})}>
       <span className="composer-suggestion-icon composer-suggestion-bot" aria-hidden="true">

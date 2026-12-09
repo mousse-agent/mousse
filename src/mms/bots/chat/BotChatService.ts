@@ -3,7 +3,7 @@ import type { BotFileAccessChange, BotFileAccessView } from '../../../shared/bot
 import type { BotForwardChange, BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
-import type { BotOutboxItem, BotOutboxOutcome } from '../../../shared/bots/personal/botOutbox'
+import type { BotOutboxItem, BotOutboxOutcome, BotReachView } from '../../../shared/bots/personal/botOutbox'
 import { PageChecks } from '../pageChecks'
 import { qualifyId } from '../../../shared/threadRef'
 import { botScheduleProblem } from '../../scheduled/botJobs'
@@ -832,6 +832,11 @@ export class BotChatService {
    */
   async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn; origin?: 'webhook' | 'bot'; replyChannel?: true }): Promise<{ replayed?: true }> {
     return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from, ...(input.origin ? { origin: input.origin } : {}), ...(input.replyChannel ? { replyChannel: true as const } : {}) })
+  }
+
+  /** `bots.reach.list`: bots of other computers the owner may tag in bot `botId`'s chat here (`BotEngine.reachable`). */
+  reachList(botId: string): BotReachView {
+    return this.engine.reachable(botId)
   }
 
   /** `bots.botMessage.outbox` from another computer: what bot `botId` keeps waiting for it (`BotEngine.outboxFor`). */

@@ -172,7 +172,7 @@ export const BOTS_PERSONAL_V2_METHODS = [
 export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.questions.answer', 'bots.memory.edit',
   'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
   'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward',
-  'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke'] as const
+  'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.reach.list'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
 export const BOTS_PERSONAL_V2_CAPABILITY = 'bots.personal.v2'
 
@@ -361,6 +361,11 @@ export interface BotsPersonalV2Api {
    * only): what that other computer offers, for New bot's "Lives on" there; its devices mark this one `caller`.
    */
   'bots.model.choices': { params: { node?: string }; result: BotRunsOnChoices & { last?: BotShownRows } }
+  /**
+   * The bots of other computers, not shared with this one, the owner may tag in bot `botId`'s chat, and what became of
+   * those tags (`botOutbox.ts`, `BotEngine.reachable`). This computer's own clients only: never another device.
+   */
+  'bots.reach.list': { params: { botId: string }; result: import('./botOutbox').BotReachView }
   /**
    * The single picker before rows: one model by name on every row, on the entry that offers it now, or null, which
    * leaves a bot from before picks by usage. A picked bot is never set back to by usage.

@@ -1561,7 +1561,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
               status: 'queued',
               to: sent.to,
               ...(sent.replayed ? { replayed: true } : {}),
-              note: `${sent.to} is not shared with this computer, so your message waits here until ${sent.queued.computer ?? 'its computer'} picks it up (within 24 hours; it is delivered later if that computer is offline now). Your chat shows it waiting and then delivered. Don't send it again. Tell your owner in a few words that you sent it.`
+              note: `${sent.to} is not shared with this computer, so your message waits here until ${sent.queued.computer ?? 'its computer'} picks it up (within 24 hours; it is delivered later if that computer is offline now). Don't send it again. Tell your owner in a few words that you sent it.`
             })
             return json({
               sent: true,

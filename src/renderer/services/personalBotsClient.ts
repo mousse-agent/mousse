@@ -90,6 +90,8 @@ export interface PersonalBotsClient {
   addSchedule(botId: string, when: BotSchedule['when'], prompt: string, model?: string): Promise<BotDetail>
   /** The bot's rows (`slots`, absent from an older service), its Talk model by name, and the computers it can run on (#673). */
   model(botId: string): Promise<BotsPersonalV2Result<'bots.model.get'>>
+  /** Bots of other computers the owner may tag in this bot's chat, and what became of those tags (this computer only). */
+  reach(botId: string): Promise<BotsPersonalV2Result<'bots.reach.list'>>
   /** One model on every row, or Automatic (null): the single picker of an older service. */
   setModel(botId: string, model: string | null): Promise<BotSummary>
   /**
@@ -238,6 +240,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     revokePermission: (botId, permissionId) => call('bots.permissions.revoke', { botId, permissionId }),
     addSchedule: (botId, when, prompt, model) => call('bots.schedules.add', { botId, when, prompt, ...(model ? { model } : {}) }),
     model: (botId) => call('bots.model.get', { botId }),
+    reach: (botId) => call('bots.reach.list', { botId }),
     setModel: async (botId, model) => (await call('bots.model.set', { botId, model })).bot,
     setSlots: async (botId, change) => (await call('bots.model.setSlots', { botId, ...change })).bot,
     setImage: async (botId, pick) => (await call('bots.model.setImage', { botId, pick })).bot,
