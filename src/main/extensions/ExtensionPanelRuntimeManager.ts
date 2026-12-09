@@ -71,7 +71,9 @@ export function buildExtensionPanelCsp(capabilities: ExtensionPanelCspCapabiliti
     "style-src 'self' 'unsafe-inline'",
     `img-src 'self' data: blob:${capabilities.media ? ` ${EXTENSION_MEDIA_SCHEME}:` : ''}`,
     "font-src 'self'",
-    "frame-src 'none'"
+    "frame-src 'none'",
+    "child-src 'none'",
+    "object-src 'none'"
   ]
   if (capabilities.media) directives.push(`media-src 'self' blob: ${EXTENSION_MEDIA_SCHEME}:`)
   if (capabilities.workers) directives.push("worker-src 'self' blob:")

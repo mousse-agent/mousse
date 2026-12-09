@@ -21,14 +21,10 @@ export const GUEST_WEBRTC_GLOBALS = [
 /**
  * Removes WebRTC from a guest's main world, before any page script runs: every name in `names` becomes a
  * non-configurable `undefined` (on the window and its prototype chain's own copies), `navigator.mediaDevices` and the
- * legacy `getUserMedia` calls become `undefined` on `Navigator.prototype` too, and same-origin child frames
- * (`about:blank`, `srcdoc`) get the same treatment when the page reaches them through `contentWindow` or
- * `contentDocument`, or as soon as they are inserted. Self-contained: it is serialized into the main world, so it
- * closes over nothing. Returns the names it locked on `target`.
- *
- * This is defense in depth next to `setWebRTCIPHandlingPolicy`, the request allowlist and the CSP: a page that
- * synchronously reads `window[0]` of a frame it just inserted can still reach that frame's globals before the
- * observer runs, which is why the main-process policy stays on as well.
+ * legacy `getUserMedia` calls become `undefined` on `Navigator.prototype` too, and child frames (`about:blank`,
+ * `srcdoc`, `<frame>`, `<object>`) are neutered synchronously during DOM insertion (before page code can read
+ * `window[0]`) as well as on `contentWindow`/`contentDocument` access. Self-contained: it is serialized into the main
+ * world, so it closes over nothing. Returns the names it locked on `target`.
  */
 export function disableGuestWebRtc(target: unknown, names: readonly string[]): string[] {
   const locked: string[] = []
@@ -94,19 +90,42 @@ export function disableGuestWebRtc(target: unknown, names: readonly string[]): s
           })
         }
       }
+      const neuterFramesNow = () => {
+        const length = typeof win.length === 'number' ? win.length : 0
+        for (let index = 0; index < length; index++) {
+          try {
+            neuter(win[index] as Record<string, unknown>, false)
+          } catch {
+            /* cross-origin */
+          }
+        }
+      }
+      // Synchronously neuter child frames right as DOM insertion finishes, closing the `appendChild(iframe); window[0]` window.
+      const wrapInsertion = (proto: Record<string, unknown> | undefined, methodNames: readonly string[]) => {
+        if (!proto) return
+        for (const method of methodNames) {
+          const original = proto[method]
+          if (typeof original !== 'function') continue
+          const desc = Object.getOwnPropertyDescriptor(proto, method)
+          if (desc && !desc.configurable && !desc.writable) continue
+          Object.defineProperty(proto, method, {
+            configurable: false,
+            writable: false,
+            enumerable: desc?.enumerable ?? false,
+            value: function (this: unknown, ...args: unknown[]) {
+              const result = (original as (...a: unknown[]) => unknown).apply(this, args)
+              neuterFramesNow()
+              return result
+            }
+          })
+        }
+      }
+      wrapInsertion((win.Node as { prototype?: Record<string, unknown> } | undefined)?.prototype, ['appendChild', 'insertBefore', 'replaceChild'])
+      wrapInsertion((win.Element as { prototype?: Record<string, unknown> } | undefined)?.prototype, ['append', 'prepend', 'after', 'before', 'replaceWith', 'insertAdjacentElement', 'insertAdjacentHTML'])
       const Observer = win.MutationObserver as (new (callback: () => void) => { observe(node: unknown, options: object): void }) | undefined
       const doc = win.document as unknown
       if (Observer && doc) {
-        new Observer(() => {
-          const length = typeof win.length === 'number' ? win.length : 0
-          for (let index = 0; index < length; index++) {
-            try {
-              neuter(win[index] as Record<string, unknown>, false)
-            } catch {
-              /* cross-origin */
-            }
-          }
-        }).observe(doc, { childList: true, subtree: true })
+        new Observer(neuterFramesNow).observe(doc, { childList: true, subtree: true })
       }
     } catch {
       /* best effort: the main-process policy still applies */
