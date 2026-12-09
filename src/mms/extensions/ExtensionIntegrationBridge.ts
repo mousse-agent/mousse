@@ -98,10 +98,12 @@ export class ExtensionIntegrationBridge implements ExtensionSkillProvider, Exten
 
   /** Active records only: running status and the installer's current generation. */
   private activeRecords(): InstalledExtensionRecord[] {
+    if (!this.store.isLoaded()) return []
     return this.store.listInstalled().filter((record) => isRecordRunning(record) && this.options.isGenerationActive(record.extensionId, record.generation))
   }
 
   private activeRecord(extensionId: string, generation?: number): InstalledExtensionRecord | undefined {
+    if (!this.store.isLoaded()) return undefined
     const record = this.store.getInstalled(extensionId)
     if (!record || !isRecordRunning(record) || !this.options.isGenerationActive(extensionId, record.generation)) return undefined
     if (generation !== undefined && record.generation !== generation) return undefined

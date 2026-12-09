@@ -244,7 +244,7 @@
    fits beside their name, its edge and words in the notice's colour, with the notice's action on the right. */
 .bgi[data-notice] {
   --bgi-notice: var(--warning);
-  width: 520px;
+  width: 580px;
 }
 
 .bgi[data-notice='error'] {

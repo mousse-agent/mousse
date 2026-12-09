@@ -20,7 +20,7 @@ import { build as viteBuild } from 'vite'
 const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
   // Reached from dictation itself and from voice chat (`../dictation/microphone`).
   builder.onResolve({ filter: /^\.\.?\/.*microphone(\.ts)?$/ }, ({ path, importer }) => (/[\\/]src[\\/]renderer[\\/]dictation[\\/]microphone(\.ts)?$/.test(join(dirname(importer), path)) ? { path: 'microphone', namespace: 'no-microphone' } : undefined))
-  builder.onLoad({ filter: /.*/, namespace: 'no-microphone' }, () => ({ contents: 'export function openMicrophone() { throw new Error("no microphone in this test") }', loader: 'js' }))
+  builder.onLoad({ filter: /.*/, namespace: 'no-microphone' }, () => ({ contents: 'export function openMicrophone() { throw new Error("no microphone in this test") }\nexport async function finishMicrophone() { return new Float32Array(0) }', loader: 'js' }))
 } }
 
 type Measured = { width: number; scrollWidth: number; clientWidth: number; chatScrollWidth: number; chatClientWidth: number; open?: boolean; over?: number }

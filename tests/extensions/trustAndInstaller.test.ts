@@ -4,6 +4,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHttpsBoundedFetch, ExtensionCatalogService, type BoundedFetch } from '../../src/mms/extensions/ExtensionCatalogService'
 import { createHttpsArtifactDownloader, ExtensionInstallerService, type ExtensionInstallerOptions } from '../../src/mms/extensions/ExtensionInstallerService'
+import { ExtensionIntegrationBridge } from '../../src/mms/extensions/ExtensionIntegrationBridge'
+import { ExtensionStateStore } from '../../src/mms/extensions/ExtensionStateStore'
+import { MousseMainService } from '../../src/mms/MousseMainService'
+import { ownedTemp } from '../support/tmp'
 import {
   OFFICIAL_REGISTRY_ID,
   isArtifactRevoked,
@@ -553,5 +557,66 @@ describe('catalog sync and icons', () => {
     // Second call uses the disk cache without re-fetching shot1.png.
     await catalog.screenshotDataUrls(OFFICIAL_REGISTRY_ID, EXT_ID)
     expect(shotFetches).toBe(1)
+  })
+})
+
+describe('startup readiness and unloaded store guard', () => {
+  it('fails closed on synchronous bridge reads before ExtensionStateStore.init() finishes', async () => {
+    const temp = ownedTemp('mousse-ext-unloaded-')
+    try {
+      const store = new ExtensionStateStore(join(temp.path, 'extensions'))
+      expect(store.isLoaded()).toBe(false)
+      const bridge = new ExtensionIntegrationBridge({
+        store,
+        isGenerationActive: () => true,
+        resolveProjectId: () => undefined,
+        readSecret: async () => undefined,
+        invalidateSkills: () => undefined,
+        closeMcpConnections: async () => undefined,
+        emitChanged: () => undefined
+      })
+      expect(bridge.isEnabledForNow(EXT_ID, { threadId: 't1' })).toBe(false)
+      expect(bridge.isServerAllowedForTurn(`ext:${EXT_ID}:srv`, { threadId: 't1' })).toBe(false)
+      expect(bridge.isServerAllowedForTurn('user-srv', { threadId: 't1' })).toBe(true)
+      await expect(bridge.listSkills({})).resolves.toEqual([])
+      await expect(bridge.listMcpServers({})).resolves.toEqual([])
+
+      await store.init()
+      expect(store.isLoaded()).toBe(true)
+    } finally {
+      await temp.close()
+    }
+  })
+
+  it('awaits extensions.ready during MousseMainService.start() even when store init is delayed', async () => {
+    const temp = ownedTemp('mousse-ext-start-ready-')
+    const origInit = ExtensionStateStore.prototype.init
+    const releaseInit = Promise.withResolvers<void>()
+    let initStarted = false
+    vi.spyOn(ExtensionStateStore.prototype, 'init').mockImplementation(function (this: ExtensionStateStore) {
+      initStarted = true
+      return releaseInit.promise.then(() => origInit.call(this))
+    })
+    try {
+      const mms = await MousseMainService.create({ homeDir: temp.path, headless: true, ownerKind: 'test' })
+      temp.defer(() => mms.stop())
+      expect(initStarted).toBe(true)
+      // Before init finishes, the extension tool host still fails closed instead of throwing.
+      expect(mms.extensions.store.isLoaded()).toBe(false)
+      expect(() => mms.orchestrator.mcpToolRegistry().listForThread('t1', 'r1')).not.toThrow()
+
+      // start() must not finish before extensions.ready resolves.
+      let started = false
+      const starting = mms.start().then(() => { started = true })
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(started).toBe(false)
+      releaseInit.resolve()
+      await starting
+      expect(mms.extensions.store.isLoaded()).toBe(true)
+    } finally {
+      releaseInit.resolve()
+      vi.restoreAllMocks()
+      await temp.close()
+    }
   })
 })

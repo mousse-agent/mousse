@@ -3607,7 +3607,7 @@ export class MmsProfileServices {
       profileId: this.profileId,
       sessionsDir: join(homeDir, 'extensions', 'sessions'),
       media,
-      getRecord: (extensionId) => store.getInstalled(extensionId),
+      getRecord: (extensionId) => (store.isLoaded() ? store.getInstalled(extensionId) : undefined),
       isGenerationActive: (extensionId, generation) => installer.isGenerationActive(extensionId, generation),
       blobDir: (sha256) => store.blobDir(sha256),
       isOwnerEligible: async (extensionId, owner) => {
@@ -3708,7 +3708,9 @@ export class MmsProfileServices {
         }))
     }
     const running = (): InstalledExtensionRecord[] =>
-      this.extensions.store.listInstalled().filter((record) => isRecordRunning(record) && this.extensions.installer.isGenerationActive(record.extensionId, record.generation))
+      this.extensions.store.isLoaded()
+        ? this.extensions.store.listInstalled().filter((record) => isRecordRunning(record) && this.extensions.installer.isGenerationActive(record.extensionId, record.generation))
+        : []
     const host: ExtensionToolHost = {
       anySummonable: () => running().some((record) => summonableOf(record).length > 0),
       summonable: async ({ threadId }) => {
@@ -3774,6 +3776,8 @@ export class MmsProfileServices {
         console.warn('the bot startup pass failed', { error: error instanceof Error ? error.message : String(error) })
       }
     }
+    // Installed extensions load before any MCP server or run worker can start a turn and query extension tools/skills.
+    await startupPhase('start.extensions', () => this.extensions.ready)
     // Workers can start recovered turns immediately. Attach MCP before they can start a turn without it.
     await startupPhase('start.mcpServer', () => this.startMcpServer())
     // Wake rows of a kind no longer written (an earlier pull request watch's) are settled before any worker can run one.
@@ -4079,6 +4083,7 @@ export class MmsProfileServices {
     // constructing the array would let one synchronous throw prevent every
     // later owner from even receiving shutdown.
     const cleanups = [
+      () => this.extensions.ready,
       () => this.deferredStartupWork,
       () => this.undoRetention.stop(),
       () => this.pullRequestWatch.stop(),
