@@ -16,6 +16,20 @@
       "expiresAt": "2026-12-09T00:38:39.483Z"
     },
     {
+      "task": "issue-888-regenerate-title-command",
+      "session": "animatrix-k-93bf96",
+      "machine": "animatrix-k",
+      "branch": "issue-888-regenerate-title-command",
+      "paths": [
+        "src/renderer/lib/titleRegeneration.ts",
+        "src/renderer/components/ThreadsSidebar.tsx",
+        "src/shared/commands.ts",
+        "src/renderer/commands/useAppCommands.ts"
+      ],
+      "claimedAt": "2026-12-09T05:52:31.930Z",
+      "expiresAt": "2026-12-09T07:52:31.930Z"
+    },
+    {
       "task": "pr-camo-images",
       "session": "animatrix-k-8ff453",
       "machine": "animatrix-k",
