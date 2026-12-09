@@ -83,6 +83,29 @@ describe('a profile’s quick actions for every project', () => {
     expect(store.snapshot().actions.map((entry) => entry.label)).toEqual(['Edited here', 'New from the window'])
   })
 
+  it('keeps every action a window hands over, beyond the limit too, which holds for adding one', () => {
+    const store = new ProfileQuickActions(file())
+    store.change({ op: 'save', action: action('agent-1', 'From the agent') })
+    const many = Array.from({ length: QUICK_ACTIONS_MAX }, (_, index) => action(`qa-${index}`, `Action ${index}`))
+    expect(store.change({ op: 'adopt', actions: many })).toMatchObject({ changed: true })
+    expect(store.snapshot().actions).toHaveLength(2 + QUICK_ACTIONS_MAX)
+    expect(() => store.change({ op: 'save', action: action('qa-more', 'One more') })).toThrow(`You already have ${QUICK_ACTIONS_MAX} quick actions`)
+  })
+
+  it('merges a list sent in parts as they come, closes the merge with the last, and lets the next window finish one left halfway', () => {
+    const path = file()
+    const store = new ProfileQuickActions(path)
+    expect(store.change({ op: 'adopt', actions: [action('qa-1', 'One')], last: false })).toMatchObject({ changed: true })
+    // Removed between parts: not brought back by a later one.
+    store.change({ op: 'remove', id: 'qa-1' })
+    // That window stopped there. The next one hands over its whole list, in parts too: nothing comes twice.
+    store.change({ op: 'adopt', actions: [action('qa-1', 'One'), action('qa-2', 'Two')], last: false })
+    expect(store.change({ op: 'adopt', actions: [action('qa-3', 'Three')] })).toMatchObject({ changed: true })
+    expect(ids(store)).toEqual(['qa-2', 'qa-3'])
+    expect(JSON.parse(readFileSync(path, 'utf-8'))).toMatchObject({ windowsMerged: true })
+    expect(store.change({ op: 'adopt', actions: [action('qa-4', 'Four')], last: false })).toMatchObject({ changed: false })
+  })
+
   it('saves, edits and removes, refusing a broken action, one made for a project and more than the limit', () => {
     const store = new ProfileQuickActions(file())
     store.change({ op: 'save', action: action('qa-1', 'One') })

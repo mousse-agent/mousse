@@ -131,10 +131,15 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
         return
       }
       try {
-        const answer = await request<QuickActionsSnapshot & { changed?: boolean }>('quickActions.change', {
-          profileId,
-          change: { op: 'adopt', actions: stored.filter((action) => !action.projectId) }
-        })
+        // In parts that each fit well inside a request; the last one closes the merge.
+        const parts = adoptionParts(stored.filter((action) => !action.projectId))
+        let answer: (QuickActionsSnapshot & { changed?: boolean }) | undefined
+        for (const [index, part] of parts.entries()) {
+          answer = await request<QuickActionsSnapshot & { changed?: boolean }>('quickActions.change', {
+            profileId,
+            change: { op: 'adopt', actions: part, ...(index < parts.length - 1 ? { last: false } : {}) }
+          })
+        }
         acceptOwn(profileId, answer)
         // From now on this window keeps only its older entries made for a project, until each is moved there.
         if (answer?.changed === true) saveQuickActions(stored.filter((action) => action.projectId), profileId)
@@ -339,6 +344,27 @@ export const useQuickActionsStore = create<QuickActionsState>((set, get) => {
     }
   }
 })
+
+/** The most JSON a part of a window's handed-over list carries: half a request's limit (512 KiB). */
+const ADOPTION_PART_BYTES = 256 * 1024
+
+/** A window's list in parts of at most `ADOPTION_PART_BYTES` of JSON each, in order; an empty list is one empty part. */
+export function adoptionParts(actions: readonly QuickAction[]): QuickAction[][] {
+  const parts: QuickAction[][] = [[]]
+  let bytes = 2
+  for (const action of actions) {
+    const size = new TextEncoder().encode(JSON.stringify(action)).length + 1
+    const last = parts[parts.length - 1]!
+    if (last.length && bytes + size > ADOPTION_PART_BYTES) {
+      parts.push([action])
+      bytes = 2 + size
+    } else {
+      last.push(action)
+      bytes += size
+    }
+  }
+  return parts
+}
 
 let stopSync: (() => void) | null = null
 

@@ -249,6 +249,19 @@ describe('moving a window’s own actions into the service', () => {
     expect(quickActionsMoved('alice')).toBe(true)
   })
 
+  it('hands over a list too long for one request in parts, each within the limit, keeping every action', async () => {
+    const service = fakeService()
+    const long = Array.from({ length: 150 }, (_, index) => action(`qa-${index}`, `Action ${index}`, { payload: 'x'.repeat(4000) }))
+    saveQuickActions(long, 'alice')
+    const store = await loaded()
+    const adopts = service.request.mock.calls.filter(([method, params]) => method === 'quickActions.change' && (params as { change: { op: string } }).change.op === 'adopt')
+    expect(adopts.length).toBeGreaterThan(1)
+    for (const [, params] of adopts) expect(new TextEncoder().encode(JSON.stringify(params)).length).toBeLessThan(512 * 1024)
+    expect(adopts.map(([, params]) => (params as { change: { last?: boolean } }).change.last)).toEqual([...Array(adopts.length - 1).fill(false), undefined])
+    expect(store.actions.map((entry) => entry.id)).toEqual(long.map((entry) => entry.id))
+    expect(stored('alice')).toEqual([])
+  })
+
   it('never puts this window’s older list over one the service already has, from another window', async () => {
     const service = fakeService()
     // Another window handed its list over first, and it changed since.

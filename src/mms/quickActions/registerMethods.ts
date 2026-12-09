@@ -22,7 +22,7 @@ function profileOf(p: Record<string, unknown>): void {
 export function quickActionChangeOf(value: unknown): QuickActionChange {
   const p = domainObject(value ?? {}, ['profileId', 'change'])
   profileOf(p)
-  const change = domainObject(p.change ?? {}, ['op', 'action', 'id', 'actions'])
+  const change = domainObject(p.change ?? {}, ['op', 'action', 'id', 'actions', 'last'])
   switch (change.op) {
     case 'save':
     case 'edit':
@@ -33,7 +33,8 @@ export function quickActionChangeOf(value: unknown): QuickActionChange {
       return { op: 'remove', id: change.id }
     case 'adopt':
       if (!Array.isArray(change.actions) || change.actions.length > 10_000) throw new DomainRpcError('invalid_params', 'change.actions is the window\'s list')
-      return { op: 'adopt', actions: change.actions as QuickAction[] }
+      if (change.last !== undefined && typeof change.last !== 'boolean') throw new DomainRpcError('invalid_params', 'change.last says whether this is the list\'s last part')
+      return { op: 'adopt', actions: change.actions as QuickAction[], ...(change.last === false ? { last: false } : {}) }
     default:
       throw new DomainRpcError('invalid_params', 'change.op is save, edit, remove or adopt')
   }

@@ -100,13 +100,13 @@ export interface QuickActionsSnapshot {
 
 /**
  * A change to a profile's actions for every project (`quickActions.change`). `adopt` hands the service the list a
- * window kept in its own storage before the service kept it: taken once per profile, never over a list a window already
- * handed over.
+ * window kept in its own storage before the service kept it, merged in once per profile. A list too long for one
+ * request goes in parts: each merges its new actions, and the one with `last` (the default) closes the merge.
  */
 export type QuickActionChange =
   | { op: 'save' | 'edit'; action: QuickAction }
   | { op: 'remove'; id: string }
-  | { op: 'adopt'; actions: QuickAction[] }
+  | { op: 'adopt'; actions: QuickAction[]; last?: boolean }
 
 /** What `quickActions.list` answers: the actions a thread's (or a project's) side card shows on this computer. */
 export interface SideCardQuickActions {

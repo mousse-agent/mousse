@@ -36,8 +36,11 @@ const REMOVED_KEPT = 1000
  * the first window of this version hands its list over (`adopt`), merged in once per profile. Into a profile with no
  * list here it is taken as it is (the window's copy of the built-in actions, perhaps changed or removed, among it).
  * Into one with a list here (an agent's action, an edit or a removal came first) only its actions with new ids are
- * added: it never changes an action kept here, and never brings back one removed here. A file from a newer Mousse (a
- * higher schema version) is read but not changed.
+ * added: it never changes an action kept here, and never brings back one removed here. Every action handed over is
+ * kept, beyond the limit too (which holds for adding one). A list too long for one request comes in parts: as each only
+ * adds new ids, they merge as they come, and the last closes the merge; one a window stopped sending halfway is
+ * finished by the next window's, with nothing twice. A file from a newer Mousse (a higher schema version) is read but
+ * not changed.
  */
 export class ProfileQuickActions {
   private kept: Kept
@@ -79,11 +82,13 @@ export class ProfileQuickActions {
       if (windowsMerged) return undefined
       const handed = readActions(change.actions).filter((action) => !action.projectId)
       // A window's list replaces the built-in actions a profile with no list here shows. Into a list kept here it adds
-      // only new ids: never over an action kept here, never one removed here.
+      // only new ids: never over an action kept here, never one removed here. Nothing handed over is dropped.
       const base = this.kept.stored ? current : []
       const known = new Set([...base.map((action) => action.id), ...removed])
-      const merged = [...base, ...handed.filter((action) => !known.has(action.id))].slice(0, Math.max(QUICK_ACTIONS_MAX, base.length))
-      return { windowsMerged: true, removed: [], actions: merged }
+      const added = handed.filter((action) => !known.has(action.id))
+      const last = change.last !== false
+      if (!last && !added.length) return undefined
+      return { windowsMerged: last, removed: last ? [] : removed, actions: [...base, ...added] }
     }
     if (change.op === 'remove') {
       if (!current.some((action) => action.id === change.id)) return undefined
