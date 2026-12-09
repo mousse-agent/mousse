@@ -33,7 +33,7 @@ import { RunEngine } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
 import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
 import { isBotTurnPayload, type BotTurnPayload } from '../../src/mms/run/types'
-import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
+import type { BotChatMessage, BotSummary } from '../../src/shared/bots/personal/chat'
 import { botScheduleLabel } from '../../src/shared/scheduleLabel'
 import type { ChatMessage } from '../../src/shared/types'
 import { appTurn } from '../run/appToolsFixture'
@@ -350,18 +350,27 @@ describe('Bot Phase 1, composed', () => {
 
 describe('a chat turn that only hands the owner\'s request to work', () => {
   /** The owner asks; the chat turn saves the ask, starts its work and ends with `reply`. */
-  async function handOff(reply: string, key: string): Promise<{ botId: string; work: string }> {
+  async function handOff(reply: string, key: string): Promise<{ botId: string; work: string; turn: string; whileTurnRuns: BotSummary }> {
     const { bot } = await w.engine.service.create({ look: { colour: 'teal', accessory: 'cap' }, description: 'Plan my dinners.', clientRequestId: `create-${key}` })
     await dispatch(chatActivation(bot.id).id, () => {}, 'Hello.')
     w.clock.now += 60_000
     await w.engine.service.chatSend({ botId: bot.id, text: 'Find a risotto recipe.', clientRequestId: `ask-${key}` })
     let work = ''
-    await dispatch(chatActivation(bot.id).id, async ({ call }) => {
+    let whileTurnRuns: BotSummary | undefined
+    const turn = chatActivation(bot.id).id
+    await dispatch(turn, async ({ call }) => {
       const [{ ask }] = JSON.parse((await call('asks_save', { asks: ['Find a risotto recipe.'] })).text).asks
       work = JSON.parse((await call('work_start', { ask, title: 'Risotto', brief: 'Find a risotto recipe.' })).text).runId
+      whileTurnRuns = w.engine.service.get(bot.id).summary
     }, reply)
-    return { botId: bot.id, work }
+    return { botId: bot.id, work, turn, whileTurnRuns: whileTurnRuns! }
   }
+
+  it('names the chat turn that started the work, while that turn still writes its reply', async () => {
+    const { work, turn, whileTurnRuns } = await handOff('On it.', 'from')
+    expect(whileTurnRuns.chat?.activationId).toBe(turn)
+    expect(whileTurnRuns.work).toEqual([expect.objectContaining({ id: work, forOwner: true, from: turn })])
+  })
 
   it('posts its one short line, and its work answers the owner', async () => {
     const { botId, work } = await handOff('On it, checking two recipe sites.', 'line')
