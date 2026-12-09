@@ -183,12 +183,15 @@ export function detokenizeCohere(tokenizer: CohereTokenizer, ids: readonly numbe
 
 /** The longest token cycle the loop guard looks for. */
 const MAX_LOOP_CYCLE = 12
-/** Copies in a row that make a loop: a single token needs more, since words repeat in speech. */
-const loopCopies = (cycle: number): number => (cycle === 1 ? 8 : 4)
+/**
+ * Copies in a row that make a loop: 8 for a single token, 6 for longer cycles, so emphatic speech
+ * such as "I know I know I know I know" is kept while a runaway loop still stops in under 80 tokens.
+ */
+const loopCopies = (cycle: number): number => (cycle === 1 ? 8 : 6)
 
 /**
  * Whether `tokens` ends in a decoding loop: a cycle of 1 to 12 tokens repeated back to back (8 times
- * for one token, 4 times for longer cycles). Returns how many tokens to keep: everything before the
+ * for one token, 6 times for longer cycles). Returns how many tokens to keep: everything before the
  * loop plus one copy of the cycle, which was most likely said. `null` when there is no loop, so
  * ordinary repeats ("very very good", "no no", "ha ha ha") stay. Hexium's transcription engine
  * stops a looping decoder the same way and keeps the text before the loop.
@@ -202,7 +205,7 @@ export function cohereRepetitionCut(tokens: readonly number[]): number | null {
     for (let offset = 1; offset <= span - cycle && looping; offset += 1) looping = tokens[length - offset] === tokens[length - offset - cycle]
     if (!looping) continue
     let start = length - span
-    while (start - cycle >= 0 && tokens[start - 1] === tokens[start - 1 + cycle]) start -= 1
+    while (start > 0 && tokens[start - 1] === tokens[start - 1 + cycle]) start -= 1
     return start + cycle
   }
   return null
