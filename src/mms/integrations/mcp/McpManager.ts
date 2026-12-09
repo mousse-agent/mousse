@@ -52,6 +52,7 @@ import {
   assertExtensionRemoteUrlAllowed,
   buildExtensionChildEnv,
   createExtensionFetch,
+  extensionSecretHeaderNames,
   ExtensionTransportError,
   resolveExtensionServerEnv,
   type ExtensionMcpLaunchResolver
@@ -1441,7 +1442,7 @@ export class McpManager {
     if (!launch.url) throw new Error(`MCP server ${server.name} is missing a URL.`)
     const url = assertExtensionRemoteUrlAllowed(launch.url, launch.allowedHosts)
     const { env: headers } = resolveExtensionServerEnv(launch.headers, ctx)
-    const guarded = createExtensionFetch(launch.allowedHosts)
+    const guarded = createExtensionFetch(launch.allowedHosts, undefined, { sensitiveHeaders: extensionSecretHeaderNames(launch.headers) })
     const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) =>
       guarded(input, { ...init, signal: combineSignals([init?.signal ?? undefined, abort]) })) as typeof fetch
     const transportOptions = { requestInit: { headers: pruneEmptyHeaders(headers), signal: abort }, fetch: fetchFn }
