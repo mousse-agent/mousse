@@ -47,6 +47,21 @@
       "expiresAt": "2026-12-09T07:52:31.930Z"
     },
     {
+      "task": "phone-reads-side-card-actions",
+      "session": "animatrix-k-cded01",
+      "machine": "animatrix-k",
+      "branch": "phone-reads-side-card-actions",
+      "paths": [
+        "src/shared/quickActions.ts",
+        "src/renderer/stores/quickActionsStore.ts",
+        "src/renderer/components/sideCard/ActionsSection.tsx",
+        "src/mms/data/ProjectManager.ts",
+        "src/mms/protocol/handlers.ts"
+      ],
+      "claimedAt": "2026-12-09T08:45:47.988Z",
+      "expiresAt": "2026-12-09T10:45:47.988Z"
+    },
+    {
       "task": "phone-speech-follows-run-on",
       "session": "animatrix-k-7497df",
       "machine": "animatrix-k",
