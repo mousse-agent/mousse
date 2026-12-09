@@ -186,7 +186,7 @@ it.each([true, false])('opens the microphone keeping only the first voice when "
 
 it('shows live words, sends a completed turn, and streams and finishes just its reply', async () => {
   const session = await start()
-  frames(900, 0.9)
+  frames(405, 0.9)
   expect(session.snapshot.state).toBe('hearing')
   await vi.waitFor(() => expect(session.snapshot.partial).toBe('  Hello there. '))
   frames(25, 0)

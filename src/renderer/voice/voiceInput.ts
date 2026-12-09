@@ -1,5 +1,6 @@
 import { PROVIDER_STT_MAX_BYTES } from '../../shared/dictation'
 import { PHONE_SPEECH_MAX_RECORDING_BYTES } from '../../shared/speechRelay'
+import { LIVE_CHUNKS } from '../dictation/liveChunker'
 import { startLiveTranscription } from '../dictation/liveTranscription'
 import { warmLocalEngine } from '../dictation/localEngine'
 import { capturePcm } from '../dictation/pcmCapture'
@@ -203,6 +204,8 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     if (selection.source === 'local') {
       warmLocalEngine(selection.modelId)
       live = await startLiveTranscription(selection.modelId, stream, {
+        // Voice chat keeps short pieces so words show while the user speaks.
+        chunks: LIVE_CHUNKS,
         onPartial: (text, current) => { if (current) onPartial(text) },
         capture: async (_stream, _rate, onSamples) => {
           appendLocal = onSamples
