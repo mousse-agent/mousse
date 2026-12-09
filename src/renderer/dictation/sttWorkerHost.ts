@@ -2,6 +2,7 @@ import type { CoherePromptStyle, LocalSttModel } from '../../shared/dictation'
 import type { DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { speechModelThreads } from '../speechModels/threads'
 import { setupLocalModelWorker } from '../speechModels/workerSupport'
+import { createSileroSpeechGate, gatedTranscribe, type SpeechGate } from './speechGate'
 import { resolveWorkerModel } from './workerModel'
 import type { LocalSttWorkerEvent, LocalSttWorkerRequest } from './workerProtocol'
 
@@ -25,13 +26,15 @@ export interface SttEngine {
  */
 export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
   runtimes: readonly Runtime[],
-  start: (model: Extract<LocalSttModel, { runtime: Runtime }>) => SttEngine
+  start: (model: Extract<LocalSttModel, { runtime: Runtime }>) => SttEngine,
+  gate: SpeechGate | null = createSileroSpeechGate()
 ): void {
   const post = (event: LocalSttWorkerEvent): void => {
     ;(self as unknown as Worker).postMessage(event)
   }
 
   let engine: SttEngine | null = null
+  let engineModel: LocalSttModel | null = null
   let handleFileResponse: ((message: { type: string }) => boolean) | null = null
   let startError: Error = new Error('The speech engine was not started with a model')
   let queue: Promise<void> = Promise.resolve()
@@ -44,6 +47,7 @@ export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
       const threads = speechModelThreads(navigator.hardwareConcurrency, typeof SharedArrayBuffer === 'function')
       handleFileResponse = setupLocalModelWorker({ repo: model.repo, files: model.files, post, threads }).handleMessage
       engine = start(model)
+      engineModel = model
     } catch (error) {
       startError = error instanceof Error ? error : new Error(String(error))
     }
@@ -69,7 +73,7 @@ export function serveSttWorker<Runtime extends LocalSttModel['runtime']>(
         })
       )
     }
-    else if (message.type === 'transcribe') queue = queue.then(() => run(message.id, (ready) => ready.transcribe(message.samples, message.vocabulary ?? [], { language: message.language, cohereStyle: message.cohereStyle })))
+    else if (message.type === 'transcribe') queue = queue.then(() => run(message.id, (ready) => gatedTranscribe(ready, engineModel?.sampleRate === 16_000 ? gate : null, engineModel!, message.samples, message.vocabulary ?? [], { language: message.language, cohereStyle: message.cohereStyle })))
     else handleFileResponse?.(message)
   })
 }
