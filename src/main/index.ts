@@ -41,6 +41,7 @@ import { refreshWindowChrome } from './windowsChrome'
 import { MAC_VIBRANCY, windowsBackgroundMaterial } from './windowMaterial'
 import { BrowserViewManager } from './browser/BrowserViewManager'
 import { AttachedBrowserHost } from './browser/AttachedBrowserHost'
+import { registerBrowserGuestPreload } from './browser/browserGuestPreload'
 import {
   browserCompatibleUserAgent,
   isAllowedBrowserPopupUrl,
@@ -537,7 +538,10 @@ function startGuiApp(): void {
       webPreferences.nodeIntegration = false
       webPreferences.contextIsolation = true
       webPreferences.sandbox = true
-      params.useragent = session.fromPartition(webPreferences.partition).getUserAgent()
+      const guestSession = session.fromPartition(webPreferences.partition)
+      // The app's own preload for browser pages, on the session: pages learn which passkey sign-ins can work here.
+      registerBrowserGuestPreload(guestSession)
+      params.useragent = guestSession.getUserAgent()
     })
     browserOwner.webContents.on('did-attach-webview', (_event, guest) => {
       if (adoptAppletWebview(browserOwner.webContents, guest)) return

@@ -1,7 +1,8 @@
-import { WebContentsView, type BrowserWindow } from 'electron'
+import { session, WebContentsView, type BrowserWindow } from 'electron'
 import { WINDOW_RESIZE_BORDER } from '../../shared/windowResize'
 import type { BrowserBounds, BrowserState } from '../../shared/types'
 import { isAllowedBrowserPopupUrl, profileBrowserPartition } from './browserPolicy'
+import { registerBrowserGuestPreload } from './browserGuestPreload'
 import { markWebContentsRole } from '../diagnostics/webContentsRoles'
 
 const BLANK_URL = 'about:blank'
@@ -81,9 +82,11 @@ export class BrowserViewManager {
     if (!win || win.isDestroyed()) return null
 
     if (!this.view) {
+      const partition = profileBrowserPartition(this.profileId)
+      registerBrowserGuestPreload(session.fromPartition(partition))
       this.view = new WebContentsView({
         webPreferences: {
-          partition: profileBrowserPartition(this.profileId),
+          partition,
           nodeIntegration: false,
           contextIsolation: true,
           sandbox: true
