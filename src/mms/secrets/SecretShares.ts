@@ -99,8 +99,7 @@ export class SecretShares extends EventEmitter {
       }
     } catch (error) {
       // All or nothing: a field that failed takes back the ones before it.
-      for (const name of names) vault.delete(name)
-      throw error
+      this.takeBack(names, error)
     }
     const record: ShareRecord = {
       threadId,
@@ -111,7 +110,12 @@ export class SecretShares extends EventEmitter {
       ...(expiresAt ? { expiresAt } : {}),
       ...(singleUse ? { singleUse: true as const } : {})
     }
-    this.write({ ...this.prune(this.read()), [shareId]: record })
+    try {
+      this.write({ ...this.prune(this.read()), [shareId]: record })
+    } catch (error) {
+      // No record, no way to revoke them: the values go too, so a share that failed leaves nothing usable behind.
+      this.takeBack(names, error)
+    }
     this.changed(record)
     return { ...this.view(shareId, record), usableIn }
   }
@@ -253,6 +257,24 @@ export class SecretShares extends EventEmitter {
     } catch {
       return {}
     }
+  }
+
+  /**
+   * Takes back the values a failed share stored, trying every one even when one fails (the failure that stopped the share,
+   * a full secrets folder, can stop a deletion too), then throws: the share's own error when all went, or one that names
+   * what is left, so the owner can remove it in Settings → Secrets. Never returns.
+   */
+  private takeBack(names: readonly string[], cause: unknown): never {
+    const left = names.filter((name) => {
+      try {
+        this.options.vault.delete(name)
+        return false
+      } catch {
+        return true
+      }
+    })
+    if (!left.length) throw cause
+    throw new SecretRequestError('not_saved', `The secrets were not shared, and ${left.join(', ')} could not be removed. Remove ${left.length === 1 ? 'it' : 'them'} in Settings → Secrets.`)
   }
 
   private write(records: Record<string, ShareRecord>): void {

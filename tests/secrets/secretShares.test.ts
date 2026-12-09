@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { registerSecretMethods } from '../../src/mms/secrets/registerMethods'
@@ -179,4 +179,27 @@ it('tells the agent the names, the end as a time and how to use them; single use
   expect(once).toContain('No expiry')
   expect(once).toContain('do not test it first')
   expect(once).not.toContain('${secret:')
+})
+
+it('takes the values back when the share\'s record can\'t be saved, so nothing usable is left without a way to revoke it', async () => {
+  const { vault, shares, share } = setup()
+  const write = vi.spyOn(shares as unknown as { write: (records: unknown) => void }, 'write').mockImplementation(() => { throw new Error('disk full') })
+  await expect(share()).rejects.toBeDefined()
+  expect([vault.value('EMAIL'), vault.value('PASSWORD'), vault.value('OPENROUTER_API_KEY')]).toEqual([undefined, undefined, undefined])
+  write.mockRestore()
+  // Shared again, the values keep their own names: nothing was left under them.
+  expect((await share()).share.names).toEqual(['EMAIL', 'PASSWORD', 'OPENROUTER_API_KEY'])
+})
+
+it('when the full folder that stopped the share also stops taking values back, it tries every one and names what is left', async () => {
+  const { vault, shares, share } = setup()
+  vi.spyOn(shares as unknown as { write: (records: unknown) => void }, 'write').mockImplementation(() => { throw new Error('disk full') })
+  const remove = vault.delete.bind(vault)
+  vi.spyOn(vault, 'delete').mockImplementation((name: string) => {
+    if (name === 'EMAIL') throw new Error('disk full')
+    return remove(name)
+  })
+  await expect(share()).rejects.toMatchObject({ message: expect.stringContaining('EMAIL could not be removed') })
+  // The others went all the same.
+  expect([vault.value('PASSWORD'), vault.value('OPENROUTER_API_KEY')]).toEqual([undefined, undefined])
 })
