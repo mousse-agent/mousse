@@ -189,12 +189,11 @@ export interface BotContextPackOptions {
   /** The newest job the bot handed `threadId`: an open item that links the thread shows how that job stands. */
   jobOn?: (botId: string, threadId: string) => BotJob | undefined
   /**
-   * Whether the chat row of `rowActivationId` belongs to another chat turn of the bot that is queued or running and is
-   * not one `readerId` took in itself: that turn answers it. A chat turn's pack leaves such rows out
-   * (`IN_FLIGHT_ROWS_LINE`) until that turn ends, so the owner's turn and a notice turn running side by side never both
-   * act on one message. Absent: every row shows.
+   * Whether a chat row is another chat turn's to answer (`chatRowAnsweredElsewhere`), as chat turn `readerId` reads its
+   * pack. A chat turn's pack leaves such rows out (`IN_FLIGHT_ROWS_LINE`) until that turn is done with them, so the
+   * owner's turn and a notice turn running side by side never both act on one message. Absent: every row shows.
    */
-  answeredElsewhere?: (botId: string, readerId: string, rowActivationId: string) => boolean
+  answeredElsewhere?: (botId: string, readerId: string, row: Pick<BotJournalRow, 'activationId' | 'sourceKey'>) => boolean
 }
 
 /** The line a chat pack carries when it leaves out rows another chat turn still answers (`answeredElsewhere`). */
@@ -615,12 +614,13 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const shown = all.filter((row) => row.activationId !== activationId && !(own !== undefined && row.kind === 'owner_msg' && row.seq > own))
     // Rows another chat turn still answers wait for it to end (`answeredElsewhere`): the turns run side by side.
     const elsewhere = new Map<string, boolean>()
-    const answered = (id: string | null | undefined): boolean => {
-      if (!id || !options.answeredElsewhere) return false
-      if (!elsewhere.has(id)) elsewhere.set(id, options.answeredElsewhere(botId, activationId, id))
-      return elsewhere.get(id)!
+    const answered = (row: BotJournalRow): boolean => {
+      if (!options.answeredElsewhere) return false
+      const key = row.activationId ?? row.sourceKey
+      if (!elsewhere.has(key)) elsewhere.set(key, options.answeredElsewhere(botId, activationId, row))
+      return elsewhere.get(key)!
     }
-    return { rows: shown.filter((row) => !answered(row.activationId)), inFlight: shown.filter((row) => answered(row.activationId)).map((row) => row.seq) }
+    return { rows: shown.filter((row) => !answered(row)), inFlight: shown.filter((row) => answered(row)).map((row) => row.seq) }
   }
 
   /**

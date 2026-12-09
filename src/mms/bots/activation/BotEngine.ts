@@ -9,7 +9,7 @@ import { pageChangePath, writePageChange, removePageChange } from '../pageChange
 import { PageChecks, pageSetting, type PageSetting } from '../pageChecks'
 import { WORK_WAIT_RULES, workWaitInput, workWaitRule, workReadiness, workWaitLine, parkedNeedsOwner, type WorkWaitLookups, type WorkWaitFacts, type WorkWaitReason } from './workWaiting'
 import { BOT_RELAY_OWNER_ONLY_TEXT, BOT_TURN_KINDS, turnRefusals, turnRights, type BotTurnRights } from './turnKinds'
-import { chatSideOf, fastNotice, hiddenChatActivity, noticeClass, unattendedChatTurn, type ChatSide } from './unattended'
+import { CHAT_REPLY_WAIT_MS, chatSideOf, fastNotice, hiddenChatActivity, noticeClass, unattendedChatTurn, type ChatSide } from './unattended'
 import { BOT_CHAT_ACTION_MS, BotActions, BotActionChanged, actionContinuation, removeHiddenArguments, botAsksFirst, maskedActionData, readableActionTitle, type ActionRow } from '../actions/BotActions'
 import { callForBot, type BotMcp } from '../mcp/BotMcp'
 import { BotTellings } from '../chat/BotTellings'
@@ -748,7 +748,7 @@ const REMINDER_LATE_MS = 2 * 60_000
 /** How often a wake on a pull request reads it. */
 const HOUR_MS = 60 * 60_000
 /** How long a dispatch's reply waits for the executor's final message before it is posted without it. */
-const REPLY_WAIT_MS = 5_000
+const REPLY_WAIT_MS = CHAT_REPLY_WAIT_MS
 /** How long an internet check started as the owner wrote (`prefetchChatChecks`) answers their turn's own: as long as a check's round is kept (`PROBE_CACHE_MS`). */
 export const CHAT_CHECK_KEPT_MS = 5_000
 /** Most characters of notices one turn takes in, whole notices oldest first; the rest start the next turn at once. */

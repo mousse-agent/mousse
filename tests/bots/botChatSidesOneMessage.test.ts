@@ -76,3 +76,35 @@ it("a wake-up turn that starts while the owner's turn runs does not get the owne
   expect(packs.get(next)).toContain(OWNER_ASKS)
   expect(packs.get(next)).toContain(OWNER_TURN_SAYS)
 })
+
+it("a wake-up turn that starts after the owner's turn ended but before its reply posted does not get the owner's message either", async () => {
+  await f.bots.service.chatSend({ botId, text: OWNER_ASKS, clientRequestId: 'owner-1' })
+  const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+  const { payload: ownerTurn } = await start(f, owner.id)
+  // The run ends before the executor's final message comes: the turn is done, its reply waits for that message.
+  await finish(f, ownerTurn, 'completed')
+  expect(f.store.activation(owner.id)!.status).toBe('done')
+  expect(f.store.message(`bm_${owner.id}_d1`)).toBeUndefined()
+  f.clock.now += 1_000
+  const wake = await wakeUp(1)
+  await start(f, wake)
+  expect(packs.get(wake)).not.toContain(OWNER_ASKS)
+})
+
+it("the owner's turn that starts while another bot's message is being answered does not get that message to act on", async () => {
+  const mouskey = (await createBot(f, { name: 'Mouskey', reply: 'Hi.' })).botId
+  await f.bots.service.chatSend({ botId: mouskey, text: 'Say hi to Loki.', clientRequestId: 'mouskey-owner' })
+  const sender = f.store.laneActivations(mouskey, 'chat', ['running'])[0]!
+  await start(f, sender.id)
+  await f.bots.sendBotMessage(mouskey, sender.id, { to: 'Loki', message: 'Hi Loki, please start a thread for the tag fix.' })
+  const told = f.store.listActivations(botId).find((row) => row.idempotencyKey.startsWith('botmsg:'))!
+  expect(f.store.activation(told.id)!.status).toBe('running')
+  await start(f, told.id)
+  // The owner writes while Loki's turn for Mouskey's message still runs: their turn starts at once, beside it.
+  f.clock.now += 5_000
+  await f.bots.service.chatSend({ botId, text: 'The chip did not render.', clientRequestId: 'owner-2' })
+  const owner = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.id !== told.id)!
+  await start(f, owner.id)
+  expect(packs.get(owner.id)).toBeDefined()
+  expect(packs.get(owner.id)).not.toContain('please start a thread for the tag fix')
+})

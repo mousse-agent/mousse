@@ -44,6 +44,17 @@ export function botMessageRowId(fromBotId: string, messageId: string): string {
   return `${BOT_MESSAGE_ROW_PREFIX}${fromBotId}_${messageId}`
 }
 
+/**
+ * The key of the turn a bot message's chat row (`botMessageRowId`) started (`botMessageKey`), from the row's id. A message
+ * id is a UUID, so the sender is what comes before the last `_`. Undefined: not a bot message's row.
+ */
+export function botMessageKeyOfRow(rowId: string): string | undefined {
+  if (!rowId.startsWith(BOT_MESSAGE_ROW_PREFIX)) return undefined
+  const rest = rowId.slice(BOT_MESSAGE_ROW_PREFIX.length)
+  const cut = rest.lastIndexOf('_')
+  return cut > 0 && cut < rest.length - 1 ? botMessageKey(rest.slice(0, cut), rest.slice(cut + 1)) : undefined
+}
+
 /** Who sent a chat turn its message, kept on the turn (`BotActivationTrigger`). */
 export interface BotMessageSender {
   botId: string

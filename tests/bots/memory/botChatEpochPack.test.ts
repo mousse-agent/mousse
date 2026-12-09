@@ -387,7 +387,7 @@ describe('a message another chat turn is answering stays out of the pack until t
   // read the owner's message as unanswered and acted on it too: two replies, two messages to another bot, two threads.
   it('a notice turn that starts while the owner turn runs does not see its message, and reads it once that turn ended', async () => {
     const answering = new Set<string>()
-    const { fx, packs, settle } = setup(undefined, { answeredElsewhere: (_botId, readerId, rowActivationId) => rowActivationId !== readerId && answering.has(rowActivationId) })
+    const { fx, packs, settle } = setup(undefined, { answeredElsewhere: (_botId, readerId, row) => row.activationId !== null && row.activationId !== readerId && answering.has(row.activationId) })
     const notice = (activationId: string) => packs.chatContext({ botId: 'ada', activationId, start: true, side: 'notices', selection: SEL, keep: () => undefined })
     fx.message({ botId: 'ada', id: 'o1', author: 'owner', text: 'Ask Kuenji to copy the files and stop.', activationId: 'a1' })
     answering.add('a1')
@@ -412,7 +412,7 @@ describe('a message another chat turn is answering stays out of the pack until t
   })
 
   it('the whole pack (no epochs) leaves it out too', () => {
-    const { fx, packs } = setup(undefined, { answeredElsewhere: (_botId, _readerId, rowActivationId) => rowActivationId === 'a1' })
+    const { fx, packs } = setup(undefined, { answeredElsewhere: (_botId, _readerId, row) => row.activationId === 'a1' })
     fx.message({ botId: 'ada', id: 'o1', author: 'owner', text: 'Start the fix thread.', activationId: 'a1' })
     fx.message({ botId: 'ada', id: 'w1', author: 'bot', kind: 'notice', text: 'Mouskey wrote.', activationId: 'n1' })
     const text = packs.chatPackNow({ botId: 'ada', activationId: 'n1' })
