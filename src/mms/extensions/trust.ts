@@ -16,20 +16,49 @@ import type {
 /** The id of the built-in Mousse registry. */
 export const OFFICIAL_REGISTRY_ID = 'mousse-official'
 
+/** Key id of the official registry's current signing key. */
+export const OFFICIAL_REGISTRY_KEY_ID = 'mousse-2026'
+
 /**
- * Pinned `keyId → SPKI PEM` Ed25519 keys of the official registry. Several keys allow zero-downtime rotation.
- *
- * Empty until the registry's signing key is created and held by the Mousse team: an official catalog then fails to
- * verify (`unknown_key`) instead of trusting anything. Pin the public half here when the registry ships.
+ * Pinned `keyId → SPKI PEM` Ed25519 keys of the official registry. Several keys allow zero-downtime rotation: pin the
+ * next key beside this one, ship a release, then sign with it. A catalog signed by any other key id fails
+ * (`unknown_key`). The private half is held by the Mousse team, never in this repository.
  */
-export const OFFICIAL_REGISTRY_PUBLIC_KEYS: Readonly<Record<string, string>> = Object.freeze({})
+export const OFFICIAL_REGISTRY_PUBLIC_KEYS: Readonly<Record<string, string>> = Object.freeze({
+  [OFFICIAL_REGISTRY_KEY_ID]: [
+    '-----BEGIN PUBLIC KEY-----',
+    'MCowBQYDK2VwAyEAVIysvahqfAeCejAYN2cjWHQXIEA8aKPbBG6RtveE1ZM=',
+    '-----END PUBLIC KEY-----',
+    ''
+  ].join('\n')
+})
+
+/** Env var (SPKI PEM) that pins a local or staging official registry key instead of the built-in one. */
+export const OFFICIAL_REGISTRY_PUBLIC_KEY_ENV = 'MOUSSE_OFFICIAL_EXTENSION_REGISTRY_PUBLIC_KEY'
+/** Optional key id for that override (default `OFFICIAL_REGISTRY_KEY_ID`). */
+export const OFFICIAL_REGISTRY_KEY_ID_ENV = 'MOUSSE_OFFICIAL_EXTENSION_REGISTRY_KEY_ID'
+
+/**
+ * The official registry's pinned keys: the built-in ones, or only the env override when one is set (a dev or staging
+ * registry is signed by its own key, and the production key must then not also be trusted for it). An override that
+ * is not an Ed25519 SPKI PEM throws, so a typo never silently falls back to trusting nothing or everything.
+ */
+export function officialRegistryPublicKeys(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const pem = env[OFFICIAL_REGISTRY_PUBLIC_KEY_ENV]?.trim()
+  if (!pem) return { ...OFFICIAL_REGISTRY_PUBLIC_KEYS }
+  const keyId = env[OFFICIAL_REGISTRY_KEY_ID_ENV]?.trim() || OFFICIAL_REGISTRY_KEY_ID
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(keyId)) throw new ExtensionTrustError('invalid_public_key', `${OFFICIAL_REGISTRY_KEY_ID_ENV} is not a valid key id.`)
+  const normalized = `${pem.replace(/\\n/g, '\n')}\n`
+  parseEd25519PublicKey(normalized)
+  return { [keyId]: normalized }
+}
 
 export const OFFICIAL_REGISTRY_CONFIG: Readonly<ExtensionRegistryConfig> = Object.freeze({
   id: OFFICIAL_REGISTRY_ID,
   name: 'Mousse Extensions',
   catalogUrl: 'https://raw.githubusercontent.com/mousse-agent/mousse-extensions/main/dist/registry.json',
   signatureUrl: 'https://raw.githubusercontent.com/mousse-agent/mousse-extensions/main/dist/registry.sig.json',
-  publicKeys: OFFICIAL_REGISTRY_PUBLIC_KEYS as Record<string, string>,
+  publicKeys: { ...OFFICIAL_REGISTRY_PUBLIC_KEYS },
   official: true,
   enabled: true,
   addedAt: '2026-12-01T00:00:00.000Z'
