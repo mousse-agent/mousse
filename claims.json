@@ -55,6 +55,17 @@
       "expiresAt": "2026-12-09T13:34:44.811Z"
     },
     {
+      "task": "perf/lazy-net-schemas",
+      "session": "animatrix-k-6d1d74",
+      "machine": "animatrix-k",
+      "branch": "perf/lazy-net-schemas",
+      "paths": [
+        "src/shared/net/schemas.ts"
+      ],
+      "claimedAt": "2026-12-10T00:08:15.907Z",
+      "expiresAt": "2026-12-10T02:08:15.907Z"
+    },
+    {
       "task": "phone-reads-side-card-actions",
       "session": "animatrix-k-cded01",
       "machine": "animatrix-k",
