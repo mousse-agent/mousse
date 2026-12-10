@@ -63,6 +63,11 @@ export interface BrowserSessionManagerOptions {
    * Without it no such fill runs.
    */
   signInSecrets?: BrowserSignInSecrets
+  /**
+   * The thread is a bot's home thread (`MmsBrowserService`): its in-app sessions run only in that bot's own partition,
+   * which the window's main process enforces, so a saved password may be typed there too.
+   */
+  botHomeThread?: (threadId: string) => boolean
 }
 
 /**
@@ -436,13 +441,16 @@ export class BrowserSessionManager {
   }
 
   /**
-   * A `fill` that names a saved sign-in password: only in a kept browser (a bot's own) on the managed browser, and only a
-   * secret the thread may use that was saved for signing in. The value goes to the worker with its one site, which
-   * types it only into a password field there; it is never in what comes back.
+   * A `fill` that names a saved sign-in password: only in a bot's own browser, and only a secret the thread may use that
+   * was saved for signing in. A bot's own browser is a kept one on the managed browser, or an in-app session of the
+   * bot's home thread, whose tabs main keeps to the bot's own partition (and checks again). The value goes to the worker
+   * with its one site, which types it only into a password field there; it is never in what comes back.
    */
   private signInSecret(entry: StoredSession, context: BrowserToolContext, action: Extract<BrowserAction, { secret: string }>): { action: BrowserAction; used(): void } {
     if (action.signInOrigin !== undefined || action.text) throw new BrowserAutomationError({ code: 'invalid_action', message: 'fill takes text or secret, not both' })
-    if (!this.options.signInSecrets || entry.record.backend !== 'managed-chromium' || !(entry.owner.keeper ?? workspaceKeeper(entry.record.workspaceId)))
+    const keptManaged = entry.record.backend === 'managed-chromium' && !!(entry.owner.keeper ?? workspaceKeeper(entry.record.workspaceId))
+    const botInApp = entry.record.backend === 'electron-attached' && entry.owner.threadId === context.execution.threadId && this.options.botHomeThread?.(context.execution.threadId) === true
+    if (!this.options.signInSecrets || !(keptManaged || botInApp))
       throw new BrowserAutomationError({ code: 'unsupported', message: 'A saved password is typed only in a bot\'s own browser.' })
     const secret = this.options.signInSecrets.resolve({ name: action.secret, threadId: context.execution.threadId })
     return { action: { ...action, text: secret.value, signInOrigin: secret.origin }, used: () => secret.used() }

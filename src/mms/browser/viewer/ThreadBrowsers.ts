@@ -1,7 +1,7 @@
 import { hostname } from 'node:os'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserAutomationTool, type BrowserToolContext, type BrowserToolOutput, type BrowserToolResult } from '../../../shared/browser/automation'
 import { MAX_BROWSER_VIEW_ASK_CHARS, REMOTE_VIEW_CONNECTION_PREFIX, type ThreadBrowserFrameEvent, type ThreadBrowserView } from '../../../shared/browser/threadView'
-import { WATCHED_BROWSER_AGENT_WAIT_MS, type WatchedBrowserAck, type WatchedBrowserHold, type WatchedBrowserHoldRequest, type WatchedBrowserPageSize, type WatchedBrowserSent, type WatchedBrowserView } from '../../../shared/browser/watched'
+import { WATCHED_BROWSER_AGENT_WAIT_MS, type WatchedBrowserAck, type WatchedBrowserHold, type WatchedBrowserHoldRequest, type WatchedBrowserPageSize, type WatchedBrowserSent, type WatchedBrowserTabRequest, type WatchedBrowserView } from '../../../shared/browser/watched'
 import { browserTakeoverMessage, type BrowserSessionRecord } from '../../../shared/browser/types'
 import type { BrowserProblem } from '../../../shared/browser/navigation'
 import type { ExecutionPolicySnapshot } from '../../../shared/execution/types'
@@ -141,6 +141,18 @@ export class ThreadBrowsers {
     const state = this.stateFor(threadId, connectionId)
     const { browser, hold } = await state.viewer.holdRequest(viewId, request, connectionId)
     return { browser: this.threadView(state, browser), ...(hold ? { hold } : {}) }
+  }
+
+  /**
+   * A view's tab operation (`show`, `close`): a browser that lists its tabs answers it; a new tab opens from where the
+   * browser is shown (the desktop app's Browser panel).
+   */
+  async tab(threadId: string, viewId: string, request: WatchedBrowserTabRequest, connectionId: string): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
+    const state = this.stateFor(threadId, connectionId)
+    if (request.op === 'new') throw new BrowserAutomationError({ code: 'unsupported', message: 'Open a new tab from the Mousse window\'s Browser panel.' })
+    if (request.op === 'show') await state.viewer.showTab(viewId, connectionId, request.tabId)
+    else await state.viewer.closeTab(viewId, connectionId, request.tabId)
+    return { browser: this.threadView(state, await state.viewer.viewAfterChange(viewId, connectionId)) }
   }
 
   async send(threadId: string, viewId: string, holdId: string, inputs: WatchedBrowserSent[], connectionId: string): Promise<{ acks: WatchedBrowserAck[]; lastSeq: number }> {

@@ -17,7 +17,7 @@ import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, 
 import type { HandlerContext } from '../../protocol/handlers'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import { isBotId } from '../definitions/BotDefinitionStore'
-import type { BotBrowsers } from './BotBrowsers'
+import type { BotTabs as BotBrowsers } from './BotTabs'
 
 /**
  * The owner's view of each bot's browser (`bots.browser.*`): the live preview and the split view.

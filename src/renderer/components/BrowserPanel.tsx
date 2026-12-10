@@ -425,6 +425,19 @@ function BrowserWebview({ tab, profileId, active, agentBound, agentBusy, agentCu
   )
 }
 
+let purging = false
+/**
+ * Deleted bots' browser data: their tabs close first (an open page could write new cookies), then the main process
+ * erases their partitions, which the service named (`browser.tabRequests` `botPurges`).
+ */
+export function purgeDeletedBots(profileId: string, partitions: readonly string[]): void {
+  if (purging) return
+  purging = true
+  const store = useAppStore.getState()
+  for (const tab of store.browserTabs) if (tab.bot && partitions.includes(browserTabPartition(profileId, tab))) store.closeBrowserTab(tab.id)
+  void Promise.resolve(window.mousse?.browser?.purgeDeletedBots?.()).catch(() => undefined).finally(() => { purging = false })
+}
+
 /** Makes an agent's tab its thread's current tab, and opens the browser when that thread is on screen (once a session). */
 function showAgentTab(threadId: string, tabId: string) {
   const store = useAppStore.getState()
@@ -496,7 +509,8 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
     let timer: ReturnType<typeof setTimeout>
     const refresh = async () => {
       try {
-        const state = await window.mousse.platformRequest.request<BrowserTabRequests>('browser.tabRequests', { profileId })
+        const state = await window.mousse.platformRequest.request<BrowserTabRequests>('browser.tabRequests', { profileId, visible: document.visibilityState === 'visible' })
+        if (!disposed && state.botPurges?.length) purgeDeletedBots(profileId, state.botPurges)
         if (!disposed) setTabRequests((previous) => {
           const next = state.tabRequests ?? []
           const same = previous.length === next.length && previous.every((request, index) => request.requestId === next[index]?.requestId)
@@ -520,7 +534,7 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
       const store = useAppStore.getState()
       // The tab belongs to the requesting thread. Hidden guests still load, so the
       // trusted host registers it on dom-ready and wakes the waiting tool call.
-      agentOpenedTabs.current.add(store.addBrowserTab(request.threadId))
+      agentOpenedTabs.current.add(store.addBrowserTab(request.threadId, request.bot ? { bot: true } : undefined))
       if (store.activeThreadId === request.threadId) store.openSurfaceKind('browser')
     }
   }, [tabRequests])
@@ -533,7 +547,7 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
       return
     }
     const previous = store.browserActiveTabByThread[command.threadId]
-    const tabId = store.addBrowserTab(command.threadId)
+    const tabId = store.addBrowserTab(command.threadId, command.bot ? { bot: true } : undefined)
     openRequests.current.set(tabId, command.requestId)
     agentOpenedTabs.current.add(tabId)
     if (!command.activate && previous && previous !== tabId) store.setActiveBrowserTab(command.threadId, previous)

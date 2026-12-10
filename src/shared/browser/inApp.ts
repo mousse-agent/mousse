@@ -19,7 +19,8 @@ export type InAppBrowserActivity =
 
 /** What main asks the window to do with its tabs for an agent (`browser_tabs`). */
 export type InAppBrowserTabCommand =
-  | { kind: 'open'; requestId: string; threadId: string; activate: boolean }
+  /** `bot`: the thread is a bot's home thread; the tab opens in that bot's own partition (`botBrowserPartition`). */
+  | { kind: 'open'; requestId: string; threadId: string; activate: boolean; bot?: true }
   | { kind: 'close'; localTabId: string }
 
 export interface InAppBrowserApi {

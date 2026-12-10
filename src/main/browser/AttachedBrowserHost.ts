@@ -496,7 +496,7 @@ export class AttachedBrowserHost {
         timer = setTimeout(() => { settle(); reject(Object.assign(new Error('The window did not open the tab in time'), { code: 'timeout' })) }, this.options.openTabTimeoutMs ?? 30_000)
         timer.unref?.()
         this.pendingOpens.set(requestId, { sender, threadId, resolve: (uiTabId) => { settle(); resolve(uiTabId) }, reject: (error) => { settle(); reject(error) } })
-        sender.send('browser:tab-command', { kind: 'open', requestId, threadId, activate } satisfies InAppBrowserTabCommand)
+        sender.send('browser:tab-command', { kind: 'open', requestId, threadId, activate, ...(botHomeIn(records, threadId) ? { bot: true as const } : {}) } satisfies InAppBrowserTabCommand)
       }),
       closable: (uiTabId, threadId) => {
         const record = byUiTab(uiTabId)

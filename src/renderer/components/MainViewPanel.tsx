@@ -1,6 +1,7 @@
 import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { useInboxShowsThread } from './automations/inbox/inboxStore'
-import { Suspense, useCallback, useEffect } from 'react'
+import { Suspense, useCallback, useEffect, useState } from 'react'
+import type { BrowserTabRequests } from '../../shared/browser/tabRequests'
 // Each surface is its own chunk, loaded when the panel first draws it and preloaded once the window has painted.
 import { BrowserPanel, ChangesPanel, DocumentPanel, FilesPanel, ProjectTerminalPanel, PullRequestPanel, SideChatsPanel, SubagentSidePanel, mountKeptPanel, useKeptPanel } from '../lib/lazySurfaces'
 // Shared markdown rules, once loaded here with the Documents panel: kept in place so the stylesheet's order holds.
@@ -32,6 +33,31 @@ function useExtensionPanelSummons() {
       useAppStore.setState({ mainView: 'extensionPanel', mainAreaOpen: true })
     })
   }, [])
+}
+
+/**
+ * Before the Browser panel first mounts, the window still tells the service it is on screen and asks for the tabs agents
+ * wait for (a bot's run opens its tab here with no thread on screen): any request, or deleted bot data to erase, mounts
+ * the panel, which then asks itself.
+ */
+function useBrowserWanted(mounted: boolean): boolean {
+  const profileId = useAppStore((s) => s.profileId)
+  const [wanted, setWanted] = useState(false)
+  useEffect(() => {
+    if (mounted || wanted || !window.mousse?.platformRequest) return
+    let disposed = false
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      try {
+        const state = await window.mousse.platformRequest.request<BrowserTabRequests>('browser.tabRequests', { profileId, visible: document.visibilityState === 'visible' })
+        if (!disposed && (state.tabRequests?.length || state.botPurges?.length)) { setWanted(true); return }
+      } catch { /* Asked again on the next poll. */ }
+      if (!disposed) timer = setTimeout(() => void poll(), 1_000)
+    }
+    void poll()
+    return () => { disposed = true; clearTimeout(timer) }
+  }, [mounted, wanted, profileId])
+  return wanted
 }
 
 /** A file link that the Files tab cannot open yet (services/fileLinks holds it) mounts the tab. */
@@ -83,7 +109,9 @@ export function MainViewPanel({ open = true }: { open?: boolean }) {
   const visible = mainAreaOpen && !overlayOpen
   const filesMounted = useKeptPanel('files', (mainView === 'files' && visible) || Boolean(workspace?.openPaths.length))
   const terminalMounted = useKeptPanel('terminal', (mainView === 'terminal' && visible) || terminals.length > 0)
-  const browserMounted = useKeptPanel('browser', (mainView === 'browser' && visible) || browsers.length > 0)
+  const browserKept = useKeptPanel('browser', (mainView === 'browser' && visible) || browsers.length > 0)
+  const browserWanted = useBrowserWanted(browserKept)
+  const browserMounted = useKeptPanel('browser', (mainView === 'browser' && visible) || browsers.length > 0 || browserWanted)
   useHeldFileLinks()
 
   // The extension panel in front: the one last chosen in this thread, else its first.

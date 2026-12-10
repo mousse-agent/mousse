@@ -55,6 +55,11 @@ export interface BotBrowserView extends WatchedBrowserView {
   /** The browser is being set up on this computer (its first use): how far, when known. */
   setup?: { percent?: number }
   /**
+   * The bot works in a browser without a window (no Mousse window is open on its computer): what the owner is told of it.
+   * It is signed out, and its sign-ins stay in the desktop app's browser.
+   */
+  background?: string
+  /**
    * This view may open the browser in a real window ("Open in a window"): it is the desktop app on the computer the
    * browser runs on, and the service there runs on a desktop that can show one.
    */

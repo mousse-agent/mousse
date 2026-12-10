@@ -24,6 +24,7 @@ import type { CdpCommandOptions, CdpTransport } from '../../../browser-worker/cd
 import { BrowserWorkerError, fail, isBrowserWorkerError } from '../../../browser-worker/errors'
 import { prepareActionableTarget, readControlValue, type ActionableTarget } from '../../../browser-worker/action/actionability'
 import { dispatchAction, waitForLoad } from '../../../browser-worker/action/dispatch'
+import { parseBotBrowserPartition } from '../../../shared/browser/botTabs'
 import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, readViewportScroll, type ObservationCandidate, type ViewportScroll } from '../../../browser-worker/observation/collect'
 import { NO_PROGRESS_MESSAGE, RepeatedActionTracker, sameDocumentUrl, unknownEffectCode } from '../../../browser-worker/session/progress'
 import { captureViewportScreenshot } from '../../../browser-worker/observation/screenshot'
@@ -1021,6 +1022,9 @@ export class AttachedPageSession {
       if (this.tabs.get(tab.state.publicId) !== tab) fail('session_closed', 'The tab closed while its upload was checked')
     }
     if (request.sessionId !== this.id) fail('session_closed', 'Action session does not match')
+    // A saved password is typed only in a bot's own tab, run by that bot's home thread: never in a tab of the owner's.
+    if (request.action.type === 'fill' && 'secret' in request.action && parseBotBrowserPartition(tab.guest.botPartition)?.homeThreadId !== this.threadId)
+      fail('policy_denied', 'A saved password is typed only in a bot\'s own browser.')
     if (request.generation !== this.generation) fail('stale_generation', 'Action generation is stale')
     if (request.controlLeaseId !== this.controlLeaseId) fail('human_controlled', 'Control lease was replaced')
     if (this.inFlight) fail('not_actionable', 'Another action is already in flight for this session')

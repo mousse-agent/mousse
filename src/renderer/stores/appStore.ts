@@ -725,7 +725,7 @@ export interface AppState {
   setChatMode: (mode: ChatMode) => void
   activateProfile: (profileId: string) => void
   /** `local`: this computer's tab in a thread of another computer (`BrowserTabState.local`). */
-  addBrowserTab: (ownerThreadId: string | null, options?: { local?: boolean }) => string
+  addBrowserTab: (ownerThreadId: string | null, options?: { local?: boolean; bot?: boolean }) => string
   /** Create a default tab only when none are visible for this thread (incl. pinned). Idempotent. */
   ensureBrowserTab: (ownerThreadId: string | null) => string
   closeBrowserTab: (id: string) => void
@@ -1886,7 +1886,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
         zoomFactor: 1,
         deviceToolbarOpen: false,
         devicePreset: 'responsive',
-        ...(options?.local ? { local: true as const } : {})
+        ...(options?.local ? { local: true as const } : {}),
+        ...(options?.bot && ownerThreadId ? { bot: true as const } : {})
       }],
       browserActiveTabByThread: { ...s.browserActiveTabByThread, [key]: id }
     }))

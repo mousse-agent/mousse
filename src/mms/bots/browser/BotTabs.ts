@@ -1,0 +1,450 @@
+import type { BotBrowserAck, BotBrowserFrameEvent, BotBrowserHold, BotBrowserSent, BotBrowserView } from '../../../shared/bots/personal/browser'
+import type { BotLane } from '../../../shared/bots/personal/definition'
+import { BOT_TURN_WINDOW_MS } from '../../../shared/bots/personal/definition'
+import { BOT_BROWSER_TOOLS } from '../../../shared/bots/personal/manifest'
+import type { BrowserAutomationTool, BrowserToolContext, BrowserToolOutput, BrowserToolResult } from '../../../shared/browser/automation'
+import type { BrowserRuntimePort } from '../../../shared/browser/runtime'
+import type { BrowserSetupStatus } from '../../../shared/browser/setup'
+import { REMOTE_VIEW_CONNECTION_PREFIX } from '../../../shared/browser/threadView'
+import type { WatchedBrowserHoldRequest, WatchedBrowserPageSize, WatchedBrowserTabRequest, WatchedBrowserView } from '../../../shared/browser/watched'
+import type { ExecutionContext, ExecutionPolicySnapshot } from '../../../shared/execution/types'
+import { BrowserAutomationError } from '../../browser/automation/BrowserSessionManager'
+import type { MmsBrowserService } from '../../browser/MmsBrowserService'
+import { ExecutionPolicyService } from '../../execution/ExecutionPolicyService'
+import { snapshotBrowserExecutionBinding } from '../../orchestrator/browser/binding'
+import { browserToolCapability } from '../../orchestrator/browser/tools'
+import type { BotBrowserHost, BotTurnBrowser } from '../activation/dispatcher'
+import { keepToolImages } from '../chat/toolImages'
+
+/**
+ * Each personal bot's browser ("use the browser", docs/bots.md), on the same in-app browser as every thread:
+ *
+ * - While a Mousse window of the profile is on screen (`MmsBrowserService.windowPresent`), a bot's run works in the
+ *   bot's own in-app tabs: tabs of its home thread in its own partition (`botBrowserPartition`), where the sign-ins its
+ *   owner made for it live. Main and the service keep those tabs to that thread, and that thread to those tabs. A run
+ *   with no tab of its own asks the window for one; a second run at the same time (its chat and its work) gets a tab
+ *   of its own, so neither drives or closes the other's. When a run ends, the tab opened for it closes.
+ * - With no window (the app quit, closed to the tray, or a computer with no screen), a run falls back to a browser
+ *   without a window on its home thread (`ThreadBrowsers`): a fresh one each time, signed out, kept nowhere. It is told
+ *   so, and its owner's view says so; signing in for it waits for the desktop app.
+ * - The owner's views (`bots.browser.*`, from this computer's app or from a phone or another computer) are the thread
+ *   browsers' views of the bot's home thread (`ThreadBrowsers`): the in-app tab a view elsewhere watches and uses, or
+ *   the browser without a window. The desktop app here shows the in-app tabs themselves, in its Browser panel.
+ */
+
+/** What a run, and its owner's view, are told of the browser without a window. */
+export const BOT_HEADLESS_NOTE = 'Background browser: not signed in; sign-ins live in the desktop app and aren\'t kept here.'
+/** The answer to signing in for a bot while no window is open. */
+export const BOT_SIGN_IN_NEEDS_APP = 'Open Mousse on this computer to sign in for this bot: its sign-ins live in the desktop app\'s browser.'
+
+/** The browser surface `BotTabs` uses. */
+export type BotTabsBrowser = Pick<MmsBrowserService, 'dispatch' | 'sessions' | 'artifacts' | 'views' | 'windowPresent' | 'botTabs' | 'waitForBotTab' | 'queueBotPurge'>
+
+export interface BotTabsOptions {
+  profileId: string
+  /** The profile's browser composition (created on first use); undefined while it stops. */
+  browser(): BotTabsBrowser | undefined
+  /** The bot's home thread; undefined for an unknown or deleted bot. */
+  homeThread(botId: string): string | undefined
+  /** The bot's home thread even once it is deleted, for erasing its browser data (default `homeThread`). */
+  formerHomeThread?(botId: string): string | undefined
+}
+
+/** The managed browser's setup (`BrowserSetupService`), for the browser without a window. */
+export interface BotBrowserSetup {
+  status(): Promise<BrowserSetupStatus>
+  install(): Promise<unknown>
+}
+
+/** One view that watches a bot's browser, on one connection. */
+export interface BotBrowserViewer {
+  emit(event: BotBrowserFrameEvent): Promise<void>
+  lifetime?: AbortSignal
+}
+
+/** One activation's browser: the in-app tab chosen for it, and the sessions it opened. */
+interface RunBrowser {
+  runId: string
+  /** The bot tab this run drives (`waitForBotTab`), and whether it was opened for it (it closes when the run ends). */
+  uiTabId?: string
+  openedForRun?: boolean
+  /** Tabs main refused this run (another run drives them): it asks for another. */
+  refused: Set<string>
+  /** Its sessions, and the first tab of each (closed with it when the tab was opened for the run). */
+  sessions: Map<string, { headless: boolean; tabId?: string }>
+  ended: boolean
+}
+
+interface BotState {
+  botId: string
+  homeThreadId: string
+  runs: Map<string, RunBrowser>
+  /** Activations that used the browser, oldest first (bounded). */
+  used: string[]
+}
+
+const MAX_USED = 50
+
+/** A connection of the desktop app on this computer, as the thread views name it: it follows the in-app tab too. */
+function viewConnection(connectionId: string | undefined): string | undefined {
+  if (connectionId === undefined || connectionId.startsWith(REMOTE_VIEW_CONNECTION_PREFIX)) return connectionId
+  return `${REMOTE_VIEW_CONNECTION_PREFIX}app:${connectionId}`
+}
+
+function unwrap(result: BrowserToolResult): BrowserToolOutput {
+  if (!result.ok) throw new BrowserAutomationError(result.error)
+  return result.value
+}
+
+export class BotTabs implements BotBrowserHost {
+  private readonly bots = new Map<string, BotState>()
+  private readonly policies = new ExecutionPolicyService()
+  private setup: BotBrowserSetup | undefined
+
+  constructor(private readonly options: BotTabsOptions) {}
+
+  /** The installation's browser setup: the browser without a window is installed on first use. */
+  setSetup(setup: BotBrowserSetup | undefined): void {
+    this.setup = setup
+  }
+
+  /** Kept for the daemon's composition: the thread views say themselves when a hold ends. */
+  setNotice(_notice: ((botId: string, text: string) => void) | undefined): void {}
+
+  // -- the bot's runs
+
+  turn(input: { botId: string; activationId: string; lane: BotLane; homeThreadId: string; runId: string; signal: AbortSignal; filesFolder?: string }): BotTurnBrowser | undefined {
+    if (!this.options.browser()) return undefined
+    const state = this.state(input.botId, input.homeThreadId)
+    const known = state.runs.get(input.activationId)
+    const run: RunBrowser = known && !known.ended && known.runId === input.runId ? known : { runId: input.runId, refused: new Set(), sessions: new Map(), ended: false }
+    state.runs.set(input.activationId, run)
+    const policy = this.policy()
+    const execution: ExecutionContext = {
+      profileId: this.options.profileId,
+      threadId: input.homeThreadId,
+      // Each run its own sessions and tabs: two runs of the bot at once never drive one tab.
+      runId: input.runId,
+      turnId: input.runId,
+      actor: { kind: 'agent', definitionId: `bot:${input.botId}` },
+      policySnapshotId: policy.id,
+      source: 'schedule',
+      cancellationId: input.runId
+    }
+    const binding = snapshotBrowserExecutionBinding({ execution, policy, mode: 'structured', vision: false })
+    const runtime: BrowserRuntimePort = {
+      // The tab is chosen when the run opens its browser (`dispatch`).
+      resolveTarget: () => ({ backend: 'managed-chromium' }),
+      requestAccess: async () => 'already-allowed',
+      readScreenshot: (context, sessionId, artifactId) => this.readScreenshot(state, run, context, sessionId, artifactId, { activationId: input.activationId, filesFolder: input.filesFolder }),
+      dispatch: (context, name, args) => this.dispatch(state, input.activationId, run, input.signal, context, name, args)
+    }
+    return { binding, runtime }
+  }
+
+  /** The activation ended (or waits for its owner): its sessions close, and the tab opened for it. */
+  activationEnded(input: { botId: string; activationId: string; waitingForOwner?: boolean }): void {
+    const state = this.bots.get(input.botId)
+    const run = state?.runs.get(input.activationId)
+    if (!state || !run || run.ended) return
+    // Work that waits for its owner keeps its page for them to check or take over.
+    if (input.waitingForOwner) return
+    run.ended = true
+    state.runs.delete(input.activationId)
+    void this.closeRun(state, run).catch(() => undefined)
+  }
+
+  private async closeRun(state: BotState, run: RunBrowser): Promise<void> {
+    const browser = this.options.browser()
+    if (!browser) return
+    const context = this.runContext(state, run)
+    for (const [sessionId, session] of run.sessions) {
+      // Only the tab opened for this run closes: a tab its owner opened, or another run's, stays.
+      if (!session.headless && run.openedForRun && session.tabId)
+        await browser.sessions.tabs(context, sessionId, { operation: 'close', tabId: session.tabId }).catch(() => undefined)
+      await browser.sessions.close(context, sessionId).catch(() => undefined)
+    }
+    run.sessions.clear()
+  }
+
+  async removeBot(botId: string, purge: boolean): Promise<void> {
+    const state = this.bots.get(botId)
+    const homeThreadId = state?.homeThreadId ?? (this.options.formerHomeThread ?? this.options.homeThread)(botId)
+    if (state) {
+      for (const run of state.runs.values()) {
+        run.ended = true
+        await this.closeRun(state, run).catch(() => undefined)
+      }
+      this.bots.delete(botId)
+    }
+    // Its sign-ins and site data go: the window's main process erases its partition now, or when it next opens.
+    if (purge && homeThreadId) this.options.browser()?.queueBotPurge(homeThreadId)
+  }
+
+  private async dispatch(state: BotState, activationId: string, run: RunBrowser, turnSignal: AbortSignal, original: BrowserToolContext, name: BrowserAutomationTool, args: unknown): Promise<BrowserToolOutput> {
+    if (run.ended || turnSignal.aborted) throw new BrowserAutomationError({ code: 'cancelled', message: 'This run of the bot has ended.' })
+    if (original.execution.threadId !== state.homeThreadId || original.execution.profileId !== this.options.profileId)
+      throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'This browser belongs to another bot.' })
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Browser arguments must be an object' })
+    const params = { ...(args as Record<string, unknown>) }
+    if (name === 'browser_open' && Object.keys(params).some((key) => key !== 'url')) throw new BrowserAutomationError({ code: 'invalid_action', message: 'browser_open takes only a url' })
+    const browser = this.service()
+    const signal = original.signal ? AbortSignal.any([original.signal, turnSignal]) : turnSignal
+    this.markUsed(state, activationId)
+    if (name !== 'browser_open') {
+      const context: BrowserToolContext = { ...original, signal, target: { backend: 'managed-chromium' } }
+      return unwrap(await browser.dispatch(context, name, params))
+    }
+    // Opening: in a bot tab of the window when one is on screen, else in a browser without a window.
+    if (browser.windowPresent() || this.liveRunTab(state, run)) {
+      for (let attempt = 0; ; attempt++) {
+        const uiTabId = await this.tabFor(state, run, signal)
+        const context: BrowserToolContext = { ...original, signal, target: { backend: 'electron-attached', uiTabId } }
+        const result = await browser.dispatch(context, name, params)
+        // Another run of the bot drives this tab already (its other lane): this run gets a tab of its own.
+        if (!result.ok && result.error.code === 'human_controlled' && /another agent execution/.test(result.error.message) && attempt < 2) {
+          run.refused.add(uiTabId)
+          run.uiTabId = undefined
+          continue
+        }
+        const output = unwrap(result)
+        if (output.session) run.sessions.set(output.session.id, { headless: false, ...(output.observation?.tabId ? { tabId: output.observation.tabId } : {}) })
+        return output
+      }
+    }
+    await this.ensureInstalled(signal)
+    const context: BrowserToolContext = { ...original, signal, target: { backend: 'managed-chromium' } }
+    const output = unwrap(await browser.dispatch(context, name, params))
+    if (output.session) run.sessions.set(output.session.id, { headless: true })
+    return output.observation ? { ...output, observation: { ...output.observation, warnings: [...(output.observation.warnings ?? []), BOT_HEADLESS_NOTE] } } : output
+  }
+
+  /** The run's bot tab while it is still registered. */
+  private liveRunTab(state: BotState, run: RunBrowser): string | undefined {
+    const tabs = this.options.browser()?.botTabs(state.homeThreadId) ?? []
+    return run.uiTabId && tabs.includes(run.uiTabId) ? run.uiTabId : undefined
+  }
+
+  /**
+   * The bot tab a run opens its browser in: the one it had, else one no other live run of the bot has, else a new one the
+   * window opens for it (then it closes when the run ends).
+   */
+  private async tabFor(state: BotState, run: RunBrowser, signal: AbortSignal): Promise<string> {
+    const kept = this.liveRunTab(state, run)
+    if (kept) return kept
+    const browser = this.service()
+    const taken = () => new Set([...state.runs.values()].filter((other) => other !== run && !other.ended && other.uiTabId).map((other) => other.uiTabId!))
+    const free = () => browser.botTabs(state.homeThreadId).find((uiTabId) => !taken().has(uiTabId) && !run.refused.has(uiTabId))
+    const existing = free()
+    if (existing) {
+      run.uiTabId = existing
+      run.openedForRun = false
+      return existing
+    }
+    const before = new Set(browser.botTabs(state.homeThreadId))
+    const uiTabId = await browser.waitForBotTab(state.homeThreadId, run.runId, free, signal)
+    run.uiTabId = uiTabId
+    run.openedForRun = !before.has(uiTabId)
+    return uiTabId
+  }
+
+  /** A screenshot the bot took, kept in its files folder for its owner (`keepToolImages`). */
+  private async readScreenshot(state: BotState, run: RunBrowser, context: BrowserToolContext, sessionId: string, artifactId: string, owner: { activationId: string; filesFolder?: string }): Promise<{ data: string; mimeType: 'image/png'; note?: string }> {
+    if (!context.vision) throw new BrowserAutomationError({ code: 'policy_denied', message: 'Screenshots need a model that can see images' })
+    if (!run.sessions.has(sessionId)) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'That screenshot is not from your browser' })
+    const artifact = await this.service().artifacts.read({ profileId: this.options.profileId, threadId: state.homeThreadId, sessionId }, artifactId, Math.min(context.policy.maxArtifactBytes, 16 * 1024 * 1024))
+    if (artifact.ref.mediaType !== 'image/png') throw new BrowserAutomationError({ code: 'invalid_action', message: 'Browser screenshot must be PNG' })
+    const data = Buffer.from(artifact.bytes).toString('base64')
+    const kept = owner.filesFolder ? keepToolImages({ activationId: owner.activationId, filesFolder: owner.filesFolder, source: 'browser-screenshot', images: [{ data }] }) : undefined
+    return { data, mimeType: 'image/png', ...(kept ? { note: kept } : {}) }
+  }
+
+  /** The browser without a window, installed on first use (once for every bot and profile). */
+  private async ensureInstalled(signal: AbortSignal): Promise<void> {
+    const setup = this.setup
+    if (!setup) return
+    let status = await setup.status()
+    if (status.availability === 'ready') return
+    if (status.availability === 'unsupported' || status.availability === 'blocked' || (status.availability === 'setup-required' && !status.canInstall))
+      throw new BrowserAutomationError({ code: 'setup_required', message: `The browser can't run on this computer: ${status.message}` })
+    if (status.availability === 'setup-required') status = (await setup.install() as { status?: BrowserSetupStatus }).status ?? status
+    for (;;) {
+      if (status.availability === 'ready') return
+      const operation = status.operation
+      if (operation && (operation.state === 'failed' || operation.state === 'cancelled'))
+        throw new BrowserAutomationError({ code: 'setup_required', message: `Setting up the browser did not finish: ${operation.error?.message ?? operation.state}. Try again later.` })
+      if (signal.aborted) throw new BrowserAutomationError({ code: 'cancelled', message: 'Setting up the browser goes on; this call ended before it finished.' })
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+      status = await setup.status()
+    }
+  }
+
+  // -- the owner's views: the thread views of the bot's home thread
+
+  async view(botId: string, options: { frame?: boolean; last?: boolean; viewId?: string; connectionId?: string } = {}): Promise<BotBrowserView> {
+    const state = this.stateFor(botId)
+    const connectionId = viewConnection(options.connectionId)
+    return this.botView(state, await this.service().views.view(state.homeThreadId, { ...(options.viewId ? { viewId: options.viewId } : {}), ...(connectionId ? { connectionId } : {}) }))
+  }
+
+  async watch(botId: string, watchId: string, input: { width: number; fps: number; connectionId: string; viewId?: string; page?: WatchedBrowserPageSize } & BotBrowserViewer): Promise<BotBrowserView> {
+    const state = this.stateFor(botId)
+    const emit = input.emit
+    const view = await this.service().views.watch(state.homeThreadId, watchId, {
+      width: input.width,
+      fps: input.fps,
+      connectionId: viewConnection(input.connectionId)!,
+      ...(input.viewId ? { viewId: input.viewId } : {}),
+      ...(input.page ? { page: input.page } : {}),
+      ...(input.lifetime ? { lifetime: input.lifetime } : {}),
+      emit: ({ threadId: _threadId, ...update }) => emit({ botId, ...update })
+    })
+    return this.botView(state, view)
+  }
+
+  unwatch(botId: string, watchId: string, connectionId: string): void {
+    const state = this.bots.get(botId) ?? this.maybeState(botId)
+    if (state) this.options.browser()?.views.unwatch(state.homeThreadId, watchId, viewConnection(connectionId)!)
+  }
+
+  async hold(botId: string, viewId: string, request: WatchedBrowserHoldRequest, connectionId = 'local'): Promise<{ browser: BotBrowserView; hold?: BotBrowserHold }> {
+    const state = this.stateFor(botId)
+    const { browser, hold } = await this.service().views.hold(state.homeThreadId, viewId, request, viewConnection(connectionId)!)
+    return { browser: this.botView(state, browser), ...(hold ? { hold } : {}) }
+  }
+
+  async endHoldsOf(botId: string, connectionId: string): Promise<void> {
+    const state = this.maybeState(botId)
+    if (state) await this.options.browser()?.views.endHoldsOf(viewConnection(connectionId)!, [state.homeThreadId])
+  }
+
+  async send(botId: string, viewId: string, holdId: string, inputs: BotBrowserSent[], connectionId = 'local'): Promise<{ acks: BotBrowserAck[]; lastSeq: number }> {
+    const state = this.stateFor(botId)
+    return this.service().views.send(state.homeThreadId, viewId, holdId, inputs, viewConnection(connectionId)!)
+  }
+
+  async chooseFiles(botId: string, viewId: string, holdId: string, paths: string[], connectionId = 'local', release?: () => unknown): Promise<{ token: string; count: number }> {
+    const state = this.stateFor(botId)
+    return this.service().views.chooseFiles(state.homeThreadId, viewId, holdId, paths, viewConnection(connectionId)!, release)
+  }
+
+  /** The browser as a window of its own is gone: the bot's tabs are the desktop app's own. */
+  async window(_botId: string, _viewId: string, _holdId: string, _op: 'open' | 'close', _display: unknown, _connectionId = 'local'): Promise<BotBrowserView> {
+    throw new BrowserAutomationError({ code: 'unsupported', message: 'The bot\'s browser opens in the Mousse window\'s Browser panel now.' })
+  }
+
+  /** An older app's Take over and input: it is asked to update. */
+  async control(_botId: string, _control: 'owner' | 'bot', _connectionId = 'local'): Promise<BotBrowserView> {
+    throw new BrowserAutomationError({ code: 'unsupported', message: 'Update Mousse to take over the bot\'s browser.' })
+  }
+
+  async input(_botId: string, _input: unknown, _connectionId = 'local'): Promise<BotBrowserView> {
+    throw new BrowserAutomationError({ code: 'unsupported', message: 'Update Mousse to use the bot\'s browser.' })
+  }
+
+  /**
+   * The owner opens the bot's browser to sign in for it: the window opens a bot tab (in its own partition, where the
+   * sign-in is kept), and a view elsewhere takes it. With no window on screen there is nowhere a sign-in is kept: refused.
+   */
+  async open(botId: string, url?: string, view: { viewId?: string; platform?: 'mac' | 'other'; connectionId?: string } = {}): Promise<{ browser: BotBrowserView; hold?: BotBrowserHold }> {
+    const state = this.stateFor(botId)
+    const browser = this.service()
+    if (!browser.windowPresent()) throw new BrowserAutomationError({ code: 'setup_required', message: BOT_SIGN_IN_NEEDS_APP })
+    // The sign-in page loads once the owner has the tab: a view elsewhere navigates from its hold.
+    void url
+    await browser.waitForBotTab(state.homeThreadId, `owner-${botId}`, () => browser.botTabs(state.homeThreadId)[0])
+    if (!view.viewId) return { browser: await this.view(botId, { ...(view.connectionId ? { connectionId: view.connectionId } : {}) }) }
+    return this.hold(botId, view.viewId, { op: 'take', ...(view.platform ? { platform: view.platform } : {}) }, view.connectionId)
+  }
+
+  /** The owner's tabs in a view elsewhere: show one, or close one (a new tab opens from the desktop app). */
+  async tab(botId: string, viewId: string, request: WatchedBrowserTabRequest, connectionId = 'local'): Promise<{ browser: BotBrowserView; hold?: BotBrowserHold }> {
+    const state = this.stateFor(botId)
+    const answer = await this.service().views.tab(state.homeThreadId, viewId, request, viewConnection(connectionId)!)
+    return { browser: this.botView(state, answer.browser), ...(answer.hold ? { hold: answer.hold } : {}) }
+  }
+
+  /** The bot's runs let go of their browsers. */
+  async close(botId: string): Promise<BotBrowserView> {
+    const state = this.stateFor(botId)
+    for (const run of state.runs.values()) await this.closeRun(state, run).catch(() => undefined)
+    return this.view(botId)
+  }
+
+  async dispose(): Promise<void> {
+    this.bots.clear()
+  }
+
+  // -- scopes and records
+
+  private botView(state: BotState, view: WatchedBrowserView): BotBrowserView {
+    const headless = view.open && [...state.runs.values()].some((run) => [...run.sessions.values()].some((session) => session.headless))
+    const activationId = [...state.runs.keys()].pop() ?? state.used[state.used.length - 1]
+    return {
+      ...view,
+      activations: [...state.used],
+      ...(activationId ? { activationId } : {}),
+      ...(headless ? { background: BOT_HEADLESS_NOTE } : {})
+    }
+  }
+
+  private runContext(state: BotState, run: RunBrowser): BrowserToolContext {
+    const policy = this.policy()
+    return {
+      execution: {
+        profileId: this.options.profileId,
+        threadId: state.homeThreadId,
+        runId: run.runId,
+        turnId: run.runId,
+        actor: { kind: 'agent', definitionId: `bot:${state.botId}` },
+        policySnapshotId: policy.id,
+        source: 'schedule',
+        cancellationId: run.runId
+      },
+      policy,
+      signal: AbortSignal.timeout(10_000)
+    }
+  }
+
+  private policy(): ExecutionPolicySnapshot {
+    return this.policies.snapshot(this.options.profileId, {
+      allowedTools: [...BOT_BROWSER_TOOLS],
+      allowedCapabilities: [...new Set(BOT_BROWSER_TOOLS.map(browserToolCapability))],
+      allowedEffects: ['read', 'external'],
+      maxToolCalls: 500,
+      maxElapsedMs: BOT_TURN_WINDOW_MS,
+      maxArtifactBytes: 16 * 1024 * 1024
+    })
+  }
+
+  private markUsed(state: BotState, activationId: string): void {
+    if (state.used.includes(activationId)) return
+    state.used.push(activationId)
+    if (state.used.length > MAX_USED) state.used.splice(0, state.used.length - MAX_USED)
+  }
+
+  private state(botId: string, homeThreadId: string): BotState {
+    const known = this.bots.get(botId)
+    if (known && known.homeThreadId === homeThreadId) return known
+    const state: BotState = { botId, homeThreadId, runs: new Map(), used: [] }
+    this.bots.set(botId, state)
+    return state
+  }
+
+  private maybeState(botId: string): BotState | undefined {
+    const home = this.options.homeThread(botId)
+    return home ? this.state(botId, home) : undefined
+  }
+
+  private stateFor(botId: string): BotState {
+    const state = this.maybeState(botId)
+    if (!state) throw new BrowserAutomationError({ code: 'session_closed', message: 'This bot has no browser.' })
+    return state
+  }
+
+  private service(): BotTabsBrowser {
+    const browser = this.options.browser()
+    if (!browser) throw new BrowserAutomationError({ code: 'session_closed', message: 'The browser is not available while Mousse stops.' })
+    return browser
+  }
+}

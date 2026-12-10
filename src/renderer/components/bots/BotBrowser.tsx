@@ -85,5 +85,5 @@ export function BotBrowserPane({ bot, view, fullScreen }: { bot: BotSummary; vie
       <p>{view.stopped ? 'The browser stopped.' : `${bot.name}'s browser is closed.`}</p>
       <button type="button" disabled={busy || Boolean(blocked)} title={blocked} onClick={() => open(/^https?:\/\//i.test(typed) ? typed : undefined)}>Open it</button>
     </>}
-    line={(holding) => holding === 'closed' ? `Only ${bot.name} uses this browser. Open it to sign in to a site for it.` : undefined} />
+    line={(holding) => view.background ?? (holding === 'closed' ? `Only ${bot.name} uses this browser. Open it to sign in to a site for it.` : undefined)} />
 }
