@@ -6,7 +6,7 @@ import { attachmentFileName } from '../../shared/bots/personal/attachments'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../shared/bots/personal/methods'
 import { MAX_HANDED_FILE_NAME_CHARS } from '../../shared/handedFiles'
 import { openReadChecked, type BotFileRefusal, type BotFileUnusable } from '../bots/files/BotFileAccess'
-import { keepToolFiles, toolFilesRoom, MAX_FILES_PER_MESSAGE, type KeptImage } from '../bots/chat/toolImages'
+import { keepToolFiles, toolFileWaiting, toolFilesRoom, MAX_FILES_PER_MESSAGE, type KeptImage } from '../bots/chat/toolImages'
 import { pathOf, refusalText, scopeOf } from '../run/mcp/appTools/botFiles'
 import { wantedFiles, type HandedFilesAnswer } from './attach'
 
@@ -111,7 +111,7 @@ export async function attachBotFiles(args: Record<string, unknown>, bot: BotAuth
   // Its real path is what every copy is checked against, so the folder is made first if this is its first file.
   await mkdir(folder, { recursive: true, mode: 0o700 }).catch(() => undefined)
   const ownFolder = await realpath(folder).catch(() => folder)
-  const ready: Array<{ asked: string; file: KeptImage; size: number; copied: boolean }> = []
+  const ready: Array<{ asked: string; file: KeptImage; size: number; copied: boolean; source: string }> = []
   const taken = new Set<string>()
   const full = `Your next message already holds ${MAX_FILES_PER_MESSAGE} files.`
   for (const file of wanted) {
@@ -123,12 +123,13 @@ export async function attachBotFiles(args: Record<string, unknown>, bot: BotAuth
     if ('unusable' in opened) { refuse(unusableReason(opened.unusable)); continue }
     if ('ok' in opened) { refuse(refusalText(TOOL, given.path, 'read', opened as BotFileRefusal)); continue }
     try {
-      if (taken.has(opened.real)) { refuse('That file is already attached.'); continue }
+      // Named twice in this call, or by an earlier call of this activation: it shows once either way.
+      if (taken.has(opened.real) || toolFileWaiting(bot.activationId, opened.real)) { refuse('That file is already attached.'); continue }
       if (opened.size > MAX_BOT_HANDED_FILE_BYTES) { refuse(`That file is larger than ${MAX_BOT_HANDED_FILE_BYTES / 1024 / 1024} MB. Tell your owner where it is in words.`); continue }
       const own = inside(ownFolder, opened.real)
       const path = own ? opened.real : await copyInto(opened.handle, opened.size, ownFolder, ['sent', day(now)], attachmentFileName(basename(opened.real)))
       taken.add(opened.real)
-      ready.push({ asked: file.path, file: { name: (file.name ?? basename(path)).slice(0, MAX_HANDED_FILE_NAME_CHARS), path }, size: opened.size, copied: !own })
+      ready.push({ asked: file.path, file: { name: (file.name ?? basename(path)).slice(0, MAX_HANDED_FILE_NAME_CHARS), path }, size: opened.size, copied: !own, source: opened.real })
     } catch (error) {
       refuse(error instanceof OutsideFilesFolder
         ? 'Your files folder\'s sent folder leads outside it, so nothing was copied there.'
@@ -138,7 +139,7 @@ export async function attachBotFiles(args: Record<string, unknown>, bot: BotAuth
     }
   }
   // Room is decided again as the files are kept: pictures a tool handed the turn while these were copied count too.
-  const kept = keepToolFiles(bot.activationId, ready.map((entry) => entry.file))
+  const kept = keepToolFiles(bot.activationId, ready.map((entry) => ({ ...entry.file, ...(entry.copied ? { source: entry.source } : {}) })))
   for (const [index, entry] of ready.entries()) {
     if (index < kept.length) { answer.attached.push({ id: entry.file.path, name: entry.file.name, size: entry.size }); continue }
     answer.refused.push({ path: entry.asked, reason: full })

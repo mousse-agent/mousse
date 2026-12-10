@@ -25,7 +25,7 @@ import { plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../sh
 import { cardFileName, plainCards, type BotCard, type BotChatCard, type BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
-import { takeToolImages } from './toolImages'
+import { takeToolFiles } from './toolImages'
 import { takeReplyCards } from './replyCards'
 import { MAX_WATCHER_COMMAND_CHARS, readSilentReply, WAKE_LINE_PREFIX, wakeEndWords, wakeEventLabel, watcherHow, WATCHER_TAIL_CHARS } from '../../../shared/bots/personal/wakes'
 import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TITLE } from '../../../shared/bots/personal/memory'
@@ -148,7 +148,7 @@ export interface PostInput {
   cards?: BotCard[]
   /**
    * A bot's message that asks its owner while its work waits (its question's bubble, a held action's card): it takes the
-   * pictures the activation's tools handed it since its last message (`takeToolImages`), as a dispatch's message does, so
+   * pictures the activation's tools handed it since its last message (`takeToolFiles`), as a dispatch's message does, so
    * the owner sees a screenshot before they answer, not under the work's later report.
    */
   toolImages?: true
@@ -209,6 +209,17 @@ function galleryFiles(cards: readonly BotCard[], files: ReadonlyArray<{ path: st
     }
   }
   return added
+}
+
+/** `files` without a later file of a path already listed: the first keeps its place and name. */
+function onePerPath<T extends { path: string }>(files: readonly T[]): T[] {
+  const seen = new Set<string>()
+  return files.filter((file) => {
+    if (!file.path) return true
+    if (seen.has(file.path)) return false
+    seen.add(file.path)
+    return true
+  })
 }
 
 /** The longest part of a written answer a question's bubble shows. */
@@ -317,14 +328,20 @@ export class BotChatProjection {
     // A message of a dispatch (its thread is named) shows what that activation's tools handed it: pictures, and cards. One
     // that asks its owner while the work waits takes its pictures too, so they show before the owner answers.
     const work = input.workMedia
-    const images = input.threadId || input.toolImages ? takeToolImages(input.activationId) : []
-    if (work) images.push(...takeToolImages(work.activationId))
+    const own = input.threadId || input.toolImages ? takeToolFiles(input.activationId) : []
+    // A reply that relays work and hands files itself (`files_attach`) chose what its owner gets: the files the work
+    // handed are left out, as the reply read the work's report and named the ones that still matter. The work's pictures
+    // still show. A reply that hands none shows the work's files.
+    const relayChose = own.some((file) => file.kind === 'file')
+    const fromWork = work ? takeToolFiles(work.activationId).filter((file) => !relayChose || file.kind === 'picture') : []
+    const images = [...own, ...fromWork].map(({ name, path }) => ({ name, path }))
     const workApplets = work && parts ? replyApplets(work.result, work.threadId, () => parts.published(work.threadId))?.applets : undefined
     const cards = [
       ...(input.cards ?? []), ...(input.threadId ? takeReplyCards(input.activationId) : []),
       ...(work ? takeReplyCards(work.activationId) : []), ...(question?.spec.card ? [question.spec.card] : [])
     ]
-    const kept = [...files, ...images]
+    // Each file shows once, however many `files_attach` calls named it.
+    const kept = onePerPath([...files, ...images])
     // The journal names delivered applets and cards so the chat pack, search and Forget see them.
     const words = made?.journal ?? input.text
     const workAppletNames = (workApplets ?? []).map(({ reference }) => `[Applet: ${reference.title}]`).join('\n')

@@ -25,8 +25,10 @@ export interface KeptImage {
 }
 
 /** What waits for an activation's next message: a tool's pictures and the files the bot handed over, in order. */
-type Waiting = KeptImage & { kind: 'picture' | 'file' }
-const waiting = new Map<string, Waiting[]>()
+export type Waiting = KeptImage & { kind: 'picture' | 'file' }
+/** A handed file as it waits: `source` is the file it was copied from, when it is a copy (`sent/<date>/`). */
+type Held = Waiting & { source?: string }
+const waiting = new Map<string, Held[]>()
 
 /** Room left on `activationId`'s next message: for pictures (at most `MAX_IMAGES_PER_MESSAGE`) and for anything. */
 function roomOf(activationId: string): { pictures: number; any: number } {
@@ -35,7 +37,7 @@ function roomOf(activationId: string): { pictures: number; any: number } {
   return { pictures: Math.min(any, Math.max(0, MAX_IMAGES_PER_MESSAGE - held.filter((entry) => entry.kind === 'picture').length)), any }
 }
 
-function hold(activationId: string, entries: readonly Waiting[]): void {
+function hold(activationId: string, entries: readonly Held[]): void {
   if (!entries.length) return
   const held = waiting.get(activationId) ?? []
   waiting.delete(activationId)
@@ -110,6 +112,14 @@ export function takeToolImages(activationId: string | undefined): KeptImage[] {
   return kept.map(({ name, path }) => ({ name, path }))
 }
 
+/** What waits for `activationId`'s next message, now taken by it: each with whether a tool handed it or the bot did. */
+export function takeToolFiles(activationId: string | undefined): Waiting[] {
+  if (!activationId) return []
+  const kept = waiting.get(activationId) ?? []
+  waiting.delete(activationId)
+  return kept.map(({ name, path, kind }) => ({ name, path, kind }))
+}
+
 /** Forgets every waiting picture (tests). */
 export function resetToolImages(): void {
   waiting.clear()
@@ -120,6 +130,14 @@ export function resetToolImages(): void {
  * most a chat message holds (`MAX_BOT_CHAT_ATTACHMENTS`).
  */
 export const MAX_FILES_PER_MESSAGE = MAX_BOT_CHAT_ATTACHMENTS
+
+/**
+ * Whether `path` already waits for `activationId`'s next message (an earlier `files_attach` of the activation, a picture),
+ * as itself or as the file a waiting copy was made from.
+ */
+export function toolFileWaiting(activationId: string, path: string): boolean {
+  return (waiting.get(activationId) ?? []).some((entry) => entry.path === path || entry.source === path)
+}
 
 /** How many more files `activationId`'s next message can carry now (a check before copying; `keepToolFiles` decides). */
 export function toolFilesRoom(activationId: string): number {
@@ -132,7 +150,7 @@ export function toolFilesRoom(activationId: string): number {
  * again now, after the copies, so pictures a tool handed the turn meanwhile count: returns the files kept, in order, and
  * never more than the message holds.
  */
-export function keepToolFiles(activationId: string, files: readonly KeptImage[]): KeptImage[] {
+export function keepToolFiles(activationId: string, files: ReadonlyArray<KeptImage & { source?: string }>): KeptImage[] {
   const kept = files.slice(0, roomOf(activationId).any)
   hold(activationId, kept.map((file) => ({ ...file, kind: 'file' as const })))
   return kept
