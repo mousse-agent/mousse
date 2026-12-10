@@ -454,7 +454,6 @@ export class BrowserSessionManager {
    */
   private async stagedUpload(context: BrowserToolContext, entry: StoredSession, action: Extract<BrowserAction, { type: 'upload' }>): Promise<BrowserAction> {
     if (action.resolvedArtifacts) throw new BrowserAutomationError({ code: 'artifact_denied', message: 'An upload names its files; their copies are made by Mousse' })
-    if (entry.record.backend !== 'managed-chromium') throw new BrowserAutomationError({ code: 'unsupported', message: 'This browser tab cannot take file uploads. Uploads work in the managed browser.' })
     const stage = this.options.stageUpload
     if (!context.uploads || !stage) throw new BrowserAutomationError({ code: 'artifact_denied', message: 'No files can be uploaded from this conversation: it has no folder to take them from.' })
     const maxBytes = Math.min(MAX_BROWSER_UPLOAD_BYTES, Number.isSafeInteger(context.policy.maxArtifactBytes) && context.policy.maxArtifactBytes > 0 ? context.policy.maxArtifactBytes : MAX_BROWSER_UPLOAD_BYTES)

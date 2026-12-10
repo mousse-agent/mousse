@@ -204,7 +204,8 @@ export function validateAttachedBrowserWorkerRequest(value: unknown): BrowserWor
     case 'act': {
       if (!isObject(p)) throw new Error('invalid parameters for act')
       const { turn, ...action } = p
-      params = { ...(validateBrowserActionRequest(action) as unknown as Record<string, unknown>), ...turnOf({ turn }) }
+      // An upload's staged copies, which the window checks again before the page reads them (`AttachedUploadPort`).
+      params = { ...(validateBrowserActionRequest(action, { files: true }) as unknown as Record<string, unknown>), ...turnOf({ turn }) }
       break
     }
     case 'human.act':

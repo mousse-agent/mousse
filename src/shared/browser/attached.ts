@@ -50,7 +50,7 @@ export interface AttachedActionCapabilities {
   readonly hover: boolean
   readonly coordinateTargeting: boolean
   readonly boundedPointerDrag: boolean
-  readonly artifactUpload: false
+  readonly artifactUpload: boolean
   readonly quarantinedDownloads: false
 }
 
@@ -127,7 +127,7 @@ export const ATTACHED_CAPABILITY_DEFAULT: AttachedCapabilityReport = {
       hover: true,
       coordinateTargeting: true,
       boundedPointerDrag: true,
-      artifactUpload: false,
+      artifactUpload: true,
       quarantinedDownloads: false
     },
     preservesLivePage: true,
@@ -135,7 +135,7 @@ export const ATTACHED_CAPABILITY_DEFAULT: AttachedCapabilityReport = {
     headlessContinuityOnGuiClose: false
   },
   unsupportedMethods: ATTACHED_UNSUPPORTED_METHODS,
-  message: 'Electron-attached backend drives the in-app tabs of the thread and the tabs kept in every thread. OOPIF auto-attach, upload, and downloads are unsupported.'
+  message: 'Electron-attached backend drives the in-app tabs of the thread and the tabs kept in every thread. It uploads only copies Mousse staged after its file check. OOPIF auto-attach and downloads are unsupported.'
 }
 
 export type AttachedBindingFailureCode = Extract<

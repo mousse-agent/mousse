@@ -1,11 +1,15 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
 import { BrowserBroker } from '../src/mms/browser/BrowserBroker'
+import { BrowserBackendRouter, type BrowserBackendPort } from '../src/mms/browser/BrowserBackendRouter'
+import { validateAttachedBrowserWorkerRequest } from '../src/mms/protocol/connectionCommandValidate'
+import { ATTACHED_CAPABILITY_DEFAULT } from '../src/shared/browser/attached'
+import type { BrowserResolvedArtifact, BrowserWorkerRequest } from '../src/shared/browser/types'
 import { createBrowserAutomation } from '../src/mms/browser/automation'
 import { createAllowHttpPolicy } from '../src/mms/browser/defaultPorts'
 import { browserUploadsFolder } from '../src/mms/browser/uploads'
@@ -71,6 +75,58 @@ describe('who may name a file to upload', () => {
     expect(await refusal(() => source.open(join(outside, 'secret.txt')))).toMatchObject({ code: 'artifact_denied' })
     // A bot without folders uploads nothing.
     expect(botUploadSource({ workspace: null } as unknown as BotAuthority)).toBeUndefined()
+  })
+})
+
+describe('uploading into an in-app tab', () => {
+  it('stages a copy of an allowed file for the in-app tab, as for the managed browser, and passes the window only that copy', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mousse-attached-upload-'))
+    const profileId = randomUUID()
+    const profileRoot = join(root, 'profile')
+    const artifactRoot = join(profileRoot, 'browser', 'worker-artifacts')
+    const project = join(root, 'project')
+    for (const folder of [profileRoot, artifactRoot, project]) mkdirSync(folder, { recursive: true })
+    writeFileSync(join(project, 'cv.txt'), 'my cv')
+    const artifacts = new BrowserArtifactService({ profileId, profileRoot, workerArtifactRoot: artifactRoot })
+    const sent: BrowserWorkerRequest[] = []
+    const session = { id: 'session_attached', profileId, threadId: 'thread-upload', runId: 'run-upload', backend: 'electron-attached', persistent: false, browserVersion: 'fixture', generation: 1, lifecycle: 'agent-controlled', controlLeaseId: 'lease_1', createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z' }
+    const attached = { call: vi.fn<BrowserBackendPort['call']>(async (request) => {
+      sent.push(request)
+      const result = request.method === 'act'
+        ? { requestId: (request.params as { requestId: string }).requestId, outcome: 'success', dispatched: true, artifactIds: [] }
+        : request.method === 'session.open' ? { session, capabilities: ATTACHED_CAPABILITY_DEFAULT } : {}
+      return { version: 1, id: request.id, ok: true, result }
+    }) }
+    const managed = { call: vi.fn<BrowserBackendPort['call']>() }
+    const automation = createBrowserAutomation({
+      profileId, profileRoot, broker: new BrowserBackendRouter({ profileId, managed, attached }),
+      stageUpload: (scope, file, maxBytes) => artifacts.stageUpload(scope, file, maxBytes)
+    })
+    const context: BrowserToolContext = {
+      execution: { profileId, threadId: 'thread-upload', runId: 'run-upload', turnId: 'turn-upload', actor: { kind: 'main' }, policySnapshotId: 'policy', source: 'gui', cancellationId: 'cancel-upload' },
+      policy: { id: 'policy', profileId, version: 1, allowedTools: ['browser_open', 'browser_act'], allowedCapabilities: ['browser.session', 'browser.observe', 'browser.action'],
+        allowedEffects: ['read', 'write', 'external'], approvalEffects: [], maxToolCalls: 100, maxElapsedMs: 600_000, maxArtifactBytes: 10_000_000 },
+      vision: false, target: { backend: 'electron-attached', uiTabId: 'human_tab' }, uploads: projectUploadSource(project)
+    }
+    try {
+      const opened = await automation.tools.invoke('browser_open', {}, context)
+      expect(opened.ok, JSON.stringify(!opened.ok && opened.error)).toBe(true)
+      const result = await automation.tools.invoke('browser_act', {
+        sessionId: session.id, tabId: 'tab_1', generation: 1, observationId: 'obs_1', controlLeaseId: 'lease_1',
+        action: { type: 'upload', target: { kind: 'ref', ref: 'el_1' }, files: [join(project, 'cv.txt')] }
+      }, context)
+      expect(result.ok, JSON.stringify(!result.ok && result.error)).toBe(true)
+      const act = sent.find((request) => request.method === 'act')!
+      // The window takes the staged copies the daemon sends (it checks them again itself), and no others.
+      const checked = validateAttachedBrowserWorkerRequest(act)
+      const [copy] = (checked.params.action as { resolvedArtifacts: BrowserResolvedArtifact[] }).resolvedArtifacts
+      expect(copy!.path.startsWith(browserUploadsFolder(artifactRoot, profileId, session.id))).toBe(true)
+      expect(readFileSync(copy!.path, 'utf8')).toBe('my cv')
+      expect(managed.call).not.toHaveBeenCalled()
+    } finally {
+      await automation.sessions.closeAll()
+      await artifacts.dispose()
+    }
   })
 })
 

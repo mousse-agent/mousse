@@ -15,7 +15,7 @@ import { optionalString, requiredId } from '../../../browser-worker/util'
 import { browserNavigationUrl } from '../../../shared/browser/validation'
 import type { DebuggerTransportOptions } from './debuggerTransport'
 import { TrustedGuestRegistry, type TrustedGuestRecord } from './registry'
-import { AttachedPageSession, ConflictBreaker, type AttachedTabsPort } from './session'
+import { AttachedPageSession, ConflictBreaker, type AttachedTabsPort, type AttachedUploadPort } from './session'
 import { TabActivity, type ActivityClock } from './tabActivity'
 
 export interface AttachedBackendConfig {
@@ -23,6 +23,8 @@ export interface AttachedBackendConfig {
   readonly policy: BrowserPolicyPort
   readonly journal: BrowserJournalPort
   readonly artifacts?: BrowserArtifactPort
+  /** Checks an upload's staged copies; without it uploads are refused. */
+  readonly uploads?: AttachedUploadPort
   readonly browserVersion?: string
   readonly defaultTimeoutMs?: number
   readonly interceptCommand?: DebuggerTransportOptions['interceptCommand']
@@ -105,7 +107,8 @@ export class ElectronAttachedBrowserBackend {
       version: this.config.browserVersion,
       capabilities: {
         ...ATTACHED_CAPABILITY_DEFAULT.capabilities,
-        screenshots: Boolean(this.config.artifacts)
+        screenshots: Boolean(this.config.artifacts),
+        actions: { ...ATTACHED_CAPABILITY_DEFAULT.capabilities.actions, artifactUpload: Boolean(this.config.uploads) }
       },
       message: this.config.artifacts
         ? ATTACHED_CAPABILITY_DEFAULT.message
@@ -325,6 +328,7 @@ export class ElectronAttachedBrowserBackend {
       runId,
       journal: this.config.journal,
       artifacts: this.config.artifacts,
+      uploads: this.config.uploads,
       browserVersion: this.config.browserVersion,
       interceptCommand: this.config.interceptCommand,
       onControlStateChange: (state) => this.emitControl(state),

@@ -859,6 +859,11 @@ describe('hidden Electron live webview fixture', () => {
       screenshot?: boolean
       guestAliveAfterClose?: boolean
       unsupportedCode?: string
+      uploadedFile?: string
+      outsideUploadCode?: string | null
+      escapeUploadCode?: string | null
+      linkUploadCode?: string | null
+      fileAfterRefusals?: string
       staleActCode?: string | null
       staleAfterHumanCode?: string | null
     }
@@ -873,6 +878,12 @@ describe('hidden Electron live webview fixture', () => {
     expect(evidence.screenshot).toBe(true)
     expect(evidence.guestAliveAfterClose).toBe(true)
     expect(evidence.unsupportedCode).toBe('unsupported')
+    expect(evidence.uploadedFile).toBe('cv.txt:5')
+    expect(evidence.outsideUploadCode).toBe('artifact_denied')
+    expect(evidence.escapeUploadCode).toBe('artifact_denied')
+    // A link in the uploads folder that leads out of it (no links without rights on Windows).
+    expect(evidence.linkUploadCode).toEqual(process.platform === 'win32' ? expect.stringMatching(/artifact_denied|no-link/) : 'artifact_denied')
+    expect(evidence.fileAfterRefusals).toBe('cv.txt')
     expect(evidence.staleActCode).toBeTruthy()
     expect(evidence.staleAfterHumanCode).toBeTruthy()
   }, 120_000)

@@ -59,9 +59,9 @@ describe('model-visible browser tool contract', () => {
     for (const part of ['action', 'expected'] as const)
       for (const [name, field] of Object.entries(fields(act.parameters)[part].properties))
         if (name !== 'type') expect(compact[part].properties[name]?.description, `${part}.${name}`).toBe(field.description)
-    // A backend without uploads lists neither the type nor its field.
+    // The in-app browser takes uploads too, so it lists the field.
     const attached = getBrowserToolDefinitions({ vision: false, backend: 'electron-attached' }).find((tool) => tool.name === 'browser_act')!
-    expect(JSON.stringify(attached.parameters)).not.toContain('"files"')
+    expect(JSON.stringify(attached.parameters)).toContain('"files"')
   })
 
   it('refuses a missing, wrong or extra action field by name', () => {
