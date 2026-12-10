@@ -59,6 +59,17 @@
       "expiresAt": "2026-12-10T14:40:01.072Z"
     },
     {
+      "task": "feat-bot-browser-partition",
+      "session": "animatrix-k-05f598",
+      "machine": "animatrix-k",
+      "branch": "feat-bot-browser-partition",
+      "paths": [
+        "src/shared/browser"
+      ],
+      "claimedAt": "2026-12-10T12:54:39.848Z",
+      "expiresAt": "2026-12-10T14:54:39.848Z"
+    },
+    {
       "task": "feat-browser-active-tab-s3",
       "session": "animatrix-k-b2550c",
       "machine": "animatrix-k",
