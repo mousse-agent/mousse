@@ -338,6 +338,12 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     expect(await active('run_1/turn_1')).toBe('local_a')
     // The agent's next turn works in the tab the person shows.
     expect(await active('run_1/turn_2')).toBe('local_b')
+    // A tab another thread had, moved to this one, can be its front tab too.
+    const moved = await w.tab('local_moved', 'thread_2')
+    w.host.setTabOwner(w.owner as never, 'local_moved', 'thread_host')
+    await w.host.selectTab(w.owner as never, 'local_moved', 'thread_host')
+    expect(await active('run_1/turn_3')).toBe('local_moved')
+    expect(moved.uiTabId).toBeTruthy()
     await w.host.shutdown()
   })
 

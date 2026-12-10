@@ -221,13 +221,15 @@ export class AttachedBrowserHost {
     const host = this.windows.get(sender.id), record = host?.records.get(identifier(localTabId))
     if (!host || !record || !record.artifactRoot || host.stopping || record.stopping || !sameBinding(this.connection.binding(sender.id), record.binding)) invalid('Browser tab is unavailable')
     identifier(threadId)
-    if (record.threadId && record.threadId !== threadId) invalid('Browser tab belongs to another thread')
+    // A tab the window moved to this thread is its own, whichever thread an agent last drove it for.
+    if (record.ownerThreadId !== threadId && record.threadId && record.threadId !== threadId) invalid('Browser tab belongs to another thread')
     if (record.selectingThread) invalid('Browser tab selection is already in progress')
     record.selectingThread = threadId
     const operation = (async () => {
       await this.connection.request(sender, 'browser.attachments.select', { uiTabId: record.uiTabId, threadId })
       if (host.stopping || record.stopping || host.records.get(localTabId) !== record || !sameBinding(this.connection.binding(sender.id), record.binding)) invalid('Browser binding changed during selection')
-      host.registry.assignThread(record.uiTabId, threadId)
+      if (record.threadId && record.threadId !== threadId) host.registry.reassignThread(record.uiTabId, threadId)
+      else host.registry.assignThread(record.uiTabId, threadId)
       record.threadId = threadId
       host.front.set(threadId, record.uiTabId)
     })()
