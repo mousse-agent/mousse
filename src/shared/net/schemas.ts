@@ -802,3 +802,9 @@ const bodyValidators = Object.fromEntries(
 export function validateEventBody(type: string, value: unknown): boolean {
   return Object.hasOwn(bodyValidators, type) && bodyValidators[type as KnownEventType](value)
 }
+
+/** Compiles every check now, so a service that is about to take messages does not pay for it on the first one. */
+export function compileProtocolValidators(): void {
+  for (const validate of [validateStreamDescriptor, validateEnvelope, validateWireMessage, ...Object.values(documents), ...Object.values(bodyValidators)])
+    validate({})
+}
