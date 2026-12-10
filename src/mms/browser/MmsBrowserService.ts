@@ -167,7 +167,8 @@ export class MmsBrowserService {
       profileRoot: options.profileRoot,
       broker: this.router,
       ...(options.signInSecrets ? { signInSecrets: options.signInSecrets } : {}),
-      botHomeThread: (threadId) => this.isBotHome(threadId),
+      // Only a thread the profile names a bot's home: never one a window's tab alone says is.
+      botHomeThread: (threadId) => this.options.isBotHomeThread?.(threadId) === true,
       decorateObservation: (context, observation) => this.artifacts.decorateObservation(context, observation),
       stageUpload: (scope, file, maxBytes) => this.artifacts.stageUpload(scope, file, maxBytes),
       dropUploads: (scope) => this.artifacts.dropUploads(scope)

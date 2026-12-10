@@ -117,6 +117,11 @@ export class BotTabs implements BotBrowserHost {
     if (!this.options.browser()) return undefined
     const state = this.state(input.botId, input.homeThreadId)
     const known = state.runs.get(input.activationId)
+    // The same activation on a new run: the old run's sessions and its own tab go first.
+    if (known && !known.ended && known.runId !== input.runId) {
+      known.ended = true
+      void this.closeRun(state, known).catch(() => undefined)
+    }
     const run: RunBrowser = known && !known.ended && known.runId === input.runId ? known : { runId: input.runId, refused: new Set(), sessions: new Map(), ended: false }
     state.runs.set(input.activationId, run)
     const policy = this.policy()
@@ -196,9 +201,18 @@ export class BotTabs implements BotBrowserHost {
       return unwrap(await browser.dispatch(context, name, params))
     }
     // Opening: in a bot tab of the window when one is on screen, else in a browser without a window.
-    if (browser.windowPresent() || this.liveRunTab(state, run)) {
+    let inApp = browser.windowPresent() || this.liveRunTab(state, run) !== undefined
+    while (inApp) {
       for (let attempt = 0; ; attempt++) {
-        const uiTabId = await this.tabFor(state, run, signal)
+        let uiTabId: string
+        try {
+          uiTabId = await this.tabFor(state, run, signal)
+        } catch (error) {
+          // A window on screen that never opened the tab (it closed meanwhile): the run goes on without a window.
+          if (!(error instanceof BrowserAutomationError && error.code === 'setup_required')) throw error
+          inApp = false
+          break
+        }
         const context: BrowserToolContext = { ...original, signal, target: { backend: 'electron-attached', uiTabId } }
         const result = await browser.dispatch(context, name, params)
         // Another run of the bot drives this tab already (its other lane): this run gets a tab of its own.
@@ -242,7 +256,12 @@ export class BotTabs implements BotBrowserHost {
       return existing
     }
     const before = new Set(browser.botTabs(state.homeThreadId))
-    const uiTabId = await browser.waitForBotTab(state.homeThreadId, run.runId, free, signal)
+    // Claimed the moment it is picked: another run waiting at the same time never takes it too.
+    const uiTabId = await browser.waitForBotTab(state.homeThreadId, run.runId, () => {
+      const found = free()
+      if (found) run.uiTabId = found
+      return found
+    }, signal)
     run.uiTabId = uiTabId
     run.openedForRun = !before.has(uiTabId)
     return uiTabId

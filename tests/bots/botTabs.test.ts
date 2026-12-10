@@ -4,6 +4,7 @@
  * close only theirs, deleting the bot erases its sign-ins, and the owner's views elsewhere are the home thread's views.
  */
 import { describe, expect, it, vi } from 'vitest'
+import { BrowserAutomationError } from '../../src/mms/browser/automation/BrowserSessionManager'
 import { BOT_HEADLESS_NOTE, BOT_SIGN_IN_NEEDS_APP, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
 import type { BrowserAutomationTool, BrowserToolContext, BrowserToolResult } from '../../src/shared/browser/automation'
 
@@ -11,7 +12,7 @@ const PROFILE = '22222222-2222-4222-8222-222222222222'
 const HOME = '33333333-3333-4333-8333-333333333333'
 const BOT = 'bot_1'
 
-function fixture(options: { window?: boolean; tabs?: string[]; refuse?: string[] } = {}) {
+function fixture(options: { window?: boolean; tabs?: string[]; refuse?: string[]; windowOpens?: 'at-once' | 'by-hand' | 'never' } = {}) {
   const tabs = [...(options.tabs ?? [])]
   let window = options.window ?? true
   let serial = 0
@@ -35,9 +36,14 @@ function fixture(options: { window?: boolean; tabs?: string[]; refuse?: string[]
     botTabs: (home: string) => (home === HOME ? [...tabs] : []),
     waitForBotTab: vi.fn(async (_home: string, key: string, pick: () => string | undefined) => {
       requested.push(key)
-      // The window opens a bot tab for the request.
-      tabs.push(`tab_new_${tabs.length + 1}`)
-      return pick()!
+      if (options.windowOpens === 'never') throw new BrowserAutomationError({ code: 'setup_required', message: 'The in-app browser did not connect in time.' })
+      // The window opens a bot tab for the request: at once, or when the test says.
+      if (options.windowOpens !== 'by-hand') tabs.push(`tab_new_${tabs.length + 1}`)
+      for (;;) {
+        const found = pick()
+        if (found) return found
+        await new Promise((resolve) => setTimeout(resolve, 1))
+      }
     }),
     queueBotPurge: (home: string) => { purged.push(home) },
     dispatch: vi.fn(async (context: BrowserToolContext, name: BrowserAutomationTool): Promise<BrowserToolResult> => {
@@ -63,7 +69,7 @@ function fixture(options: { window?: boolean; tabs?: string[]; refuse?: string[]
     const context: BrowserToolContext = { execution: turn.binding.execution, policy: turn.binding.policy }
     return { open: (url = 'https://example.com') => turn.runtime.dispatch(context, 'browser_open', { url }) }
   }
-  return { bots, browser, views, run, opened, closedTabs, closedSessions, requested, purged, setWindow: (on: boolean) => { window = on }, deleteBot: () => { deleted = true } }
+  return { bots, browser, views, run, opened, openTab: (uiTabId: string) => { tabs.push(uiTabId) }, closedTabs, closedSessions, requested, purged, setWindow: (on: boolean) => { window = on }, deleteBot: () => { deleted = true } }
 }
 
 describe('a bot run while a Mousse window is on screen', () => {
@@ -103,6 +109,31 @@ describe('two runs of one bot at once (its chat and its work)', () => {
     expect(f.closedTabs).toHaveLength(1)
   })
 
+  it('two runs waiting for a tab at once each take a different one, and each closes only its own', async () => {
+    const f = fixture({ window: true, tabs: [], windowOpens: 'by-hand' })
+    const chat = f.run('act_chat', 'run_chat').open()
+    const work = f.run('act_work', 'run_work').open()
+    await vi.waitFor(() => expect(f.requested).toEqual(['run_chat', 'run_work']))
+    f.openTab('tab_a')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    f.openTab('tab_b')
+    await Promise.all([chat, work])
+    const byRun = Object.fromEntries(f.opened.map((open) => [open.runId, open.target]))
+    expect(new Set([byRun.run_chat, byRun.run_work].map((target) => (target as { uiTabId: string }).uiTabId))).toEqual(new Set(['tab_a', 'tab_b']))
+    f.bots.activationEnded({ botId: BOT, activationId: 'act_work' })
+    await vi.waitFor(() => expect(f.closedTabs).toHaveLength(1))
+    expect(f.closedTabs[0]!.runId).toBe('run_work')
+    await vi.waitFor(() => expect(f.closedSessions.map((closed) => closed.runId)).toEqual(['run_work']))
+  })
+
+  it('the same activation on a new run closes what its old run opened', async () => {
+    const f = fixture({ window: true, tabs: [] })
+    await f.run('act_1', 'run_old').open()
+    await f.run('act_1', 'run_new').open()
+    await vi.waitFor(() => expect(f.closedSessions).toEqual([{ sessionId: 'session_1', runId: 'run_old' }]))
+    expect(f.closedTabs).toEqual([{ sessionId: 'session_1', tabId: 'public_1', runId: 'run_old' }])
+  })
+
   it('gets a fresh tab when the window says another run already drives the one it chose', async () => {
     const f = fixture({ window: true, tabs: ['tab_busy'], refuse: ['tab_busy'] })
     await f.run('act_1', 'run_1').open()
@@ -128,6 +159,13 @@ describe('a bot run with no Mousse window open', () => {
     expect(output.observation?.warnings).toContain(BOT_HEADLESS_NOTE)
     // The owner's view says so too.
     expect((await f.bots.view(BOT)).background).toBe(BOT_HEADLESS_NOTE)
+  })
+
+  it('a window on screen that never opens the tab: the run goes on in the browser without a window', async () => {
+    const f = fixture({ window: true, tabs: [], windowOpens: 'never' })
+    const output = await f.run('act_1', 'run_1').open()
+    expect(f.opened).toEqual([{ target: { backend: 'managed-chromium' }, runId: 'run_1' }])
+    expect(output.observation?.warnings).toContain(BOT_HEADLESS_NOTE)
   })
 
   it('refuses signing in for the bot, and says to open Mousse', async () => {
