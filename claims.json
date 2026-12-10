@@ -31,6 +31,25 @@
       "expiresAt": "2026-12-10T10:52:53.188Z"
     },
     {
+      "task": "bot-browser-secret-sign-in",
+      "session": "animatrix-k-603bc2",
+      "machine": "animatrix-k",
+      "branch": "bot-browser-secret-sign-in",
+      "paths": [
+        "src/shared/secretServices.ts",
+        "src/mms/secrets",
+        "src/shared/browser/validation.ts",
+        "src/mms/browser/automation/BrowserSessionManager.ts",
+        "src/mms/run/mcp/appTools",
+        "src/browser-worker/action/dispatch.ts",
+        "src/renderer/components/secrets/SecretRequestCard.tsx",
+        "src/shared/bots/personal/catalogue.ts",
+        "src/shared/browser/navigation.ts"
+      ],
+      "claimedAt": "2026-12-10T09:00:30.589Z",
+      "expiresAt": "2026-12-10T11:00:30.589Z"
+    },
+    {
       "task": "bot-browser-select-dropdown",
       "session": "animatrix-k-d5867e",
       "machine": "animatrix-k",
