@@ -752,19 +752,29 @@ ajv.addFormat('base64url', (value: string) => {
     return false
   }
 })
-export const validateStreamDescriptor: ValidateFunction<StreamDescriptor> =
-  ajv.compile<StreamDescriptor>(streamDescriptorSchema as AnySchema)
-export const validateEnvelope: ValidateFunction<Envelope> = ajv.compile<Envelope>(
-  envelopeSchema as AnySchema
-)
-export const validateWireMessage: ValidateFunction<WireMessage> = ajv.compile<WireMessage>(
-  wireMessageSchema as AnySchema
-)
+/**
+ * Compiles on first call: compiling every schema took about a third of a second each time this module loaded.
+ * The returned function validates the same way and carries the compiled validator's `errors` after each call.
+ */
+const lazyCompilers: (() => void)[] = []
+function lazyValidator<T>(schema: Schema): ValidateFunction<T> {
+  let compiled: ValidateFunction<T> | undefined
+  const compile = (): ValidateFunction<T> => (compiled ??= ajv.compile<T>(schema as AnySchema))
+  lazyCompilers.push(compile)
+  const validate = ((data: unknown, context?: Parameters<ValidateFunction<T>>[1]) => {
+    const check = compile()
+    const valid = check(data, context)
+    validate.errors = check.errors
+    return valid
+  }) as ValidateFunction<T>
+  validate.errors = null
+  return validate
+}
+export const validateStreamDescriptor = lazyValidator<StreamDescriptor>(streamDescriptorSchema)
+export const validateEnvelope = lazyValidator<Envelope>(envelopeSchema)
+export const validateWireMessage = lazyValidator<WireMessage>(wireMessageSchema)
 const documents = Object.fromEntries(
-  Object.entries(signedDocumentSchemas).map(([kind, schema]) => [
-    kind,
-    ajv.compile(schema as AnySchema)
-  ])
+  Object.entries(signedDocumentSchemas).map(([kind, schema]) => [kind, lazyValidator(schema)])
 ) as Record<SignedDocumentKind, ValidateFunction>
 export function validateSignedDocument(kind: SignedDocumentKind, value: unknown): boolean {
   return documents[kind](value)
@@ -789,9 +799,15 @@ export const protocolRegistry = {
 } as const
 
 const bodyValidators = Object.fromEntries(
-  Object.entries(eventBodySchemas).map(([type, schema]) => [type, ajv.compile(schema as AnySchema)])
+  Object.entries(eventBodySchemas).map(([type, schema]) => [type, lazyValidator(schema)])
 ) as Record<KnownEventType, ValidateFunction>
 /** Validate opened private content against its known type; unknown types are not executable. */
 export function validateEventBody(type: string, value: unknown): boolean {
   return Object.hasOwn(bodyValidators, type) && bodyValidators[type as KnownEventType](value)
+}
+
+/** Compiles every check now, so a service that is about to take messages does not pay for it on the first one. Returns how many. */
+export function compileProtocolValidators(): number {
+  for (const compile of lazyCompilers) compile()
+  return lazyCompilers.length
 }

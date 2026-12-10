@@ -189,6 +189,7 @@ import { NodeStreamAuthority } from './sync/nodeAuthority'
 import { SyncSupervisor } from './sync/supervisor'
 import { DurableRpcDispatcher } from './sync/rpcDispatcher'
 import { canonicalJson, encodeMessage, parseProtocolJson } from './sync/codec'
+import { compileProtocolValidators } from '../../shared/net/schemas'
 import {
   EnrollmentService,
   EnrollmentGateway,
@@ -1106,6 +1107,8 @@ export class NetService {
   }
   async start(): Promise<void> {
     if (!existsSync(join(this.options.profileDir, 'net', 'net.db'))) return
+    // The protocol checks compile on first use; compile them before messages arrive.
+    compileProtocolValidators()
     await this.bootstrap()
       .start()
       .catch(() => {})
