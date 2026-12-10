@@ -13,6 +13,18 @@
       "expiresAt": "2026-12-10T02:08:15.907Z"
     },
     {
+      "task": "read-aloud-worker-threads",
+      "session": "animatrix-k-57dd4c",
+      "machine": "animatrix-k",
+      "branch": "read-aloud-worker-threads",
+      "paths": [
+        "src/renderer/readAloud/localTtsWorker.ts",
+        "src/renderer/readAloud/localEngine.ts"
+      ],
+      "claimedAt": "2026-12-10T18:51:22.343Z",
+      "expiresAt": "2026-12-10T20:51:22.343Z"
+    },
+    {
       "task": "refactor-remove-old-bot-browser-stack",
       "session": "animatrix-k-d36218",
       "machine": "animatrix-k",
