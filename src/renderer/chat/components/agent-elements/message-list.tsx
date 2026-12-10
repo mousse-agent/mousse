@@ -2293,7 +2293,7 @@ export const MessageList = memo(function MessageList({
 
   // `showQuote` from a reply's quote (a sent message's quote pill, the composer's reply): this thread's transcript
   // finds the message quoted (`quote-jump.ts`), loading a long thread's earlier pages while it is not among the loaded
-  // ones, lands its turn, brings the quoted words (else the message) into view and makes the message blink twice.
+  // ones, lands its turn, brings the quoted words (else the message) into view and makes them (else the message) blink twice.
   const quoteRequest = useChatNavigationStore((state) => state.quote);
   const loadEarlier = turnActionsForEdit?.loadEarlier;
   // The quote request pages of earlier messages are loading for; a page that came in looks again (`quotePass`).

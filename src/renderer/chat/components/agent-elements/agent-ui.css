@@ -1056,7 +1056,8 @@ html[data-theme="high-contrast"] .permission-request-btn-primary {
 }
 
 /* The message a reply's quote took the reader to (quote-jump.ts): it blinks twice, stays lit about a second and fades,
-   as in a bot chat (bots.css), while the quoted words in it are lit. With motion off it is lit, still, for that time. */
+   as in a bot chat (bots.css). A quote of selected words blinks those words instead (the two highlights below, stepped
+   by quote-jump.ts), never the message too. With motion off it is lit, still, for that time. */
 .an-message-list .is-quote-shown {
   border-radius: var(--ui-control-radius);
   animation: chat-quote-shown calc(1.9s * var(--ui-motion-scale, 1)) ease-out;
@@ -1090,6 +1091,11 @@ html[data-theme="high-contrast"] .permission-request-btn-primary {
 
 ::highlight(mousse-quote) {
   background-color: rgba(var(--accent-rgb), 0.28);
+  color: inherit;
+}
+
+::highlight(mousse-quote-soft) {
+  background-color: rgba(var(--accent-rgb), 0.1);
   color: inherit;
 }
 
