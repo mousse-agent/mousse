@@ -20,6 +20,7 @@ import { botHomeThreadOfGuest, drainBotPartitionPurges, markBotSession, purgeBot
 import { prepareBrowserGuestSession } from '../src/main/browser/browserGuestPreload'
 import { MmsBrowserService } from '../src/mms/browser/MmsBrowserService'
 import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
+import { BotStore } from '../src/mms/bots/store/BotStore'
 
 const PROFILE = '22222222-2222-4222-8222-222222222222'
 const HOME = '33333333-3333-4333-8333-333333333333'
@@ -224,6 +225,21 @@ describe('the daemon keeps a bot\'s tab bound to its home thread', () => {
   })
 })
 
+describe('the profile knows a bot\'s home thread', () => {
+  it('names a thread a bot\'s home once set, and no other', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'mousse-bot-home-'))
+    roots.push(home)
+    const store = new BotStore({ profileHome: home })
+    try {
+      store.ensureRegistry('bot_a')
+      expect(store.isHomeThread(HOME)).toBe(false)
+      store.setHomeThread('bot_a', HOME)
+      expect(store.isHomeThread(HOME)).toBe(true)
+      expect(store.isHomeThread(OTHER)).toBe(false)
+    } finally { store.close() }
+  })
+})
+
 describe('purging a deleted bot\'s browser data', () => {
   it('clears the session now and removes its folder at the next start; refuses any other partition', async () => {
     const userData = await mkdtemp(join(tmpdir(), 'mousse-bot-purge-'))
@@ -235,9 +251,10 @@ describe('purging a deleted bot\'s browser data', () => {
     const cleared: string[] = []
     const deps = { userDataPath: userData, fromPartition: (partition: string) => ({
       clearStorageData: async () => { cleared.push(`storage:${partition}`) }, clearCache: async () => { cleared.push(`cache:${partition}`) } }) }
-    await expect(purgeBotBrowserPartition(deps as never, `persist:mousse-profile-${PROFILE}`)).rejects.toThrow('Not a bot')
-    await expect(purgeBotBrowserPartition(deps as never, `persist:mousse-profile-${PROFILE}-bot-${HOME}/../..`)).rejects.toThrow('Not a bot')
-    await purgeBotBrowserPartition(deps as never, BOT_PARTITION)
+    await expect(purgeBotBrowserPartition(deps as never, PROFILE, `persist:mousse-profile-${PROFILE}`)).rejects.toThrow('Not a bot')
+    await expect(purgeBotBrowserPartition(deps as never, PROFILE, `persist:mousse-profile-${PROFILE}-bot-${HOME}/../..`)).rejects.toThrow('Not a bot')
+    await expect(purgeBotBrowserPartition(deps as never, OTHER, BOT_PARTITION)).rejects.toThrow('Not a bot')
+    await purgeBotBrowserPartition(deps as never, PROFILE, BOT_PARTITION)
     expect(cleared).toEqual([`storage:${BOT_PARTITION}`, `cache:${BOT_PARTITION}`])
     expect(existsSync(dir)).toBe(true)
     expect(await drainBotPartitionPurges(userData)).toEqual([BOT_PARTITION])

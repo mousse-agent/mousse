@@ -568,6 +568,10 @@ export class MmsProfileServices {
   readonly botMarks: BotMarksStore
   /** Bots' schedules: automations whose Who is the bot, in the shared scheduled-job store. */
   readonly botSchedules: BotScheduleBook
+  /** A bot's home thread (a deleted bot's too): its runs use only that bot's own browser tabs. */
+  isBotHomeThread(threadId: string): boolean {
+    try { return this.botStore?.isHomeThread(threadId) ?? false } catch { return false }
+  }
   private readonly botStore: BotStore | null
   /** The daily purge of deleted bots past their 30 days, also while the schedulers are off. */
   private botSweepTimer: ReturnType<typeof setInterval> | null = null

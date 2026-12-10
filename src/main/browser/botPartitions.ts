@@ -1,7 +1,7 @@
 import { readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import type { Session, WebContents } from 'electron'
-import { parseBotBrowserPartition } from '../../shared/browser/botTabs'
+import { botPartitionHomeThread, parseBotBrowserPartition } from '../../shared/browser/botTabs'
 
 /**
  * Which Electron sessions are bots' own (`persist:mousse-profile-<profile>-bot-<home thread>`). Main fills it when
@@ -54,10 +54,11 @@ async function writeQueue(userDataPath: string, partitions: readonly string[]): 
 /**
  * A deleted bot's browser data goes: its cookies, storage and cache are cleared now, and its partition folder is
  * queued for removal at the next start, before any page can open in it (a live session keeps files open). Refuses
- * anything that is not a bot partition, so a profile's own session is never wiped by mistake.
+ * anything that is not a bot partition of `profileId`, so a profile's own session is never wiped by mistake. The
+ * caller closes the bot's tabs first: a page still open could write new cookies until the folder goes.
  */
-export async function purgeBotBrowserPartition(deps: BotPartitionPurgeDeps, partition: string): Promise<void> {
-  if (!botPartitionDirectory(deps.userDataPath, partition)) throw new Error('Not a bot browser partition')
+export async function purgeBotBrowserPartition(deps: BotPartitionPurgeDeps, profileId: string, partition: string): Promise<void> {
+  if (!botPartitionHomeThread(profileId, partition) || !botPartitionDirectory(deps.userDataPath, partition)) throw new Error('Not a bot browser partition')
   // Queued first: if the app quits mid-clear, the next start still removes it.
   await writeQueue(deps.userDataPath, [...await readQueue(deps.userDataPath), partition])
   const target = deps.fromPartition(partition)
