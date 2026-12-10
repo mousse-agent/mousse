@@ -73,7 +73,10 @@ export function SecretRequestCard({ request, inline, botName, onSave, onUseSaved
       </div>
       <div className="composer-question-modal-body">
         <p className="composer-question-prompt" id={reasonId}>{request.reason}</p>
-        {request.binding && <p className="composer-question-reason">
+        {request.binding?.signIn && <p className="composer-question-reason">
+          Your password for signing in at {request.binding.host}. {botName ?? 'The bot'} can't see it: Mousse types it only into a password field on {request.binding.host}, in the bot's own browser.
+        </p>}
+        {request.binding && !request.binding.signIn && <p className="composer-question-reason">
           For {request.binding.service ?? request.binding.host}, read only. {botName ?? 'The bot'} can't see it or send it anywhere else.
           {!request.binding.service && <> Mousse can't tell what this service's reads do.</>}
         </p>}

@@ -67,6 +67,10 @@ export class SecretBindings {
       const service = Object.hasOwn(SECRET_SERVICES, entry.service) ? SECRET_SERVICES[entry.service] : undefined
       return service ? { ...structuredClone(service), serviceId: entry.service } : UNAVAILABLE_BINDING
     }
+    if (typeof entry.signIn === 'string') {
+      if (Object.keys(entry).length !== 1) return UNAVAILABLE_BINDING
+      try { return resolveSecretBinding({ signIn: entry.signIn }) } catch { return UNAVAILABLE_BINDING }
+    }
     // Custom bindings have one fixed header and no model-selected paths or extra headers.
     if (typeof entry.origin !== 'string' || entry.header !== 'Authorization' || entry.format !== 'Bearer {}' ||
         Object.keys(entry).some(key => !['origin', 'header', 'format'].includes(key))) return UNAVAILABLE_BINDING
@@ -80,7 +84,7 @@ export class SecretBindings {
     ensurePrivateDirectory(directory)
     ensurePrivateDirectory(this.guards)
     atomicWriteJsonSync(join(this.guards, name), true, {mode: 0o600})
-    const entry = binding.serviceId ? {service: binding.serviceId} : {origin: binding.origin, header: binding.header, format: binding.format}
+    const entry = binding.signIn ? {signIn: binding.origin} : binding.serviceId ? {service: binding.serviceId} : {origin: binding.origin, header: binding.header, format: binding.format}
     atomicWriteJsonSync(this.path, {...entries, [name]: entry}, {mode: 0o600})
     this.signature = undefined
   }

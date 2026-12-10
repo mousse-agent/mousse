@@ -1752,7 +1752,7 @@ describe('a reply as it is written', () => {
     expect(stopped()).toBeNull()
   })
 
-  describe('a chat turn that handed the request to work', () => {
+  describe('a chat turn beside work the owner asked for', () => {
     const lagging = { id: 'act_w1', title: 'Find why the PC is lagging', status: 'running' as const, startedAt: AT, forOwner: true as const }
     const bubbles = () => [...transcript().querySelectorAll<HTMLElement>('article.bot-turn')]
     const typing = () => transcript().querySelector('[role="status"][aria-label="Inbox helper is typing"]')
@@ -1778,14 +1778,37 @@ describe('a reply as it is written', () => {
       expect(working()).not.toBeNull()
     })
 
+    // The owner's next message while earlier work runs: a new turn answers it beside the work. The work's bubble, with
+    // what it does now, stays the one sign of work; the new turn's reply shows once written.
     it.each([
       ['an earlier turn of the owner’s', { from: 'act_c0' }],
-      ['a service that does not say which turn started it', {}]
-    ])('still types beside work that %s started: that is another request', async (_what, from) => {
+      ['a turn the service does not name', {}]
+    ])('a new turn beside work that %s started shows no typing of its own: the work’s bubble, with its line, is the one sign', async (_what, from) => {
       await openWriting({ ...writer, work: [{ ...lagging, ...from }] })
-      expect(typing()).not.toBeNull()
-      expect(working()).not.toBeNull()
+      await act(async () => fake.emit.activity('inbox', null, 'act_w1', 'Plenty of room; restore the original spacing.'))
+      expect(typing()).toBeNull()
+      expect(bubbles()).toHaveLength(1)
+      expect(bubbles()[0]!.querySelector('[role="status"]')?.getAttribute('aria-label')).toBe('Inbox helper: Plenty of room; restore the original spacing.')
+      // The new turn's own status does not bring a second bubble back.
+      await act(async () => fake.emit.activity('inbox', null, 'act_c1', 'Taking the PDM line out'))
+      expect(bubbles()).toHaveLength(1)
+      // Its reply's words show once written, above the work's bubble.
+      await write('I’m taking the PDM mic interface out of both PDFs.\n\n')
       expect(bubbles()).toHaveLength(2)
+      expect(bubbles()[0]!.textContent).toContain('I’m taking the PDM mic interface out')
+      expect(typing()).toBeNull()
+    })
+
+    it('types again once the work’s bubble is gone', async () => {
+      await openWriting({ ...writer, work: [{ ...lagging, from: 'act_c0' }] })
+      expect(typing()).toBeNull()
+      // Its report posted and the work left the list: the turn still running shows its own typing.
+      await act(async () => fake.emit.message('inbox', message(2, { kind: 'run_report', activationId: 'act_w1', text: 'Nothing wrong with the PC.' })))
+      fake.bots = [writer]
+      await act(async () => { await useBotsStore.getState().refresh() })
+      await settle()
+      expect(typing()).not.toBeNull()
+      expect(bubbles()).toHaveLength(1)
     })
   })
 })
@@ -4713,6 +4736,19 @@ it.each([
   expect(card.textContent).toContain('Kai never sees it.')
   expect(card.textContent).not.toContain('The agent')
   expect(calls).toContain('secrets.requests.list')
+})
+
+it('says on a sign-in password card that it is for one site and typed only there', async () => {
+  installPreload(fake, { platformRequest: { request: async (method: string) => {
+    if (method === 'secrets.requests.list') return { requests: [{ requestId: 'sign-in', threadId: 'home-key', label: 'Example password', reason: 'Sign in to Example', name: 'EXAMPLE_PASSWORD', binding: { host: 'accounts.example.com', readOnly: true, signIn: true }, savedExists: false }] }
+    return {}
+  } } })
+  await open(summary('inbox', { name: 'Kai', homeThreadId: 'home-key' }))
+  await settle()
+  const card = host.querySelector('.bot-secret-requests .secret-request-card')!
+  expect(card.textContent).toContain("Your password for signing in at accounts.example.com. Kai can't see it: Mousse types it only into a password field on accounts.example.com")
+  expect(card.textContent).not.toContain(', read only.')
+  expect(card.textContent).toContain('Kai never sees it.')
 })
 
 it.each([

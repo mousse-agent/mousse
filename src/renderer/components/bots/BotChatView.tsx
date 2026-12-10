@@ -1314,9 +1314,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     setFileOpened((count) => count + 1)
     showSide('files')
   }, fileFailed), [fileFailed, showSide])
-  const browserRun = browser?.activationId ?? browser?.activations.at(-1)
-  const browserWork = browserRun && !unreachable && (legacy ? working || bot.needsOwner
-    : turn === browserRun || bot.work?.some((item) => item.id === browserRun && (item.status === 'running' || item.waitsFor === 'answer')))
+  // The preview shows while the bot's browser is open, as a thread's does: work that opens a page for the owner and
+  // ends leaves the browser open for them, and the preview with it, until it closes or they dismiss it.
+  const browserShown = Boolean(browser?.open) && !unreachable
   const composerArea = useRef<HTMLDivElement>(null)
   // A bot of another computer: whether this chat is allowed for bots here ("Allow for this chat"), as this computer says.
   const chatGrant = useChatGrant(bot.id, remote, !unreachable)
@@ -1558,10 +1558,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // The live bubbles of work the owner asked for, and what each says now.
   const work = useWorkBubbles(shown, ownerWork)
   const workLines = useWorkLines(work.bubbles)
-  // The turn handed the owner's request to work whose bubble shows: that bubble is the one sign the request is being
-  // worked on, so the turn shows no typing of its own beside it, only its reply's words once it writes them.
-  const handedOff = Boolean(turn) && work.bubbles.some(({ item }) => item.from === turn)
-  const liveShown = (writing || (working && !handedOff) || offline) && (!posted || quietDone === posted)
+  // While a work bubble shows, it is the chat's one sign that the bot is working, whichever turn started that work: a
+  // chat turn running beside it (the one that handed the request over, or a later one for the owner's next message)
+  // shows no typing of its own, only its reply's words once it writes them.
+  const workShows = work.bubbles.length > 0
+  const liveShown = (writing || (working && !workShows) || offline) && (!posted || quietDone === posted)
   // A growing bubble keeps the end in view while the reader is there, up to its own start (`followTo`): from there they
   // read on themselves, and Go to latest takes them to the end.
   const followEnd = useCallback((article: HTMLElement | null) => {
@@ -1750,7 +1751,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {/* A bot of another computer is resumed from here only with Full bot access there. */}
         {bot.state === 'paused' && <p className="bot-paused-line" role="status">{(pauseLine ?? (bot.stateText.startsWith('Paused') ? bot.stateText : 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}
       </div>
-        {browser?.open && browserWork && <BotBrowserPreview key={bot.id} bot={bot} anchor={composerArea} />}
+        {browserShown && <BotBrowserPreview key={bot.id} bot={bot} anchor={composerArea} />}
       </div>
       <div className="chat-input-area bot-input-area" data-applet-composer ref={composerArea}>
         {(unseen || away) && <button type="button" className="bot-jump" onClick={toEnd}><ArrowDown size={14} aria-hidden />{unseen ? 'New message' : 'Go to latest'}</button>}

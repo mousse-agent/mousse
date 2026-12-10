@@ -230,7 +230,7 @@ export function browserNoteForAgent(note: BrowserPageNote, reader: BrowserNoteRe
   switch (note.kind) {
     case 'sign-in-form':
       return reader === 'bot'
-        ? 'This page shows a sign-in form. You have no sign-in of your own: ask your owner to sign in here (they can take over your browser), then carry on.'
+        ? 'This page shows a sign-in form. You have no sign-in of your own: ask your owner to sign in here (they can take over your browser), then carry on. If your owner asked you to sign in here yourself, fill its password field with a password they saved for this site (browser_act fill with secret; secret_request for: {signIn} asks for one).'
         : 'This page shows a sign-in form. Fill it if you have what it needs (a test account or details the person gave you for this site); if you don\'t, ask the person.'
     case 'cookie-banner':
       return 'This page shows a cookie banner. You may dismiss it (choose what the person would want, or close it) and use the page.'

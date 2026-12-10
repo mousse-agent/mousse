@@ -256,7 +256,7 @@ describe('the bot browser preview', () => {
     expect(button('Show browser preview')).toBeUndefined()
   })
 
-  it('dismisses to a chip, reopens, and removes both when work ends', async () => {
+  it('dismisses to a chip, reopens, and removes both when the browser closes', async () => {
     await open()
     await click(button('Dismiss browser preview'))
     expect(button("Expand Noobesh's browser")).toBeUndefined()
@@ -267,15 +267,31 @@ describe('the bot browser preview', () => {
     await click(button('Show browser preview'))
     expect(button('Dismiss browser preview')).toBeDefined()
     await click(button('Dismiss browser preview'))
+    // The work ended, the browser stays open: the dismissal holds.
     await act(async () => useBotsStore.setState({ bots: [noobesh] }))
-    expect(button('Show browser preview')).toBeUndefined()
-    expect(button("Expand Noobesh's browser")).toBeUndefined()
+    expect(button('Show browser preview')?.textContent).toBe('Browser')
     browser = { ...browser, open: false }
     await act(async () => { await useBotBrowserStore.getState().load(noobesh.id, false) })
-    await act(async () => useBotsStore.setState({ bots: [{ ...noobesh, chat: { activationId: 'act1' } }] }))
+    expect(button('Show browser preview')).toBeUndefined()
+    expect(button("Expand Noobesh's browser")).toBeUndefined()
+    // Opened again, it shows by itself.
     browser = { ...browser, open: true }
     await act(async () => { await useBotBrowserStore.getState().load(noobesh.id, false) })
     expect(button('Dismiss browser preview')).toBeDefined()
+  })
+
+  it('shows the page that work left open after the work ended', async () => {
+    // Work opened a page for the owner and ended before the chat was opened: nothing runs now, and the browser stays
+    // open for the owner to watch.
+    browser = { ...browser, activations: ['work1'], activationId: 'work1' }
+    fake.bots = [noobesh]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot(noobesh.id))
+    await act(async () => {})
+    expect(host.querySelector('.browser-preview figcaption')?.textContent).toContain('Statements')
+    expect(button("Expand Noobesh's browser")).toBeDefined()
+    expect(status()?.getAttribute('aria-label')).toBe('Live')
   })
 
   it('shows nothing when the bot never used the browser', async () => {
