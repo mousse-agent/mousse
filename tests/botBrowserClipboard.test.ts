@@ -23,7 +23,7 @@ import type { BrowserObservation } from '../src/shared/browser/types'
 import type { BotBrowserInput } from '../src/shared/bots/personal/browser'
 import type { ThreadBrowserFrameEvent } from '../src/shared/browser/threadView'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
-import { threadView } from './fixtures/browser/threadView'
+import { showsPage, threadView } from './fixtures/browser/threadView'
 
 const chrome = await ensureManagedChrome()
 const profileId = '44444444-4444-4444-8444-444444444444'
@@ -70,9 +70,11 @@ async function fixture() {
     return `${observation.title} ${observation.elements.map((element) => `${element.name ?? ''} ${element.text ?? ''}`).join(' ')}`
   }
   const events: ThreadBrowserFrameEvent[] = []
-  const { hold } = await views.open(`${site.origin}/clipboard-lab.html`, { viewId: VIEW, platform: mac ? 'mac' : 'other' })
-  await views.watch('w1', { width: 960, fps: 30, connectionId: 'c1', viewId: VIEW, emit: async (event) => { events.push(event) } })
-  await expect.poll(() => events.filter((event) => event.frame).length, { timeout: 10_000 }).toBeGreaterThan(0)
+  const url = `${site.origin}/clipboard-lab.html`
+  const { hold } = await views.open(url, { viewId: VIEW, platform: mac ? 'mac' : 'other' })
+  const watching = await views.watch('w1', { width: 960, fps: 30, connectionId: 'c1', viewId: VIEW, emit: async (event) => { events.push(event) } })
+  // The person acts on a picture of the lab page, not of the blank page before it.
+  await expect.poll(() => showsPage(url, watching, events), { timeout: 10_000 }).toBe(true)
   let seq = 0
   const shown = () => Math.max(...events.map((event) => event.frame?.id ?? 0))
   const send = async (inputs: BotBrowserInput[]) => (await views.send(VIEW, hold!.id, inputs.map((input) => ({ seq: ++seq, picture: shown(), input })))).acks
