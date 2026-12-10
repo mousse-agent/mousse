@@ -335,6 +335,7 @@ const COMPACT_INDEX_LINES: Readonly<Record<string, string>> = {
   schedules: "scheduled jobs in your owner's threads",
   profiler: 'why Mousse is slow or heavy',
   themes: "Mousse's look",
+  voice: 'voice chat settings',
   secrets: 'API keys, tokens and passwords (secret_request, secret_fetch)',
   quick_actions: "buttons in your owner's Actions list",
   automation: 'automation drafts, turning them on',

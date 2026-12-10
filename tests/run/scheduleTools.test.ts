@@ -377,7 +377,9 @@ describe('the schedule tools (SPEC §15.1)', () => {
       // The host's limits are read only, and no registered tool has a field for them.
       expect(schedules.jobLimits).toHaveBeenCalled()
       const names = registry.list().map((tool) => tool.name)
-      expect(names.filter((name) => /setting|config/i.test(name))).toEqual([])
+      // The voice chat tools change only how voice chat speaks and listens; their fields are checked below with the rest.
+      const voice = ['voice_settings_read', 'voice_settings_set']
+      expect(names.filter((name) => /setting|config/i.test(name) && !voice.includes(name))).toEqual([])
       const fields = JSON.stringify(registry.list().map((tool) => tool.inputSchema))
       expect(fields).not.toMatch(/agentJob(MaxActive|MinIntervalMinutes|LifetimeDays)/)
     })

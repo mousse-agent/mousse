@@ -112,11 +112,11 @@ describe('a bot\'s hello', () => {
   })
 
   // The full prompt profile (every connection's until the compact one is switched on) says hello exactly as before it:
-  // these digests are the default branch's at 195f35b21 (#2935 reworded thread_create's kinds), platform-neutral
-  // (`platformNeutralDigest`).
+  // these digests are the default branch's at 195f35b21 (#2935 reworded thread_create's kinds), with the voice group and
+  // its tools added (#3013), platform-neutral (`platformNeutralDigest`).
   it.each([
-    ['chat', 'c465a2d0ee1bcf3f0f7157268070613e4fd33d96de785d5905d9454528618065'],
-    ['run', '0b489fa8a35af7241b69ad096bee03920c8a2455504f06ee23df61007c9c389e']
+    ['chat', '1ba18c4b3f53fd29be88e163df4f022bce9281e56ad75515925998586a7b4363'],
+    ['run', 'c006b97e75c97edda7f040a2a06d39f9e13bd11f9c6c61e07eaac60fa761df69']
   ] as const)('with the full prompt profile, the %s lane on Codex and Pi says exactly what it did', (lane, digest) => {
     const { listed, system } = hello(lane, 'use_tool')
     expect(platformNeutralDigest([system, listed])).toBe(digest)
