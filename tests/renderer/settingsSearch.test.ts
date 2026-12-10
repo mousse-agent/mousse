@@ -48,7 +48,7 @@ describe('the settings search', () => {
 
   it('finds a setting by another word for it, and every word must match', () => {
     expect(searchSettings('latex', PAGES).map((result) => result.title)).toEqual(['Render math'])
-    expect(searchSettings('noise dictation', PAGES)[0]).toMatchObject({ title: 'Reduce background noise' })
+    expect(searchSettings('hesitations dictation', PAGES)[0]).toMatchObject({ title: 'Remove filler words' })
     expect(searchSettings('telemetry nonsense', PAGES)).toEqual([])
   })
 
@@ -158,12 +158,12 @@ describe('the settings search', () => {
 
   it('matches the start of a word only', () => {
     const titles = (query: string) => searchSettings(query, PAGES).map((result) => result.title)
-    expect(titles('back')).not.toContain('Reduce background noise')
+    expect(titles('back')).not.toContain('Ignore other voices')
     expect(titles('ring')[0]).toBe('Context ring')
     expect(titles('ring')).not.toContain('Let my other devices work here')
     expect(titles('ground')).toEqual([])
-    expect(titles('backg')).toContain('Reduce background noise')
-    expect(titles('noise')).toEqual(['Reduce background noise'])
+    expect(titles('backg')).toContain('Ignore other voices')
+    expect(titles('hesitations')).toEqual(['Remove filler words'])
     // A whole word with a plural ending still counts as whole.
     expect(titles('notification')).toEqual(expect.arrayContaining(['Finished', 'Needs you', 'Stopped', 'General']))
   })
@@ -326,14 +326,14 @@ describe('a search result whose setting is not on its page', () => {
   it('keeps waiting while the page is still changing', async () => {
     dictationWithoutModel()
     const events = landing()
-    landOnSettingsAnchor(host, 'speech-noise', events, { quietMs: 50, waitMs: 200 })
+    landOnSettingsAnchor(host, 'speech-isolate-voice', events, { quietMs: 50, waitMs: 200 })
     vi.advanceTimersByTime(40)
     host.append(document.createElement('p'))
     await Promise.resolve()
     vi.advanceTimersByTime(40)
     expect(events.onMissing).not.toHaveBeenCalled()
     vi.advanceTimersByTime(10)
-    expect(events.onMissing).toHaveBeenCalledWith('Reduce background noise appears once you choose a dictation model.', true)
+    expect(events.onMissing).toHaveBeenCalledWith('Ignore other voices appears once you choose a dictation model.', true)
   })
 
   it('names the setting and leaves focus to the page when nothing it needs is known', () => {
@@ -345,9 +345,9 @@ describe('a search result whose setting is not on its page', () => {
   })
 
   it('lands at once, with no note, when the setting is there', () => {
-    host.innerHTML = '<div data-settings-anchor="speech-noise"><div class="settings-item-control"><button type="button">On</button></div></div>'
+    host.innerHTML = '<div data-settings-anchor="speech-isolate-voice"><div class="settings-item-control"><button type="button">On</button></div></div>'
     const events = landing()
-    landOnSettingsAnchor(host, 'speech-noise', events)
+    landOnSettingsAnchor(host, 'speech-isolate-voice', events)
     expect(events.onDone).toHaveBeenCalledOnce()
     expect(events.onMissing).not.toHaveBeenCalled()
     expect(document.activeElement?.textContent).toBe('On')

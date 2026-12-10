@@ -10,7 +10,7 @@ import {
   type ReadAloudSelection
 } from '../../shared/readAloud'
 import type { PhoneSpeechChoice, PhoneSpeechKind, PhoneSpeechOptions, PhoneSpeechSelection } from '../../shared/speechRelay'
-import { Segmented, SettingsGroup, SettingsRow, Switch } from '../components/settings/SettingsRow'
+import { Segmented, SettingsGroup, SettingsRow } from '../components/settings/SettingsRow'
 import { DelayedLoader } from '../components/ui/DelayedLoader'
 import { Select } from '../components/ui/Select'
 import {
@@ -108,12 +108,11 @@ interface RemoteSpeechSnapshot {
 
 /**
  * Settings → Speech sub-tab for another connected computer: manages that computer's read aloud
- * models, voice, speed, dictation models, vocabulary, noise reduction, and remote speech service.
+ * models, voice, speed, dictation models, vocabulary, and remote speech service.
  */
 export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer }) {
   const voiceSelectId = useId()
   const speedLabelId = useId()
-  const noiseSwitchId = useId()
 
   const previewKey = `speech-settings-preview:${computer.node}`
   const previewStatus = useReadAloudStore((state) => (state.activeKey === previewKey ? state.status : 'idle'))
@@ -310,14 +309,12 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
   const dictationSelection = toDictationSelection(snapshot.dictation.selection)
   const remoteSpeed = snapshot.readAloud.speed ?? DEFAULT_SPEECH_PREFERENCES.speed
   const remoteVoices = snapshot.readAloud.voices ?? {}
-  const remoteReduceNoise = snapshot.dictation.reduceNoise ?? DEFAULT_SPEECH_PREFERENCES.dictationReduceNoise
   const remoteServe = snapshot.readAloud.serveRemoteSpeech ?? snapshot.dictation.serveRemoteSpeech ?? true
 
   const remotePreferences: SpeechPreferences = {
     ...DEFAULT_SPEECH_PREFERENCES,
     speed: remoteSpeed,
     voices: remoteVoices,
-    reduceNoise: remoteReduceNoise,
     serveRemoteSpeech: remoteServe
   }
 
@@ -414,20 +411,6 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
           current ? { ...current, dictation: { ...current.dictation, selection: previous } } : current
         )
       })
-  }
-
-  const updateReduceNoise = (reduceNoise: boolean): void => {
-    setActionError(null)
-    const previous = remoteReduceNoise
-    setSnapshot((current) =>
-      current ? { ...current, dictation: { ...current.dictation, reduceNoise } } : current
-    )
-    void configureRemoteSpeech(computer.node, { reduceNoise }).catch((error) => {
-      setActionError(ipcErrorMessage(error) || `Could not update noise reduction on ${computer.name}.`)
-      setSnapshot((current) =>
-        current ? { ...current, dictation: { ...current.dictation, reduceNoise: previous } } : current
-      )
-    })
   }
 
   const usedByThisComputer = localReadAloudNode === computer.node || localDictationNode === computer.node
@@ -553,14 +536,6 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
           comparison={DICTATION_COMPARISON}
           localGroupLabel={`On ${computer.name}`}
         />
-        {dictationSelection && (
-          <SettingsRow
-            title="Reduce background noise"
-            description="Removes fans, typing and street noise before speech is turned into text."
-            htmlFor={noiseSwitchId}
-            control={<Switch id={noiseSwitchId} checked={remoteReduceNoise} onChange={updateReduceNoise} />}
-          />
-        )}
       </SettingsGroup>
 
       <SettingsGroup title="Speech service" icon={Server}>

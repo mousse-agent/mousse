@@ -25,7 +25,7 @@ vi.mock('../src/renderer/dictation/transcribe', () => ({
   postProcessDictation: mocks.postProcessDictation
 }))
 vi.mock('../src/renderer/dictation/localEngine', () => ({ warmLocalEngine: mocks.warmLocalEngine, disposeLocalEngine: vi.fn() }))
-vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true, dictationReduceNoise: false, dictationIsolateVoice: true }) }))
+vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true, isolateVoice: true, dictationIsolateVoice: true }) }))
 vi.mock('../src/renderer/stores/appStore', () => ({ useAppStore: { getState: () => ({ profileId: 'profile' }) } }))
 
 const { useDictation } = await import('../src/renderer/dictation/useDictation')

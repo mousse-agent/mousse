@@ -16,15 +16,10 @@ export interface SpeechPreferences {
   speed: number
   /** Voice chosen for each read aloud model, keyed by `readAloudVoiceKey`. */
   voices: Record<string, string>
-  /** Voice chat, and dictation on another computer, run the microphone through noise suppression. */
+  /** Voice chat and meeting recording run the microphone through noise suppression. */
   reduceNoise: boolean
   /** Voice chat keeps the voice of whoever speaks first and turns other people's voices down. */
   isolateVoice: boolean
-  /**
-   * Dictation on this computer runs the microphone through noise suppression. Off by default: speech-to-text is most
-   * accurate on the raw microphone, so this is for noisy rooms. Kept apart from `reduceNoise` so voice chat keeps it.
-   */
-  dictationReduceNoise: boolean
   /** Dictation on this computer turns other people's voices down. Off by default, for when others talk nearby. */
   dictationIsolateVoice: boolean
   /** Names dictation should write when it hears them. */
@@ -46,7 +41,6 @@ export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
   voices: {},
   reduceNoise: true,
   isolateVoice: true,
-  dictationReduceNoise: false,
   dictationIsolateVoice: false,
   vocabulary: [],
   dictationLanguage: 'auto',
@@ -119,8 +113,10 @@ export function parseSpeechPreferences(value: unknown): SpeechPreferences {
   }
   const reduceNoise = typeof record.reduceNoise === 'boolean' ? record.reduceNoise : DEFAULT_SPEECH_PREFERENCES.reduceNoise
   const isolateVoice = typeof record.isolateVoice === 'boolean' ? record.isolateVoice : DEFAULT_SPEECH_PREFERENCES.isolateVoice
-  const flag = (key: 'dictationReduceNoise' | 'dictationIsolateVoice'): boolean =>
-    typeof record[key] === 'boolean' ? (record[key] as boolean) : DEFAULT_SPEECH_PREFERENCES[key]
+  const dictationIsolateVoice =
+    typeof record.dictationIsolateVoice === 'boolean'
+      ? record.dictationIsolateVoice
+      : DEFAULT_SPEECH_PREFERENCES.dictationIsolateVoice
   const serveRemoteSpeech =
     typeof record.serveRemoteSpeech === 'boolean' ? record.serveRemoteSpeech : DEFAULT_SPEECH_PREFERENCES.serveRemoteSpeech
   return {
@@ -128,8 +124,7 @@ export function parseSpeechPreferences(value: unknown): SpeechPreferences {
     voices,
     reduceNoise,
     isolateVoice,
-    dictationReduceNoise: flag('dictationReduceNoise'),
-    dictationIsolateVoice: flag('dictationIsolateVoice'),
+    dictationIsolateVoice,
     vocabulary: normalizeVocabulary(record.vocabulary),
     dictationLanguage: parseDictationLanguage(record.dictationLanguage),
     dictationCleanUp: typeof record.dictationCleanUp === 'boolean' ? record.dictationCleanUp : DEFAULT_SPEECH_PREFERENCES.dictationCleanUp,
@@ -177,7 +172,6 @@ interface SpeechPreferencesState {
   setVoice: (selection: ReadAloudSelection, voice: string) => void
   setReduceNoise: (reduceNoise: boolean) => void
   setIsolateVoice: (isolateVoice: boolean) => void
-  setDictationReduceNoise: (dictationReduceNoise: boolean) => void
   setDictationIsolateVoice: (dictationIsolateVoice: boolean) => void
   setVocabulary: (vocabulary: readonly DictationVocabularyTerm[]) => void
   setDictationLanguage: (dictationLanguage: string) => void
@@ -210,7 +204,6 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
     setVoice: (selection, voice) => update({ voices: { ...get().preferences.voices, [readAloudVoiceKey(selection)]: voice } }),
     setReduceNoise: (reduceNoise) => update({ reduceNoise }),
     setIsolateVoice: (isolateVoice) => update({ isolateVoice }),
-    setDictationReduceNoise: (dictationReduceNoise) => update({ dictationReduceNoise }),
     setDictationIsolateVoice: (dictationIsolateVoice) => update({ dictationIsolateVoice }),
     setVocabulary: (vocabulary) => update({ vocabulary: normalizeVocabulary(vocabulary) }),
     setDictationLanguage: (dictationLanguage) => update({ dictationLanguage: parseDictationLanguage(dictationLanguage) }),

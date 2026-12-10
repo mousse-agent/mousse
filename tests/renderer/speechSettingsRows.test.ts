@@ -38,7 +38,7 @@ const whisper: DictationSelection = { source: 'local', modelId: 'whisper-base', 
 describe('Settings, Speech: rows that need a model', () => {
   it('shows only the model rows before any model is chosen', () => {
     const html = render({ terms: 2 })
-    for (const title of ['Voice', 'Play sample', 'Speed', 'Reduce background noise', 'Vocabulary']) expect(html).not.toContain(title)
+    for (const title of ['Voice', 'Play sample', 'Speed', 'Reduce background noise', 'Ignore other voices', 'Vocabulary']) expect(html).not.toContain(title)
   })
 
   it('reveals voice, sample and speed for a model that offers voices', () => {
@@ -59,9 +59,10 @@ describe('Settings, Speech: rows that need a model', () => {
     const html = render({ dictation: parakeet, terms: 1 })
     expect(html).toContain('Vocabulary')
     expect(html).toContain('1 term')
-    expect(html).toContain('Reduce background noise')
+    expect(html).not.toContain('Reduce background noise')
+    expect(html).toContain('Ignore other voices')
     // The vocabulary row comes straight after the model.
-    expect(html.indexOf('Vocabulary')).toBeLessThan(html.indexOf('Reduce background noise'))
+    expect(html.indexOf('Vocabulary')).toBeLessThan(html.indexOf('Ignore other voices'))
   })
 
   it('offers the vocabulary for every dictation model, local or provider', () => {
