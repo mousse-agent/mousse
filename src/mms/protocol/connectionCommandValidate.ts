@@ -11,6 +11,7 @@ import {
 import {
   browserNavigationUrl,
   validateBrowserActionRequest,
+  validateBrowserHumanInput,
   validateBrowserWait
 } from '../../shared/browser/validation'
 import type { BrowserWorkerRequest } from '../../shared/browser/types'
@@ -164,7 +165,10 @@ export function validateAttachedBrowserWorkerRequest(value: unknown): BrowserWor
       const v = exact(['sessionId']); params = { sessionId: id(v.sessionId) }; break
     }
     case 'tabs.list': {
-      const v = exact(['sessionId'], ['turn']); params = { sessionId: id(v.sessionId), ...turnOf(v) }; break
+      const v = exact(['sessionId'], ['turn', 'viewer'])
+      if (v.viewer !== undefined && v.viewer !== true) throw new Error('invalid viewer flag')
+      params = { sessionId: id(v.sessionId), ...(v.viewer === true ? { viewer: true } : {}), ...turnOf(v) }
+      break
     }
     case 'tabs.new': {
       const v = exact(['sessionId'], ['url', 'turn'])
@@ -222,9 +226,12 @@ export function validateAttachedBrowserWorkerRequest(value: unknown): BrowserWor
       break
     }
     case 'control.take': {
-      const v = exact(['sessionId', 'owner'])
+      // A person taking it from a view names the tab they take, and whether its file picker goes to their view.
+      const v = exact(['sessionId', 'owner'], ['tabId', 'chooser'])
       if (v.owner !== 'agent' && v.owner !== 'human') throw new Error('invalid control owner')
-      params = { sessionId: id(v.sessionId), owner: v.owner }
+      if (v.chooser !== undefined && v.chooser !== true) throw new Error('invalid chooser flag')
+      if ((v.tabId !== undefined || v.chooser !== undefined) && v.owner !== 'human') throw new Error('only a person takes a tab')
+      params = { sessionId: id(v.sessionId), owner: v.owner, ...(v.tabId === undefined ? {} : { tabId: id(v.tabId) }), ...(v.chooser === true ? { chooser: true } : {}) }
       break
     }
     case 'control.release': {
@@ -232,11 +239,35 @@ export function validateAttachedBrowserWorkerRequest(value: unknown): BrowserWor
       params = { sessionId: id(v.sessionId), controlLeaseId: id(v.controlLeaseId) }
       break
     }
-    // Viewer frames and a person's input are managed-browser methods: an in-app tab is on screen itself.
-    case 'frame':
-    case 'frame.next':
-    case 'frame.stop':
-    case 'human.input':
+    // A person's view of an in-app tab from another computer or a phone: its pictures, and their input while they hold it.
+    case 'frame': {
+      const v = exact(['sessionId'], ['tabId', 'maxWidth'])
+      params = { sessionId: id(v.sessionId), ...(v.tabId === undefined ? {} : { tabId: id(v.tabId) }), ...(v.maxWidth === undefined ? {} : { maxWidth: integer(v.maxWidth, 1, 10_000) }) }
+      break
+    }
+    case 'frame.next': {
+      const v = exact(['sessionId', 'watchKey', 'maxWidth', 'maxFps', 'afterFrame', 'afterState', 'waitMs'], ['tabId'])
+      params = { sessionId: id(v.sessionId), ...(v.tabId === undefined ? {} : { tabId: id(v.tabId) }), watchKey: id(v.watchKey),
+        maxWidth: integer(v.maxWidth, 1, 10_000), maxFps: integer(v.maxFps, 1, 60), afterFrame: integer(v.afterFrame, 0, Number.MAX_SAFE_INTEGER),
+        afterState: integer(v.afterState, 0, Number.MAX_SAFE_INTEGER), waitMs: integer(v.waitMs, 0, 60_000) }
+      break
+    }
+    case 'frame.stop': {
+      const v = exact(['sessionId', 'watchKey']); params = { sessionId: id(v.sessionId), watchKey: id(v.watchKey) }; break
+    }
+    case 'human.input': {
+      const v = exact(['sessionId', 'controlLeaseId'], ['tabId', 'input', 'inputs'])
+      if ((v.input === undefined) === (v.inputs === undefined)) throw new Error('human.input needs input or inputs')
+      if (v.inputs !== undefined && (!Array.isArray(v.inputs) || v.inputs.length < 1 || v.inputs.length > 64)) throw new Error('invalid inputs')
+      const inputs = v.inputs === undefined ? undefined : (v.inputs as unknown[]).map((entry) => {
+        const e = exactObject(entry, ['input'], ['spot'])
+        if (!e) throw new Error('invalid input entry')
+        return { input: validateBrowserHumanInput(e.input), ...(e.spot === undefined ? {} : { spot: e.spot }) }
+      })
+      params = { sessionId: id(v.sessionId), controlLeaseId: id(v.controlLeaseId), ...(v.tabId === undefined ? {} : { tabId: id(v.tabId) }),
+        ...(v.input === undefined ? {} : { input: validateBrowserHumanInput(v.input) }), ...(inputs ? { inputs } : {}) }
+      break
+    }
     // A window of its own is a managed browser's: an in-app tab is already in the app's window.
     case 'window.open':
     case 'window.close':

@@ -1,4 +1,4 @@
-import { session as electronSession, type Debugger as ElectronDebugger, type WebContents } from 'electron'
+import { BrowserWindow, session as electronSession, type Debugger as ElectronDebugger, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import type { GuestDebuggerHandle, GuestWebContentsHandle } from './guestHandle'
 
@@ -140,6 +140,15 @@ export function wrapElectronWebContents(contents: WebContents): GuestWebContents
       }
     },
     debugger: new ElectronDebuggerAdapter(contents.debugger),
+    windowVisible: () => {
+      try {
+        const host = contents.hostWebContents
+        const window = host && !host.isDestroyed() ? BrowserWindow.fromWebContents(host) : null
+        return !!window && !window.isDestroyed() && window.isVisible() && !window.isMinimized()
+      } catch {
+        return false
+      }
+    },
     acquireKeyboardFocus: (signal) => acquireKeyboardFocus(contents, signal),
     onDestroyed(listener) {
       const onDestroyed = () => listener()

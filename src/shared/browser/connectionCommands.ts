@@ -23,7 +23,8 @@ export const BROWSER_ATTACHED_MUTATION_METHODS = [
   'act',
   'human.act',
   'control.take',
-  'control.release'
+  'control.release',
+  'human.input'
 ] as const satisfies readonly BrowserWorkerRequest['method'][]
 
 const MUTATION_SET: ReadonlySet<string> = new Set(BROWSER_ATTACHED_MUTATION_METHODS)

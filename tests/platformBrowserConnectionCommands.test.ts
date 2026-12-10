@@ -12,14 +12,17 @@ import { parseEnvelope } from '../src/mms/protocol/validators'
 import {
   MMS_PROTOCOL_MAX_COMMAND_PAYLOAD_BYTES,
   MMS_PROTOCOL_MAX_CONNECTION_COMMANDS,
+  MMS_PROTOCOL_MAX_CONNECTION_VIEWER_COMMANDS,
   MMS_PROTOCOL_MAX_GLOBAL_COMMANDS,
   MMS_PROTOCOL_VERSION,
   type ProtocolEvent
 } from '../src/mms/protocol/types'
 import {
   BROWSER_ATTACHED_DISPATCH_METHOD,
-  BROWSER_ATTACHED_V1_CAPABILITY
+  BROWSER_ATTACHED_V1_CAPABILITY,
+  isBrowserAttachedMutationMethod
 } from '../src/shared/browser/connectionCommands'
+import { validateAttachedBrowserWorkerRequest } from '../src/mms/protocol/connectionCommandValidate'
 import { PROFILES_V1_CAPABILITY } from '../src/shared/profiles/types'
 import type { BrowserWorkerRequest, BrowserWorkerResponse } from '../src/shared/browser/types'
 import {
@@ -810,6 +813,40 @@ describe('framed daemon to Electron-main command transport', () => {
     await Promise.all(hanging)
     expect(router.getActiveCount()).toBe(0)
     expect(sent.filter((kind) => kind === 'server_req')).toHaveLength(MMS_PROTOCOL_MAX_GLOBAL_COMMANDS)
+  })
+
+  it('keeps viewer long-polls in a lane of their own: they never take an agent action slot', async () => {
+    const router = new ConnectionCommandRouter()
+    const binding = { profileId: 'profile_1', epoch: 1 }
+    router.attach({ connectionId: 'conn_v', clientType: 'gui', capabilities: new Set([BROWSER_ATTACHED_V1_CAPABILITY]), currentBinding: () => binding, send: () => true })
+    const dispatch = (request: BrowserWorkerRequest) => router.dispatch({ connectionId: 'conn_v', registrationId: 'reg_v', registrationEpoch: 1, expectedBinding: binding, request, timeoutMs: 5_000 })
+    const next = (i: number) => workerRequest('frame.next', 'profile_1', `req_next_${i}`, { sessionId: 'session_1', watchKey: `watch_${i}`, maxWidth: 960, maxFps: 15, afterFrame: 0, afterState: 0, waitMs: 20_000 })
+    const hanging: Promise<unknown>[] = []
+    // Every viewer slot of the connection held by a waiting long-poll...
+    for (let i = 0; i < MMS_PROTOCOL_MAX_CONNECTION_VIEWER_COMMANDS; i += 1) hanging.push(dispatch(next(i)))
+    await expect(dispatch(next(99))).resolves.toMatchObject({ status: 'rejected', code: 'backpressure' })
+    // A stop still goes: it ends the long-polls that fill the lane.
+    hanging.push(dispatch(workerRequest('frame.stop', 'profile_1', 'req_stop', { sessionId: 'session_1', watchKey: 'watch_0' })))
+    // ...and every agent action still has its slots.
+    for (let i = 0; i < MMS_PROTOCOL_MAX_CONNECTION_COMMANDS; i += 1) hanging.push(dispatch(workerRequest('observe', 'profile_1', `req_obs_${i}`)))
+    expect(router.getActiveCount()).toBe(MMS_PROTOCOL_MAX_CONNECTION_VIEWER_COMMANDS + 1 + MMS_PROTOCOL_MAX_CONNECTION_COMMANDS)
+    await expect(dispatch(workerRequest('observe', 'profile_1', 'req_obs_over'))).resolves.toMatchObject({ status: 'rejected', code: 'backpressure' })
+    router.revoke('conn_v', 'close')
+    await Promise.all(hanging)
+    expect(router.getActiveCount()).toBe(0)
+  })
+
+  it('accepts the viewer and person-input methods for an in-app tab, with exact parameters', () => {
+    const ok = (method: BrowserWorkerRequest['method'], params: Record<string, unknown>) => validateAttachedBrowserWorkerRequest(workerRequest(method, 'profile_1', 'req_v', params))
+    expect(ok('frame.next', { sessionId: 's_1', tabId: 't_1', watchKey: 'w_1', maxWidth: 960, maxFps: 15, afterFrame: 0, afterState: 0, waitMs: 20_000 }).params.watchKey).toBe('w_1')
+    expect(ok('frame.stop', { sessionId: 's_1', watchKey: 'w_1' }).method).toBe('frame.stop')
+    expect(ok('control.take', { sessionId: 's_1', owner: 'human', tabId: 't_1', chooser: true }).params).toMatchObject({ tabId: 't_1', chooser: true })
+    expect(ok('human.input', { sessionId: 's_1', controlLeaseId: 'l_1', tabId: 't_1', inputs: [{ input: { kind: 'type', text: 'hi' } }] }).params.inputs).toHaveLength(1)
+    expect(() => ok('frame.next', { sessionId: 's_1', watchKey: 'w_1', maxWidth: 960, maxFps: 15, afterFrame: 0, afterState: 0, waitMs: 20_000, evaluate: '1' })).toThrow()
+    expect(() => ok('control.take', { sessionId: 's_1', owner: 'agent', chooser: true })).toThrow()
+    expect(() => ok('human.input', { sessionId: 's_1', controlLeaseId: 'l_1', input: { kind: 'eval', code: '1' } })).toThrow()
+    expect(() => ok('page.resize', { sessionId: 's_1' })).toThrow()
+    expect(isBrowserAttachedMutationMethod('human.input')).toBe(true)
   })
 })
 

@@ -157,6 +157,8 @@ export interface ViewerCapturesOptions {
   now?: () => number
   settleMs?: number
   leaseMs?: number
+  /** The largest picture handed out, in base64 characters (default `MAX_PICTURE_CHARS`). */
+  maxPictureChars?: number
 }
 
 interface ScreencastFrameEvent {
@@ -274,6 +276,7 @@ export class ViewerCaptures {
   private readonly now: () => number
   private readonly settleMs: number
   private readonly leaseMs: number
+  private readonly maxChars: number
   private sweep: ReturnType<typeof setInterval> | undefined
   private disposed = false
   /** Resizes the session has begun and not yet finished: a still taken meanwhile may show the old layout. */
@@ -292,6 +295,7 @@ export class ViewerCaptures {
     this.now = options.now ?? Date.now
     this.settleMs = options.settleMs ?? SETTLE_MS
     this.leaseMs = options.leaseMs ?? WATCHER_LEASE_MS
+    this.maxChars = Math.min(MAX_PICTURE_CHARS, options.maxPictureChars ?? MAX_PICTURE_CHARS)
     cdp.on('Page.screencastFrame', this.onFrame)
   }
 
@@ -703,7 +707,7 @@ export class ViewerCaptures {
       return
     }
     // Too large to push to a view: a still that fits is taken instead.
-    if (data.length > MAX_PICTURE_CHARS) {
+    if (data.length > this.maxChars) {
       ack()
       if (capture.settling) capture.stillAgain = true
       else this.settleWith(capture, () => this.takeStill(capture))
@@ -930,7 +934,7 @@ export class ViewerCaptures {
         // The clip is in page coordinates: the visible viewport starts at the scroll offset.
         const params = { format: 'jpeg', quality, fromSurface: true, captureBeyondViewport: false, clip: { x: visual.pageX ?? 0, y: visual.pageY ?? 0, width, height, scale: scale * shrink } }
         const data = await this.screenshot(capture, params)
-        if (data.length <= MAX_PICTURE_CHARS) {
+        if (data.length <= this.maxChars) {
           shot = { data, params }
           scale *= shrink
           break
@@ -993,7 +997,7 @@ export class ViewerCaptures {
     const before = capture.frameSeq
     try {
       const data = await this.screenshot(capture, still.params)
-      if (capture.frameSeq !== before || this.captures.get(capture.info.cdpSessionId) !== capture || data === still.data || data.length > MAX_PICTURE_CHARS) return
+      if (capture.frameSeq !== before || this.captures.get(capture.info.cdpSessionId) !== capture || data === still.data || data.length > this.maxChars) return
       // The page changed as the still was taken: this picture is placed on its own scroll and grid, not the still's.
       await Promise.all([this.readScroll(capture), this.readHits(capture)])
       if (capture.frameSeq !== before || this.captures.get(capture.info.cdpSessionId) !== capture) return

@@ -25,6 +25,8 @@ import {
   MMS_PROTOCOL_MAX_COMMAND_SEEN_IDS,
   MMS_PROTOCOL_MAX_CONNECTION_COMMANDS,
   MMS_PROTOCOL_MAX_GLOBAL_COMMANDS,
+  MMS_PROTOCOL_MAX_CONNECTION_VIEWER_COMMANDS,
+  MMS_PROTOCOL_MAX_GLOBAL_VIEWER_COMMANDS,
   type ProtocolClientCommandResponse,
   type ProtocolClientType,
   type ProtocolServerCommandCancel,
@@ -96,6 +98,8 @@ interface PendingCommand {
   profileEpoch: number
   requestId: string
   mutation: boolean
+  /** Which slots it takes (`commandLane`): a viewer's long-poll never takes one of the agent's. */
+  lane: CommandLane
   dispatched: boolean
   cancelSent: boolean
   callerSettled: boolean
@@ -106,6 +110,16 @@ interface PendingCommand {
   signal: AbortSignal | null
 }
 
+/**
+ * The slots a command takes. A person's view of an in-app tab reads its pictures (`frame`, `frame.next`, `frame.stop`)
+ * in a lane of its own, bounded on its own: a long-poll held open for seconds never leaves an agent's step without a slot.
+ */
+export type CommandLane = 'action' | 'viewer'
+const VIEWER_METHODS: ReadonlySet<string> = new Set(['frame', 'frame.next', 'frame.stop'])
+export function commandLane(method: BrowserWorkerRequest['method']): CommandLane {
+  return VIEWER_METHODS.has(method) ? 'viewer' : 'action'
+}
+
 function rejected(code: string, message: string): ConnectionCommandDispatchResult {
   return { status: 'rejected', dispatched: false, code, message }
 }
@@ -113,7 +127,9 @@ function rejected(code: string, message: string): ConnectionCommandDispatchResul
 export class ConnectionCommandRouter {
   private readonly connections = new Map<string, CommandConnectionHandle>()
   private readonly pending = new Map<string, PendingCommand>()
+  /** Outstanding commands per lane and connection (`laneKey`), and per lane across the daemon. */
   private readonly perConnection = new Map<string, number>()
+  private readonly perLane = new Map<CommandLane, number>()
   private readonly invalidatedConnections = new Set<string>()
   private readonly barrier = new OwnedWorkBarrier()
   private shutdownWait: Promise<void> | null = null
@@ -180,7 +196,7 @@ export class ConnectionCommandRouter {
   async dispatch(input: ConnectionCommandDispatchInput): Promise<ConnectionCommandDispatchResult> {
     const prepared = this.prepareDispatch(input)
     if (prepared.status !== 'ready') return prepared.result
-    const { handle, request, mutation, timeoutMs } = prepared
+    const { handle, request, mutation, lane, timeoutMs } = prepared
 
     const commandId = randomBytes(16).toString('hex')
     const envelope: ProtocolServerCommandRequest = {
@@ -211,6 +227,7 @@ export class ConnectionCommandRouter {
         profileEpoch: input.expectedBinding.epoch,
         requestId: request.id,
         mutation,
+        lane,
         dispatched: false,
         cancelSent: false,
         callerSettled: false,
@@ -221,7 +238,7 @@ export class ConnectionCommandRouter {
         signal: input.signal ?? null
       }
       this.pending.set(commandId, pending)
-      this.addConnectionCount(input.connectionId)
+      this.addConnectionCount(lane, input.connectionId)
       void this.barrier.run('browser.attached.dispatch', () => raw)
 
       if (input.signal?.aborted) {
@@ -298,7 +315,7 @@ export class ConnectionCommandRouter {
   }
 
   private prepareDispatch(input: ConnectionCommandDispatchInput):
-    | { status: 'ready'; handle: CommandConnectionHandle; request: BrowserWorkerRequest; mutation: boolean; timeoutMs: number }
+    | { status: 'ready'; handle: CommandConnectionHandle; request: BrowserWorkerRequest; mutation: boolean; lane: CommandLane; timeoutMs: number }
     | { status: 'rejected'; result: ConnectionCommandDispatchResult } {
     try {
       this.barrier.assertAccepting()
@@ -357,13 +374,17 @@ export class ConnectionCommandRouter {
         result: rejected('malformed_command', 'registrationId/epoch is invalid')
       }
     }
-    if ((this.perConnection.get(input.connectionId) ?? 0) >= MMS_PROTOCOL_MAX_CONNECTION_COMMANDS) {
+    const lane = commandLane(request.method)
+    const viewer = lane === 'viewer'
+    // A viewer's stop ends work: it is never turned away by the long-polls it ends.
+    const stop = request.method === 'frame.stop'
+    if (!stop && (this.perConnection.get(laneKey(lane, input.connectionId)) ?? 0) >= (viewer ? MMS_PROTOCOL_MAX_CONNECTION_VIEWER_COMMANDS : MMS_PROTOCOL_MAX_CONNECTION_COMMANDS)) {
       return {
         status: 'rejected',
         result: rejected('backpressure', 'Too many outstanding attached commands on this connection')
       }
     }
-    if (this.pending.size >= MMS_PROTOCOL_MAX_GLOBAL_COMMANDS) {
+    if (!stop && (this.perLane.get(lane) ?? 0) >= (viewer ? MMS_PROTOCOL_MAX_GLOBAL_VIEWER_COMMANDS : MMS_PROTOCOL_MAX_GLOBAL_COMMANDS)) {
       return {
         status: 'rejected',
         result: rejected('backpressure', 'Too many outstanding attached commands')
@@ -378,6 +399,7 @@ export class ConnectionCommandRouter {
       handle,
       request,
       mutation: isBrowserAttachedMutationMethod(request.method),
+      lane,
       timeoutMs
     }
   }
@@ -441,7 +463,7 @@ export class ConnectionCommandRouter {
 
   private finishPending(pending: PendingCommand, result: ConnectionCommandDispatchResult): void {
     if (!this.pending.delete(pending.commandId)) return
-    this.removeConnectionCount(pending.connectionId)
+    this.removeConnectionCount(pending.lane, pending.connectionId)
     this.clearPendingListeners(pending)
     this.settleCaller(pending, result)
     pending.settleRaw()
@@ -464,15 +486,25 @@ export class ConnectionCommandRouter {
     }
   }
 
-  private addConnectionCount(connectionId: string): void {
-    this.perConnection.set(connectionId, (this.perConnection.get(connectionId) ?? 0) + 1)
+  private addConnectionCount(lane: CommandLane, connectionId: string): void {
+    const key = laneKey(lane, connectionId)
+    this.perConnection.set(key, (this.perConnection.get(key) ?? 0) + 1)
+    this.perLane.set(lane, (this.perLane.get(lane) ?? 0) + 1)
   }
 
-  private removeConnectionCount(connectionId: string): void {
-    const next = (this.perConnection.get(connectionId) ?? 1) - 1
-    if (next <= 0) this.perConnection.delete(connectionId)
-    else this.perConnection.set(connectionId, next)
+  private removeConnectionCount(lane: CommandLane, connectionId: string): void {
+    const key = laneKey(lane, connectionId)
+    const next = (this.perConnection.get(key) ?? 1) - 1
+    if (next <= 0) this.perConnection.delete(key)
+    else this.perConnection.set(key, next)
+    const total = (this.perLane.get(lane) ?? 1) - 1
+    if (total <= 0) this.perLane.delete(lane)
+    else this.perLane.set(lane, total)
   }
+}
+
+function laneKey(lane: CommandLane, connectionId: string): string {
+  return `${lane}:${connectionId}`
 }
 
 function isCommandCorrelation(value: string): boolean {
@@ -640,7 +672,7 @@ export class ClientCommandReceiver {
     const state = this.inflight.get(envelope.id)
     if (!state) return
     this.inflight.delete(envelope.id)
-    this.remember(envelope.id, response)
+    this.remember(envelope.id, response, envelope.request.method)
     if (state.generation !== generation || generation !== this.generation) return
     this.writer?.(response)
   }
@@ -653,7 +685,12 @@ export class ClientCommandReceiver {
     this.writer?.(response)
   }
 
-  private remember(id: string, response: ProtocolClientCommandResponse): void {
+  private remember(id: string, response: ProtocolClientCommandResponse, method?: BrowserWorkerRequest['method']): void {
+    // A viewer's picture is never kept for a repeat (256 of them would hold hundreds of MB): a repeat of it gets an
+    // error, and the viewer asks again.
+    if (method && response.ok && commandLane(method) === 'viewer') {
+      response = { kind: 'client_res', id: response.id, registrationId: response.registrationId, registrationEpoch: response.registrationEpoch, requestId: response.requestId, ok: false, error: { code: 'replay_unavailable', message: 'A viewer picture is not kept for a repeat' } }
+    }
     this.seen.set(id, response)
     while (this.seen.size > MMS_PROTOCOL_MAX_COMMAND_SEEN_IDS) {
       const first = this.seen.keys().next().value

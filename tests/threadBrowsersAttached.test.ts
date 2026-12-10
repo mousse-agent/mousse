@@ -1,0 +1,71 @@
+/**
+ * A thread agent's in-app tab (`electron-attached`), as the thread's browser views see it (`ThreadBrowsers`): a view on
+ * another computer or a phone follows it, watches it at the size its window gives it, and takes it over; the app's own
+ * window on this computer never gets it as a second view (it shows the tab itself).
+ */
+import { describe, expect, it } from 'vitest'
+import { ThreadBrowsers, type ThreadBrowserService } from '../src/mms/browser/viewer/ThreadBrowsers'
+import { REMOTE_VIEW_CONNECTION_PREFIX } from '../src/shared/browser/threadView'
+import type { BrowserSessionRecord, BrowserViewerUpdate } from '../src/shared/browser/types'
+
+const profileId = 'prof_1'
+const THREAD = 'thread_1'
+const REMOTE = `${REMOTE_VIEW_CONNECTION_PREFIX}phone`
+
+function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached') {
+  const calls: string[] = []
+  let lifecycle: BrowserSessionRecord['lifecycle'] = 'agent-controlled'
+  const record = (): BrowserSessionRecord => ({ id: 'sess_a', profileId, threadId: THREAD, persistent: false, backend, browserVersion: 'x', generation: 1, lifecycle, controlLeaseId: 'lease_1', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' })
+  const update: BrowserViewerUpdate = { tabId: 'tab_1', url: 'https://example.test/', title: 'Example', page: 'doc_1', viewport: { width: 800, height: 600 }, behind: false, frameSeq: 1, stateSeq: 1,
+    picture: { data: 'AAAA', width: 800, height: 600, at: 1, sharp: true, spot: { documentId: 'doc_1', scrollX: 0, scrollY: 0 } } }
+  let polls = 0
+  const sessions = {
+    listThreadSessions: () => [record()],
+    trustedSessionScope: () => ({ threadId: THREAD, record: record() }),
+    viewerNext: async (_context: unknown, input: { sessionId: string }) => {
+      calls.push(`viewerNext:${input.sessionId}`)
+      polls += 1
+      if (polls > 1) await new Promise((resolve) => setTimeout(resolve, 50))
+      return polls === 1 ? update : { ...update, picture: undefined, idle: true as const }
+    },
+    viewerStop: async () => { calls.push('viewerStop') },
+    viewerTabs: async () => [{ id: 'tab_1', url: 'https://example.test/', title: 'Example' }],
+    resizePage: async () => { calls.push('resizePage'); return { width: 800, height: 600, scale: 1 } },
+    control: async (_context: unknown, _sessionId: string, owner: 'agent' | 'human', options: { tabId?: string } = {}) => {
+      calls.push(`control:${owner}:${options.tabId ?? ''}`)
+      lifecycle = owner === 'human' ? 'human-controlled' : 'agent-controlled'
+      return { session: record() }
+    },
+    humanInputs: async () => { calls.push('humanInputs'); return [{ applied: true }] }
+  }
+  const views = new ThreadBrowsers({ profileId, browser: () => ({ sessions } as unknown as ThreadBrowserService), threadExists: (threadId) => threadId === THREAD, computerName: 'Test' })
+  return { views, calls }
+}
+
+describe('a thread\'s in-app tab, seen from elsewhere', () => {
+  it('a view on this computer never follows the in-app tab: the window shows it itself', async () => {
+    const { views, calls } = fake()
+    expect((await views.view(THREAD, { connectionId: 'local_1' })).open).toBe(false)
+    await views.watch(THREAD, 'w_local', { width: 960, fps: 15, connectionId: 'local_1', emit: async () => {} })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(calls.filter((call) => call.startsWith('viewerNext'))).toEqual([])
+    views.dispose()
+  })
+
+  it('a view on a phone follows the in-app tab, watches it at its own size, and takes it over on the tab it shows', async () => {
+    const { views, calls } = fake()
+    expect((await views.view(THREAD, { connectionId: REMOTE })).open).toBe(true)
+    const frames: unknown[] = []
+    await views.watch(THREAD, 'w_phone', { width: 400, fps: 15, connectionId: REMOTE, viewId: 'view_phone', page: { width: 400, height: 800, scale: 2 }, emit: async (event) => { if (event.frame) frames.push(event.frame) } })
+    for (let i = 0; i < 40 && !frames.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(frames.length).toBeGreaterThan(0)
+    expect(calls).toContain('viewerNext:sess_a')
+    // Its window gives the tab its size: a phone's view never resizes it.
+    expect(calls).not.toContain('resizePage')
+    const held = await views.hold(THREAD, 'view_phone', { op: 'take', platform: 'other' }, REMOTE)
+    expect(held.hold).toBeDefined()
+    expect(calls).toContain('control:human:tab_1')
+    views.dispose()
+  })
+
+})

@@ -249,7 +249,7 @@ interface BrowserWebviewProps {
   tab: BrowserTabState
   profileId: string
   active: boolean
-  /** An agent session drives this tab: its page keeps drawing while hidden, for the agent's screenshots. */
+  /** An agent session drives this tab, or a person holds it from a view elsewhere: its page keeps drawing while hidden, for the agent's screenshots and that view's pictures. */
   agentBound: boolean
   /** One of the agent's steps is changing the page now: a shield takes the person's first touch and stops it. */
   agentBusy: boolean
@@ -944,7 +944,7 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
             tab={tab}
             profileId={profileId}
             active={tab.id === activeTab?.id}
-            agentBound={controlByTab[tab.id]?.owner === 'agent'}
+            agentBound={controlByTab[tab.id]?.owner === 'agent' || controlByTab[tab.id]?.owner === 'human'}
             agentBusy={controlByTab[tab.id]?.owner !== 'disconnected' && controlByTab[tab.id]?.activity === 'agent-busy'}
             agentCursor={cursorByTab[tab.id]}
             onReady={registerWebview}

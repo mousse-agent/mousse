@@ -1587,8 +1587,10 @@ export class WatchedBrowser {
             continue
           }
           failures = 0
-          // The worker answers again: pictures can reach the views, even while the page stays still.
-          this.unstall()
+          // The worker answers again: pictures can reach the views, even while the page stays still. An in-app tab
+          // whose window is off screen answers that pictures cannot come now (`paused`), until it is back.
+          if (update.paused) this.stall(update.paused)
+          else this.unstall()
           // The view moved to another tab while this was asked: the answer is about the one it left.
           if (this.follow !== tabId && update.tabId !== this.follow) continue
           capture.tabId = update.tabId
