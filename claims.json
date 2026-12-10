@@ -18,6 +18,19 @@
       "expiresAt": "2026-12-10T10:49:57.313Z"
     },
     {
+      "task": "bot-browser-forms",
+      "session": "animatrix-k-7e3e38",
+      "machine": "animatrix-k",
+      "branch": "bot-browser-forms",
+      "paths": [
+        "src/browser-worker/session/Session.ts",
+        "src/browser-worker/action/actionability.ts",
+        "tests/botBrowsers.test.ts"
+      ],
+      "claimedAt": "2026-12-10T08:52:53.188Z",
+      "expiresAt": "2026-12-10T10:52:53.188Z"
+    },
+    {
       "task": "bot-chat-single-typing-bubble",
       "session": "animatrix-k-3e626b",
       "machine": "animatrix-k",
