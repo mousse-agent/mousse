@@ -756,12 +756,15 @@ ajv.addFormat('base64url', (value: string) => {
  * Compiles on first call: compiling every schema took about a third of a second each time this module loaded.
  * The returned function validates the same way and carries the compiled validator's `errors` after each call.
  */
+const lazyCompilers: (() => void)[] = []
 function lazyValidator<T>(schema: Schema): ValidateFunction<T> {
   let compiled: ValidateFunction<T> | undefined
+  const compile = (): ValidateFunction<T> => (compiled ??= ajv.compile<T>(schema as AnySchema))
+  lazyCompilers.push(compile)
   const validate = ((data: unknown, context?: Parameters<ValidateFunction<T>>[1]) => {
-    compiled ??= ajv.compile<T>(schema as AnySchema)
-    const valid = compiled(data, context)
-    validate.errors = compiled.errors
+    const check = compile()
+    const valid = check(data, context)
+    validate.errors = check.errors
     return valid
   }) as ValidateFunction<T>
   validate.errors = null
@@ -803,8 +806,8 @@ export function validateEventBody(type: string, value: unknown): boolean {
   return Object.hasOwn(bodyValidators, type) && bodyValidators[type as KnownEventType](value)
 }
 
-/** Compiles every check now, so a service that is about to take messages does not pay for it on the first one. */
-export function compileProtocolValidators(): void {
-  for (const validate of [validateStreamDescriptor, validateEnvelope, validateWireMessage, ...Object.values(documents), ...Object.values(bodyValidators)])
-    validate({})
+/** Compiles every check now, so a service that is about to take messages does not pay for it on the first one. Returns how many. */
+export function compileProtocolValidators(): number {
+  for (const compile of lazyCompilers) compile()
+  return lazyCompilers.length
 }

@@ -21,4 +21,10 @@ describe('protocol validators compiled on first use', () => {
     expect(schemas.validateStreamDescriptor({})).toBe(false)
     expect(schemas.classifyWireMessage({ t: 'no.such.type' })).toBe('unknown')
   })
+
+  it('compiles every lazy check up front for a service about to take messages', async () => {
+    const schemas = await import('../../../src/shared/net/schemas')
+    const expected = 3 + Object.keys(schemas.signedDocumentSchemas).length + Object.keys(schemas.eventBodySchemas).length
+    expect(schemas.compileProtocolValidators()).toBe(expected)
+  })
 })
