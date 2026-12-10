@@ -42,6 +42,17 @@
       "expiresAt": "2026-12-10T02:08:15.907Z"
     },
     {
+      "task": "voice-mode-improvements",
+      "session": "animatrix-k-12ba9a",
+      "machine": "animatrix-k",
+      "branch": "master",
+      "paths": [
+        "src/main/readAloud/kokoroText.ts"
+      ],
+      "claimedAt": "2026-12-10T16:13:12.342Z",
+      "expiresAt": "2026-12-10T18:13:12.342Z"
+    },
+    {
       "task": "wallpaper-store-full-drops-new-unused",
       "session": "animatrix-k-73da3c",
       "machine": "animatrix-k",
