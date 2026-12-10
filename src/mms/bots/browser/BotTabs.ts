@@ -45,6 +45,11 @@ export interface BotTabsOptions {
   profileId: string
   /** The profile's browser composition (created on first use); undefined while it stops. */
   browser(): BotTabsBrowser | undefined
+  /**
+   * Calls `use` once the profile's browser composition exists, without creating it (the profile's construction sets the
+   * notice, before the app configures the browser). Without it, `browser` is used at once.
+   */
+  whenBrowser?(use: (browser: BotTabsBrowser) => void): void
   /** The bot's home thread; undefined for an unknown or deleted bot. */
   homeThread(botId: string): string | undefined
   /** The bot's home thread even once it is deleted, for erasing its browser data (default `homeThread`). */
@@ -118,10 +123,15 @@ export class BotTabs implements BotBrowserHost {
    * once; a Give back says nothing.
    */
   setNotice(notice: ((botId: string, text: string) => void) | undefined): void {
-    this.options.browser()?.views.onHoldExpired((threadId) => {
+    const attach = (browser: BotTabsBrowser) => browser.views.onHoldExpired((threadId) => {
       if (!notice) return
       for (const state of this.bots.values()) if (state.homeThreadId === threadId) notice(state.botId, HOLD_EXPIRED_NOTICE)
     })
+    if (this.options.whenBrowser) this.options.whenBrowser(attach)
+    else {
+      const browser = this.options.browser()
+      if (browser) attach(browser)
+    }
   }
 
   // -- the bot's runs

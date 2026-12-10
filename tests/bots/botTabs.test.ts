@@ -214,6 +214,24 @@ describe('the bot\'s chat notice when a hold runs out', () => {
     expired!('another-thread')
     expect(notices).toEqual([[BOT, HOLD_EXPIRED_NOTICE]])
   })
+
+  it('is set without creating the browser, and says so once the browser exists', () => {
+    // The profile sets the notice while it is built, before the app configures the browser: creating it then would lose that.
+    const f = fixture()
+    let expired: ((threadId: string) => void) | undefined
+    ;(f.views as unknown as { onHoldExpired: (listener: (threadId: string) => void) => void }).onHoldExpired = (listener) => { expired = listener }
+    const browser = vi.fn(() => f.browser)
+    let created: ((browser: BotTabsBrowser) => void) | undefined
+    const bots = new BotTabs({ profileId: PROFILE, browser, whenBrowser: (use) => { created = use }, homeThread: () => HOME })
+    const notices: Array<[string, string]> = []
+    bots.setNotice((botId, text) => notices.push([botId, text]))
+    expect(browser).not.toHaveBeenCalled()
+    expect(expired).toBeUndefined()
+    created!(f.browser)
+    bots.turn({ botId: BOT, activationId: 'act_1', lane: 'work', homeThreadId: HOME, runId: 'run_1', signal: new AbortController().signal })
+    expired!(HOME)
+    expect(notices).toEqual([[BOT, HOLD_EXPIRED_NOTICE]])
+  })
 })
 
 describe('deleting a bot', () => {

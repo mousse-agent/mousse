@@ -61,6 +61,8 @@ export class MmsProfilePlatform {
   private browserAssembly?: MmsBrowserService
   private commandRouter?: AttachedCommandDispatchPort
   private browserConfig?: MmsBrowserPlatformConfig
+  /** Callers of `whenBrowser` waiting for the browser composition to be created. */
+  private readonly browserWaiters: Array<(browser: MmsBrowserService) => void> = []
   private readonly models: SharedAgentModelLookup
   private readonly disposers = new Set<() => void | Promise<void>>()
   private disposed = false
@@ -145,6 +147,15 @@ export class MmsProfilePlatform {
   /** Root injects installation-shared browser binaries / worker module. No download happens here. */
   configureBrowser(config: MmsBrowserPlatformConfig): void {
     if (!this.browserAssembly) this.browserConfig = config
+  }
+
+  /**
+   * Calls `use` with the browser composition once it exists (now, when it already does), without creating it: creating
+   * it ends `configureBrowser`, so the profile's own construction must not.
+   */
+  whenBrowser(use: (browser: MmsBrowserService) => void): void {
+    if (this.browserAssembly) use(this.browserAssembly)
+    else this.browserWaiters.push(use)
   }
 
   /**
@@ -235,6 +246,7 @@ export class MmsProfilePlatform {
       commandRouter: this.commandRouter,
       signInSecrets: vaultSignInSecrets(() => this.services.secretVault)
     })
+    for (const use of this.browserWaiters.splice(0)) use(this.browserAssembly)
     return this.browserAssembly
   }
 
