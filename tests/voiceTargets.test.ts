@@ -280,3 +280,27 @@ it('keeps a late reply to an earlier turn out of the toast of a question queued 
   expect(toast.end).toHaveBeenCalledOnce()
   for (const off of stop) off()
 })
+
+it('surfaces a bot chat turn’s tool calls between its words, sorted for wait cues', async () => {
+  const bot = summary('bot', { homeThreadId: 'home', work: [], chat: { activationId: 'run' } })
+  setBotsClient(fakeBots({ bots: [bot] }).client)
+  useBotsStore.setState({ profileId: 'profile', bots: [bot] })
+  const replies = read(createBotVoiceTarget('bot'))
+
+  noteThreadMessage('home', assistant('home-opening', 'run', 'Let me look that up.', true), true)
+  await vi.waitFor(() => expect(replies.texts()).toEqual(['Let me look that up.']))
+  const tool: ChatMessage = {
+    id: 'home-tool', turnId: 'run', role: 'assistant', kind: 'claude_tool_call', content: '', timestamp: AT,
+    toolCall: { title: 'Search', summary: '', details: [], toolName: 'WebSearch', status: 'processing' }
+  }
+  noteThreadMessage('home', tool, true)
+  await vi.waitFor(() => expect(replies.events).toHaveLength(2))
+  expect(replies.events[1]).toMatchObject({ botId: 'bot', turnId: 'run', rowId: 'home-tool', kind: 'tool', toolCategory: 'search' })
+
+  noteThreadMessage('home', assistant('home-after', 'run', 'It is sunny today.', true), true)
+  await vi.waitFor(() => expect(replies.events).toHaveLength(3))
+  expect(replies.events[2]).toMatchObject({ rowId: 'home-after', text: 'It is sunny today.' })
+  // The tool row is reported once, never again as the live words change.
+  expect(replies.events.filter((event) => typeof event !== 'string' && event.kind === 'tool')).toHaveLength(1)
+  replies.stop()
+})

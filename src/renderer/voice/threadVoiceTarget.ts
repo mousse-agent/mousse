@@ -3,6 +3,7 @@ import { assistantDisplayText } from '../chat/adapters/mousseToUI'
 import { useAppStore } from '../stores/appStore'
 import { liveTextOver, subscribeLiveText } from '../stores/liveTextStore'
 import { observeVoiceTarget } from './observeVoiceTarget'
+import { toolCueCategory } from './processingCues'
 import type { VoiceReply, VoiceTarget } from './voiceTarget'
 
 export interface VoiceThreadSnapshot {
@@ -92,7 +93,7 @@ export function createQuickChatVoiceTarget(send: VoiceTarget['send'], source: Vo
         if (!kind || kind === 'message' || kind === 'plan_card') {
           rows.push({ threadId, turnId, rowId: message.id, text: assistantDisplayText(liveTextOver(message.id, message.content)) })
         } else if (kind.endsWith('_tool_call') || kind === 'tool_call' || kind.endsWith('_tool_result')) {
-          rows.push({ threadId, turnId, rowId: message.id, text: '', kind: 'tool' })
+          rows.push({ threadId, turnId, rowId: message.id, text: '', kind: 'tool', toolCategory: toolCueCategory(message.toolCall?.toolName ?? kind) })
         }
       }
       const working = turn ? isTurnStoppable(turn) : isThreadActivityActive(activity)

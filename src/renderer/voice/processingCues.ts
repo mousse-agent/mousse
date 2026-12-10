@@ -4,7 +4,26 @@
  */
 
 /** What the wait looks like when a cue is due. */
-export type CueContext = 'thinking' | 'checking' | 'working' | 'long'
+export type CueContext = 'thinking' | 'checking' | 'working' | 'long' | ToolCueContext
+
+/** What a running tool does, as far as a cue says it. */
+export type ToolCueCategory = 'search' | 'read' | 'command' | 'browser' | 'thread' | 'generic'
+type ToolCueContext = 'tool-search' | 'tool-read' | 'tool-command' | 'tool-browser' | 'tool-thread'
+
+/**
+ * Sorts a tool by its name or row kind (`web_search`, `Bash`, `read_file`, `browser_open`, `thread_read`,
+ * `claude_tool_call`...). Unknown tools are generic.
+ */
+export function toolCueCategory(name: string | undefined): ToolCueCategory {
+  const n = (name ?? '').toLowerCase()
+  if (!n) return 'generic'
+  if (/browser|navigate|screenshot|page/.test(n)) return 'browser'
+  if (/web_?search|websearch|web_?fetch|webfetch|search_exa|fetch_exa|google/.test(n)) return 'search'
+  if (/thread|subagent|delegat|message_parent/.test(n)) return 'thread'
+  if (/bash|shell|command|exec|terminal|run_?script|powershell/.test(n)) return 'command'
+  if (/read|grep|glob|search|find|list|file|ls\b|view|open/.test(n)) return 'read'
+  return 'generic'
+}
 
 export const CUE_PHRASES: Readonly<Record<CueContext, readonly string[]>> = {
   /** The first cue, while nothing has happened yet. */
@@ -19,7 +38,12 @@ export const CUE_PHRASES: Readonly<Record<CueContext, readonly string[]>> = {
     'Still working. Thanks for your patience.',
     "Bear with me, I'm still going.",
     "Still at it. I'll tell you as soon as I have something."
-  ]
+  ],
+  'tool-search': ['Searching the web for that.', 'Looking that up online.', 'Checking online.', 'Searching for that now.'],
+  'tool-read': ['Checking the files.', 'Looking through the code.', 'Reading through that now.', 'Having a look at the files.'],
+  'tool-command': ['Running that now.', 'Checking the output.', 'Running a quick check.', 'Let me run that.'],
+  'tool-browser': ['Checking the page.', 'Looking at the page now.', 'Having a look at the page.'],
+  'tool-thread': ['Checking that thread.', 'Looking at that thread now.', 'Checking in on that thread.']
 }
 
 export interface CueTiming {
@@ -32,9 +56,9 @@ export interface CueTiming {
 }
 
 export const CUE_TIMING: CueTiming = {
-  initialDelayMs: 4_000,
-  followUpMs: [12_000, 18_000, 25_000, 30_000],
-  longAfterMs: 45_000
+  initialDelayMs: 2_500,
+  followUpMs: [9_000, 14_000, 20_000, 25_000],
+  longAfterMs: 35_000
 }
 
 /** A cue being spoken. */
@@ -83,6 +107,7 @@ export class ProcessingCues {
   private waitStarted = 0
   private spokenThisWait = 0
   private toolSinceCue = false
+  private toolCategory: ToolCueCategory = 'generic'
   private timer: ReturnType<typeof setTimeout> | undefined
   private playback: CuePlayback | undefined
 
@@ -103,16 +128,28 @@ export class ProcessingCues {
     if (waiting === this.waiting) return
     this.waiting = waiting
     this.clear()
-    if (!waiting) return
+    if (!waiting) {
+      this.forgetTool()
+      return
+    }
     this.waitStarted = this.now()
     this.spokenThisWait = 0
-    this.toolSinceCue = false
     this.schedule(this.timing.initialDelayMs)
   }
 
-  /** A tool started during the wait: the next cue says it is checking. */
-  noteTool(): void {
-    if (this.waiting) this.toolSinceCue = true
+  /**
+   * A tool started: the next cue of this wait, or of the wait it opens (a tool often ends the words before it), says
+   * what it is checking.
+   */
+  noteTool(category: ToolCueCategory = 'generic'): void {
+    this.toolSinceCue = true
+    this.toolCategory = category
+  }
+
+  /** The turn ended: a tool noted outside a wait does not carry into the next one. */
+  forgetTool(): void {
+    this.toolSinceCue = false
+    this.toolCategory = 'generic'
   }
 
   /** Stops for good, as at the end of voice chat. */
@@ -133,7 +170,7 @@ export class ProcessingCues {
   }
 
   private context(): CueContext {
-    if (this.toolSinceCue) return 'checking'
+    if (this.toolSinceCue) return this.toolCategory === 'generic' ? 'checking' : `tool-${this.toolCategory}`
     if (!this.spokenThisWait) return 'thinking'
     return this.now() - this.waitStarted >= this.timing.longAfterMs ? 'long' : 'working'
   }
