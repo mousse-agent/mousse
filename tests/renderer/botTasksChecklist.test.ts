@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
- * A bot's checklist in its chat header: a count beside the side-panel button while the bot keeps tasks, the list in a
- * popover on click, updated when the service says the bot changed, and gone when it keeps none.
+ * A bot's checklist in its chat header: the count of open items beside the side-panel button while the bot has one, the
+ * list in a popover on click (open items first, finished ones under "Done"), updated when the service says the bot
+ * changed, and gone when nothing is open.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -77,11 +78,11 @@ afterEach(() => {
   setBotChecklistHidden('flats', false)
 })
 
-it('shows how far the checklist is beside the side-panel button, and the list on click', async () => {
+it('shows how many items are open beside the side-panel button, and the list on click', async () => {
   await open()
   const control = checklistButton()!
-  expect(control.textContent).toBe('1/3')
-  expect(control.getAttribute('aria-label')).toBe('Checklist, 1 of 3 done')
+  expect(control.textContent).toBe('2')
+  expect(control.getAttribute('aria-label')).toBe('Checklist, 2 open')
   // It sits just before the side-panel button.
   expect(control.closest('.bot-tasks-root')?.nextElementSibling?.getAttribute('aria-label')).toMatch(/side panel/)
   expect(popover()).toBeNull()
@@ -89,9 +90,11 @@ it('shows how far the checklist is beside the side-panel button, and the list on
   await act(async () => control.click())
   await settle()
   expect(control.getAttribute('aria-expanded')).toBe('true')
-  expect(rows()).toEqual(['Done: Find the flat listings', 'In progress: Compare prices', 'To do: Write the summary'])
+  // Open items first; the finished one is under "Done".
+  expect(rows()).toEqual(['In progress: Compare prices', 'To do: Write the summary', 'Done: Find the flat listings'])
+  expect(popover()!.querySelector('details li')?.textContent).toBe('Find the flat listings')
   // The bot's note is in the tooltip.
-  expect(popover()!.querySelectorAll('li')[1]!.getAttribute('title')).toContain('Three of five read')
+  expect(popover()!.querySelectorAll('li')[0]!.getAttribute('title')).toContain('Three of five read')
 
   await act(async () => { popover()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
   await settle()
@@ -100,16 +103,23 @@ it('shows how far the checklist is beside the side-panel button, and the list on
   expect(document.activeElement).toBe(control)
 })
 
-it('follows the bot as its tasks change, and shows nothing while it keeps none', async () => {
+it('follows the bot as its tasks change, and shows nothing while none is open', async () => {
   await open()
   await act(async () => checklistButton()!.click())
   await settle()
 
+  fake.bots = [summary('flats', { name: 'Flat finder', tasks: tasks.map((task) => (task.id === 't2' ? { ...task, status: 'completed' as const } : task)) })]
+  await act(async () => fake.emit.changed('flats'))
+  await settle()
+  expect(checklistButton()!.textContent).toBe('1')
+  expect(rows()).toEqual(['To do: Write the summary', 'Done: Find the flat listings', 'Done: Compare prices'])
+
+  // Everything finished: nothing is open, so the count and the list go.
   fake.bots = [summary('flats', { name: 'Flat finder', tasks: tasks.map((task) => ({ ...task, status: 'completed' as const })) })]
   await act(async () => fake.emit.changed('flats'))
   await settle()
-  expect(checklistButton()!.textContent).toBe('3/3')
-  expect(rows().every((row) => row.startsWith('Done: '))).toBe(true)
+  expect(checklistButton()).toBeNull()
+  expect(popover()).toBeNull()
 
   fake.bots = [summary('flats', { name: 'Flat finder' })]
   await act(async () => fake.emit.changed('flats'))
@@ -148,7 +158,7 @@ it('the bot menu hides the checklist and shows it again, and the choice is kept 
   expect(checklistButton()).toBeNull()
 
   await menuItem('Show checklist')
-  expect(checklistButton()!.textContent).toBe('1/3')
+  expect(checklistButton()!.textContent).toBe('2')
   expect(JSON.parse(localStorage.getItem('mousse-bot-checklist-hidden')!)).toEqual([])
 })
 
@@ -160,7 +170,7 @@ it('shows item stage labels and tooltips when stage is present, and hides "Hide 
     { id: 'i4', text: 'Ship PR', status: 'completed', stage: 'done' }
   ]
   await open(summary('flats', { name: 'Flat finder', tasks: staged }))
-  expect(checklistButton()!.textContent).toBe('1/4')
+  expect(checklistButton()!.textContent).toBe('3')
   await act(async () => checklistButton()!.click())
   await settle()
   expect(rows()).toEqual([
