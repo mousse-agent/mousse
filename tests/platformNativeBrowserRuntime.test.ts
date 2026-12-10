@@ -86,7 +86,9 @@ function recordingPort(
         Object.assign(error, { code: 'cancelled' })
         throw error
       }
-      dispatches.push({ context: structuredClone(context), name, args: structuredClone(args) })
+      // A browser_act call carries the turn's upload source (functions that open files): kept as it is, not copied.
+      const { uploads, ...rest } = context
+      dispatches.push({ context: { ...structuredClone(rest), ...(uploads ? { uploads } : {}) }, name, args: structuredClone(args) })
       const next = outputs.shift()
       if (!next) throw new Error('fixture browser runtime exhausted')
       return next
