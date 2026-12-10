@@ -51,7 +51,7 @@ export function BotBrowserPreview({ bot, anchor }: {
   const nativeOpen = useAppStore((state) => state.botBrowserPanel?.botId === bot.id)
   const paneOpen = watchedPaneOpen || (native && nativeOpen)
   const [dismissed, setDismissed] = useState(() => dismissedBrowsers.has(bot.id))
-  const eligible = page && view?.open && !view.windowed && !view.setup && !paneOpen
+  const eligible = page && view?.open && !view.setup && !paneOpen
   // Watch the composer so pictures can recover without an empty preview on screen.
   useBotBrowserWatch(bot.id, anchor, eligible && !dismissed ? BOT_BROWSER_PREVIEW_WATCH : undefined)
   const stream = useBotBrowserStream(bot.id)

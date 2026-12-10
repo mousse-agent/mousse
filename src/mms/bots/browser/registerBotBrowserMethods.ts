@@ -1,7 +1,6 @@
 import {
   BOT_BROWSER_FILES_METHOD,
   BOT_BROWSER_FRAME_EVENT,
-  BOT_BROWSER_WINDOW_METHOD,
   type BotBrowserFrameEvent,
   type BotBrowserHoldRequest,
   type BotBrowserSent,
@@ -11,13 +10,11 @@ import {
 import { validateWatchedBrowserInput as validateBotBrowserInput, type WatchedBrowserPageSize } from '../../../shared/browser/watched'
 import { localBotMethod, localBotMethods } from '../../../shared/bots/personal/methodTable'
 import { browserNavigationUrl } from '../../../shared/browser/validation'
-import { browserWindowDisplay, type BrowserWindowDisplay } from '../../../shared/browser/window'
-import { serviceHasDesktop } from '../../browser/windowDesktop'
 import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, sentInputs, tabRequest, viewPlatform as platform } from '../../browser/viewer/watchedParams'
 import type { HandlerContext } from '../../protocol/handlers'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import { isBotId } from '../definitions/BotDefinitionStore'
-import type { BotTabs as BotBrowsers } from './BotTabs'
+import type { BotTabs } from './BotTabs'
 
 /**
  * The owner's view of each bot's browser (`bots.browser.*`): the live preview and the split view.
@@ -26,14 +23,11 @@ import type { BotTabs as BotBrowsers } from './BotTabs'
  * desktop app on this computer. Taking the browser over, and every input, is the desktop app's on
  * this computer alone too (`hold`, `send`, and an older app's `control`, `input` and `open`), and so
  * are a fresh picture (`get` with `frame`) and closing the browser. A hold is bound to the connection
- * that took it. `bots.browser.files` is the app's main process's alone: the renderer cannot call it, and
- * so is `bots.browser.window` (the browser as a real window on that app's screen, which names its display).
- * Every view the desktop app on this computer reads says whether it may open the browser in a window
- * (`windowable`); no other caller is ever told so.
+ * that took it. `bots.browser.files` is the app's main process's alone: the renderer cannot call it.
  */
 
-/** The browser's own methods; `bots.browser.window` and `bots.browser.files` are registered apart, below. */
-const VIEW_METHODS = localBotMethods('browser').filter((method): method is BotsBrowserMethod => method !== BOT_BROWSER_WINDOW_METHOD && method !== BOT_BROWSER_FILES_METHOD)
+/** The browser's own methods; `bots.browser.files` is registered apart, below. */
+const VIEW_METHODS = localBotMethods('browser').filter((method): method is BotsBrowserMethod => method !== BOT_BROWSER_FILES_METHOD)
 
 function validate(method: BotsBrowserMethod, value: unknown): Record<string, unknown> {
   const p = domainObject(value ?? {}, ['profileId', ...localBotMethod(method).keys])
@@ -93,9 +87,9 @@ function ownerConnection(context: HandlerContext, what: string): ReturnType<type
   return appWindowConnection(context, `Only the desktop app on this computer can ${what} a bot's browser.`)
 }
 
-function handle(context: HandlerContext, method: BotsBrowserMethod, p: Record<string, unknown>, browsers: BotBrowsers): Promise<unknown> {
+function handle(context: HandlerContext, method: BotsBrowserMethod, p: Record<string, unknown>, browsers: BotTabs): Promise<unknown> {
   const botId = p.botId as string
-  const view = (pending: Promise<Awaited<ReturnType<BotBrowsers['view']>>>) => pending.then((browser) => ({ browser }))
+  const view = (pending: Promise<Awaited<ReturnType<BotTabs['view']>>>) => pending.then((browser) => ({ browser }))
   switch (method) {
     case 'bots.browser.get': {
       // A fresh picture is the desktop app's alone; the state is anyone's in the profile who may read the bot.
@@ -103,7 +97,7 @@ function handle(context: HandlerContext, method: BotsBrowserMethod, p: Record<st
       return view(browsers.view(botId, { frame: p.frame === true, ...(p.viewId ? { viewId: p.viewId as string } : {}), ...(connectionId ? { connectionId } : {}) }))
     }
     case 'bots.browser.control': return view(browsers.control(botId, p.control as 'owner' | 'bot', ownerConnection(context, 'take over').id))
-    case 'bots.browser.input': return view(browsers.input(botId, p.input as Parameters<BotBrowsers['input']>[1], ownerConnection(context, 'use').id))
+    case 'bots.browser.input': return view(browsers.input(botId, p.input as Parameters<BotTabs['input']>[1], ownerConnection(context, 'use').id))
     case 'bots.browser.open': {
       const connection = ownerConnection(context, 'open')
       return browsers.open(botId, p.url as string | undefined, { connectionId: connection.id, ...(p.viewId ? { viewId: p.viewId as string } : {}), ...(p.platform ? { platform: p.platform as 'mac' | 'other' } : {}) })
@@ -139,20 +133,10 @@ function handle(context: HandlerContext, method: BotsBrowserMethod, p: Record<st
 }
 
 /**
- * A view of the bot's browser, as the asking connection may see it: the desktop app on this computer, on a service that
- * runs on a desktop a window can appear on, is told it may open the browser in a window (`windowable`).
- */
-async function withWindowable(context: HandlerContext, result: unknown): Promise<unknown> {
-  // A bot's browser is the desktop app's own in-app tabs now: it never opens as a window of its own.
-  void context
-  return result
-}
-
-/**
  * Bind once before server seal. The browsers come from the daemon's admitted profile, never a client path. Each method's
  * capability is its row's in `BOT_METHODS`: `watch` and `hold` tell the app what this daemon can do.
  */
-export function registerBotBrowserMethods(domains: DomainHandlerRegistry, browsersForProfile: (profileId: string) => BotBrowsers | null | undefined | Promise<BotBrowsers | null | undefined>): void {
+export function registerBotBrowserMethods(domains: DomainHandlerRegistry, browsersForProfile: (profileId: string) => BotTabs | null | undefined | Promise<BotTabs | null | undefined>): void {
   for (const method of VIEW_METHODS) {
     domains.register({
       method,
@@ -163,46 +147,13 @@ export function registerBotBrowserMethods(domains: DomainHandlerRegistry, browse
         const browsers = await browsersForProfile(binding!.profileId)
         if (!browsers) throw new DomainRpcError('bots_unavailable', 'Bots are unavailable in this profile.')
         try {
-          return await withWindowable(context, await handle(context, method, params, browsers))
+          return await handle(context, method, params, browsers)
         } catch (error) {
           throw asDomainError(error)
         }
       }
     })
   }
-  // The browser as a real window on the screen of the app that asks, from that app's main process (the renderer's
-  // request bridge does not offer this method), for the view that holds the browser; or back without one.
-  domains.register({
-    method: BOT_BROWSER_WINDOW_METHOD,
-    scope: 'profile',
-    capability: localBotMethod(BOT_BROWSER_WINDOW_METHOD).capability,
-    validate: (params): Record<string, unknown> => {
-      const p = domainObject(params ?? {}, ['profileId', ...localBotMethod(BOT_BROWSER_WINDOW_METHOD).keys])
-      if (!isBotId(p.botId)) throw new DomainRpcError('invalid_params', 'A bot id is required')
-      if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
-      if (!isHoldId(p.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
-      if (p.op !== 'open' && p.op !== 'close') throw new DomainRpcError('invalid_params', 'op must be open or close')
-      let display: BrowserWindowDisplay | undefined
-      try {
-        display = browserWindowDisplay(p.display)
-      } catch (error) {
-        throw new DomainRpcError('invalid_params', error instanceof Error ? error.message : String(error))
-      }
-      return { ...p, ...(display ? { display } : { display: undefined }) }
-    },
-    async handle(context, params, binding) {
-      const browsers = await browsersForProfile(binding!.profileId)
-      if (!browsers) throw new DomainRpcError('bots_unavailable', 'Bots are unavailable in this profile.')
-      const connection = ownerConnection(context, 'open a window for')
-      if (params.op === 'open' && !(await serviceHasDesktop())) throw new DomainRpcError('unsupported', 'The browser runs where no window can be shown.')
-      try {
-        const browser = await browsers.window(params.botId as string, params.viewId as string, params.holdId as string, params.op as 'open' | 'close', params.display as BrowserWindowDisplay | undefined, connection.id)
-        return withWindowable(context, { browser })
-      } catch (error) {
-        throw asDomainError(error)
-      }
-    }
-  })
   // The files the person chose in this computer's own file dialog, from the app's main process (the
   // renderer's request bridge does not offer this method): a one-time token for the hold's `files` input.
   domains.register({

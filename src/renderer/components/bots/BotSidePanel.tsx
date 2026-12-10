@@ -435,7 +435,7 @@ function ThreadBrowserProbe({ threadId }: { threadId: string }) {
  * may use it (a bot of another computer at Use, or out of reach, shows one Browser tab instead).
  */
 export function botBrowserPages(view: BotBrowserView | undefined, blocked: string | undefined): NonNullable<BotBrowserView['tabs']> {
-  if (!view?.open || blocked || view.windowed) return []
+  if (!view?.open || blocked) return []
   return view.tabs ?? []
 }
 

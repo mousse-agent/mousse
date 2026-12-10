@@ -3,7 +3,6 @@ import type { StoreApi, UseBoundStore } from 'zustand'
 import { ArrowLeft, ArrowRight, ArrowShrink, Maximize, Minus, MoreVertical, Plus, RefreshCw, X } from '../../lib/icons'
 import { WATCHED_BROWSER_PANE, watchedBrowserPageSize, type WatchedBrowserDialog, type WatchedBrowserInput, type WatchedBrowserPageSize, type WatchedBrowserView } from '../../../shared/browser/watched'
 import { browserProblemForPerson } from '../../../shared/browser/navigation'
-import { BROWSER_WINDOW_LINE } from '../../../shared/browser/window'
 import { BROWSER_MODIFIERS, MAX_BROWSER_PASTE_CHARS, type BrowserSelectPicker } from '../../../shared/browser/types'
 import { FloatingPortal, FLOATING_LAYER_Z_INDEX, useFloatingPosition } from '../../lib/floatingLayer'
 import { viewerPlatform } from '../../stores/browserInputChannel'
@@ -68,7 +67,6 @@ const PROBLEM_WORD = { unreachable: 'Can\'t reach site', blocked: 'Refused', 'ne
 export function watchedBrowserStatus(view: WatchedBrowserView & { setup?: unknown }, stream: WatchedBrowserStream | undefined, user: string, now: number): WatchedBrowserStatus {
   if (view.setup) return { text: 'Setting up', live: false }
   if (!view.open) return view.stopped ? { text: 'Stopped', detail: 'The browser stopped. It starts again when it is next used.', live: false } : { text: 'Closed', live: false }
-  if (view.windowed) return { text: 'In a window', live: false }
   if (stream && !stream.live) {
     const since = sinceText(stream.since, now)
     return { text: `Not updating · ${since}`, detail: `No new picture for ${since}. Mousse keeps trying.`, live: false, attention: true }
@@ -215,7 +213,7 @@ export interface WatchedBrowserKit<V extends WatchedBrowserView> {
  * Who has the browser, as this window sees it: what the line under the picture says when nothing else is.
  * `window`: this window holds it, and it is open in a real window of its own.
  */
-export type WatchedBrowserHolding = 'this-window' | 'window' | 'another-window' | 'agent' | 'closed'
+export type WatchedBrowserHolding = 'this-window' | 'another-window' | 'agent' | 'closed'
 
 /** Full screen: the view over the whole centre pane (`on`), or back where it was. */
 export interface WatchedBrowserFullScreen {
@@ -281,12 +279,11 @@ const GOES_BACK = 'It goes back after 15 seconds without your input, or at once 
 
 /**
  * Who is using the browser, in the line under the picture when nothing else is to be said: `user` ("Noobesh", "The
- * agent"), or the person, here, in its own window or in another window. `blocked`: why this window can only watch.
+ * agent"), or the person, here or in another window. `blocked`: why this window can only watch.
  */
 export function holdingLine(holding: WatchedBrowserHolding, user: string, blocked?: string): { text: string; detail?: string } {
   switch (holding) {
     case 'this-window': return { text: `You're using it. ${user} waits.`, detail: GOES_BACK }
-    case 'window': return { text: `You're using it in its own window. ${user} waits.`, detail: GOES_BACK }
     case 'another-window': return blocked !== undefined
       ? { text: `You're using it in another window · ${blocked}`, detail: blocked }
       : { text: `You're using it in another window. ${user} waits.`, detail: 'Use the page to use it here.' }
@@ -340,9 +337,7 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   // This window holds it: its input goes to the page. Another window may hold it instead.
   const owner = view.open && view.control === 'owner' && Boolean(hold) && view.holder !== 'another-view'
   const elsewhere = view.open && view.control === 'owner' && !owner
-  // In a real window of its own: the person uses it there, and nothing is pictured or sent from here.
-  const windowed = view.open && Boolean(view.windowed)
-  const drives = owner && !windowed
+  const drives = owner
   // The shown tab's address: its entry in the tab list when the browser lists them (fresh at once when another tab is
   // shown), else the followed tab's.
   const url = view.tabs?.find((tab) => tab.id === view.tabId)?.url ?? view.tab?.url ?? ''
@@ -379,7 +374,7 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   const page = measured ? pageAtZoom(measured, zoom) : measured
   const width = measured ? Math.min(WATCHED_BROWSER_PANE.maxWidth, Math.round(measured.width * measured.scale)) : UNMEASURED_WIDTH
   const fps = owner ? WATCHED_BROWSER_PANE.heldFps : WATCHED_BROWSER_PANE.fps
-  kit.useWatch(browserKey, stage, view.open && !windowed && page !== undefined ? { width, fps, ...(page ? { page } : {}) } : undefined)
+  kit.useWatch(browserKey, stage, view.open && page !== undefined ? { width, fps, ...(page ? { page } : {}) } : undefined)
   const stream = kit.useStream(browserKey)
   const fresh = Boolean(note && Date.now() - note.at < NOTE_MS)
   const now = useNow(Boolean(view.open && stream && !stream.live) || fresh)
@@ -387,7 +382,7 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   const quiet = view.open && !status.live && Boolean(status.detail)
   // Someone else has it (the agent, another window, or nobody while the agent asks for the person): using the page
   // takes it for this window. Watching only (`blocked`), or in a real window, it can't be.
-  const takes = view.open && !windowed && !owner && blocked === undefined
+  const takes = view.open && !owner && blocked === undefined
   const usable = drives || takes
   /**
    * The Take over under way: every use of the page meanwhile waits for it, in order, and none starts a second. While
@@ -483,7 +478,7 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
       send({ kind: 'keys', type: 'up', ...key })
     })
   }
-  const holding: WatchedBrowserHolding = owner ? (windowed ? 'window' : 'this-window') : elsewhere ? 'another-window' : view.open ? 'agent' : 'closed'
+  const holding: WatchedBrowserHolding = owner ? 'this-window' : elsewhere ? 'another-window' : view.open ? 'agent' : 'closed'
 
   // The line under the picture: what the person's input meets, an error, the page's problem, a quiet status, else
   // who is using it. Always there, one line tall: nothing under the picture moves when it changes.
@@ -555,14 +550,14 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
     </header>
     <div className="watched-browser-stage" ref={stage}>
       <WatchedBrowserFrame label={label} view={view} frameRef={frame} className={drives ? 'is-held' : takes ? 'is-takeable' : undefined}
-        {...(windowed ? {} : drives ? input.frameHandlers : takes ? { onPointerDown: takeOnPress, onKeyDown: takeOnKey, tabIndex: 0, 'aria-label': `Use ${label}` } : {})}>
+        {...(drives ? input.frameHandlers : takes ? { onPointerDown: takeOnPress, onKeyDown: takeOnKey, tabIndex: 0, 'aria-label': `Use ${label}` } : {})}>
         {input.marks.map((mark) => <span key={mark.seq} className={`watched-browser-mark is-${mark.state}`} style={{ left: `${mark.left}%`, top: `${mark.top}%` }} aria-hidden />)}
         {drives && <textarea ref={keys} className="watched-browser-keys" aria-label={`Type into ${label}`} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
           {...input.keyHandlers}
           // While the page has the keyboard, the zoom keys are its (this view's zoom), not the app's.
           onFocus={() => pageKeyboard(true)}
           onBlur={() => { pageKeyboard(false); input.keyHandlers.onBlur() }} />}
-        {view.open && !windowed && view.dialog && <PageDialog key={`${view.dialog.type}:${view.dialog.message}`} dialog={view.dialog} canAnswer={usable}
+        {view.open && view.dialog && <PageDialog key={`${view.dialog.type}:${view.dialog.message}`} dialog={view.dialog} canAnswer={usable}
           {...(blocked !== undefined ? { hint: blocked } : {})}
           answer={(accept, text) => act({ kind: 'dialog', accept, ...(text !== undefined ? { text } : {}) })} />}
         {drives && !view.dialog && dropdown && view.frame && <PageDropdown picker={dropdown} viewport={view.frame.viewport} frame={frame} label={`${label}: choose an option`}
@@ -570,7 +565,6 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
         {drives && !view.dialog && view.chooser && <FileRequest chooser={view.chooser}
           {...(remote ? {} : { choose: () => void store().chooseFiles(browserKey, view.chooser!) })} cancel={() => send({ kind: 'files' })} />}
         {!view.open && !view.setup && <div className="watched-browser-closed">{closed(address.trim())}</div>}
-        {windowed && <div className="watched-browser-closed"><p>{BROWSER_WINDOW_LINE}</p></div>}
       </WatchedBrowserFrame>
     </div>
     <p className={`watched-browser-note${said ? ' is-input' : quiet && !error && !problem ? ' is-quiet' : ''}`} role="status" title={noteTitle || undefined}>

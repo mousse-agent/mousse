@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { HOLD_EXPIRED_NOTICE } from '../../src/mms/bots/browser/BotBrowsers'
+import { HOLD_EXPIRED_NOTICE } from '../../src/mms/bots/browser/BotTabs'
 import { BotChatProjection } from '../../src/mms/bots/chat/projection'
 import { BotStore } from '../../src/mms/bots/store/BotStore'
 

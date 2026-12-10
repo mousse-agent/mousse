@@ -297,7 +297,6 @@ describe('setting up a bot of another computer from a window', () => {
     const from = fabric.crossed.length
     for (const [method, params] of [
       ['bots.facePicture.save', { botId: q, key: 'k', png: 'aGk=' }],
-      ['bots.browser.window', { botId: q, viewId: 'v', holdId: 'h', op: 'open' }],
       ['bots.browser.files', { botId: q, viewId: 'v', holdId: 'h', paths: [] }],
       ['bots.model.set', { botId: q, model: null }]
     ] as const) {

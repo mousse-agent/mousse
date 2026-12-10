@@ -20,9 +20,8 @@ import type {
 } from '../../../shared/browser/types'
 import { browserNavigationUrl } from '../../../shared/browser/validation'
 import type { BrowserNavigation } from '../../../shared/browser/navigation'
-import type { BrowserWindowDisplay, BrowserWindowState } from '../../../shared/browser/window'
 import { watchedBrowserPageSize, type WatchedBrowserPageSize } from '../../../shared/browser/watched'
-import type { BrowserAutomationTool, BrowserSessionKeeper, BrowserToolContext, BrowserToolError, BrowserToolOutput, BrowserUploadFile } from '../../../shared/browser/automation'
+import type { BrowserAutomationTool, BrowserToolContext, BrowserToolError, BrowserToolOutput, BrowserUploadFile } from '../../../shared/browser/automation'
 import type { BrowserBroker } from '../BrowserBroker'
 import { MAX_BROWSER_UPLOAD_BYTES } from '../uploads'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
@@ -83,60 +82,24 @@ interface StoredSession {
   record: BrowserSessionRecord
   /** Whether the backend itself captures screenshots, before the turn's vision is applied (`liveRecord`). */
   backendScreenshots?: boolean
-  /** `keeper`: the name of the only keeper this session answers (`defineBrowserSessionKeeper`). */
+  /** `keeper`: set by older versions on a bot's old browser (`legacyBotSession`). */
   owner: { threadId?: string; runId?: string; keeper?: string }
 }
 
 
-interface KeeperEntry {
-  keeper: BrowserSessionKeeper
-  refusal: string
-  ownsWorkspace(workspaceId: string): boolean
-}
-
-const keepers = new Map<string, KeeperEntry>()
+/**
+ * The managed browser profiles bots had before they used the in-app browser (`botbrowser_<botId>`): they may still hold
+ * a bot's sign-ins until that bot's data is erased (`BotTabs.removeBot`), so nothing opens one again.
+ */
+const LEGACY_BOT_WORKSPACE = /^botbrowser_/
+const LEGACY_BOT_REFUSAL = 'This is a bot\'s old browser: it is no longer opened.'
 
 /**
- * Defines a keeper: the one owner of the sessions it opens and of the persistent workspaces it names
- * (a bot's browser, kept by `BotBrowsers`). The session manager answers such a session, or opens such a
- * workspace, only for a call that carries this very keeper object. Every other call is refused with
- * `refusal`, whichever method makes it (one there today or one added later: the check is in
- * `requireOwned`, which every session method goes through), and every listing leaves the session out.
- * Defined once per name, by the module that keeps the sessions.
+ * Whether a session is a bot's old browser: one opened for a bot under its keeper (`owner.keeper`, recorded by older
+ * versions), or on a bot's old browser profile. No call reaches it.
  */
-export function defineBrowserSessionKeeper(input: { name: string; refusal: string; ownsWorkspace(workspaceId: string): boolean }): BrowserSessionKeeper {
-  if (keepers.has(input.name)) throw new Error(`Browser session keeper "${input.name}" is already defined`)
-  const keeper: BrowserSessionKeeper = Object.freeze({ name: input.name })
-  keepers.set(input.name, { keeper, refusal: input.refusal, ownsWorkspace: input.ownsWorkspace })
-  return keeper
-}
-
-/** The keeper a call carries, when it is a real one (a look-alike object is no keeper). */
-function callKeeper(keeper: BrowserSessionKeeper | undefined): KeeperEntry | undefined {
-  if (!keeper) return undefined
-  const entry = keepers.get(keeper.name)
-  if (!entry || entry.keeper !== keeper) throw new BrowserAutomationError({ code: 'policy_denied', message: 'Browser keeper is not recognised' })
-  return entry
-}
-
-/** The keeper of a workspace, if one names it. */
-function workspaceKeeper(workspaceId: string | undefined): KeeperEntry | undefined {
-  if (workspaceId === undefined) return undefined
-  for (const entry of keepers.values()) if (entry.ownsWorkspace(workspaceId)) return entry
-  return undefined
-}
-
-/**
- * Why a call carrying `keeper` (or none) may not reach `entry`, or undefined when it may. A session no
- * keeper holds is open to its ordinary owner; a kept one (opened under a keeper, or on a keeper's
- * workspace before sessions recorded their keeper) only to that keeper.
- */
-function keptFrom(entry: StoredSession, keeper: BrowserSessionKeeper | undefined): string | undefined {
-  const name = entry.owner.keeper ?? workspaceKeeper(entry.record.workspaceId)?.keeper.name
-  if (name === undefined) return undefined
-  const kept = keepers.get(name)
-  if (kept && keeper === kept.keeper) return undefined
-  return kept?.refusal ?? 'This browser session is kept apart and cannot be reached from here.'
+function legacyBotSession(entry: StoredSession): boolean {
+  return entry.owner.keeper !== undefined || (entry.record.workspaceId !== undefined && LEGACY_BOT_WORKSPACE.test(entry.record.workspaceId))
 }
 
 export class BrowserAutomationError extends Error {
@@ -166,9 +129,8 @@ export class BrowserSessionManager {
 
   list(context: BrowserToolContext): BrowserSessionRecord[] {
     this.authorize(context, undefined, 'browser.session', 'read')
-    callKeeper(context.keeper)
     return [...this.sessions.values()]
-      .filter((entry) => this.ownedBy(entry.record, context.execution) && !keptFrom(entry, context.keeper))
+      .filter((entry) => this.ownedBy(entry.record, context.execution) && !legacyBotSession(entry))
       .map((entry) => ({ ...entry.record }))
   }
 
@@ -223,44 +185,38 @@ export class BrowserSessionManager {
   }
 
   /**
-   * Why a call carrying `keeper` (or none) may not reach session `sessionId`, in plain words, when it
-   * is kept from it; undefined otherwise (including a session that does not exist). For a caller that
-   * found no listed session by that id and wants to say why: every session method refuses it anyway.
+   * Why no call may reach session `sessionId`, in plain words, when it is a bot's old browser; undefined otherwise
+   * (including a session that does not exist). For a caller that found no listed session by that id and wants to say
+   * why: every session method refuses it anyway.
    */
-  keptRefusal(sessionId: string, keeper?: BrowserSessionKeeper): string | undefined {
-    callKeeper(keeper)
+  keptRefusal(sessionId: string): string | undefined {
     const entry = this.sessions.get(sessionId)
-    return entry && entry.record.lifecycle !== 'closed' ? keptFrom(entry, keeper) : undefined
+    return entry && entry.record.lifecycle !== 'closed' && legacyBotSession(entry) ? LEGACY_BOT_REFUSAL : undefined
   }
 
   /**
    * Trusted host listing of sessions on one profile thread, including native-run
-   * sessions. Does not consume tool budgets; returned records are copies. A kept session
-   * (`defineBrowserSessionKeeper`) is listed only for its keeper.
+   * sessions. Does not consume tool budgets; returned records are copies. A bot's old browser is never listed.
    */
-  listThreadSessions(input: { profileId: string; threadId: string; keeper?: BrowserSessionKeeper }): BrowserSessionRecord[] {
+  listThreadSessions(input: { profileId: string; threadId: string }): BrowserSessionRecord[] {
     if (input.profileId !== this.options.profileId) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'Browser context belongs to another profile' })
     if (!isIdentifier(input.threadId)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Browser thread identity is invalid' })
-    callKeeper(input.keeper)
     return [...this.sessions.values()]
-      .filter((entry) => entry.record.profileId === input.profileId && entry.record.threadId === input.threadId && entry.record.lifecycle !== 'closed' && !keptFrom(entry, input.keeper))
+      .filter((entry) => entry.record.profileId === input.profileId && entry.record.threadId === input.threadId && entry.record.lifecycle !== 'closed' && !legacyBotSession(entry))
       .map((entry) => ({ ...entry.record }))
   }
 
   /**
    * Trusted host lookup of a session's recorded execution owner.
    * Validates profile and thread ownership before the returned scope may be used
-   * as ExecutionContext. Never deserialize this from renderer/model claims. A kept session
-   * (`defineBrowserSessionKeeper`) answers only its keeper.
+   * as ExecutionContext. Never deserialize this from renderer/model claims. A bot's old browser answers no one.
    */
-  trustedSessionScope(input: { profileId: string; threadId: string; sessionId: string; keeper?: BrowserSessionKeeper }): { threadId: string; runId?: string; record: BrowserSessionRecord } {
+  trustedSessionScope(input: { profileId: string; threadId: string; sessionId: string }): { threadId: string; runId?: string; record: BrowserSessionRecord } {
     if (input.profileId !== this.options.profileId) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'Browser context belongs to another profile' })
     if (!isIdentifier(input.threadId) || !isIdentifier(input.sessionId)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Browser session identity is invalid' })
-    callKeeper(input.keeper)
     const entry = this.sessions.get(input.sessionId)
     if (!entry || entry.record.lifecycle === 'closed') throw new BrowserAutomationError({ code: 'session_closed', message: 'Browser session is unavailable' })
-    const refusal = keptFrom(entry, input.keeper)
-    if (refusal) throw new BrowserAutomationError({ code: 'policy_denied', message: refusal })
+    if (legacyBotSession(entry)) throw new BrowserAutomationError({ code: 'policy_denied', message: LEGACY_BOT_REFUSAL })
     if (entry.record.profileId !== input.profileId || entry.record.threadId !== input.threadId || entry.owner.threadId !== input.threadId) {
       throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'Browser session is owned by another execution context' })
     }
@@ -276,10 +232,8 @@ export class BrowserSessionManager {
     if (input.url !== undefined) browserNavigationUrl(input.url)
     if (input.persistent !== undefined && typeof input.persistent !== 'boolean') throw new BrowserAutomationError({ code: 'invalid_action', message: 'persistent must be a boolean' })
     if (input.workspaceId !== undefined && !/^[a-zA-Z0-9:_-]{1,160}$/.test(input.workspaceId)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'workspaceId must be an identifier' })
-    // A keeper's workspace (its sign-ins and site data) opens only for that keeper; what a keeper opens is kept.
-    const keeper = callKeeper(context.keeper)
-    const workspaceOwner = workspaceKeeper(input.workspaceId)
-    if (workspaceOwner && workspaceOwner !== keeper) throw new BrowserAutomationError({ code: 'policy_denied', message: workspaceOwner.refusal })
+    // A bot's old browser profile (its sign-ins and site data) is never opened again, only erased.
+    if (input.workspaceId !== undefined && LEGACY_BOT_WORKSPACE.test(input.workspaceId)) throw new BrowserAutomationError({ code: 'policy_denied', message: LEGACY_BOT_REFUSAL })
     const execution = context.execution
     const target = resolveBrowserTarget(context, this.options.botHomeThread?.(context.execution.threadId) === true)
     if (target.backend === 'electron-attached' && (input.persistent !== undefined || input.workspaceId !== undefined)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'The selected in-app tab retains its existing browser storage' })
@@ -307,7 +261,7 @@ export class BrowserSessionManager {
     this.sessions.set(session.id, {
       record: session,
       ...(target.backend === 'electron-attached' ? { backendScreenshots: payload.capabilities?.capabilities?.screenshots === true } : {}),
-      owner: { threadId: execution.threadId, runId: execution.runId, ...(keeper ? { keeper: keeper.keeper.name } : {}) }
+      owner: { threadId: execution.threadId, runId: execution.runId }
     })
     this.persist()
     return {
@@ -325,7 +279,7 @@ export class BrowserSessionManager {
     // A session that already ended (its tab went to another thread) is closed: closing it again says so.
     const ended = this.sessions.get(sessionId)
     if (ended && ended.record.lifecycle === 'closed' && ended.owner.threadId === context.execution.threadId &&
-        (!ended.owner.runId || ended.owner.runId === context.execution.runId) && !keptFrom(ended, context.keeper)) {
+        (!ended.owner.runId || ended.owner.runId === context.execution.runId) && !legacyBotSession(ended)) {
       return { session: { ...ended.record } }
     }
     const entry = this.requireOwned(sessionId, context)
@@ -444,15 +398,13 @@ export class BrowserSessionManager {
 
   /**
    * A `fill` that names a saved sign-in password: only in a bot's own browser, and only a secret the thread may use that
-   * was saved for signing in. A bot's own browser is a kept one on the managed browser, or an in-app session of the
-   * bot's home thread, whose tabs main keeps to the bot's own partition (and checks again). The value goes to the worker
-   * with its one site, which types it only into a password field there; it is never in what comes back.
+   * was saved for signing in. A bot's own browser is an in-app session of the bot's home thread, whose tabs main keeps
+   * to the bot's own partition (and checks again). The value goes to the worker with its one site, which types it only into a password field there; it is never in what comes back.
    */
   private signInSecret(entry: StoredSession, context: BrowserToolContext, action: Extract<BrowserAction, { secret: string }>): { action: BrowserAction; used(): void } {
     if (action.signInOrigin !== undefined || action.text) throw new BrowserAutomationError({ code: 'invalid_action', message: 'fill takes text or secret, not both' })
-    const keptManaged = entry.record.backend === 'managed-chromium' && !!(entry.owner.keeper ?? workspaceKeeper(entry.record.workspaceId))
     const botInApp = entry.record.backend === 'electron-attached' && entry.owner.threadId === context.execution.threadId && this.options.botHomeThread?.(context.execution.threadId) === true
-    if (!this.options.signInSecrets || !(keptManaged || botInApp))
+    if (!this.options.signInSecrets || !botInApp)
       throw new BrowserAutomationError({ code: 'unsupported', message: 'A saved password is typed only in a bot\'s own browser.' })
     const secret = this.options.signInSecrets.resolve({ name: action.secret, threadId: context.execution.threadId })
     return { action: { ...action, text: secret.value, signInOrigin: secret.origin }, used: () => secret.used() }
@@ -604,28 +556,6 @@ export class BrowserSessionManager {
     return { session: { ...entry.record } }
   }
 
-  /**
-   * A managed session shown as a real window on the person's screen (`open`; `display`: the app's own, on Linux), or
-   * back without one (`close`). Only while a person holds it, and through the same ownership check as every call: a
-   * kept session (a bot's) answers its keeper alone.
-   */
-  async window(context: BrowserToolContext, input: { sessionId: string; op: 'open' | 'close'; display?: BrowserWindowDisplay }): Promise<BrowserWindowState> {
-    this.authorize(context, undefined, 'browser.session', 'external', { sessionId: input.sessionId, op: input.op })
-    const entry = this.requireOwned(input.sessionId, context)
-    if (entry.record.backend !== 'managed-chromium') throw new BrowserAutomationError({ code: 'unsupported', message: 'Only a managed browser opens in a window of its own' })
-    if (input.op === 'open' && entry.record.lifecycle !== 'human-controlled') throw new BrowserAutomationError({ code: 'human_controlled', message: 'Take control of the browser first' })
-    return await this.call(context.execution.profileId, input.op === 'open' ? 'window.open' : 'window.close', {
-      sessionId: input.sessionId, ...(input.op === 'open' && input.display ? { display: input.display } : {})
-    }, this.signal(context)) as BrowserWindowState
-  }
-
-  /** The session's window as it is once it changed from `after` (or `waitMs` ran out): a long-poll, like `viewerNext`. */
-  async windowWait(context: BrowserToolContext, input: { sessionId: string; after: number; waitMs: number }): Promise<BrowserWindowState> {
-    this.authorize(context, undefined, 'browser.session', 'read', { sessionId: input.sessionId })
-    this.requireOwned(input.sessionId, context)
-    return await this.call(context.execution.profileId, 'window.wait', { sessionId: input.sessionId, after: input.after, waitMs: input.waitMs }, this.signal(context)) as BrowserWindowState
-  }
-
   async releaseControl(context: BrowserToolContext, sessionId: string, controlLeaseId: string): Promise<BrowserToolOutput> {
     this.authorize(context, undefined, 'browser.session', 'external', { sessionId, controlLeaseId })
     const entry = this.requireOwned(sessionId, context)
@@ -744,17 +674,14 @@ export class BrowserSessionManager {
   }
 
   /**
-   * The session a call may use, or a refusal. Every session method goes through here, so a kept
-   * session (`defineBrowserSessionKeeper`) is refused to every call without its keeper, whatever the
-   * method: one added later is refused by default.
+   * The session a call may use, or a refusal. Every session method goes through here, so a bot's old
+   * browser (`legacyBotSession`) is refused to every call, whatever the method: one added later is refused too.
    */
   private requireOwned(sessionId: string, context: BrowserToolContext): StoredSession {
-    callKeeper(context.keeper)
     const execution = context.execution
     const entry = this.sessions.get(sessionId)
     if (!entry || entry.record.lifecycle === 'closed') throw new BrowserAutomationError({ code: 'session_closed', message: 'Browser session is unavailable' })
-    const refusal = keptFrom(entry, context.keeper)
-    if (refusal) throw new BrowserAutomationError({ code: 'policy_denied', message: refusal })
+    if (legacyBotSession(entry)) throw new BrowserAutomationError({ code: 'policy_denied', message: LEGACY_BOT_REFUSAL })
     // A tab has one driver: another agent's session is refused, naming the thread that drives it.
     if (entry.record.profileId === execution.profileId && entry.owner.threadId !== undefined && entry.owner.threadId !== execution.threadId)
       throw new BrowserAutomationError({ code: 'browser_busy', message: `This browser session is driven by another agent (thread ${entry.owner.threadId}). Open your own with browser_open.` })

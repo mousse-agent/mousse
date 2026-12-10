@@ -4,14 +4,13 @@
  * told where it is; the model still gets the picture alone. Without a files folder nothing is saved or kept.
  *
  * What can keep a screenshot from its owner, and the bot is told so instead of a promise: its images folder is a link
- * out of its files folder; the message already carries as many pictures as it shows. A run with no page of its own takes
- * no screenshot at all (it would picture whichever tab is in front, maybe another run's).
+ * out of its files folder; the message already carries as many pictures as it shows.
  */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { BotBrowsers, type BotBrowserService } from '../../src/mms/bots/browser/BotBrowsers'
+import { BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
 import { MAX_IMAGES_PER_MESSAGE, resetToolImages, takeToolImages } from '../../src/mms/bots/chat/toolImages'
 import { dispatchBrowserTool } from '../../src/mms/orchestrator/browser/dispatch'
 import type { BrowserSessionRecord } from '../../src/shared/browser/types'
@@ -27,22 +26,24 @@ afterEach(() => {
   for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true })
 })
 
-/** A browser service with one managed session whose screenshot is `PNG`; `shots` lists the tab each screenshot was asked of. */
-function fakeService(shots: Array<string | undefined> = []): BotBrowserService {
+/**
+ * A browser service with no Mousse window on screen (the bot's run falls back to a browser without one) and one managed
+ * session whose screenshot is `PNG`.
+ */
+function fakeService(): BotTabsBrowser {
   let record: BrowserSessionRecord | undefined
   return {
-    tools: {
-      invoke: async (name: string, args: Record<string, unknown>) => {
-        if (name === 'browser_open') {
-          record = { id: 'sess_1', profileId, threadId: 'home', persistent: true, workspaceId: String(args.workspaceId), backend: 'managed-chromium', browserVersion: '1', generation: 1, lifecycle: 'agent-controlled', controlLeaseId: 'lease_1', createdAt: '', updatedAt: '' }
-          return { ok: true, value: { session: record, observation: { tabId: 'tab_1', sessionId: 'sess_1' } } }
-        }
-        if (name === 'browser_screenshot') {
-          shots.push(typeof args.tabId === 'string' ? args.tabId : undefined)
-          return { ok: true, value: { observation: { tabId: 'tab_1', sessionId: 'sess_1', screenshot: { artifactId: 'art_1', pixelWidth: 1, pixelHeight: 1, cssToImageScaleX: 1, cssToImageScaleY: 1 } } } }
-        }
-        return { ok: true, value: { observation: { tabId: 'tab_1', sessionId: 'sess_1' } } }
+    windowPresent: () => false,
+    botTabs: () => [],
+    dispatch: async (_context: unknown, name: string) => {
+      if (name === 'browser_open') {
+        record = { id: 'sess_1', profileId, threadId: 'home', persistent: false, backend: 'managed-chromium', browserVersion: '1', generation: 1, lifecycle: 'agent-controlled', controlLeaseId: 'lease_1', createdAt: '', updatedAt: '' }
+        return { ok: true, value: { session: record, observation: { tabId: 'tab_1', sessionId: 'sess_1' } } }
       }
+      if (name === 'browser_screenshot') {
+        return { ok: true, value: { observation: { tabId: 'tab_1', sessionId: 'sess_1', screenshot: { artifactId: 'art_1', pixelWidth: 1, pixelHeight: 1, cssToImageScaleX: 1, cssToImageScaleY: 1 } } } }
+      }
+      return { ok: true, value: { observation: { tabId: 'tab_1', sessionId: 'sess_1' } } }
     },
     sessions: {
       trustedSessionScope: () => { if (!record) throw new Error('none'); return { threadId: 'home', record } }
@@ -53,15 +54,13 @@ function fakeService(shots: Array<string | undefined> = []): BotBrowserService {
         return { ref: { mediaType: 'image/png' }, bytes: new Uint8Array(PNG) }
       }
     },
-    workspaceDataDir: () => '/nonexistent'
-  } as unknown as BotBrowserService
+  } as unknown as BotTabsBrowser
 }
 
-/** A bot's browser over the fake service; `turn` is one activation's, `shots` the tabs screenshots were asked of. */
+/** A bot's browser over the fake service; `turn` is one activation's. */
 function browser() {
-  const shots: Array<string | undefined> = []
-  const service = fakeService(shots)
-  const bots = new BotBrowsers({ profileId, browser: () => service, homeThread: () => 'home', setTimer: () => ({ clear: () => undefined }) })
+  const service = fakeService()
+  const bots = new BotTabs({ profileId, browser: () => service, homeThread: () => 'home' })
   const turn = (activationId: string, filesFolder?: string) => {
     const made = bots.turn({ botId: BOT, activationId, lane: 'run', homeThreadId: 'home', runId: `run-${activationId}`, signal: new AbortController().signal, ...(filesFolder ? { filesFolder } : {}) })!
     // On a model that sees images, as the bot's app tool calls it.
@@ -74,7 +73,7 @@ function browser() {
       screenshot: () => dispatchBrowserTool({ port: made.runtime, binding, name: 'browser_screenshot', args: {} })
     }
   }
-  return { turn, shots }
+  return { turn }
 }
 
 /** One activation's browser_screenshot of the page it opened. */
@@ -143,21 +142,5 @@ describe("a bot's browser screenshot", () => {
     expect(past.text).not.toContain('Your owner sees')
     expect(past.text).toContain('Not saved or shown to your owner')
     expect(takeToolImages('act-many')).toHaveLength(MAX_IMAGES_PER_MESSAGE)
-  })
-
-  it("of a run with no page of its own is refused, never another run's tab", async () => {
-    const files = filesFolder()
-    const { turn, shots } = browser()
-    const first = turn('act-first', files)
-    await first.open()
-    // A second run, with no page opened yet: its screenshot would picture the first run's tab in front.
-    const refused = await turn('act-second', files).screenshot()
-    expect(refused.isError).toBe(true)
-    expect(refused.text).toMatch(/no page open/)
-    expect(refused.image).toBeUndefined()
-    expect(takeToolImages('act-second')).toEqual([])
-    // The control: the first run's own screenshot is of its tab.
-    expect((await first.screenshot()).isError).toBe(false)
-    expect(shots).toEqual(['tab_1'])
   })
 })

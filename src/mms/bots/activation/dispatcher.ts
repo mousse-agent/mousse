@@ -142,7 +142,7 @@ export interface BotTurnBrowser {
   runtime: BrowserRuntimePort
 }
 
-/** The engine's view of the bots' browsers (`BotBrowsers`). */
+/** The engine's view of the bots' browsers (`BotTabs`). */
 export interface BotBrowserHost {
   /**
    * The browser of one dispatch; undefined when the bot's browser can't be offered here. `filesFolder`: the bot's files

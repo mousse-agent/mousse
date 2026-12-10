@@ -18391,7 +18391,7 @@ export class OrchestratorService extends EventEmitter {
       const browserExecution = !mcpAttachable(instance.caps)
         ? undefined
         : opts?.bot
-          // A bot's browser is its own (`BotBrowsers`), never the GUI's or the profile's.
+          // A bot's browser is its own (`BotTabs`), never the GUI's or the profile's.
           ? opts.bot.browser?.binding
         : this.mainBrowserFactory
           ? treeBrowser

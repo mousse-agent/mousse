@@ -1,5 +1,6 @@
 /**
- * The owner's hold of a bot's browser and its input channel, on the host (no browser): each numbered
+ * A person's hold of a browser without a window and its input channel, through a bot's views (`BotTabs`) of its home
+ * thread's browser (`ThreadBrowsers`), on the host (no browser): each numbered
  * input is applied once, in order, and answered; a gap waits a moment, then what waits behind it is
  * refused without using its number up; a view that holds the browser is the only one that sends input,
  * keeps it with a heartbeat and picks it up again after a reconnect; a hold whose view went away ends
@@ -13,7 +14,9 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { InputSequencer } from '../src/mms/browser/viewer/InputSequencer'
 import { inputForPage } from '../src/mms/browser/viewer/WatchedBrowser'
-import { BotBrowsers, HOLD_EXPIRED_NOTICE, type BotBrowserService } from '../src/mms/bots/browser/BotBrowsers'
+import { BotTabs, HOLD_EXPIRED_NOTICE, type BotTabsBrowser } from '../src/mms/bots/browser/BotTabs'
+import { ThreadBrowsers, type ThreadBrowserService } from '../src/mms/browser/viewer/ThreadBrowsers'
+import type { BrowserToolContext } from '../src/shared/browser/automation'
 import { BrowserAutomationError } from '../src/mms/browser/automation/BrowserSessionManager'
 import { BROWSER_MODIFIERS, type BrowserHumanInput, type BrowserHumanInputResult, type BrowserPictureSpot, type BrowserSessionRecord, type BrowserViewerUpdate } from '../src/shared/browser/types'
 import type { BotBrowserAck, BotBrowserFrameEvent, BotBrowserInput, BotBrowserSent } from '../src/shared/bots/personal/browser'
@@ -149,7 +152,7 @@ describe('a view\'s Command and Control on the page\'s platform', () => {
   })
 })
 
-/** The bot's browser as the host sees it, with a worker that answers as the test says (and sends `updates`, one a call, then waits). */
+/** The bot's browser without a window as the host sees it, with a worker that answers as the test says (and sends `updates`, one a call, then waits). */
 function host(options: { results?: (input: BrowserHumanInput, entry: { spot?: BrowserPictureSpot }) => BrowserHumanInputResult; update?: BrowserViewerUpdate; updates?: () => Promise<BrowserViewerUpdate | undefined> } = {}) {
   let now = 1_000_000
   const lease = manualTimers()
@@ -159,6 +162,7 @@ function host(options: { results?: (input: BrowserHumanInput, entry: { spot?: Br
   let gave = false
   const service = {
     sessions: {
+      listThreadSessions: () => record.lifecycle === 'closed' ? [] : [{ ...record }],
       trustedSessionScope: () => ({ threadId: 'home', record: { ...record } }),
       control: async (_context: unknown, _sessionId: string, owner: 'agent' | 'human', opts?: unknown) => {
         worker.push({ method: 'control', args: { owner, ...(opts as object) } })
@@ -183,16 +187,30 @@ function host(options: { results?: (input: BrowserHumanInput, entry: { spot?: Br
         return new Promise(() => undefined)
       },
       viewerStop: async () => undefined,
-      // A fresh picture of the tab (an older app asks for these), with where it was taken.
-      frame: async () => ({ tabId: 'tab_1', url: 'https://a.test/', title: 'A', data: '/9j/', mimeType: 'image/jpeg', width: 960, height: 540, viewport: { width: 1280, height: 720 }, capturedAt: new Date(0).toISOString(), spot: { documentId: 'doc_page-a', scrollX: 0, scrollY: 0 } }),
       close: async () => { record.lifecycle = 'closed' }
     },
-    tools: { invoke: async () => ({ ok: true, value: { session: { id: 'sess_1' }, observation: { tabId: 'tab_1' } } }) },
-    artifacts: {},
-    workspaceDataDir: () => '/nowhere'
-  } as unknown as BotBrowserService
-  const bots = new BotBrowsers({ profileId: 'p', browser: () => service, homeThread: () => 'home', now: () => now, setTimer: () => ({ clear: () => undefined }), leaseTimer: lease.setTimer, holdLeaseMs: 120_000, computerName: 'Desk' })
-  bots.setNotice((_botId, text) => notices.push(text))
+  } as unknown as ThreadBrowserService
+  const views = new ThreadBrowsers({ profileId: 'p', browser: () => service, threadExists: (threadId) => threadId === 'home', now: () => now, leaseTimer: lease.setTimer, holdLeaseMs: 120_000, computerName: 'Desk' })
+  const tabs = new BotTabs({ profileId: 'p', browser: () => ({ ...service, views }) as unknown as BotTabsBrowser, homeThread: () => 'home' })
+  tabs.setNotice((_botId, text) => notices.push(text))
+  let opened = false
+  /** The owner's views of the bot's browser; `open` is the bot's run opening its browser (once), then the view taking it over. */
+  const bots = {
+    view: tabs.view.bind(tabs),
+    watch: tabs.watch.bind(tabs),
+    hold: tabs.hold.bind(tabs),
+    send: tabs.send.bind(tabs),
+    chooseFiles: tabs.chooseFiles.bind(tabs),
+    async open(botId: string, url: string | undefined, view: { viewId: string; platform?: 'mac' | 'other'; connectionId?: string }) {
+      if (!opened) {
+        const context = { execution: { profileId: 'p', threadId: 'home', turnId: 'run' } } as unknown as BrowserToolContext
+        await views.agentCall(context, 'browser_open', {}, async () => ({ ok: true, value: { session: { ...record }, observation: { tabId: 'tab_1' } } }) as never)
+        opened = true
+      }
+      void url
+      return tabs.hold(botId, view.viewId, { op: 'take', ...(view.platform ? { platform: view.platform } : {}) }, view.connectionId)
+    }
+  }
   /** A window's view of the bot's browser: what it was pushed. */
   const window = async (viewId: string) => {
     const events: BotBrowserFrameEvent[] = []
@@ -303,16 +321,6 @@ describe('the owner\'s hold of a bot\'s browser', () => {
     const { hold } = await bots.open('bot-hold', undefined, { viewId: 'one' })
     await expect(bots.open('bot-hold', 'https://b.test/', { viewId: 'two', connectionId: 'c2' })).rejects.toMatchObject({ code: 'held_elsewhere', message: 'Held in another window.' })
     expect((await bots.hold('bot-hold', 'one', { op: 'renew', holdId: hold!.id })).hold!.id).toBe(hold!.id)
-  })
-
-  it('an older app\'s click (it names no picture) lands on the latest picture of its tab, taking one when there is none yet', async () => {
-    const { bots, worker, window } = host()
-    // A view watches, and no picture has come yet; an older app opens the browser for its window (no view of its own).
-    await window('one')
-    await bots.open('bot-hold', undefined, { connectionId: 'c1' })
-    expect(worker.some((call) => call.method === 'humanInputs')).toBe(false)
-    await bots.input('bot-hold', { kind: 'click', x: 5, y: 5 }, 'c1')
-    expect(worker.filter((call) => call.method === 'humanInputs').at(-1)!.args).toEqual([{ input: { kind: 'click', x: 5, y: 5 }, spot: { documentId: 'doc_page-a', scrollX: 0, scrollY: 0 } }])
   })
 
   it('a skip uses its number and applies nothing, so what follows goes on', async () => {
