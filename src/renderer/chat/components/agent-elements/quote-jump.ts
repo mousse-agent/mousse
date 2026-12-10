@@ -11,8 +11,8 @@ import { promptDisplayText } from "./prompt-links";
  * Taking the reader from a reply's quote to the message it quotes (#2041). A quote carries only its words: a reply to a
  * whole message quotes the message's opening (`replyOpening`, "…" at the end when it goes on), a reply to selected text
  * quotes that text as the page showed it. The message is found by those words, nearest before the message that quotes
- * them. Once shown it blinks twice and fades, as a message a bot chat's quote takes the reader to (botMessageJump.ts),
- * and the quoted words in it light up for the same time.
+ * them. Once shown it blinks twice and fades, as a message a bot chat's quote takes the reader to (botMessageJump.ts);
+ * a quote of selected words blinks those words instead, not the message around them.
  */
 
 /** The class on the message shown: it blinks twice, stays lit and fades (agent-ui.css). */
@@ -176,27 +176,65 @@ function highlightsSupported(): boolean {
   return typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined";
 }
 
-/** The message lit, and the timer that puts it out. */
-let lit: { element: HTMLElement; timer: number } | null = null;
+/** The highlight the quoted words are painted with between their two blinks and while they fade (agent-ui.css). */
+export const QUOTE_HIGHLIGHT_SOFT_NAME = "mousse-quote-soft";
 
-/** Puts out the message lit and its words. */
+/**
+ * When the quoted words change shade, as parts of the time shown, so they blink twice and fade as a message's
+ * `chat-quote-shown` keyframes do (agent-ui.css): a CSS highlight takes no animation, so it is stepped instead.
+ */
+const WORD_STEPS: ReadonlyArray<{ at: number; name: string }> = [
+  { at: 0.17, name: QUOTE_HIGHLIGHT_SOFT_NAME },
+  { at: 0.26, name: QUOTE_HIGHLIGHT_NAME },
+  { at: 0.72, name: QUOTE_HIGHLIGHT_SOFT_NAME },
+];
+
+/** What is lit (the message, else its words), and the timers that step and put it out. */
+let lit: { element: HTMLElement | null; timers: number[] } | null = null;
+
+/** Puts out the message or the words lit. */
 function putOut(): void {
   if (!lit) return;
-  window.clearTimeout(lit.timer);
-  lit.element.classList.remove(QUOTE_SHOWN_CLASS);
-  if (highlightsSupported()) CSS.highlights.delete(QUOTE_HIGHLIGHT_NAME);
+  for (const timer of lit.timers) window.clearTimeout(timer);
+  lit.element?.classList.remove(QUOTE_SHOWN_CLASS);
+  if (highlightsSupported()) {
+    CSS.highlights.delete(QUOTE_HIGHLIGHT_NAME);
+    CSS.highlights.delete(QUOTE_HIGHLIGHT_SOFT_NAME);
+  }
   lit = null;
 }
 
+/** Paints the quoted words `ranges` with the highlight `name` alone. */
+function paintWords(ranges: readonly Range[], name: string): void {
+  CSS.highlights.delete(name === QUOTE_HIGHLIGHT_NAME ? QUOTE_HIGHLIGHT_SOFT_NAME : QUOTE_HIGHLIGHT_NAME);
+  CSS.highlights.set(name, new Highlight(...ranges));
+}
+
 /**
- * Lights `element` (the message shown) and the quoted words `ranges` in it: it blinks twice and fades; with motion off
- * it stays lit, still, for a moment. Showing a message again restarts it; showing another puts out the one before.
+ * Lights what a quote points to: the quoted words `ranges` when there are any, else `element` (the message shown). It
+ * blinks twice and fades; with motion off it stays lit, still, for a moment. Only one of the two is lit, never both:
+ * words quoted from a message blink on their own, the message around them stays as it is. Showing a message again
+ * restarts it; showing another puts out the one before.
  */
 export function showQuoted(element: HTMLElement, ranges: readonly Range[] = []): void {
   putOut();
+  const duration = motionOff() ? SHOWN_STILL_MS : scaleMotionMs(SHOWN_MS);
+  if (ranges.length && highlightsSupported()) {
+    paintWords(ranges, QUOTE_HIGHLIGHT_NAME);
+    const steps = motionOff()
+      ? []
+      : WORD_STEPS.map(({ at, name }) =>
+          // Motion turned off meanwhile (the OS setting, Animation speed): the words keep their shade, still, until they
+          // go out.
+          window.setTimeout(() => {
+            if (!motionOff()) paintWords(ranges, name);
+          }, Math.round(duration * at)),
+        );
+    lit = { element: null, timers: [...steps, window.setTimeout(putOut, duration)] };
+    return;
+  }
   // Restarts the animation when the same message is shown twice in a row.
   void element.offsetWidth;
   element.classList.add(QUOTE_SHOWN_CLASS);
-  if (ranges.length && highlightsSupported()) CSS.highlights.set(QUOTE_HIGHLIGHT_NAME, new Highlight(...ranges));
-  lit = { element, timer: window.setTimeout(putOut, motionOff() ? SHOWN_STILL_MS : scaleMotionMs(SHOWN_MS)) };
+  lit = { element, timers: [window.setTimeout(putOut, duration)] };
 }

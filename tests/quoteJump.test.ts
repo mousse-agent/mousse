@@ -6,8 +6,9 @@
  */
 import type { UIMessage } from 'ai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { findQuotedMessage, QUOTE_HIGHLIGHT_NAME, QUOTE_SHOWN_CLASS, showQuoted } from '../src/renderer/chat/components/agent-elements/quote-jump'
+import { findQuotedMessage, QUOTE_HIGHLIGHT_NAME, QUOTE_HIGHLIGHT_SOFT_NAME, QUOTE_SHOWN_CLASS, showQuoted } from '../src/renderer/chat/components/agent-elements/quote-jump'
 import { SHOWN_MS } from '../src/renderer/components/bots/botMessageJump'
+import { setAnimationSpeed } from '../src/renderer/lib/motion'
 import { replyOpening } from '../src/renderer/lib/composerReply'
 
 const user = (id: string, text: string): UIMessage => ({ id, role: 'user', parts: [{ type: 'text', text }] }) as UIMessage
@@ -106,15 +107,51 @@ describe('a quoted message shown', () => {
     return { element, range }
   }
 
-  it('blinks with its words lit, then both go out on their own', () => {
+  it('of selected words: only the words blink, twice, and go out; the message around them never lights', () => {
     const { element, range } = message('The deploy script reads the wrong region.')
+    const shade = () => (highlights.has(QUOTE_HIGHLIGHT_NAME) ? 'lit' : highlights.has(QUOTE_HIGHLIGHT_SOFT_NAME) ? 'soft' : 'out')
+    const seen: string[] = []
     showQuoted(element, [range])
-    expect(element.classList.contains(QUOTE_SHOWN_CLASS)).toBe(true)
     expect(highlights.get(QUOTE_HIGHLIGHT_NAME)?.ranges).toEqual([range])
+    for (let at = 0; at <= SHOWN_MS; at += 50) {
+      expect(element.classList.contains(QUOTE_SHOWN_CLASS)).toBe(false)
+      if (seen.at(-1) !== shade()) seen.push(shade())
+      vi.advanceTimersByTime(50)
+    }
+    expect(seen).toEqual(['lit', 'soft', 'lit', 'soft', 'out'])
+  })
+
+  it.each([
+    ['lit', 100],
+    ['between its blinks', 400],
+  ])('of selected words: motion turned off while they are %s keeps their shade, still, until they go out', (_when, offAt) => {
+    const { element, range } = message('The deploy script reads the wrong region.')
+    const shade = () => (highlights.has(QUOTE_HIGHLIGHT_NAME) ? 'lit' : highlights.has(QUOTE_HIGHLIGHT_SOFT_NAME) ? 'soft' : 'out')
+    showQuoted(element, [range])
+    vi.advanceTimersByTime(offAt)
+    setAnimationSpeed('off')
+    try {
+      const held = shade()
+      expect(held).toBe(offAt < SHOWN_MS * 0.17 ? 'lit' : 'soft')
+      for (let at = offAt; at < SHOWN_MS - 50; at += 50) {
+        expect(shade()).toBe(held)
+        vi.advanceTimersByTime(50)
+      }
+      vi.advanceTimersByTime(100)
+      expect(shade()).toBe('out')
+    } finally {
+      setAnimationSpeed('normal')
+    }
+  })
+
+  it('of a whole message (no words): the message blinks, then goes out on its own', () => {
+    const { element } = message('The deploy script reads the wrong region.')
+    showQuoted(element)
+    expect(element.classList.contains(QUOTE_SHOWN_CLASS)).toBe(true)
+    expect(highlights.size).toBe(0)
 
     vi.advanceTimersByTime(SHOWN_MS)
     expect(element.classList.contains(QUOTE_SHOWN_CLASS)).toBe(false)
-    expect(highlights.has(QUOTE_HIGHLIGHT_NAME)).toBe(false)
   })
 
   it('showing another message puts out the one before, and its timer does not put out the new one', () => {

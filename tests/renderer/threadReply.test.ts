@@ -247,7 +247,11 @@ describe('A quote in a sent message', () => {
   }
   const pill = () => host.querySelector<HTMLButtonElement>('[data-message-id="u-2"] button.sent-quote-pill')
   const answer = () => host.querySelector('[data-message-id="a-1"]')
-  const lit = () => [...host.querySelectorAll(`.${QUOTE_SHOWN_CLASS}`)].map((element) => element.getAttribute('data-message-id'))
+  /** The messages lit: a message that blinks, or the one holding the quoted words that blink. */
+  const lit = () => [
+    ...[...host.querySelectorAll(`.${QUOTE_SHOWN_CLASS}`)].map((element) => element.getAttribute('data-message-id')),
+    ...(highlights.get(QUOTE_HIGHLIGHT_NAME)?.ranges ?? []).map((range) => (range.startContainer.parentElement?.closest('[data-message-id]') ?? null)?.getAttribute('data-message-id') ?? null)
+  ]
   const list = () => host.querySelector<HTMLElement>('.an-message-list')!
   /** Where a range sits on the page; jsdom lays nothing out, so every range is at the top unless a test says otherwise. */
   let rangeTop = (_range: Range) => 0
@@ -297,13 +301,13 @@ describe('A quote in a sent message', () => {
     expect(highlights.has(QUOTE_HIGHLIGHT_NAME)).toBe(false)
   })
 
-  it('of selected words: the answer blinks and the quoted words in it light up', async () => {
+  it('of selected words: only the quoted words in the answer blink, not the answer around them', async () => {
     await quoting('reads the wrong region')
     await openThread()
     await act(async () => pill()!.click())
-    await vi.waitFor(() => expect(answer()?.classList.contains(QUOTE_SHOWN_CLASS)).toBe(true))
-    expect(highlights.get(QUOTE_HIGHLIGHT_NAME)?.ranges.map(String)).toEqual(['reads the wrong region'])
+    await vi.waitFor(() => expect(highlights.get(QUOTE_HIGHLIGHT_NAME)?.ranges.map(String)).toEqual(['reads the wrong region']))
     expect(lit()).toEqual(['a-1'])
+    expect(host.querySelector(`.${QUOTE_SHOWN_CLASS}`)).toBeNull()
   })
 
   it('of words near the end of a tall prompt: the words come into view, not the top of the prompt', async () => {
@@ -354,14 +358,14 @@ describe('A quote in a sent message', () => {
     expect(lit()).toEqual([])
   })
 
-  it('of a message in an earlier page of a long thread: the page loads, then the message blinks', async () => {
+  it('of a message in an earlier page of a long thread: the page loads, then the quoted words in it blink', async () => {
     await withEarlierPage(firstTurn(minuteAgo()), async () => {
       await quoting('reads the wrong region', { paged: true })
       await openThread()
       expect(threads.loadEarlier).not.toHaveBeenCalled()
       expect(answer()).toBeNull()
       await act(async () => pill()!.click())
-      await vi.waitFor(() => expect(answer()?.classList.contains(QUOTE_SHOWN_CLASS)).toBe(true))
+      await vi.waitFor(() => expect(lit()).toEqual(['a-1']))
       expect(threads.loadEarlier).toHaveBeenCalledExactlyOnceWith('thread-a', 'u-m')
     })
   })
