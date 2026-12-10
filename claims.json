@@ -2,22 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-browser-file-upload",
-      "session": "animatrix-k-40a32f",
-      "machine": "animatrix-k",
-      "branch": "bot-browser-file-upload",
-      "paths": [
-        "src/mms/browser/BrowserBroker.ts",
-        "src/mms/browser/automation",
-        "src/shared/browser/validation.ts",
-        "src/shared/browser/types.ts",
-        "src/mms/bots/browser/BotBrowsers.ts",
-        "src/mms/orchestrator/browser/tools.ts"
-      ],
-      "claimedAt": "2026-12-10T08:49:57.313Z",
-      "expiresAt": "2026-12-10T10:49:57.313Z"
-    },
-    {
       "task": "bot-browser-secret-sign-in",
       "session": "animatrix-k-603bc2",
       "machine": "animatrix-k",
