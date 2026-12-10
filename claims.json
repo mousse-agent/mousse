@@ -77,19 +77,6 @@
       "expiresAt": "2026-12-09T14:40:18.673Z"
     },
     {
-      "task": "bot-reply-files-shown-once",
-      "session": "animatrix-k-52af7a",
-      "machine": "animatrix-k",
-      "branch": "bot-reply-files-shown-once",
-      "paths": [
-        "src/mms/bots/chat/projection.ts",
-        "src/mms/handedFiles/botAttach.ts",
-        "src/mms/bots/chat/toolImages.ts"
-      ],
-      "claimedAt": "2026-12-10T08:45:54.097Z",
-      "expiresAt": "2026-12-10T10:45:54.097Z"
-    },
-    {
       "task": "dictation-remove-noise-reduction",
       "session": "animatrix-k-12ba9a",
       "machine": "animatrix-k",
