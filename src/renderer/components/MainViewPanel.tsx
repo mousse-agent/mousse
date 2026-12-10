@@ -159,7 +159,7 @@ export function MainViewPanel({ open = true, botBrowser = null }: {
         {(browserMounted || botBrowser) && <Suspense fallback={null}><BrowserPanel active={mainView === 'browser' && visible} botBrowser={botBrowser} /></Suspense>}
       </KeepMounted>
       {/* An extension panel mounts while in front; one that keeps running (`keepAlive`) stays mounted behind the others. */}
-      {activeThreadId && !botBrowser && extensionPanels.map((panel) => {
+      {activeThreadId && extensionPanels.map((panel) => {
         const front = mainView === 'extensionPanel' && panel.sessionKey === frontPanel?.sessionKey
         if (!front && !sessionPanel(installedExtensions, panel.extensionId, panel.panelId)?.keepAlive) return null
         return (

@@ -80,11 +80,14 @@ const threadsSidebarMaxWidth = (): number =>
  * them, and the panel area's right edge. The panel area keeps a width in pixels within this row's
  * bounds (lib/panelSplit).
  */
-function conversationRow(sidebar: HTMLElement | null) {
+export function conversationRow(sidebar: HTMLElement | null) {
   const main = sidebar?.parentElement?.querySelector<HTMLElement>(':scope > .main-area')
   if (!sidebar || !main) return null
   const { right, width: mainWidth } = main.getBoundingClientRect()
-  const width = sidebar.getBoundingClientRect().width + mainWidth
+  // In Chats, a bot's browser panel sits beside the chats pane while this aside is hidden: measure the pane on screen.
+  const asideWidth = sidebar.getBoundingClientRect().width
+  const chats = asideWidth > 0 ? null : sidebar.parentElement?.querySelector<HTMLElement>(':scope > .keep-mounted-pane:not([hidden])')
+  const width = (chats ? chats.getBoundingClientRect().width : asideWidth) + mainWidth
   return width > 0 ? { right, width, mainWidth } : null
 }
 

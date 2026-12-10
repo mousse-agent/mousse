@@ -84,6 +84,22 @@ describe('a bot\'s browser in the Browser panel', () => {
     await act(async () => button('Browser menu')!.click())
     expect(document.body.textContent).toContain('Hard reload')
     expect(document.body.textContent).not.toContain('Keep tab in every thread')
+    // Clearing reaches the owner's session, not the bot's partition: a bot's tab offers neither.
+    expect(document.body.textContent).not.toContain('Clear cookies')
+    expect(document.body.textContent).not.toContain('Clear cache')
+  })
+
+  it('its tab strip is a tab list: the shown tab selected, arrow keys move between tabs and show them', async () => {
+    const { bot } = seed()
+    const second = useAppStore.getState().addBrowserTab(HOME, { bot: true })
+    useAppStore.getState().setActiveBrowserTab(HOME, bot)
+    render(scope)
+    await settle()
+    const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role=tablist] [role=tab]')]
+    expect(tabs.map((tab) => tab.getAttribute('aria-selected'))).toEqual(['true', 'false'])
+    expect(tabs[0]!.getAttribute('aria-controls')).toBe(host.querySelector('[role=tabpanel]')!.id)
+    await act(async () => { tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
+    expect(useAppStore.getState().browserActiveTabByThread[HOME]).toBe(second)
   })
 
   it('a bot\'s tab shown in a thread offers no "Keep tab in every thread" either', async () => {

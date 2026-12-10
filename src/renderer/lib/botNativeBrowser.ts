@@ -5,6 +5,9 @@ import type { BrowserTabState } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
 
 /** The bot whose own browser the Browser panel shows (`AppState.botBrowserPanel`). */
+/** The Browser panel's id while it shows a bot's tabs: the tab panel its tab strip controls. */
+export const BOT_BROWSER_PANEL_ID = 'bot-browser-panel'
+
 export interface BotBrowserScope { botId: string; homeThreadId: string }
 
 /**

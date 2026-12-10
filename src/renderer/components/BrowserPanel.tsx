@@ -39,7 +39,7 @@ import { BrowserLoadErrorPage } from './browser/BrowserLoadErrorPage'
 import { isPrivateBrowserTab } from '../lib/localTabs'
 import { isPageLoadRejection, isShownLoadFailure, type BrowserLoadFailure } from './browser/browserLoadError'
 import { browserTabPartition, tabLoopbackNode } from '../../shared/browser/remoteTabs'
-import { botBrowserTabs, type BotBrowserScope } from '../lib/botNativeBrowser'
+import { BOT_BROWSER_PANEL_ID, botBrowserTabs, type BotBrowserScope } from '../lib/botNativeBrowser'
 
 const BLANK_URL = 'about:blank'
 
@@ -864,6 +864,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser }: { profileId: str
 
   return (
     <div
+      {...(forBot ? { id: BOT_BROWSER_PANEL_ID, role: 'tabpanel' } : {})}
       className={`browser-panel${picking ? ' browser-panel-picking' : ''}${
         !hasVisibleTabs ? ' browser-panel-empty' : ''
       }`}
@@ -930,6 +931,9 @@ function ProfileBrowserPanel({ profileId, active, botBrowser }: { profileId: str
                     {!isPrivateBrowserTab(activeTab) && !activeTab.bot && !forBot && <button type="button" role="menuitemcheckbox" aria-checked={activeTab.ownerThreadId === null} onClick={() => { updateTab(activeTab.id, { ownerThreadId: activeTab.ownerThreadId === null ? activeThreadId : null }); setMenuOpen(false) }}>
                       <span className="browser-menu-label"><BrowserTab size={14} />Keep tab in every thread</span>{activeTab.ownerThreadId === null && <Check size={14} />}
                     </button>}
+                    {/* Clearing reaches the profile's session (or a thread computer's), never a bot's partition: a bot's tab
+                        offers neither, so clearing never signs the owner out while the bot stays signed in. */}
+                    {!activeTab.bot && <>
                     <div className="browser-menu-separator" />
                     <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setConfirmClearCookies({ node: activeTabNode() }) }}>
                       <span className="browser-menu-label"><Cookie size={14} />Clear cookies…</span>
@@ -937,6 +941,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser }: { profileId: str
                     <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); void clearBrowserData('cache', activeTabNode()) }}>
                       <span className="browser-menu-label"><Clean size={14} />Clear cache</span>
                     </button>
+                    </>}
                   </div>
                 </FloatingPortal>
               )}

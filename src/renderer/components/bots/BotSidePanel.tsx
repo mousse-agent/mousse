@@ -454,9 +454,12 @@ function BrowserView({ bot, view, fullScreen, tabs, shown, threadView, leave }: 
   const blocked = botSetupBlock(bot)
   const thread = shown === null ? undefined : tabs.find((tab) => tab.threadId === shown)
   const profileId = useAppStore((state) => state.profileId)
-  const native = !thread && botHasNativeBrowser(bot, view, profileId)
+  // Only once its state has arrived: a bot working in its browser without a window is still watched here.
+  const native = !thread && view !== undefined && botHasNativeBrowser(bot, view, profileId)
+  // The tab gives its room only to a bot that started no thread: a started thread's browser may still be on its way.
+  const startedNone = (bot.threads ?? []).length === 0
   let pane: ReactNode
-  if (native) pane = <NativeBotBrowserNote bot={bot} leave={tabs.length === 0 ? leave : undefined} />
+  if (native) pane = <NativeBotBrowserNote bot={bot} leave={startedNone ? leave : undefined} />
   else if (thread && threadView) pane = <ThreadBrowserPane threadId={thread.threadId} view={threadView} label={`${thread.title}: the agent's browser`} fullScreen={fullScreen} />
   else if (view) pane = <BotBrowserPane bot={bot} view={view} fullScreen={fullScreen} />
   else pane = <div className="bot-side-empty">

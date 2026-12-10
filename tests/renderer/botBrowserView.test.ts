@@ -37,6 +37,8 @@ let refuseWatch: unknown
 let hangWatch: Promise<void> | undefined
 /** The list a press on the page opens (a dropdown under it), as the host answers it. */
 let dropdown: BrowserSelectPicker | undefined
+/** Holds every answer about the browser until it opens (its first state still on its way). */
+let viewGate: Promise<void> | undefined
 const chatsInitial = useChatsStore.getInitialState()
 const botsInitial = useBotsStore.getInitialState()
 const browserInitial = useBotBrowserStore.getInitialState()
@@ -113,12 +115,14 @@ beforeEach(() => {
   refuseWatch = undefined
   hangWatch = undefined
   dropdown = undefined
+  viewGate = undefined
   browser = {
     open: true, control: 'bot', tab: { url: 'https://bank.example.com/statements', title: 'Statements' }, activations: ['act1'], activationId: 'act1',
     frame: FRAME, cursor: { x: 640, y: 180, action: 'click', at: Date.now(), viewport: { width: 1280, height: 720 } }
   }
   setBotBrowserTransport((async <M extends BotsBrowserMethod>(method: M, params: BotsBrowserApi[M]['params']) => {
     calls.push([method, params as Record<string, unknown>])
+    if (viewGate && method !== 'bots.browser.unwatch') await viewGate
     if (method === 'bots.browser.watch' && refuseWatch) throw refuseWatch
     if (method === 'bots.browser.watch' && hangWatch) await hangWatch
     if (method === 'bots.browser.unwatch') return { ok: true }
@@ -540,6 +544,29 @@ describe('a bot of this computer, in its in-app tabs', () => {
     expect(useAppStore.getState().botBrowserPanel?.homeThreadId).toBe(HOME)
     // No second browser beside the chat: the side panel's Browser tab closed with nothing else to show.
     expect(host.querySelector('.bot-side[data-view=browser]')).toBeNull()
+  })
+
+  it('opened before its browser\'s state arrives, waits for it: a browser without a window is still watched there', async () => {
+    let release!: () => void
+    viewGate = new Promise((resolve) => { release = resolve })
+    browser = { ...browser, background: 'Noobesh works in a browser without a window.' }
+    await openNative()
+    await act(async () => useBotBrowserStore.getState().openPane('noobesh'))
+    await settle()
+    expect(useAppStore.getState().botBrowserPanel).toBeNull()
+    await act(async () => release())
+    await settle()
+    expect(useAppStore.getState().botBrowserPanel).toBeNull()
+    expect(host.querySelector('.watched-browser-pane')).not.toBeNull()
+  })
+
+  it('a bot that started threads keeps its side panel\'s Browser tab, for their browsers', async () => {
+    const started = { threadId: 'thread_started', title: 'Report', status: 'idle' as const, startedAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }
+    await openNative({ threads: [started] })
+    await act(async () => useBotBrowserStore.getState().openPane('noobesh'))
+    await settle()
+    expect(useAppStore.getState().botBrowserPanel?.homeThreadId).toBe(HOME)
+    expect(host.querySelector('.bot-side[data-view=browser]')).not.toBeNull()
   })
 
   it('while it works in its browser without a window, that browser is still watched as pictures', async () => {

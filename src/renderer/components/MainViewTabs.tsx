@@ -4,7 +4,7 @@ import { filesEntryReference } from '../utils/fileReference'
 import { useFileWorkspaceStore } from '../stores/filesStore'
 import { closeFileTab, fileTabRoot, useFileTabStatus } from '../services/fileTabs'
 import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { MainView } from '../../shared/types'
 import { BrowserTab, ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, MessagesSquare, Plus, RowSubagent, Terminal, X } from '../lib/icons'
@@ -15,7 +15,7 @@ import { closeSubagentSideTab } from '../lib/sideThreadActions'
 import { documentTabsForThread, shownDocumentTab, useAppStore } from '../stores/appStore'
 import { confirmNavigation } from '../services/navigationGuards'
 import { browserTabLabel, surfaceTabItems, tabDevices, type SurfaceTabItem } from '../lib/surfaces'
-import { botBrowserTabs, closeBotBrowserPanel, type BotBrowserScope } from '../lib/botNativeBrowser'
+import { BOT_BROWSER_PANEL_ID, botBrowserTabs, closeBotBrowserPanel, type BotBrowserScope } from '../lib/botNativeBrowser'
 import { useBotsStore } from '../stores/botsStore'
 import { closeAttachedTerminal, terminalRoute } from '../lib/localTabs'
 import { focusInitialMenuItem, useMenuKeyboard } from '../hooks/useMenuKeyboard'
@@ -57,9 +57,21 @@ function BotBrowserTabStrip({ scope }: { scope: BotBrowserScope }) {
     store.closeBrowserTab(id)
     if (botBrowserTabs(useAppStore.getState().browserTabs, scope.homeThreadId).length === 0) closeBotBrowserPanel(scope.botId)
   }
+  const choose = (id: string) => useAppStore.getState().setActiveBrowserTab(scope.homeThreadId, id)
+  // Arrow keys, Home and End move between the tabs and show the one reached, as in any tab list.
+  const onTabKey = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    const last = pages.length - 1
+    const next = event.key === 'ArrowRight' ? (index === last ? 0 : index + 1) : event.key === 'ArrowLeft' ? (index === 0 ? last : index - 1)
+      : event.key === 'Home' ? 0 : event.key === 'End' ? last : undefined
+    if (next === undefined || !pages[next]) return
+    event.preventDefault()
+    choose(pages[next].id)
+    event.currentTarget.closest('[role=tablist]')?.querySelectorAll<HTMLElement>('[role=tab]')[next]?.focus()
+  }
   return (
     <div className="header">
-    <nav className="main-view-tabs" aria-label={`${botName}'s browser tabs`}>
+    <nav className="main-view-tabs" aria-label={`${botName}'s browser`}>
+      <div role="tablist" aria-label={`${botName}'s browser tabs`} style={{ display: 'contents' }}>
       {pages.map((tab, index) => {
         const label = browserTabLabel(tab, index, pages.length)
         const selected = tab.id === shownId
@@ -67,9 +79,9 @@ function BotBrowserTabStrip({ scope }: { scope: BotBrowserScope }) {
           <div key={tab.id} className={`main-view-tab is-browser${selected ? ' active' : ''}`}
             onMouseDown={(event) => { if (event.button === 1) event.preventDefault() }}
             onAuxClick={(event) => { if (event.button === 1) close(tab.id) }}>
-            <button type="button" className="main-view-tab-select" aria-current={selected ? 'page' : undefined}
-              title={tab.url && tab.url !== 'about:blank' ? `${label}\n${tab.url}` : label}
-              onClick={() => useAppStore.getState().setActiveBrowserTab(scope.homeThreadId, tab.id)}>
+            <button type="button" role="tab" className="main-view-tab-select" aria-selected={selected} tabIndex={selected ? 0 : -1}
+              aria-controls={BOT_BROWSER_PANEL_ID} title={tab.url && tab.url !== 'about:blank' ? `${label}\n${tab.url}` : label}
+              onClick={() => choose(tab.id)} onKeyDown={(event) => onTabKey(event, index)}>
               <Globe size={14} strokeWidth={2} className="main-view-tab-icon" />
               <span className="main-view-tab-label">{label}</span>
             </button>
@@ -79,6 +91,7 @@ function BotBrowserTabStrip({ scope }: { scope: BotBrowserScope }) {
           </div>
         )
       })}
+      </div>
       <div className="main-view-tab-add-wrap">
         <button type="button" className="main-view-tab-add" aria-label={`New tab in ${botName}'s browser`} title="New tab"
           onClick={() => { useAppStore.getState().addBrowserTab(scope.homeThreadId, { bot: true }) }}>
