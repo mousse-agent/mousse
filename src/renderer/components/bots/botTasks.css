@@ -94,3 +94,43 @@
 .bot-tasks-list {
   margin: 0 -6px;
 }
+
+/* Finished items fold under "Done" below the open ones, closed by default. */
+.bot-tasks-done {
+  margin-top: 6px;
+}
+
+.bot-tasks-done > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 0;
+  color: var(--ui-faint);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.bot-tasks-done > summary::-webkit-details-marker {
+  display: none;
+}
+
+.bot-tasks-done > summary:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.bot-tasks-done-chevron {
+  align-self: center;
+  transition: transform calc(120ms * var(--ui-motion-scale)) ease;
+}
+
+.bot-tasks-done[open] .bot-tasks-done-chevron {
+  transform: rotate(90deg);
+}
+
+.bot-tasks-done-count {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}

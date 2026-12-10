@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { BotTaskItem } from '../../../shared/bots/personal/chat'
 import type { BotItemState } from '../../../shared/bots/personal/items'
-import { RowTodo } from '../../lib/icons'
+import { ChevronRight, RowTodo } from '../../lib/icons'
 import { scaleMotionMs } from '../../lib/motion'
-import { todoProgress, todoStatus, type TodoEntry } from '../../lib/todoList'
+import { todoStatus, type TodoEntry } from '../../lib/todoList'
 import { TodoChecklist } from '../todo/TodoChecklist'
 import { useBotChecklistHidden } from './botChecklistSetting'
 import './botTasks.css'
@@ -38,13 +38,40 @@ export function botTaskEntries(tasks: readonly BotTaskItem[] | undefined): TodoE
   })
 }
 
+/** Whether a checklist row still needs work: not done, dropped or failed. */
+function isOpen(entry: TodoEntry): boolean {
+  return entry.status === 'pending' || entry.status === 'in_progress'
+}
+
+/** A checklist split into what is still open and what is finished (done, dropped or failed), each in its order. */
+export function splitBotTasks(entries: readonly TodoEntry[]): { open: TodoEntry[]; finished: TodoEntry[] } {
+  return { open: entries.filter(isOpen), finished: entries.filter((entry) => !isOpen(entry)) }
+}
+
+/** The popover's list: open items, then finished ones folded under "Done". */
+export function BotTasksList({ entries }: { entries: readonly TodoEntry[] }) {
+  const { open, finished } = splitBotTasks(entries)
+  return (
+    <>
+      {open.length > 0 && <TodoChecklist entries={open} className="bot-tasks-list" />}
+      {finished.length > 0 && (
+        <details className="bot-tasks-done">
+          <summary><ChevronRight size={12} className="bot-tasks-done-chevron" aria-hidden="true" />Done <span className="bot-tasks-done-count">{finished.length}</span></summary>
+          <TodoChecklist entries={finished} className="bot-tasks-list" />
+        </details>
+      )}
+    </>
+  )
+}
+
 /**
- * The bot's checklist in its chat header: how far it is, and the list in a small popover. Shown only while the bot
- * keeps one and it is not hidden ("Hide checklist" in the bot's menus); hiding or showing it folds it in or out.
+ * The bot's checklist in its chat header: how many items are still open, and the list in a small popover. Shown only
+ * while the bot has an open item and it is not hidden ("Hide checklist" in the bot's menus); hiding or showing it folds it in or out.
  * Escape or a click elsewhere closes the popover.
  */
 export function BotTasksButton({ botId, tasks }: { botId: string; tasks: readonly BotTaskItem[] | undefined }) {
   const entries = useMemo(() => botTaskEntries(tasks), [tasks])
+  const openCount = useMemo(() => splitBotTasks(entries).open.length, [entries])
   const hidden = useBotChecklistHidden(botId)
   const [open, setOpen] = useState(false)
   // Kept while it shows or folds away; `revealed` turns on a frame after it mounts so it unfolds.
@@ -74,8 +101,8 @@ export function BotTasksButton({ botId, tasks }: { botId: string; tasks: readonl
     return () => document.removeEventListener('mousedown', away)
   }, [open])
 
-  // A list that empties closes the popover.
-  useEffect(() => { if (!entries.length) setOpen(false) }, [entries.length])
+  // Nothing left open closes the popover.
+  useEffect(() => { if (!openCount) setOpen(false) }, [openCount])
 
   useEffect(() => {
     if (!hidden) {
@@ -89,9 +116,8 @@ export function BotTasksButton({ botId, tasks }: { botId: string; tasks: readonl
     return () => clearTimeout(timer)
   }, [hidden])
 
-  if ((!entries.length && !mounted) || !present) return null
-  const done = entries.filter((entry) => entry.status === 'completed').length
-  const progress = todoProgress(entries)
+  if ((!openCount && !mounted) || !present) return null
+  const progress = `${openCount} open`
   return (
     <div className="bot-tasks-root" ref={root} data-revealed={revealed} inert={!revealed || undefined} onKeyDown={(event) => {
       if (event.key !== 'Escape' || !open) return
@@ -110,7 +136,7 @@ export function BotTasksButton({ botId, tasks }: { botId: string; tasks: readonl
         onClick={() => setOpen(!open)}
       >
         <RowTodo size={15} aria-hidden="true" />
-        <span className="bot-header-tasks-count">{done}/{entries.length}</span>
+        <span className="bot-header-tasks-count">{openCount}</span>
       </button></div>
       {mounted && (
         <div className="bot-tasks-popover" role="dialog" aria-label="Checklist" data-shown={shown} inert={!open || undefined}>
@@ -118,7 +144,7 @@ export function BotTasksButton({ botId, tasks }: { botId: string; tasks: readonl
             <span>Checklist</span>
             <span className="bot-tasks-popover-progress">{progress}</span>
           </div>
-          <TodoChecklist entries={entries} className="bot-tasks-list" />
+          <BotTasksList entries={entries} />
         </div>
       )}
     </div>
