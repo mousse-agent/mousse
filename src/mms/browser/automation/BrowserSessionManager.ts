@@ -319,7 +319,8 @@ export class BrowserSessionManager {
     }
   }
 
-  async close(context: BrowserToolContext, sessionId: string): Promise<BrowserToolOutput> {
+  /** `closeTab`: an in-app session's first tab closes in the window too, when an agent of its thread opened it. */
+  async close(context: BrowserToolContext, sessionId: string, options: { closeTab?: boolean } = {}): Promise<BrowserToolOutput> {
     this.authorize(context, undefined, 'browser.session', 'external', { sessionId })
     // A session that already ended (its tab went to another thread) is closed: closing it again says so.
     const ended = this.sessions.get(sessionId)
@@ -329,7 +330,8 @@ export class BrowserSessionManager {
     }
     const entry = this.requireOwned(sessionId, context)
     // A worker that no longer knows the session (it restarted or crashed) has nothing left to close.
-    try { await this.call(context.execution.profileId, 'session.close', { sessionId }, this.signal(context)) }
+    const closeTab = options.closeTab === true && entry.record.backend === 'electron-attached'
+    try { await this.call(context.execution.profileId, 'session.close', { sessionId, ...(closeTab ? { closeTab: true } : {}) }, this.signal(context)) }
     catch (error) { if (!isUnknownSession(error)) throw error }
     entry.record = { ...entry.record, lifecycle: 'closed', humanHandoff: entry.record.humanHandoff ? { ...entry.record.humanHandoff, state: 'closed', updatedAt: new Date().toISOString() } : undefined, updatedAt: new Date().toISOString() }
     this.observations.delete(sessionId)

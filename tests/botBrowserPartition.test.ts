@@ -113,11 +113,11 @@ describe('main keeps a bot\'s tab in its home thread', () => {
     }, { botHomeThreadOf: (guest) => (botGuests.has(guest) ? HOME : undefined) })
     const owner = new Contents(30, null, page('owner'))
     let nextId = 31
-    const tab = async (localTabId: string, threadId?: string, bot = false) => {
+    const tab = async (localTabId: string, threadId?: string, bot = false, agentOpened = false) => {
       const guest = new Contents(nextId++, owner, page(localTabId))
       if (bot) botGuests.add(guest)
       host.observeGuest(owner as never, guest as never)
-      const { uiTabId } = await host.registerTab(owner as never, { localTabId, webContentsId: guest.id, ...(threadId ? { threadId } : {}) })
+      const { uiTabId } = await host.registerTab(owner as never, { localTabId, webContentsId: guest.id, ...(threadId ? { threadId } : {}), ...(agentOpened ? { agentOpened: true } : {}) })
       return { guest, uiTabId }
     }
     const invoke = (uiTabId: string, method: BrowserWorkerRequest['method'], params: Record<string, unknown>) => host.handleCommand(owner as never, {
@@ -132,6 +132,21 @@ describe('main keeps a bot\'s tab in its home thread', () => {
     const bot = await w.tab('local_bot', undefined, true)
     expect(w.requests).toContainEqual(['browser.attachments.register', expect.objectContaining({ uiTabId: bot.uiTabId, threadId: HOME, botHomeThreadId: HOME })])
     await expect(w.tab('local_bot_2', OTHER, true)).rejects.toThrow('home thread')
+    await w.host.shutdown()
+  })
+
+  it('closes a bot run\'s own tab with its session, even as its only tab; never a tab its owner opened', async () => {
+    const w = await window()
+    const closeCommands = () => w.owner.sent.filter((item) => item.channel === 'browser:tab-command' && (item.payload as { kind: string }).kind === 'close')
+    const runTab = await w.tab('local_run', HOME, true, true)
+    const opened = await w.invoke(runTab.uiTabId, 'session.open', { uiTabId: runTab.uiTabId, threadId: HOME })
+    const sessionId = (opened.result as { session: BrowserSessionRecord }).session.id
+    expect((await w.invoke(runTab.uiTabId, 'session.close', { sessionId, closeTab: true })).error).toBeUndefined()
+    expect(closeCommands()).toEqual([{ channel: 'browser:tab-command', payload: { kind: 'close', localTabId: 'local_run' } }])
+    const ownerTab = await w.tab('local_signed_in', HOME, true)
+    const again = await w.invoke(ownerTab.uiTabId, 'session.open', { uiTabId: ownerTab.uiTabId, threadId: HOME })
+    await w.invoke(ownerTab.uiTabId, 'session.close', { sessionId: (again.result as { session: BrowserSessionRecord }).session.id, closeTab: true })
+    expect(closeCommands()).toHaveLength(1)
     await w.host.shutdown()
   })
 
@@ -372,6 +387,19 @@ describe('the daemon\'s side of a bot\'s in-app tabs', () => {
     expect(again.browser.botPurged(`persist:mousse-profile-${PROFILE}`)).toBe(false)
     expect(again.browser.botPurged(BOT_PARTITION)).toBe(true)
     expect(again.browser.tabRequestState().botPurges).toBeUndefined()
+    await again.dispose()
+  })
+
+  it('a deleted bot\'s partition that could not be saved is refused, and saved on the next try', async () => {
+    const s = service()
+    const { chmodSync } = await import('node:fs')
+    chmodSync(s.root, 0o500)
+    try { expect(() => s.browser.queueBotPurge(HOME)).toThrow() } finally { chmodSync(s.root, 0o700) }
+    expect(s.browser.tabRequestState().botPurges).toBeUndefined()
+    s.browser.queueBotPurge(HOME)
+    await s.dispose()
+    const again = service(s.root)
+    expect(again.browser.tabRequestState().botPurges).toEqual([BOT_PARTITION])
     await again.dispose()
   })
 })

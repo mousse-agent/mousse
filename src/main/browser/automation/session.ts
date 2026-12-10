@@ -393,8 +393,15 @@ export class AttachedPageSession {
     return this.record()
   }
 
-  async close(): Promise<void> {
+  /**
+   * Ends the session. `closeTab`: its first tab closes in the window too, even as its last, when an agent of its thread
+   * opened it and the person is not using it (a bot run's own tab); the person's tabs always stay.
+   */
+  async close(options: { closeTab?: boolean } = {}): Promise<void> {
     if (this.closed) return
+    const anchor = options.closeTab && this.port ? this.anchor : undefined
+    const closeAnchor = anchor !== undefined && this.port!.closable(anchor.uiTabId, this.threadId)
+      && !anchor.activity.userActive() && anchor.activity.state() !== 'waiting-human'
     this.closed = true
     this.lifecycle = 'closed'
     this.ended.abort()
@@ -410,6 +417,7 @@ export class AttachedPageSession {
     }
     this.touch()
     this.emitControl('all')
+    if (closeAnchor) this.port!.close(anchor!.uiTabId)
   }
 
   markDisconnected(reason: 'debugger' | 'guest' | 'owner' | 'epoch' | 'gui'): void {
@@ -737,7 +745,7 @@ export class AttachedPageSession {
     const turn = optionalString(params.turn, 400)
     if (method !== 'session.close') await this.followFront(turn)
     switch (method) {
-      case 'session.close': return this.close()
+      case 'session.close': return this.close({ closeTab: params.closeTab === true })
       case 'tabs.list': return params.viewer === true ? { tabs: this.listTabs() } : { tabs: this.listTabs(), activeTabId: this.current.state.publicId }
       case 'tabs.switch': return this.switchTab(requiredId(params.tabId))
       case 'tabs.new': return this.newTab(optionalString(params.url, 4096), { signal, turn })

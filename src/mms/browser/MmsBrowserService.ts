@@ -288,8 +288,8 @@ export class MmsBrowserService {
     if (!partition) return
     const purges = this.pendingBotPurges()
     if (purges.includes(partition)) return
-    purges.push(partition)
-    this.writeBotPurges(purges)
+    // Kept only once it is on disk: a failed write throws, and the next try writes it again.
+    this.writeBotPurges([...purges, partition])
   }
 
   /** The window erased a deleted bot's partition: it is no longer asked to. */
@@ -298,8 +298,7 @@ export class MmsBrowserService {
     const purges = this.pendingBotPurges()
     const index = purges.indexOf(partition)
     if (index < 0) return false
-    purges.splice(index, 1)
-    this.writeBotPurges(purges)
+    this.writeBotPurges(purges.filter((item) => item !== partition))
     return true
   }
 
@@ -311,15 +310,13 @@ export class MmsBrowserService {
     return this.botPurges
   }
 
+  /** Saves the list, then keeps it in memory; throws when it could not be saved. */
   private writeBotPurges(purges: string[]): void {
     const file = join(this.options.profileRoot, BOT_PURGES_FILE)
-    try {
-      mkdirSync(dirname(file), { recursive: true })
-      writeFileSync(`${file}.tmp`, JSON.stringify(purges), 'utf8')
-      renameSync(`${file}.tmp`, file)
-    } catch (error) {
-      console.warn('the deleted bots\' browser data list could not be saved', { error: error instanceof Error ? error.message : String(error) })
-    }
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(`${file}.tmp`, JSON.stringify(purges), 'utf8')
+    renameSync(`${file}.tmp`, file)
+    this.botPurges = purges
   }
 
   private clock(): number {

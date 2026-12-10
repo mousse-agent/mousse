@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises'
 import type { BotBrowserAck, BotBrowserFrameEvent, BotBrowserHold, BotBrowserSent, BotBrowserView } from '../../../shared/bots/personal/browser'
 import type { BotLane } from '../../../shared/bots/personal/definition'
 import { BOT_TURN_WINDOW_MS } from '../../../shared/bots/personal/definition'
@@ -38,7 +39,7 @@ export const BOT_HEADLESS_NOTE = 'Background browser: not signed in; sign-ins li
 export const BOT_SIGN_IN_NEEDS_APP = 'Open Mousse on this computer to sign in for this bot: its sign-ins live in the desktop app\'s browser.'
 
 /** The browser surface `BotTabs` uses. */
-export type BotTabsBrowser = Pick<MmsBrowserService, 'dispatch' | 'sessions' | 'artifacts' | 'views' | 'windowPresent' | 'botTabs' | 'waitForBotTab' | 'queueBotPurge'>
+export type BotTabsBrowser = Pick<MmsBrowserService, 'dispatch' | 'sessions' | 'artifacts' | 'views' | 'windowPresent' | 'botTabs' | 'waitForBotTab' | 'queueBotPurge' | 'workspaceDataDir'>
 
 export interface BotTabsOptions {
   profileId: string
@@ -84,6 +85,10 @@ interface BotState {
 }
 
 const MAX_USED = 50
+/** The managed browser profile bots had before they used the in-app browser (`botbrowser_<botId>`). */
+const LEGACY_WORKSPACE_PREFIX = 'botbrowser_'
+/** The line in the bot's chat when the view that held its browser went away. */
+export const HOLD_EXPIRED_NOTICE = 'I have my browser back: the window you took it over in went away.'
 
 /** A connection of the desktop app on this computer, as the thread views name it: it follows the in-app tab too. */
 function viewConnection(connectionId: string | undefined): string | undefined {
@@ -108,8 +113,16 @@ export class BotTabs implements BotBrowserHost {
     this.setup = setup
   }
 
-  /** Kept for the daemon's composition: the thread views say themselves when a hold ends. */
-  setNotice(_notice: ((botId: string, text: string) => void) | undefined): void {}
+  /**
+   * Where the bot's chat lines go: a view's hold of the bot's browser that ran out (its window went away) says so there,
+   * once; a Give back says nothing.
+   */
+  setNotice(notice: ((botId: string, text: string) => void) | undefined): void {
+    this.options.browser()?.views.onHoldExpired((threadId) => {
+      if (!notice) return
+      for (const state of this.bots.values()) if (state.homeThreadId === threadId) notice(state.botId, HOLD_EXPIRED_NOTICE)
+    })
+  }
 
   // -- the bot's runs
 
@@ -164,10 +177,9 @@ export class BotTabs implements BotBrowserHost {
     if (!browser) return
     const context = this.runContext(state, run)
     for (const [sessionId, session] of run.sessions) {
-      // Only the tab opened for this run closes: a tab its owner opened, or another run's, stays.
-      if (!session.headless && run.openedForRun && session.tabId)
-        await browser.sessions.tabs(context, sessionId, { operation: 'close', tabId: session.tabId }).catch(() => undefined)
-      await browser.sessions.close(context, sessionId).catch(() => undefined)
+      // Only the tab opened for this run closes with its session, even as its only tab: a tab its owner opened, or
+      // another run's, stays.
+      await browser.sessions.close(context, sessionId, { closeTab: !session.headless && run.openedForRun === true }).catch(() => undefined)
     }
     run.sessions.clear()
   }
@@ -183,7 +195,11 @@ export class BotTabs implements BotBrowserHost {
       this.bots.delete(botId)
     }
     // Its sign-ins and site data go: the window's main process erases its partition now, or when it next opens.
-    if (purge && homeThreadId) this.options.browser()?.queueBotPurge(homeThreadId)
+    if (!purge) return
+    const browser = this.options.browser()
+    if (homeThreadId) browser?.queueBotPurge(homeThreadId)
+    // Sign-ins from before bots used the in-app browser: its own profile of the managed browser goes too.
+    if (browser) await rm(browser.workspaceDataDir(`${LEGACY_WORKSPACE_PREFIX}${botId}`), { recursive: true, force: true })
   }
 
   private async dispatch(state: BotState, activationId: string, run: RunBrowser, turnSignal: AbortSignal, original: BrowserToolContext, name: BrowserAutomationTool, args: unknown): Promise<BrowserToolOutput> {
@@ -220,6 +236,13 @@ export class BotTabs implements BotBrowserHost {
           run.refused.add(uiTabId)
           run.uiTabId = undefined
           continue
+        }
+        // The tab went away before its session opened (the window closed): nothing was done in it; the run goes on
+        // without a window.
+        if (!result.ok && result.error.code === 'setup_required') {
+          run.uiTabId = undefined
+          inApp = false
+          break
         }
         const output = unwrap(result)
         if (output.session) run.sessions.set(output.session.id, { headless: false, ...(output.observation?.tabId ? { tabId: output.observation.tabId } : {}) })
@@ -373,7 +396,9 @@ export class BotTabs implements BotBrowserHost {
     void url
     await browser.waitForBotTab(state.homeThreadId, `owner-${botId}`, () => browser.botTabs(state.homeThreadId)[0])
     if (!view.viewId) return { browser: await this.view(botId, { ...(view.connectionId ? { connectionId: view.connectionId } : {}) }) }
-    return this.hold(botId, view.viewId, { op: 'take', ...(view.platform ? { platform: view.platform } : {}) }, view.connectionId)
+    // Always the bot's in-app tab, never a background browser still open: a sign-in there would not be kept.
+    const { browser: held, hold } = await browser.views.hold(state.homeThreadId, view.viewId, { op: 'take', ...(view.platform ? { platform: view.platform } : {}) }, viewConnection(view.connectionId ?? 'local')!, { inApp: true })
+    return { browser: this.botView(state, held), ...(hold ? { hold } : {}) }
   }
 
   /** The owner's tabs in a view elsewhere: show one, or close one (a new tab opens from the desktop app). */
