@@ -473,9 +473,8 @@ function refusalOf(value: unknown): PhoneSpeechRefusal | null {
 
 /** Runs a phone's job on the computer chosen under "Run on" and returns that computer's answer. */
 async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
+  // This computer's "Serve speech" switch covers only its own models; the computer chosen under "Run on" decides for itself.
   const route = deps.route!
-  if ((job.op === 'transcribe' || job.op === 'speak') && deps.preferences().serveRemoteSpeech === false)
-    return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
   const name = route.name(node)
   const stop = new AbortController()
   const onAbort = (): void => stop.abort()
@@ -529,10 +528,10 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
     if (stop.signal.aborted) return cancelled()
     const refusal = refusalOf(answer)
     if (refusal) return forwardedRefusal(refusal, name, kind)
-    // The phone is served only while both computers serve speech: the other computer's models, this one's say too.
+    // Only the other computer's switch counts; an older one that does not report it serves speech.
     if (job.op === 'options' && answer && typeof answer === 'object') {
       const remote = (answer as { serveRemoteSpeech?: unknown }).serveRemoteSpeech
-      return { ...answer, serveRemoteSpeech: deps.preferences().serveRemoteSpeech !== false && remote !== false }
+      return { ...answer, serveRemoteSpeech: remote !== false }
     }
     return answer
   } catch (error) {
