@@ -70,17 +70,6 @@
       "expiresAt": "2026-12-10T14:54:39.848Z"
     },
     {
-      "task": "feat-browser-active-tab-s3",
-      "session": "animatrix-k-b2550c",
-      "machine": "animatrix-k",
-      "branch": "feat-browser-active-tab-s3",
-      "paths": [
-        "src/renderer/components/BrowserPanel.tsx"
-      ],
-      "claimedAt": "2026-12-10T12:40:06.373Z",
-      "expiresAt": "2026-12-10T14:40:06.373Z"
-    },
-    {
       "task": "needs-me-open-questions",
       "session": "animatrix-k-1a7316",
       "machine": "animatrix-k",
