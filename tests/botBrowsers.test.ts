@@ -357,6 +357,42 @@ describe.skipIf(!chrome.ok)('a bot\'s own browser', () => {
     expect((await bots.view(BOT_A, { frame: true })).tab?.url).toBe(`${origin}/remember.html`)
   }, 60_000)
 
+  it('a bot fills a form through its tools: text, number, checkboxes, a radio, a select and a text area reach the page on submit, also when it aims at a label\'s words', async () => {
+    const { turn, call, origin } = await fixture()
+    const bot = turn(BOT_A, 'act-1')
+    const opened = await call(bot, 'browser_open', { url: `${origin}/forms.html` })
+    expect(opened.error).toBeUndefined()
+    let seen = opened.observation!
+    const lease = opened.session!.controlLeaseId
+    const find = (name: string, role?: string) => {
+      const match = seen.elements.find((element) => (element.name ?? '').includes(name) && (role ? element.role === role : !['StaticText', 'LabelText'].includes(element.role)))
+      if (!match) throw new Error(`missing ${name}: ${seen.elements.map((element) => `${element.role}:${element.name}`).join(' | ')}`)
+      return { kind: 'ref', ref: match.ref }
+    }
+    const act = async (action: Record<string, unknown>) => {
+      const result = await call(bot, 'browser_act', { sessionId: seen.sessionId, tabId: seen.tabId, generation: seen.generation, observationId: seen.observationId, controlLeaseId: lease, action })
+      expect(result.error, JSON.stringify(action)).toBeUndefined()
+      seen = result.action!.observation ?? (await call(bot, 'browser_observe', {})).observation!
+      return result.action!
+    }
+    await act({ type: 'fill', target: find('Full name', 'textbox'), text: 'Ada Lovelace' })
+    // A label's words, listed beside the field they name, stand for that field.
+    await act({ type: 'type', target: find('Age', 'StaticText'), text: '36' })
+    await act({ type: 'check', target: find('Send me news'), checked: true })
+    await act({ type: 'check', target: find('I agree'), checked: true })
+    await act({ type: 'check', target: find('I agree'), checked: false })
+    await act({ type: 'click', target: find('Pro', 'radio') })
+    await act({ type: 'select', target: find('Country', 'StaticText'), values: ['France'] })
+    await act({ type: 'fill', target: find('Notes'), text: 'first line\nsecond line' })
+    await act({ type: 'click', target: find('Create account', 'button') })
+    expect((await call(bot, 'browser_extract', {})).extraction!.text).toContain('profile:{"fullname":"Ada Lovelace","age":"36","news":"yes","plan":"pro","country":"fr","notes":"first line\\nsecond line"}')
+    // The sign-in form: an email, a password, and Enter submits it.
+    await act({ type: 'fill', target: find('Email'), text: 'ada@local.test' })
+    await act({ type: 'fill', target: find('Password'), text: 'hunter22' })
+    await act({ type: 'key', key: 'Enter', target: find('Password') })
+    expect((await call(bot, 'browser_extract', {})).extraction!.text).toContain('signin:{"email":"ada@local.test","password":"pwlen=8"}')
+  }, 60_000)
+
   it('gives each of two activations opening pages at once its own tab', async () => {
     const { turn, call, origin } = await fixture()
     const first = turn(BOT_A, 'act-first')

@@ -435,8 +435,9 @@ export interface BotWorkItem {
    */
   forOwner?: true
   /**
-   * The owner's chat turn that started it (`forOwner` work): while that turn still runs, the work's bubble is the chat's
-   * one sign that the request is being worked on. Absent from older services.
+   * The owner's chat turn that started it (`forOwner` work). Absent from older services. Current windows no longer read
+   * it (any work bubble is the chat's one sign of work); windows of an earlier version show the work's bubble alone
+   * only beside this turn.
    */
   from?: string
   /**
