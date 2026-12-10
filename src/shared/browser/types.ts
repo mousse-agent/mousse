@@ -99,6 +99,12 @@ export type BrowserAction =
   | { type: 'back' | 'forward' | 'reload' }
   | { type: 'click' | 'double-click' | 'hover'; target: BrowserTarget; button?: 'left' | 'right' | 'middle' }
   | { type: 'fill' | 'type'; target: BrowserTarget; text: string }
+  /**
+   * A saved sign-in password typed into a password field (`secret`: its name; the model never sees the value). Mousse
+   * resolves it before the worker: `text` is its value and `signInOrigin` the one site it may be typed on. Both are host
+   * set, never model supplied.
+   */
+  | { type: 'fill'; target: BrowserTarget; text: string; secret: string; signInOrigin?: string }
   | { type: 'key'; key: string; target?: BrowserTarget }
   | { type: 'select'; target: BrowserTarget; values: string[] }
   | { type: 'check'; target: BrowserTarget; checked: boolean }

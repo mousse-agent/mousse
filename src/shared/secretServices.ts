@@ -8,8 +8,13 @@ export interface SecretBinding {
   paths?: string[]
   service?: string
   headers?: Record<string, string>
+  /**
+   * A password for signing in at `origin` in the bot's own browser: typed only into a password field of a page there
+   * (`browser_act` fill with `secret`), never sent in a request (no `header`).
+   */
+  signIn?: true
 }
-export interface SecretBindingView { unavailable?: true; service?: string; host: string; readOnly: true }
+export interface SecretBindingView { unavailable?: true; service?: string; host: string; readOnly: true; signIn?: true }
 
 /** Paths match whole segments after decoding: `/user` must not match `/users`.
  * Read prefixes are deliberately limited to documented API resources, never website or credential-management paths. */
@@ -23,12 +28,13 @@ export const SECRET_SERVICES: Record<string, SecretBinding> = {
 }
 
 export function secretBindingView(binding: SecretBinding): SecretBindingView {
-  return { ...(binding.service ? { service: binding.service } : {}), host: new URL(binding.origin).host, readOnly: true }
+  return { ...(binding.service ? { service: binding.service } : {}), host: new URL(binding.origin).host, readOnly: true, ...(binding.signIn ? { signIn: true as const } : {}) }
 }
 
 /** Labels do not affect authority. Paths and fixed headers do. Order does not. */
 export function sameSecretBinding(a: SecretBinding | undefined, b: SecretBinding | undefined): boolean {
   if (!a || !b) return a === b
+  if (a.signIn || b.signIn) return Boolean(a.signIn && b.signIn) && a.origin === b.origin
   if (!a.header || !b.header) return false
   if (a.serviceId && b.serviceId) return a.serviceId === b.serviceId
   const headers = (value: SecretBinding) => Object.entries(value.headers ?? {}).map(([k,v]) => [k.toLowerCase(),v]).sort(([a],[b]) => a.localeCompare(b))

@@ -48,7 +48,7 @@ describe('model-visible browser tool contract', () => {
     const act = getBrowserToolDefinitions({ vision: true, screenshots: true }).find((tool) => tool.name === 'browser_act')!
     type Fields = { properties: Record<string, { description?: string }> }
     const fields = (parameters: unknown) => (parameters as { properties: { action: Fields; expected: Fields } }).properties
-    expect(Object.keys(fields(act.parameters).action.properties)).toEqual(['type', 'url', 'target', 'button', 'text', 'key', 'values', 'checked', 'deltaX', 'deltaY', 'from', 'to', 'artifactIds', 'accept', 'promptText'])
+    expect(Object.keys(fields(act.parameters).action.properties)).toEqual(['type', 'url', 'target', 'button', 'text', 'secret', 'key', 'values', 'checked', 'deltaX', 'deltaY', 'from', 'to', 'artifactIds', 'accept', 'promptText'])
     // Every action and its target were listed in full, about 11,400 characters.
     expect(JSON.stringify(act.parameters).length).toBeLessThan(4_000)
     // Antigravity's compact listing drops nested text over 50 characters: each field's note survives it.

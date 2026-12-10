@@ -58,6 +58,49 @@ async function selectAll(cdp: CdpTransport, sessionId: string, signal?: AbortSig
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers, key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65 }, { sessionId, signal })
 }
 
+/**
+ * What a saved sign-in password's field is, read in a world of Mousse's own beside the page's (`Page.createIsolatedWorld`):
+ * the page's scripts can redefine what its own world reads (a document's origin, a field's type, the focus), never this
+ * one's. Returns the field there, for `guardSignInField`.
+ */
+async function signInField(cdp: CdpTransport, target: ActionableTarget, signInOrigin: string | undefined, signal: AbortSignal | undefined, options: { focused?: boolean } = {}): Promise<string> {
+  if (!signInOrigin) fail('invalid_action', 'A saved password is typed only once Mousse has resolved it')
+  if (!target.frameId) fail('not_actionable', 'A saved password goes only into a field of a page Mousse has read: read the page again and target its password box')
+  const sessionId = target.cdpSessionId
+  const world = await cdp.send<{ executionContextId: number }>('Page.createIsolatedWorld', { frameId: target.frameId, worldName: 'mousse-sign-in' }, { sessionId, signal })
+  const resolved = await cdp.send<{ object: { objectId?: string } }>('DOM.resolveNode', { backendNodeId: target.backendNodeId, executionContextId: world.executionContextId }, { sessionId, signal })
+  const objectId = resolved.object?.objectId
+  if (!objectId) fail('stale_ref', 'Observed node is no longer attached')
+  const read = await cdp.send<{ result: { value?: unknown } }>('Runtime.callFunctionOn', {
+    objectId,
+    functionDeclaration: 'function() { const doc = this.ownerDocument; return { password: this instanceof HTMLInputElement && this.type === "password", origin: doc ? String(doc.location.origin) : "", focused: !!doc && doc.activeElement === this }; }',
+    returnByValue: true
+  }, { sessionId, signal })
+  const value = read.result?.value as { password?: unknown; origin?: unknown; focused?: unknown } | undefined
+  if (value?.password !== true) fail('not_actionable', 'A saved password goes only into a password field: target the page\'s password box')
+  const origin = typeof value.origin === 'string' ? value.origin : ''
+  if (origin !== signInOrigin) fail('policy_denied', `This password is saved for signing in at ${hostOf(signInOrigin)}; the field is on ${hostOf(origin) || 'another page'}. It is typed only on its own site.`)
+  if (options.focused && value.focused !== true) fail('not_actionable', 'The password field lost the focus before the password was typed; nothing was typed. Try again.')
+  return objectId
+}
+
+/**
+ * A field holding a saved password is cleared if the page turns it into a plain field (a "show password" button): the
+ * password is never shown on the page, in a reading of it or in a screenshot. Watched from Mousse's own world.
+ */
+async function guardSignInField(cdp: CdpTransport, target: ActionableTarget, objectId: string, signal?: AbortSignal): Promise<void> {
+  await cdp.send('Runtime.callFunctionOn', {
+    objectId,
+    functionDeclaration: `function() {
+      const field = this;
+      if (field.__mousseSignIn) return;
+      field.__mousseSignIn = true;
+      const hide = () => { if (field.type !== 'password' && field.value) { field.value = ''; field.dispatchEvent(new Event('input', { bubbles: true })); } };
+      new MutationObserver(hide).observe(field, { attributes: true, attributeFilter: ['type'] });
+    }`
+  }, { sessionId: target.cdpSessionId, signal })
+}
+
 export async function dispatchAction(
   cdp: CdpTransport,
   cdpSessionId: string,
@@ -105,6 +148,7 @@ export async function dispatchAction(
         const tag = (target.tag || 'element').toLowerCase()
         fail('not_actionable', `Target <${tag}> is not focusable or editable: target an input, textarea or contenteditable element inside it`)
       }
+      if (action.type === 'fill' && 'secret' in action) await signInField(cdp, target, action.signInOrigin, signal)
       await mouseClick(cdp, pointerSession(target, cdpSessionId), target.point.x, target.point.y, 'left', 1, signal)
       if (action.type === 'fill') {
         await cdp.send('Runtime.callFunctionOn', {
@@ -113,6 +157,10 @@ export async function dispatchAction(
         }, { sessionId: cdpSessionId, signal })
         await selectAll(cdp, cdpSessionId, signal)
       }
+      // The page had a click and a select to move the focus: a saved password goes in only while its field still has it.
+      const guarded = action.type === 'fill' && 'secret' in action ? await signInField(cdp, target, action.signInOrigin, signal, { focused: true }) : undefined
+      if (guarded) await guardSignInField(cdp, target, guarded, signal)
+
       if (action.text) await cdp.send('Input.insertText', { text: action.text }, { sessionId: cdpSessionId, signal })
       return
     }

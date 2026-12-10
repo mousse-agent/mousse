@@ -17,6 +17,12 @@ function runtimeFor(host: AppToolHost, turn: AppToolTurn): BrowserRuntimePort | 
   return turn.browserRuntime ?? host.browserRuntime?.()
 }
 
+/** Whether a browser_act call fills a saved secret (`{action: {type: 'fill', secret}}`). */
+function namesSecret(args: Record<string, unknown>): boolean {
+  const action = args.action
+  return Boolean(action && typeof action === 'object' && !Array.isArray(action) && (action as Record<string, unknown>).secret !== undefined)
+}
+
 /** The browser tools as a turn's binding offers them (vision, backend and screenshot support). */
 function turnDefinitions(host: AppToolHost, turn: AppToolTurn): Tool[] {
   const runtime = runtimeFor(host, turn)
@@ -77,6 +83,13 @@ export function browserTools(host: AppToolHost): MousseTool[] {
         const runtime = runtimeFor(host, ctx.turn)
         const binding = ctx.turn.browser
         if (!runtime || !binding) throw new Error('Browser runtime is not bound. Call setBrowserRuntime before dispatching browser tools.')
+        // A saved sign-in password is a secret: typed only by a bot's turn that may use its secrets (its chat or work for
+        // its owner), in its own browser. What comes back is masked with the bot's secrets, as its other tools' results are.
+        if (name === 'browser_act' && namesSecret(args)) {
+          if (!ctx.turn.bot) return { text: 'Only a bot types a saved password, in its own browser. Fill the field with text you were given, or ask the person.', isError: true }
+          if (!ctx.turn.bot.appTools.has('secret_request')) return { text: 'A saved password is typed only in your chat or work for your owner.', isError: true }
+        }
+        const mask = ctx.turn.bot ? host.secrets?.()?.masker(binding.execution.threadId) : undefined
         const callEvent: LlmToolEvent = {
           kind: 'build_tool_call',
           title: `Browser tool ${name}`,
@@ -85,7 +98,8 @@ export function browserTools(host: AppToolHost): MousseTool[] {
           response: JSON.stringify(args, null, 2)
         }
         ctx.timeline?.record(callEvent, 'start')
-        const result = await dispatchBrowserTool({ port: runtime, binding, name, args, signal: ctx.signal })
+        const dispatched = await dispatchBrowserTool({ port: runtime, binding, name, args, signal: ctx.signal })
+        const result = mask ? { ...dispatched, text: mask(dispatched.text) } : dispatched
         if (result.dispatched) ctx.markEffect?.()
         ctx.timeline?.record({
           kind: 'build_tool_result',

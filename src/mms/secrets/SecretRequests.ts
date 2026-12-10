@@ -168,6 +168,7 @@ export function secretOutcomeText(outcome: SecretRequestOutcome): { text: string
     case 'stored':
     case 'saved_reused': {
       const kept = outcome.kind === 'saved_reused' ? 'a saved secret' : outcome.keep === 'thread' ? 'for this thread only' : outcome.keep === 'day' ? 'for 24 hours' : 'saved in Settings'
+      if (outcome.binding?.signIn) return { text: `${secretGivenSentence(outcome.name, kept)} It is the password for signing in at ${outcome.binding.host}. To sign in, open the site's sign-in page in your browser, fill the other fields yourself, and fill its password field with browser_act {"type": "fill", "target": <the password field>, "secret": "${outcome.name}"}. Mousse types it only into a password field on ${outcome.binding.host}; you never see it.` }
       if (outcome.binding) return { text: `${secretGivenSentence(outcome.name, kept)} It is bound to ${outcome.binding.service ?? outcome.binding.host}, read only. Use secret_fetch when available; Mousse keeps the value and adds it only to that service's requests.` }
       return {
         text: [
