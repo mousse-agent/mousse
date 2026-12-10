@@ -1,5 +1,6 @@
 import type { LocalSttModelId } from '../../shared/dictation'
 import { localModelBytes, type LocalModelManifest } from '../../shared/localModels'
+import type { LocalTtsModelId } from '../../shared/readAloud'
 
 /**
  * What the speech model dialog compares: the figure rows of each feature and the rules that pick
@@ -168,13 +169,18 @@ export const voicesMetric: ModelMetric<VoicedModel> = {
   stat: (count) => (count === 1 ? '1 voice' : `${count} voices`)
 }
 
+/**
+ * Read aloud columns: the recommended model, Phonon 31M, which has the most voices, and the
+ * smallest download. Most languages fills a column a missing model leaves open.
+ */
 export function readAloudComparison(recommendedId: string): ModelComparison<VoicedModel> {
   return {
     metrics: [languagesMetric, voicesMetric],
     picks: [
       { tag: 'Recommended', choose: pickId(recommendedId) },
-      { tag: 'Most languages', choose: pickBest(languagesMetric) },
-      { tag: 'Smallest download', choose: smallestDownload }
+      { tag: 'Most voices', choose: pickId('phonon-31m-en' satisfies LocalTtsModelId) },
+      { tag: 'Smallest download', choose: smallestDownload },
+      { tag: 'Most languages', choose: pickBest(languagesMetric) }
     ]
   }
 }

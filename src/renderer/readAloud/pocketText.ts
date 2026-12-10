@@ -24,6 +24,34 @@ interface NormalizerJson {
   type?: string
   prepend?: string
   normalizers?: NormalizerJson[]
+  pattern?: { String?: string; Regex?: string }
+  content?: string
+  strip_left?: boolean
+  strip_right?: boolean
+}
+
+/**
+ * One step of a Hugging Face normalizer: a `Replace` of a string or a regular expression (every
+ * match), or a `Strip` of surrounding whitespace. The tokenizers of these models write their
+ * expressions so they also compile in JavaScript.
+ */
+function normalizerStep(step: NormalizerJson): (text: string) => string {
+  if (step.type === 'Replace' && step.pattern?.String !== undefined) {
+    const from = step.pattern.String
+    const to = step.content ?? ''
+    return (text) => text.replaceAll(from, () => to)
+  }
+  if (step.type === 'Replace' && step.pattern?.Regex !== undefined) {
+    const pattern = new RegExp(step.pattern.Regex, 'gu')
+    const to = step.content ?? ''
+    return (text) => text.replace(pattern, () => to)
+  }
+  if (step.type === 'Strip') {
+    const left = step.strip_left !== false
+    const right = step.strip_right !== false
+    return (text) => (left && right ? text.trim() : left ? text.trimStart() : right ? text.trimEnd() : text)
+  }
+  throw new Error('Unsupported tokenizer normalizer')
 }
 
 interface UnigramJson {
@@ -35,6 +63,8 @@ interface UnigramJson {
  * The unigram tokenizer of `tokenizer.json`: a prepended space mark, spaces turned into marks that
  * start each word, then the best-scoring split of every word into vocabulary pieces. A character
  * the vocabulary lacks becomes its UTF-8 bytes (`<0xNN>` pieces) when the model has byte fallback.
+ * The normalizer must end with that `Prepend`; any `Replace` and `Strip` steps before it are
+ * applied by `normalize`, which `encode` leaves to the caller so text can be split first.
  */
 export class UnigramTokenizer {
   private readonly ids = new Map<string, number>()
@@ -44,13 +74,16 @@ export class UnigramTokenizer {
   private readonly byteFallback: boolean
   private readonly unkScore: number
   private readonly longest: number
+  private readonly steps: ReadonlyArray<(text: string) => string>
 
   constructor(json: string) {
     const raw = JSON.parse(json) as UnigramJson
     if (raw.model?.type !== 'Unigram') throw new Error('Pocket TTS needs a unigram tokenizer')
-    // One `Prepend` of the space mark, alone or as the only step of a `Sequence`.
-    const steps = raw.normalizer?.type === 'Sequence' ? raw.normalizer.normalizers : raw.normalizer ? [raw.normalizer] : []
-    if (steps?.length !== 1 || steps[0].type !== 'Prepend' || steps[0].prepend !== SPACE_MARK) throw new Error('Unsupported tokenizer normalizer')
+    // A `Prepend` of the space mark, alone or as the last step of a `Sequence`.
+    const steps = (raw.normalizer?.type === 'Sequence' ? raw.normalizer.normalizers : raw.normalizer ? [raw.normalizer] : []) ?? []
+    const last = steps[steps.length - 1]
+    if (last?.type !== 'Prepend' || last.prepend !== SPACE_MARK) throw new Error('Unsupported tokenizer normalizer')
+    this.steps = steps.slice(0, -1).map(normalizerStep)
     this.pieces = raw.model.vocab.map(([piece]) => piece)
     let lowest = Infinity
     let longest = 1
@@ -67,7 +100,12 @@ export class UnigramTokenizer {
     this.longest = longest
   }
 
-  /** Token ids for `text`. */
+  /** `text` after the normalizer's steps before its space mark, such as folding quotes and accents. */
+  normalize(text: string): string {
+    return this.steps.reduce((current, step) => step(current), text)
+  }
+
+  /** Token ids for `text`, which `normalize` has already prepared when the tokenizer has steps. */
   encode(text: string): number[] {
     const marked = (SPACE_MARK + text).replaceAll(' ', SPACE_MARK)
     const out: number[] = []
@@ -109,6 +147,11 @@ export class UnigramTokenizer {
       else ids.push(this.unk)
     }
     return ids.reverse()
+  }
+
+  /** Whether the piece `id` starts a word (begins with the space mark). */
+  startsWord(id: number): boolean {
+    return this.pieces[id]?.startsWith(SPACE_MARK) ?? false
   }
 
   /** Text for `ids`, with the leading space mark dropped. */
@@ -225,8 +268,31 @@ function segmentsFrom(tokens: readonly number[], indices: readonly number[], tok
 }
 
 /**
+ * Cuts a part that is still over `limit` tokens at word starts, as many words as fit in each
+ * piece. A single word longer than `limit` stands alone.
+ */
+function splitAtWords(part: { tokens: number; text: string }, tokenizer: UnigramTokenizer, limit: number): Array<{ tokens: number; text: string }> {
+  if (part.tokens <= limit) return [part]
+  const ids = tokenizer.encode(part.text.trim())
+  const indices = [0]
+  let start = 0
+  let wordStart = 0
+  for (let end = 1; end <= ids.length; end += 1) {
+    if (end < ids.length && !tokenizer.startsWord(ids[end])) continue
+    // The word [wordStart, end) does not fit after the piece so far: cut before it.
+    if (end - start > limit && wordStart > start) indices.push((start = wordStart))
+    // A word longer than the limit stands alone.
+    if (end - start > limit && end < ids.length) indices.push((start = end))
+    wordStart = end
+  }
+  indices.push(ids.length)
+  return segmentsFrom(ids, indices, tokenizer)
+}
+
+/**
  * Splits text into chunks of at most `maxTokensPerChunk` tokens at sentence ends, then at commas,
- * semicolons and colons inside sentences that are too long, and regroups short sentences. A chunk
+ * semicolons and colons inside sentences that are too long, then between words when a part still
+ * has no break short enough, and regroups short sentences. A chunk
  * that ends inside a sentence keeps its comma rather than getting a period, and the chunk after it
  * is not capitalized; `cut` says whether the whole input starts or ends inside a sentence.
  */
@@ -234,7 +300,8 @@ export function splitPocketChunks(
   input: string,
   tokenizer: UnigramTokenizer,
   options: PocketTextOptions,
-  cut: PocketCut = {}
+  cut: PocketCut = {},
+  extraFramesAfterEos = 2
 ): Array<{ text: string; framesAfterEos: number }> {
   const prepared = preparePocketText(input, options, cut).text.trim()
   const tokens = tokenizer.encode(prepared)
@@ -256,9 +323,10 @@ export function splitPocketChunks(
       return
     }
     const subTokens = tokenizer.encode(sentence.text.trim())
-    const parts = segmentsFrom(subTokens, boundaryIndices(subTokens, new Set(weakEnds)), tokenizer)
-    if (parts.length > 1) refined.push(...parts.map((part, at) => ({ ...part, ends: at === parts.length - 1 && ends })))
-    else refined.push({ ...sentence, ends })
+    const clauses = segmentsFrom(subTokens, boundaryIndices(subTokens, new Set(weakEnds)), tokenizer)
+    // One token is left for the comma a piece cut between words gets when it is prepared.
+    const parts = clauses.flatMap((clause) => splitAtWords(clause, tokenizer, options.maxTokensPerChunk - 1))
+    refined.push(...parts.map((part, at) => ({ ...part, ends: at === parts.length - 1 && ends })))
   })
 
   const chunks: Array<{ text: string; ends: boolean }> = []
@@ -277,10 +345,10 @@ export function splitPocketChunks(
   }
   if (current !== '') chunks.push({ text: current.trim(), ends: currentEnds })
 
-  // Each chunk is prepared again, as the model's own loop does, and waits two frames longer after the end signal.
+  // Each chunk is prepared again, as the model's own loop does, and by default waits two frames longer after the end signal.
   return chunks.map((chunk, index) => {
     const startsMidSentence = index === 0 ? cut.startsMidSentence : !chunks[index - 1].ends
     const { text, framesAfterEos } = preparePocketText(chunk.text, options, { startsMidSentence, endsMidSentence: !chunk.ends })
-    return { text, framesAfterEos: framesAfterEos + 2 }
+    return { text, framesAfterEos: framesAfterEos + extraFramesAfterEos }
   })
 }

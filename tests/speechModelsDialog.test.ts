@@ -135,7 +135,7 @@ it('shows download progress with cancel, and a retry after a failure', async () 
   expect(api.download).toHaveBeenCalledWith('whisper-small')
 })
 
-it('compares read aloud models by languages and voices', () => {
+it('compares read aloud models by languages and voices, with Phonon second for its voices', () => {
   act(() =>
     root.render(
       createElement(SpeechModelsDialog<(typeof LOCAL_TTS_MODELS)[number]>, {
@@ -151,7 +151,9 @@ it('compares read aloud models by languages and voices', () => {
       })
     )
   )
-  expect(columnNames()).toEqual(['Kokoro 82M', 'Supertonic 3', 'Kitten TTS Nano'])
+  expect(columnNames()).toEqual(['Kokoro 82M', 'Phonon 31M', 'Kitten TTS Nano'])
+  const tags = [...host.querySelectorAll('.speech-compare-head .speech-models-tag')].map((item) => item.textContent)
+  expect(tags).toEqual(['Recommended', 'Most voices', 'Smallest download'])
   const rows = [...host.querySelectorAll('[role="rowheader"]')].map((item) => item.textContent).filter(Boolean)
   expect(rows).toEqual(['Languages', 'Voices', 'Download'])
   expect(host.textContent).toContain(`${LOCAL_TTS_MODELS.length - 3} more models`)

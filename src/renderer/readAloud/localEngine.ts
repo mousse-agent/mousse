@@ -69,6 +69,9 @@ function createWebWorker(model: LocalTtsModel): Worker {
     case 'pocket':
       created = new Worker(new URL('./pocketWorker.ts', import.meta.url), { type: 'module' })
       break
+    case 'phonon':
+      created = new Worker(new URL('./phononWorker.ts', import.meta.url), { type: 'module' })
+      break
     default:
       created = new Worker(new URL('./kokoroWorker.ts', import.meta.url), { type: 'module' })
   }

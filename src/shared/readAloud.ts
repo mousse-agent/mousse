@@ -20,7 +20,14 @@ export type PocketTtsLanguage = 'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'nl'
 
 export type PocketTtsModelId = `pocket-tts-${PocketTtsLanguage}`
 
-export type LocalTtsModelId = 'kokoro-82m' | 'kitten-tts-mini' | 'kitten-tts-micro' | 'kitten-tts-nano' | 'supertonic-3' | PocketTtsModelId
+export type LocalTtsModelId =
+  | 'kokoro-82m'
+  | 'kitten-tts-mini'
+  | 'kitten-tts-micro'
+  | 'kitten-tts-nano'
+  | 'supertonic-3'
+  | 'phonon-31m-en'
+  | PocketTtsModelId
 
 export type LocalTtsModelFile = LocalModelFile
 
@@ -92,8 +99,20 @@ export interface PocketTtsModel extends LocalTtsModelBase {
   mimiDecoder: string
 }
 
+/** Phonon: two ONNX graphs (flow language model, Mimi decoder), a unigram tokenizer, and one raw float32 file per voice. */
+export interface PhononTtsModel extends LocalTtsModelBase {
+  runtime: 'phonon'
+  /** `config.json`, whose `phonon` section holds the sampling settings and state layout. */
+  config: string
+  tokenizer: string
+  flowLm: string
+  mimiDecoder: string
+  /** Folder of `<voice id>.bin` files, float32 `[1, 512, frames]`. */
+  voicesDir: string
+}
+
 /** The model families Mousse can run; each runtime has its own worker. */
-export type LocalTtsModel = KokoroTtsModel | KittenTtsModel | SupertonicTtsModel | PocketTtsModel
+export type LocalTtsModel = KokoroTtsModel | KittenTtsModel | SupertonicTtsModel | PocketTtsModel | PhononTtsModel
 
 /**
  * Kokoro's English voices as listed by kokoro-js, best graded first within each accent. The id
@@ -436,8 +455,90 @@ const pocketModel = (pack: PocketPackage): PocketTtsModel => {
 
 export const POCKET_TTS_MODELS: readonly PocketTtsModel[] = POCKET_PACKAGES.map(pocketModel)
 
+/**
+ * Phonon 31M's voices designed in English, from `voices/voices.jsonl`: American and British voices
+ * and a set of story characters. The repository also has voices designed in other languages; the
+ * model speaks English with every one of them, so they are left out of the list.
+ */
+const PHONON_VOICE_FILES: ReadonlyArray<readonly [id: string, name: string, kind: string, sha256: string]> = [
+  ['NbpkqMVS3CJeq2j8', 'Zoey', 'American female', '2023c0fddede488a609b911803345ebc333b406fbfb39d3444fae5c7459000db'],
+  ['NIWIOv5vTi5eRMj8', 'Juniper', 'American female', '762de2a472be583d3e358ad1c1e3fca0e16e7d0be7c96c70ff5116ce7437e633'],
+  ['vjFyp2BcCyTlUmYb', 'Everly', 'American female', 'a2bbd50a8587c0236c0d84ed81e10d91bce89ff92bb6604f830c4dcc0fc294e2'],
+  ['4SZHfMpw-p46Ywgs', 'Harper', 'American female', '331b969dbe31746edfdff9937fa8c27029d21c1fb3f41a6aa3dee6def0d17ce2'],
+  ['bXwrkHhURL1VFJdG', 'Hadley', 'American female', '6c0812d2a2da1659202b46b8e08c68708a6ba30cf684ffc05737a1e7eda01383'],
+  ['nGzMHMPAWGaJFHOo', 'Delia', 'American female', 'a5e6eadb0436a229373833fe0cb790d3317e04ab227d4c8fbd2e3e68411dd329'],
+  ['LMDIYE0Oa377Qh6Z', 'Easton', 'American male', '6467e69cb22525b9a2784f661a543c0b018cba655ccc30be2e153ed2ac0f30ef'],
+  ['40QrMVgAxFiUnP9f', 'Micah', 'American male', '186b193668d0e53f7570d24aa0f68609b6111208740eede15c15d52861c0457a'],
+  ['0zLApsZfVLLNaEGl', 'Trevor', 'American male', 'fc996d45cca76d38aa33f9cbedf5ac9c70bd692029287c8d4c49bc2a06b90206'],
+  ['_6Aslh2DxfmnRLmP', 'Russell', 'American male', 'c1d99829cddde28781e82aa81f020fb33a529b79c980406e0e03fb57f3dc1e08'],
+  ['qIxlZ7Ei8KvWlyQH', 'Preston', 'American male', '1b81d1228569972a7abeb81a854d34f18f37c1f6f7243a02b31c184308ebbae7'],
+  ['d9XCyhjo4JhkHF1d', 'Miles', 'American male', 'ab542932f553e16be04d530ea2cddf1fbfc655d13074343d416bb76efaee86ae'],
+  ['6PWnV0Nq4wu7RVBT', 'Maeve', 'British female', 'f00756d86bcd873c0ab3c240a52a7470ac7f02e8cb12718e86d7563ecd9fa932'],
+  ['GgfEkEJtxZR7gnpy', 'Freya', 'British female', 'ad1c36dc0e9a601ee13c75a418314263b7555ab44ee4428490c27c36d9b0ffa6'],
+  ['uem82D50GRv2Dwma', 'Pippa', 'British female', 'd6f8b84bd21462f3adf3b9a1b867ed01cfb57f7bc07ec000e7745d792f6be6d3'],
+  ['y9bQqIDnyxwqK01t', 'Elodie-Rose', 'British female', '67398bd736ee16da7c4311f7810b5e4c31f7470780e36538f1a9ad5574f857ea'],
+  ['gDT1nz7Ie36ZhL-C', 'Imogen', 'British female', '3158772a170e412789815f86182f953c8b55abf1d657817b7d0c4fa80498a06c'],
+  ['m9MxpY6IUGXtWp76', 'Lottie', 'British female', '4a5e5aa843c7f0435301924a168b02578a532b4bd9e174af8036738214383625'],
+  ['X6NceqF285Gr04gb', 'Alfie', 'British male', '58792454eab6b4f10235bec6f37c50794965ad60e24af349acaf784cdae3539b'],
+  ['YyKcxPG7iIgS3jsK', 'Hugh', 'British male', 'f73e14157996adc0b4269acbe3d5b6d7d069e814452edd811686aaa913090af4'],
+  ['zUCxzrOrugTSis03', 'Edwin', 'British male', '4c24cb5301e5a0412d4db3161f76b710f6674b25226c9ea6851c900873c7c0fb'],
+  ['JOW0vchyswkQUMDS', 'Spencer', 'British male', '40de871900a04e3ba8ca5c4cb2cbff899d2c1f0e763584758fb775f0a641c99d'],
+  ['dME3IWyZBvmh1n1q', 'Toby', 'British male', '235d93042993b414466b634d85a819525962f4eabd49f6b72bc04dcc452b493b'],
+  ['Zn7g6NxLqXlJb7Qi', 'Teddy', 'British male', 'b9e3ac95e09b85eea9bf92b79ac498bea93ab8c3c6e1402e14af5968bdcc0f14'],
+  ['gfP44RlHwr2kEwk7', 'Bryony', 'British female', '03e842cf581b6ca3071706e8314c5536dc9b0b649aef602477100e6c22406bd2'],
+  ['xPDpsV3F592srkjA', 'Captain Silas Blackwater', 'character', '912924e4e01b22611359e2410242a97b8144dc7b7303f848e7bfce766f720d01'],
+  ['nOykTmcH9ydsGGIc', 'Morwenna of the Deep', 'character', 'a722d2c1add8deb449126e573cd07a09d5412df62fc171f71ec9121a46819323'],
+  ['lX3LavMNdlIbgEHH', 'Old Mortlake', 'character', '7a283d9b61198604ad9b63109b60286988dc89b4f5bf449a3dea673f7f98eff5'],
+  ['dGyGDKo2osj7h3s7', 'Azgorath', 'character', '500fcf0eac0af082f35da94cd5ddd52908ca1ec81f9e57ac3445fa864f0bea63'],
+  ['cXoIXJ2llS8S0WOW', 'Fennick the Young Elf', 'character', '1c29ad1330431a1e575abe8f8e4202e424219ec359a166743f69f2167d8ecb1f'],
+  ['GXaSqMEmOg12OIYb', 'The Thing Under the Stairs', 'character', 'dec73768fcc4d11c6d41b4abe59eb297e0c033c9b7a039ae26729e049a069387'],
+  ['xO8xQo3BrB8FuI6J', 'Vyrmathrax the Ancient', 'character', '83a6971ff65e789a539f06fe6e70b65a0376ceb89bfb4c5c45b5f776a2c47556'],
+  ['cYtsRSxV5q9IMehn', 'Grub the Ogre', 'character', '1b7bad4d3a81d7ad1dd3117166df6fd5a94a75db2f1e3431451bda3aaedef89b'],
+  ['gSgG5Tor0GPEnqzC', 'Master Aldric', 'character', '7d092280b59854b57ca6bd8775203dd9bd54b09983bcc9975cc4bdfb2488ded7'],
+  ['NIWoEurJHMJjyUTe', 'The Snow Queen', 'character', '9a1eab420fa3bc69962fe9db70a256eeb0ebad7f37a90acb6eb001e106227038'],
+  ['y2eiKxtQo2B67deU', 'Sir Bramwell', 'character', '1b2d2326e4d9de2bbcf9d15a7aa4f1959636c455c048f3d529482b14a9d4d5c8'],
+  ['QXNr0SvkukLB4wPq', 'Fairy Godmother', 'character', '216361b1ee1bf207a54d6f69e2ca7006856bef7f479ef3b76ea904a1069e9da8'],
+]
+
+/**
+ * Phonon 31M English (Gradium), a smaller relative of Pocket TTS, in the fp32 ONNX export of
+ * `onnx-community/phonon-31m-en-ONNX`, which its card measures as the fastest on WebAssembly. The
+ * commit pinned is the last one with single-file graphs (`flow_lm.onnx`, `mimi_decoder.onnx`).
+ * Weights and voices are Apache-2.0. `voices/default.bin` is the voice the original runtime uses.
+ * Phonon has no speed control, so Mousse changes the pace of the finished audio instead.
+ */
+export const PHONON_31M_EN: PhononTtsModel = {
+  id: 'phonon-31m-en',
+  label: 'Phonon 31M',
+  description: 'English voices',
+  compare: { languages: { count: 1, name: 'English' } },
+  parameters: '31M',
+  license: 'Apache-2.0',
+  homepage: 'https://huggingface.co/gradium/phonon-31m-en',
+  repo: 'onnx-community/phonon-31m-en-ONNX',
+  revision: '4f0cda7c60dddb4862d0e68ff9ff60c32ffdc9f4',
+  runtime: 'phonon',
+  // One copy voices about 9x real time on four threads; a second worker would double the memory and split the threads.
+  maxWorkers: 1,
+  config: 'config.json',
+  tokenizer: 'tokenizer.json',
+  flowLm: 'onnx/flow_lm.onnx',
+  mimiDecoder: 'onnx/mimi_decoder.onnx',
+  voicesDir: 'voices',
+  defaultVoice: 'default',
+  voices: [{ id: 'default', label: 'Default, female' }, ...PHONON_VOICE_FILES.map(([id, name, kind]) => ({ id, label: `${name}, ${kind}` }))],
+  files: [
+    { path: 'config.json', size: 4952, sha256: '1c942e652a16d0ff56fb492a248d14d1b603e66427525f085ccb0def71187852' },
+    { path: 'tokenizer.json', size: 303009, sha256: '401de2690406fccc33f139921ba2d4fc22784b5c32f52c7b6db33ff0f635bf4a' },
+    { path: 'onnx/flow_lm.onnx', size: 120089751, sha256: '27f933db151b81d30606b27f9a490dc9d73d93a4ee302c4f5ac29401fa858974' },
+    { path: 'onnx/mimi_decoder.onnx', size: 41267821, sha256: '842ba85dc849f9ed19d2a34dfaed2985fde729de75c7647f6033707454ec1d3d' },
+    { path: 'voices/default.bin', size: 256000, sha256: 'd9291d795d2b3b3ca5aaf0d61c44b378918c840824e7c0bc41cfb63e5b0c560b' },
+    ...PHONON_VOICE_FILES.map(([id, , , sha256]) => ({ path: `voices/${id}.bin`, size: 256000, sha256, optional: true }))
+  ]
+}
+
 export const LOCAL_TTS_MODELS: readonly LocalTtsModel[] = [
-  KOKORO_82M, KITTEN_TTS_MINI, KITTEN_TTS_MICRO, KITTEN_TTS_NANO, SUPERTONIC_3, ...POCKET_TTS_MODELS
+  KOKORO_82M, KITTEN_TTS_MINI, KITTEN_TTS_MICRO, KITTEN_TTS_NANO, SUPERTONIC_3, PHONON_31M_EN, ...POCKET_TTS_MODELS
 ]
 
 /** Suggested first in the model dialog. */

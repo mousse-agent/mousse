@@ -51,6 +51,33 @@ describe('UnigramTokenizer', () => {
     expect(tokenizer.decode([])).toBe('')
   })
 
+  it('applies the replace and strip steps before the space mark in normalize, and leaves encode to the caller', () => {
+    const normalizing = new UnigramTokenizer(
+      tokenizerJson({
+        type: 'Sequence',
+        normalizers: [
+          { type: 'Replace', pattern: { Regex: '[“”]' }, content: '"' },
+          { type: 'Replace', pattern: { String: '…' }, content: '.' },
+          { type: 'Replace', pattern: { Regex: '\\s+' }, content: ' ' },
+          { type: 'Strip', strip_left: true, strip_right: true },
+          { type: 'Replace', pattern: { Regex: '^h' }, content: 'H' },
+          { type: 'Replace', pattern: { Regex: '(?<=[\\p{Alphabetic}\\p{N}])$' }, content: '.' },
+          { type: 'Prepend', prepend: MARK }
+        ]
+      })
+    )
+    expect(normalizing.normalize('  hello   “world”…  ')).toBe('Hello "world".')
+    expect(normalizing.normalize('hello world')).toBe('Hello world.')
+    // `$` in the replacement is literal, as in Hugging Face tokenizers.
+    expect(new UnigramTokenizer(tokenizerJson({ type: 'Sequence', normalizers: [{ type: 'Replace', pattern: { String: 'a' }, content: '$&' }, { type: 'Prepend', prepend: MARK }] })).normalize('a')).toBe('$&')
+    expect(normalizing.encode('hello world')).toEqual(tokenizer.encode('hello world'))
+    expect(tokenizer.normalize(' hello ')).toBe(' hello ')
+  })
+
+  it('needs the space mark as the last step', () => {
+    expect(() => new UnigramTokenizer(tokenizerJson({ type: 'Sequence', normalizers: [{ type: 'Prepend', prepend: MARK }, { type: 'Strip' }] }))).toThrow('normalizer')
+  })
+
   it('accepts the space-mark prepend alone or inside a sequence and rejects other normalizers', () => {
     expect(() => new UnigramTokenizer(tokenizerJson({ type: 'Sequence', normalizers: [{ type: 'Prepend', prepend: MARK }] }))).not.toThrow()
     expect(() => new UnigramTokenizer(tokenizerJson({ type: 'NFKC' }))).toThrow('normalizer')
@@ -123,7 +150,7 @@ describe('splitPocketChunks', () => {
   })
 
   it('does not end a sentence at the dot of a decimal number', () => {
-    const chunks = splitPocketChunks('hello 3.4 world', tokenizer, { ...OPTIONS, maxTokensPerChunk: 8 })
+    const chunks = splitPocketChunks('hello 3.4 world', tokenizer, { ...OPTIONS, maxTokensPerChunk: 12 })
     expect(chunks.map((chunk) => chunk.text)).toEqual(['Hello 3.4 world.'])
   })
 
@@ -133,6 +160,18 @@ describe('splitPocketChunks', () => {
     for (const chunk of chunks.slice(0, -1)) expect(chunk.text).toMatch(/,$/)
     for (const chunk of chunks.slice(1)) expect(chunk.text).toMatch(/^[a-z]/)
     expect(chunks.at(-1)!.text).toMatch(/\.$/)
+  })
+
+  it('cuts an over-long sentence with no clause break between words, so no chunk passes the limit', () => {
+    // Twenty-one one-token words and a period: 22 tokens, no comma, semicolon or colon.
+    const words = Array.from({ length: 21 }, (_, index) => 'abc'[index % 3])
+    const chunks = splitPocketChunks(`${words.join(' ')}.`, tokenizer, { ...OPTIONS, maxTokensPerChunk: 8 })
+    expect(chunks.length).toBeGreaterThan(1)
+    for (const chunk of chunks) expect(tokenizer.encode(chunk.text).length).toBeLessThanOrEqual(8)
+    expect(chunks.map((chunk) => chunk.text).join(' ').replace(/[.,]/g, '').toLowerCase()).toBe(words.join(' '))
+    // A single word longer than the limit stands alone.
+    const long = splitPocketChunks(`a ${'hello'.repeat(4)} b`, tokenizer, { ...OPTIONS, maxTokensPerChunk: 3 })
+    expect(long.map((chunk) => chunk.text.replace(/[.,]/g, '').toLowerCase())).toEqual(['a', 'hello'.repeat(4), 'b'])
   })
 
   it('reads a piece cut from a longer sentence as part of it', () => {
