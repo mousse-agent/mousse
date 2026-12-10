@@ -337,7 +337,25 @@
   color: var(--text-secondary);
 }
 
-.extension-trust-official,
+.extension-row-clickable {
+  cursor: pointer;
+}
+
+.extension-row-clickable:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.03));
+}
+
+.extension-trust-official {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.extension-trust-check {
+  flex: none;
+  vertical-align: -0.1em;
+}
+
 .extension-trust-verified { color: var(--success); }
 
 .extension-group-line {

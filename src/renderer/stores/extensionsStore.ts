@@ -219,7 +219,8 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
       if (seq === syncSeq) {
         // A one-registry sync only answers for that registry; the others keep what the last full sync said.
         const kept = registryId ? get().syncErrors.filter((row) => row.registryId !== registryId && row.registryId !== '') : []
-        set({ syncing: false, syncErrors: [...kept, ...failures] })
+        mediaInFlight.clear()
+        set({ syncing: false, syncErrors: [...kept, ...failures], media: {} })
       }
       await get().loadCatalog(lastCatalogQuery)
     },

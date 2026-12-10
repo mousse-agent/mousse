@@ -238,7 +238,11 @@ function ListingRow({ listing, installed, stale, onOpen, onInstall }: {
   const { entry, publisher } = listing
   const unavailable = listing.revoked || !listing.resolved || stale
   const screenshotCount = entry.screenshots?.length ?? 0
-  return <div className="extension-listing-block" data-listing-id={entry.id}>
+  return <div className="extension-listing-block extension-row-clickable" data-listing-id={entry.id}
+    onClick={(event) => {
+      if ((event.target as HTMLElement).closest('button, a, input')) return
+      onOpen()
+    }}>
     <SettingsRow className="extension-row"
       leading={<ExtensionLogo src={listing.iconDataUrl} name={entry.name} />}
       title={<button type="button" className="extension-row-open" onClick={onOpen}>{entry.name}</button>}

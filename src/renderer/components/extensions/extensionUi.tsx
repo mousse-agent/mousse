@@ -7,6 +7,7 @@ import type {
   ExtensionPermission,
   ExtensionTrustTier
 } from '../../../shared/extensions/types'
+import { CircleCheck } from '../../lib/icons'
 import { Puzzle } from './extensionIcons'
 
 /** One line of a permission review. `danger`: runs a program on this computer; `warn`: reaches the network or holds secrets. */
@@ -26,7 +27,10 @@ export const TRUST_LABELS: Record<ExtensionTrustTier, string> = {
 
 /** The publisher and its trust tier, side by side in a row's description. */
 export function TrustBadge({ tier }: { tier: ExtensionTrustTier }) {
-  return <span className={`extension-trust extension-trust-${tier}`} data-trust={tier}>{TRUST_LABELS[tier]}</span>
+  return <span className={`extension-trust extension-trust-${tier}`} data-trust={tier}>
+    {TRUST_LABELS[tier]}
+    {tier === 'official' && <CircleCheck className="extension-trust-check" size={12} strokeWidth={2} aria-hidden="true" />}
+  </span>
 }
 
 /** The extension's validated logo (`data:` URL from MMS), falling back to the Mousse puzzle glyph. */
