@@ -141,6 +141,21 @@ describe('a bot\'s browser in the Browser panel', () => {
     expect(after.get(bot)!.isConnected).toBe(true)
   })
 
+  it('shows whatever the active thread\'s panel was, and only its own tabs of the home thread', async () => {
+    seed()
+    const store = useAppStore.getState()
+    const ordinary = store.addBrowserTab(HOME)
+    store.updateBrowserTab(ordinary, { url: 'https://other.example.com/', title: 'Other' })
+    useAppStore.setState({ mainAreaOpen: false })
+    render(scope)
+    await settle()
+    expect(tabLabels()).toEqual(['Mail'])
+    await act(async () => button('Browser menu')!.click())
+    expect(document.body.textContent).toContain('Hard reload')
+    // The thread's own panel state is left as it was.
+    expect(useAppStore.getState().mainAreaOpen).toBe(false)
+  })
+
   it('closing its last tab closes the panel', async () => {
     seed()
     useAppStore.setState({ botBrowserPanel: scope })

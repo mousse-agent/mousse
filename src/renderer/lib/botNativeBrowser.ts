@@ -21,7 +21,7 @@ export function botHasNativeBrowser(bot: Pick<BotSummary, 'lives' | 'homeThreadI
 
 /** The tabs of a bot's own browser: those of its home thread. Never a tab kept in every thread, nor the owner's. */
 export function botBrowserTabs(tabs: readonly BrowserTabState[], homeThreadId: string): BrowserTabState[] {
-  return tabs.filter((tab) => tab.ownerThreadId === homeThreadId)
+  return tabs.filter((tab) => tab.bot && tab.ownerThreadId === homeThreadId)
 }
 
 /** Shows the bot's tabs in the Browser panel beside its chat; with none yet, a new tab in its partition to sign in. */
@@ -30,8 +30,8 @@ export function openBotBrowserPanel(bot: Pick<BotSummary, 'id' | 'homeThreadId'>
   if (!homeThreadId) return
   const store = useAppStore.getState()
   if (botBrowserTabs(store.browserTabs, homeThreadId).length === 0) store.addBrowserTab(homeThreadId, { bot: true })
+  // The panel shows while this is set (App.tsx): the active thread's own panel state is left as it is.
   store.setBotBrowserPanel({ botId: bot.id, homeThreadId })
-  if (!useAppStore.getState().mainAreaOpen) useAppStore.getState().setMainAreaOpen(true)
 }
 
 /** Closes the bot's Browser panel (its tabs keep their pages). */

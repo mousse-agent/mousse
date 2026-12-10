@@ -200,7 +200,7 @@ export default function App() {
   const botBrowserPanel = useAppStore((s) => s.botBrowserPanel)
   const botBrowser = layoutMode === 'chats' && botThread === null ? botBrowserPanel : null
   const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent') || botBrowser !== null
-  const panelOpen = mainAreaOpen && panelAvailable
+  const panelOpen = botBrowser !== null || (mainAreaOpen && panelAvailable)
   const panelClosing = usePanelClosing(panelOpen) && panelAvailable
   const panelShown = panelOpen || panelClosing
 

@@ -532,13 +532,14 @@ describe('a bot of this computer, in its in-app tabs', () => {
     expect(useAppStore.getState().browserTabs).toHaveLength(1)
   })
 
-  it('its side panel\'s Browser opens the same panel and says so', async () => {
+  it('its side panel\'s Browser opens the same panel, and gives it its room', async () => {
     await openNative()
     await act(async () => useBotBrowserStore.getState().openPane('noobesh'))
     await settle()
     expect(host.querySelector('.watched-browser-pane')).toBeNull()
-    expect(host.querySelector('.bot-side')?.textContent).toContain('Noobesh\'s browser is open in the panel beside this chat.')
     expect(useAppStore.getState().botBrowserPanel?.homeThreadId).toBe(HOME)
+    // No second browser beside the chat: the side panel's Browser tab closed with nothing else to show.
+    expect(host.querySelector('.bot-side[data-view=browser]')).toBeNull()
   })
 
   it('while it works in its browser without a window, that browser is still watched as pictures', async () => {
