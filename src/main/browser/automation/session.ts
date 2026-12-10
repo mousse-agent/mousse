@@ -789,6 +789,10 @@ export class AttachedPageSession {
     this.refreshTabs()
     const tab = typeof tabId === 'string' ? this.tabs.get(tabId) : this.current
     if (!tab) fail('stale_ref', 'Unknown attached tab')
+    if (this.port && tab !== this.anchor && !this.port.visible(this.threadId, this.ownThreadOnly).includes(tab.uiTabId)) {
+      this.forget(tab)
+      fail('stale_ref', 'This tab is no longer one of the thread\'s tabs')
+    }
     await this.assertBinding(tab)
     await this.attach(tab)
     return tab

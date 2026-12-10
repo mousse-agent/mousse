@@ -64,7 +64,7 @@ describe('a thread\'s in-app tab, seen from elsewhere', () => {
     expect(calls).not.toContain('resizePage')
     const held = await views.hold(THREAD, 'view_phone', { op: 'take', platform: 'other' }, REMOTE)
     expect(held.hold).toBeDefined()
-    expect(calls.some((call) => call.startsWith('control:human'))).toBe(true)
+    expect(calls).toContain('control:human:tab_1')
     views.dispose()
   })
 

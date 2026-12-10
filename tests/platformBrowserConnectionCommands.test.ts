@@ -825,9 +825,11 @@ describe('framed daemon to Electron-main command transport', () => {
     // Every viewer slot of the connection held by a waiting long-poll...
     for (let i = 0; i < MMS_PROTOCOL_MAX_CONNECTION_VIEWER_COMMANDS; i += 1) hanging.push(dispatch(next(i)))
     await expect(dispatch(next(99))).resolves.toMatchObject({ status: 'rejected', code: 'backpressure' })
+    // A stop still goes: it ends the long-polls that fill the lane.
+    hanging.push(dispatch(workerRequest('frame.stop', 'profile_1', 'req_stop', { sessionId: 'session_1', watchKey: 'watch_0' })))
     // ...and every agent action still has its slots.
     for (let i = 0; i < MMS_PROTOCOL_MAX_CONNECTION_COMMANDS; i += 1) hanging.push(dispatch(workerRequest('observe', 'profile_1', `req_obs_${i}`)))
-    expect(router.getActiveCount()).toBe(MMS_PROTOCOL_MAX_CONNECTION_VIEWER_COMMANDS + MMS_PROTOCOL_MAX_CONNECTION_COMMANDS)
+    expect(router.getActiveCount()).toBe(MMS_PROTOCOL_MAX_CONNECTION_VIEWER_COMMANDS + 1 + MMS_PROTOCOL_MAX_CONNECTION_COMMANDS)
     await expect(dispatch(workerRequest('observe', 'profile_1', 'req_obs_over'))).resolves.toMatchObject({ status: 'rejected', code: 'backpressure' })
     router.revoke('conn_v', 'close')
     await Promise.all(hanging)

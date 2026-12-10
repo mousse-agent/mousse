@@ -376,13 +376,15 @@ export class ConnectionCommandRouter {
     }
     const lane = commandLane(request.method)
     const viewer = lane === 'viewer'
-    if ((this.perConnection.get(laneKey(lane, input.connectionId)) ?? 0) >= (viewer ? MMS_PROTOCOL_MAX_CONNECTION_VIEWER_COMMANDS : MMS_PROTOCOL_MAX_CONNECTION_COMMANDS)) {
+    // A viewer's stop ends work: it is never turned away by the long-polls it ends.
+    const stop = request.method === 'frame.stop'
+    if (!stop && (this.perConnection.get(laneKey(lane, input.connectionId)) ?? 0) >= (viewer ? MMS_PROTOCOL_MAX_CONNECTION_VIEWER_COMMANDS : MMS_PROTOCOL_MAX_CONNECTION_COMMANDS)) {
       return {
         status: 'rejected',
         result: rejected('backpressure', 'Too many outstanding attached commands on this connection')
       }
     }
-    if ((this.perLane.get(lane) ?? 0) >= (viewer ? MMS_PROTOCOL_MAX_GLOBAL_VIEWER_COMMANDS : MMS_PROTOCOL_MAX_GLOBAL_COMMANDS)) {
+    if (!stop && (this.perLane.get(lane) ?? 0) >= (viewer ? MMS_PROTOCOL_MAX_GLOBAL_VIEWER_COMMANDS : MMS_PROTOCOL_MAX_GLOBAL_COMMANDS)) {
       return {
         status: 'rejected',
         result: rejected('backpressure', 'Too many outstanding attached commands')
