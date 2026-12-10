@@ -229,7 +229,7 @@ export async function dispatchAction(
       if (!target || 'from' in target) fail('invalid_action', 'Upload requires a target')
       if (target.tag !== 'INPUT' || target.type !== 'file') fail('not_actionable', 'Upload target must be an input[type=file]')
       const resolved = action.resolvedArtifacts
-      if (!resolved || resolved.length !== action.artifactIds.length) fail('artifact_denied', 'Upload requires an MMS-staged artifact grant')
+      if (!resolved || resolved.length !== action.files.length) fail('artifact_denied', 'Upload requires an MMS-staged artifact grant')
       const inputState = await cdp.send<{ result: { value?: { accept?: string; multiple?: boolean } } }>('Runtime.callFunctionOn', {
         objectId: target.objectId,
         functionDeclaration: `function() {

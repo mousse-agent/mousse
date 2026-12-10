@@ -17,8 +17,9 @@ export interface ModelDriverRequest {
     sha256: string
     bytesBase64: string
   }
-  availableArtifacts?: Array<{
-    artifactId: string
+  /** Files the model may upload, by full path. */
+  availableFiles?: Array<{
+    path: string
     displayName: string
     mediaType: string
     byteLength: number
@@ -149,7 +150,7 @@ export function createHttpModelDriver(input: HttpModelDriverInput): ModelDriver 
             goal: request.goal,
             stepIndex: request.stepIndex,
             observation: request.observation,
-            ...(request.availableArtifacts?.length ? { availableArtifacts: request.availableArtifacts } : {}),
+            ...(request.availableFiles?.length ? { availableFiles: request.availableFiles } : {}),
             ...(request.screenshot ? { screenshot: request.screenshot } : {})
           }),
           signal: controller.signal

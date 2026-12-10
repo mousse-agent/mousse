@@ -8,7 +8,9 @@ import { createBrowserAutomation } from '../../../../src/mms/browser/automation'
 import type { BrowserSessionManagerOptions } from '../../../../src/mms/browser/automation'
 import type { BrowserToolContext } from '../../../../src/shared/browser/automation'
 import type { ExecutionContext, ExecutionPolicySnapshot } from '../../../../src/shared/execution/types'
-import type { BrowserObservation, BrowserResolvedArtifact } from '../../../../src/shared/browser/types'
+import type { BrowserObservation } from '../../../../src/shared/browser/types'
+import { NO_FILE_SCOPE, withOwnFolders } from '../../../../src/mms/bots/files/BotFileAccess'
+import { browserUploadSource } from '../../../../src/mms/run/mcp/appTools/browserUploads'
 import { assertNotCoreCache, isolateCertifiedBrowser, type ChromeSource } from './chrome'
 import { DEFAULT_BUDGETS } from './pin'
 import type { ObservationMode } from './types'
@@ -29,7 +31,8 @@ export interface EvaluationRuntime {
     sha256: string
     bytesBase64: string
   }>
-  stageUpload: (bytes: string, displayName: string) => Promise<{ artifactId: string; grant: BrowserResolvedArtifact }>
+  /** Writes a file the evaluation's agent may upload (its own folder) and says where it is. */
+  stageUpload: (bytes: string, displayName: string) => Promise<{ path: string; displayName: string; mediaType: string; byteLength: number }>
   close: () => Promise<void>
 }
 
@@ -58,18 +61,10 @@ export async function createEvaluationRuntime(): Promise<EvaluationRuntime> {
   assertNotCoreCache(isolated.home)
   assertNotCoreCache(isolated.browserRoot)
   const profileId = randomUUID()
-  const grants = new Map<string, BrowserResolvedArtifact>()
   const filesystem = createFilesystemArtifactPort(isolated.artifactRoot)
-  const artifacts = {
-    write: filesystem.write.bind(filesystem),
-    resolveReadOnly: async ({ artifactIds }: { artifactIds: string[] }) => {
-      return artifactIds.map((artifactId) => {
-        const grant = grants.get(artifactId)
-        if (!grant) throw new Error(`Missing upload grant ${artifactId}`)
-        return grant
-      })
-    }
-  }
+  const artifacts = { write: filesystem.write.bind(filesystem) }
+  mkdirSync(isolated.stageRoot, { recursive: true })
+  const uploads = browserUploadSource(withOwnFolders([isolated.stageRoot], NO_FILE_SCOPE), (path) => `${path} is outside the evaluation's files`)
   const broker = new BrowserBroker({
     profileRoot: isolated.profileRoot,
     browserRoot: isolated.browserRoot,
@@ -85,7 +80,9 @@ export async function createEvaluationRuntime(): Promise<EvaluationRuntime> {
     profileId,
     profileRoot: isolated.profileRoot,
     broker,
-    decorateObservation: (context, observation) => artifactService.decorateObservation(context, observation)
+    decorateObservation: (context, observation) => artifactService.decorateObservation(context, observation),
+    stageUpload: (scope, file, maxBytes) => artifactService.stageUpload(scope, file, maxBytes),
+    dropUploads: (scope) => artifactService.dropUploads(scope)
   }
   const automation = createBrowserAutomation(automationOptions)
   const snapshot = policy(profileId)
@@ -108,7 +105,7 @@ export async function createEvaluationRuntime(): Promise<EvaluationRuntime> {
         source: 'cli',
         cancellationId: `cancel-${executionId}`
       }
-      return { execution, policy: snapshot, vision, target: { backend: 'managed-chromium' } }
+      return { execution, policy: snapshot, vision, target: { backend: 'managed-chromium' }, uploads }
     },
     async readModelScreenshot(context, observation, maxBytes) {
       if (!observation.screenshot) throw new Error('Model screenshot read requires an observation screenshot')
@@ -127,19 +124,9 @@ export async function createEvaluationRuntime(): Promise<EvaluationRuntime> {
       }
     },
     async stageUpload(bytes, displayName) {
-      const artifactId = `grant_${randomUUID().slice(0, 8)}`
       const path = join(isolated.stageRoot, displayName)
-      mkdirSync(isolated.stageRoot, { recursive: true })
       writeFileSync(path, bytes)
-      const grant: BrowserResolvedArtifact = {
-        artifactId,
-        path,
-        byteLength: Buffer.byteLength(bytes),
-        displayName,
-        mediaType: 'text/plain'
-      }
-      grants.set(artifactId, grant)
-      return { artifactId, grant }
+      return { path, displayName, mediaType: 'text/plain', byteLength: Buffer.byteLength(bytes) }
     },
     async close() {
       await automation.sessions.closeAll()

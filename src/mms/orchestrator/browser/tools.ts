@@ -168,7 +168,7 @@ function actionSchema(vision: boolean, capabilities: BrowserBackendCapabilities)
     ['deltaY', ['scroll'], Type.Number({ description: 'For scroll.' })],
     ['from', ['drag'], target('For drag.')],
     ['to', ['drag'], target('For drag.')],
-    ['artifactIds', ['upload'], Type.Array(Type.String(), { description: 'For upload.' })],
+    ['files', ['upload'], Type.Array(Type.String(), { description: 'For upload: full file paths.' })],
     ['accept', ['dialog'], Type.Boolean({ description: 'For dialog.' })],
     ['promptText', ['dialog'], Type.String({ description: 'For dialog; optional.' })]
   ]
@@ -176,6 +176,9 @@ function actionSchema(vision: boolean, capabilities: BrowserBackendCapabilities)
   const listed = fields.filter(([, usedBy]) => usedBy.some((type) => types.includes(type)))
   return strictObject({ type: oneOf(types), ...Object.fromEntries(listed.map(([name, , schema]) => [name, Type.Optional(schema)])) })
 }
+
+/** How `browser_act` uploads a file, in its description. */
+export const BROWSER_UPLOAD_GUIDE = 'To attach files to a file input, act with type upload on the input[type=file] and files: the full path of each file, such as /Users/sam/Documents/cv.pdf (no ~ or variables). Only files you may read: a bot\'s files folder or a folder its owner allowed; a thread\'s project folder.'
 
 export function getBrowserToolDefinitions(options: { vision: boolean; backend?: 'managed-chromium' | 'electron-attached'; screenshots?: boolean } = { vision: false }): Tool[] {
   const capabilities = browserBackendCapabilities(options.backend ?? 'managed-chromium', options.vision, options.screenshots === undefined ? undefined : { screenshots: options.screenshots })
@@ -226,7 +229,7 @@ export function getBrowserToolDefinitions(options: { vision: boolean; backend?: 
     },
     {
       name: 'browser_act',
-      description: BROWSER_TOOL_DESCRIPTORS[4]!.description,
+      description: capabilities.uploads ? `${BROWSER_TOOL_DESCRIPTORS[4]!.description} ${BROWSER_UPLOAD_GUIDE}` : BROWSER_TOOL_DESCRIPTORS[4]!.description,
       parameters: Type.Object({
         sessionId: Type.String(),
         tabId: Type.String(),

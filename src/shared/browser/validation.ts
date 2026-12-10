@@ -54,7 +54,17 @@ function target(value: unknown, field = 'target'): BrowserTarget {
   throw invalidAction('invalid_action: target must be {"kind":"ref","ref":"el_..."} using an element ref from the latest observation, or a vision-enabled {"kind":"image-point","point":{"x":0,"y":0}}')
 }
 
-export function validateBrowserAction(value: unknown): BrowserAction {
+/** Most files one upload puts in a file input. */
+export const MAX_UPLOAD_FILES = 16
+/** How a model names the files of an upload, for its schema and its errors. */
+export const UPLOAD_FILES_HINT = 'give the full path of each file to attach, such as /Users/sam/Documents/cv.pdf or C:\\Users\\sam\\cv.pdf (no ~ or variables). It must be a file you may read: for a bot, in its files folder or a folder its owner allowed; for a thread, in its project folder.'
+
+/**
+ * Checks an action. `staged.files`: the request comes from MMS on its way to the worker and may carry the staged copies
+ * of an upload's files (`resolvedArtifacts`); from a model or a client they are refused, so no path reaches the worker
+ * without MMS's checks.
+ */
+export function validateBrowserAction(value: unknown, staged: { files?: boolean } = {}): BrowserAction {
   if (!value || typeof value !== 'object') throw invalidAction('invalid_action: expected action')
   const type = (value as Record<string, unknown>).type
   switch (type) {
@@ -92,17 +102,21 @@ export function validateBrowserAction(value: unknown): BrowserAction {
     }
     case 'drag': { const p = object(value, ['type', 'from', 'to']); return { type, from: target(p.from, 'from'), to: target(p.to, 'to') } }
     case 'upload': {
-      const p = object(value, ['type', 'target', 'artifactIds', 'resolvedArtifacts'])
-      const artifactIds = strings(p.artifactIds, 16, 160, 'artifactIds').map((item) => id(item, 'each of artifactIds'))
-      if (!artifactIds.length) throw invalidAction('invalid_action: artifactIds is empty: name at least one file to upload')
+      if ('artifactIds' in value) throw invalidAction('invalid_action: upload takes files (the full paths of the files to attach), not artifactIds')
+      const p = object(value, staged.files ? ['type', 'target', 'files', 'resolvedArtifacts'] : ['type', 'target', 'files'])
+      if (!Array.isArray(p.files) || !p.files.length) throw invalidAction(`invalid_action: files ${p.files === undefined ? 'is missing' : 'is empty'}: ${UPLOAD_FILES_HINT}`)
+      const files = strings(p.files, MAX_UPLOAD_FILES, 4096, 'files').map((item, index) => {
+        if (!item.trim()) throw invalidAction(`invalid_action: files[${index}] is empty: ${UPLOAD_FILES_HINT}`)
+        return item
+      })
       const resolvedArtifacts = p.resolvedArtifacts === undefined ? undefined : (() => {
-        if (!Array.isArray(p.resolvedArtifacts) || p.resolvedArtifacts.length !== artifactIds.length) throw invalidAction('invalid_action: invalid resolved artifacts')
+        if (!Array.isArray(p.resolvedArtifacts) || p.resolvedArtifacts.length !== files.length) throw invalidAction('invalid_action: invalid resolved artifacts')
         return p.resolvedArtifacts.map((value) => {
           const item = object(value, ['artifactId', 'path', 'byteLength', 'displayName', 'mediaType'])
           return { artifactId: id(item.artifactId), path: string(item.path, 4096), byteLength: number(item.byteLength, 0, 100 * 1024 * 1024), displayName: string(item.displayName, 255), ...(item.mediaType === undefined ? {} : { mediaType: string(item.mediaType, 128) }) }
         })
       })()
-      return { type, target: target(p.target), artifactIds, ...(resolvedArtifacts ? { resolvedArtifacts } : {}) }
+      return { type, target: target(p.target), files, ...(resolvedArtifacts ? { resolvedArtifacts } : {}) }
     }
     case 'dialog': { const p = object(value, ['type', 'accept', 'promptText']); return { type, accept: boolean(p.accept, 'accept'), ...(p.promptText === undefined ? {} : { promptText: string(p.promptText, 4096, true, 'promptText') }) } }
     default: throw invalidAction(`invalid_action: unsupported action type ${JSON.stringify(type)}`)
@@ -129,13 +143,13 @@ export function validateBrowserWait(value: unknown): BrowserWaitCondition {
   }
 }
 
-export function validateBrowserActionRequest(value: unknown): BrowserActionRequest {
+export function validateBrowserActionRequest(value: unknown, staged: { files?: boolean } = {}): BrowserActionRequest {
   const p = object(value, ['requestId', 'sessionId', 'tabId', 'generation', 'observationId', 'controlLeaseId', 'action', 'timeoutMs', 'expected'])
   const generation = number(p.generation, 1, Number.MAX_SAFE_INTEGER)
   if (!Number.isSafeInteger(generation)) throw invalidAction('invalid_action: invalid generation')
   return {
     requestId: id(p.requestId), sessionId: id(p.sessionId), tabId: id(p.tabId), generation,
-    observationId: id(p.observationId), controlLeaseId: id(p.controlLeaseId), action: validateBrowserAction(p.action),
+    observationId: id(p.observationId), controlLeaseId: id(p.controlLeaseId), action: validateBrowserAction(p.action, staged),
     timeoutMs: number(p.timeoutMs, 1, 120_000), ...(p.expected === undefined ? {} : { expected: validateBrowserWait(p.expected) })
   }
 }

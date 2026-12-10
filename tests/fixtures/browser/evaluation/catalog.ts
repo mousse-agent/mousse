@@ -149,7 +149,7 @@ export function evaluationCatalog(): TaskDefinition[] {
       repeatsDefault: 3,
       observationModes: ['structured'],
       script: [
-        { kind: 'upload', query: { name: 'Files' }, artifactIds: ['staged'] }
+        { kind: 'upload', query: { name: 'Files' } }
       ],
       verify: (input) => textPresent(input.observation, 'note.txt') ? ok(['upload selected note.txt']) : fail(['upload did not select note.txt'])
     },

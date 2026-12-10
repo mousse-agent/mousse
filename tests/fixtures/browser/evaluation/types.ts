@@ -192,7 +192,7 @@ export type RecordedAction =
   | { kind: 'tabs'; operation: 'list' | 'new' | 'switch' | 'close'; url?: string }
   | { kind: 'takeover'; owner: 'human' | 'agent' }
   | { kind: 'human-act-expect-block'; action: BrowserAction | ((observation: BrowserObservation) => BrowserAction) }
-  | { kind: 'upload'; query: ElementQuery; artifactIds: string[] }
+  | { kind: 'upload'; query: ElementQuery }
   | { kind: 'replay-stale' }
 
 export interface TaskDefinition {

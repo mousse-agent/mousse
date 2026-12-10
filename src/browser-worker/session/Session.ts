@@ -1488,6 +1488,7 @@ export class ManagedSession {
 
   async act(params: Record<string, unknown>, signal?: AbortSignal, humanLease = false): Promise<BrowserActionResult> {
     if (this.lifecycle === 'human-controlled' && !humanLease) fail('human_controlled', 'A human control lease is active')
+    // An upload's staged copies come only from the MMS broker, which checked and staged them (`BrowserBroker.call`).
     const request = validateBrowserActionRequest({
       requestId: params.requestId ?? 'req_' + randomUUID(),
       sessionId: params.sessionId ?? this.id,
@@ -1498,7 +1499,7 @@ export class ManagedSession {
       action: params.action,
       timeoutMs: params.timeoutMs ?? 8_000,
       ...(params.expected === undefined ? {} : { expected: params.expected })
-    })
+    }, { files: true })
     if (request.sessionId !== this.id) fail('session_closed', 'Action session does not match')
     if (request.generation !== this.generation) fail('stale_generation', 'Action generation is stale')
     if (request.controlLeaseId !== this.controlLeaseId) fail('human_controlled', 'Control lease was replaced')

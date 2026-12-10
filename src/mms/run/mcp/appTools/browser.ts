@@ -10,6 +10,7 @@ import {
 } from '../../../orchestrator/browser'
 import type { LlmToolEvent } from '../../../harness/turnEvents'
 import type { AppToolHost } from './host'
+import { botUploadSource, projectUploadSource } from './browserUploads'
 import { disabledInSettings, plainSchema, type AppToolTurn, type MousseTool, type ToolOutcome } from './types'
 
 /** The runtime a turn's browser tools run on: its host's own (an agent chat's), else the profile's. */
@@ -98,7 +99,9 @@ export function browserTools(host: AppToolHost): MousseTool[] {
           response: JSON.stringify(args, null, 2)
         }
         ctx.timeline?.record(callEvent, 'start')
-        const dispatched = await dispatchBrowserTool({ port: runtime, binding, name, args, signal: ctx.signal })
+        // A bot uploads what its file tools may read; a thread, files in its project folder.
+        const uploads = name === 'browser_act' ? (ctx.turn.bot ? botUploadSource(ctx.turn.bot) : projectUploadSource(ctx.turn.projectPath)) : undefined
+        const dispatched = await dispatchBrowserTool({ port: runtime, binding, name, args, signal: ctx.signal, ...(uploads ? { uploads } : {}) })
         const result = mask ? { ...dispatched, text: mask(dispatched.text) } : dispatched
         if (result.dispatched) ctx.markEffect?.()
         ctx.timeline?.record({

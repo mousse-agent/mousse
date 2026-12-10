@@ -1,12 +1,16 @@
 import { constants, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { open, readdir, rm, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { basename, extname, isAbsolute, join, relative } from 'node:path'
 import { FileArtifactStore } from '../execution/ArtifactStore'
 import { OwnedWorkBarrier, type OwnedWorkEntry } from '../execution/OwnedWorkBarrier'
 import { assertOwnedPath, assertProfileId } from '../profiles/pathSafety'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import type { ArtifactReference } from '../../shared/execution/types'
-import type { BrowserObservation, BrowserScreenshot } from '../../shared/browser/types'
-import type { BrowserToolContext } from '../../shared/browser/automation'
+import type { BrowserObservation, BrowserResolvedArtifact, BrowserScreenshot } from '../../shared/browser/types'
+import type { BrowserToolContext, BrowserUploadFile } from '../../shared/browser/automation'
+import { attachmentFileName } from '../../shared/bots/personal/attachments'
+import { browserUploadsFolder } from './uploads'
 import { BrowserAutomationError } from './automation/BrowserSessionManager'
 import { canonicalJson, sha256Hex } from '../../shared/agents/hashes'
 
@@ -25,6 +29,22 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const ID = /^[a-zA-Z0-9:_-]{1,160}$/
 const MAX_BYTES = 100 * 1024 * 1024
 const INDEX_BYTES = 16 * 1024
+/** A staged copy older than this is dropped when the profile stages another: a page reads its files when its form is sent. */
+const UPLOAD_KEEP_MS = 24 * 60 * 60_000
+const COPY_CHUNK = 1024 * 1024
+/** Media types by extension, for a file input's `accept` filter; a file of another kind is matched by its extension. */
+const UPLOAD_MEDIA_TYPES: Record<string, string> = {
+  '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.svg': 'image/svg+xml', '.txt': 'text/plain', '.csv': 'text/csv', '.json': 'application/json',
+  '.html': 'text/html', '.md': 'text/markdown', '.zip': 'application/zip', '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation', '.odt': 'application/vnd.oasis.opendocument.text',
+  '.ods': 'application/vnd.oasis.opendocument.spreadsheet', '.rtf': 'application/rtf', '.xml': 'application/xml',
+  '.avif': 'image/avif', '.heic': 'image/heic', '.heif': 'image/heif', '.bmp': 'image/bmp', '.tif': 'image/tiff', '.tiff': 'image/tiff',
+  '.ico': 'image/x-icon', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime', '.webm': 'video/webm', '.gz': 'application/gzip', '.tar': 'application/x-tar', '.7z': 'application/x-7z-compressed'
+}
 
 /** Adds exact session/thread ownership to the shared profile artifact store. */
 export class BrowserArtifactService {
@@ -135,6 +155,74 @@ export class BrowserArtifactService {
     this.importing.set(key, operation)
     void operation.finally(() => { if (this.importing.get(key) === operation) this.importing.delete(key) }).catch(() => undefined)
     return operation
+  }
+
+  /**
+   * Copies one file a caller may upload (already opened through its file check) into the session's uploads folder, in a
+   * folder of its own under the file's name, and returns the copy for the worker. The copy is what the page reads, so a
+   * file changed or swapped for a link after the check never reaches it. Copies older than a day, of any session, are dropped.
+   */
+  stageUpload(scope: { profileId: string; sessionId: string }, file: BrowserUploadFile, maxBytes: number): Promise<BrowserResolvedArtifact> {
+    if (scope.profileId !== this.options.profileId || !ID.test(scope.sessionId)) throw this.denied('Browser upload scope is invalid')
+    const bound = this.limit(maxBytes)
+    if (!Number.isSafeInteger(file.size) || file.size < 0) throw this.denied('Upload file size is invalid')
+    if (file.size > bound) throw this.denied(`${basename(file.real)} is larger than ${Math.floor(bound / 1024 / 1024)} MB, too large to upload`)
+    return this.work.run('browser-upload-stage', async () => {
+      this.assertRoot(this.retainedWorkerRoot, 'Browser worker artifact root')
+      const uploads = assertOwnedPath(this.options.profileRoot, browserUploadsFolder(this.options.workerArtifactRoot, scope.profileId, scope.sessionId))
+      await this.dropStaleUploads(scope.profileId)
+      const artifactId = `upload_${randomUUID()}`
+      const folder = join(uploads, artifactId)
+      mkdirSync(folder, { recursive: true, mode: 0o700 })
+      // A link in the way would put the copy outside the worker's root.
+      this.assertRoot(this.retainedWorkerRoot, 'Browser worker artifact root')
+      const rel = relative(this.retainedWorkerRoot.real, realpathSync.native(folder))
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw this.denied('Browser uploads folder leads outside the worker artifact root')
+      const displayName = attachmentFileName(basename(file.real))
+      const path = join(folder, displayName)
+      const out = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600)
+      try {
+        const chunk = Buffer.allocUnsafe(Math.min(COPY_CHUNK, Math.max(file.size, 1)))
+        let at = 0
+        // Copied to the size it had when it was checked: a file still growing is copied as it was.
+        while (at < file.size) {
+          const read = await file.read(chunk, Math.min(chunk.length, file.size - at), at)
+          if (read <= 0) break
+          for (let done = 0; done < read;) done += (await out.write(chunk, done, read - done)).bytesWritten
+          at += read
+        }
+        if (at !== file.size) throw this.denied(`${displayName} changed while it was being copied for the upload`)
+        await out.close()
+      } catch (error) {
+        await out.close().catch(() => undefined)
+        await rm(folder, { recursive: true, force: true }).catch(() => undefined)
+        throw error
+      }
+      const mediaType = UPLOAD_MEDIA_TYPES[extname(displayName).toLowerCase()]
+      return { artifactId, path, byteLength: file.size, displayName, ...(mediaType ? { mediaType } : {}) }
+    })
+  }
+
+  /** Drops a session's staged upload copies (its session closed). */
+  async dropUploads(scope: { profileId: string; sessionId: string }): Promise<void> {
+    if (scope.profileId !== this.options.profileId || !ID.test(scope.sessionId)) return
+    const uploads = assertOwnedPath(this.options.profileRoot, browserUploadsFolder(this.options.workerArtifactRoot, scope.profileId, scope.sessionId))
+    await rm(uploads, { recursive: true, force: true }).catch(() => undefined)
+  }
+
+  /** Drops staged copies older than `UPLOAD_KEEP_MS` in every session of the profile (a session may end without a close). */
+  private async dropStaleUploads(profileId: string): Promise<void> {
+    const before = Date.now() - UPLOAD_KEEP_MS
+    const sessions = await readdir(join(this.options.workerArtifactRoot, profileId)).catch(() => [] as string[])
+    await Promise.all(sessions.filter((sessionId) => ID.test(sessionId)).map(async (sessionId) => {
+      const uploads = browserUploadsFolder(this.options.workerArtifactRoot, profileId, sessionId)
+      const names = await readdir(uploads).catch(() => [] as string[])
+      await Promise.all(names.map(async (name) => {
+        const folder = join(uploads, name)
+        const details = await stat(folder).catch(() => undefined)
+        if (details && details.mtimeMs < before) await rm(folder, { recursive: true, force: true }).catch(() => undefined)
+      }))
+    }))
   }
 
   private scope(input: BrowserArtifactScope): BrowserArtifactScope {
