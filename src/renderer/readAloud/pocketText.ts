@@ -24,6 +24,34 @@ interface NormalizerJson {
   type?: string
   prepend?: string
   normalizers?: NormalizerJson[]
+  pattern?: { String?: string; Regex?: string }
+  content?: string
+  strip_left?: boolean
+  strip_right?: boolean
+}
+
+/**
+ * One step of a Hugging Face normalizer: a `Replace` of a string or a regular expression (every
+ * match), or a `Strip` of surrounding whitespace. The tokenizers of these models write their
+ * expressions so they also compile in JavaScript.
+ */
+function normalizerStep(step: NormalizerJson): (text: string) => string {
+  if (step.type === 'Replace' && step.pattern?.String !== undefined) {
+    const from = step.pattern.String
+    const to = step.content ?? ''
+    return (text) => text.replaceAll(from, () => to)
+  }
+  if (step.type === 'Replace' && step.pattern?.Regex !== undefined) {
+    const pattern = new RegExp(step.pattern.Regex, 'gu')
+    const to = step.content ?? ''
+    return (text) => text.replace(pattern, () => to)
+  }
+  if (step.type === 'Strip') {
+    const left = step.strip_left !== false
+    const right = step.strip_right !== false
+    return (text) => (left && right ? text.trim() : left ? text.trimStart() : right ? text.trimEnd() : text)
+  }
+  throw new Error('Unsupported tokenizer normalizer')
 }
 
 interface UnigramJson {
@@ -35,6 +63,8 @@ interface UnigramJson {
  * The unigram tokenizer of `tokenizer.json`: a prepended space mark, spaces turned into marks that
  * start each word, then the best-scoring split of every word into vocabulary pieces. A character
  * the vocabulary lacks becomes its UTF-8 bytes (`<0xNN>` pieces) when the model has byte fallback.
+ * The normalizer must end with that `Prepend`; any `Replace` and `Strip` steps before it are
+ * applied by `normalize`, which `encode` leaves to the caller so text can be split first.
  */
 export class UnigramTokenizer {
   private readonly ids = new Map<string, number>()
@@ -44,13 +74,16 @@ export class UnigramTokenizer {
   private readonly byteFallback: boolean
   private readonly unkScore: number
   private readonly longest: number
+  private readonly steps: ReadonlyArray<(text: string) => string>
 
   constructor(json: string) {
     const raw = JSON.parse(json) as UnigramJson
     if (raw.model?.type !== 'Unigram') throw new Error('Pocket TTS needs a unigram tokenizer')
-    // One `Prepend` of the space mark, alone or as the only step of a `Sequence`.
-    const steps = raw.normalizer?.type === 'Sequence' ? raw.normalizer.normalizers : raw.normalizer ? [raw.normalizer] : []
-    if (steps?.length !== 1 || steps[0].type !== 'Prepend' || steps[0].prepend !== SPACE_MARK) throw new Error('Unsupported tokenizer normalizer')
+    // A `Prepend` of the space mark, alone or as the last step of a `Sequence`.
+    const steps = (raw.normalizer?.type === 'Sequence' ? raw.normalizer.normalizers : raw.normalizer ? [raw.normalizer] : []) ?? []
+    const last = steps[steps.length - 1]
+    if (last?.type !== 'Prepend' || last.prepend !== SPACE_MARK) throw new Error('Unsupported tokenizer normalizer')
+    this.steps = steps.slice(0, -1).map(normalizerStep)
     this.pieces = raw.model.vocab.map(([piece]) => piece)
     let lowest = Infinity
     let longest = 1
@@ -67,7 +100,12 @@ export class UnigramTokenizer {
     this.longest = longest
   }
 
-  /** Token ids for `text`. */
+  /** `text` after the normalizer's steps before its space mark, such as folding quotes and accents. */
+  normalize(text: string): string {
+    return this.steps.reduce((current, step) => step(current), text)
+  }
+
+  /** Token ids for `text`, which `normalize` has already prepared when the tokenizer has steps. */
   encode(text: string): number[] {
     const marked = (SPACE_MARK + text).replaceAll(' ', SPACE_MARK)
     const out: number[] = []
@@ -234,7 +272,8 @@ export function splitPocketChunks(
   input: string,
   tokenizer: UnigramTokenizer,
   options: PocketTextOptions,
-  cut: PocketCut = {}
+  cut: PocketCut = {},
+  extraFramesAfterEos = 2
 ): Array<{ text: string; framesAfterEos: number }> {
   const prepared = preparePocketText(input, options, cut).text.trim()
   const tokens = tokenizer.encode(prepared)
@@ -277,10 +316,10 @@ export function splitPocketChunks(
   }
   if (current !== '') chunks.push({ text: current.trim(), ends: currentEnds })
 
-  // Each chunk is prepared again, as the model's own loop does, and waits two frames longer after the end signal.
+  // Each chunk is prepared again, as the model's own loop does, and by default waits two frames longer after the end signal.
   return chunks.map((chunk, index) => {
     const startsMidSentence = index === 0 ? cut.startsMidSentence : !chunks[index - 1].ends
     const { text, framesAfterEos } = preparePocketText(chunk.text, options, { startsMidSentence, endsMidSentence: !chunk.ends })
-    return { text, framesAfterEos: framesAfterEos + 2 }
+    return { text, framesAfterEos: framesAfterEos + extraFramesAfterEos }
   })
 }

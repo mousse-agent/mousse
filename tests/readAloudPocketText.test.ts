@@ -51,6 +51,33 @@ describe('UnigramTokenizer', () => {
     expect(tokenizer.decode([])).toBe('')
   })
 
+  it('applies the replace and strip steps before the space mark in normalize, and leaves encode to the caller', () => {
+    const normalizing = new UnigramTokenizer(
+      tokenizerJson({
+        type: 'Sequence',
+        normalizers: [
+          { type: 'Replace', pattern: { Regex: '[“”]' }, content: '"' },
+          { type: 'Replace', pattern: { String: '…' }, content: '.' },
+          { type: 'Replace', pattern: { Regex: '\\s+' }, content: ' ' },
+          { type: 'Strip', strip_left: true, strip_right: true },
+          { type: 'Replace', pattern: { Regex: '^h' }, content: 'H' },
+          { type: 'Replace', pattern: { Regex: '(?<=[\\p{Alphabetic}\\p{N}])$' }, content: '.' },
+          { type: 'Prepend', prepend: MARK }
+        ]
+      })
+    )
+    expect(normalizing.normalize('  hello   “world”…  ')).toBe('Hello "world".')
+    expect(normalizing.normalize('hello world')).toBe('Hello world.')
+    // `$` in the replacement is literal, as in Hugging Face tokenizers.
+    expect(new UnigramTokenizer(tokenizerJson({ type: 'Sequence', normalizers: [{ type: 'Replace', pattern: { String: 'a' }, content: '$&' }, { type: 'Prepend', prepend: MARK }] })).normalize('a')).toBe('$&')
+    expect(normalizing.encode('hello world')).toEqual(tokenizer.encode('hello world'))
+    expect(tokenizer.normalize(' hello ')).toBe(' hello ')
+  })
+
+  it('needs the space mark as the last step', () => {
+    expect(() => new UnigramTokenizer(tokenizerJson({ type: 'Sequence', normalizers: [{ type: 'Prepend', prepend: MARK }, { type: 'Strip' }] }))).toThrow('normalizer')
+  })
+
   it('accepts the space-mark prepend alone or inside a sequence and rejects other normalizers', () => {
     expect(() => new UnigramTokenizer(tokenizerJson({ type: 'Sequence', normalizers: [{ type: 'Prepend', prepend: MARK }] }))).not.toThrow()
     expect(() => new UnigramTokenizer(tokenizerJson({ type: 'NFKC' }))).toThrow('normalizer')

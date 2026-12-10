@@ -759,6 +759,14 @@ describe('local read aloud with more than one model', () => {
     expect(worker.speakRequests()[0]).toMatchObject({ voice: 'alba' })
   })
 
+  it('starts the Phonon worker for Phonon, with its default voice', async () => {
+    await finishRead(startRead(SHORT, new AbortController(), 'phonon-31m-en'))
+    const [worker] = workers()
+    expect(worker.url.pathname).toMatch(/phononWorker\.ts$/)
+    expect(worker.posted[0]).toEqual({ type: 'init', modelId: 'phonon-31m-en' })
+    expect(worker.speakRequests()[0]).toMatchObject({ voice: 'default' })
+  })
+
   it('asks for the default voice of the chosen model', async () => {
     const read = startRead(SHORT, new AbortController(), 'kitten-tts-micro')
     expect(workers()[0].speakRequests()[0]).toMatchObject({ voice: 'Bella' })
