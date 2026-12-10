@@ -110,7 +110,7 @@ vi.mock('electron', async () => {
     powerSaveBlocker: { start: () => 0, stop: () => undefined },
     dialog: { showErrorBox: vi.fn() }, shell: { openExternal: vi.fn() },
     protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
-    session: { fromPartition: () => ({ getUserAgent: () => 'test', setUserAgent: vi.fn() }) }
+    session: { fromPartition: () => ({ getUserAgent: () => 'test', setUserAgent: vi.fn(), getPreloadScripts: () => [], registerPreloadScript: vi.fn() }) }
   }
 })
 vi.mock('../src/cli/cliLaunch', () => ({ detectCliMode: () => false, stripCliModeArgs: (args: unknown) => args }))

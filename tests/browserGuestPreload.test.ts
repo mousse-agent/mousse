@@ -3,13 +3,19 @@
  * how the correction treats pages whose `PublicKeyCredential` is not Chromium's usual one.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { registerBrowserGuestPreload } from '../src/main/browser/browserGuestPreload'
+import { prepareBrowserGuestSession, registerBrowserGuestPreload } from '../src/main/browser/browserGuestPreload'
 import { reportPasskeySupportHonestly } from '../src/shared/browser/passkeyCapabilities'
+
+const ELECTRON_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Mousse/1.2.3 Chrome/140.0.0.0 Electron/38.1.0 Safari/537.36'
+const CHROME_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
 
 function browserSession() {
   const scripts: Array<{ id: string; type: string; filePath: string }> = []
+  let userAgent = ELECTRON_UA
   return {
     scripts,
+    getUserAgent: () => userAgent,
+    setUserAgent: vi.fn((next: string) => { userAgent = next }),
     getPreloadScripts: () => scripts,
     registerPreloadScript: vi.fn((script: { id?: string; type: 'frame' | 'service-worker'; filePath: string }) => {
       scripts.push({ id: script.id ?? 'random', type: script.type, filePath: script.filePath })
@@ -30,6 +36,17 @@ describe('which in-app browser sessions get the preload', () => {
     // A second tab of the same session, or the window opened again, adds nothing.
     registerBrowserGuestPreload(target, '/app/out/preload/browserGuest.cjs', platform)
     expect(target.scripts).toEqual(count ? [{ id: 'mousse-browser-guest', type: 'frame', filePath: '/app/out/preload/browserGuest.cjs' }] : [])
+  })
+})
+
+describe('readying an in-app browser session', () => {
+  it('a profile, remote or fallback session sends a Chrome User-Agent and gets the preload, once', () => {
+    const target = browserSession()
+    prepareBrowserGuestSession(target, 'Mousse', '/app/out/preload/browserGuest.cjs', 'linux')
+    prepareBrowserGuestSession(target, 'Mousse', '/app/out/preload/browserGuest.cjs', 'linux')
+    expect(target.getUserAgent()).toBe(CHROME_UA)
+    expect(target.setUserAgent).toHaveBeenCalledTimes(1)
+    expect(target.scripts).toHaveLength(1)
   })
 })
 
