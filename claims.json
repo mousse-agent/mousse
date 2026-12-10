@@ -45,34 +45,6 @@
       "expiresAt": "2026-12-10T07:08:14.032Z"
     },
     {
-      "task": "feat-attached-browser-remote-streaming",
-      "session": "animatrix-k-f77a70",
-      "machine": "animatrix-k",
-      "branch": "feat-attached-browser-remote-streaming",
-      "paths": [
-        "src/main/browser/automation",
-        "src/mms/protocol/connectionCommands.ts",
-        "src/mms/browser/viewer",
-        "src/browser-worker/session"
-      ],
-      "claimedAt": "2026-12-10T13:00:44.494Z",
-      "expiresAt": "2026-12-10T15:00:44.494Z"
-    },
-    {
-      "task": "needs-me-open-questions",
-      "session": "animatrix-k-1a7316",
-      "machine": "animatrix-k",
-      "branch": "needs-me-open-questions",
-      "paths": [
-        "src/renderer/lib/needsMe.ts",
-        "src/renderer/components/ThreadsSidebar.tsx",
-        "src/main/mms/protocolEventBridge.ts",
-        "src/preload/index.ts"
-      ],
-      "claimedAt": "2026-12-09T11:34:44.811Z",
-      "expiresAt": "2026-12-09T13:34:44.811Z"
-    },
-    {
       "task": "perf/lazy-net-schemas",
       "session": "animatrix-k-6d1d74",
       "machine": "animatrix-k",
