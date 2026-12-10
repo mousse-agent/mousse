@@ -30,6 +30,7 @@ export const IMAGES_BULLET = '- Images: to show an image file of this computer (
 export const SKILLS_BULLET = '- Skills: skill_list shows the Skills the user enabled and skill_load loads one; a skill the user invoked explicitly (/name) is already in the turn\'s instructions.'
 export const RUNNING_COMMANDS_BULLET = '- Running commands: the turn\'s "Running now" note lists what already runs for your folder (quick actions, commands in Mousse\'s terminals, background commands of this or another thread, servers), with what started each and its local address; running_list reads it again. Before you start a dev server or another long-running command, check there: reuse a running server and its address instead of starting a second copy, and restart it only when the user asks or when it has to (it stopped answering, or a change needs a restart it does not do by itself).'
 export const THEMES_BULLET = '- Themes: when the user asks to change how Mousse looks ("dark mode", "make it look like X"), read theme_read (themes, tokens, stable selectors), then theme_set to switch themes or save a user theme and switch to it. To undo, theme_set { restore: true } puts back the theme from before agents changed it.'
+export const VOICE_SETTINGS_BULLET = '- Voice chat: when the person asks you to speak faster or slower, or to change how voice chat behaves (filler cues, talking over you, the pause that ends their turn), use voice_settings_set (pace faster, slower or normal; voice_settings_read shows the current values). Offered only in voice chat.'
 export const COMPUTER_USE_BULLET = '- Computer use: computer_tools lists Cua Driver\'s tools for apps on this computer and computer_use runs one; read computer_tools once first. When computer_use_request is listed and you need an app but those two tools are not yours, call it once with why: the user gets a setup card and you carry on without waiting; once set up, the tools are yours from your next turn.'
 export const TURN_USE_BULLET = '- What a turn may use depends on its mode, the browser binding and Settings; a Mousse tool that is not usable now returns why instead of running.'
 /** The bullet on `thread_send`, `thread_stop` and `thread_wait`, in its sentences: `notices` and `agentMessages` are safety rules. */
@@ -81,5 +82,5 @@ export function mousseOrchestrationInstructions(): string {
 
 /** Guidance for Mousse's app tools: the browser, applets, skills and themes (PR 2 §2 "Orchestrator"). */
 export function appToolGuidance(): string[] {
-  return [BROWSER_BULLET, APPLETS_BULLET, IMAGES_BULLET, SKILLS_BULLET, RUNNING_COMMANDS_BULLET, THEMES_BULLET, COMPUTER_USE_BULLET, TURN_USE_BULLET]
+  return [BROWSER_BULLET, APPLETS_BULLET, IMAGES_BULLET, SKILLS_BULLET, RUNNING_COMMANDS_BULLET, THEMES_BULLET, VOICE_SETTINGS_BULLET, COMPUTER_USE_BULLET, TURN_USE_BULLET]
 }

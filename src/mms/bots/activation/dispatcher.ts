@@ -90,6 +90,8 @@ export interface PreparedBotTurn {
   lane?: BotLane
   /** The context pack (bot-context.md §5), frozen for the activation: placed in the turn's preamble. */
   preamble?: string
+  /** A chat turn the owner spoke (voice chat): its Mousse tools include the voice settings tools. */
+  spoken?: true
   /**
    * Whether the turn's conversation already holds this list of Mousse tools usable now (a later turn of a running chat
    * epoch): the turn's preamble then leaves the list out. A list it does not hold is recorded as held for the next turn.

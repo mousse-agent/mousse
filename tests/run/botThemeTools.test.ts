@@ -14,7 +14,8 @@ import { botManifestDigest, compileBotThread, type CompileInput } from '../../sr
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import type { AppearanceToolHost } from '../../src/mms/run/mcp/appTools'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
-import { BOT_THEMES_PERMISSION, BOT_THEME_TOOLS, botStarterManifest } from '../../src/shared/bots/personal/manifest'
+import { settingsVoiceHost } from '../../src/mms/run/mcp/appTools/voice'
+import { BOT_THEMES_PERMISSION, BOT_THEME_TOOLS, BOT_VOICE_TOOLS, botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import type { MousseSettingsUpdate } from '../../src/shared/settings'
 import { WALLPAPER_REFUSED } from '../../src/shared/themes/wallpaperImage'
 import { pngHeader } from '../fixtures/wallpaperBytes'
@@ -38,7 +39,7 @@ describe('a bot\'s theme tools', () => {
    * A bot whose chat thread is `home`, holding a live run that, like every bot turn, nobody answers (`approvals: never`).
    * `grant` adds permissions to the starter grant; `botTools` is what its turn is compiled with; `role` is the thread's.
    */
-  const world = async (options: { grant?: string[]; botTools?: Partial<NonNullable<CompileInput['botTools']>>; role?: 'activation' | 'context' | 'subagent' } = {}) => {
+  const world = async (options: { grant?: string[]; botTools?: Partial<NonNullable<CompileInput['botTools']>>; role?: 'activation' | 'context' | 'subagent'; spoken?: true } = {}) => {
     fx = delegationFixture()
     base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-themes-')))
     const profile = join(base, 'profile')
@@ -75,6 +76,7 @@ describe('a bot\'s theme tools', () => {
     const homeRun = await fx.runningRun('home')
     const fake = fakeAppToolHost({
       appearance: () => appearance,
+      voice: () => settingsVoiceHost(settings, () => {}),
       botRole: (id) => (id === 'home' ? role : undefined),
       // A bot's binding is always Ask; were it consulted, every change would be refused or asked.
       permissionModeFor: () => 'ask',
@@ -84,7 +86,7 @@ describe('a bot\'s theme tools', () => {
       }
     })
     const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
-    turns.register(appTurn({ threadId: 'home', runId: homeRun.runId, bot: authority, approvals: 'never', ...(role === 'subagent' ? { subagent: true } : {}) }))
+    turns.register(appTurn({ threadId: 'home', runId: homeRun.runId, bot: authority, approvals: 'never', ...(options.spoken ? { spoken: true as const } : {}), ...(role === 'subagent' ? { subagent: true } : {}) }))
     const call = async (name: string, args: Record<string, unknown> = {}) => {
       const outcome = await registry.call(name, args, request({ threadId: 'home', runId: homeRun.runId }))
       // A refusal reads as its words; its shape is checked in toolRefusalShape.test.ts.
@@ -98,7 +100,8 @@ describe('a bot\'s theme tools', () => {
       writeFileSync(path, pngHeader(3840, 2160, 16))
       return path
     }
-    return { compiled, call, listed, settings, saves, asked, picture, base: base! }
+    const voiceListed = () => registry.usableNow(turns.get(homeRun.runId)!).filter((name) => name.startsWith('voice_')).sort()
+    return { compiled, call, listed, voiceListed, settings, saves, asked, picture, base: base! }
   }
 
   // What each kind of turn is offered and listed: a main turn of any bot, chat or work, has both.
@@ -115,6 +118,29 @@ describe('a bot\'s theme tools', () => {
     expect(themeNames(compiled.permissions.appTools)).toEqual([...shown].sort())
     expect(themeNames(compiled.policy.tools!.allow)).toEqual([...shown].sort())
     expect(listed()).toEqual([...shown].sort())
+  })
+
+  it('a bot\'s own spoken chat turn holds the voice settings tools and changes the speed, asking nobody', async () => {
+    const { compiled, call, voiceListed, settings, asked } = await world({ botTools: { frontDesk: true }, spoken: true })
+    expect(compiled.permissions.appTools.filter((name) => name.startsWith('voice_')).sort()).toEqual([...BOT_VOICE_TOOLS].sort())
+    expect(voiceListed()).toEqual([...BOT_VOICE_TOOLS].sort())
+    expect(await call('voice_settings_set', { pace: 'faster' })).toMatchObject({ error: false })
+    expect(settings.get().speech).toEqual({ speed: 1.25 })
+    expect(asked).toEqual([])
+  })
+
+  it('a bot\'s chat turn that is not spoken is not offered the voice settings tools', async () => {
+    const { call, voiceListed, settings } = await world({ botTools: { frontDesk: true } })
+    expect(voiceListed()).toEqual([])
+    expect(await call('voice_settings_set', { pace: 'faster' })).toMatchObject({ error: true, text: expect.stringMatching(/only available during voice chat/) })
+    expect(settings.get().speech).toBeUndefined()
+  })
+
+  it.each([['a consult', { botTools: { themes: undefined }, role: 'context' as const }], ['a subagent', { botTools: { subagent: true }, role: 'subagent' as const }]])('%s is refused voice_settings_set even when spoken', async (_name, options) => {
+    const { call, voiceListed, settings } = await world({ ...options, spoken: true })
+    expect(voiceListed()).not.toContain('voice_settings_set')
+    expect(await call('voice_settings_set', { pace: 'faster' })).toMatchObject({ error: true })
+    expect(settings.get().speech).toBeUndefined()
   })
 
   it('a consult is refused theme_read and theme_set, and nothing is saved', async () => {

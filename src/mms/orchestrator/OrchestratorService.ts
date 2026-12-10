@@ -146,6 +146,7 @@ import { threadCatalogueUsable, toolCatalogueOn } from '../run/mcp/appTools/thre
 import { SPOKEN_REPLY_PREAMBLE, stripSpokenSteerPreamble, withSpokenSteerPreamble } from '../run/spokenReply'
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
 import type { AppearanceToolHost } from '../run/mcp/appTools/appearance'
+import type { VoiceSettingsToolHost } from '../run/mcp/appTools/voice'
 import { AUTOMATION_MANAGER_INSTRUCTIONS } from '../automations/automationManager'
 import { RelayCatalog, relayTurnContext } from '../run/mcp/relay/catalog'
 import { RelayHandler } from '../run/mcp/relay/handler'
@@ -1626,6 +1627,9 @@ export class OrchestratorService extends EventEmitter {
   /** The profile's appearance settings, for the agents' `theme_read` and `theme_set`. */
   private appearanceTools?: AppearanceToolHost
   setAppearanceTools(tools: AppearanceToolHost | undefined): void { this.appearanceTools = tools }
+  /** The profile's voice chat settings, for the agents' `voice_settings_read` and `voice_settings_set`. */
+  private voiceTools?: VoiceSettingsToolHost
+  setVoiceTools(tools: VoiceSettingsToolHost | undefined): void { this.voiceTools = tools }
   /**
    * Secrets agents asked for in threads (#595): the tools' host, and each thread's masker. Every message of a thread
    * that may use a secret is masked before it is sent to a window, saved, handed off or forked, so a value an agent's
@@ -5597,6 +5601,8 @@ export class OrchestratorService extends EventEmitter {
       ...(input.onReadApplet ? { onReadApplet: input.onReadApplet } : {}),
       ...(input.onPrepareApplet ? { onPrepareApplet: input.onPrepareApplet } : {}),
       ...(input.onAttachFiles ? { onAttachFiles: input.onAttachFiles } : {}),
+      // A spoken turn offers the voice settings tools (`voice_settings_read`, `voice_settings_set`).
+      ...(input.spoken ? { spoken: true as const } : {}),
       // A run nobody answers: Mousse tools that wait for the user are refused, on every transport.
       ...(input.approvals === 'never' ? { approvals: 'never' as const } : {}),
       // A bot lists and loads every skill unless its owner switched skills off (then none), else only those it was granted.
@@ -5976,7 +5982,8 @@ export class OrchestratorService extends EventEmitter {
       answerOwnerReply: (threadId, requestId, ownerReply, options) => this.answerOwnerReply(threadId, requestId, ownerReply, options),
       ownerReplyTarget: (callerThreadId, ownerReply) => this.ownerReplyTarget(callerThreadId, ownerReply),
       automations: () => this.automationTools,
-      appearance: () => this.appearanceTools
+      appearance: () => this.appearanceTools,
+      voice: () => this.voiceTools
     }
   }
 
@@ -18784,6 +18791,8 @@ export class OrchestratorService extends EventEmitter {
         const own = this.drainSteerForSession(session, turn)
         const entries = [...external, ...(own?.entries ?? [])].filter((steer) => steer.text.trim())
         if (entries.length === 0) return undefined
+        // A spoken steer makes the rest of the turn a spoken one: the voice settings tools are offered from its next call.
+        if (engineRunId && entries.some((steer) => steer.spoken)) this.appToolTurns.update(engineRunId, { spoken: true })
         const token = `drain-${drainScope}-${++drains}`
         // Each entry is kept as it was drained, identity and all, so a return restores them whole, never by cutting text apart.
         drained.set(token, { entries, carried: own?.carried ?? [] })
@@ -18911,7 +18920,7 @@ export class OrchestratorService extends EventEmitter {
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
         instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals,
-        ...(request.spoken && (displayUserMessage || opts?.source === 'steer-followup') && !reuseLastUser && !turnInput.continuation ? { spoken: true } : {}),
+        ...((request.spoken && (displayUserMessage || opts?.source === 'steer-followup') && !reuseLastUser && !turnInput.continuation) || opts?.bot?.spoken ? { spoken: true } : {}),
         ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}),
         ...(botPreamble ? { botPreamble } : {}),
         ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {}),

@@ -31,10 +31,10 @@ import { faceLookKey } from '../../src/shared/bots/personal/look'
 import { canCreateSymlinks } from '../support/symlinks'
 import { BOT_ITEM_TOOLS } from '../../src/shared/bots/personal/items'
 import { BOT_MEMORY_TOOLS } from '../../src/shared/bots/personal/memory'
-import { BOT_AUTOMATION_APP_TOOLS, BOT_FILE_TOOLS, BOT_PROFILER_TOOLS, BOT_QUICK_ACTION_TOOLS, BOT_SCHEDULE_ACT_TOOLS, BOT_SCHEDULE_READ_TOOLS, BOT_SUBAGENT_TOOLS, BOT_THEME_TOOLS } from '../../src/shared/bots/personal/manifest'
+import { BOT_AUTOMATION_APP_TOOLS, BOT_FILE_TOOLS, BOT_PROFILER_TOOLS, BOT_QUICK_ACTION_TOOLS, BOT_SCHEDULE_ACT_TOOLS, BOT_SCHEDULE_READ_TOOLS, BOT_SUBAGENT_TOOLS, BOT_THEME_TOOLS, BOT_VOICE_TOOLS } from '../../src/shared/bots/personal/manifest'
 
 /** What every bot's work has with no grant: the automation tools, its owner's skills, the profiler, Mousse's look, scheduled jobs, secrets and quick actions. */
-const EVERY_BOT_WORK = [...BOT_AUTOMATION_APP_TOOLS, 'skill_list', 'skill_load', ...BOT_PROFILER_TOOLS, ...BOT_THEME_TOOLS, ...BOT_SCHEDULE_READ_TOOLS, ...BOT_SCHEDULE_ACT_TOOLS, 'secret_fetch', 'secret_request', ...BOT_QUICK_ACTION_TOOLS]
+const EVERY_BOT_WORK = [...BOT_AUTOMATION_APP_TOOLS, 'skill_list', 'skill_load', ...BOT_PROFILER_TOOLS, ...BOT_THEME_TOOLS, ...BOT_VOICE_TOOLS, ...BOT_SCHEDULE_READ_TOOLS, ...BOT_SCHEDULE_ACT_TOOLS, 'secret_fetch', 'secret_request', ...BOT_QUICK_ACTION_TOOLS]
 const SYMLINKS = canCreateSymlinks()
 
 let base: string

@@ -27,6 +27,7 @@ import { MmsEventBus } from './events'
 import { SettingsStore } from './settings/SettingsStore'
 import { OwnerAddress } from './settings/OwnerAddress'
 import { commandMaxMinutes, normalizeExperimentalSettings, normalizeGuardrailSettings, type MousseSettingsUpdate } from '../shared/settings'
+import { settingsVoiceHost } from './run/mcp/appTools/voice'
 import { normalizeErrorReportSettings } from '../shared/bugReports'
 import { rewriteMovedDefaults } from './settings/movedDefaults'
 import { ProviderAuthService } from './providers/ProviderAuthService'
@@ -1648,6 +1649,8 @@ export class MmsProfileServices {
       importWallpaper: (path) => this.wallpapers.importFile(path, { network: false }),
       restorePoint: this.themeRestore
     })
+    // The agents' voice settings tools: saved like a change made in Settings, and sent to every window of the profile.
+    this.orchestrator.setVoiceTools(settingsVoiceHost(this.settings, (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } })))
     this.orchestrator.setScheduledJobs({
       jobLimits: () => config.agentJobLimits(),
       // A bot's schedules are the bot's: an agent's schedule tools never see or change them.

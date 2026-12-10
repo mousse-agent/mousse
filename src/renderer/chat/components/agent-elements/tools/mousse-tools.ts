@@ -191,6 +191,8 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   browser_open: ["open", "a page in the browser"],
   theme_read: ["read", "themes in Mousse"],
   theme_set: ["change", "the theme in Mousse"],
+  voice_settings_read: ["read", "voice settings"],
+  voice_settings_set: ["change", "voice settings"],
   goal_update: ["check", "the goal in Mousse"],
   git_status: ["check", "Git status"],
   git_diff: ["read", "the Git diff"],

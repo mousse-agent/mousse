@@ -280,7 +280,10 @@ export const BOT_THEMES_PERMISSION = 'themes'
 /** The theme tools every bot's main turn gets. */
 export const BOT_THEME_TOOLS: readonly string[] = ['theme_read', 'theme_set']
 
-const THEME_TOOL_SET: ReadonlySet<string> = new Set(BOT_THEME_TOOLS)
+/** The voice settings tools every bot's main turn gets with the theme tools (their group); offered only on a spoken turn. */
+export const BOT_VOICE_TOOLS: readonly string[] = ['voice_settings_read', 'voice_settings_set']
+
+const THEME_TOOL_SET: ReadonlySet<string> = new Set([...BOT_THEME_TOOLS, ...BOT_VOICE_TOOLS])
 
 /**
  * Scheduled work in the owner's threads: the scheduled-job tools a thread's agent has (`schedule_*`), jobs that run a
@@ -391,6 +394,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   ...BOT_COMPUTER_TOOLS,
   BOT_COMPUTER_REQUEST_TOOL,
   ...BOT_THEME_TOOLS,
+  ...BOT_VOICE_TOOLS,
   ...BOT_THREAD_TOOLS,
   ...BOT_PROFILER_TOOLS,
   ...BOT_SCHEDULE_READ_TOOLS,

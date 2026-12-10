@@ -15,6 +15,7 @@ export const PERMISSION_KEYS = {
   mousseIntegrate: 'mousse:integrate',
   mousseMergeBack: 'mousse:merge_back',
   mousseAppearance: 'mousse:appearance',
+  mousseVoice: 'mousse:voice',
   mousseQuickAction: 'mousse:quick_action'
 } as const
 
@@ -71,6 +72,7 @@ export function actionOf(key: string): PermissionAction {
     case PERMISSION_KEYS.mousseIntegrate:
     case PERMISSION_KEYS.mousseMergeBack:
     case PERMISSION_KEYS.mousseAppearance:
+    case PERMISSION_KEYS.mousseVoice:
     case PERMISSION_KEYS.mousseQuickAction:
       return 'edit'
   }

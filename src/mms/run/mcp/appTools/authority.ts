@@ -36,7 +36,7 @@ import { McpToolError, type AppToolTurn, type FamilyRelation, type McpCaller, ty
 export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   'task_status', 'list_subagents', 'computer_list', 'model_list', 'task_list',
   'thread_read', 'thread_list', 'thread_search', 'thread_wait', 'queue_list', 'schedule_list', 'terminal_read', 'read_applet',
-  'automation_list', 'skill_list', 'skill_load', 'tool_catalogue', 'mcp_servers', 'theme_read',
+  'automation_list', 'skill_list', 'skill_load', 'tool_catalogue', 'mcp_servers', 'theme_read', 'voice_settings_read',
   'git_status', 'git_diff',
   'web_search', 'web_fetch', 'browser_observe', 'browser_find', 'browser_wait', 'browser_extract', 'browser_screenshot',
   'mousse_gui_screenshot', 'mousse_gui_console', 'mousse_gui_status',
@@ -99,7 +99,7 @@ const WRITE_CAPABILITY: Readonly<Record<ToolAccess, string>> = {
  * this computer, or change how Mousse looks. Every other tool stays as open to it as to any run.
  */
 export const WEBHOOK_ROOTED_REFUSED: ReadonlySet<string> = new Set([
-  'schedule_create', 'schedule_update', 'schedule_run', 'automation_enable', 'automation_update', 'computer_use_request', 'theme_set', 'create_quick_action'
+  'schedule_create', 'schedule_update', 'schedule_run', 'automation_enable', 'automation_update', 'computer_use_request', 'theme_set', 'voice_settings_set', 'create_quick_action'
 ])
 
 /** The refusal of a `WEBHOOK_ROOTED_REFUSED` tool in a run a webhook's tree holds. */

@@ -28,6 +28,7 @@ import type { AnsweredBy } from '../../ThreadApprovals'
 import type { AgentActor, AgentNotePayload } from '../../types'
 import type { HeldMessage } from '../../AgentChains'
 import type { AppearanceToolHost } from './appearance'
+import type { VoiceSettingsToolHost } from './voice'
 import type { DelegationToolsHost } from './delegation'
 import type { LacksReport, LiveRunGate } from './registry'
 import type { AppToolTurn, ToolLedger } from './types'
@@ -696,6 +697,8 @@ export interface AppToolHost extends DelegationToolsHost {
   profiler?(): import('./profiler').ProfilerToolHost | undefined
   /** The profile's appearance settings (`theme_read`, `theme_set`), read at every call; absent: the tools say themes are unavailable. */
   appearance?(): AppearanceToolHost | undefined
+  /** The profile's voice chat settings (`voice_settings_read`, `voice_settings_set`), read at every call; absent: unavailable. */
+  voice?(): VoiceSettingsToolHost | undefined
   /** The request `requestId` in any state, or undefined when nobody asked it. */
   approvalRequest?(requestId: string): ApprovalRequestInfo | undefined
   /**

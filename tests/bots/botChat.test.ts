@@ -59,10 +59,13 @@ describe('bots.chat.send', () => {
     const spoken = await sendChat('voice', true)
     expect(spoken.prepared.prompt).toBe(text)
     expect(spoken.prepared.preamble).toContain(SPOKEN_REPLY_PREAMBLE)
+    // The turn's Mousse tools then include the voice settings tools (AppToolTurn.spoken).
+    expect(spoken.prepared.spoken).toBe(true)
     await finish(f, spoken.payload, 'completed', { text: 'Two invoices.' })
 
     const typed = await sendChat('typed')
     expect(typed.prepared.preamble ?? '').not.toContain(SPOKEN_REPLY_PREAMBLE)
+    expect(typed.prepared.spoken).toBeUndefined()
     await finish(f, typed.payload, 'completed', { text: 'Two invoices.' })
 
     const stored = f.store.messages(botId, { limit: 100 }).filter((row) => row.author === 'owner')

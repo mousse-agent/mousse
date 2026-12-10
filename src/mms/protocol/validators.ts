@@ -11,8 +11,9 @@ import { isKeyName, MAX_KEYS_PER_AUTOMATION } from '../../shared/automationKeys'
 import { parseTellMe, isThreadEventKind, THREAD_EVENT_KINDS, type ChatImageAttachment, type ChatMode, type ScheduledJobAgent, type ScheduledJobWorkspace, type TellMe, type ThreadEventKind } from '../../shared/types'
 import { PROVIDER_DRIVER_KINDS, type ModelOverride } from '../../shared/providerInstances'
 import { upgradeSelection } from '../../shared/modelSelection'
-import { GUARDRAIL_RANGES, MAX_USAGE_LIMIT_PAUSE_CAP } from '../../shared/settings'
+import { GUARDRAIL_RANGES, MAX_USAGE_LIMIT_PAUSE_CAP, isSpeechSpeed } from '../../shared/settings'
 import { parsePillSettings } from '../../shared/pill'
+import { SPEECH_SPEEDS } from '../../shared/speechRelay'
 import { MAX_GOAL_TURN_LIMIT } from '../../shared/threadGoal'
 import { imageTypeOfBase64, isCanonicalBase64, withoutImageDataUrl } from '../../shared/inlineImageData'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
@@ -1062,6 +1063,7 @@ export function asSettingsPartial(v: unknown): Record<string, unknown> {
     'notifications',
     'shortcuts',
     'pill',
+    'speech',
     'permissions',
     'context',
     'agentAccess',
@@ -1109,6 +1111,11 @@ export function asSettingsPartial(v: unknown): Record<string, unknown> {
     parsePillSettings(walked.pill, process.platform, (path, expected) => {
       throw new Error(`partial.${path} ${expected}`)
     })
+  }
+  if (walked.speech !== undefined) {
+    const speech = asPlainObject(walked.speech, 'partial.speech')
+    for (const key of Object.keys(speech)) if (key !== 'speed') throw new Error(`partial.speech.${key} is not allowed`)
+    if (speech.speed !== undefined && !isSpeechSpeed(speech.speed)) throw new Error(`partial.speech.speed must be one of ${SPEECH_SPEEDS.join(', ')}`)
   }
   if (walked.agentAccess !== undefined) assertAgentAccessPatch(walked.agentAccess)
   if (walked.permissions !== undefined) assertPermissionsPatch(walked.permissions)

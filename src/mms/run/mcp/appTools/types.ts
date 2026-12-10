@@ -163,6 +163,8 @@ export interface AppToolTurn {
   delegation?: DelegationToolHost
   /** Settings → Skills & MCP, read at call time. */
   settingsEnabled(name: string): boolean
+  /** The turn answers the person by voice (voice chat, a spoken steer): the voice settings tools are offered only then. */
+  spoken?: true
   /** A trusted definition caller: its grants were checked before dispatch. */
   trusted?: boolean
   /**
