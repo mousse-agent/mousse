@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import type { Session } from 'electron'
 import { passkeysNeedHonestReport } from '../../shared/browser/passkeyCapabilities'
+import { browserCompatibleUserAgent } from './browserPolicy'
 
 const BROWSER_GUEST_PRELOAD_ID = 'mousse-browser-guest'
 
@@ -29,4 +30,21 @@ export function registerBrowserGuestPreload(
   if (!passkeysNeedHonestReport(platform)) return
   if (target.getPreloadScripts().some((script) => script.id === BROWSER_GUEST_PRELOAD_ID)) return
   target.registerPreloadScript({ id: BROWSER_GUEST_PRELOAD_ID, type: 'frame', filePath })
+}
+
+/**
+ * Readies an in-app browser session (a profile's, a remote computer's, the fallback one) before its first page: the
+ * User-Agent without `Electron/...` or the app's own product, so sign-in pages treat it as Chrome, and the browser
+ * preload. Safe to call again on the same session.
+ */
+export function prepareBrowserGuestSession(
+  target: Pick<Session, 'getUserAgent' | 'setUserAgent' | 'getPreloadScripts' | 'registerPreloadScript'>,
+  appName: string,
+  filePath = browserGuestPreloadPath(),
+  platform: string = process.platform
+): void {
+  const current = target.getUserAgent()
+  const compatible = browserCompatibleUserAgent(current, appName)
+  if (compatible !== current) target.setUserAgent(compatible)
+  registerBrowserGuestPreload(target, filePath, platform)
 }

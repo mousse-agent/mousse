@@ -52,6 +52,8 @@ export interface AttachedWindowTabs {
   reanchor(sessionId: string, uiTabId: string): void
   /** Whether the person is using any tab of the window. */
   anyUserActive(): boolean
+  /** The thread's own tab the window shows for it, if it reported one. */
+  front?(threadId: string): string | undefined
 }
 
 export interface AttachedCallOptions {
@@ -381,7 +383,8 @@ export class ElectronAttachedBrowserBackend {
       personBusyElsewhere: (uiTabId) => window.personBusyElsewhere(uiTabId),
       close: (uiTabId) => window.close(uiTabId),
       reanchor: (sessionId, uiTabId) => window.reanchor(sessionId, uiTabId),
-      anyUserActive: () => window.anyUserActive()
+      anyUserActive: () => window.anyUserActive(),
+      front: (threadId) => window.front?.(threadId)
     }
   }
 

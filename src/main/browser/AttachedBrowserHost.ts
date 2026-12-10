@@ -83,6 +83,8 @@ interface WindowHost {
   backend: ElectronAttachedBrowserBackend
   records: Map<string, Registration>
   sessions: Map<string, Registration>
+  /** The tab the window shows for each thread (`selectTab`): its agent moves to it at its next turn. */
+  front: Map<string, string>
   pending: Set<Promise<unknown>>
   stopping: boolean
   closing?: Promise<void>
@@ -220,14 +222,17 @@ export class AttachedBrowserHost {
     const host = this.windows.get(sender.id), record = host?.records.get(identifier(localTabId))
     if (!host || !record || !record.artifactRoot || host.stopping || record.stopping || !sameBinding(this.connection.binding(sender.id), record.binding)) invalid('Browser tab is unavailable')
     identifier(threadId)
-    if (record.threadId && record.threadId !== threadId) invalid('Browser tab belongs to another thread')
+    // A tab the window moved to this thread is its own, whichever thread an agent last drove it for.
+    if (record.ownerThreadId !== threadId && record.threadId && record.threadId !== threadId) invalid('Browser tab belongs to another thread')
     if (record.selectingThread) invalid('Browser tab selection is already in progress')
     record.selectingThread = threadId
     const operation = (async () => {
       await this.connection.request(sender, 'browser.attachments.select', { uiTabId: record.uiTabId, threadId })
       if (host.stopping || record.stopping || host.records.get(localTabId) !== record || !sameBinding(this.connection.binding(sender.id), record.binding)) invalid('Browser binding changed during selection')
-      host.registry.assignThread(record.uiTabId, threadId)
+      if (record.threadId && record.threadId !== threadId) host.registry.reassignThread(record.uiTabId, threadId)
+      else host.registry.assignThread(record.uiTabId, threadId)
       record.threadId = threadId
+      host.front.set(threadId, record.uiTabId)
     })()
     record.pending.add(operation)
     try { await operation } finally {
@@ -414,7 +419,7 @@ export class AttachedBrowserHost {
         await appendFile(file, JSON.stringify(record) + '\n', { mode: 0o600 })
       } }
     })
-    const host: WindowHost = { sender, binding: { ...binding }, registry, backend, records, sessions: new Map(), pending: new Set(), stopping: false }
+    const host: WindowHost = { sender, binding: { ...binding }, registry, backend, records, sessions: new Map(), front: new Map(), pending: new Set(), stopping: false }
     backend.onControlStateChange((state) => {
       const record = [...records.values()].find((item) => item.uiTabId === state.uiTabId)
       if (record) { record.state = state; this.emitState(record, state) }
@@ -475,7 +480,11 @@ export class AttachedBrowserHost {
         if (!record) invalid('Browser tab is unavailable')
         host().sessions.set(identifier(sessionId), record)
       },
-      anyUserActive: () => [...records.values()].some((record) => live(record) && record.activity.userActive())
+      anyUserActive: () => [...records.values()].some((record) => live(record) && record.activity.userActive()),
+      front: (threadId) => {
+        const record = byUiTab(host().front.get(threadId) ?? '')
+        return record && record.ownerThreadId === threadId ? record.uiTabId : undefined
+      }
     }
   }
 
