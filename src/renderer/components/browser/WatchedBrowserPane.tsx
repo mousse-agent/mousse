@@ -4,13 +4,14 @@ import { ArrowLeft, ArrowRight, ArrowShrink, Maximize, Minus, MoreVertical, Plus
 import { WATCHED_BROWSER_PANE, watchedBrowserPageSize, type WatchedBrowserDialog, type WatchedBrowserInput, type WatchedBrowserPageSize, type WatchedBrowserView } from '../../../shared/browser/watched'
 import { browserProblemForPerson } from '../../../shared/browser/navigation'
 import { BROWSER_WINDOW_LINE } from '../../../shared/browser/window'
-import { BROWSER_MODIFIERS, MAX_BROWSER_PASTE_CHARS } from '../../../shared/browser/types'
+import { BROWSER_MODIFIERS, MAX_BROWSER_PASTE_CHARS, type BrowserSelectPicker } from '../../../shared/browser/types'
 import { FloatingPortal, FLOATING_LAYER_Z_INDEX, useFloatingPosition } from '../../lib/floatingLayer'
 import { viewerPlatform } from '../../stores/browserInputChannel'
 import type { WatchedBrowserNeed, WatchedBrowserState, WatchedBrowserStream } from '../../stores/watchedBrowserStore'
 import type { ChannelHealth } from '../../stores/browserInputChannel'
 import { useAppStore } from '../../stores/appStore'
 import { localDeviceName } from '../sideCard/deviceMenu'
+import { PageDropdown } from './PageDropdown'
 import { WatchedBrowserFrame } from './WatchedBrowserFrame'
 import { useBrowserInput } from './useBrowserInput'
 import { pageAtZoom, useWatchedBrowserZoom, zoomRange } from './watchedBrowserZoom'
@@ -400,8 +401,20 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
       .then(() => Boolean(store().holds[browserKey]), () => false)
       .finally(() => { taking.current = null })
   }
+  // The list of a page's dropdown the person opened: drawn here, since a browser without a window never draws it. It
+  // closes when they choose, close it, or the page, tab or hold changes under it.
+  const [dropdown, setDropdown] = useState<BrowserSelectPicker | null>(null)
+  const dropdownShown = useRef(false)
+  dropdownShown.current = dropdown !== null
+  const pageKey = view.frame?.pageKey ?? view.tab?.pageKey
+  useEffect(() => { setDropdown(null) }, [drives, view.tabId, pageKey, view.dialog])
+  const closeDropdown = useCallback((refocus: boolean) => {
+    setDropdown(null)
+    if (refocus) keys.current?.focus({ preventScroll: true })
+  }, [])
   const input = useBrowserInput({
     owner: drives, view, frame, keys,
+    dropdown: { shown: () => dropdownShown.current, open: (picker) => setDropdown(picker), close: () => closeDropdown(false) },
     send: (entry, picture) => store().send(browserKey, entry, picture),
     note: (text) => say(text),
     zoom: changeZoom,
@@ -552,6 +565,8 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
         {view.open && !windowed && view.dialog && <PageDialog key={`${view.dialog.type}:${view.dialog.message}`} dialog={view.dialog} canAnswer={usable}
           {...(blocked !== undefined ? { hint: blocked } : {})}
           answer={(accept, text) => act({ kind: 'dialog', accept, ...(text !== undefined ? { text } : {}) })} />}
+        {drives && !view.dialog && dropdown && view.frame && <PageDropdown picker={dropdown} viewport={view.frame.viewport} frame={frame} label={`${label}: choose an option`}
+          choose={(option) => { closeDropdown(true); send({ kind: 'pick', index: option.index, label: option.label }) }} close={() => closeDropdown(true)} />}
         {drives && !view.dialog && view.chooser && <FileRequest chooser={view.chooser}
           {...(remote ? {} : { choose: () => void store().chooseFiles(browserKey, view.chooser!) })} cancel={() => send({ kind: 'files' })} />}
         {!view.open && !view.setup && <div className="watched-browser-closed">{closed(address.trim())}</div>}

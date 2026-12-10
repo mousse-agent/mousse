@@ -131,8 +131,8 @@ export class InputSequencer<T> {
     )
     this.current = { seq, promise }
     void promise.then((ack) => {
-      // The outcome alone is kept for a duplicate: never what a copy read.
-      const { copied: _copied, ...outcome } = ack
+      // The outcome alone is kept for a duplicate: never what a copy read, nor a dropdown's list (it opens once).
+      const { copied: _copied, picker: _picker, ...outcome } = ack
       this.answers.set(seq, outcome)
       if (this.answers.size > this.remember) this.answers.delete(this.answers.keys().next().value!)
       this.current = undefined

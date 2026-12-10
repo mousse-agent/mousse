@@ -4,6 +4,7 @@ import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotBrowserFrameEvent, BotBrowserView, BotsBrowserApi, BotsBrowserMethod } from '../../src/shared/bots/personal/browser'
+import type { BrowserSelectPicker } from '../../src/shared/browser/types'
 import { fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -34,6 +35,8 @@ let calls: Array<[BotsBrowserMethod, Record<string, unknown>]>
 let pushes: Set<(event: BotBrowserFrameEvent) => void>
 let refuseWatch: unknown
 let hangWatch: Promise<void> | undefined
+/** The list a press on the page opens (a dropdown under it), as the host answers it. */
+let dropdown: BrowserSelectPicker | undefined
 const chatsInitial = useChatsStore.getInitialState()
 const botsInitial = useBotsStore.getInitialState()
 const browserInitial = useBotBrowserStore.getInitialState()
@@ -67,8 +70,9 @@ function hold(op: string) {
 }
 /** Each numbered input applied, in order. */
 const applyAll = (params: BotsBrowserApi['bots.browser.send']['params']) => ({
-  // A copy reads the page's selection.
-  acks: params.inputs.map((sent) => ({ seq: sent.seq, status: 'applied' as const, ...('input' in sent && sent.input.kind === 'copy' ? { copied: 'the selected words' } : {}) })),
+  // A copy reads the page's selection; a press on a dropdown answers with its list.
+  acks: params.inputs.map((sent) => ({ seq: sent.seq, status: 'applied' as const, ...('input' in sent && sent.input.kind === 'copy' ? { copied: 'the selected words' } : {}),
+    ...(dropdown && 'input' in sent && sent.input.kind === 'pointer' && sent.input.type === 'down' ? { picker: dropdown } : {}) })),
   lastSeq: params.inputs.at(-1)!.seq
 })
 /** What the window sent on its hold, in order. */
@@ -108,6 +112,7 @@ beforeEach(() => {
   pushes = new Set()
   refuseWatch = undefined
   hangWatch = undefined
+  dropdown = undefined
   browser = {
     open: true, control: 'bot', tab: { url: 'https://bank.example.com/statements', title: 'Statements' }, activations: ['act1'], activationId: 'act1',
     frame: FRAME, cursor: { x: 640, y: 180, action: 'click', at: Date.now(), viewport: { width: 1280, height: 720 } }
@@ -695,6 +700,65 @@ describe('the split view\'s size', () => {
     expect(host.querySelector('.browser-preview .watched-browser-frame img')).not.toBeNull()
     expect(watches().at(-1)).toMatchObject({ width: 480, fps: 5 })
     expect(watches().at(-1)).not.toHaveProperty('page')
+  })
+})
+
+describe('a page\'s dropdown in the split view', () => {
+  const list = () => document.querySelector<HTMLElement>('[role="listbox"]')
+  const options = () => [...(list()?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].map((option) => option.textContent)
+  const picks = () => sentInputs().flatMap((sent) => 'input' in sent && sent.input.kind === 'pick' ? [sent.input] : [])
+  const key = (target: HTMLElement, name: string) => act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })) })
+
+  it('a press on a dropdown draws its list (a browser without a window draws none); a choice by keys or a click goes to the page as a pick, and Escape or a press closes it', async () => {
+    dropdown = { box: { x: 40, y: 30, width: 240, height: 36 }, selected: 1, options: [
+      { index: 0, label: 'Small' }, { index: 1, label: 'Medium' }, { index: 2, label: 'Large', group: 'Big' }, { index: 4, label: 'Huge', group: 'Big', disabled: true }
+    ] }
+    fake.chats.noobesh = [message(1, { text: 'Here it is.', activationId: 'act1' })]
+    await open()
+    await click(button('Expand Noobesh\'s browser'))
+    browser = { ...browser, frame: { ...FRAME, id: 3 } }
+    await takeOver()
+    const frame = host.querySelector<HTMLElement>('.watched-browser-pane .watched-browser-frame')!
+    frame.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 720, right: 1280, bottom: 720, x: 0, y: 0, toJSON: () => ({}) })
+    const press = () => act(async () => {
+      frame.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 100, clientY: 45, button: 0, buttons: 1 }))
+      frame.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 100, clientY: 45, button: 0, buttons: 0 }))
+    })
+    await press()
+    await settle()
+    // Its options, with the group's name over its own and the chosen one marked; the keyboard is on the list.
+    expect(options()).toEqual(['Small', 'Medium', 'Large', 'Huge'])
+    expect(list()!.textContent).toContain('Big')
+    expect(list()!.querySelector('[aria-selected="true"]')!.textContent).toBe('Medium')
+    expect(document.activeElement).toBe(list())
+    // Down twice from Medium: Large, then Huge is disabled and passed over. Enter chooses Large.
+    await key(list()!, 'ArrowDown')
+    await key(list()!, 'ArrowDown')
+    await key(list()!, 'Enter')
+    await settle()
+    expect(list()).toBeNull()
+    expect(picks()).toEqual([{ kind: 'pick', index: 2, label: 'Large' }])
+    // Opened again: a click on an option chooses it; a disabled one chooses nothing.
+    await press()
+    await settle()
+    const option = (label: string) => [...list()!.querySelectorAll<HTMLElement>('[role="option"]')].find((entry) => entry.textContent === label)!
+    await act(async () => { option('Huge').click() })
+    expect(list()).not.toBeNull()
+    await act(async () => { option('Small').click() })
+    await settle()
+    expect(picks()).toEqual([{ kind: 'pick', index: 2, label: 'Large' }, { kind: 'pick', index: 0, label: 'Small' }])
+    // Escape closes it with no choice; so does a press on the page while it is open (the press goes to the page).
+    await press()
+    await settle()
+    await key(list()!, 'Escape')
+    expect(list()).toBeNull()
+    await press()
+    await settle()
+    expect(list()).not.toBeNull()
+    await press()
+    await settle()
+    expect(list()).toBeNull()
+    expect(picks()).toHaveLength(2)
   })
 })
 

@@ -68,3 +68,8 @@
 .watched-browser-menu kbd { font: inherit; font-size: 11px; color: var(--text-secondary); }
 .watched-browser-menu .browser-menu-zoom > button:disabled { opacity: .45; cursor: default; }
 .watched-browser-menu .watched-browser-zoom-value { min-width: 44px; justify-content: center; font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* A page's dropdown list, drawn by the view (a browser without a window never draws it): under the dropdown in the
+   picture, at least as wide as it, with the app's own dropdown look. */
+.watched-browser-dropdown-anchor { position: absolute; pointer-events: none; }
+.watched-browser-dropdown { min-width: max(160px, var(--floating-anchor-width, 0px)); max-width: min(480px, calc(100vw - 16px)); }

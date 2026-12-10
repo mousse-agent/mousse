@@ -1085,7 +1085,7 @@ export class WatchedBrowser {
       if (press(input) && sent.picture !== undefined && hold.staleThrough >= sent.picture) hold.staleThrough = sent.picture - 1
       // The person's own page replaces what the agent's last page ran into.
       if (navigates) this.noteProblem(result.navigation?.problem)
-      return { status: 'applied', ...(result.copied !== undefined ? { copied: result.copied } : {}) }
+      return { status: 'applied', ...(result.copied !== undefined ? { copied: result.copied } : {}), ...(result.picker ? { picker: result.picker } : {}) }
     } catch (error) {
       const code = error instanceof BrowserAutomationError ? error.code : undefined
       const problem = error instanceof BrowserAutomationError ? error.details?.problem as BrowserProblem | undefined : undefined
