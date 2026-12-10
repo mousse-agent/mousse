@@ -223,7 +223,10 @@ export function showQuoted(element: HTMLElement, ranges: readonly Range[] = []):
     paintWords(ranges, QUOTE_HIGHLIGHT_NAME);
     const steps = motionOff()
       ? []
-      : WORD_STEPS.map(({ at, name }) => window.setTimeout(() => paintWords(ranges, name), Math.round(duration * at)));
+      : WORD_STEPS.map(({ at, name }) =>
+          // Motion turned off meanwhile (the OS setting, Animation speed): the words stay lit, still, until they go out.
+          window.setTimeout(() => paintWords(ranges, motionOff() ? QUOTE_HIGHLIGHT_NAME : name), Math.round(duration * at)),
+        );
     lit = { element: null, timers: [...steps, window.setTimeout(putOut, duration)] };
     return;
   }

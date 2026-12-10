@@ -8,6 +8,7 @@ import type { UIMessage } from 'ai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findQuotedMessage, QUOTE_HIGHLIGHT_NAME, QUOTE_HIGHLIGHT_SOFT_NAME, QUOTE_SHOWN_CLASS, showQuoted } from '../src/renderer/chat/components/agent-elements/quote-jump'
 import { SHOWN_MS } from '../src/renderer/components/bots/botMessageJump'
+import { setAnimationSpeed } from '../src/renderer/lib/motion'
 import { replyOpening } from '../src/renderer/lib/composerReply'
 
 const user = (id: string, text: string): UIMessage => ({ id, role: 'user', parts: [{ type: 'text', text }] }) as UIMessage
@@ -118,6 +119,24 @@ describe('a quoted message shown', () => {
       vi.advanceTimersByTime(50)
     }
     expect(seen).toEqual(['lit', 'soft', 'lit', 'soft', 'out'])
+  })
+
+  it('of selected words: motion turned off while they blink leaves them lit and still until they go out', () => {
+    const { element, range } = message('The deploy script reads the wrong region.')
+    showQuoted(element, [range])
+    vi.advanceTimersByTime(100)
+    setAnimationSpeed('off')
+    try {
+      for (let at = 100; at < SHOWN_MS; at += 50) {
+        expect(highlights.has(QUOTE_HIGHLIGHT_NAME)).toBe(true)
+        expect(highlights.has(QUOTE_HIGHLIGHT_SOFT_NAME)).toBe(false)
+        vi.advanceTimersByTime(50)
+      }
+      vi.advanceTimersByTime(50)
+      expect(highlights.size).toBe(0)
+    } finally {
+      setAnimationSpeed('normal')
+    }
   })
 
   it('of a whole message (no words): the message blinks, then goes out on its own', () => {
