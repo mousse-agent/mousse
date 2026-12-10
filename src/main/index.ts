@@ -50,9 +50,8 @@ import { refreshWindowChrome } from './windowsChrome'
 import { MAC_VIBRANCY, windowsBackgroundMaterial } from './windowMaterial'
 import { BrowserViewManager } from './browser/BrowserViewManager'
 import { AttachedBrowserHost } from './browser/AttachedBrowserHost'
-import { BROWSER_GUEST_FRAMES, registerBrowserGuestPreload } from './browser/browserGuestPreload'
+import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browser/browserGuestPreload'
 import {
-  browserCompatibleUserAgent,
   isAllowedBrowserPopupUrl,
   MOUSSE_BROWSER_PARTITION
 } from './browser/browserPolicy'
@@ -558,8 +557,9 @@ function startGuiApp(): void {
       webPreferences.sandbox = true
       Object.assign(webPreferences, BROWSER_GUEST_FRAMES)
       const guestSession = session.fromPartition(webPreferences.partition)
-      // The app's own preload for browser pages, on the session: pages learn which passkey sign-ins can work here.
-      registerBrowserGuestPreload(guestSession)
+      // Every browser session (a profile's, another computer's) gets the Chrome-like User-Agent and the app's preload
+      // for browser pages, which tells pages which passkey sign-ins can work here.
+      prepareBrowserGuestSession(guestSession, app.name)
       params.useragent = guestSession.getUserAgent()
     })
     browserOwner.webContents.on('did-attach-webview', (_event, guest) => {
@@ -876,8 +876,7 @@ function startGuiApp(): void {
     .then(() => {
       setupApplicationMenu()
       applyAppIcon()
-      const browserSession = session.fromPartition(MOUSSE_BROWSER_PARTITION)
-      browserSession.setUserAgent(browserCompatibleUserAgent(browserSession.getUserAgent(), app.name))
+      prepareBrowserGuestSession(session.fromPartition(MOUSSE_BROWSER_PARTITION), app.name)
       return bootstrap()
     })
     .catch((error) => {
