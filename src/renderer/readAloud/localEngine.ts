@@ -5,15 +5,16 @@ import { MAX_START_DELAY_SECONDS, gapAfter, startDelaySeconds, trimSilence, type
 import { playClipStream, type SpeakOptions, type StreamOutput } from './playback'
 import { createLevelMeter } from '../speech/audioLevels'
 import { serveModelFiles } from '../speechModels/pageSupport'
+import { speechModelThreads, threadsPerWorker } from '../speechModels/threads'
 import { NativeTtsSlot, nativeKokoroUnavailable, type TtsWorker } from './nativeSlot'
 import { spokenShortForms, spokenShortFormsIfEnglish } from './shortForms'
 import { createStreamSegmenter, splitSpeechSegments, type SentenceCut, type SpeechPiece, type SpeechSegment } from './speechText'
 import { errorText } from '../lib/errorText'
 
 /**
- * The models run on one WebAssembly thread per worker (only dictation asks for more), at roughly
- * 0.6x to 0.7x real time. Two workers voicing consecutive segments in parallel stay ahead of
- * playback.
+ * Workers on WebAssembly share one model's thread budget (`speechModelThreads`, at most 4), so two
+ * workers get two threads each and a model limited to one worker gets all of them. Two workers
+ * voicing consecutive segments in parallel stay ahead of playback.
  */
 const POOL_SIZE = 2
 /** Kokoro's native engine voices about 3x real time, so one slot stays ahead of playback. */
@@ -72,7 +73,8 @@ function createWebWorker(model: LocalTtsModel): Worker {
       created = new Worker(new URL('./kokoroWorker.ts', import.meta.url), { type: 'module' })
   }
   serveModelFiles(created, (path) => window.mousse.readAloud.readLocalModelFile(model.id, path))
-  send(created, { type: 'init', modelId: model.id })
+  const budget = speechModelThreads(navigator.hardwareConcurrency, typeof SharedArrayBuffer === 'function')
+  send(created, { type: 'init', modelId: model.id, threads: threadsPerWorker(budget, model.maxWorkers ?? POOL_SIZE) })
   return created
 }
 

@@ -13,3 +13,11 @@ export function speechModelThreads(logicalCores: number | undefined, sharedMemor
   if (!sharedMemory) return 1
   return Math.min(MAX_SPEECH_THREADS, Math.max(1, Math.ceil((logicalCores || 1) / 2)))
 }
+
+/**
+ * Threads for each of `workers` workers that run at the same time, sharing one model's budget
+ * (`speechModelThreads`), so a pool of workers does not take more cores than one dictation model.
+ */
+export function threadsPerWorker(budget: number, workers: number): number {
+  return Math.max(1, Math.floor(budget / Math.max(1, workers)))
+}
