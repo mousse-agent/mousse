@@ -4,6 +4,7 @@ export { THREAD_VIEW_STREAM_METHOD } from '../../../shared/browser/threadView'
 import type { WatchedBrowserAck, WatchedBrowserHold, WatchedBrowserHoldRequest, WatchedBrowserPageSize, WatchedBrowserSent } from '../../../shared/browser/watched'
 import type { RpcCaller } from '../../net/contracts'
 import type { ThreadBrowsers } from '../../browser/viewer/ThreadBrowsers'
+import { REMOTE_VIEW_CONNECTION_PREFIX } from '../../../shared/browser/threadView'
 import { isCount, isWatchId, pageSize } from '../../browser/viewer/watchedParams'
 import { toWireError, type Channel } from '../../netEngine/session/transport'
 import { engineLimits } from '../../netEngine/limits'
@@ -96,7 +97,7 @@ export class RemoteThreadBrowsers {
 
   /** The connection id another device's holds are bound to here: one per device. */
   static connectionOf(node: string): string {
-    return `remote:${node}`
+    return `${REMOTE_VIEW_CONNECTION_PREFIX}${node}`
   }
 
   private browsers(): RemoteThreadBrowsersPort {

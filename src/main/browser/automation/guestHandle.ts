@@ -42,6 +42,8 @@ export interface GuestWebContentsHandle {
   onUserInput?(listener: (kind: UserInputKind) => void): () => void
   /** A main-frame navigation no page started: the address bar, back, forward or reload (or the agent's debugger). */
   onUserNavigation?(listener: () => void): () => void
+  /** Whether the window around the tab is on screen (not minimized, not hidden): Chromium paints the tab only then. */
+  windowVisible?(): boolean
   /** Trusted embedder routing only; never focuses or shows an OS window. */
   acquireKeyboardFocus(signal: AbortSignal): Promise<GuestKeyboardFocusScope>
   /** Test/fixture inspection only. Production automation never uses this as a model API. */

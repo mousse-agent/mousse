@@ -65,6 +65,19 @@ export class ElectronDebuggerTransport implements CdpTransport {
   }
 
   async send<T = unknown>(method: string, params?: Record<string, unknown>, options: CdpCommandOptions = {}): Promise<T> {
+    return this.sendOwned<T>(method, params, options, true)
+  }
+
+  /**
+   * A command whose timeout only gives up waiting: the debugger stays attached. For a person's view of the tab
+   * (`frame.next`), whose capture Chromium may never answer while the window is minimized or hidden: the agent's
+   * session must not end because a picture never came. Its late answer, if any, is dropped.
+   */
+  async sendBounded<T = unknown>(method: string, params?: Record<string, unknown>, options: CdpCommandOptions = {}): Promise<T> {
+    return this.sendOwned<T>(method, params, options, false)
+  }
+
+  private async sendOwned<T = unknown>(method: string, params: Record<string, unknown> | undefined, options: CdpCommandOptions, detachOnTimeout: boolean): Promise<T> {
     if (this.closed || !this.debuggerRef.isAttached()) throw new CdpDisconnectedError('Electron debugger is not attached')
     if (this.options.interceptCommand) await this.options.interceptCommand(method, params)
     if (this.closed || !this.debuggerRef.isAttached()) throw new CdpDisconnectedError('Electron debugger is not attached')
@@ -91,7 +104,7 @@ export class ElectronDebuggerTransport implements CdpTransport {
         // Electron exposes no per-command cancellation. Detaching the debugger
         // we own is the only way to force a timed-out raw command to settle;
         // the session is invalidated and consequential dispatch stays unknown.
-        if (this.attachedByUs) {
+        if (detachOnTimeout && this.attachedByUs) {
           try {
             if (this.debuggerRef.isAttached()) this.debuggerRef.detach()
           } catch { /* detach event/error will be reflected by raw settlement */ }

@@ -367,6 +367,8 @@ export interface BrowserViewerUpdate {
   opened?: string
   /** The tab that opened this one while a person holds the browser (it is a pop-up): they go back there once it closes. */
   openedBy?: string
+  /** Pictures cannot come now, and why (an in-app tab whose window is minimized or hidden): they come again by themselves. */
+  paused?: string
   /** Nothing changed within the wait. */
   idle?: true
 }

@@ -357,7 +357,7 @@ export class BrowserSessionManager {
   async viewerTabs(context: BrowserToolContext, input: { sessionId: string }): Promise<BrowserTab[]> {
     this.authorize(context, undefined, 'browser.observe', 'read', input)
     const entry = this.requireOwned(input.sessionId, context)
-    if (entry.record.backend !== 'managed-chromium') throw new BrowserAutomationError({ code: 'unsupported', message: 'Only a managed browser session lists its tabs for a viewer' })
+    if (!watchable(entry.record)) throw new BrowserAutomationError({ code: 'unsupported', message: 'Only a managed browser session or an in-app tab lists its tabs for a viewer' })
     const result = await this.call(context.execution.profileId, 'tabs.list', { sessionId: input.sessionId, viewer: true }, this.signal(context)) as { tabs?: BrowserTab[] }
     return Array.isArray(result?.tabs) ? result.tabs : []
   }
@@ -487,7 +487,7 @@ export class BrowserSessionManager {
   async frame(context: BrowserToolContext, input: { sessionId: string; tabId?: string; maxWidth?: number }): Promise<BrowserViewerFrame> {
     this.authorize(context, undefined, 'browser.observe', 'read', input)
     const entry = this.requireOwned(input.sessionId, context)
-    if (entry.record.backend !== 'managed-chromium') throw new BrowserAutomationError({ code: 'unsupported', message: 'Only a managed browser session has viewer frames' })
+    if (!watchable(entry.record)) throw new BrowserAutomationError({ code: 'unsupported', message: 'Only a managed browser session or an in-app tab has viewer frames' })
     const result = await this.call(context.execution.profileId, 'frame', {
       sessionId: input.sessionId, ...(input.tabId ? { tabId: input.tabId } : {}), ...(input.maxWidth ? { maxWidth: input.maxWidth } : {})
     }, this.signal(context))
@@ -503,7 +503,7 @@ export class BrowserSessionManager {
   async viewerNext(context: BrowserToolContext, input: { sessionId: string; tabId?: string; watchKey: string; maxWidth: number; maxFps: number; afterFrame: number; afterState: number; waitMs: number }): Promise<BrowserViewerUpdate> {
     this.authorize(context, undefined, 'browser.observe', 'read', input)
     const entry = this.requireOwned(input.sessionId, context)
-    if (entry.record.backend !== 'managed-chromium') throw new BrowserAutomationError({ code: 'unsupported', message: 'Only a managed browser session has viewer frames' })
+    if (!watchable(entry.record)) throw new BrowserAutomationError({ code: 'unsupported', message: 'Only a managed browser session or an in-app tab has viewer frames' })
     const result = await this.call(context.execution.profileId, 'frame.next', {
       sessionId: input.sessionId, ...(input.tabId ? { tabId: input.tabId } : {}), watchKey: input.watchKey, maxWidth: input.maxWidth, maxFps: input.maxFps,
       afterFrame: input.afterFrame, afterState: input.afterState, waitMs: input.waitMs
@@ -896,4 +896,12 @@ function isStoredSession(value: unknown, profileId: string): value is StoredSess
       || !Number.isFinite(Date.parse(handoff.createdAt)) || !Number.isFinite(Date.parse(handoff.updatedAt))) return false
   }
   return ['starting', 'ready', 'agent-controlled', 'human-controlled', 'waiting-approval', 'disconnected', 'recovering', 'closed'].includes(record.lifecycle)
+}
+
+/**
+ * A session a person's view can watch and hold: a managed browser, or an in-app tab (watched from another computer or
+ * a phone; the window on this computer shows the tab itself).
+ */
+function watchable(record: BrowserSessionRecord): boolean {
+  return record.backend === 'managed-chromium' || record.backend === 'electron-attached'
 }

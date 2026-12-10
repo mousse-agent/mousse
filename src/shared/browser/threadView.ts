@@ -86,3 +86,6 @@ export interface BrowserViewApi {
   /** Numbered inputs of a hold, in order, each applied once and answered. */
   'browser.view.send': { params: { threadId: string; viewId: string; holdId: string; inputs: WatchedBrowserSent[] }; result: { acks: WatchedBrowserAck[]; lastSeq: number } }
 }
+
+/** The connection ids of thread browser views on another computer or a phone (`RemoteThreadBrowsers.connectionOf`). */
+export const REMOTE_VIEW_CONNECTION_PREFIX = 'remote:'

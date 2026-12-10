@@ -34,6 +34,10 @@ import { ElectronDebuggerTransport, type DebuggerTransportOptions } from './debu
 import type { TrustedGuestRecord } from './registry'
 import { TrustedGuestRegistry } from './registry'
 import { TabActivity, type UserInputKind } from './tabActivity'
+import { AttachedTabViewer, keyboardInput } from './tabViewer'
+import { pictureSpot } from '../../../browser-worker/session/humanInput'
+import { validateBrowserHumanInput } from '../../../shared/browser/validation'
+import type { BrowserHumanInputResult } from '../../../shared/browser/types'
 
 /** How long an agent waits, one step after another, for the person to finish with a tab (15.5 s in all). */
 export const CONFLICT_BACKOFF_MS: readonly number[] = [500, 1_000, 2_000, 4_000, 8_000]
@@ -195,6 +199,8 @@ interface SessionTab {
   claimed: boolean
   /** Aborted when the session forgets the tab: a step waiting for it stops at once. */
   readonly gone: AbortController
+  /** A person's view of the tab from another computer or a phone (`frame.next`, `human.input`), on its debugger. */
+  viewer: AttachedTabViewer | null
 }
 
 /** Options a mutating call carries: the turn (for the conflict breaker) and its cancellation. */
@@ -395,6 +401,7 @@ export class AttachedPageSession {
     this.refs.clear()
     this.endHold()
     for (const tab of this.tabs.values()) {
+      this.dropViewer(tab)
       tab.stopNav?.()
       tab.stopNav = null
       try { await tab.transport?.close() } catch { /* already gone */ }
@@ -414,6 +421,7 @@ export class AttachedPageSession {
     this.observations.clear()
     this.endHold()
     for (const tab of this.tabs.values()) {
+      this.dropViewer(tab)
       tab.stopNav?.()
       tab.stopNav = null
       if (reason !== 'debugger') {
@@ -679,7 +687,7 @@ export class AttachedPageSession {
     fail('timeout', 'Wait condition was not met')
   }
 
-  takeControl(owner: 'human' | 'agent'): { controlLeaseId: string; generation: number; lifecycle: BrowserLifecycle } {
+  takeControl(owner: 'human' | 'agent', heldTab: SessionTab = this.current): { controlLeaseId: string; generation: number; lifecycle: BrowserLifecycle } {
     this.fenceInFlight('human_controlled')
     this.generation += 1
     this.refs = new BrowserReferenceStore({ profileId: this.profileId, sessionId: this.id, generation: this.generation })
@@ -689,9 +697,9 @@ export class AttachedPageSession {
     this.lifecycle = owner === 'human' ? 'human-controlled' : 'agent-controlled'
     // A person asked to step in holds the tab the agent was in until they hand it back.
     if (owner === 'human') {
-      if (this.heldTab !== this.current) this.endHold()
-      this.heldTab = this.current
-      this.current.activity.setHumanHold(true)
+      if (this.heldTab !== heldTab) this.endHold()
+      this.heldTab = heldTab
+      heldTab.activity.setHumanHold(true)
     } else this.endHold()
     this.touch()
     this.emitControl('all')
@@ -729,7 +737,7 @@ export class AttachedPageSession {
     if (method !== 'session.close') await this.followFront(turn)
     switch (method) {
       case 'session.close': return this.close()
-      case 'tabs.list': return { tabs: this.listTabs(), activeTabId: this.current.state.publicId }
+      case 'tabs.list': return params.viewer === true ? { tabs: this.listTabs() } : { tabs: this.listTabs(), activeTabId: this.current.state.publicId }
       case 'tabs.switch': return this.switchTab(requiredId(params.tabId))
       case 'tabs.new': return this.newTab(optionalString(params.url, 4096), { signal, turn })
       case 'tabs.close': return this.closeTab(requiredId(params.tabId ?? this.current.state.publicId))
@@ -741,12 +749,123 @@ export class AttachedPageSession {
       case 'human.act':
         if (this.lifecycle !== 'human-controlled') fail('human_controlled', 'A human control lease is not active')
         return this.act(params, signal, true)
-      case 'control.take': return this.takeControl(params.owner === 'human' ? 'human' : 'agent')
-      case 'control.release':
-        return this.releaseControl(requiredId(params.controlLeaseId))
+      case 'control.take': {
+        const owner = params.owner === 'human' ? 'human' : 'agent'
+        // A person taking it from a view names the tab they take; with `chooser` its file picker goes to their view.
+        const held = owner === 'human' && typeof params.tabId === 'string' ? await this.viewerTab(params.tabId) : undefined
+        const leaving = this.heldTab
+        const taken = this.takeControl(owner, held)
+        if (leaving && leaving !== this.heldTab) await leaving.viewer?.released()
+        if (held && params.chooser === true) await this.viewerFor(held).interceptChooser(true)
+        return taken
+      }
+      case 'control.release': {
+        const leaving = this.heldTab
+        const released = this.releaseControl(requiredId(params.controlLeaseId))
+        await leaving?.viewer?.released()
+        return released
+      }
+      case 'frame': {
+        const tab = await this.viewerTab(params.tabId)
+        return this.viewerFor(tab).frame(params)
+      }
+      case 'frame.next': {
+        const tab = await this.viewerTab(params.tabId)
+        return this.viewerFor(tab).next(params, signal ?? new AbortController().signal)
+      }
+      case 'frame.stop': {
+        const watchKey = requiredId(params.watchKey)
+        for (const tab of this.tabs.values()) tab.viewer?.stop(watchKey)
+        return { ok: true }
+      }
+      case 'human.input': return this.humanInput(params, signal)
       default:
         fail('unsupported', 'Unsupported method')
     }
+  }
+
+  /** A tab a person's view names (the current one when it names none): known to the session, never claimed by reading it. */
+  private async viewerTab(tabId: unknown): Promise<SessionTab> {
+    this.refreshTabs()
+    const tab = typeof tabId === 'string' ? this.tabs.get(tabId) : this.current
+    if (!tab) fail('stale_ref', 'Unknown attached tab')
+    await this.assertBinding(tab)
+    await this.attach(tab)
+    return tab
+  }
+
+  /** The tab's view (`AttachedTabViewer`), on its debugger now: made again once the debugger was attached again. */
+  private viewerFor(tab: SessionTab): AttachedTabViewer {
+    const transport = tab.transport
+    if (!transport) fail('session_closed', 'Attached browser session is closed')
+    if (tab.viewer?.transport === transport) return tab.viewer
+    tab.viewer?.dispose()
+    tab.viewer = new AttachedTabViewer(transport, {
+      key: tab.state.publicId,
+      url: () => tab.state.url,
+      title: () => boundText(tab.guest.guest.getTitle() || tab.state.title, 512),
+      documentId: () => tab.state.documentId,
+      frameId: () => tab.state.frameId,
+      visible: () => tab.guest.guest.windowVisible?.() ?? true,
+      held: () => this.controlOwner === 'human' && this.heldTab === tab,
+      now: () => this.clock().getTime()
+    })
+    return tab.viewer
+  }
+
+  private dropViewer(tab: SessionTab): void {
+    const viewer = tab.viewer
+    tab.viewer = null
+    viewer?.dispose()
+  }
+
+  /**
+   * A person's input from a view while they hold the session (`control.take` as human): one input (`input`, answered as
+   * before) or several in order (`inputs`, each answered in `results`), each checked against the picture it was made on.
+   * CDP input raises no input event the window hears as the person's, so the tab is marked in use by them here: the
+   * agent then waits for them as it does for a person at this computer. Typing takes the tab's keyboard focus in its
+   * window for the batch.
+   */
+  private async humanInput(params: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: true; navigation?: unknown; results?: BrowserHumanInputResult[] }> {
+    if (this.lifecycle !== 'human-controlled') fail('human_controlled', 'A human control lease is not active')
+    if (params.controlLeaseId !== this.controlLeaseId) fail('human_controlled', 'Control lease was replaced')
+    const tab = await this.viewerTab(params.tabId)
+    const batch = Array.isArray(params.inputs)
+    const entries = (batch ? params.inputs as unknown[] : [{ input: params.input }]).slice(0, 64).map((entry) => {
+      const record = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {}
+      return { input: validateBrowserHumanInput(record.input), spot: pictureSpot(record.spot) }
+    })
+    const viewer = this.viewerFor(tab)
+    tab.activity.noteUserInput('window')
+    const typing = entries.some((entry) => keyboardInput(entry.input))
+    let results: BrowserHumanInputResult[]
+    if (!typing) results = await viewer.input(entries, signal)
+    else {
+      const abort = new AbortController()
+      const onAbort = () => abort.abort()
+      signal?.addEventListener('abort', onAbort, { once: true })
+      let focus: GuestKeyboardFocusScope | undefined
+      try {
+        focus = await tab.guest.guest.acquireKeyboardFocus(abort.signal)
+        this.keyboardFocus = focus
+        // A hidden guest's renderer is not focused by the window: emulated focus makes it take the keys.
+        await viewer.cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, { signal: abort.signal })
+        results = await viewer.input(entries, abort.signal)
+      } finally {
+        await viewer.cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false }, { timeoutMs: 1_000 }).catch(() => undefined)
+        if (this.keyboardFocus === focus) this.keyboardFocus = null
+        await focus?.release(true)
+        signal?.removeEventListener('abort', onAbort)
+      }
+    }
+    tab.activity.noteUserInput('window')
+    // What the person did may change the page under any ref the agent holds.
+    this.refs.invalidateTab(tab.state.publicId)
+    this.touch()
+    if (batch) return { ok: true, results }
+    const only = results[0]!
+    if (!only.applied) fail(only.code === 'page_changed' ? 'stale_observation' : 'not_actionable', only.message)
+    return { ok: true, ...(only.navigation ? { navigation: only.navigation } : {}) }
   }
 
   /**
@@ -1071,6 +1190,7 @@ export class AttachedPageSession {
       attached: false,
       claimed: false,
       gone: new AbortController(),
+      viewer: null,
       state: {
         publicId: 'tab_' + randomUUID(),
         url: sanitizeUrl(guest.guest.getURL()),
@@ -1092,6 +1212,7 @@ export class AttachedPageSession {
   private forget(tab: SessionTab): void {
     if (this.inFlight?.tab === tab) this.fenceInFlight('cancelled')
     if (tab === this.heldTab) this.endHold()
+    this.dropViewer(tab)
     tab.stopNav?.()
     tab.stopNav = null
     const transport = tab.transport
@@ -1429,6 +1550,7 @@ export class AttachedPageSession {
     if (tab === this.anchor) { this.markDisconnected('debugger'); return }
     // Another tab's debugger went away: the session attaches it again when it next uses that tab.
     if (this.inFlight?.tab === tab) this.fenceInFlight('cancelled')
+    this.dropViewer(tab)
     tab.stopNav?.()
     tab.stopNav = null
     tab.transport = null
@@ -1463,6 +1585,7 @@ export class AttachedPageSession {
     const ownNavigation = inFlight?.dispatched === true && NAVIGATING_ACTIONS.has(inFlight.actionType)
     if (inFlight && !ownNavigation) this.fenceInFlight('cancelled')
     tab.state.documentId = 'doc_' + randomUUID()
+    tab.viewer?.committed()
     this.refs.invalidateTab(tab.state.publicId)
     for (const [id, entry] of this.observations) if (entry.tabId === tab.state.publicId) this.observations.delete(id)
     this.touch()
