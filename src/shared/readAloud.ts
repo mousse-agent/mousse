@@ -518,6 +518,8 @@ export const PHONON_31M_EN: PhononTtsModel = {
   repo: 'onnx-community/phonon-31m-en-ONNX',
   revision: '4f0cda7c60dddb4862d0e68ff9ff60c32ffdc9f4',
   runtime: 'phonon',
+  // One copy voices about 9x real time on four threads; a second worker would double the memory and split the threads.
+  maxWorkers: 1,
   config: 'config.json',
   tokenizer: 'tokenizer.json',
   flowLm: 'onnx/flow_lm.onnx',

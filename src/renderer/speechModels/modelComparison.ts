@@ -170,8 +170,8 @@ export const voicesMetric: ModelMetric<VoicedModel> = {
 }
 
 /**
- * Read aloud columns: the recommended model, then Phonon 31M, which has the most voices, then
- * the rules that fill the last column.
+ * Read aloud columns: the recommended model, Phonon 31M, which has the most voices, and the
+ * smallest download. Most languages fills a column a missing model leaves open.
  */
 export function readAloudComparison(recommendedId: string): ModelComparison<VoicedModel> {
   return {
@@ -179,8 +179,8 @@ export function readAloudComparison(recommendedId: string): ModelComparison<Voic
     picks: [
       { tag: 'Recommended', choose: pickId(recommendedId) },
       { tag: 'Most voices', choose: pickId('phonon-31m-en' satisfies LocalTtsModelId) },
-      { tag: 'Most languages', choose: pickBest(languagesMetric) },
-      { tag: 'Smallest download', choose: smallestDownload }
+      { tag: 'Smallest download', choose: smallestDownload },
+      { tag: 'Most languages', choose: pickBest(languagesMetric) }
     ]
   }
 }

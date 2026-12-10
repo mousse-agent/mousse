@@ -765,8 +765,14 @@ describe('local read aloud with more than one model', () => {
     await finishRead(startRead(SHORT, new AbortController(), 'phonon-31m-en'))
     const [worker] = workers()
     expect(worker.url.pathname).toMatch(/phononWorker\.ts$/)
-    expect(worker.posted[0]).toEqual({ type: 'init', modelId: 'phonon-31m-en', threads: 2 })
+    expect(worker.posted[0]).toEqual({ type: 'init', modelId: 'phonon-31m-en', threads: 4 })
     expect(worker.speakRequests()[0]).toMatchObject({ voice: 'default' })
+  })
+
+  it('runs Phonon on one worker even for a long message, since one copy keeps up', async () => {
+    expect(splitSpeechSegments(LONG)).toHaveLength(2)
+    await finishRead(startRead(LONG, new AbortController(), 'phonon-31m-en'))
+    expect(engines).toHaveLength(1)
   })
 
   it('asks for the default voice of the chosen model', async () => {
