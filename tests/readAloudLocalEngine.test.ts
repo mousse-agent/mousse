@@ -819,6 +819,21 @@ describe('what local read aloud hands the voice', () => {
     expect(workers()[1].speakRequests().map((request) => request.text)).toEqual(['IDK, the PR is fine.'])
   })
 
+  it('drops other scripts and emoji for the English espeak voices and keeps them for Supertonic', async () => {
+    await finishRead(startRead('తెలుగు. Read नमस्ते 😀 now.', new AbortController(), 'kitten-tts-micro'))
+    expect(workers()[0].speakRequests().map((request) => request.text)).toEqual(['Read now.'])
+
+    await finishRead(startRead('Read नमस्ते now.', new AbortController(), 'supertonic-3'))
+    expect(workers()[1].speakRequests().map((request) => request.text)).toEqual(['Read नमस्ते now.'])
+  })
+
+  it('voices nothing for text with nothing an English espeak voice can say', async () => {
+    const read = startRead('తెలుగు 你好 😀.', new AbortController(), 'kitten-tts-micro')
+    await answerAll()
+    await read.done
+    expect(workers().flatMap((worker) => worker.speakRequests())).toEqual([])
+  })
+
   it('tells the voice where a sentence was cut and joins its parts with a comma pause, not a sentence pause', async () => {
     const read = startRead('When the model is ready, the first part plays at once. Then the next sentence is read.', new AbortController(), 'kitten-tts-micro')
     await answerAll()

@@ -189,3 +189,10 @@ describe('Kitten TTS manifests', () => {
     expect(model.voices.some((voice) => voice.id === model.defaultVoice)).toBe(true)
   })
 })
+
+describe('Kitten phonemes for text in other scripts', () => {
+  it('drops other scripts and emoji instead of reading their Unicode names', async () => {
+    expect(await phonemizeKeepingPunctuation('Read नमस्ते, 你好 😀 now.')).toBe(await phonemizeKeepingPunctuation('Read, now.'))
+    expect(await phonemizeKeepingPunctuation('తెలుగు')).toBe('')
+  })
+})

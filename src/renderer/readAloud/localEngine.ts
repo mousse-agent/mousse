@@ -1,3 +1,4 @@
+import { espeakSafeText, hasSpokenContent } from '../../shared/espeakText'
 import { findLocalTtsModel, type LocalTtsModel, type LocalTtsModelId } from '../../shared/readAloud'
 import type { LocalTtsWorkerEvent, LocalTtsWorkerRequest } from './localTtsWorker'
 import { MAX_START_DELAY_SECONDS, gapAfter, startDelaySeconds, trimSilence, type SegmentTiming } from './localPlayback'
@@ -194,13 +195,22 @@ export function disposeLocalEngine(reason = 'The voice model was unloaded while 
  * languages, and for Supertonic, which speaks many languages, only when the text looks English.
  */
 function segmentsFor(model: LocalTtsModel, text: string): SpeechSegment[] {
-  return splitSpeechSegments(spokenText(model, text))
+  return voiced(model, splitSpeechSegments(spokenText(model, text)))
+}
+
+const usesEspeak = (model: LocalTtsModel): boolean => model.runtime === 'kokoro' || model.runtime === 'kitten'
+
+/** Drops segments an English espeak voice has nothing to say in, such as one of only punctuation. */
+function voiced(model: LocalTtsModel, segments: SpeechSegment[]): SpeechSegment[] {
+  return usesEspeak(model) ? segments.filter((segment) => hasSpokenContent(segment.text)) : segments
 }
 
 function spokenText(model: LocalTtsModel, text: string): string {
   if (model.runtime === 'pocket' && model.language !== 'en') return text
   if (model.runtime === 'supertonic') return spokenShortFormsIfEnglish(text)
-  return spokenShortForms(text, { espeak: model.runtime === 'kokoro' || model.runtime === 'kitten' })
+  if (!usesEspeak(model)) return spokenShortForms(text, { espeak: false })
+  // The English espeak voices would read other scripts and emoji as Unicode names and codes.
+  return espeakSafeText(spokenShortForms(text, { espeak: true }))
 }
 
 /** A request to voice `segment`. */
@@ -597,7 +607,7 @@ export async function speakWithLocalStream(
         try {
           for await (const piece of pieces) {
             if (signal.aborted || failure) return
-            const added = segment({ text: spokenText(model, piece.text), continues: piece.continues })
+            const added = voiced(model, segment({ text: spokenText(model, piece.text), continues: piece.continues }))
             if (added.length === 0) continue
             if (workers.length === 0) startWorkers()
             segments.push(...added)

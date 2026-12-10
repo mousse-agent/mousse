@@ -1,4 +1,5 @@
 import type * as Ort from 'onnxruntime-web'
+import { espeakSafeText, hasSpokenContent } from '../../shared/espeakText'
 import { phonemizeKeepingPunctuation, type PhonemizeText } from './espeakPhonemes'
 import { CLIP_GAP_SECONDS, trimSilence } from './localPlayback'
 import { parseNpz, type NpyArray } from './npz'
@@ -175,6 +176,8 @@ export async function createKittenSynthesizer(
       const gap = new Float32Array(Math.round(CLIP_GAP_SECONDS * KITTEN_SAMPLE_RATE))
       const parts: Float32Array[] = []
       for (const chunk of kittenChunks(spokenEnglish(text))) {
+        // A chunk of only other scripts or emoji has nothing left to say.
+        if (!hasSpokenContent(espeakSafeText(chunk))) continue
         if (parts.length > 0) parts.push(gap)
         parts.push(trimSilence(await synthesizeChunk(chunk, voiceKey, speed), KITTEN_SAMPLE_RATE))
       }

@@ -1,4 +1,5 @@
 import { phonemize } from 'phonemizer'
+import { espeakSafeText } from '../../shared/espeakText'
 
 /**
  * Text to espeak-ng phonemes for the models that were trained on them. `phonemizer` drops
@@ -13,6 +14,8 @@ export type PhonemizeText = (text: string, language: string) => Promise<string[]
 
 /** Phonemes for `text` in the espeak voice `language` (`en-us`), with its punctuation kept. */
 export async function phonemizeKeepingPunctuation(text: string, language = 'en-us', speak: PhonemizeText = phonemize): Promise<string> {
+  // Other scripts and emoji would be read out as Unicode names and codes.
+  text = espeakSafeText(text)
   const parts: Array<{ punctuation: boolean; text: string }> = []
   let from = 0
   for (const match of text.matchAll(PUNCTUATION_RUN)) {
