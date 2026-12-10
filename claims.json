@@ -45,6 +45,20 @@
       "expiresAt": "2026-12-10T07:08:14.032Z"
     },
     {
+      "task": "feat-attached-browser-active-tab",
+      "session": "animatrix-k-d8640d",
+      "machine": "animatrix-k",
+      "branch": "feat-attached-browser-active-tab",
+      "paths": [
+        "src/renderer/components/BrowserPanel.tsx",
+        "src/main/browser/AttachedBrowserHost.ts",
+        "src/mms/browser/MmsBrowserService.ts",
+        "src/main/browser/automation/session.ts"
+      ],
+      "claimedAt": "2026-12-10T12:34:33.931Z",
+      "expiresAt": "2026-12-10T14:34:33.931Z"
+    },
+    {
       "task": "needs-me-open-questions",
       "session": "animatrix-k-1a7316",
       "machine": "animatrix-k",
@@ -68,32 +82,6 @@
       ],
       "claimedAt": "2026-12-10T00:08:15.907Z",
       "expiresAt": "2026-12-10T02:08:15.907Z"
-    },
-    {
-      "task": "phone-reads-side-card-actions",
-      "session": "animatrix-k-cded01",
-      "machine": "animatrix-k",
-      "branch": "phone-reads-side-card-actions",
-      "paths": [
-        "src/shared/quickActions.ts",
-        "src/renderer/stores/quickActionsStore.ts",
-        "src/renderer/components/sideCard/ActionsSection.tsx",
-        "src/mms/data/ProjectManager.ts",
-        "src/mms/protocol/handlers.ts"
-      ],
-      "claimedAt": "2026-12-09T08:45:47.988Z",
-      "expiresAt": "2026-12-09T10:45:47.988Z"
-    },
-    {
-      "task": "phone-speech-download-cancel",
-      "session": "animatrix-k-7497df",
-      "machine": "animatrix-k",
-      "branch": "phone-speech-download-cancel",
-      "paths": [
-        "src/renderer/speechRelay/phoneSpeechJobs.ts"
-      ],
-      "claimedAt": "2026-12-09T10:33:10.238Z",
-      "expiresAt": "2026-12-09T12:33:10.238Z"
     },
     {
       "task": "wallpaper-store-full-drops-new-unused",
