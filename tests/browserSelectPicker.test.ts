@@ -6,7 +6,8 @@
  *
  * Inputs listed: a press on a dropdown (options in groups, a disabled one, a hidden one, the chosen one); a pick;
  * a pick of what is chosen already (no events); a pick whose label no longer matches (refused, nothing changes);
- * a pick with no list open; Space on a focused dropdown; a press on a list box (`multiple`), on a disabled
+ * a pick with no list open; Tab, Enter and the arrows after a pick or a press (Chromium's own list, never drawn,
+ * must not take them); a page that keeps Chromium's list from opening (it hears no Escape); Space on a focused dropdown; a press on a list box (`multiple`), on a disabled
  * dropdown, on a text field and with Shift held (no list); a dropdown in a frame of the same site (its box is
  * where the picture shows it).
  */
@@ -36,9 +37,13 @@ const PAGE = `<!doctype html><body style="margin:0;font:14px sans-serif">
 <select id="off" disabled style="position:absolute;left:20px;top:160px;width:200px;height:30px"><option>Off</option></select>
 <input id="text" style="position:absolute;left:20px;top:210px;width:200px;height:30px">
 <iframe src="/frame" style="position:absolute;left:300px;top:100px;width:300px;height:150px;border:5px solid #000;padding:7px"></iframe>
+<select id="own" style="position:absolute;left:20px;top:260px;width:200px;height:30px"><option>Mine</option><option>Yours</option></select>
 <div id="heard" style="position:absolute;left:20px;top:300px">heard:</div>
 <script>
   for (const type of ['input', 'change']) fruit.addEventListener(type, (event) => { heard.textContent += ' ' + type + (event.isTrusted ? '' : '(script)') + '=' + fruit.value })
+  // A page that draws its own list keeps Chromium's from opening, and focuses the dropdown itself.
+  own.addEventListener('mousedown', (event) => { event.preventDefault(); own.focus() })
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') heard.textContent += ' escape' }, true)
 </script></body>`
 
 let server: Server
@@ -126,6 +131,35 @@ describe.skipIf(!chrome.ok)('a page\'s dropdown in a browser without a window', 
       await browser.click(60, 35)
       expect(await browser.send({ kind: 'pick', index: 2, label: 'Banana' })).toMatchObject({ applied: false, code: 'page_changed' })
       expect((await browser.page()).heard).toBe('heard: input(script)=lemon change(script)=lemon')
+    } finally {
+      await browser.close()
+    }
+  }, 60_000)
+
+  it('after a pick or a press, the keys are the page\'s: Tab, Enter and the arrows never reach a list nobody sees, and the page hears no Escape', async () => {
+    const browser = await heldPage()
+    const keyPress = async (key: string, code: string, keyCode: number) => {
+      expect((await browser.send({ kind: 'keys', type: 'down', key, code, keyCode, modifiers: 0, ...(key === 'Enter' ? { text: '\r' } : {}) })).applied).toBe(true)
+      await browser.send({ kind: 'keys', type: 'up', key, code, keyCode, modifiers: 0 })
+    }
+    try {
+      // Picked, then Enter and Tab: the choice stays (Chromium's own list, left open, would choose what it had lit).
+      await browser.click(60, 35)
+      expect(await browser.send({ kind: 'pick', index: 3, label: 'Lemon tart' })).toEqual({ applied: true })
+      await keyPress('Enter', 'Enter', 13)
+      await browser.click(60, 35)
+      expect(await browser.send({ kind: 'pick', index: 1, label: 'Apple' })).toEqual({ applied: true })
+      await keyPress('Tab', 'Tab', 9)
+      expect((await browser.page()).heard).toBe('heard: input(script)=lemon change(script)=lemon input(script)=apple change(script)=apple')
+      // Opened and left without a choice: an arrow on the focused dropdown changes it at once, as on a closed one
+      // (past the disabled Banana).
+      await browser.click(60, 35)
+      await keyPress('ArrowDown', 'ArrowDown', 40)
+      expect((await browser.page()).heard).toBe('heard: input(script)=lemon change(script)=lemon input(script)=apple change(script)=apple input=lemon change=lemon')
+      // A page that keeps Chromium's list from opening still gets the drawn list, and hears no Escape it did not get.
+      const own = await browser.click(60, 275)
+      expect(own.applied && own.picker?.options.map((option) => option.label)).toEqual(['Mine', 'Yours'])
+      expect((await browser.page()).heard).not.toContain('escape')
     } finally {
       await browser.close()
     }

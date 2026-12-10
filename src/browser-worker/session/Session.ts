@@ -2007,15 +2007,16 @@ export class ManagedSession {
       forgetSelect(cdp, tab.cdpSessionId, last)
     }
     if (this.tabDialogs.has(tab.cdpSessionId)) return undefined
+    const world = this.hitWorld(tab, signal, 2_000)
     try {
-      const frameId = tab.frameId || (await cdp.send<{ frameTree?: { frame?: { id?: string } } }>('Page.getFrameTree', {}, { sessionId: tab.cdpSessionId, signal, timeoutMs: 2_000 })).frameTree?.frame?.id
-      if (!frameId) return undefined
-      const opened = await this.untilDialog(tab, readOpenedSelect(cdp, tab.cdpSessionId, frameId, opener, signal))
+      const opened = await this.untilDialog(tab, readOpenedSelect(cdp, tab.cdpSessionId, await world.contextId, opener, signal))
       if (!opened) return undefined
       this.tabSelects.set(tab.cdpSessionId, opened.objectId)
       return opened.picker
-    } catch {
-      // The page did not answer, or moved on: the press went to it all the same, and opens no list.
+    } catch (error) {
+      // The page did not answer, or moved on: the press went to it all the same, and opens no list. A world
+      // Chromium says is gone is made again next time.
+      if ((error as { cdpCode?: unknown } | null)?.cdpCode !== undefined && this.hitWorlds.get(tab.cdpSessionId) === world) this.hitWorlds.delete(tab.cdpSessionId)
       return undefined
     }
   }
@@ -2115,18 +2116,23 @@ export class ManagedSession {
     return { world: read.world, width: Number(read.width), height: Number(read.height), cols: HIT_COLS, rows: HIT_ROWS, samples: read.samples.map((value) => Number(value) || 0) }
   }
 
+  /** The tab's own isolated world for its current page: made once a page, and again once it went. */
+  private hitWorld(tab: TabState, signal?: AbortSignal, timeoutMs = 5_000): { page: string; contextId: Promise<number> } {
+    const known = this.hitWorlds.get(tab.cdpSessionId)
+    if (known && known.page === tab.page) return known
+    const contextId = this.requireChrome().cdp.send<{ executionContextId: number }>('Page.createIsolatedWorld', { frameId: tab.frameId || tab.targetId, worldName: 'mousse-hits', grantUniveralAccess: false }, { sessionId: tab.cdpSessionId, signal, timeoutMs })
+      .then((made) => made.executionContextId)
+    const world = { page: tab.page, contextId }
+    this.hitWorlds.set(tab.cdpSessionId, world)
+    contextId.catch(() => { if (this.hitWorlds.get(tab.cdpSessionId) === world) this.hitWorlds.delete(tab.cdpSessionId) })
+    return world
+  }
+
   /** Runs `expression` in the tab's own isolated world for its current page (made once a page, and again if it went). */
   private async inHitWorld(tab: TabState, expression: string, signal?: AbortSignal, timeoutMs = 5_000): Promise<unknown> {
     const cdp = this.requireChrome().cdp
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      let world = this.hitWorlds.get(tab.cdpSessionId)
-      if (!world || world.page !== tab.page) {
-        const contextId = cdp.send<{ executionContextId: number }>('Page.createIsolatedWorld', { frameId: tab.frameId || tab.targetId, worldName: 'mousse-hits', grantUniveralAccess: false }, { sessionId: tab.cdpSessionId, signal, timeoutMs })
-          .then((made) => made.executionContextId)
-        world = { page: tab.page, contextId }
-        this.hitWorlds.set(tab.cdpSessionId, world)
-        contextId.catch(() => { if (this.hitWorlds.get(tab.cdpSessionId) === world) this.hitWorlds.delete(tab.cdpSessionId) })
-      }
+      const world = this.hitWorld(tab, signal, timeoutMs)
       try {
         const read = await cdp.send<{ result?: { value?: unknown }; exceptionDetails?: unknown }>('Runtime.evaluate', { contextId: await world.contextId, expression, returnByValue: true }, { sessionId: tab.cdpSessionId, signal, timeoutMs })
         if (read.exceptionDetails) throw new Error('the reading failed')

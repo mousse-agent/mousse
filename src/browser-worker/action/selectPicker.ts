@@ -123,15 +123,19 @@ export interface OpenedSelect {
 }
 
 /**
- * The dropdown a press at `point` (or a key on the focused element) opened in frame `frameId`'s document,
- * read after the input went to the page. Undefined when it was not one, or the page did not answer in time.
+ * The dropdown a press at `point` (or a key on the focused element) opened, read after the input went to the
+ * page, in the tab's isolated world `contextId`. Undefined when it was not one, or the page did not answer in time.
+ *
+ * Chromium's own list opened too: never drawn, but open, it takes the keyboard (a Tab or Enter after the
+ * person's pick would choose what it still has lit). It is closed here with Escape, which it takes for itself
+ * (the page hears no key), and only while it is open (the dropdown says it is expanded): a page that kept it
+ * from opening never hears an Escape it did not get.
  */
-export async function readOpenedSelect(cdp: CdpTransport, cdpSessionId: string, frameId: string, opener: { point: { x: number; y: number } } | { focused: true }, signal?: AbortSignal): Promise<OpenedSelect | undefined> {
+export async function readOpenedSelect(cdp: CdpTransport, cdpSessionId: string, contextId: number, opener: { point: { x: number; y: number } } | { focused: true }, signal?: AbortSignal): Promise<OpenedSelect | undefined> {
   const options = { sessionId: cdpSessionId, signal, timeoutMs: READ_MS }
-  const world = await cdp.send<{ executionContextId: number }>('Page.createIsolatedWorld', { frameId, worldName: 'mousse-select', grantUniveralAccess: false }, options)
   const at = 'point' in opener ? `${Number(opener.point.x)}, ${Number(opener.point.y)}` : 'null, null'
   const found = await cdp.send<{ result?: { objectId?: string; subtype?: string } }>('Runtime.evaluate', {
-    contextId: world.executionContextId,
+    contextId,
     expression: `${FIND}(${at})`,
     returnByValue: false
   }, options)
@@ -148,7 +152,24 @@ export async function readOpenedSelect(cdp: CdpTransport, cdpSessionId: string, 
     void cdp.send('Runtime.releaseObject', { objectId }, options).catch(() => undefined)
     return undefined
   }
+  await closeOwnList(cdp, cdpSessionId, objectId, signal)
   return { objectId, picker }
+}
+
+/** Whether Chromium's own list of the dropdown is open, as its accessibility node says. */
+async function ownListOpen(cdp: CdpTransport, cdpSessionId: string, objectId: string, signal?: AbortSignal): Promise<boolean> {
+  const options = { sessionId: cdpSessionId, signal, timeoutMs: READ_MS }
+  const { node } = await cdp.send<{ node?: { backendNodeId?: number } }>('DOM.describeNode', { objectId }, options)
+  if (!node?.backendNodeId) return false
+  const { nodes } = await cdp.send<{ nodes?: Array<{ properties?: Array<{ name?: string; value?: { value?: unknown } }> }> }>('Accessibility.getPartialAXTree', { backendNodeId: node.backendNodeId, fetchRelatives: false }, options)
+  return nodes?.[0]?.properties?.some((property) => property.name === 'expanded' && property.value?.value === true) === true
+}
+
+/** Closes Chromium's own (never drawn) list of a dropdown, when it is open: its Escape goes to the list alone. */
+async function closeOwnList(cdp: CdpTransport, cdpSessionId: string, objectId: string, signal?: AbortSignal): Promise<void> {
+  if (!await ownListOpen(cdp, cdpSessionId, objectId, signal).catch(() => false)) return
+  // A key going down alone: the list closes on it, and nothing is left to go up on the page.
+  await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, { sessionId: cdpSessionId, signal, timeoutMs: READ_MS })
 }
 
 /** Chooses option `index` (shown as `label`) in a dropdown read before; false when it is no longer that one. */

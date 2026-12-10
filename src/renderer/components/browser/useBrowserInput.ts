@@ -105,6 +105,8 @@ export function useBrowserInput(options: {
   const touches = useRef(new Map<number, { x: number; y: number; startX: number; startY: number; at: number }>())
   const touchGesture = useRef<{ moved: boolean; long: boolean; timer?: ReturnType<typeof setTimeout> }>({ moved: false, long: false })
   const mac = viewerPlatform() === 'mac'
+  /** The last press or key that may open a page's dropdown: only its answer opens the list. */
+  const lastOpener = useRef(0)
 
   const send = (input: WatchedBrowserInput): { seq: number; done: Promise<WatchedBrowserAck> } =>
     optionsRef.current.send(input, viewRef.current.frame?.id)
@@ -136,14 +138,16 @@ export function useBrowserInput(options: {
    * A press or key that may open a page's dropdown: its answer brings the list to draw. One while the list is shown
    * closes it instead.
    */
-  const opens = (sent: { done: Promise<WatchedBrowserAck> }) => {
+  const opens = (sent: { seq: number; done: Promise<WatchedBrowserAck> }) => {
     const dropdown = optionsRef.current.dropdown
     if (!dropdown) return
+    lastOpener.current = sent.seq
     if (dropdown.shown()) {
       dropdown.close()
       return
     }
-    void sent.done.then((ack) => { if (ack.status === 'applied' && ack.picker) optionsRef.current.dropdown?.open(ack.picker) })
+    // A later press or key came first: the list of this one is not where the person is now.
+    void sent.done.then((ack) => { if (ack.status === 'applied' && ack.picker && lastOpener.current === sent.seq) optionsRef.current.dropdown?.open(ack.picker) })
   }
 
   /** A small mark where the person pressed, that settles when the host answers. */
