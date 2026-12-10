@@ -13,6 +13,20 @@
       "expiresAt": "2026-12-10T02:08:15.907Z"
     },
     {
+      "task": "read-aloud-phonon",
+      "session": "animatrix-k-2ad7b3",
+      "machine": "animatrix-k",
+      "branch": "read-aloud-phonon",
+      "paths": [
+        "src/shared/readAloud.ts",
+        "src/renderer/readAloud/phonon",
+        "src/renderer/readAloud/localEngine.ts",
+        "src/renderer/speechModels/modelComparison.ts"
+      ],
+      "claimedAt": "2026-12-10T18:51:55.844Z",
+      "expiresAt": "2026-12-10T20:51:55.844Z"
+    },
+    {
       "task": "read-aloud-worker-threads",
       "session": "animatrix-k-57dd4c",
       "machine": "animatrix-k",
