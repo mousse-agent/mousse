@@ -501,6 +501,55 @@ describe('what a page ran into', () => {
   })
 })
 
+describe('a bot of this computer, in its in-app tabs', () => {
+  const PROFILE = '22222222-2222-4222-8222-222222222222'
+  const HOME = '33333333-3333-4333-8333-333333333333'
+  afterEach(() => {
+    delete (window.mousse as { inAppBrowser?: unknown }).inAppBrowser
+    useAppStore.setState({ botBrowserPanel: null, browserTabs: [], browserActiveTabByThread: {} })
+  })
+  const openNative = async (over: Partial<typeof noobesh> = {}) => {
+    ;(window.mousse as { inAppBrowser?: unknown }).inAppBrowser = {}
+    useAppStore.setState({ profileId: PROFILE, browserTabs: [], browserActiveTabByThread: {}, botBrowserPanel: null })
+    fake.bots = [{ ...noobesh, homeThreadId: HOME, chat: { activationId: 'act1' }, ...over }]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot(noobesh.id))
+    await act(async () => {})
+  }
+
+  it('Expand shows its own tabs in the Browser panel, not pictures; with none yet, a new tab in its partition', async () => {
+    await openNative()
+    await click(button('Expand Noobesh\'s browser'))
+    expect(host.querySelector('.watched-browser-pane')).toBeNull()
+    expect(useAppStore.getState().botBrowserPanel).toEqual({ botId: 'noobesh', homeThreadId: HOME })
+    expect(useAppStore.getState().browserTabs).toEqual([expect.objectContaining({ ownerThreadId: HOME, bot: true })])
+    // The preview gives way to the panel, as it does to the split view.
+    expect(host.querySelector('.browser-preview:not([hidden]) [role=img]')).toBeNull()
+    // Leaving its chat hands the panel back to the threads; the tab keeps its page.
+    await act(async () => root.render(createElement('div')))
+    expect(useAppStore.getState().botBrowserPanel).toBeNull()
+    expect(useAppStore.getState().browserTabs).toHaveLength(1)
+  })
+
+  it('its side panel\'s Browser opens the same panel and says so', async () => {
+    await openNative()
+    await act(async () => useBotBrowserStore.getState().openPane('noobesh'))
+    await settle()
+    expect(host.querySelector('.watched-browser-pane')).toBeNull()
+    expect(host.querySelector('.bot-side')?.textContent).toContain('Noobesh\'s browser is open in the panel beside this chat.')
+    expect(useAppStore.getState().botBrowserPanel?.homeThreadId).toBe(HOME)
+  })
+
+  it('while it works in its browser without a window, that browser is still watched as pictures', async () => {
+    browser = { ...browser, background: 'Noobesh works in a browser without a window.' }
+    await openNative()
+    await click(button('Expand Noobesh\'s browser'))
+    expect(host.querySelector('.watched-browser-pane')).not.toBeNull()
+    expect(useAppStore.getState().botBrowserPanel).toBeNull()
+  })
+})
+
 describe('the split view', () => {
   it('Expand opens the bot\'s browser beside its chat with no switch: one line says who uses it, a click on the page takes it and lands, Give back (only while held) and closing the view give it back, and a wheel turn takes it too', async () => {
     fake.chats.noobesh = [message(1, { text: 'Here it is.', activationId: 'act1' })]

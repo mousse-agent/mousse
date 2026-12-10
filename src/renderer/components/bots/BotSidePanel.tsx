@@ -21,6 +21,7 @@ import { PanelPicker, PanelPickerRow } from '../OpenSurfaceMenu'
 import { BotAboutPanel } from './BotAboutPanel'
 import { BotBrowserPane } from './BotBrowser'
 import { botSetupBlock } from './botSetup'
+import { botHasNativeBrowser, openBotBrowserPanel } from '../../lib/botNativeBrowser'
 import { ThreadBrowserPane } from '../browser/ThreadBrowserView'
 import { BotFilePane, fileActions, useBotFiles } from './BotFiles'
 import type { WatchedBrowserFullScreen } from '../browser/WatchedBrowserPane'
@@ -450,8 +451,11 @@ function BrowserView({ bot, view, fullScreen, tabs, shown, threadView }: {
   // A bot of another computer opens its browser from here only with Full bot access there, while it is reached.
   const blocked = botSetupBlock(bot)
   const thread = shown === null ? undefined : tabs.find((tab) => tab.threadId === shown)
+  const profileId = useAppStore((state) => state.profileId)
+  const native = !thread && botHasNativeBrowser(bot, view, profileId)
   let pane: ReactNode
-  if (thread && threadView) pane = <ThreadBrowserPane threadId={thread.threadId} view={threadView} label={`${thread.title}: the agent's browser`} fullScreen={fullScreen} />
+  if (native) pane = <NativeBotBrowserNote bot={bot} />
+  else if (thread && threadView) pane = <ThreadBrowserPane threadId={thread.threadId} view={threadView} label={`${thread.title}: the agent's browser`} fullScreen={fullScreen} />
   else if (view) pane = <BotBrowserPane bot={bot} view={view} fullScreen={fullScreen} />
   else pane = <div className="bot-side-empty">
     <Globe size={20} strokeWidth={1.6} aria-hidden />
@@ -463,6 +467,20 @@ function BrowserView({ bot, view, fullScreen, tabs, shown, threadView }: {
     {!bot.lives && (bot.threads ?? []).map((item) => <ThreadBrowserProbe key={item.threadId} threadId={item.threadId} />)}
     {pane}
   </>
+}
+
+/**
+ * A bot of this computer browses in in-app tabs, which the Browser panel beside the chat shows (the pages themselves:
+ * typing, menus, file pickers, passkeys). Showing this view opens that panel; the note stays to open it again.
+ */
+function NativeBotBrowserNote({ bot }: { bot: BotSummary }) {
+  const shownThere = useAppStore((state) => state.botBrowserPanel?.botId === bot.id)
+  useEffect(() => { openBotBrowserPanel(bot) }, [bot.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  return <div className="bot-side-empty">
+    <Globe size={20} strokeWidth={1.6} aria-hidden />
+    <p>{shownThere ? `${bot.name}'s browser is open in the panel beside this chat.` : `${bot.name}'s browser opens in the panel beside this chat.`}</p>
+    {!shownThere && <button type="button" className="settings-btn" onClick={() => openBotBrowserPanel(bot)}>Show browser</button>}
+  </div>
 }
 
 /**
@@ -519,7 +537,8 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   }, [tabIds, bot.threads])
   const shownThread = shownBrowserTab(chosen, tabs, Boolean(browser))
   const blocked = botSetupBlock(bot)
-  const pages = botBrowserPages(browser, blocked)
+  // A bot of this computer: its pages are tabs of the Browser panel, not of this strip.
+  const pages = botHasNativeBrowser(bot, browser, profileId) ? [] : botBrowserPages(browser, blocked)
   const shownPage = pages.find((page) => page.id === browser?.tabId)?.id ?? pages[0]?.id
   const threadView = useThreadBrowserStore((s) => (shownThread ? s.views[shownThread] : undefined))
 
@@ -589,7 +608,11 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
     state.pick(entry)
     if (!hadBrowser || blocked) return
     setChosen(OWN_BROWSER)
-    if (pages.length) void browsers().tab(bot.id, { op: 'new' })
+    if (botHasNativeBrowser(bot, browser, profileId)) {
+      useAppStore.getState().addBrowserTab(bot.homeThreadId!, { bot: true })
+      openBotBrowserPanel(bot)
+    }
+    else if (pages.length) void browsers().tab(bot.id, { op: 'new' })
     else void browsers().open(bot.id, undefined)
   }
   /** The strip's tabs: each panel tab, the Browser one as each page of the bot's browser and each started thread's browser. */

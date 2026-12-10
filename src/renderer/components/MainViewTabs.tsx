@@ -14,7 +14,9 @@ import { useOpenSubagent } from '../stores/sideThreadStore'
 import { closeSubagentSideTab } from '../lib/sideThreadActions'
 import { documentTabsForThread, shownDocumentTab, useAppStore } from '../stores/appStore'
 import { confirmNavigation } from '../services/navigationGuards'
-import { surfaceTabItems, tabDevices, type SurfaceTabItem } from '../lib/surfaces'
+import { browserTabLabel, surfaceTabItems, tabDevices, type SurfaceTabItem } from '../lib/surfaces'
+import { botBrowserTabs, closeBotBrowserPanel, type BotBrowserScope } from '../lib/botNativeBrowser'
+import { useBotsStore } from '../stores/botsStore'
 import { closeAttachedTerminal, terminalRoute } from '../lib/localTabs'
 import { focusInitialMenuItem, useMenuKeyboard } from '../hooks/useMenuKeyboard'
 import { terminalLocations } from '../lib/folderLabel'
@@ -38,7 +40,63 @@ const TAB_ICONS = {
   extensionPanel: Puzzle
 } as const
 
-export function MainViewTabs() {
+/** The panel's tab strip: the active thread's surfaces, or a bot's own browser tabs while that is shown (`botBrowser`). */
+export function MainViewTabs({ botBrowser = null }: { botBrowser?: BotBrowserScope | null }) {
+  return botBrowser ? <BotBrowserTabStrip scope={botBrowser} /> : <ThreadViewTabs />
+}
+
+/** A bot's own browser: one tab per page of its home thread, + for another in its partition, and a close for the panel. */
+function BotBrowserTabStrip({ scope }: { scope: BotBrowserScope }) {
+  const tabs = useAppStore((state) => state.browserTabs)
+  const activeId = useAppStore((state) => state.browserActiveTabByThread[scope.homeThreadId])
+  const botName = useBotsStore((state) => state.bots.find((bot) => bot.id === scope.botId)?.name) ?? 'The bot'
+  const pages = botBrowserTabs(tabs, scope.homeThreadId)
+  const shownId = pages.find((tab) => tab.id === activeId)?.id ?? pages[0]?.id
+  const close = (id: string) => {
+    const store = useAppStore.getState()
+    store.closeBrowserTab(id)
+    if (botBrowserTabs(useAppStore.getState().browserTabs, scope.homeThreadId).length === 0) closeBotBrowserPanel(scope.botId)
+  }
+  return (
+    <div className="header">
+    <nav className="main-view-tabs" aria-label={`${botName}'s browser tabs`}>
+      {pages.map((tab, index) => {
+        const label = browserTabLabel(tab, index, pages.length)
+        const selected = tab.id === shownId
+        return (
+          <div key={tab.id} className={`main-view-tab is-browser${selected ? ' active' : ''}`}
+            onMouseDown={(event) => { if (event.button === 1) event.preventDefault() }}
+            onAuxClick={(event) => { if (event.button === 1) close(tab.id) }}>
+            <button type="button" className="main-view-tab-select" aria-current={selected ? 'page' : undefined}
+              title={tab.url && tab.url !== 'about:blank' ? `${label}\n${tab.url}` : label}
+              onClick={() => useAppStore.getState().setActiveBrowserTab(scope.homeThreadId, tab.id)}>
+              <Globe size={14} strokeWidth={2} className="main-view-tab-icon" />
+              <span className="main-view-tab-label">{label}</span>
+            </button>
+            <button type="button" className="main-view-tab-close" aria-label={`Close ${label}`} onClick={() => close(tab.id)}>
+              <X size={12} strokeWidth={2} />
+            </button>
+          </div>
+        )
+      })}
+      <div className="main-view-tab-add-wrap">
+        <button type="button" className="main-view-tab-add" aria-label={`New tab in ${botName}'s browser`} title="New tab"
+          onClick={() => { useAppStore.getState().addBrowserTab(scope.homeThreadId, { bot: true }) }}>
+          <Plus size={14} strokeWidth={2} />
+        </button>
+      </div>
+      <div className="main-view-tab-add-wrap">
+        <button type="button" className="main-view-tab-add" aria-label={`Close ${botName}'s browser`} title="Close the browser panel (its pages stay open)"
+          onClick={() => closeBotBrowserPanel(scope.botId)}>
+          <X size={14} strokeWidth={2} />
+        </button>
+      </div>
+    </nav>
+    </div>
+  )
+}
+
+function ThreadViewTabs() {
   const mainView = useAppStore((state) => state.mainView)
   const profileId = useAppStore((state) => state.profileId)
   const activeThreadId = useAppStore((state) => state.activeThreadId)

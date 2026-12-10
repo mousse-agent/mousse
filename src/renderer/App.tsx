@@ -196,7 +196,10 @@ export default function App() {
 
   const mainAreaOpen = useAppStore((s) => s.mainAreaOpen)
   // The app panel stays laid out while it slides out (app.css: .main-area.is-closing).
-  const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent')
+  // A bot's own in-app browser, beside its chat (`botBrowserPanel`): the panel shows only that bot's tabs.
+  const botBrowserPanel = useAppStore((s) => s.botBrowserPanel)
+  const botBrowser = layoutMode === 'chats' && botThread === null ? botBrowserPanel : null
+  const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent') || botBrowser !== null
   const panelOpen = mainAreaOpen && panelAvailable
   const panelClosing = usePanelClosing(panelOpen) && panelAvailable
   const panelShown = panelOpen || panelClosing
@@ -814,8 +817,8 @@ export default function App() {
           // Beside it: the threads sidebar and its divider when open (the Runs list sits outside the workspace), and the 1px divider before it.
           style={mainAreaStyle(mainAreaWidth, (threadsSidebarOpen && !inboxThread ? threadsSidebarWidth + 1 : 0) + 1)}>
           {/* Before the binding the panel area only keeps its width, so the conversation does not move when it fills. */}
-          {profileReady && <MainViewTabs />}
-          {profileReady && <MainViewPanel open={panelShown} />}
+          {profileReady && <MainViewTabs botBrowser={botBrowser} />}
+          {profileReady && <MainViewPanel open={panelShown} botBrowser={botBrowser} />}
         </KeepMounted>
         </>}
         </div>
