@@ -8,7 +8,7 @@
  */
 
 /** Characters kept besides Latin letters, digits and whitespace. */
-const KEPT = /[\p{Script=Latin}\p{Nd}\s.,;:!?¡¿'"‘’“”«»()[\]{}\-–—…&%$£@#+=/*]/u
+const KEPT = /[\p{Script=Latin}0-9\s.,;:!?¡¿'"‘’“”«»()[\]{}\-–—…&%$£@#+=/*]/u
 /** Punctuation that ends or splits a phrase, for tidying. */
 const MARKS = '.,;:!?…'
 
@@ -26,10 +26,11 @@ export function espeakSafeText(text: string): string {
   return out
     .replace(/[^\S\n]+/g, ' ')
     .replace(/ *\n */g, '\n')
+    // Brackets and quotes left with nothing inside. A straight quote pair counts only when it
+    // stands alone, so `"foo" "bar"` keeps its quotes.
+    .replace(/\( *\)|\[ *\]|\{ *\}|« *»|“ *”|‘ *’|(?<![^\s([{])(["']) *\1(?![^\s.,;:!?…)\]}])/g, '')
     .replace(/ +(?=[.,;:!?…)\]}»”])/g, '')
     .replace(/([([{«“]) +/g, '$1')
-    // Brackets and quotes left with nothing inside.
-    .replace(/[([{«“"'‘] *[)\]}»”"'’]/g, '')
     .replace(new RegExp(`([${MARKS}])(?: ?[,;:])+`, 'g'), '$1')
     .replace(/^[ ,;:]+|(?<=\n)[ ,;:]+/g, '')
     // A sentence mark left alone ahead of text, as in `你好。Hello`.
@@ -38,7 +39,8 @@ export function espeakSafeText(text: string): string {
     .trim()
 }
 
-/** Whether `text` has anything to say: a letter or a digit. */
+/** Whether `text` has anything to say: a Latin letter or an ASCII digit. */
 export function hasSpokenContent(text: string): boolean {
-  return /[\p{L}\p{Nd}]/u.test(text)
+  // Only Latin letters and ASCII digits: espeak's English voice says nothing for other digits.
+  return /[\p{Script=Latin}0-9]/u.test(text)
 }

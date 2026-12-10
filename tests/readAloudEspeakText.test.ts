@@ -14,11 +14,16 @@ describe('espeakSafeText', () => {
     expect(espeakSafeText('你好。Hello、there')).toBe('Hello, there')
     expect(espeakSafeText('Привет Γειά مرحبا 안녕 สวัสดี ™ → 😀 ok')).toBe('ok')
     expect(espeakSafeText('(你好) and "😀" end')).toBe('and end')
+    expect(espeakSafeText('Hello (తెలుగు)!')).toBe('Hello!')
+    expect(espeakSafeText('"foo" "bar"')).toBe('"foo" "bar"')
+    expect(espeakSafeText("'foo' 'bar'")).toBe("'foo' 'bar'")
   })
 
   it('leaves nothing to say for text without Latin letters or digits', () => {
     expect(hasSpokenContent(espeakSafeText('తెలుగు.'))).toBe(false)
     expect(hasSpokenContent(espeakSafeText('😀🎉'))).toBe(false)
+    expect(espeakSafeText('౦౧౨౩ ٠١٢٣')).toBe('')
+    expect(hasSpokenContent('౦౧౨౩')).toBe(false)
     expect(hasSpokenContent(espeakSafeText('Hi 你好'))).toBe(true)
   })
 
