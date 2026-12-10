@@ -55,3 +55,19 @@ export function threadView(browser: MmsBrowserService, input: { profileId: strin
     chooseFiles: (viewId: string, holdId: string, paths: string[], connectionId = 'local') => views.chooseFiles(threadId, viewId, holdId, paths, connectionId)
   }
 }
+
+/**
+ * Whether the latest picture a view was sent shows `url` as the page there now: the view's address (`tab`, from the
+ * watch's answer or an update since) is `url`, and the picture names the same page, as the app checks before it lets a
+ * person act on it. Until then the picture may be of the page before (it shows while the new page paints), and input
+ * made on it is refused as made on another page.
+ */
+export function showsPage(url: string, answer: { tab?: { url: string; pageKey?: string } }, events: ThreadBrowserFrameEvent[]): boolean {
+  let tab = answer.tab
+  let frame: ThreadBrowserFrameEvent['frame']
+  for (const event of events) {
+    if (event.tab) tab = event.tab
+    if (event.frame) frame = event.frame
+  }
+  return tab?.url === new URL(url).href && frame?.pageKey !== undefined && frame.pageKey === tab.pageKey
+}

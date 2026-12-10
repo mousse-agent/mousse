@@ -32,7 +32,7 @@ import type { BotBrowserAck, BotBrowserInput, BotBrowserSent } from '../src/shar
 import type { ThreadBrowserFrameEvent } from '../src/shared/browser/threadView'
 import { BrowserInputChannel, type ChannelHealth } from '../src/renderer/stores/browserInputChannel'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
-import { threadView } from './fixtures/browser/threadView'
+import { showsPage, threadView } from './fixtures/browser/threadView'
 
 const chrome = await ensureManagedChrome()
 const profileId = '33333333-3333-4333-8333-333333333333'
@@ -77,10 +77,12 @@ async function fixture() {
   let holdId = ''
   /** The owner's view: it holds the browser on the lab page, and watches it (pictures with their numbers). */
   const lab = async (path = 'input-lab.html') => {
-    const { hold } = await views.open(`${site.origin}/${path}`, { viewId: VIEW, platform: PLATFORM })
+    const url = `${site.origin}/${path}`
+    const { hold } = await views.open(url, { viewId: VIEW, platform: PLATFORM })
     holdId = hold!.id
-    await views.watch('w1', { width: 960, fps: 30, connectionId: 'c1', viewId: VIEW, emit: async (event) => { events.push(event) } })
-    await expect.poll(() => events.filter((event) => event.frame).length, { timeout: 10_000 }).toBeGreaterThan(0)
+    const watching = await views.watch('w1', { width: 960, fps: 30, connectionId: 'c1', viewId: VIEW, emit: async (event) => { events.push(event) } })
+    // The person acts on a picture of the lab page, not of the blank page before it.
+    await expect.poll(() => showsPage(url, watching, events), { timeout: 10_000 }).toBe(true)
     return hold!
   }
   /** The latest picture's number the view has (what a person acts on). */
