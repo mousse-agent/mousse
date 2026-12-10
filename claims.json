@@ -2,21 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-browser-select-dropdown",
-      "session": "animatrix-k-d5867e",
-      "machine": "animatrix-k",
-      "branch": "bot-browser-select-dropdown",
-      "paths": [
-        "src/browser-worker/action/selectPicker.ts",
-        "src/browser-worker/session/Session.ts",
-        "src/shared/browser",
-        "src/mms/browser/viewer",
-        "src/renderer/components/browser"
-      ],
-      "claimedAt": "2026-12-10T08:53:47.694Z",
-      "expiresAt": "2026-12-10T10:53:47.694Z"
-    },
-    {
       "task": "bot-chat-work-bubble-alone-after-handoff",
       "session": "animatrix-k-8f1767",
       "machine": "animatrix-k",
