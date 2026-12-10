@@ -51,6 +51,7 @@ import { MAC_VIBRANCY, windowsBackgroundMaterial } from './windowMaterial'
 import { BrowserViewManager } from './browser/BrowserViewManager'
 import { AttachedBrowserHost } from './browser/AttachedBrowserHost'
 import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browser/browserGuestPreload'
+import { drainBotPartitionPurges, markBotSession } from './browser/botPartitions'
 import {
   isAllowedBrowserPopupUrl,
   MOUSSE_BROWSER_PARTITION
@@ -560,6 +561,8 @@ function startGuiApp(): void {
       // Every browser session (a profile's, another computer's) gets the Chrome-like User-Agent and the app's preload
       // for browser pages, which tells pages which passkey sign-ins can work here.
       prepareBrowserGuestSession(guestSession, app.name)
+      // A bot's own session: its tabs are bound to the bot's home thread from this, never from the page.
+      if (chosen.botHomeThreadId) markBotSession(guestSession, chosen.botHomeThreadId)
       params.useragent = guestSession.getUserAgent()
     })
     browserOwner.webContents.on('did-attach-webview', (_event, guest) => {
@@ -873,10 +876,12 @@ function startGuiApp(): void {
 
   app
     .whenReady()
-    .then(() => {
+    .then(async () => {
       setupApplicationMenu()
       applyAppIcon()
       prepareBrowserGuestSession(session.fromPartition(MOUSSE_BROWSER_PARTITION), app.name)
+      // Folders of deleted bots' browser sessions go before any page can open in them.
+      await drainBotPartitionPurges(app.getPath('userData')).catch(() => [])
       return bootstrap()
     })
     .catch((error) => {

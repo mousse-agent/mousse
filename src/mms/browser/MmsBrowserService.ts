@@ -42,6 +42,8 @@ interface LiveAttachment {
   profileId: string
   profileEpoch: number
   threadId?: string
+  /** The tab runs in this bot's own browser session: it stays bound to the bot's home thread. */
+  botHomeThreadId?: string
   selectedThreadId?: string
   /** The selection was a free tab a run borrowed (`selectedTarget`), not one the window chose for the thread. */
   borrowed?: boolean
@@ -64,6 +66,8 @@ export interface MmsBrowserServiceOptions {
   installationBrowserRoot: string
   workerModulePath?: string
   threadExists: (threadId: string) => boolean
+  /** The thread is a bot's home thread: its runs use only tabs in that bot's own session, never a free owner tab. */
+  isBotHomeThread?: (threadId: string) => boolean
   commandRouter?: AttachedCommandDispatchPort
   /** Saved sign-in passwords a bot's `fill` may name (`BrowserSignInSecrets`). */
   signInSecrets?: BrowserSignInSecrets
@@ -275,6 +279,10 @@ export class MmsBrowserService {
       throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'Browser context belongs to another profile' })
     }
     if (context.target) {
+      if (context.target.backend === 'electron-attached') {
+        const tab = this.liveByUiTab(context.target.uiTabId)
+        if (tab) this.assertBotBinding(tab, context.execution.threadId)
+      }
       if (context.execution.source === 'gui' && context.target.backend === 'electron-attached') {
         const selected = this.targetFor(context.execution)
         if (!selected || selected.uiTabId !== context.target.uiTabId) {
@@ -301,6 +309,8 @@ export class MmsBrowserService {
   }
 
   selectedTarget(threadId: string, options: { borrow?: boolean } = {}): BrowserSelectedTarget | undefined {
+    // A bot never borrows: its runs use only tabs in its own session.
+    if (this.isBotHome(threadId)) options = { ...options, borrow: false }
     let uiTabId = this.selectedByThread.get(threadId)
     // A run that may not borrow never inherits a shared tab another run of its thread borrowed: it needs the thread's own.
     const cached = uiTabId ? this.liveByUiTab(uiTabId) : undefined
@@ -317,7 +327,8 @@ export class MmsBrowserService {
     }
     if (!uiTabId) {
       // The thread's own tab wins over a tab shared by every thread.
-      const free = [...this.live.values()].filter((tab) => (!tab.selectedThreadId || tab.selectedThreadId === threadId) && (!tab.threadId || tab.threadId === threadId))
+      const free = [...this.live.values()].filter((tab) => (!tab.selectedThreadId || tab.selectedThreadId === threadId) && (!tab.threadId || tab.threadId === threadId)
+        && (tab.botHomeThreadId === undefined || tab.botHomeThreadId === threadId))
       const available = free.find((tab) => tab.threadId === threadId) ?? (options.borrow === false ? undefined : free[0])
       if (available) {
         available.selectedThreadId = threadId
@@ -328,11 +339,32 @@ export class MmsBrowserService {
     }
     if (!uiTabId) return undefined
     const live = this.liveByUiTab(uiTabId)
-    if (!live || live.selectedThreadId !== threadId) {
+    if (!live || live.selectedThreadId !== threadId || !this.botBindingAllows(live, threadId)) {
       this.selectedByThread.delete(threadId)
       return undefined
     }
     return { backend: 'electron-attached', uiTabId }
+  }
+
+  /** A bot's thread is one with the bot's own tab registered, or one the profile names a bot's home. */
+  private isBotHome(threadId: string): boolean {
+    if (this.options.isBotHomeThread?.(threadId)) return true
+    for (const tab of this.live.values()) if (tab.botHomeThreadId === threadId) return true
+    return false
+  }
+
+  /** A bot's tab only for its home thread, and a bot's thread only on its own tabs. */
+  private botBindingAllows(tab: LiveAttachment, threadId: string): boolean {
+    if (tab.botHomeThreadId !== undefined) return tab.botHomeThreadId === threadId
+    return !this.isBotHome(threadId)
+  }
+
+  private assertBotBinding(tab: LiveAttachment, threadId: string): void {
+    if (this.botBindingAllows(tab, threadId)) return
+    throw new BrowserAutomationError({
+      code: 'policy_denied',
+      message: tab.botHomeThreadId !== undefined ? 'This in-app tab belongs to a bot' : 'A bot uses only its own browser tabs'
+    })
   }
 
   listPublicSessions(threadId: string): BrowserSessionPublicRecord[] {
@@ -348,6 +380,7 @@ export class MmsBrowserService {
     closureToken: string
     uiTabId: string
     threadId?: string
+    botHomeThreadId?: string
   }, owner: BrowserAttachmentOwner): BrowserAttachmentRegisterResult {
     this.assertActive()
     if (owner.profileId !== this.options.profileId) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'Attachment profile does not match the bound profile' })
@@ -357,6 +390,10 @@ export class MmsBrowserService {
     const uiTabId = requireIdentifier(params.uiTabId, 'uiTabId')
     const threadId = params.threadId === undefined ? undefined : requireIdentifier(params.threadId, 'threadId')
     if (threadId !== undefined && !this.options.threadExists(threadId)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Thread does not belong to this profile' })
+    const botHomeThreadId = params.botHomeThreadId === undefined ? undefined : requireIdentifier(params.botHomeThreadId, 'botHomeThreadId')
+    if (botHomeThreadId !== undefined && threadId !== botHomeThreadId) {
+      throw new BrowserAutomationError({ code: 'policy_denied', message: 'A bot\'s browser tab registers only in its home thread' })
+    }
     const existingTab = this.liveByUiTab(uiTabId)
     if (existingTab && existingTab.connectionId !== owner.connectionId) {
       throw new BrowserAutomationError({ code: 'policy_denied', message: 'This in-app tab is registered to another GUI connection' })
@@ -371,6 +408,7 @@ export class MmsBrowserService {
         && existingId.registrationEpoch === registrationEpoch
         && existingId.uiTabId === uiTabId
         && existingId.threadId === threadId
+        && existingId.botHomeThreadId === botHomeThreadId
         && existingId.connectionId === owner.connectionId
         && existingId.profileEpoch === owner.profileEpoch
         && safeTokenEqual(existingPending.tokenHash, params.closureToken)
@@ -404,7 +442,8 @@ export class MmsBrowserService {
       connectionId: owner.connectionId,
       profileId: owner.profileId,
       profileEpoch: owner.profileEpoch,
-      ...(threadId === undefined ? {} : { threadId })
+      ...(threadId === undefined ? {} : { threadId }),
+      ...(botHomeThreadId === undefined ? {} : { botHomeThreadId })
     }
     this.live.set(registrationId, record)
     this.byUiTab.set(uiTabId, registrationId)
@@ -467,6 +506,7 @@ export class MmsBrowserService {
     if (live.selectedThreadId !== undefined && live.selectedThreadId !== threadId) {
       throw new BrowserAutomationError({ code: 'invalid_action', message: 'This in-app tab is already bound to another thread' })
     }
+    this.assertBotBinding(live, threadId)
     if (live.threadId !== undefined && live.threadId !== threadId) {
       throw new BrowserAutomationError({ code: 'invalid_action', message: 'This in-app tab is already bound to another thread' })
     }
@@ -493,6 +533,9 @@ export class MmsBrowserService {
     if (!live) return { ok: true }
     if (live.connectionId !== owner.connectionId || live.profileId !== owner.profileId || live.profileEpoch !== owner.profileEpoch) {
       throw new BrowserAutomationError({ code: 'policy_denied', message: 'This in-app tab is registered to another GUI connection' })
+    }
+    if (live.botHomeThreadId !== undefined && threadId !== live.botHomeThreadId) {
+      throw new BrowserAutomationError({ code: 'policy_denied', message: 'A bot\'s browser tab stays in its home thread' })
     }
     const next: LiveAttachment = { ...live }
     if (threadId === undefined) delete next.threadId

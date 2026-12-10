@@ -1,0 +1,249 @@
+import { EventEmitter } from 'node:events'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AttachedBrowserCommand } from '../src/mms/protocol/connectionCommands'
+import type { BrowserSessionRecord, BrowserWorkerRequest } from '../src/shared/browser/types'
+import { FakeDebugger } from './fixtures/agent-platform/electron-attached-browser/fakeGuest'
+import { makeBrowserCommandTempRoot, removeBrowserCommandTempRoot } from './fixtures/agent-platform/browser-command-transport/ownedTemp'
+
+const electronState = vi.hoisted(() => ({ partition: {} }))
+vi.mock('electron', () => ({ session: { fromPartition: () => electronState.partition } }))
+
+import { botBrowserPartition, parseBotBrowserPartition } from '../src/shared/browser/botTabs'
+import { guestPartition } from '../src/shared/browser/remoteTabs'
+import { AttachedBrowserHost } from '../src/main/browser/AttachedBrowserHost'
+import { botHomeThreadOfGuest, drainBotPartitionPurges, markBotSession, purgeBotBrowserPartition } from '../src/main/browser/botPartitions'
+import { prepareBrowserGuestSession } from '../src/main/browser/browserGuestPreload'
+import { MmsBrowserService } from '../src/mms/browser/MmsBrowserService'
+import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
+
+const PROFILE = '22222222-2222-4222-8222-222222222222'
+const HOME = '33333333-3333-4333-8333-333333333333'
+const OTHER = '44444444-4444-4444-8444-444444444444'
+const BOT_PARTITION = `persist:mousse-profile-${PROFILE}-bot-${HOME}`
+
+const roots: string[] = []
+const ownedRoots: string[] = []
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+  for (const root of ownedRoots.splice(0)) removeBrowserCommandTempRoot(root)
+})
+
+describe('a bot\'s browser partition name', () => {
+  it('is keyed on the home thread and parses back; anything else is not a bot partition', () => {
+    expect(botBrowserPartition(PROFILE.toUpperCase(), HOME)).toBe(BOT_PARTITION)
+    expect(parseBotBrowserPartition(BOT_PARTITION)).toEqual({ profileId: PROFILE, homeThreadId: HOME })
+    expect(botBrowserPartition(PROFILE, 'my-bot')).toBeUndefined()
+    expect(botBrowserPartition(PROFILE, `${HOME}/../x`)).toBeUndefined()
+    expect(botBrowserPartition('default', HOME)).toBeUndefined()
+    for (const bad of [
+      `persist:mousse-profile-${PROFILE}-bot-my-bot`,
+      `persist:mousse-profile-${PROFILE}-bot-${HOME}/../../x`,
+      `persist:mousse-profile-${PROFILE}-bot-A${HOME.slice(1)}`,
+      `persist:mousse-profile-${PROFILE}-bot-${HOME}-bot-${OTHER}`,
+      `mousse-profile-${PROFILE}-bot-${HOME}`,
+      `persist:mousse-profile-${PROFILE}`,
+      42
+    ]) expect(parseBotBrowserPartition(bad)).toBeUndefined()
+  })
+
+  it('is accepted for a guest only when valid and of the window\'s profile; a malformed one is refused, not widened', () => {
+    expect(guestPartition(PROFILE, BOT_PARTITION)).toEqual({ partition: BOT_PARTITION, botHomeThreadId: HOME })
+    expect(guestPartition(OTHER, BOT_PARTITION)).toBeUndefined()
+    expect(guestPartition(PROFILE, `persist:mousse-profile-${PROFILE}-bot-slug`)).toBeUndefined()
+    expect(guestPartition(PROFILE, `persist:mousse-profile-${PROFILE}-bot-${HOME}/../x`)).toBeUndefined()
+    // The profile's own tabs are unchanged.
+    expect(guestPartition(PROFILE, undefined)).toEqual({ partition: `persist:mousse-profile-${PROFILE}` })
+  })
+
+  it('gets the Chrome User-Agent and the browser preload like every other in-app session', () => {
+    let ua = 'Mozilla/5.0 Chrome/140.0.0.0 Mousse/1.0.0 Electron/38.0.0 Safari/537.36'
+    const scripts: Array<{ id: string }> = []
+    const botSession = { getUserAgent: () => ua, setUserAgent: (next: string) => { ua = next }, getPreloadScripts: () => scripts,
+      registerPreloadScript: (script: { id: string }) => { scripts.push(script); return script.id } }
+    prepareBrowserGuestSession(botSession as never, 'Mousse', '/app/out/preload/browserGuest.cjs', 'linux')
+    expect(ua).toBe('Mozilla/5.0 Chrome/140.0.0.0 Safari/537.36')
+    expect(scripts).toHaveLength(1)
+    markBotSession(botSession as never, HOME)
+    expect(botHomeThreadOfGuest({ session: botSession } as never)).toBe(HOME)
+    expect(botHomeThreadOfGuest({ session: {} } as never)).toBeUndefined()
+  })
+})
+
+class Contents extends EventEmitter {
+  readonly debugger: FakeDebugger
+  readonly session = electronState.partition
+  destroyed = false
+  readonly sent: Array<{ channel: string; payload: unknown }> = []
+  constructor(readonly id: number, readonly hostWebContents: Contents | null, readonly page: ConstructorParameters<typeof FakeDebugger>[0]) {
+    super(); this.debugger = new FakeDebugger(page)
+  }
+  isDestroyed() { return this.destroyed }
+  getURL() { return this.page.url }
+  getTitle() { return this.page.title }
+  send(channel: string, payload: unknown) { this.sent.push({ channel, payload }) }
+  destroy() { this.destroyed = true; this.page.destroyed = true; this.emit('destroyed') }
+}
+
+describe('main keeps a bot\'s tab in its home thread', () => {
+  const page = (title: string) => ({ url: 'http://127.0.0.1/page', title, nameValue: '', result: '', posts: 0, cookie: '', destroyed: false, loaderId: title, frameId: title })
+  async function window() {
+    const artifactRoot = await mkdtemp(join(tmpdir(), 'mousse-bot-host-'))
+    roots.push(artifactRoot)
+    const binding = { profileId: PROFILE, epoch: 7 }
+    const registrations = new Map<string, { registrationId: string; registrationEpoch: number; uiTabId: string; closureToken: string }>()
+    const requests: Array<[string, unknown]> = []
+    const botGuests = new Set<unknown>()
+    const host = new AttachedBrowserHost({
+      binding: () => binding,
+      request: async (_sender, method, raw) => {
+        requests.push([method, raw])
+        const params = raw as { registrationId: string; registrationEpoch: number; uiTabId: string; closureToken: string }
+        if (method === 'browser.attachments.register') {
+          registrations.set(params.uiTabId, params)
+          return { ...params, profileId: binding.profileId, profileEpoch: binding.epoch, artifactRoot }
+        }
+        return { ok: true }
+      }
+    }, { botHomeThreadOf: (guest) => (botGuests.has(guest) ? HOME : undefined) })
+    const owner = new Contents(30, null, page('owner'))
+    let nextId = 31
+    const tab = async (localTabId: string, threadId?: string, bot = false) => {
+      const guest = new Contents(nextId++, owner, page(localTabId))
+      if (bot) botGuests.add(guest)
+      host.observeGuest(owner as never, guest as never)
+      const { uiTabId } = await host.registerTab(owner as never, { localTabId, webContentsId: guest.id, ...(threadId ? { threadId } : {}) })
+      return { guest, uiTabId }
+    }
+    const invoke = (uiTabId: string, method: BrowserWorkerRequest['method'], params: Record<string, unknown>) => host.handleCommand(owner as never, {
+      commandId: `command_${randomUUID()}`, ...registrations.get(uiTabId)!, profileId: binding.profileId, profileEpoch: binding.epoch,
+      request: { version: 1, id: `request_${randomUUID()}`, profileId: binding.profileId, method, params } as BrowserWorkerRequest
+    } satisfies AttachedBrowserCommand, new AbortController().signal)
+    return { host, owner, requests, tab, invoke }
+  }
+
+  it('binds the tab to the bot from its real session and tells the daemon', async () => {
+    const w = await window()
+    const bot = await w.tab('local_bot', undefined, true)
+    expect(w.requests).toContainEqual(['browser.attachments.register', expect.objectContaining({ uiTabId: bot.uiTabId, threadId: HOME, botHomeThreadId: HOME })])
+    await expect(w.tab('local_bot_2', OTHER, true)).rejects.toThrow('home thread')
+    await w.host.shutdown()
+  })
+
+  it('refuses keeping it in every thread or moving it to another thread', async () => {
+    const w = await window()
+    await w.tab('local_bot', HOME, true)
+    expect(() => w.host.setTabOwner(w.owner as never, 'local_bot', null)).toThrow('home thread')
+    expect(() => w.host.setTabOwner(w.owner as never, 'local_bot', OTHER)).toThrow('home thread')
+    await expect(w.host.selectTab(w.owner as never, 'local_bot', OTHER)).rejects.toThrow('home thread')
+    expect(w.requests.filter(([method]) => method === 'browser.attachments.owner')).toEqual([])
+    await w.host.shutdown()
+  })
+
+  it('never opens it for another thread\'s agent, and never gives the bot a tab of the owner', async () => {
+    const w = await window()
+    const bot = await w.tab('local_bot', HOME, true)
+    const shared = await w.tab('local_shared')
+    const ownerTab = await w.tab('local_owner', OTHER)
+    expect((await w.invoke(bot.uiTabId, 'session.open', { uiTabId: bot.uiTabId, threadId: OTHER })).error?.code).toBe('policy_denied')
+    expect((await w.invoke(shared.uiTabId, 'session.open', { uiTabId: shared.uiTabId, threadId: HOME })).error?.code).toBe('policy_denied')
+    expect((await w.invoke(ownerTab.uiTabId, 'session.open', { uiTabId: ownerTab.uiTabId, threadId: HOME })).error?.code).toBe('policy_denied')
+    // The bot's agent sees only its own tab, not the one kept in every thread.
+    const opened = await w.invoke(bot.uiTabId, 'session.open', { uiTabId: bot.uiTabId, threadId: HOME })
+    expect(opened.error).toBeUndefined()
+    const sessionId = (opened.result as { session: BrowserSessionRecord }).session.id
+    const listed = (await w.invoke(bot.uiTabId, 'tabs.list', { sessionId })).result as { tabs: Array<{ title: string }> }
+    expect(listed.tabs.map((item) => item.title)).toEqual(['local_bot'])
+    await w.host.shutdown()
+  })
+})
+
+describe('the daemon keeps a bot\'s tab bound to its home thread', () => {
+  function service() {
+    const root = makeBrowserCommandTempRoot()
+    ownedRoots.push(root)
+    const artifacts = new BrowserArtifactService({ profileId: PROFILE, profileRoot: root, workerArtifactRoot: join(root, 'browser', 'worker-artifacts') })
+    const browser = new MmsBrowserService({ profileId: PROFILE, profileRoot: root, workerArtifactRoot: join(root, 'browser', 'worker-artifacts'), artifacts,
+      installationBrowserRoot: join(root, 'browser-binaries'), threadExists: () => true })
+    const owner = { connectionId: 'conn_1', profileId: PROFILE, profileEpoch: 1 }
+    const registered: Array<{ registrationId: string; registrationEpoch: number }> = []
+    const register = (uiTabId: string, threadId?: string, botHomeThreadId?: string) => {
+      const result = browser.registerAttachment({ registrationId: randomUUID(), registrationEpoch: 1,
+        closureToken: randomBytes(32).toString('base64url'), uiTabId, ...(threadId ? { threadId } : {}), ...(botHomeThreadId ? { botHomeThreadId } : {}) }, owner)
+      registered.push(result)
+      return result
+    }
+    const dispose = async () => {
+      for (const registration of registered) browser.unregisterAttachment(registration, owner)
+      await browser.dispose(); await artifacts.dispose()
+    }
+    return { browser, owner, register, dispose }
+  }
+
+  it('refuses a registration whose thread is not the bot\'s home', async () => {
+    const s = service()
+    expect(() => s.register('bot_tab', OTHER, HOME)).toThrow('home thread')
+    expect(() => s.register('bot_tab', undefined, HOME)).toThrow('home thread')
+    s.register('bot_tab', HOME, HOME)
+    expect(() => s.browser.setAttachmentOwner({ uiTabId: 'bot_tab' }, s.owner)).toThrow('home thread')
+    expect(() => s.browser.setAttachmentOwner({ uiTabId: 'bot_tab', threadId: OTHER }, s.owner)).toThrow('home thread')
+    await s.dispose()
+  })
+
+  it('gives the bot only its own tab and never lends it, nor the owner\'s free tab to the bot', async () => {
+    const s = service()
+    s.register('shared_tab')
+    expect(s.browser.selectedTarget(HOME)).toEqual({ backend: 'electron-attached', uiTabId: 'shared_tab' })
+    s.register('bot_tab', HOME, HOME)
+    // Once the thread is known as a bot's, a borrowed owner tab is dropped for its own.
+    expect(s.browser.selectedTarget(HOME)).toEqual({ backend: 'electron-attached', uiTabId: 'bot_tab' })
+    expect(s.browser.selectedTarget(OTHER)).toEqual({ backend: 'electron-attached', uiTabId: 'shared_tab' })
+    expect(() => s.browser.selectAttachment({ uiTabId: 'bot_tab', threadId: OTHER }, s.owner)).toThrow()
+    const execution = { profileId: PROFILE, threadId: OTHER, source: 'agent' } as never
+    expect(() => s.browser.resolveTarget({ execution, target: { backend: 'electron-attached', uiTabId: 'bot_tab' } } as never)).toThrow('belongs to a bot')
+    await s.dispose()
+  })
+
+  it('never lends the owner\'s free tab to a thread the profile names a bot home', async () => {
+    const root = makeBrowserCommandTempRoot()
+    ownedRoots.push(root)
+    const artifacts = new BrowserArtifactService({ profileId: PROFILE, profileRoot: root, workerArtifactRoot: join(root, 'browser', 'worker-artifacts') })
+    const browser = new MmsBrowserService({ profileId: PROFILE, profileRoot: root, workerArtifactRoot: join(root, 'browser', 'worker-artifacts'), artifacts,
+      installationBrowserRoot: join(root, 'browser-binaries'), threadExists: () => true, isBotHomeThread: (threadId) => threadId === HOME })
+    const owner = { connectionId: 'conn_1', profileId: PROFILE, profileEpoch: 1 }
+    const shared = browser.registerAttachment({ registrationId: randomUUID(), registrationEpoch: 1, closureToken: randomBytes(32).toString('base64url'), uiTabId: 'shared_tab' }, owner)
+    expect(browser.selectedTarget(HOME)).toBeUndefined()
+    const execution = { profileId: PROFILE, threadId: HOME, source: 'agent' } as never
+    expect(() => browser.resolveTarget({ execution, target: { backend: 'electron-attached', uiTabId: 'shared_tab' } } as never)).toThrow('only its own')
+    browser.unregisterAttachment(shared, owner)
+    await browser.dispose(); await artifacts.dispose()
+  })
+})
+
+describe('purging a deleted bot\'s browser data', () => {
+  it('clears the session now and removes its folder at the next start; refuses any other partition', async () => {
+    const userData = await mkdtemp(join(tmpdir(), 'mousse-bot-purge-'))
+    roots.push(userData)
+    const dir = join(userData, 'Partitions', BOT_PARTITION.slice('persist:'.length))
+    const keep = join(userData, 'Partitions', `mousse-profile-${PROFILE}`)
+    await mkdir(dir, { recursive: true }); await mkdir(keep, { recursive: true })
+    await writeFile(join(dir, 'Cookies'), 'x')
+    const cleared: string[] = []
+    const deps = { userDataPath: userData, fromPartition: (partition: string) => ({
+      clearStorageData: async () => { cleared.push(`storage:${partition}`) }, clearCache: async () => { cleared.push(`cache:${partition}`) } }) }
+    await expect(purgeBotBrowserPartition(deps as never, `persist:mousse-profile-${PROFILE}`)).rejects.toThrow('Not a bot')
+    await expect(purgeBotBrowserPartition(deps as never, `persist:mousse-profile-${PROFILE}-bot-${HOME}/../..`)).rejects.toThrow('Not a bot')
+    await purgeBotBrowserPartition(deps as never, BOT_PARTITION)
+    expect(cleared).toEqual([`storage:${BOT_PARTITION}`, `cache:${BOT_PARTITION}`])
+    expect(existsSync(dir)).toBe(true)
+    expect(await drainBotPartitionPurges(userData)).toEqual([BOT_PARTITION])
+    expect(existsSync(dir)).toBe(false)
+    expect(existsSync(keep)).toBe(true)
+    expect(await readdir(userData)).toEqual(['Partitions'])
+    expect(await drainBotPartitionPurges(userData)).toEqual([])
+  })
+})

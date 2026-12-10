@@ -20,7 +20,7 @@ import type { MmsBrowserService } from './MmsBrowserService'
 
 const policies = new ExecutionPolicyService()
 const ATTACH_FIELDS: Record<(typeof BROWSER_ATTACHMENT_METHODS)[number], readonly string[]> = {
-  'browser.attachments.register': ['registrationId', 'registrationEpoch', 'closureToken', 'uiTabId', 'threadId'],
+  'browser.attachments.register': ['registrationId', 'registrationEpoch', 'closureToken', 'uiTabId', 'threadId', 'botHomeThreadId'],
   'browser.attachments.unregister': ['registrationId', 'registrationEpoch'],
   'browser.attachments.acknowledgeClosed': ['registrationId', 'registrationEpoch', 'closureToken'],
   'browser.attachments.select': ['uiTabId', 'threadId'],
@@ -163,7 +163,8 @@ export function registerBrowserMethods(
               registrationEpoch: asEpoch(params.registrationEpoch, 'registrationEpoch'),
               closureToken: asString(params.closureToken, 'closureToken', 128),
               uiTabId: asString(params.uiTabId, 'uiTabId'),
-              threadId: optionalString(params.threadId, 'threadId')
+              threadId: optionalString(params.threadId, 'threadId'),
+              botHomeThreadId: optionalString(params.botHomeThreadId, 'botHomeThreadId')
             }, owner) satisfies BrowserAttachmentRegisterResult
           }
           if (method === 'browser.attachments.unregister') {

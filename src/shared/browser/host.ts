@@ -41,6 +41,8 @@ export interface BrowserAttachmentRegisterParams {
   closureToken: string
   uiTabId: string
   threadId?: string
+  /** Main read the tab's real session as this bot's own (`botTabs.ts`): it must be registered in that thread. */
+  botHomeThreadId?: string
 }
 
 export interface BrowserAttachmentUnregisterParams {
