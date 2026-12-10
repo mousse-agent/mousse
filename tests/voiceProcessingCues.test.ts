@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CUE_PHRASES, CUE_TIMING, ProcessingCues, createCuePicker, type CueContext } from '../src/renderer/voice/processingCues'
+import { CUE_PHRASES, CUE_TIMING, ProcessingCues, createCuePicker, toolCueCategory, type CueContext, type ToolCueCategory } from '../src/renderer/voice/processingCues'
 
 const contextOf = (phrase: string): CueContext | undefined =>
   (Object.keys(CUE_PHRASES) as CueContext[]).find((context) => CUE_PHRASES[context].includes(phrase))
@@ -52,7 +52,7 @@ describe('timing', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(voice.speak).toHaveBeenCalledOnce()
 
-    for (const [index, gap] of [12_000, 18_000, 25_000, 30_000, 30_000].entries()) {
+    for (const [index, gap] of [9_000, 14_000, 20_000, 25_000, 25_000].entries()) {
       voice.spoken.at(-1)!.finish()
       await settle()
       await vi.advanceTimersByTimeAsync(gap - 1)
@@ -110,21 +110,70 @@ describe('context', () => {
       await vi.runOnlyPendingTimersAsync()
     }
     cues.setWaiting(true)
-    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs) // 4 s
-    await next() // 16 s
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs) // 2.5 s
+    await next() // 11.5 s
     cues.noteTool()
-    await next() // 34 s
-    await next() // 59 s
+    await next() // 25.5 s
+    await next() // 45.5 s
     expect(voice.contexts()).toEqual(['thinking', 'working', 'checking', 'long'])
   })
 
-  it('ignores a tool noted outside a wait', async () => {
+  it('carries a tool noted while the words before it play into the wait that follows', async () => {
     const voice = fakeVoice()
     const cues = new ProcessingCues({ speak: voice.speak })
-    cues.noteTool()
+    cues.noteTool('search')
+    cues.setWaiting(true)
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
+    expect(voice.contexts()).toEqual(['tool-search'])
+  })
+
+  it('forgets a tool noted outside a wait once its turn ends, or once a wait ends', async () => {
+    const voice = fakeVoice()
+    const cues = new ProcessingCues({ speak: voice.speak })
+    cues.noteTool('search')
+    cues.forgetTool()
+    cues.setWaiting(true)
+    cues.noteTool('read')
+    cues.setWaiting(false)
     cues.setWaiting(true)
     await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
     expect(voice.contexts()).toEqual(['thinking'])
+  })
+
+  it.each<[ToolCueCategory, CueContext]>([
+    ['search', 'tool-search'],
+    ['read', 'tool-read'],
+    ['command', 'tool-command'],
+    ['browser', 'tool-browser'],
+    ['thread', 'tool-thread'],
+    ['generic', 'checking']
+  ])('says what a %s tool is doing', async (category, expected) => {
+    const voice = fakeVoice()
+    const cues = new ProcessingCues({ speak: voice.speak })
+    cues.setWaiting(true)
+    cues.noteTool(category)
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
+    expect(voice.contexts()).toEqual([expected])
+  })
+
+  it.each<[string | undefined, ToolCueCategory]>([
+    ['WebSearch', 'search'],
+    ['mcp__exa__web_search_exa', 'search'],
+    ['web_fetch', 'search'],
+    ['Read', 'read'],
+    ['Grep', 'read'],
+    ['Glob', 'read'],
+    ['Bash', 'command'],
+    ['shell', 'command'],
+    ['browser_open', 'browser'],
+    ['mcp__mousse__browser_act', 'browser'],
+    ['thread_read', 'thread'],
+    ['mcp__mousse__thread_list', 'thread'],
+    ['TodoWrite', 'generic'],
+    ['claude_tool_call', 'generic'],
+    [undefined, 'generic']
+  ])('sorts the tool %s as %s', (name, category) => {
+    expect(toolCueCategory(name)).toBe(category)
   })
 })
 

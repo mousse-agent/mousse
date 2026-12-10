@@ -81,11 +81,11 @@ function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> 
   }
   return {
     target,
-    reply: (text: string, turnId = 'reply') => {
-      for (const listener of replies) listener({ turnId, rowId: turnId, text, threadId: 'thread' })
+    reply: (text: string, turnId = 'reply', rowId = turnId) => {
+      for (const listener of replies) listener({ turnId, rowId, text, threadId: 'thread' })
     },
-    tool: (turnId = 'reply', rowId = `${turnId}:tool`) => {
-      for (const listener of replies) listener({ turnId, rowId, text: '', kind: 'tool', threadId: 'thread' })
+    tool: (turnId = 'reply', rowId = `${turnId}:tool`, toolCategory?: VoiceReply['toolCategory']) => {
+      for (const listener of replies) listener({ turnId, rowId, text: '', kind: 'tool', threadId: 'thread', ...(toolCategory ? { toolCategory } : {}) })
     },
     end: (turnId = 'reply', error?: string) => { for (const listener of ends) listener(turnId, error) },
     subscriptions: () => replies.size + ends.size
@@ -788,6 +788,36 @@ describe('processing cues', () => {
     const [first, second] = cues().map(phraseOf)
     expect(CUE_PHRASES.checking).toContain(first)
     expect(CUE_PHRASES.working).toContain(second)
+  })
+
+  it('finishes the words before a tool, covers the silent tool wait with a matching cue, and speaks the words after it anew', async () => {
+    await startWaiting()
+    chat.reply('Let me look that up.')
+    const [opening] = replies()
+    chat.tool('reply', 'reply:tool', 'search')
+    // The opening words finish playing; no cue talks over them.
+    expect(opening!.finish).toHaveBeenCalledOnce()
+    expect(opening!.abort).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs * 2)
+    expect(cues()).toEqual([])
+
+    // Once they drained, the tool wait gets its cue.
+    opening!.end()
+    await settle()
+    await vi.advanceTimersByTimeAsync(CUE_TIMING.initialDelayMs)
+    expect(cues()).toHaveLength(1)
+    const [cue] = cues()
+    expect(CUE_PHRASES['tool-search']).toContain(phraseOf(cue!))
+
+    // The words after the tool stop the cue and play as a new stretch of the same turn.
+    chat.reply('It is sunny today.', 'reply', 'reply:after')
+    expect(cue!.abort).toHaveBeenCalledOnce()
+    expect(replies()).toHaveLength(2)
+    expect(replies()[1]!.key).not.toBe(opening!.key)
+    expect(replies()[1]!.append).toHaveBeenCalledWith('It is sunny today.')
+    expect(opening!.append).not.toHaveBeenCalledWith('It is sunny today.')
+    chat.end()
+    expect(replies()[1]!.finish).toHaveBeenCalledOnce()
   })
 
   it('keeps a cue that is about to play through a short sound with no words', async () => {

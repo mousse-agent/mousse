@@ -1,4 +1,5 @@
 import type { VoiceConversation } from '../../shared/microphone'
+import type { ToolCueCategory } from './processingCues'
 
 export interface VoiceSendOptions {
   spoken?: true
@@ -10,6 +11,8 @@ export interface VoiceReply {
   /** The full text of this row so far. Rows arrive in conversation order. */
   text: string
   kind?: 'text' | 'tool'
+  /** For a tool row: what kind of tool, so a wait cue can say what it is doing. */
+  toolCategory?: ToolCueCategory
   threadId?: string
   botId?: string
 }

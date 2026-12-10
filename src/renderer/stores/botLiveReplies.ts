@@ -85,6 +85,16 @@ const pendingOwnerReplies = new Map<string, { reply: LiveReply; timer: ReturnTyp
 /** The last replies, by bot, whose message was posted or that settled: a late update of one never shows it again. */
 const finished = new Map<string, string[]>()
 const FINISHED_KEPT = 8
+/** A tool call of a bot's chat turn, for voice chat's wait cues. Never shown in the chat. */
+export interface BotLiveTool {
+  rowId: string
+  /** The tool's name or row kind (`toolCueCategory` sorts it). */
+  name?: string
+  /** The live reply message shown when it started: the tool comes after those words. */
+  afterMessageId?: string
+}
+/** The tool calls of each bot's current chat turn, by bot. */
+const tools = new Map<string, { activationId?: string; rows: BotLiveTool[] }>()
 let frame: number | ReturnType<typeof setTimeout> | null = null
 
 interface Sources {
@@ -130,6 +140,25 @@ interface ReplyNote {
   content: string
   hidden?: boolean
   timestamp?: string
+  /** A tool row's tool name, when the thread message names it. */
+  toolName?: string
+}
+
+function isToolRow(message: ReplyNote): boolean {
+  const kind = message.kind
+  return message.role === 'assistant' && !message.hidden && kind !== undefined &&
+    (kind === 'tool_call' || kind.endsWith('_tool_call') || kind.endsWith('_tool_result'))
+}
+
+/** Notes a tool call of the chat turn shown, once per row; the turn's earlier words stay on screen. */
+function noteTool(bot: BotSummary, message: ReplyNote): void {
+  const activationId = bot.chat?.activationId
+  let entry = tools.get(bot.id)
+  if (!entry || entry.activationId !== activationId) tools.set(bot.id, (entry = { activationId, rows: [] }))
+  if (entry.rows.some((row) => row.rowId === message.id)) return
+  const shown = held.get(bot.id) ?? replies.get(bot.id)
+  entry.rows.push({ rowId: message.id, name: message.toolName ?? message.kind, afterMessageId: shown?.messageId })
+  notify(bot.id)
 }
 
 function isReplyText(message: ReplyNote): boolean {
@@ -213,7 +242,7 @@ function schedule(): void {
 export function noteThreadMessage(threadId: string, message: ChatMessage | undefined, added: boolean): void {
   if (!message) return
   const bot = sources.bots().find((entry) => !entry.chat?.fromBot && entry.homeThreadId === threadId)
-  if (bot) noteReply(bot, message, added)
+  if (bot) noteReply(bot, { ...message, toolName: message.toolCall?.toolName }, added)
 }
 
 /**
@@ -263,6 +292,11 @@ function noteBotMessageReply(bot: BotSummary, activationId: string, message: Rep
 function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
   if (added && message.role === 'user') {
     drop(bot.id)
+    tools.delete(bot.id)
+    return
+  }
+  if (isToolRow(message) && chatTurnShown(bot)) {
+    noteTool(bot, message)
     return
   }
   if (!isReplyText(message)) return
@@ -390,6 +424,8 @@ export function clearBotLiveReplies(): void {
   finished.clear()
   replies.clear()
   cuts.clear()
+  for (const botId of tools.keys()) bots.add(botId)
+  tools.clear()
   for (const botId of bots) notify(botId)
 }
 
@@ -406,6 +442,13 @@ export function subscribeBotLiveReply(botId: string, listener: () => void): () =
 export function getOwnerBotLiveReply(botId: string): Readonly<LiveReply> | undefined {
   const reply = replies.get(botId)
   return (reply?.fromBot ? undefined : reply) ?? pendingOwnerReplies.get(botId)?.reply
+}
+
+const NO_TOOLS: readonly BotLiveTool[] = []
+/** The tool calls of `botId`'s current owner chat turn (`activationId`), oldest first. */
+export function getOwnerBotLiveTools(botId: string, activationId: string | undefined): readonly BotLiveTool[] {
+  const entry = tools.get(botId)
+  return entry && entry.activationId === activationId ? entry.rows : NO_TOOLS
 }
 
 function useBot<T>(botId: string, read: () => T): T {

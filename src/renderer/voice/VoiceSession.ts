@@ -34,6 +34,8 @@ interface Reply {
   rows: Map<string, string>
   suppressed: boolean
   speaker?: StreamingSpeaker
+  /** Speech stretches started this turn: a tool call ends one, and the text after it starts the next. */
+  stretches: number
 }
 
 /** One voice chat. Its owner calls end on Esc, the shortcut or when its conversation is left. */
@@ -413,14 +415,20 @@ export class VoiceSession {
   private receiveReply(update: VoiceReply): void {
     if (this.lifetime.signal.aborted) return
     if (this.reply && this.reply.turnId !== update.turnId) this.finishReply(this.reply.turnId)
-    const reply: Reply = this.reply ??= { turnId: update.turnId, rows: new Map(), suppressed: this.heard }
+    const reply: Reply = this.reply ??= { turnId: update.turnId, rows: new Map(), suppressed: this.heard, stretches: 0 }
     if (reply.suppressed) return
     const previous = reply.rows.get(update.rowId)
     if (previous === update.text) return
     reply.rows.set(update.rowId, update.text)
     if (update.kind === 'tool') {
-      this.cues?.noteTool()
-      reply.speaker?.append('', 'tool')
+      this.cues?.noteTool(update.toolCategory)
+      // The words before a tool finish playing; once they drain, cues may cover the silent tool wait.
+      const speaker = reply.speaker
+      if (speaker) {
+        reply.speaker = undefined
+        speaker.finish()
+        this.publish()
+      }
       return
     }
     // Corrections may replace words already sent to playback. Only an extending row adds speech.
@@ -430,7 +438,7 @@ export class VoiceSession {
     if (!reply.speaker) {
       // The reply's words are ready: a cue stops before they start.
       this.cues?.setWaiting(false)
-      const speaker = startStreamingSpeaker(`voice:${update.turnId}`, update.threadId ?? null, {
+      const speaker = startStreamingSpeaker(reply.stretches++ ? `voice:${update.turnId}:${reply.stretches}` : `voice:${update.turnId}`, update.threadId ?? null, {
         botId: update.botId,
         onPlaying: () => {
           if (this.lifetime.signal.aborted || !speaker || !this.draining.has(speaker)) return
@@ -474,6 +482,7 @@ export class VoiceSession {
     this.endedTurns.add(turnId)
     if (error) this.error = error
     if (this.reply?.turnId === turnId) {
+      this.cues?.forgetTool()
       this.reply.speaker?.finish()
       this.reply = undefined
     }

@@ -1,8 +1,9 @@
 import type { BotChatMessage } from '../../shared/bots/personal/chat'
 import { submitBotChat } from '../components/bots/runBotCommand'
-import { getOwnerBotLiveReply, liveReplyText, subscribeBotLiveReply } from '../stores/botLiveReplies'
+import { getOwnerBotLiveReply, getOwnerBotLiveTools, liveReplyText, subscribeBotLiveReply } from '../stores/botLiveReplies'
 import { useBotsStore } from '../stores/botsStore'
 import { observeVoiceTarget } from './observeVoiceTarget'
+import { toolCueCategory } from './processingCues'
 import type { VoiceReply, VoiceTarget } from './voiceTarget'
 
 export function createBotVoiceTarget(botId: string): VoiceTarget {
@@ -67,9 +68,17 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
         }
         rows.push({ botId, turnId, rowId: replyRows.get(message.id) ?? message.id, text: liveReplyText(message.text) })
       }
+      // The chat turn's tool calls, in order with its live words: a tool after them ends what is spoken so far.
+      const toolTurnId = activeTurnId ?? liveTurnId
+      const tools = toolTurnId ? getOwnerBotLiveTools(botId, bot.chat?.activationId ?? live?.activationId) : []
+      const toolRow = (tool: (typeof tools)[number]): VoiceReply =>
+        ({ botId, turnId: toolTurnId!, rowId: tool.rowId, text: '', kind: 'tool', toolCategory: toolCueCategory(tool.name) })
+      const afterLive = live ? tools.filter((tool) => tool.afterMessageId === live.messageId) : []
+      for (const tool of tools) if (!afterLive.includes(tool)) rows.push(toolRow(tool))
       if (live && liveTurnId && !rows.some((row) => row.rowId === live.messageId)) {
         rows.push({ botId, turnId: liveTurnId, rowId: live.messageId, text: live.text })
       }
+      for (const tool of afterLive) rows.push(toolRow(tool))
       return { activeTurnId, rows, failures }
     }
   })
