@@ -1950,9 +1950,10 @@ export class ManagedSession {
         const objectId = this.tabSelects.get(tab.cdpSessionId)
         if (!objectId) return { applied: false, code: 'page_changed', message: 'The list is not open now' }
         this.tabSelects.delete(tab.cdpSessionId)
-        const picked = await pickOption(cdp, tab.cdpSessionId, objectId, input.index, input.label, signal)
+        // A page that opens a dialog as it hears the choice (an alert on input) has it already: its answer comes next.
+        const picked = await this.untilDialog(tab, pickOption(cdp, tab.cdpSessionId, objectId, input.index, input.label, signal))
         forgetSelect(cdp, tab.cdpSessionId, objectId)
-        return picked ? { applied: true } : { applied: false, code: 'page_changed', message: 'The list changed: open it again' }
+        return picked !== false ? { applied: true } : { applied: false, code: 'page_changed', message: 'The list changed: open it again' }
       }
       case 'copy': {
         // The selection is read as plain text for the person's clipboard alone. The browser's own copy

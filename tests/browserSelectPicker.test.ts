@@ -6,7 +6,7 @@
  *
  * Inputs listed: a press on a dropdown (options in groups, a disabled one, a hidden one, the chosen one); a pick;
  * a pick of what is chosen already (no events); a pick whose label no longer matches (refused, nothing changes);
- * a pick with no list open; Tab, Enter and the arrows after a pick or a press (Chromium's own list, never drawn,
+ * a pick with no list open; a pick the page answers with an alert; Tab, Enter and the arrows after a pick or a press (Chromium's own list, never drawn,
  * must not take them); a page that keeps Chromium's list from opening (it hears no Escape); Space on a focused dropdown; a press on a list box (`multiple`), on a disabled
  * dropdown, on a text field and with Shift held (no list); a dropdown in a frame of the same site (its box is
  * where the picture shows it).
@@ -38,11 +38,14 @@ const PAGE = `<!doctype html><body style="margin:0;font:14px sans-serif">
 <input id="text" style="position:absolute;left:20px;top:210px;width:200px;height:30px">
 <iframe src="/frame" style="position:absolute;left:300px;top:100px;width:300px;height:150px;border:5px solid #000;padding:7px"></iframe>
 <select id="own" style="position:absolute;left:20px;top:260px;width:200px;height:30px"><option>Mine</option><option>Yours</option></select>
+<select id="loud" style="position:absolute;left:300px;top:20px;width:200px;height:30px"><option>Quiet</option><option>Loud</option></select>
 <div id="heard" style="position:absolute;left:20px;top:300px">heard:</div>
 <script>
   for (const type of ['input', 'change']) fruit.addEventListener(type, (event) => { heard.textContent += ' ' + type + (event.isTrusted ? '' : '(script)') + '=' + fruit.value })
   // A page that draws its own list keeps Chromium's from opening, and focuses the dropdown itself.
   own.addEventListener('mousedown', (event) => { event.preventDefault(); own.focus() })
+  loud.addEventListener('input', () => alert('You chose ' + loud.value))
+  loud.addEventListener('change', () => { heard.textContent += ' loud=' + loud.value })
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') heard.textContent += ' escape' }, true)
 </script></body>`
 
@@ -160,6 +163,18 @@ describe.skipIf(!chrome.ok)('a page\'s dropdown in a browser without a window', 
       const own = await browser.click(60, 275)
       expect(own.applied && own.picker?.options.map((option) => option.label)).toEqual(['Mine', 'Yours'])
       expect((await browser.page()).heard).not.toContain('escape')
+    } finally {
+      await browser.close()
+    }
+  }, 60_000)
+
+  it('a pick the page answers with a dialog is applied, and the page goes on once the dialog is answered', async () => {
+    const browser = await heldPage()
+    try {
+      await browser.click(360, 35)
+      expect(await browser.send({ kind: 'pick', index: 1, label: 'Loud' })).toEqual({ applied: true })
+      expect(await browser.send({ kind: 'dialog', accept: true })).toEqual({ applied: true })
+      await expect.poll(async () => (await browser.page()).heard, { timeout: 5_000 }).toBe('heard: loud=Loud')
     } finally {
       await browser.close()
     }

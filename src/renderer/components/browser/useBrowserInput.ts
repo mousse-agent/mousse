@@ -196,7 +196,8 @@ export function useBrowserInput(options: {
   const scrollBy = (event: { clientX: number; clientY: number }, dx: number, dy: number, modifiers = 0) => {
     const at = point(event)
     if (!at || (!dx && !dy)) return
-    // The page moves under a dropdown's list: it closes, as it does in a browser.
+    // The page moves under a dropdown's list: it closes, as it does in a browser, and one still on its way never opens.
+    lastOpener.current = 0
     if (optionsRef.current.dropdown?.shown()) optionsRef.current.dropdown.close()
     send({ kind: 'scroll', x: at.x, y: at.y, deltaX: Math.round(dx * at.scale), deltaY: Math.round(dy * at.scale), ...(modifiers ? { modifiers } : {}) })
   }
