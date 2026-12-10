@@ -184,6 +184,11 @@ describe('the microphone device', () => {
     await openMicrophone({ reduceNoise: false, browserProcessing: true })
     expect(constraints()).toEqual({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
   })
+
+  it('leaves gain control off when isolating the voice, so quieter bystanders are not boosted past the speaker gate', async () => {
+    await openMicrophone({ reduceNoise: true, isolateVoice: true, browserProcessing: true })
+    expect(constraints()).toEqual({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false, channelCount: 1 } })
+  })
 })
 
 describe('draining after noise reduction', () => {
