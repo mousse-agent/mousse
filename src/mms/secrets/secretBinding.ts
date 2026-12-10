@@ -13,11 +13,28 @@ function privateConventionHost(host: string): boolean {
   return Boolean(address && isIP(address) && !isPublicAddress(address))
 }
 
+/**
+ * A sign-in site: the origin of its sign-in page, https (or http on this computer, for a local app). Unlike a service's
+ * origin it may be a private host: its password is only typed into that site's page, never sent by Mousse.
+ */
+function signInBinding(value: unknown): SecretBinding {
+  const problem = 'Use the sign-in page\'s origin: https://host, without a path or user name.'
+  if (typeof value !== 'string') throw new Error(problem)
+  let url: URL
+  try { url = new URL(value) } catch { throw new Error(problem) }
+  const hostname = url.hostname.replace(/^\[|\]$/g, '')
+  const loopback = hostname === 'localhost' || hostname === '::1' || /^127(?:\.\d{1,3}){3}$/.test(hostname)
+  if (!(url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) || url.username || url.password || !hostname ||
+      url.pathname !== '/' || url.search || url.hash || !/^https?:\/\/[^/?#\\]+\/?$/i.test(value)) throw new Error(problem)
+  return { origin: url.origin, header: '', format: '', signIn: true }
+}
+
 /** Resolve model input once, before showing a card. Never accept model-selected header formats or path grants. */
 export function resolveSecretBinding(value: unknown): SecretBinding {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Choose a known service or an https origin.')
   const input = value as Record<string, unknown>
   if (Object.keys(input).length !== 1) throw new Error('Choose one service or one origin.')
+  if (Object.hasOwn(input, 'signIn')) return signInBinding(input.signIn)
   if (typeof input.service === 'string') {
     const binding = Object.hasOwn(SECRET_SERVICES, input.service.toLowerCase()) ? SECRET_SERVICES[input.service.toLowerCase()] : undefined
     if (!binding) throw new Error('That service is not known. Use its https origin instead.')

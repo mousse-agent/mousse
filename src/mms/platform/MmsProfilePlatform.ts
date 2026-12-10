@@ -1,4 +1,5 @@
 import { createChatBrowserRuntime } from '../chats/resources/createChatBrowserRuntime'
+import { vaultSignInSecrets } from '../secrets/signInSecrets'
 import type { OwnedWorkEntry } from '../execution/OwnedWorkBarrier'
 import { AgentChatService } from '../chats/AgentChatService'
 import { createMmsChatResourceService } from '../chats/resources/createMmsChatResourceService'
@@ -230,7 +231,8 @@ export class MmsProfilePlatform {
       workerModulePath: this.browserConfig?.workerModulePath,
       admitManagedLaunch: this.browserConfig?.admitManagedLaunch,
       threadExists: (threadId) => Boolean(this.services.threads.getThread(threadId)),
-      commandRouter: this.commandRouter
+      commandRouter: this.commandRouter,
+      signInSecrets: vaultSignInSecrets(() => this.services.secretVault)
     })
     return this.browserAssembly
   }

@@ -4715,6 +4715,19 @@ it.each([
   expect(calls).toContain('secrets.requests.list')
 })
 
+it('says on a sign-in password card that it is for one site and typed only there', async () => {
+  installPreload(fake, { platformRequest: { request: async (method: string) => {
+    if (method === 'secrets.requests.list') return { requests: [{ requestId: 'sign-in', threadId: 'home-key', label: 'Example password', reason: 'Sign in to Example', name: 'EXAMPLE_PASSWORD', binding: { host: 'accounts.example.com', readOnly: true, signIn: true }, savedExists: false }] }
+    return {}
+  } } })
+  await open(summary('inbox', { name: 'Kai', homeThreadId: 'home-key' }))
+  await settle()
+  const card = host.querySelector('.bot-secret-requests .secret-request-card')!
+  expect(card.textContent).toContain("Your password for signing in at accounts.example.com. Kai can't see it: Mousse types it only into a password field on accounts.example.com")
+  expect(card.textContent).not.toContain(', read only.')
+  expect(card.textContent).toContain('Kai never sees it.')
+})
+
 it.each([
   ['thread', 'for this thread only, and deleted with the thread.'],
   ['day', 'for 24 hours, then deleted.'],

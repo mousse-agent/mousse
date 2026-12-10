@@ -58,6 +58,22 @@ async function selectAll(cdp: CdpTransport, sessionId: string, signal?: AbortSig
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers, key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65 }, { sessionId, signal })
 }
 
+/**
+ * A saved sign-in password goes only into a password field of a page on the one site it was saved for: the frame the
+ * field is in, not the tab's top page.
+ */
+async function assertSignInField(cdp: CdpTransport, cdpSessionId: string, target: ActionableTarget, signInOrigin: string | undefined, signal?: AbortSignal): Promise<void> {
+  if (!signInOrigin) fail('invalid_action', 'A saved password is typed only once Mousse has resolved it')
+  if (!target.secret) fail('not_actionable', 'A saved password goes only into a password field: target the page\'s password box')
+  const read = await cdp.send<{ result: { value?: unknown } }>('Runtime.callFunctionOn', {
+    objectId: target.objectId,
+    functionDeclaration: 'function() { const el = this && this.nodeType === 3 ? this.parentElement : this; return el && el.ownerDocument ? String(el.ownerDocument.location.origin) : ""; }',
+    returnByValue: true
+  }, { sessionId: cdpSessionId, signal })
+  const origin = typeof read.result?.value === 'string' ? read.result.value : ''
+  if (origin !== signInOrigin) fail('policy_denied', `This password is saved for signing in at ${hostOf(signInOrigin)}; the field is on ${hostOf(origin) || 'another page'}. It is typed only on its own site.`)
+}
+
 export async function dispatchAction(
   cdp: CdpTransport,
   cdpSessionId: string,
@@ -105,6 +121,7 @@ export async function dispatchAction(
         const tag = (target.tag || 'element').toLowerCase()
         fail('not_actionable', `Target <${tag}> is not focusable or editable: target an input, textarea or contenteditable element inside it`)
       }
+      if (action.type === 'fill' && 'secret' in action) await assertSignInField(cdp, cdpSessionId, target, action.signInOrigin, signal)
       await mouseClick(cdp, pointerSession(target, cdpSessionId), target.point.x, target.point.y, 'left', 1, signal)
       if (action.type === 'fill') {
         await cdp.send('Runtime.callFunctionOn', {
