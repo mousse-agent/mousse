@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -48,6 +49,11 @@ describe('who may name a file to upload', () => {
     expect(await refusal(() => source.open(join(project, 'link.txt')))).toMatchObject({ code: 'artifact_denied' })
     expect(await refusal(() => source.open('cv.txt'))).toMatchObject({ code: 'artifact_denied', message: expect.stringContaining('give the full path of each file') })
     expect(await refusal(() => source.open(join(project, 'gone.txt')))).toMatchObject({ code: 'artifact_denied', message: expect.stringContaining('There is no file at') })
+    // A pipe is refused at once, never waited on for something to write to it.
+    if (process.platform !== 'win32') {
+      execFileSync('mkfifo', [join(project, 'pipe.txt')])
+      expect(await refusal(() => source.open(join(project, 'pipe.txt')))).toMatchObject({ code: 'artifact_denied', message: expect.stringContaining('not a plain file') })
+    }
     expect(projectUploadSource(undefined)).toBeUndefined()
   })
 

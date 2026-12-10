@@ -346,7 +346,8 @@ export async function openReadChecked(scope: BotFileScope, path: string): Promis
   if (!decided.ok) return decided
   let handle: FileHandle
   try {
-    handle = await open(decided.real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    // Not blocking: a pipe at the name opens at once and is refused below, never waited on for a writer.
+    handle = await open(decided.real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT' || code === 'ENOTDIR') return { unusable: 'missing', real: decided.real }
