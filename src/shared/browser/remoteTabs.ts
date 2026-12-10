@@ -1,5 +1,6 @@
 import { isId } from '../net/ids'
 import { parseQualifiedId } from '../threadRef'
+import { botPartitionHomeThread, looksLikeBotPartition } from './botTabs'
 
 /**
  * Browser tabs of a thread that runs on another computer. The page is drawn here, but its loopback addresses
@@ -38,7 +39,12 @@ export function remotePartitionNode(profileId: string, partition: unknown): stri
 export function guestPartition(
   boundProfile: string,
   requested: unknown
-): { partition: string; node?: string } | undefined {
+): { partition: string; node?: string; botHomeThreadId?: string } | undefined {
+  // A bot's own session: only a valid one of this profile; a malformed or another profile's is refused, never widened
+  // to the profile's own session, where the owner's sign-ins are.
+  const botHomeThreadId = botPartitionHomeThread(boundProfile, requested)
+  if (botHomeThreadId) return { partition: requested as string, botHomeThreadId }
+  if (looksLikeBotPartition(requested)) return undefined
   const node = remotePartitionNode(boundProfile, requested)
   if (node) return { partition: remoteBrowserPartition(boundProfile, node), node }
   // A profile's own name may hold `-on-`; a remote partition's always ends `-on-nod_...`.

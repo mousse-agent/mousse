@@ -1678,6 +1678,11 @@ export class BotStore {
     this.run('UPDATE bot_registry SET cleaned_at = ? WHERE bot_id = ? AND deleted_at IS NOT NULL AND cleaned_at IS NULL', this.now(), botId)
   }
 
+  /** Some bot, live or deleted, has `threadId` as its home thread. */
+  isHomeThread(threadId: string): boolean {
+    return this.get('SELECT 1 AS found FROM bot_registry WHERE home_thread_id = ? LIMIT 1', threadId) !== undefined
+  }
+
   listRegistry(): BotRegistryRow[] {
     return this.all('SELECT bot_id FROM bot_registry WHERE deleted_at IS NULL ORDER BY created_at, bot_id').map((row) => this.registry(row.bot_id as string)!)
   }

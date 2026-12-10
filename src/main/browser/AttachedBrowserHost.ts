@@ -9,6 +9,8 @@ import type { TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import type { BrowserWorkerResponse } from '../../shared/browser/types'
 import { browserNavigationUrl } from '../../shared/browser/validation'
 import { assertOwnedPath } from '../../mms/profiles/pathSafety'
+import { botHomeThreadOfGuest } from './botPartitions'
+import { botBrowserPartition } from '../../shared/browser/botTabs'
 import { ElectronAttachedBrowserBackend, TrustedGuestRegistry, wrapElectronWebContents } from './automation'
 import type { AttachedWindowTabs } from './automation/backend'
 import { attachedUploadPort } from './automation/uploads'
@@ -39,6 +41,8 @@ interface Registration {
   threadId?: string
   /** The thread the window shows the tab in; `null`: kept in every thread. Agents of other threads never see it. */
   ownerThreadId: string | null
+  /** The tab runs in a bot's own session (read from its real `guest.session`): it stays in that bot's home thread. */
+  readonly botHomeThreadId?: string
   /** The window opened the tab because an agent asked for it (`browser_tabs` new, or its first tab): agents may close it. */
   agentOpened: boolean
   /** Who is using the tab: the person's input in it and around it, and the agent's steps. */
@@ -74,6 +78,8 @@ export interface AttachedBrowserHostOptions {
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   /** How long a window has to register a tab an agent asked for. */
   readonly openTabTimeoutMs?: number
+  /** The bot home thread of a guest's session (`botPartitions.ts` by default; tests pass fakes). */
+  readonly botHomeThreadOf?: (guest: WebContents) => string | undefined
 }
 
 interface WindowHost {
@@ -97,6 +103,14 @@ function invalid(message: string): never {
 function identifier(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9:_-]{1,160}$/.test(value)) invalid('Invalid browser identifier')
   return value
+}
+/** Some tab of the window runs in the session of the bot whose home thread is `threadId`. */
+function botHomeIn(records: Map<string, Registration>, threadId: string): boolean {
+  for (const record of records.values()) if (record.botHomeThreadId === threadId) return true
+  return false
+}
+function isBotHome(host: WindowHost, threadId: unknown): boolean {
+  return typeof threadId === 'string' && botHomeIn(host.records, threadId)
 }
 function sameBinding(a: TrustedProfileBinding | null, b: TrustedProfileBinding): boolean {
   return a?.profileId === b.profileId && a.epoch === b.epoch
@@ -140,11 +154,17 @@ export class AttachedBrowserHost {
     const localTabId = identifier(input.localTabId)
     const openRequestId = input.openRequestId === undefined ? undefined : identifier(input.openRequestId)
     if (!Number.isSafeInteger(input.webContentsId) || input.webContentsId < 1) invalid('Invalid guest handle')
-    const threadId = input.threadId === undefined ? undefined : identifier(input.threadId)
+    const requestedThread = input.threadId === undefined ? undefined : identifier(input.threadId)
     const guest = this.observed.get(sender.id)?.get(input.webContentsId)
     if (!guest || guest.isDestroyed() || sender.isDestroyed() || guest.hostWebContents !== sender) invalid('Guest has not been attached to this window')
+    // A tab in a bot's own session belongs to that bot's home thread, whatever the window says.
+    const botHomeThreadId = (this.options.botHomeThreadOf ?? botHomeThreadOfGuest)(guest)
+    if (botHomeThreadId && requestedThread !== undefined && requestedThread !== botHomeThreadId) invalid('A bot\'s browser tab stays in its home thread')
+    const threadId = botHomeThreadId ?? requestedThread
     const binding = this.connection.binding(sender.id)
     if (!binding) invalid('Bind the app window to a profile before using its browser')
+    const botPartition = botHomeThreadId ? botBrowserPartition(binding.profileId, botHomeThreadId) : undefined
+    if (botHomeThreadId && !botPartition) invalid('A bot\'s browser tab needs a profile of its own')
     let host = this.windows.get(sender.id)
     if (host && (!sameBinding(binding, host.binding) || host.stopping)) invalid('Previous browser profile is still closing')
     if (!host) { host = this.createWindow(sender, binding); this.windows.set(sender.id, host) }
@@ -164,14 +184,14 @@ export class AttachedBrowserHost {
     if (host.records.size >= 128) invalid('Too many attached tabs in this window')
     const record: Registration = {
       sender, guest, localTabId, uiTabId: randomUUID(), registrationId: randomUUID(), registrationEpoch: 1,
-      binding: { ...binding }, threadId, ownerThreadId: threadId ?? null, agentOpened: input.agentOpened === true || openRequestId !== undefined,
+      binding: { ...binding }, threadId, ownerThreadId: threadId ?? null, ...(botHomeThreadId ? { botHomeThreadId } : {}), agentOpened: input.agentOpened === true || openRequestId !== undefined,
       activity: new TabActivity(this.options.activityClock), stopActivity: [],
       closureToken: randomBytes(32).toString('base64url'), pending: new Set(), stopping: false
     }
     const guestHandle = wrapElectronWebContents(guest)
     host.registry.registerGuest({ guest: guestHandle, owner: wrapElectronWebContents(sender),
       profileId: binding.profileId, profileEpoch: String(binding.epoch), uiTabId: record.uiTabId,
-      thread: threadId ? { kind: 'thread', threadId } : { kind: 'unbound' } })
+      thread: threadId ? { kind: 'thread', threadId } : { kind: 'unbound' }, ...(botPartition ? { botPartition } : {}) })
     // The person's clicks, wheels and keys in the page and their own navigations: never a script in the page.
     record.stopActivity.push(
       guestHandle.onUserInput?.((kind) => record.activity.noteUserInput('guest', kind)) ?? (() => {}),
@@ -182,7 +202,7 @@ export class AttachedBrowserHost {
     const operation = (async () => { try {
       const params = {
         registrationId: record.registrationId, registrationEpoch: record.registrationEpoch, uiTabId: record.uiTabId,
-        closureToken: record.closureToken, ...(threadId ? { threadId } : {})
+        closureToken: record.closureToken, ...(threadId ? { threadId } : {}), ...(botHomeThreadId ? { botHomeThreadId } : {})
       } satisfies BrowserAttachmentRegisterParams
       const result = await this.connection.request<BrowserAttachmentRegisterResult>(sender, 'browser.attachments.register', params)
       if (host.stopping || !sameBinding(this.connection.binding(sender.id), record.binding) || guest.isDestroyed()) invalid('Browser binding changed during registration')
@@ -222,6 +242,7 @@ export class AttachedBrowserHost {
     const host = this.windows.get(sender.id), record = host?.records.get(identifier(localTabId))
     if (!host || !record || !record.artifactRoot || host.stopping || record.stopping || !sameBinding(this.connection.binding(sender.id), record.binding)) invalid('Browser tab is unavailable')
     identifier(threadId)
+    if (record.botHomeThreadId && threadId !== record.botHomeThreadId) invalid('A bot\'s browser tab stays in its home thread')
     // A tab the window moved to this thread is its own, whichever thread an agent last drove it for.
     if (record.ownerThreadId !== threadId && record.threadId && record.threadId !== threadId) invalid('Browser tab belongs to another thread')
     if (record.selectingThread) invalid('Browser tab selection is already in progress')
@@ -251,6 +272,9 @@ export class AttachedBrowserHost {
     if (request.method === 'session.open') {
       // Another thread's tab is never opened for an agent, whatever the daemon chose.
       if (record.ownerThreadId !== null && record.ownerThreadId !== request.params.threadId) return denied('Browser tab belongs to another thread')
+      if (record.botHomeThreadId && record.botHomeThreadId !== request.params.threadId) return denied('Browser tab belongs to a bot')
+      // A bot's thread drives only tabs in its own session, never a tab of the owner's.
+      if (!record.botHomeThreadId && isBotHome(host, request.params.threadId)) return denied('A bot uses only its own browser tabs')
     } else if (host.sessions.get(String(request.params.sessionId)) !== record) return denied('Browser session belongs to another tab')
     // A daemon-admitted session can claim a registered tab of its thread, or one kept in every thread that no session
     // drives (as its first tab or any other). Native ownership stays here, and a refused open gives the tab back.
@@ -304,6 +328,8 @@ export class AttachedBrowserHost {
     const host = this.windows.get(sender.id), record = host?.records.get(identifier(localTabId))
     if (!host || !record || record.stopping) return
     const owner = threadId === null ? null : identifier(threadId)
+    // A bot's tab is never kept in every thread nor moved to another: its cookies are the bot's alone.
+    if (record.botHomeThreadId && owner !== record.botHomeThreadId) invalid('A bot\'s browser tab stays in its home thread')
     if (record.ownerThreadId === owner) return
     record.ownerThreadId = owner
     if (owner !== null) {
@@ -439,12 +465,19 @@ export class AttachedBrowserHost {
     const live = (record: Registration) => !record.stopping && Boolean(record.artifactRoot) && !record.guest.isDestroyed()
     const byUiTab = (uiTabId: string) => [...records.values()].find((item) => item.uiTabId === uiTabId && live(item))
     return {
-      visible: (threadId, ownOnly) => [...records.values()]
-        .filter((record) => live(record) && (record.ownerThreadId === threadId || (!ownOnly && record.ownerThreadId === null)))
-        .map((record) => record.uiTabId),
+      // A bot's home thread sees only its own tabs: never one kept in every thread, which is in the owner's session.
+      visible: (threadId, ownOnly) => {
+        const own = ownOnly || botHomeIn(records, threadId)
+        return [...records.values()]
+          .filter((record) => live(record) && (record.ownerThreadId === threadId || (!own && record.ownerThreadId === null)))
+          .filter((record) => !record.botHomeThreadId || record.botHomeThreadId === threadId)
+          .map((record) => record.uiTabId)
+      },
       claim: (uiTabId, threadId, ownOnly) => {
         const record = byUiTab(uiTabId)
         if (!record) invalid('Browser tab is unavailable')
+        if (record.botHomeThreadId && record.botHomeThreadId !== threadId) invalid('Browser tab belongs to a bot')
+        if (!record.botHomeThreadId && botHomeIn(records, threadId)) invalid('A bot uses only its own browser tabs')
         if (record.ownerThreadId !== null && record.ownerThreadId !== threadId) invalid('Browser tab belongs to another thread')
         if (ownOnly && record.ownerThreadId !== threadId) invalid('This run uses only its thread\'s own tabs')
         if (record.threadId === threadId) return

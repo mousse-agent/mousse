@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { botPartitionHomeThread } from '../../../shared/browser/botTabs'
 import { fail } from '../../../browser-worker/errors'
 import type {
   AttachedGuestDescriptor,
@@ -21,6 +22,8 @@ export interface TrustedGuestRecord {
   thread: AttachedThreadBinding
   readonly guest: GuestWebContentsHandle
   readonly owner: GuestWebContentsHandle
+  /** A bot's own partition of the profile (`botTabs.ts`), checked instead of the profile's own. */
+  readonly botPartition?: string
 }
 
 export interface TrustedGuestRegistryOptions {
@@ -35,6 +38,8 @@ export interface RegisterGuestInput {
   profileEpoch: AttachedProfileEpoch
   uiTabId: AttachedUiTabId
   thread: AttachedThreadBinding
+  /** The guest runs in this bot partition of the profile, which main read from its real session. */
+  botPartition?: string
 }
 
 /**
@@ -66,7 +71,10 @@ export class TrustedGuestRegistry {
     if (!host || host.nativeId !== input.owner.nativeId) {
       fail('policy_denied', 'Guest hostWebContents must be the trusted owner')
     }
-    const expected = this.expectedPartition(input.profileId)
+    if (input.botPartition !== undefined && botPartitionHomeThread(input.profileId, input.botPartition) === undefined) {
+      fail('profile_mismatch', 'Guest partition does not match the bound profile')
+    }
+    const expected = input.botPartition ?? this.expectedPartition(input.profileId)
     if (!input.guest.session.matchesPartition(expected)) {
       fail('profile_mismatch', 'Guest partition does not match the bound profile')
     }
@@ -91,7 +99,8 @@ export class TrustedGuestRegistry {
       profileEpoch: input.profileEpoch,
       thread: input.thread,
       guest: input.guest,
-      owner: input.owner
+      owner: input.owner,
+      ...(input.botPartition === undefined ? {} : { botPartition: input.botPartition })
     }
     this.byUiTab.set(input.uiTabId, record)
     this.byGuestId.set(guestId, record)
@@ -195,7 +204,7 @@ export class TrustedGuestRegistry {
     if (input.profileEpoch && record.profileEpoch !== input.profileEpoch) {
       fail('profile_mismatch', 'Attached tab profile epoch does not match')
     }
-    const expected = this.expectedPartition(record.profileId)
+    const expected = record.botPartition ?? this.expectedPartition(record.profileId)
     if (!record.guest.session.matchesPartition(expected)) {
       fail('profile_mismatch', 'Guest partition does not match the bound profile')
     }
