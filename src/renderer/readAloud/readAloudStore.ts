@@ -79,6 +79,8 @@ interface ReadAloudState {
 interface StreamingRead {
   signal: AbortSignal
   abort: () => void
+  /** Holds or lets out the audio without ending the read. */
+  setPaused: (paused: boolean) => void
   done: Promise<void>
 }
 
@@ -229,7 +231,15 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
           }
         })
         .finally(abort)
-      return { signal, abort, done }
+      const setPaused = (paused: boolean): void => {
+        if (signal.aborted) return
+        mine.pause.set(paused)
+        if (session !== mine) return
+        const { status } = get()
+        // Audio that has not started yet keeps showing as loading.
+        if (status === 'playing' || status === 'paused') set({ status: paused ? 'paused' : 'playing' })
+      }
+      return { signal, abort, setPaused, done }
     },
 
     stop: endSession,

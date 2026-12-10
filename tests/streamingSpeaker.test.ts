@@ -337,3 +337,25 @@ it('ends a reply read on another computer at once when stopped, even if that com
   expect(request).toHaveBeenCalledWith('speech.remote.cancel', expect.anything())
   expect(store().status).toBe('idle')
 })
+
+it('pauses and resumes a streaming reply in place without ending it', async () => {
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('First sentence. Second sentence. ')
+  await flush()
+  expect(played).toHaveLength(1)
+  expect(store().status).toBe('playing')
+
+  speaker.setPaused(true)
+  expect(store().status).toBe('paused')
+  expect(played[0]!.pause).toHaveBeenCalled()
+
+  speaker.setPaused(false)
+  expect(store().status).toBe('playing')
+  expect(store().activeKey).toBe('reply')
+  played[0]!.onended?.()
+  await flush()
+  // Resuming plays the paused clip on, then the next sentence follows.
+  expect(played.map(({ src }) => src)).toEqual(['audio/first-sentence-', 'audio/first-sentence-', 'audio/second-sentence-'])
+  speaker.abort()
+  await speaker.done
+})

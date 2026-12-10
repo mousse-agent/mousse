@@ -38,6 +38,25 @@ interface Reply {
   stretches: number
 }
 
+/** Words that stop the reply on their own; said alone, they are not sent as a message. */
+const STOP_PHRASE = /\b(?:stop|wait|hold on|pause|quiet|cancel|shut up|never ?mind)\b/
+const BARE_STOP = /^(?:(?:ok(?:ay)?|please|no|hey) )?(?:stop|wait|hold on|pause|quiet|cancel|shut up|never ?mind)(?: (?:please|now|it|that))?$/
+
+function normalizedWords(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').replace(/\s+/g, ' ').trim()
+}
+
+/** Speech heard over a reply is a real interruption when it asks to stop or has at least two words. */
+export function interruptsReply(text: string): boolean {
+  const words = normalizedWords(text)
+  return Boolean(words) && (STOP_PHRASE.test(words) || words.split(' ').length >= 2)
+}
+
+/** Speech that only asks the reply to stop, with nothing for the agent. */
+export function isBareStop(text: string): boolean {
+  return BARE_STOP.test(normalizedWords(text))
+}
+
 /** One voice chat. Its owner calls end on Esc, the shortcut or when its conversation is left. */
 export class VoiceSession {
   private readonly lifetime = new AbortController()
@@ -56,6 +75,13 @@ export class VoiceSession {
   private reply: Reply | undefined
   private readonly draining = new Set<StreamingSpeaker>()
   private audible: StreamingSpeaker | undefined
+  /**
+   * Reply speakers paused because sound began over them. Speech that proves to be a real interruption stops them;
+   * noise, no words or one stray word lets them play on.
+   */
+  private readonly held = new Set<StreamingSpeaker>()
+  /** The turn being heard paused a reply, so a bare stop phrase in it only stops the reply. */
+  private turnPausedReply = false
   /** Speaks short updates while a reply is slow to start; undefined when the setting is off. */
   private readonly cues: ProcessingCues | undefined
   private cueSpeaker: StreamingSpeaker | undefined
@@ -166,6 +192,7 @@ export class VoiceSession {
         onSpeech: (event) => this.onSpeech(event),
         onPartial: (text) => {
           if (!this.heard || signal.aborted) return
+          if (this.held.size && interruptsReply(text)) this.confirmInterruption()
           this.partial = text
           this.publish()
         },
@@ -201,6 +228,8 @@ export class VoiceSession {
     this.heard = false
     this.interruptCandidate = false
     this.partial = ''
+    // Speech cut off by muting never decides anything: the paused reply plays on.
+    this.resumeHeld()
     this.syncInput()
     this.publish()
   }
@@ -211,6 +240,7 @@ export class VoiceSession {
    */
   sendNow(): void {
     if (this.lifetime.signal.aborted) return
+    if (this.held.size) this.confirmInterruption()
     if (this.heard || (!this.playing && this.input?.capturing())) this.sendTurn(true)
     else this.interrupt()
   }
@@ -222,6 +252,7 @@ export class VoiceSession {
     const cueOnly = this.cueAudible && !this.audible
     if (this.reply && !cueOnly) this.reply.suppressed = true
     this.cuesSilenced = true
+    this.held.clear()
     for (const speaker of this.draining) speaker.abort()
     this.audible = undefined
     this.syncInput()
@@ -236,6 +267,7 @@ export class VoiceSession {
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe()
     for (const speaker of this.draining) speaker.abort()
     this.draining.clear()
+    this.held.clear()
     this.reply = undefined
     this.audible = undefined
     this.input?.close()
@@ -266,7 +298,46 @@ export class VoiceSession {
 
   /** Whether a reply or a cue is coming out of the speakers. */
   private get playing(): boolean {
-    return Boolean(this.audible) || this.cueAudible
+    return Boolean(this.audible && !this.held.has(this.audible)) || this.cueAudible
+  }
+
+  /**
+   * Sound began over playback: a reply pauses until the speech proves to be an interruption, while a cue alone
+   * stops at once as before.
+   */
+  private holdPlayback(): void {
+    if (!this.audible) {
+      this.interrupt()
+      return
+    }
+    this.turnPausedReply = true
+    this.cuesSilenced = true
+    for (const speaker of this.draining) this.hold(speaker)
+    this.syncInput()
+    this.publish()
+  }
+
+  private hold(speaker: StreamingSpeaker): void {
+    if (this.held.has(speaker)) return
+    this.held.add(speaker)
+    speaker.setPaused(true)
+  }
+
+  /** The speech over a paused reply was real: the reply stops for good. */
+  private confirmInterruption(): void {
+    if (!this.held.size) return
+    this.interrupt()
+  }
+
+  /** The sound over a paused reply was not an interruption: the reply plays on from where it paused. */
+  private resumeHeld(): void {
+    if (!this.held.size) return
+    const speakers = [...this.held]
+    this.held.clear()
+    for (const speaker of speakers) speaker.setPaused(false)
+    if (this.lifetime.signal.aborted) return
+    this.syncInput()
+    this.publish()
   }
 
   /**
@@ -341,25 +412,33 @@ export class VoiceSession {
         this.interruptCandidate = this.turnBeganWhilePlaying && this.playing
         this.heard = !this.interruptCandidate
         this.error = undefined
-        // Speech that began before a reply became audible holds the reply back, as if it had not started yet.
-        if (this.heard && this.playing) this.interrupt()
+        this.turnPausedReply = false
+        // Speech that began before a reply became audible holds the reply back until its words decide.
+        if (this.heard && this.playing) this.holdPlayback()
         else this.publish()
         return
       case 'sustained':
         if (!this.interruptCandidate) return
         this.interruptCandidate = false
         this.heard = true
-        this.interrupt()
+        this.holdPlayback()
         return
       case 'ended':
       case 'short':
         // A short sound is transcribed without showing as hearing; one made during playback is dropped.
         if (this.heard || (event === 'short' && !this.turnBeganWhilePlaying)) this.sendTurn()
-        else if (!this.cutting) this.input.drop()
+        else {
+          if (!this.cutting) this.input.drop()
+          this.resumeHeld()
+        }
         this.interruptCandidate = false
         this.syncInput()
         return
       case 'dropped':
+        // A rejected sound was never speech.
+        if (!this.heard) this.resumeHeld()
+        this.syncInput()
+        return
       case 'settled':
         this.syncInput()
     }
@@ -369,6 +448,8 @@ export class VoiceSession {
     const { signal } = this.lifetime
     if (!this.input) return
     const generation = this.captureGeneration
+    const pausedReply = this.turnPausedReply || this.held.size > 0
+    this.turnPausedReply = false
     this.heard = false
     this.partial = ''
     this.preparing++
@@ -388,8 +469,20 @@ export class VoiceSession {
       try {
         const [result] = await text
         if (generation !== this.captureGeneration) return
-        if (result.status === 'rejected') throw result.reason
+        if (result.status === 'rejected') {
+          this.resumeHeld()
+          throw result.reason
+        }
         const words = result.value.trim()
+        if (pausedReply) {
+          // A paused reply plays on after noise or one stray word; a stop phrase alone stops it and sends nothing.
+          if (!interruptsReply(words)) {
+            this.resumeHeld()
+            return
+          }
+          this.confirmInterruption()
+          if (isBareStop(words)) return
+        }
         if (!words) return
         // A new message: cues may speak again while it waits.
         this.cuesSilenced = false
@@ -442,11 +535,12 @@ export class VoiceSession {
         botId: update.botId,
         onPlaying: () => {
           if (this.lifetime.signal.aborted || !speaker || !this.draining.has(speaker)) return
-          if (this.heard) {
-            this.interrupt()
-            return
-          }
           this.audible = speaker
+          // Sound heard as the reply becomes audible pauses it until the sound's words decide.
+          if (this.heard) {
+            this.turnPausedReply = true
+            this.hold(speaker)
+          }
           this.syncInput()
           this.publish()
         },
@@ -463,6 +557,7 @@ export class VoiceSession {
       this.draining.add(speaker)
       void speaker.done.finally(() => {
         this.draining.delete(speaker)
+        this.held.delete(speaker)
         if (this.audible === speaker) this.audible = undefined
         if (this.lifetime.signal.aborted) return
         this.syncInput()
