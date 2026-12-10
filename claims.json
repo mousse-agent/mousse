@@ -27,23 +27,6 @@
       "expiresAt": "2026-12-10T20:51:55.844Z"
     },
     {
-      "task": "refactor-remove-old-bot-browser-stack",
-      "session": "animatrix-k-d36218",
-      "machine": "animatrix-k",
-      "branch": "refactor-remove-old-bot-browser-stack",
-      "paths": [
-        "src/mms/bots/browser",
-        "src/mms/browser",
-        "src/shared/browser",
-        "src/browser-worker/session",
-        "src/main/ipc",
-        "src/renderer/components/browser",
-        "tests"
-      ],
-      "claimedAt": "2026-12-10T16:25:25.849Z",
-      "expiresAt": "2026-12-10T18:25:25.849Z"
-    },
-    {
       "task": "wallpaper-store-full-drops-new-unused",
       "session": "animatrix-k-73da3c",
       "machine": "animatrix-k",
