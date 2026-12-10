@@ -1314,9 +1314,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     setFileOpened((count) => count + 1)
     showSide('files')
   }, fileFailed), [fileFailed, showSide])
-  const browserRun = browser?.activationId ?? browser?.activations.at(-1)
-  const browserWork = browserRun && !unreachable && (legacy ? working || bot.needsOwner
-    : turn === browserRun || bot.work?.some((item) => item.id === browserRun && (item.status === 'running' || item.waitsFor === 'answer')))
+  // The preview shows while the bot's browser is open, as a thread's does: work that opens a page for the owner and
+  // ends leaves the browser open for them, and the preview with it, until it closes or they dismiss it.
+  const browserShown = Boolean(browser?.open) && !unreachable
   const composerArea = useRef<HTMLDivElement>(null)
   // A bot of another computer: whether this chat is allowed for bots here ("Allow for this chat"), as this computer says.
   const chatGrant = useChatGrant(bot.id, remote, !unreachable)
@@ -1751,7 +1751,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {/* A bot of another computer is resumed from here only with Full bot access there. */}
         {bot.state === 'paused' && <p className="bot-paused-line" role="status">{(pauseLine ?? (bot.stateText.startsWith('Paused') ? bot.stateText : 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}
       </div>
-        {browser?.open && browserWork && <BotBrowserPreview key={bot.id} bot={bot} anchor={composerArea} />}
+        {browserShown && <BotBrowserPreview key={bot.id} bot={bot} anchor={composerArea} />}
       </div>
       <div className="chat-input-area bot-input-area" data-applet-composer ref={composerArea}>
         {(unseen || away) && <button type="button" className="bot-jump" onClick={toEnd}><ArrowDown size={14} aria-hidden />{unseen ? 'New message' : 'Go to latest'}</button>}
