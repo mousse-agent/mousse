@@ -15,6 +15,8 @@ export interface StreamingSpeaker {
   finish: () => void
   /** Stop this reply immediately, including if it is waiting for text or audio. */
   abort: () => void
+  /** Hold or let out the audio; the reply keeps its place and queued speech. */
+  setPaused: (paused: boolean) => void
   done: Promise<void>
 }
 
@@ -207,6 +209,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
       output.close()
     },
     abort: session.abort,
+    setPaused: session.setPaused,
     done: session.done
   }
 }

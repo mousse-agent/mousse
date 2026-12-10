@@ -99,6 +99,7 @@ let track: { enabled: boolean }
 let abortAudio: ReturnType<typeof vi.fn>
 let finishAudio: ReturnType<typeof vi.fn>
 let appendAudio: ReturnType<typeof vi.fn>
+let pauseAudio: ReturnType<typeof vi.fn>
 let audio: StreamingReadOptions
 let mic: { stop: ReturnType<typeof vi.fn>; stream: MediaStream; levels: { value: number }; drain: ReturnType<typeof vi.fn>; setEnabled: (enabled: boolean) => void }
 const closePcm = vi.fn()
@@ -149,7 +150,8 @@ beforeEach(() => {
     abortAudio = vi.fn(() => resolve())
     finishAudio = vi.fn(() => resolve())
     appendAudio = vi.fn()
-    return { done, append: appendAudio, abort: abortAudio, finish: finishAudio }
+    pauseAudio = vi.fn()
+    return { done, append: appendAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio }
   })
 })
 
@@ -303,7 +305,7 @@ it('keeps waiting for a new message’s reply when an earlier turn’s late repl
   expect(session.snapshot.state).toBe('thinking')
 })
 
-it('ignores a short noise during playback, then interrupts only the audio after 250 ms of speech', async () => {
+it('ignores a short noise during playback, pauses the audio after 250 ms of speech, and stops it once words confirm', async () => {
   const session = await start(true)
   chat.reply('An answer.')
   audio.onPlaying?.()
@@ -316,12 +318,15 @@ it('ignores a short noise during playback, then interrupts only the audio after 
   frames(7, 0.9)
   expect(abortAudio).not.toHaveBeenCalled()
   frames(1, 0.9)
-  expect(abortAudio).toHaveBeenCalledOnce()
+  expect(pauseAudio).toHaveBeenCalledWith(true)
+  expect(abortAudio).not.toHaveBeenCalled()
   expect(session.snapshot.state).toBe('hearing')
+  frames(25, 0)
+  // "Hello there." is two words: a real interruption.
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalled())
+  expect(abortAudio).toHaveBeenCalledOnce()
   chat.reply('An answer. More from the same run.')
   expect(appendAudio).toHaveBeenCalledOnce()
-  frames(25, 0)
-  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalled())
   chat.end()
   chat.reply('A new answer.', 'next')
   expect(mocks.startStreamingSpeaker).toHaveBeenCalledTimes(2)
@@ -369,9 +374,10 @@ it.each([false, true])('holds a reply back for a short word said just before it 
   scored([0.9, 0.9, 0.9])
   audio.onPlaying?.()
   await afterFlush()
-  await vi.waitFor(() => expect(abortAudio).toHaveBeenCalledOnce())
+  await vi.waitFor(() => expect(pauseAudio).toHaveBeenCalledWith(true))
   frames(25, 0)
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith(expect.stringMatching(/^Hello there[.]/), { spoken: true }))
+  expect(abortAudio).toHaveBeenCalledOnce()
   expect(chat.target.send).toHaveBeenCalledOnce()
 })
 
@@ -381,8 +387,10 @@ it('holds a reply back while the user is already talking', async () => {
   scored([0.9, 0.9, 0.9, 0.9, 0.9])
   audio.onPlaying?.()
   await afterFlush()
-  expect(abortAudio).toHaveBeenCalledOnce()
+  expect(pauseAudio).toHaveBeenCalledWith(true)
   expect(session.snapshot.state).toBe('hearing')
+  frames(25, 0)
+  await vi.waitFor(() => expect(abortAudio).toHaveBeenCalledOnce())
 })
 
 // Audio from before playback is late in two places: in the worklet's batch, and waiting for its scores.
@@ -402,9 +410,10 @@ it.each([
   expect(track.enabled).toBe(true)
   await vi.waitFor(() => expect(VadWorker.current.pending).toBe(2))
   VadWorker.current.score([0.544, 0.633])
-  await vi.waitFor(() => expect(abortAudio).toHaveBeenCalledOnce())
+  await vi.waitFor(() => expect(pauseAudio).toHaveBeenCalledWith(true))
   frames(25, 0)
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith(expect.stringMatching(/^Hello there[.]/), { spoken: true }))
+  expect(abortAudio).toHaveBeenCalledOnce()
 })
 
 it.each([false, true])('holds a reply back for a quick word whose last frame playback starts inside (interrupt by voice %s)', async (interruptByVoice) => {
@@ -418,9 +427,10 @@ it.each([false, true])('holds a reply back for a quick word whose last frame pla
   expect(track.enabled).toBe(true)
   receive(new Float32Array(VAD_FRAME_SAMPLES - 384).fill(0.25))
   VadWorker.current.score([0.633])
-  expect(abortAudio).toHaveBeenCalledOnce()
+  expect(pauseAudio).toHaveBeenCalledWith(true)
   frames(25, 0)
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith(expect.stringMatching(/^Hello there[.]/), { spoken: true }))
+  expect(abortAudio).toHaveBeenCalledOnce()
 })
 
 it.each([false, true])('never lets sound from the speakers confirm a click made just before playback (interrupt by voice %s)', async (interruptByVoice) => {
@@ -446,6 +456,7 @@ it('does not let a dropped sound or long borderline sound count towards interrup
   frames(25, 0)
   scored([0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, ...new Array(300).fill(0.4), 0.9])
   expect(abortAudio).not.toHaveBeenCalled()
+  expect(pauseAudio).not.toHaveBeenCalled()
 })
 
 it('keeps the next utterance when a sound made during playback is rejected', async () => {
@@ -457,7 +468,7 @@ it('keeps the next utterance when a sound made during playback is rejected', asy
   // The sound's last quiet frame and the next utterance reach the detector before any of their scores return.
   for (let frame = 0; frame < 9; frame++) receive(new Float32Array(VAD_FRAME_SAMPLES).fill(frame ? 0.25 : 0))
   VadWorker.current.score([0, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9])
-  expect(abortAudio).toHaveBeenCalledOnce()
+  expect(pauseAudio).toHaveBeenCalledWith(true)
 })
 
 it('keeps a reply that arrives during a short sound, and sends nothing when the sound had no words', async () => {
@@ -509,15 +520,15 @@ it('records a hesitant start from its first frame', async () => {
   for (let frame = 0; frame < 2 + onset.length; frame++) expect(firstSample(frame)).toBeCloseTo((frame + 1) / 64, 3)
 })
 
-it('interrupts playback on speech with one borderline frame in it', async () => {
+it('pauses playback on speech with one borderline frame in it', async () => {
   await start(true)
   chat.reply('An answer.')
   audio.onPlaying?.()
   await afterFlush()
   scored([0.9, 0.9, 0.9, 0.9, 0.45, 0.9, 0.9, 0.9])
-  expect(abortAudio).not.toHaveBeenCalled()
+  expect(pauseAudio).not.toHaveBeenCalled()
   scored([0.9])
-  expect(abortAudio).toHaveBeenCalledOnce()
+  expect(pauseAudio).toHaveBeenCalledWith(true)
 })
 
 it('keeps playing through borderline sound that is not confidently speech', async () => {
@@ -529,6 +540,114 @@ it('keeps playing through borderline sound that is not confidently speech', asyn
   frames(20, 0.4)
   expect(abortAudio).not.toHaveBeenCalled()
   expect(session.snapshot.state).toBe('speaking')
+})
+
+describe('a pause while sound over a reply is checked', () => {
+  async function overPlayback(transcript: string): Promise<VoiceSession> {
+    const session = await start(true)
+    chat.reply('An answer.')
+    audio.onPlaying?.()
+    await afterFlush()
+    mocks.transcribeLocalSamples.mockResolvedValue(transcript)
+    frames(8, 0.9)
+    expect(pauseAudio).toHaveBeenLastCalledWith(true)
+    expect(abortAudio).not.toHaveBeenCalled()
+    // The paused reply is silent, so the microphone stays open and the session shows it is hearing.
+    expect(session.snapshot.state).toBe('hearing')
+    expect(track.enabled).toBe(true)
+    frames(25, 0)
+    await vi.waitFor(() => expect(mocks.transcribeLocalSamples).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    return session
+  }
+
+  // A sound with no words is how noise that passed the detector ends.
+  it.each(['', '  ', 'Uh.', 'hey', 'Hm?'])('resumes the reply and sends nothing when the sound was %j', async (transcript) => {
+    const session = await overPlayback(transcript)
+    expect(pauseAudio).toHaveBeenLastCalledWith(false)
+    expect(abortAudio).not.toHaveBeenCalled()
+    expect(chat.target.send).not.toHaveBeenCalled()
+    expect(session.snapshot.state).toBe('speaking')
+    chat.reply('An answer. And more.')
+    expect(appendAudio).toHaveBeenLastCalledWith(' And more.')
+  })
+
+  it.each(['Actually, check the tests.', 'wait, check the tests instead'])('stops the reply and sends %j', async (transcript) => {
+    await overPlayback(transcript)
+    expect(abortAudio).toHaveBeenCalledOnce()
+    expect(chat.target.send).toHaveBeenCalledWith(transcript, { spoken: true })
+    chat.reply('An answer. More.')
+    expect(appendAudio).toHaveBeenCalledOnce()
+  })
+
+  it.each(['Stop.', 'wait', 'Hold on!', 'pause', 'Quiet', 'cancel', 'never mind', 'shut up'])('stops the reply on %j alone and sends no message', async (transcript) => {
+    await overPlayback(transcript)
+    expect(abortAudio).toHaveBeenCalledOnce()
+    expect(chat.target.send).not.toHaveBeenCalled()
+  })
+
+  it('stops the reply as soon as live words show a real interruption', async () => {
+    const session = await start(true)
+    chat.reply('An answer.')
+    audio.onPlaying?.()
+    await afterFlush()
+    mocks.transcribeLocalSamples.mockResolvedValue('No, use the other file.')
+    frames(405, 0.9)
+    await vi.waitFor(() => expect(session.snapshot.partial).toBe('No, use the other file.'))
+    expect(abortAudio).toHaveBeenCalledOnce()
+    frames(25, 0)
+    await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith(expect.stringMatching(/^No, use the other file[.]/), { spoken: true }))
+  })
+
+  it('plays a reply that starts during a stray sound once the sound proves to have no words', async () => {
+    const session = await start()
+    chat.reply('An answer.')
+    mocks.transcribeLocalSamples.mockResolvedValue('')
+    scored([0.9, 0.9, 0.9, 0.9, 0.9])
+    audio.onPlaying?.()
+    await afterFlush()
+    expect(pauseAudio).toHaveBeenLastCalledWith(true)
+    expect(abortAudio).not.toHaveBeenCalled()
+    frames(25, 0)
+    await vi.waitFor(() => expect(pauseAudio).toHaveBeenLastCalledWith(false))
+    expect(abortAudio).not.toHaveBeenCalled()
+    expect(chat.target.send).not.toHaveBeenCalled()
+    expect(session.snapshot.state).toBe('speaking')
+  })
+
+  it('stops a paused reply and sends one word on Send now', async () => {
+    const session = await start(true)
+    chat.reply('An answer.')
+    audio.onPlaying?.()
+    await afterFlush()
+    mocks.transcribeLocalSamples.mockResolvedValue('Yes.')
+    frames(8, 0.9)
+    expect(pauseAudio).toHaveBeenLastCalledWith(true)
+    session.sendNow()
+    expect(abortAudio).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Yes.', { spoken: true }))
+  })
+
+  it('stops a paused reply at once on a tap', async () => {
+    const session = await start(true)
+    chat.reply('An answer.')
+    audio.onPlaying?.()
+    await afterFlush()
+    frames(8, 0.9)
+    expect(pauseAudio).toHaveBeenLastCalledWith(true)
+    session.interrupt()
+    expect(abortAudio).toHaveBeenCalledOnce()
+  })
+})
+
+it('stops playback at once on a tap with Interrupt by voice on', async () => {
+  const session = await start(true)
+  chat.reply('An answer.')
+  audio.onPlaying?.()
+  await afterFlush()
+  session.interrupt()
+  expect(abortAudio).toHaveBeenCalledOnce()
+  expect(pauseAudio).not.toHaveBeenCalled()
 })
 
 it('keeps playback out of capture by default until a tap interrupts it', async () => {

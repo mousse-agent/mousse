@@ -53,7 +53,7 @@ export interface MicrophoneOptions {
    * The browser's echo cancellation, noise suppression and automatic gain control. Voice chat needs them: the bot's
    * voice plays from the speakers while the microphone is open. Dictation leaves them off (the default), because
    * they smear consonants and pump the level, which costs speech-to-text accuracy; RNNoise does the noise removal
-   * when the user asks for it.
+   * when the user asks for it. With `isolateVoice`, gain control stays off so bystanders are not boosted.
    */
   browserProcessing?: boolean
 }
@@ -127,7 +127,8 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false, browse
     audio: {
       echoCancellation: browserProcessing,
       noiseSuppression: browserProcessing,
-      autoGainControl: browserProcessing,
+      // Gain control lifts quieter voices across the room, which undoes the primary speaker gate's loudness cue.
+      autoGainControl: browserProcessing && !isolateVoice,
       channelCount: 1
     }
   })
