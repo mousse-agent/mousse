@@ -129,10 +129,13 @@ function encloses(outer: FrameBounds, inner: FrameBounds): boolean {
 /** How many frames from other sites, one inside the next, an image point is followed into. */
 const MAX_IMAGE_POINT_FRAME_DEPTH = 8
 
-/** A target that is only a viewport point (a wheel at a spot): no element stands behind it. */
-/** Actions on a form field: one aimed at a label's words acts on the field the label names. */
-const FIELD_ACTIONS = new Set<BrowserActionRequest['action']['type']>(['fill', 'type', 'select', 'check'])
+/**
+ * Actions that need the field itself: one aimed at a label's words acts on the field the label names. Not `check`: a
+ * styled checkbox hides its input, and a click on its label's words already toggles it.
+ */
+const FIELD_ACTIONS = new Set<BrowserActionRequest['action']['type']>(['fill', 'type', 'select'])
 
+/** A target that is only a viewport point (a wheel at a spot): no element stands behind it. */
 function pointTarget(cdpSessionId: string, point: { x: number; y: number }): ActionableTarget {
   return { cdpSessionId, backendNodeId: 0, objectId: '', point, bounds: { x: point.x, y: point.y, width: 0, height: 0 }, disabled: false, hidden: false, readOnly: false, tag: '', type: '', secret: false }
 }
