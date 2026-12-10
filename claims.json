@@ -27,6 +27,19 @@
       "expiresAt": "2026-12-09T14:40:18.673Z"
     },
     {
+      "task": "bot-reply-files-shown-once",
+      "session": "animatrix-k-52af7a",
+      "machine": "animatrix-k",
+      "branch": "bot-reply-files-shown-once",
+      "paths": [
+        "src/mms/bots/chat/projection.ts",
+        "src/mms/handedFiles/botAttach.ts",
+        "src/mms/bots/chat/toolImages.ts"
+      ],
+      "claimedAt": "2026-12-10T08:45:54.097Z",
+      "expiresAt": "2026-12-10T10:45:54.097Z"
+    },
+    {
       "task": "dictation-remove-noise-reduction",
       "session": "animatrix-k-12ba9a",
       "machine": "animatrix-k",
@@ -43,20 +56,6 @@
       ],
       "claimedAt": "2026-12-10T05:08:14.032Z",
       "expiresAt": "2026-12-10T07:08:14.032Z"
-    },
-    {
-      "task": "issue-888-regenerate-title-command",
-      "session": "animatrix-k-93bf96",
-      "machine": "animatrix-k",
-      "branch": "issue-888-regenerate-title-command",
-      "paths": [
-        "src/renderer/lib/titleRegeneration.ts",
-        "src/renderer/components/ThreadsSidebar.tsx",
-        "src/shared/commands.ts",
-        "src/renderer/commands/useAppCommands.ts"
-      ],
-      "claimedAt": "2026-12-09T05:52:31.930Z",
-      "expiresAt": "2026-12-09T07:52:31.930Z"
     },
     {
       "task": "needs-me-open-questions",
