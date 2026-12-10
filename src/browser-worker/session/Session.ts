@@ -46,7 +46,7 @@ import { frameStepAt, pointInFrame } from '../action/framePoint'
 import { dispatchAction, dispatchHumanInput, navigateHistory, navigateTab, navigationPace, readOpenedPageSigns, readPageSigns, readSelectedText, type DispatchedHumanInput, type NavigationOptions } from '../action/dispatch'
 import { BROWSER_PROBLEM_CODES, browserNoteForPerson, browserProblemMessage, classifyOpenedPage, hostOf, type BrowserNavigation, type BrowserProblem } from '../../shared/browser/navigation'
 import { ScopedActionJournal } from '../action/journal'
-import { forgetSelect, pickerOpener, pickOption, readOpenedSelect } from '../action/selectPicker'
+import { HumanInputDriver, pageDialogOf, pictureSpot } from './humanInput'
 import { CdpDisconnectedError, isCdpTargetGoneError } from '../cdp/connection'
 import { boundText, nowIso, optionalBoolean, optionalString, requiredId, sanitizeUrl, sleep, workerWarning } from '../util'
 import { BrowserWorkerError, isBrowserWorkerError } from '../errors'
@@ -311,20 +311,25 @@ export class ManagedSession {
   private readonly attachWaiters = new Map<string, Array<() => void>>()
   /** Tabs the agent is opening (`newTab`): a person taking over stops and closes them. */
   private readonly openingTabs = new Set<{ abort: AbortController; pageSessionId?: string }>()
-  /** Each tab's open dialog (alert, confirm, prompt, leave page), by CDP session: the page waits for its answer. */
-  private readonly tabDialogs = new Map<string, BrowserPageDialog>()
-  /** Each tab's file picker waiting for the person, and the site that asks, by CDP session. */
-  private readonly tabChoosers = new Map<string, PageChooser>()
-  /** The dropdown the person's last press or key opened in each tab (its handle in the page), for their `pick`. */
-  private readonly tabSelects = new Map<string, string>()
-  /** A person's input waiting on a tab that may open a dialog (`untilDialog`), by CDP session. */
-  private readonly dialogWaiters = new Map<string, Set<() => void>>()
-  /** What the person holds down now, so it is let go of when they leave (`releaseHuman`). */
-  private humanPressed: HumanPressed = { keys: new Map(), buttons: new Set(), composing: false }
-  /** What the person held when they left while the page showed a dialog: let go of once it is answered, by CDP session. */
-  private readonly owedRelease = new Map<string, HumanPressed>()
-  /** Each tab's own world for reading what is under a point (`readHits`), by CDP session, for its current page. */
-  private readonly hitWorlds = new Map<string, { page: string; contextId: Promise<number> }>()
+  /** A person's input from a view (`human.input`): dialogs, file pickers, dropdowns and what they hold down, by CDP session. */
+  private readonly human = new HumanInputDriver({
+    cdp: () => this.chrome?.cdp,
+    sizeSeq: () => this.sizeSeq,
+    readsHits: () => this.controlOwner === 'human' && !this.closed && !this.closing,
+    navigate: async (target, input, signal) => {
+      const tab = [...this.tabs.values()].find((entry) => entry.cdpSessionId === target.cdpSessionId)
+      if (!tab) fail('stale_ref', 'The tab is gone')
+      const navigation = await (input.kind === 'navigate'
+        ? this.navigateTabOf(tab, input.url, { signal, untilCommit: true })
+        : this.navigateHistoryOf(tab, input.kind, { signal, untilCommit: true }))
+      // The page it committed, known now (Chromium's commit event may come a moment after the answer).
+      if (navigation.state !== 'failed') tab.url = sanitizeUrl(navigation.url)
+      return navigation
+    },
+    tabUrl: (cdpSessionId) => [...this.tabs.values()].find((entry) => entry.cdpSessionId === cdpSessionId)?.url,
+    onDialog: (cdpSessionId, dialog) => this.viewers?.dialog(cdpSessionId, dialog),
+    onChooser: (cdpSessionId, chooser) => this.viewers?.chooser(cdpSessionId, chooser)
+  })
   /** Whether pages are refused the clipboard now (a person holds the browser: `guardClipboard`). */
   private clipboardGuarded = false
   /** The browser has a window on the person's screen ("Open in a window"), and what that window carries when it closes. */
@@ -530,7 +535,7 @@ export class ManagedSession {
       navigated.documentId = 'doc_' + randomUUID()
       navigated.page = 'doc_' + randomUUID()
       // A file picker of the page before is no longer waiting.
-      if (this.tabChoosers.has(navigated.cdpSessionId)) this.pageChooser(navigated.cdpSessionId, undefined)
+      if (this.human.hasChooser(navigated.cdpSessionId)) this.human.pageChooser(navigated.cdpSessionId, undefined)
       // Chromium may send no more screencast pictures once a new page commits: a watched tab's starts again.
       this.viewers?.committed(navigated.cdpSessionId, navigated.url, navigated.page)
       // A person watching sees a page that could not be loaded as such (Chromium's error page has no code to show).
@@ -583,24 +588,16 @@ export class ManagedSession {
     // A page's dialog (alert, confirm, prompt, leave page) stops it until it is answered: a person watching is shown it.
     cdp.on('Page.javascriptDialogOpening', (params: unknown, sessionId?: string) => {
       if (!sessionId || !live() || ![...this.tabs.values()].some((entry) => entry.cdpSessionId === sessionId)) return
-      const opened = params as { type?: string; message?: string; defaultPrompt?: string }
-      const type = opened.type === 'confirm' || opened.type === 'prompt' || opened.type === 'beforeunload' ? opened.type : 'alert'
-      this.pageDialog(sessionId, { type, message: boundText(String(opened.message ?? ''), 2_000), ...(type === 'prompt' ? { defaultPrompt: boundText(String(opened.defaultPrompt ?? ''), 2_000) } : {}) })
+      this.human.pageDialog(sessionId, pageDialogOf(params))
     })
     cdp.on('Page.javascriptDialogClosed', (_params: unknown, sessionId?: string) => {
-      if (sessionId && live() && this.tabDialogs.has(sessionId)) this.pageDialog(sessionId, undefined)
+      if (sessionId && live() && this.human.dialog(sessionId)) this.human.pageDialog(sessionId, undefined)
     })
     // The page asks for files while a person holds the browser (`interceptChooser`): their view answers
     // it, and names the site that asks (the frame's own, which may be another site's inside the page).
     cdp.on('Page.fileChooserOpened', (params: unknown, sessionId?: string) => {
       if (!sessionId || !live() || this.controlOwner !== 'human') return
-      const opened = params as { mode?: string; backendNodeId?: number; frameId?: string }
-      if (typeof opened.backendNodeId !== 'number') return
-      const chooser: PageChooser = { mode: opened.mode === 'selectMultiple' ? 'selectMultiple' : 'selectSingle', backendNodeId: opened.backendNodeId }
-      void this.chooserSite(sessionId, opened.frameId).then((site) => {
-        if (!live() || this.controlOwner !== 'human') return
-        this.pageChooser(sessionId, { ...chooser, ...(site ? { site } : {}) })
-      })
+      this.human.chooserOpened(sessionId, params, () => live() && this.controlOwner === 'human')
     })
     // Chromium does not always report a page's own title as it changes: a watched page's is read once it has loaded.
     cdp.on('Page.lifecycleEvent', (params: unknown, sessionId?: string) => {
@@ -636,11 +633,7 @@ export class ManagedSession {
       if (detached) {
         this.loadingTabs.delete(detached.cdpSessionId)
         this.tabProblems.delete(detached.cdpSessionId)
-        this.tabDialogs.delete(detached.cdpSessionId)
-        this.tabChoosers.delete(detached.cdpSessionId)
-        this.owedRelease.delete(detached.cdpSessionId)
-        this.hitWorlds.delete(detached.cdpSessionId)
-        this.tabSelects.delete(detached.cdpSessionId)
+        this.human.forget(detached.cdpSessionId)
         this.viewers?.forget(detached.cdpSessionId)
         this.refs.invalidateTab(detached.publicId)
         this.tabs.delete(detached.publicId)
@@ -695,8 +688,8 @@ export class ManagedSession {
     if (this.windowed) return this.windowState()
     this.requireChrome()
     if (this.controlOwner !== 'human') fail('human_controlled', 'Take the browser over first: only the person who holds it opens it in a window.')
-    if (this.tabDialogs.size) fail('not_actionable', 'A page is asking something. Answer it first, then open the window.')
-    if (this.tabChoosers.size) fail('not_actionable', 'A page is asking for a file. Choose it or cancel first, then open the window.')
+    if (this.human.anyDialog()) fail('not_actionable', 'A page is asking something. Answer it first, then open the window.')
+    if (this.human.anyChooser()) fail('not_actionable', 'A page is asking for a file. Choose it or cancel first, then open the window.')
     if ([...this.downloadStates.values()].some((state) => state === 'inProgress')) fail('not_actionable', 'A download is still running. Open the window when it ends.')
     if (process.platform === 'linux' && !display && process.env.MOUSSE_BROWSER_TEST_WINDOW_HEADLESS !== '1') fail('unsupported', 'There is no screen here to open the window on.')
     const carried = await this.carry(await this.readCookies())
@@ -942,17 +935,10 @@ export class ManagedSession {
     this.attachWork.clear()
     for (const waiters of this.attachWaiters.values()) for (const wake of waiters) wake()
     this.attachWaiters.clear()
-    for (const waiters of this.dialogWaiters.values()) for (const wake of waiters) wake()
-    this.dialogWaiters.clear()
     this.loadingTabs.clear()
     this.tabProblems.clear()
-    this.tabDialogs.clear()
-    this.tabChoosers.clear()
-    this.owedRelease.clear()
-    this.hitWorlds.clear()
-    this.tabSelects.clear()
+    this.human.clear()
     this.readingTabs.clear()
-    this.humanPressed = { keys: new Map(), buttons: new Set(), composing: false }
     this.frontTargetId = ''
     this.frontHistory = []
     this.clipboardGuarded = false
@@ -1021,11 +1007,7 @@ export class ManagedSession {
     this.viewers = null
     this.loadingTabs.clear()
     this.tabProblems.clear()
-    this.tabDialogs.clear()
-    this.tabChoosers.clear()
-    this.owedRelease.clear()
-    this.hitWorlds.clear()
-    this.tabSelects.clear()
+    this.human.reset()
     for (const timer of this.pageRechecks.values()) clearTimeout(timer)
     this.pageRechecks.clear()
     const chrome = this.chrome
@@ -1770,11 +1752,8 @@ export class ManagedSession {
       loading: (cdpSessionId) => this.loadingTabs.has(cdpSessionId),
       problem: (cdpSessionId) => this.tabProblems.get(cdpSessionId),
       document: (cdpSessionId) => [...this.tabs.values()].find((entry) => entry.cdpSessionId === cdpSessionId)?.page,
-      dialog: (cdpSessionId) => this.tabDialogs.get(cdpSessionId),
-      chooser: (cdpSessionId) => {
-        const chooser = this.tabChoosers.get(cdpSessionId)
-        return chooser ? { multiple: chooser.mode === 'selectMultiple', ...(chooser.site ? { site: chooser.site } : {}) } : undefined
-      },
+      dialog: (cdpSessionId) => this.human.dialog(cdpSessionId),
+      chooser: (cdpSessionId) => this.human.chooser(cdpSessionId),
       hits: (cdpSessionId) => this.readHits(cdpSessionId),
       page: () => ({ width: this.page.width, height: this.page.height, scale: this.page.scale, seq: this.sizeSeq }),
       // A window keeps its own size.
@@ -1901,7 +1880,7 @@ export class ManagedSession {
     // A tab in the back takes no input in a browser without a window (the event never completes): it comes forward first.
     await this.toFront(tab)
     const results: BrowserHumanInputResult[] = []
-    for (const entry of entries) results.push(await this.humanInputOne(tab, entry.input, entry.spot, signal))
+    for (const entry of entries) results.push(await this.human.one(tab, entry.input, entry.spot, signal))
     // What the person did may change the page under any ref the agent holds, and what it needs of them.
     this.refs.invalidateTab(tab.publicId)
     if (!results.some((result) => result.applied && result.navigation)) this.recheckPage(tab)
@@ -1913,338 +1892,9 @@ export class ManagedSession {
     return { ok: true, ...(only.navigation ? { navigation: only.navigation } : {}) }
   }
 
-  private async humanInputOne(tab: TabState, input: BrowserHumanInput, spot: BrowserPictureSpot | undefined, signal?: AbortSignal): Promise<BrowserHumanInputResult> {
-    const cdp = this.requireChrome().cdp
-    const pressed = this.humanPressed
-    const dialog = this.tabDialogs.get(tab.cdpSessionId)
-    if (input.kind === 'dialog') {
-      if (!dialog) return { applied: false, code: 'dialog_open', message: 'The page has no dialog open' }
-      await cdp.send('Page.handleJavaScriptDialog', { accept: input.accept, ...(input.text !== undefined && dialog.type === 'prompt' ? { promptText: input.text } : {}) }, { sessionId: tab.cdpSessionId, signal, timeoutMs: 5_000 })
-      this.pageDialog(tab.cdpSessionId, undefined)
-      return { applied: true }
-    }
-    // The page waits for its dialog and takes nothing else meanwhile (an event sent now would never complete).
-    if (dialog && input.kind !== 'release') return { applied: false, code: 'dialog_open', message: 'Answer the page\'s dialog first' }
-    switch (input.kind) {
-      case 'navigate':
-      case 'back':
-      case 'forward':
-      case 'reload': {
-        // The person's own navigation answers once the page has committed: their view shows it loading from there.
-        // A page that asks first (leave this page?) waits for the person's answer: the navigation is under way.
-        const navigation = await this.untilDialog(tab, input.kind === 'navigate'
-          ? this.navigateTabOf(tab, input.url, { signal, untilCommit: true })
-          : this.navigateHistoryOf(tab, input.kind, { signal, untilCommit: true }))
-        if (!navigation) return { applied: true }
-        // The page it committed, known now (Chromium's commit event may come a moment after the answer).
-        if (navigation.state !== 'failed') tab.url = sanitizeUrl(navigation.url)
-        return { applied: true, navigation }
-      }
-      case 'release':
-        await this.releaseHuman(tab)
-        return { applied: true }
-      case 'files': {
-        const chooser = this.tabChoosers.get(tab.cdpSessionId)
-        if (!chooser) return { applied: false, code: 'no_chooser', message: 'The page is not asking for a file now' }
-        this.pageChooser(tab.cdpSessionId, undefined)
-        // None chosen: the picker was cancelled, and the page keeps what it had.
-        if (!input.paths.length) return { applied: true }
-        if (input.paths.length > 1 && chooser.mode !== 'selectMultiple') return { applied: false, code: 'too_large', message: 'The page takes one file here' }
-        await cdp.send('DOM.setFileInputFiles', { files: input.paths, backendNodeId: chooser.backendNodeId }, { sessionId: tab.cdpSessionId, signal, timeoutMs: 10_000 })
-        return { applied: true }
-      }
-      case 'pick': {
-        const objectId = this.tabSelects.get(tab.cdpSessionId)
-        if (!objectId) return { applied: false, code: 'page_changed', message: 'The list is not open now' }
-        this.tabSelects.delete(tab.cdpSessionId)
-        // A page that opens a dialog as it hears the choice (an alert on input) has it already: its answer comes next.
-        const picked = await this.untilDialog(tab, pickOption(cdp, tab.cdpSessionId, objectId, input.index, input.label, signal))
-        forgetSelect(cdp, tab.cdpSessionId, objectId)
-        return picked !== false ? { applied: true } : { applied: false, code: 'page_changed', message: 'The list changed: open it again' }
-      }
-      case 'copy': {
-        // The selection is read as plain text for the person's clipboard alone. The browser's own copy
-        // never runs: its clipboard never holds what the person copied, for a page or the bot to read
-        // back, and the page hears no copy. Cut then deletes the selection in an editable field.
-        const frameId = tab.frameId || (await cdp.send<{ frameTree?: { frame?: { id?: string } } }>('Page.getFrameTree', {}, { sessionId: tab.cdpSessionId, signal, timeoutMs: 5_000 })).frameTree?.frame?.id
-        const copied = frameId ? await readSelectedText(cdp, tab.cdpSessionId, frameId, signal, input.cut === true) : ''
-        return { applied: true, copied }
-      }
-      default:
-        break
-    }
-    let sent: DispatchedHumanInput = input
-    let shifted: { x: number; y: number } | undefined
-    if ('x' in input && 'y' in input) {
-      // A button the person holds is let go of where the pointer is, whatever the picture: nothing is left pressed.
-      const letGo = input.kind === 'pointer' && input.type === 'up' && pressed.buttons.has(input.button as BrowserMouseButton)
-      const fenced = spot
-        ? await this.untilDialog(tab, this.fencePoint(tab, input, spot, signal, { wheel: input.kind === 'scroll', press: input.kind === 'click' || (input.kind === 'pointer' && input.type === 'down') }))
-        : { ok: false as const, message: 'No picture places this input' }
-      // A dialog opened while the point was checked: its answer goes first.
-      if (!fenced) return { applied: false, code: 'dialog_open', message: 'Answer the page\'s dialog first' }
-      if (!fenced.ok) {
-        if (!letGo) return { applied: false, code: 'page_changed', message: fenced.message }
-        const last = pressed.point ?? { x: input.x, y: input.y }
-        sent = { ...input, x: last.x, y: last.y }
-      } else if (fenced.dx || fenced.dy) {
-        shifted = { x: fenced.dx, y: fenced.dy }
-        sent = { ...input, x: input.x + fenced.dx, y: input.y + fenced.dy } as DispatchedHumanInput
-      }
-    }
-    // An input that opens a dialog (a click on a button that alerts) is done once the dialog is open:
-    // the page waits for its answer, which comes next.
-    await this.untilDialog(tab, dispatchHumanInput(cdp, tab.cdpSessionId, sent, signal))
-    this.notePressed(tab, sent)
-    const picker = await this.openedSelect(tab, sent, signal)
-    return { applied: true, ...(picker ? { picker } : {}), ...(shifted ? { shifted } : {}) }
-  }
-
-  /**
-   * The dropdown a press or key of the person's opened, read once the input went to the page, for their view to
-   * draw its list (a browser without a window never does). Any other press or key that could open one forgets
-   * the last. Nothing while the page waits on its dialog.
-   */
-  private async openedSelect(tab: TabState, sent: DispatchedHumanInput, signal?: AbortSignal): Promise<BrowserSelectPicker | undefined> {
-    const opener = pickerOpener(sent)
-    if (!opener) return undefined
-    const cdp = this.requireChrome().cdp
-    const last = this.tabSelects.get(tab.cdpSessionId)
-    if (last) {
-      this.tabSelects.delete(tab.cdpSessionId)
-      forgetSelect(cdp, tab.cdpSessionId, last)
-    }
-    if (this.tabDialogs.has(tab.cdpSessionId)) return undefined
-    const world = this.hitWorld(tab, signal, 2_000)
-    try {
-      const opened = await this.untilDialog(tab, readOpenedSelect(cdp, tab.cdpSessionId, await world.contextId, opener, signal))
-      if (!opened) return undefined
-      this.tabSelects.set(tab.cdpSessionId, opened.objectId)
-      return opened.picker
-    } catch (error) {
-      // The page did not answer, or moved on: the press went to it all the same, and opens no list. A world
-      // Chromium says is gone is made again next time.
-      if ((error as { cdpCode?: unknown } | null)?.cdpCode !== undefined && this.hitWorlds.get(tab.cdpSessionId) === world) this.hitWorlds.delete(tab.cdpSessionId)
-      return undefined
-    }
-  }
-
-  /**
-   * Waits for input the page takes, or until the page opens a dialog because of it: the page then
-   * stops until the dialog is answered, so the input is under way (Chromium answers it after), and
-   * the answer must not wait behind it. Undefined when a dialog opened.
-   */
-  private async untilDialog<T>(tab: TabState, work: Promise<T>): Promise<T | undefined> {
-    const sessionId = tab.cdpSessionId
-    let wake!: () => void
-    const opened = new Promise<typeof DIALOG_OPENED>((resolve) => { wake = () => resolve(DIALOG_OPENED) })
-    const waiting = this.dialogWaiters.get(sessionId) ?? new Set<() => void>()
-    waiting.add(wake)
-    this.dialogWaiters.set(sessionId, waiting)
-    try {
-      const done = await Promise.race([work, opened])
-      if (done !== DIALOG_OPENED) return done as T
-      void work.catch(() => undefined)
-      return undefined
-    } finally {
-      waiting.delete(wake)
-      if (!waiting.size) this.dialogWaiters.delete(sessionId)
-    }
-  }
-
-  /**
-   * Checks a point the person picked on a picture against the page as it is now: the same document,
-   * and how far it has scrolled since (the point moves with it, so it lands on what they saw). For a
-   * press, what was on top at the picture's grid points around it must still be there, where it was
-   * on the page (`pressChanged`): a modal, a shift of the layout or an inner scroll since is refused.
-   */
-  private async fencePoint(tab: TabState, input: { x: number; y: number }, spot: BrowserPictureSpot, signal: AbortSignal | undefined, options: { wheel: boolean; press: boolean }): Promise<{ ok: true; dx: number; dy: number } | { ok: false; message: string }> {
-    if (spot.documentId !== tab.page) return { ok: false, message: 'The page changed since that picture' }
-    // A picture from before the page was resized shows another layout: what was under the point is elsewhere now.
-    // A wheel turn is never lost to it: it turns where the person pointed.
-    if ((spot.sizeSeq ?? 0) !== this.sizeSeq) return options.wheel ? { ok: true, dx: 0, dy: 0 } : { ok: false, message: 'The page was resized since that picture' }
-    const metrics = await this.requireChrome().cdp.send<{ cssVisualViewport?: { pageX?: number; pageY?: number; clientWidth?: number; clientHeight?: number } }>('Page.getLayoutMetrics', {}, { sessionId: tab.cdpSessionId, signal, timeoutMs: 5_000 })
-    const visual = metrics.cssVisualViewport ?? {}
-    const dx = Math.round((spot.scrollX - (visual.pageX ?? 0)) * 100) / 100
-    const dy = Math.round((spot.scrollY - (visual.pageY ?? 0)) * 100) / 100
-    const width = visual.clientWidth ?? Number.POSITIVE_INFINITY
-    const height = visual.clientHeight ?? Number.POSITIVE_INFINITY
-    const x = input.x + dx
-    const y = input.y + dy
-    if ((dx || dy) && (x < 0 || y < 0 || x > width || y > height)) {
-      // A wheel turn is never lost to a scroll it helped make: it turns where the person pointed.
-      if (options.wheel) return { ok: true, dx: 0, dy: 0 }
-      return { ok: false, message: 'What that picture showed there has scrolled out of view' }
-    }
-    if (options.press && spot.hits && await this.pressChanged(tab, input, spot.hits, dx, dy, { width, height }, signal)) {
-      return { ok: false, message: 'What was there has changed since that picture' }
-    }
-    return { ok: true, dx, dy }
-  }
-
-  /**
-   * Whether what was on top around a press, as the picture's grid read it, has changed: at each of the
-   * (up to four) grid points around it that are still in view, the element on top now must be the same
-   * one, where it was on the page (within `HIT_SLACK_PX`). Unknown (another reading world, a page that
-   * does not answer) counts as unchanged: the scroll check alone stands then.
-   */
-  private async pressChanged(tab: TabState, point: { x: number; y: number }, hits: BrowserPictureHits, dx: number, dy: number, view: { width: number; height: number }, signal?: AbortSignal): Promise<boolean> {
-    const { cols, rows, width, height, samples } = hits
-    const column = Math.min(Math.max(0, Math.floor(point.x * cols / width - 0.5)), Math.max(0, cols - 2))
-    const row = Math.min(Math.max(0, Math.floor(point.y * rows / height - 0.5)), Math.max(0, rows - 2))
-    const around: Array<{ at: [number, number]; was: [number, number, number] }> = []
-    for (const r of [row, Math.min(rows - 1, row + 1)]) {
-      for (const c of [column, Math.min(cols - 1, column + 1)]) {
-        const index = (r * cols + c) * 3
-        const at: [number, number] = [(c + 0.5) * width / cols + dx, (r + 0.5) * height / rows + dy]
-        if (at[0] < 0 || at[1] < 0 || at[0] >= view.width || at[1] >= view.height) continue
-        if (!around.some((entry) => entry.at[0] === at[0] && entry.at[1] === at[1])) around.push({ at, was: [samples[index]!, samples[index + 1]!, samples[index + 2]!] })
-      }
-    }
-    if (!around.length) return false
-    const now = await this.inHitWorld(tab, `(${READ_HITS})(${JSON.stringify(around.map((entry) => entry.at))})`, signal).catch(() => undefined) as { world?: string; samples?: number[] } | undefined
-    if (!now || now.world !== hits.world || !Array.isArray(now.samples) || now.samples.length !== around.length * 3) return false
-    return around.some((entry, index) => {
-      const [id, left, top] = now.samples!.slice(index * 3, index * 3 + 3) as [number, number, number]
-      return id !== entry.was[0] || Math.abs(left - entry.was[1]) > HIT_SLACK_PX || Math.abs(top - entry.was[2]) > HIT_SLACK_PX
-    })
-  }
-
-  /**
-   * What is on top at a grid of points of a tab's page now (`BrowserPictureHits`), read with each
-   * picture while a person holds the browser, in the tab's own isolated world (the page's scripts never
-   * see it). Undefined while the agent has it, or when the page does not answer within a moment.
-   */
+  /** What is on top at a grid of points of a tab's page now, while a person holds the browser (`HumanInputDriver.readHits`). */
   private async readHits(cdpSessionId: string): Promise<BrowserPictureHits | undefined> {
-    if (this.controlOwner !== 'human' || this.closed || this.closing) return undefined
-    const tab = [...this.tabs.values()].find((entry) => entry.cdpSessionId === cdpSessionId)
-    if (!tab) return undefined
-    const read = await this.inHitWorld(tab, `(${READ_HITS})(null, ${HIT_COLS}, ${HIT_ROWS})`, undefined, 2_000).catch(() => undefined) as Partial<BrowserPictureHits> | undefined
-    if (!read || typeof read.world !== 'string' || !Array.isArray(read.samples) || read.samples.length !== HIT_COLS * HIT_ROWS * 3 || !(Number(read.width) > 0) || !(Number(read.height) > 0)) return undefined
-    return { world: read.world, width: Number(read.width), height: Number(read.height), cols: HIT_COLS, rows: HIT_ROWS, samples: read.samples.map((value) => Number(value) || 0) }
-  }
-
-  /** The tab's own isolated world for its current page: made once a page, and again once it went. */
-  private hitWorld(tab: TabState, signal?: AbortSignal, timeoutMs = 5_000): { page: string; contextId: Promise<number> } {
-    const known = this.hitWorlds.get(tab.cdpSessionId)
-    if (known && known.page === tab.page) return known
-    const contextId = this.requireChrome().cdp.send<{ executionContextId: number }>('Page.createIsolatedWorld', { frameId: tab.frameId || tab.targetId, worldName: 'mousse-hits', grantUniveralAccess: false }, { sessionId: tab.cdpSessionId, signal, timeoutMs })
-      .then((made) => made.executionContextId)
-    const world = { page: tab.page, contextId }
-    this.hitWorlds.set(tab.cdpSessionId, world)
-    contextId.catch(() => { if (this.hitWorlds.get(tab.cdpSessionId) === world) this.hitWorlds.delete(tab.cdpSessionId) })
-    return world
-  }
-
-  /** Runs `expression` in the tab's own isolated world for its current page (made once a page, and again if it went). */
-  private async inHitWorld(tab: TabState, expression: string, signal?: AbortSignal, timeoutMs = 5_000): Promise<unknown> {
-    const cdp = this.requireChrome().cdp
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const world = this.hitWorld(tab, signal, timeoutMs)
-      try {
-        const read = await cdp.send<{ result?: { value?: unknown }; exceptionDetails?: unknown }>('Runtime.evaluate', { contextId: await world.contextId, expression, returnByValue: true }, { sessionId: tab.cdpSessionId, signal, timeoutMs })
-        if (read.exceptionDetails) throw new Error('the reading failed')
-        return read.result?.value
-      } catch (error) {
-        // A page that does not answer in time keeps its world; one Chromium says is gone is made again, once.
-        const gone = (error as { cdpCode?: unknown } | null)?.cdpCode !== undefined
-        if (gone && this.hitWorlds.get(tab.cdpSessionId) === world) this.hitWorlds.delete(tab.cdpSessionId)
-        if (attempt || !gone || signal?.aborted) throw error
-      }
-    }
-    return undefined
-  }
-
-  /** Keeps what the person holds down (keys, buttons, a composition), so it is let go of when they leave. */
-  private notePressed(tab: TabState, input: DispatchedHumanInput): void {
-    const pressed = this.humanPressed
-    pressed.tabSessionId = tab.cdpSessionId
-    if (input.kind === 'pointer') {
-      pressed.point = { x: input.x, y: input.y }
-      if (input.type === 'down' && input.button !== 'none') pressed.buttons.add(input.button)
-      if (input.type === 'up' && input.button !== 'none') pressed.buttons.delete(input.button)
-    } else if (input.kind === 'keys') {
-      if (input.type === 'down') pressed.keys.set(input.code || input.key, { key: input.key, code: input.code, keyCode: input.keyCode })
-      else pressed.keys.delete(input.code || input.key)
-    } else if (input.kind === 'compose') pressed.composing = input.text.length > 0
-    else if (input.kind === 'type' || input.kind === 'paste') pressed.composing = false
-  }
-
-  /**
-   * Lets go of everything the person left down: each key goes up, each button is released where the
-   * pointer was, and a composition under way is dropped. Bounded: a page that does not answer does not
-   * hold the browser up. A page that shows a dialog takes no input until it is answered: what was held
-   * then is let go of as soon as the dialog closes (`owedRelease`), never forgotten.
-   */
-  private async releaseHuman(tab?: TabState): Promise<void> {
-    const pressed = this.humanPressed
-    this.humanPressed = { keys: new Map(), buttons: new Set(), composing: false }
-    const sessionId = tab?.cdpSessionId ?? pressed.tabSessionId
-    if (!sessionId || !this.chrome?.cdp) return
-    if (!pressed.keys.size && !pressed.buttons.size && !pressed.composing) return
-    if (this.tabDialogs.has(sessionId)) {
-      const owed = this.owedRelease.get(sessionId)
-      this.owedRelease.set(sessionId, owed ? {
-        keys: new Map([...owed.keys, ...pressed.keys]),
-        buttons: new Set([...owed.buttons, ...pressed.buttons]),
-        composing: owed.composing || pressed.composing,
-        ...(pressed.point ?? owed.point ? { point: pressed.point ?? owed.point } : {})
-      } : pressed)
-      return
-    }
-    await this.sendRelease(sessionId, pressed)
-  }
-
-  /** Sends the key ups, button releases and the end of a composition for what was held. */
-  private async sendRelease(sessionId: string, pressed: HumanPressed): Promise<void> {
-    const cdp = this.chrome?.cdp
-    if (!cdp) return
-    const send = (method: string, params: Record<string, unknown>) => cdp.send(method, params, { sessionId, timeoutMs: MARK_ANSWER_MS }).catch(() => undefined)
-    for (const key of pressed.keys.values()) await send('Input.dispatchKeyEvent', { type: 'keyUp', key: key.key, code: key.code, windowsVirtualKeyCode: key.keyCode })
-    const at = pressed.point ?? { x: 0, y: 0 }
-    for (const button of pressed.buttons) await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at.x, y: at.y, button, buttons: 0, clickCount: 1 })
-    if (pressed.composing) await send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 })
-  }
-
-  /** The page opened a dialog, or it was answered: kept per tab, for the person watching. Once answered, what was owed is let go of. */
-  private pageDialog(cdpSessionId: string, dialog: BrowserPageDialog | undefined): void {
-    if (dialog) this.tabDialogs.set(cdpSessionId, dialog)
-    else this.tabDialogs.delete(cdpSessionId)
-    this.viewers?.dialog(cdpSessionId, dialog)
-    if (dialog) for (const wake of [...this.dialogWaiters.get(cdpSessionId) ?? []]) wake()
-    const owed = dialog ? undefined : this.owedRelease.get(cdpSessionId)
-    if (owed) {
-      this.owedRelease.delete(cdpSessionId)
-      void this.sendRelease(cdpSessionId, owed)
-    }
-  }
-
-  /** The page asks for files (while a person holds the browser), or was answered. */
-  private pageChooser(cdpSessionId: string, chooser: PageChooser | undefined): void {
-    if (chooser) this.tabChoosers.set(cdpSessionId, chooser)
-    else this.tabChoosers.delete(cdpSessionId)
-    this.viewers?.chooser(cdpSessionId, chooser ? { multiple: chooser.mode === 'selectMultiple', ...(chooser.site ? { site: chooser.site } : {}) } : undefined)
-  }
-
-  /** The site whose frame asks for files: the frame's own address, else the tab's. */
-  private async chooserSite(cdpSessionId: string, frameId: string | undefined): Promise<string | undefined> {
-    const tab = [...this.tabs.values()].find((entry) => entry.cdpSessionId === cdpSessionId)
-    try {
-      type Tree = { frame?: { id?: string; url?: string }; childFrames?: Tree[] }
-      const { frameTree } = await this.requireChrome().cdp.send<{ frameTree?: Tree }>('Page.getFrameTree', {}, { sessionId: cdpSessionId, timeoutMs: 2_000 })
-      const find = (tree: Tree | undefined): string | undefined => {
-        if (!tree) return undefined
-        if (tree.frame?.id === frameId) return tree.frame?.url
-        for (const child of tree.childFrames ?? []) {
-          const url = find(child)
-          if (url) return url
-        }
-        return undefined
-      }
-      return hostOf((frameId ? find(frameTree) : undefined) ?? frameTree?.frame?.url ?? tab?.url)
-    } catch {
-      return hostOf(tab?.url)
-    }
+    return this.human.readHits([...this.tabs.values()].find((entry) => entry.cdpSessionId === cdpSessionId))
   }
 
   /**
@@ -2267,13 +1917,7 @@ export class ManagedSession {
    * none to show.
    */
   private async interceptChooser(tab: TabState | undefined, enabled: boolean): Promise<void> {
-    const cdp = this.chrome?.cdp
-    if (!cdp) return
-    const tabs = tab ? [tab] : [...this.tabs.values()]
-    for (const entry of tabs) {
-      if (!enabled) this.pageChooser(entry.cdpSessionId, undefined)
-      await cdp.send('Page.setInterceptFileChooserDialog', { enabled }, { sessionId: entry.cdpSessionId, timeoutMs: MARK_ANSWER_MS }).catch(() => undefined)
-    }
+    await this.human.interceptChooser((tab ? [tab] : [...this.tabs.values()]).map((entry) => entry.cdpSessionId), enabled)
   }
 
   /**
@@ -2426,7 +2070,7 @@ export class ManagedSession {
         const loadingForAgent = owner === 'human' && this.inFlight?.dispatched ? this.inFlight.tabSessionId : undefined
         // Given back: what the person left down is let go of first, while the page is still theirs.
         const leaving = owner === 'agent' && this.controlOwner === 'human'
-        const released = leaving ? this.releaseHuman().then(() => this.interceptChooser(undefined, false)) : Promise.resolve()
+        const released = leaving ? this.human.release().then(() => this.interceptChooser(undefined, false)) : Promise.resolve()
         return released.then(() => {
           const taken = this.takeControl(owner)
           // The tab a person takes comes to the front: Chromium paints only that one, so they see what they do.
@@ -2443,7 +2087,7 @@ export class ManagedSession {
         const controlLeaseId = requiredId(params.controlLeaseId)
         // Refused at once, before what the person holds down is let go of.
         this.releasable(controlLeaseId)
-        return this.releaseHuman().then(() => this.interceptChooser(undefined, false)).then(() => {
+        return this.human.release().then(() => this.interceptChooser(undefined, false)).then(() => {
           this.releaseControl(controlLeaseId)
           return this.guardClipboard(false).then(() => this.afterControlMoved()).then(() => ({ ok: true, lifecycle: this.lifecycle }))
         })
@@ -3376,72 +3020,6 @@ function mediaTypeForName(name: string): string {
   return 'application/octet-stream'
 }
 
-/** What `untilDialog` races the input against. */
-const DIALOG_OPENED = Symbol('dialog opened')
-
-/** What the person holds down (keys, buttons, a composition), and where the pointer was. */
-interface HumanPressed {
-  keys: Map<string, { key: string; code: string; keyCode: number }>
-  buttons: Set<BrowserMouseButton>
-  point?: { x: number; y: number }
-  composing: boolean
-  tabSessionId?: string
-}
-
-/** A page's file picker waiting for the person, and the site whose frame asks. */
-interface PageChooser {
-  mode: 'selectSingle' | 'selectMultiple'
-  backendNodeId: number
-  site?: string
-}
-
-/** The grid read with each picture while a person holds the browser: 16 by 9 points (80 px apart on a 1280 by 720 page). */
-const HIT_COLS = 16
-const HIT_ROWS = 9
-/** How far, in CSS pixels, an element under a press may have moved on the page and still count as where it was. */
-const HIT_SLACK_PX = 6
-
-/**
- * Run in a tab's own isolated world: the element on top at each point (`points`, or the grid's
- * centres), as an id this world gives each element it meets (kept while the element lives), with its
- * left and top on the page. The world's name tells ids of another world apart. Nothing the page can see.
- */
-const READ_HITS = `function (points, cols, rows) {
-  const g = globalThis
-  g.__mousseHitIds = g.__mousseHitIds || new WeakMap()
-  g.__mousseHitWorld = g.__mousseHitWorld || Math.random().toString(36).slice(2, 12)
-  g.__mousseHitNext = g.__mousseHitNext || 1
-  const width = innerWidth
-  const height = innerHeight
-  const at = points || []
-  if (!points) for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) at.push([(c + 0.5) * width / cols, (r + 0.5) * height / rows])
-  const samples = []
-  for (const [x, y] of at) {
-    const element = document.elementFromPoint(x, y)
-    if (!element) { samples.push(0, 0, 0); continue }
-    let id = g.__mousseHitIds.get(element)
-    if (!id) { id = g.__mousseHitNext++; g.__mousseHitIds.set(element, id) }
-    const box = element.getBoundingClientRect()
-    samples.push(id, Math.round(box.left + scrollX), Math.round(box.top + scrollY))
-  }
-  return { world: g.__mousseHitWorld, width, height, samples }
-}`
-
-/** The document and scroll of the picture a person acted on, and its grid when it has one, as the daemon sent them. */
-function pictureSpot(value: unknown): BrowserPictureSpot | undefined {
-  if (!value || typeof value !== 'object') return undefined
-  const spot = value as Record<string, unknown>
-  const finite = (entry: unknown) => typeof entry === 'number' && Number.isFinite(entry) && Math.abs(entry) <= 10_000_000
-  if (typeof spot.documentId !== 'string' || !/^doc_[A-Za-z0-9-]{1,64}$/.test(spot.documentId) || !finite(spot.scrollX) || !finite(spot.scrollY)) return undefined
-  const hits = spot.hits as Record<string, unknown> | undefined
-  const grid = hits && typeof hits === 'object' && typeof hits.world === 'string' && hits.world.length <= 32
-    && hits.cols === HIT_COLS && hits.rows === HIT_ROWS && finite(hits.width) && (hits.width as number) > 0 && finite(hits.height) && (hits.height as number) > 0
-    && Array.isArray(hits.samples) && hits.samples.length === HIT_COLS * HIT_ROWS * 3 && hits.samples.every(finite)
-    ? { world: hits.world as string, width: hits.width as number, height: hits.height as number, cols: HIT_COLS, rows: HIT_ROWS, samples: hits.samples as number[] }
-    : undefined
-  const sizeSeq = typeof spot.sizeSeq === 'number' && Number.isSafeInteger(spot.sizeSeq) && spot.sizeSeq >= -1 ? spot.sizeSeq : undefined
-  return { documentId: spot.documentId, scrollX: spot.scrollX as number, scrollY: spot.scrollY as number, ...(grid ? { hits: grid } : {}), ...(sizeSeq !== undefined ? { sizeSeq } : {}) }
-}
 
 export function mapImagePoint(observation: BrowserObservation, point: { x: number; y: number }): { x: number; y: number } {
   if (!observation.screenshot) fail('invalid_geometry', 'Coordinate action requires a screenshot observation')

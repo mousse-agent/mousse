@@ -82,6 +82,10 @@ export const MMS_PROTOCOL_MAX_MESSAGE_IMAGE_DATA_CHARS = MESSAGE_IMAGES_MAX_DATA
 export const MMS_PROTOCOL_MAX_CONNECTION_COMMANDS = 8
 /** Outstanding reverse commands across the daemon. */
 export const MMS_PROTOCOL_MAX_GLOBAL_COMMANDS = 32
+/** Outstanding viewer reads of in-app tabs (`commandLane`) on one connection: a lane of their own, apart from the above. */
+export const MMS_PROTOCOL_MAX_CONNECTION_VIEWER_COMMANDS = 8
+/** Outstanding viewer reads across the daemon. */
+export const MMS_PROTOCOL_MAX_GLOBAL_VIEWER_COMMANDS = 32
 /**
  * Serialized inner request/result bound. Must stay under the 4 MiB frame and
  * 2 MiB outbound backlog.
