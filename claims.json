@@ -45,6 +45,19 @@
       "expiresAt": "2026-12-10T07:08:14.032Z"
     },
     {
+      "task": "feat-bots-on-in-app-browser",
+      "session": "animatrix-k-7fa1a0",
+      "machine": "animatrix-k",
+      "branch": "feat-bots-on-in-app-browser",
+      "paths": [
+        "src/mms/bots/browser",
+        "src/mms/browser",
+        "src/renderer/components/BrowserPanel.tsx"
+      ],
+      "claimedAt": "2026-12-10T14:21:42.727Z",
+      "expiresAt": "2026-12-10T16:21:42.727Z"
+    },
+    {
       "task": "perf/lazy-net-schemas",
       "session": "animatrix-k-6d1d74",
       "machine": "animatrix-k",
