@@ -8,6 +8,7 @@ import { NO_GPU_SWITCHES, runWithoutGpu } from './fixtures/electronWithoutGpu.mj
 const ENTRY_POINTS = [
   'tests/fixtures/agent-platform/editor-cross-feature/electron-main.ts',
   'tests/fixtures/agent-platform/electron-attached-browser/electron-main.ts',
+  'tests/fixtures/agent-platform/electron-attached-browser/electron-viewer-main.ts',
   'tests/fixtures/agent-platform/main-browser-e2e/electron-main.ts',
   'tests/fixtures/agent-platform/main-browser-e2e/launch.mjs',
   'tests/fixtures/agent-platform/scheduled-browser-e2e/electron-gui.ts',
@@ -77,6 +78,7 @@ const COMPUTED_LAUNCHES: Record<string, { starts: string; how: string }> = {
   'tests/platformBrowserPackaging.test.ts:42': { starts: 'tests/fixtures/browser-host-probe/main.ts', how: 'esbuild bundle of tests/fixtures/browser-host-probe/main.ts (line 37) in a temporary folder' },
   'tests/platformEditorCrossFeature.test.ts:38': { starts: 'tests/fixtures/agent-platform/editor-cross-feature/electron-main.ts', how: 'esbuild bundle of tests/fixtures/agent-platform/editor-cross-feature/electron-main.ts (line 31) in node_modules/.cache' },
   'tests/platformElectronAttachedBrowser.test.ts:836': { starts: 'tests/fixtures/agent-platform/electron-attached-browser/electron-main.ts', how: 'esbuild bundle of fixtureDir/electron-main.ts in a temporary folder' },
+  'tests/platformElectronAttachedViewer.test.ts:41': { starts: 'tests/fixtures/agent-platform/electron-attached-browser/electron-viewer-main.ts', how: 'esbuild bundle of fixtureDir/electron-viewer-main.ts (line 31) in a temporary folder' },
   'tests/platformMainBrowserE2E.test.ts:277': { starts: 'tests/fixtures/agent-platform/main-browser-e2e/launch.mjs', how: 'script = resolve(the launcher); it loads the bundle of main-browser-e2e/electron-main.ts' },
   'tests/platformScheduledBrowserE2E.test.ts:137': { starts: 'tests/fixtures/agent-platform/scheduled-browser-e2e/electron-gui.ts', how: 'esbuild bundle of tests/fixtures/agent-platform/scheduled-browser-e2e/electron-gui.ts (line 128) in node_modules/.cache' },
   'tests/remote-browser-electron.test.ts:22': { starts: 'tests/fixtures/remote-browser/main.ts', how: 'esbuild bundle of tests/fixtures/remote-browser/main.ts (line 19) in a temporary folder' },

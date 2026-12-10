@@ -84,8 +84,8 @@ describe('thread switching terminal lifecycle', () => {
     expect(appSource).toMatch(/Keep terminal PTYs and browser guests mounted/)
     const mainPane = appSource.match(/<KeepMounted as="main"[\s\S]*?<\/KeepMounted>/)?.[0]
     expect(mainPane).toBeDefined()
-    // Active while the panel is open, and while it slides out after closing.
-    expect(appSource).toMatch(/const panelOpen = mainAreaOpen && panelAvailable/)
+    // Active while the panel is open (a bot's own browser keeps it open), and while it slides out after closing.
+    expect(appSource).toMatch(/const panelOpen = (?:botBrowser !== null \|\| )?\(?mainAreaOpen && panelAvailable\)?/)
     expect(appSource).toMatch(/const panelShown = panelOpen \|\| panelClosing/)
     expect(mainPane).toMatch(/active=\{panelShown\}[^>]*\bpreserveLayout\b/)
     expect(mainPane).toMatch(/<MainViewPanel\b[^>]*\/>/)
