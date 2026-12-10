@@ -34,7 +34,7 @@ import { ElectronDebuggerTransport, type DebuggerTransportOptions } from './debu
 import type { TrustedGuestRecord } from './registry'
 import { TrustedGuestRegistry } from './registry'
 import { TabActivity, type UserInputKind } from './tabActivity'
-import { AttachedTabViewer, keyboardInput } from './tabViewer'
+import { AttachedTabViewer, keyboardInput, WINDOW_HIDDEN } from './tabViewer'
 import { pictureSpot } from '../../../browser-worker/session/humanInput'
 import { validateBrowserHumanInput } from '../../../shared/browser/validation'
 import type { BrowserHumanInputResult } from '../../../shared/browser/types'
@@ -835,6 +835,8 @@ export class AttachedPageSession {
       const record = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {}
       return { input: validateBrowserHumanInput(record.input), spot: pictureSpot(record.spot) }
     })
+    // Chromium takes no input in a tab its window does not paint (minimized or hidden): the input would wait forever.
+    if (tab.guest.guest.windowVisible?.() === false) fail('not_actionable', WINDOW_HIDDEN)
     const viewer = this.viewerFor(tab)
     tab.activity.noteUserInput('window')
     const typing = entries.some((entry) => keyboardInput(entry.input))

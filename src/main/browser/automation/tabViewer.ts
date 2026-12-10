@@ -15,8 +15,8 @@ import type { ElectronDebuggerTransport } from './debuggerTransport'
  *
  * - Chromium paints a tab only while its window is on screen. Minimized or hidden, a screencast sends nothing and a
  *   screenshot is never answered. No picture is asked for then (`WINDOW_HIDDEN`): the view hears the window is
- *   hidden, and pictures come again once it is back. Every command of the view gives up after
- *   `VIEWER_CDP_TIMEOUT_MS` without detaching the debugger, so a capture that never comes never ends the agent's
+ *   hidden, and pictures come again once it is back. Every command of the view gives up without detaching the
+ *   debugger, a picture after `VIEWER_CDP_TIMEOUT_MS`, so a capture that never comes never ends the agent's
  *   session. Capturer counts (`incrementCapturerCount`) are never used: they hang Electron's main process.
  * - A picture stays inside one connection command's answer (1 MiB): `ATTACHED_MAX_PICTURE_CHARS`.
  * - The tab keeps the size the desktop window gives it: a view never resizes it.
@@ -24,7 +24,7 @@ import type { ElectronDebuggerTransport } from './debuggerTransport'
 
 /** The largest attached picture, in base64 characters: well inside one 1 MiB command answer with its state. */
 export const ATTACHED_MAX_PICTURE_CHARS = 700_000
-/** The longest one command of a view waits for the tab. */
+/** The longest a view waits for a picture Chromium may never paint. */
 export const VIEWER_CDP_TIMEOUT_MS = 4_000
 /** How often a view waiting on a hidden window looks again. */
 const HIDDEN_POLL_MS = 250
@@ -56,7 +56,9 @@ function viewerTransport(transport: ElectronDebuggerTransport, key: string, visi
     get connected() { return transport.connected },
     send: async <T = unknown>(method: string, params?: Record<string, unknown>, options: CdpCommandOptions = {}): Promise<T> => {
       if (CAPTURE_METHODS.has(method) && !visible()) throw new WindowHiddenError()
-      const timeoutMs = Math.min(options.timeoutMs ?? VIEWER_CDP_TIMEOUT_MS, VIEWER_CDP_TIMEOUT_MS)
+      // A picture gives up soon; the person's input waits as long as it asks (a page may take a moment to take it).
+      const asked = options.timeoutMs ?? 10_000
+      const timeoutMs = CAPTURE_METHODS.has(method) ? Math.min(asked, VIEWER_CDP_TIMEOUT_MS) : asked
       return transport.sendBounded<T>(method, params, { ...(options.signal ? { signal: options.signal } : {}), timeoutMs })
     },
     on(event, listener) {
