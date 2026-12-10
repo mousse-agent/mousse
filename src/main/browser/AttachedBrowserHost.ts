@@ -82,6 +82,8 @@ interface WindowHost {
   backend: ElectronAttachedBrowserBackend
   records: Map<string, Registration>
   sessions: Map<string, Registration>
+  /** The tab the window shows for each thread (`selectTab`): its agent moves to it at its next turn. */
+  front: Map<string, string>
   pending: Set<Promise<unknown>>
   stopping: boolean
   closing?: Promise<void>
@@ -227,6 +229,7 @@ export class AttachedBrowserHost {
       if (host.stopping || record.stopping || host.records.get(localTabId) !== record || !sameBinding(this.connection.binding(sender.id), record.binding)) invalid('Browser binding changed during selection')
       host.registry.assignThread(record.uiTabId, threadId)
       record.threadId = threadId
+      host.front.set(threadId, record.uiTabId)
     })()
     record.pending.add(operation)
     try { await operation } finally {
@@ -411,7 +414,7 @@ export class AttachedBrowserHost {
         await appendFile(file, JSON.stringify(record) + '\n', { mode: 0o600 })
       } }
     })
-    const host: WindowHost = { sender, binding: { ...binding }, registry, backend, records, sessions: new Map(), pending: new Set(), stopping: false }
+    const host: WindowHost = { sender, binding: { ...binding }, registry, backend, records, sessions: new Map(), front: new Map(), pending: new Set(), stopping: false }
     backend.onControlStateChange((state) => {
       const record = [...records.values()].find((item) => item.uiTabId === state.uiTabId)
       if (record) { record.state = state; this.emitState(record, state) }
@@ -472,7 +475,11 @@ export class AttachedBrowserHost {
         if (!record) invalid('Browser tab is unavailable')
         host().sessions.set(identifier(sessionId), record)
       },
-      anyUserActive: () => [...records.values()].some((record) => live(record) && record.activity.userActive())
+      anyUserActive: () => [...records.values()].some((record) => live(record) && record.activity.userActive()),
+      front: (threadId) => {
+        const record = byUiTab(host().front.get(threadId) ?? '')
+        return record && record.ownerThreadId === threadId ? record.uiTabId : undefined
+      }
     }
   }
 

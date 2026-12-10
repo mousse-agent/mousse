@@ -117,6 +117,8 @@ export interface AttachedTabsPort {
   reanchor(sessionId: string, uiTabId: AttachedUiTabId): void
   /** Whether the person is using any tab of the window: a new agent tab then opens behind it. */
   anyUserActive(): boolean
+  /** The thread's own tab the window shows for it, if it reported one: the session moves to it at a new turn. */
+  front?(threadId: string): AttachedUiTabId | undefined
 }
 
 export interface AttachedPageSessionConfig {
@@ -229,6 +231,8 @@ export class AttachedPageSession {
   private anchor: SessionTab
   private current: SessionTab
   private keyboardFocus: GuestKeyboardFocusScope | null = null
+  /** The turn the session last served (`AttachedStepOptions.turn`): a call of another one starts a new turn. */
+  private turn?: string
   private inFlight: { requestId: string; tab: SessionTab; actionType: BrowserAction['type']; dispatched: boolean; abort: AbortController } | null = null
   private readonly journal: BrowserJournalPort
   private readonly artifacts?: BrowserArtifactPort
@@ -345,6 +349,7 @@ export class AttachedPageSession {
   }
 
   async start(initialUrl?: string, options: AttachedStepOptions = {}): Promise<BrowserSessionRecord> {
+    this.turn = options.turn
     await this.assertBinding(this.anchor)
     await this.attach(this.anchor)
     if (initialUrl) await this.exclusive(this.anchor, options, (fence) => this.navigate(this.anchor, initialUrl, fence, options.signal))
@@ -360,6 +365,7 @@ export class AttachedPageSession {
     await this.assertBinding(tab)
     if (this.controlOwner !== 'agent') fail('human_controlled', 'You have control of this tab; resume the agent to continue')
     if (this.inFlight) fail('invalid_action', 'A browser action is still running; wait before opening this tab again')
+    this.turn = options.turn ?? this.turn
     await this.attach(tab)
     this.current = tab
     if (url) await this.exclusive(tab, options, (fence) => this.navigate(tab, url, fence, options.signal))
@@ -706,6 +712,7 @@ export class AttachedPageSession {
   async handle(method: BrowserWorkerRequest['method'], params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     if (method !== 'session.close') await this.assertBinding(this.anchor)
     const turn = optionalString(params.turn, 400)
+    if (method !== 'session.close') await this.followFront(turn)
     switch (method) {
       case 'session.close': return this.close()
       case 'tabs.list': return { tabs: this.listTabs(), activeTabId: this.current.state.publicId }
@@ -1100,6 +1107,30 @@ export class AttachedPageSession {
     if (tab === this.anchor || !this.port) return
     tab.guest = this.port.claim(tab.uiTabId, this.threadId, this.id, this.ownThreadOnly)
     tab.claimed = true
+  }
+
+  /**
+   * The first call of a new turn moves the session to the thread's tab the person shows (`AttachedTabsPort.front`), so
+   * the agent works where they look. Only between turns: a tab they switch to mid-turn waits for the next one, and a
+   * step still running, a hand-over, or a tab another session drives keeps the session where it is.
+   */
+  private async followFront(turn: string | undefined): Promise<void> {
+    if (!turn || turn === this.turn) return
+    this.turn = turn
+    const uiTabId = this.port?.front?.(this.threadId)
+    if (!uiTabId || uiTabId === this.current.uiTabId || this.inFlight || this.controlOwner !== 'agent' || this.heldTab) return
+    if (this.port!.drivenByOther(uiTabId, this.id)) return
+    this.refreshTabs()
+    const tab = [...this.tabs.values()].find((candidate) => candidate.uiTabId === uiTabId)
+    if (!tab) return
+    try {
+      this.claim(tab)
+      await this.assertBinding(tab)
+      await this.attach(tab)
+      this.current = tab
+      this.touch()
+      this.emitControl(tab)
+    } catch { /* The tab went away or is another's: the session stays on its tab. */ }
   }
 
   /** The tab a call names (the current one when it names none). Reading never moves the session to another tab. */

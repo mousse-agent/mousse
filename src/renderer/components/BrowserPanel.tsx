@@ -646,6 +646,23 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
     deps: [activeTab?.id, activeTab?.deviceToolbarOpen, activeTab?.zoomFactor, activeTab?.ownerThreadId]
   })
 
+  /** The tab each thread shows, as told to main (`browser:select-tab`): that thread's agent acts in it from its next turn. */
+  const reportedFront = useRef(new Map<string, string>())
+  const reportFront = useCallback((threadId: string, tabId: string) => {
+    const registration = registrations.current.get(tabId)
+    if (!registration || reportedFront.current.get(threadId) === tabId) return
+    reportedFront.current.set(threadId, tabId)
+    void registration
+      .then(() => window.mousse?.inAppBrowser?.selectTab?.({ localTabId: tabId, threadId }))
+      .catch(() => { if (reportedFront.current.get(threadId) === tabId) reportedFront.current.delete(threadId) })
+  }, [])
+  // Only a thread's own tab is reported: a tab kept in every thread stays free for any thread's agent.
+  useEffect(() => {
+    for (const [threadId, tabId] of Object.entries(activeByThread)) {
+      if (tabs.some((tab) => tab.id === tabId && tab.ownerThreadId === threadId)) reportFront(threadId, tabId)
+    }
+  }, [activeByThread, tabs, reportFront])
+
   const registerWebview = useCallback((id: string, webview: HTMLWebViewElement | null) => {
     if (webview) {
       webviews.current.set(id, webview)
@@ -664,6 +681,7 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
         })
         registrations.current.set(id, registration)
         reportedOwners.current.set(id, threadId ?? null)
+        if (threadId && useAppStore.getState().browserActiveTabByThread[threadId] === id) reportFront(threadId, id)
         void registration.catch((error) => {
           // A tab that unloaded meanwhile has nothing to report.
           if (registrations.current.get(id) !== registration) return
@@ -678,8 +696,9 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
       webviews.current.delete(id)
       registrations.current.delete(id)
       reportedOwners.current.delete(id)
+      for (const [threadId, tabId] of reportedFront.current) if (tabId === id) reportedFront.current.delete(threadId)
     }
-  }, [setBrowserError])
+  }, [reportFront, setBrowserError])
   const handleMedia = useCallback((id: string, playing: boolean) => {
     setMediaTabs((previous) => {
       if (previous.has(id) === playing) return previous
