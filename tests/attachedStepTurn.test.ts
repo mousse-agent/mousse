@@ -29,6 +29,7 @@ describe('the window\'s command boundary', () => {
     ['tabs.new', { sessionId: 'sess_1' }],
     ['tabs.switch', { sessionId: 'sess_1', tabId: 'tab_1' }],
     ['tabs.close', { sessionId: 'sess_1', tabId: 'tab_1' }],
+    ['observe', { sessionId: 'sess_1' }],
     ['act', action]
   ] as const)('lets the turn of a %s step through', (method, params) => {
     const validated = validateAttachedBrowserWorkerRequest(request(method, { ...params, turn: 'run_1/turn_1' }))
@@ -39,7 +40,7 @@ describe('the window\'s command boundary', () => {
     expect(() => validateAttachedBrowserWorkerRequest(request('act', { ...action, turn: 7 }))).toThrow()
     expect(() => validateAttachedBrowserWorkerRequest(request('act', { ...action, turn: 'x'.repeat(401) }))).toThrow()
     expect(() => validateAttachedBrowserWorkerRequest(request('human.act', { ...action, turn: 'run_1/turn_1' }))).toThrow()
-    expect(() => validateAttachedBrowserWorkerRequest(request('observe', { sessionId: 'sess_1', turn: 'run_1/turn_1' }))).toThrow()
+    expect(() => validateAttachedBrowserWorkerRequest(request('find', { sessionId: 'sess_1', tabId: 'tab_1', text: 'Save', turn: 'run_1/turn_1' }))).toThrow()
   })
 })
 

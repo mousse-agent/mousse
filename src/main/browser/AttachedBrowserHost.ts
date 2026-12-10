@@ -13,6 +13,7 @@ import { botHomeThreadOfGuest } from './botPartitions'
 import { botBrowserPartition } from '../../shared/browser/botTabs'
 import { ElectronAttachedBrowserBackend, TrustedGuestRegistry, wrapElectronWebContents } from './automation'
 import type { AttachedWindowTabs } from './automation/backend'
+import { attachedUploadPort } from './automation/uploads'
 import { TabActivity, type ActivityClock } from './automation/tabActivity'
 import type { AttachedControlState } from '../../shared/browser/attached'
 import type { InAppBrowserActivity, InAppBrowserCursor, InAppBrowserTabCommand } from '../../shared/browser/inApp'
@@ -88,6 +89,8 @@ interface WindowHost {
   backend: ElectronAttachedBrowserBackend
   records: Map<string, Registration>
   sessions: Map<string, Registration>
+  /** The tab the window shows for each thread (`selectTab`): its agent moves to it at its next turn. */
+  front: Map<string, string>
   pending: Set<Promise<unknown>>
   stopping: boolean
   closing?: Promise<void>
@@ -240,14 +243,17 @@ export class AttachedBrowserHost {
     if (!host || !record || !record.artifactRoot || host.stopping || record.stopping || !sameBinding(this.connection.binding(sender.id), record.binding)) invalid('Browser tab is unavailable')
     identifier(threadId)
     if (record.botHomeThreadId && threadId !== record.botHomeThreadId) invalid('A bot\'s browser tab stays in its home thread')
-    if (record.threadId && record.threadId !== threadId) invalid('Browser tab belongs to another thread')
+    // A tab the window moved to this thread is its own, whichever thread an agent last drove it for.
+    if (record.ownerThreadId !== threadId && record.threadId && record.threadId !== threadId) invalid('Browser tab belongs to another thread')
     if (record.selectingThread) invalid('Browser tab selection is already in progress')
     record.selectingThread = threadId
     const operation = (async () => {
       await this.connection.request(sender, 'browser.attachments.select', { uiTabId: record.uiTabId, threadId })
       if (host.stopping || record.stopping || host.records.get(localTabId) !== record || !sameBinding(this.connection.binding(sender.id), record.binding)) invalid('Browser binding changed during selection')
-      host.registry.assignThread(record.uiTabId, threadId)
+      if (record.threadId && record.threadId !== threadId) host.registry.reassignThread(record.uiTabId, threadId)
+      else host.registry.assignThread(record.uiTabId, threadId)
       record.threadId = threadId
+      host.front.set(threadId, record.uiTabId)
     })()
     record.pending.add(operation)
     try { await operation } finally {
@@ -430,6 +436,8 @@ export class AttachedBrowserHost {
         await writeFile(file, input.bytes, { flag: 'wx', mode: 0o600 })
         return { artifactId, byteLength: input.bytes.byteLength, sha256: createHash('sha256').update(input.bytes).digest('hex') }
       } },
+      // Only copies MMS staged in the session's uploads folder reach the page.
+      uploads: attachedUploadPort((profileId, sessionId) => this.ownedArtifactRoot(profileId, sessionId)),
       journal: { append: async (record) => {
         const fileRoot = this.ownedArtifactRoot(record.profileId, record.sessionId)
         await mkdir(fileRoot, { recursive: true })
@@ -437,7 +445,7 @@ export class AttachedBrowserHost {
         await appendFile(file, JSON.stringify(record) + '\n', { mode: 0o600 })
       } }
     })
-    const host: WindowHost = { sender, binding: { ...binding }, registry, backend, records, sessions: new Map(), pending: new Set(), stopping: false }
+    const host: WindowHost = { sender, binding: { ...binding }, registry, backend, records, sessions: new Map(), front: new Map(), pending: new Set(), stopping: false }
     backend.onControlStateChange((state) => {
       const record = [...records.values()].find((item) => item.uiTabId === state.uiTabId)
       if (record) { record.state = state; this.emitState(record, state) }
@@ -505,7 +513,11 @@ export class AttachedBrowserHost {
         if (!record) invalid('Browser tab is unavailable')
         host().sessions.set(identifier(sessionId), record)
       },
-      anyUserActive: () => [...records.values()].some((record) => live(record) && record.activity.userActive())
+      anyUserActive: () => [...records.values()].some((record) => live(record) && record.activity.userActive()),
+      front: (threadId) => {
+        const record = byUiTab(host().front.get(threadId) ?? '')
+        return record && record.ownerThreadId === threadId ? record.uiTabId : undefined
+      }
     }
   }
 

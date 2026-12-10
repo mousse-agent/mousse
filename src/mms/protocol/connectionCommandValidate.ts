@@ -176,7 +176,7 @@ export function validateAttachedBrowserWorkerRequest(value: unknown): BrowserWor
       const v = exact(['sessionId', 'tabId'], ['turn']); params = { sessionId: id(v.sessionId), tabId: id(v.tabId), ...turnOf(v) }; break
     }
     case 'observe': {
-      const v = exact(['sessionId'], ['tabId', 'ref', 'includeScreenshot', 'maxElements', 'continuation', 'visibleOnly'])
+      const v = exact(['sessionId'], ['tabId', 'ref', 'includeScreenshot', 'maxElements', 'continuation', 'visibleOnly', 'turn'])
       if (v.includeScreenshot !== undefined && typeof v.includeScreenshot !== 'boolean') throw new Error('invalid screenshot flag')
       if (v.visibleOnly !== undefined && typeof v.visibleOnly !== 'boolean') throw new Error('invalid visibleOnly flag')
       const continuation = optionalString(v.continuation, 4096)
@@ -186,7 +186,8 @@ export function validateAttachedBrowserWorkerRequest(value: unknown): BrowserWor
         ...(v.includeScreenshot === undefined ? {} : { includeScreenshot: v.includeScreenshot }),
         ...(v.maxElements === undefined ? {} : { maxElements: integer(v.maxElements, 1, 1000) }),
         ...(continuation === undefined ? {} : { continuation }),
-        ...(v.visibleOnly === undefined ? {} : { visibleOnly: v.visibleOnly }) }
+        ...(v.visibleOnly === undefined ? {} : { visibleOnly: v.visibleOnly }),
+        ...turnOf(v) }
       break
     }
     case 'find': {
@@ -203,7 +204,8 @@ export function validateAttachedBrowserWorkerRequest(value: unknown): BrowserWor
     case 'act': {
       if (!isObject(p)) throw new Error('invalid parameters for act')
       const { turn, ...action } = p
-      params = { ...(validateBrowserActionRequest(action) as unknown as Record<string, unknown>), ...turnOf({ turn }) }
+      // An upload's staged copies, which the window checks again before the page reads them (`AttachedUploadPort`).
+      params = { ...(validateBrowserActionRequest(action, { files: true }) as unknown as Record<string, unknown>), ...turnOf({ turn }) }
       break
     }
     case 'human.act':
