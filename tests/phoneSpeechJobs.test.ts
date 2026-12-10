@@ -555,16 +555,28 @@ describe('phone speech jobs', () => {
       expect(fake.route.call).not.toHaveBeenCalled()
     })
 
-    it('refuses before sending on when this computer does not serve speech, and says so with the other computer\'s models', async () => {
+    it('sends on when this computer does not serve its own speech, and the other computer\'s switch decides', async () => {
       const fake = routed({ 'speech.options': { ok: true, kind: 'readAloud', selection: null, serveRemoteSpeech: true, providers: [], local: [] } })
       fake.setPreferences({ serveRemoteSpeech: false })
-      expect(await runPhoneSpeechJob(fromPhone(job('speak', 'readAloud', { text: 'Hi' })), fake.deps, io().io)).toMatchObject({ ok: false, code: 'unavailable' })
-      expect(fake.calls).toEqual([])
-      expect(await runPhoneSpeechJob(fromPhone(job('options', 'readAloud')), fake.deps, io().io)).toMatchObject({ ok: true, serveRemoteSpeech: false })
-      // The other computer's own switch counts too.
-      fake.setPreferences({ serveRemoteSpeech: true })
-      const off = routed({ 'speech.options': { ok: true, kind: 'readAloud', selection: null, serveRemoteSpeech: false, providers: [], local: [] } })
+      expect(await runPhoneSpeechJob(fromPhone(job('speak', 'readAloud', { text: 'Hi' })), fake.deps, io().io)).toMatchObject({ ok: true })
+      expect(fake.calls.map((call) => call.method)).toEqual(['speech.speak'])
+      fake.route.transcribe.mockResolvedValueOnce(' hello ')
+      expect(
+        await runPhoneSpeechJob(fromPhone(job('transcribe', 'dictation', { mimeType: 'audio/webm' }, bytesToBase64(new Uint8Array([1])))), fake.deps, io().io)
+      ).toEqual({ ok: true, text: 'hello' })
+      expect(fake.route.transcribe).toHaveBeenCalledWith(MAC, expect.any(Blob), expect.anything())
+      expect(await runPhoneSpeechJob(fromPhone(job('options', 'readAloud')), fake.deps, io().io)).toMatchObject({ ok: true, serveRemoteSpeech: true })
+      expect(fake.synthesizeProvider).not.toHaveBeenCalled()
+      expect(fake.transcribe).not.toHaveBeenCalled()
+      // The other computer's own switch counts.
+      const off = routed({
+        'speech.options': { ok: true, kind: 'readAloud', selection: null, serveRemoteSpeech: false, providers: [], local: [] },
+        'speech.speak': { ok: false, code: 'unavailable', error: 'Speech service is turned off on this computer. Turn it on under Settings, Speech.' }
+      })
+      off.setPreferences({ serveRemoteSpeech: false })
       expect(await runPhoneSpeechJob(fromPhone(job('options', 'readAloud')), off.deps, io().io)).toMatchObject({ ok: true, serveRemoteSpeech: false })
+      expect(await runPhoneSpeechJob(fromPhone(job('speak', 'readAloud', { text: 'Hi' })), off.deps, io().io)).toMatchObject({ ok: false, code: 'unavailable' })
+      expect(off.synthesizeProvider).not.toHaveBeenCalled()
     })
   })
 
