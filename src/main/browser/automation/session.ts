@@ -870,7 +870,10 @@ export class AttachedPageSession {
       ...(params.expected === undefined ? {} : { expected: params.expected })
     }, { files: !humanLease })
     // Checked before the fences below, so they still hold when the action starts.
-    if (request.action.type === 'upload') request.action = await this.checkedUpload(request.action)
+    if (request.action.type === 'upload') {
+      request.action = await this.checkedUpload(request.action)
+      if (this.tabs.get(tab.state.publicId) !== tab) fail('session_closed', 'The tab closed while its upload was checked')
+    }
     if (request.sessionId !== this.id) fail('session_closed', 'Action session does not match')
     if (request.generation !== this.generation) fail('stale_generation', 'Action generation is stale')
     if (request.controlLeaseId !== this.controlLeaseId) fail('human_controlled', 'Control lease was replaced')

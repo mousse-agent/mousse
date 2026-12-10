@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { MAX_BROWSER_UPLOAD_BYTES } from '../../../mms/browser/uploads'
-import { assertOwnedPath } from '../../../mms/profiles/pathSafety'
+import { assertOwnedPathAsync } from '../../../mms/profiles/pathSafety'
 import type { BrowserResolvedArtifact } from '../../../shared/browser/types'
 import type { AttachedUploadPort } from './session'
 
@@ -11,11 +11,11 @@ import type { AttachedUploadPort } from './session'
  * the session's uploads folder (`browserUploadsFolder`) under `sessionRoot`. Returns the copies with their real paths.
  */
 export async function verifyStagedUploads(sessionRoot: string, artifacts: readonly BrowserResolvedArtifact[]): Promise<BrowserResolvedArtifact[]> {
-  const folder = assertOwnedPath(sessionRoot, join(sessionRoot, 'uploads'), 'attached upload staging')
+  const folder = await assertOwnedPathAsync(sessionRoot, join(sessionRoot, 'uploads'), 'attached upload staging')
   const checked: BrowserResolvedArtifact[] = []
   for (const item of artifacts) {
     if (!item || typeof item.path !== 'string' || !isAbsolute(item.path) || !Number.isSafeInteger(item.byteLength) || item.byteLength < 0 || item.byteLength > MAX_BROWSER_UPLOAD_BYTES) throw new Error('Upload staging is invalid')
-    const real = assertOwnedPath(folder, item.path, 'attached upload')
+    const real = await assertOwnedPathAsync(folder, item.path, 'attached upload')
     const details = await stat(real)
     if (!details.isFile() || details.size !== item.byteLength) throw new Error('Upload staged file is unavailable')
     checked.push({ ...item, path: real })
