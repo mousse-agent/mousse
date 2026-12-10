@@ -969,6 +969,7 @@ export class MmsProfileServices {
       browser: () => {
         try { return this.platform.browser } catch { return undefined }
       },
+      whenBrowser: (use) => this.platform.whenBrowser(use),
       homeThread: (botId) => {
         const entry = this.botStore?.registry(botId)
         return entry && !entry.deletedAt ? entry.homeThreadId ?? undefined : undefined
