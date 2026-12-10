@@ -1558,10 +1558,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // The live bubbles of work the owner asked for, and what each says now.
   const work = useWorkBubbles(shown, ownerWork)
   const workLines = useWorkLines(work.bubbles)
-  // The turn handed the owner's request to work whose bubble shows: that bubble is the one sign the request is being
-  // worked on, so the turn shows no typing of its own beside it, only its reply's words once it writes them.
-  const handedOff = Boolean(turn) && work.bubbles.some(({ item }) => item.from === turn)
-  const liveShown = (writing || (working && !handedOff) || offline) && (!posted || quietDone === posted)
+  // While a work bubble shows, it is the chat's one sign that the bot is working, whichever turn started that work: a
+  // chat turn running beside it (the one that handed the request over, or a later one for the owner's next message)
+  // shows no typing of its own, only its reply's words once it writes them.
+  const workShows = work.bubbles.length > 0
+  const liveShown = (writing || (working && !workShows) || offline) && (!posted || quietDone === posted)
   // A growing bubble keeps the end in view while the reader is there, up to its own start (`followTo`): from there they
   // read on themselves, and Go to latest takes them to the end.
   const followEnd = useCallback((article: HTMLElement | null) => {
