@@ -11,6 +11,7 @@ import { browserNavigationUrl } from '../../shared/browser/validation'
 import { assertOwnedPath } from '../../mms/profiles/pathSafety'
 import { ElectronAttachedBrowserBackend, TrustedGuestRegistry, wrapElectronWebContents } from './automation'
 import type { AttachedWindowTabs } from './automation/backend'
+import { attachedUploadPort } from './automation/uploads'
 import { TabActivity, type ActivityClock } from './automation/tabActivity'
 import type { AttachedControlState } from '../../shared/browser/attached'
 import type { InAppBrowserActivity, InAppBrowserCursor, InAppBrowserTabCommand } from '../../shared/browser/inApp'
@@ -404,6 +405,8 @@ export class AttachedBrowserHost {
         await writeFile(file, input.bytes, { flag: 'wx', mode: 0o600 })
         return { artifactId, byteLength: input.bytes.byteLength, sha256: createHash('sha256').update(input.bytes).digest('hex') }
       } },
+      // Only copies MMS staged in the session's uploads folder reach the page.
+      uploads: attachedUploadPort((profileId, sessionId) => this.ownedArtifactRoot(profileId, sessionId)),
       journal: { append: async (record) => {
         const fileRoot = this.ownedArtifactRoot(record.profileId, record.sessionId)
         await mkdir(fileRoot, { recursive: true })

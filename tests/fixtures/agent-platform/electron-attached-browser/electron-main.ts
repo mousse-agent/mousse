@@ -1,12 +1,14 @@
 import { app, BrowserWindow } from 'electron'
 import { runWithoutGpu } from '../../electronWithoutGpu.mjs'
 import { createServer, type AddressInfo } from 'node:http'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { ElectronAttachedBrowserBackend } from '../../../../src/main/browser/automation/backend'
 import { TrustedGuestRegistry } from '../../../../src/main/browser/automation/registry'
 import { wrapElectronWebContents } from '../../../../src/main/browser/automation/electronGuest'
 import { createLoopbackAttachedPolicy } from '../../../../src/main/browser/automation/policy'
+import { attachedUploadPort } from '../../../../src/main/browser/automation/uploads'
 import { profileBrowserPartition } from '../../../../src/main/browser/browserPolicy'
 import { createFilesystemArtifactPort } from '../../../../src/mms/browser/defaultPorts'
 import type { BrowserJournalPort } from '../../../../src/mms/browser/ports'
@@ -122,6 +124,7 @@ async function main(): Promise<void> {
     policy: createLoopbackAttachedPolicy(),
     journal,
     artifacts: createFilesystemArtifactPort(artifactRoot),
+    uploads: attachedUploadPort((profile, sessionId) => join(artifactRoot, profile, sessionId)),
     browserVersion: process.versions.chrome,
     interceptCommand: async (method) => {
       // A real embedder focus transition can happen after target selection.
@@ -228,7 +231,28 @@ async function main(): Promise<void> {
   }))
   if (!clicked.ok) throw new Error('save click failed: ' + clicked.error?.message)
   const liveResult = await guest.executeJavaScript('document.getElementById("result").textContent') as string
-  const afterSave = (clicked.result as BrowserActionResult).observation!
+  let afterSave = (clicked.result as BrowserActionResult).observation!
+  // An upload puts a copy MMS staged in the session's uploads folder into the page's file input, and only such a copy.
+  const uploads = join(artifactRoot, profileId, session.id, 'uploads')
+  mkdirSync(join(uploads, 'upload_1'), { recursive: true })
+  writeFileSync(join(uploads, 'upload_1', 'cv.txt'), 'my cv')
+  writeFileSync(join(userData, 'secret.txt'), 'secret')
+  let linkMade = true
+  try { symlinkSync(join(userData, 'secret.txt'), join(uploads, 'upload_1', 'link.txt')) } catch { linkMade = false }
+  const uploadTo = (requestId: string, path: string, byteLength: number) => backend.call(request(profileId, 'act', {
+    requestId, sessionId: session.id, tabId: afterSave.tabId, generation: afterSave.generation, observationId: afterSave.observationId,
+    controlLeaseId: session.controlLeaseId, timeoutMs: 10_000,
+    action: { type: 'upload', target: { kind: 'ref', ref: named(afterSave, 'Files', 'button').ref }, files: ['cv.txt'],
+      resolvedArtifacts: [{ artifactId: 'upload_1', path, byteLength, displayName: 'cv.txt' }] }
+  }))
+  const uploaded = await uploadTo('upload_cv', join(uploads, 'upload_1', 'cv.txt'), 5)
+  if (!uploaded.ok) throw new Error('upload failed: ' + uploaded.error?.message)
+  const uploadedFile = await guest.executeJavaScript('(() => { const f = document.getElementById("files").files[0]; return f ? f.name + ":" + f.size : "none" })()') as string
+  afterSave = (uploaded.result as BrowserActionResult).observation ?? afterSave
+  const outsideUpload = await uploadTo('upload_outside', join(userData, 'secret.txt'), 6)
+  const escapeUpload = await uploadTo('upload_escape', join(uploads, '..', '..', '..', '..', 'electron-user-data', 'secret.txt'), 6)
+  const linkUpload = linkMade ? await uploadTo('upload_link', join(uploads, 'upload_1', 'link.txt'), 6) : null
+  const fileAfterRefusals = await guest.executeJavaScript('document.getElementById("files").files[0]?.name ?? "none"') as string
   const submit = named(afterSave, 'Submit once', 'button')
   const posted = await backend.call(request(profileId, 'act', {
     requestId: 'click_submit',
@@ -351,6 +375,11 @@ async function main(): Promise<void> {
     guestAliveAfterClose,
     closeOk: closed.ok,
     unsupportedCode: unsupported.error?.code ?? null,
+    uploadedFile,
+    outsideUploadCode: outsideUpload.error?.code ?? null,
+    escapeUploadCode: escapeUpload.error?.code ?? null,
+    linkUploadCode: linkUpload ? linkUpload.error?.code ?? null : 'no-link',
+    fileAfterRefusals,
     capabilities: backend.capabilities()
   }
   writeFileSync(evidencePath, JSON.stringify(evidence, null, 2))

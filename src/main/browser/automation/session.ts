@@ -7,6 +7,7 @@ import type {
   BrowserElement,
   BrowserLifecycle,
   BrowserObservation,
+  BrowserResolvedArtifact,
   BrowserSessionRecord,
   BrowserTab,
   BrowserTarget,
@@ -119,6 +120,15 @@ export interface AttachedTabsPort {
   anyUserActive(): boolean
 }
 
+/**
+ * The window's check of an upload's staged copies (`AttachedBrowserHost`): each must be a plain file of the size MMS
+ * staged, whose real path lies in the session's uploads folder under the tab's artifact root. It returns the copies with
+ * their real paths, the only paths the page is given.
+ */
+export interface AttachedUploadPort {
+  verify(input: { profileId: string; sessionId: string; artifacts: readonly BrowserResolvedArtifact[] }): Promise<BrowserResolvedArtifact[]>
+}
+
 export interface AttachedPageSessionConfig {
   profileId: string
   profileEpoch: string
@@ -127,6 +137,8 @@ export interface AttachedPageSessionConfig {
   runId?: string
   journal: BrowserJournalPort
   artifacts?: BrowserArtifactPort
+  /** Checks an upload's staged copies (`AttachedUploadPort`); without it the session refuses uploads. */
+  uploads?: AttachedUploadPort
   browserVersion?: string
   clock?: () => Date
   interceptCommand?: DebuggerTransportOptions['interceptCommand']
@@ -232,6 +244,7 @@ export class AttachedPageSession {
   private inFlight: { requestId: string; tab: SessionTab; actionType: BrowserAction['type']; dispatched: boolean; abort: AbortController } | null = null
   private readonly journal: BrowserJournalPort
   private readonly artifacts?: BrowserArtifactPort
+  private readonly uploads?: AttachedUploadPort
   private readonly clock: () => Date
   private closed = false
   private disconnected = false
@@ -280,6 +293,7 @@ export class AttachedPageSession {
     this.updatedAt = this.createdAt
     this.journal = config.journal
     this.artifacts = config.artifacts
+    this.uploads = config.uploads
     this.browserVersion = config.browserVersion ?? 'electron-attached'
     this.onControlStateChange = config.onControlStateChange
     this.onAgentCursor = config.onAgentCursor
@@ -854,12 +868,13 @@ export class AttachedPageSession {
       action: params.action,
       timeoutMs: params.timeoutMs ?? 8_000,
       ...(params.expected === undefined ? {} : { expected: params.expected })
-    })
+    }, { files: !humanLease })
+    // Checked before the fences below, so they still hold when the action starts.
+    if (request.action.type === 'upload') request.action = await this.checkedUpload(request.action)
     if (request.sessionId !== this.id) fail('session_closed', 'Action session does not match')
     if (request.generation !== this.generation) fail('stale_generation', 'Action generation is stale')
     if (request.controlLeaseId !== this.controlLeaseId) fail('human_controlled', 'Control lease was replaced')
     if (this.inFlight) fail('not_actionable', 'Another action is already in flight for this session')
-    this.rejectUnsupportedAction(request.action)
     const state = tab.state
     const abort = new AbortController()
     const onAbort = () => abort.abort(signal?.reason)
@@ -1024,8 +1039,16 @@ export class AttachedPageSession {
     }
   }
 
-  private rejectUnsupportedAction(action: BrowserAction): void {
-    if (action.type === 'upload') fail('unsupported', 'Attached backend does not certify file uploads')
+  /** An upload reads only copies MMS staged, each checked again here (`AttachedUploadPort`) before the page gets its path. */
+  private async checkedUpload(action: Extract<BrowserAction, { type: 'upload' }>): Promise<BrowserAction> {
+    if (!this.uploads) fail('unsupported', 'This browser tab cannot take file uploads')
+    const staged = action.resolvedArtifacts
+    if (!staged?.length || staged.length !== action.files.length) fail('artifact_denied', 'Upload files were not checked and staged by Mousse')
+    let artifacts: BrowserResolvedArtifact[]
+    try { artifacts = await this.uploads.verify({ profileId: this.profileId, sessionId: this.id, artifacts: staged }) }
+    catch { fail('artifact_denied', 'Upload file was not staged by Mousse') }
+    if (artifacts.length !== staged.length) fail('artifact_denied', 'Upload staging is incomplete')
+    return { ...action, resolvedArtifacts: artifacts }
   }
 
   private addTab(uiTabId: AttachedUiTabId, guest: TrustedGuestRecord): SessionTab {
