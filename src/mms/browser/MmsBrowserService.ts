@@ -539,7 +539,8 @@ export class MmsBrowserService {
       profileId: owner.profileId,
       profileEpoch: owner.profileEpoch,
       ...(threadId === undefined ? {} : { threadId }),
-      ...(botHomeThreadId === undefined ? {} : { botHomeThreadId })
+      // A bot's tab is its home thread's alone: always selected for it, so each of the bot's runs may open its own.
+      ...(botHomeThreadId === undefined ? {} : { botHomeThreadId, selectedThreadId: botHomeThreadId })
     }
     this.live.set(registrationId, record)
     this.byUiTab.set(uiTabId, registrationId)

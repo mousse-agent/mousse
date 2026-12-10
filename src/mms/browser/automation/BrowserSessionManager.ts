@@ -281,7 +281,7 @@ export class BrowserSessionManager {
     const workspaceOwner = workspaceKeeper(input.workspaceId)
     if (workspaceOwner && workspaceOwner !== keeper) throw new BrowserAutomationError({ code: 'policy_denied', message: workspaceOwner.refusal })
     const execution = context.execution
-    const target = resolveBrowserTarget(context)
+    const target = resolveBrowserTarget(context, this.options.botHomeThread?.(context.execution.threadId) === true)
     if (target.backend === 'electron-attached' && (input.persistent !== undefined || input.workspaceId !== undefined)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'The selected in-app tab retains its existing browser storage' })
     const signal = this.signal(context)
     const params: Record<string, unknown> = {
@@ -852,7 +852,11 @@ function isIdentifier(value: string): boolean {
   return /^[a-zA-Z0-9:_-]{1,160}$/.test(value)
 }
 
-function resolveBrowserTarget(context: BrowserToolContext): NonNullable<BrowserToolContext['target']> {
+/**
+ * The host's target for a session. An in-app tab is a person's window: only a run a person started there drives one,
+ * and a bot's runs on its home thread (`botHome`), whose tabs are the bot's own, kept to that thread by main.
+ */
+function resolveBrowserTarget(context: BrowserToolContext, botHome = false): NonNullable<BrowserToolContext['target']> {
   const target = context.target
   if (!target) {
     if (context.execution.source === 'gui') throw new BrowserAutomationError({ code: 'setup_required', message: 'Select an in-app browser tab or an explicit managed session before running browser tools' })
@@ -871,7 +875,7 @@ function resolveBrowserTarget(context: BrowserToolContext): NonNullable<BrowserT
     || typeof target.uiTabId !== 'string' || !/^[a-zA-Z0-9:_-]{1,160}$/.test(target.uiTabId)) {
     throw new BrowserAutomationError({ code: 'invalid_action', message: 'Host attached-browser target is invalid' })
   }
-  if (context.execution.source !== 'gui') {
+  if (context.execution.source !== 'gui' && !botHome) {
     throw new BrowserAutomationError({ code: 'invalid_action', message: 'Unattended browser execution requires managed Chromium' })
   }
   return { backend: 'electron-attached', uiTabId: target.uiTabId }

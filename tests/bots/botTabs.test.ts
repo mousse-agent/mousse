@@ -1,0 +1,235 @@
+/**
+ * A bot's browser on the in-app browser (`BotTabs`): its run drives the bot's own in-app tab while a window is on screen,
+ * falls back to a signed-out browser without a window when none is, two runs at once each get a tab of their own and
+ * close only theirs, deleting the bot erases its sign-ins, and the owner's views elsewhere are the home thread's views.
+ */
+import { describe, expect, it, vi } from 'vitest'
+import { BOT_HEADLESS_NOTE, BOT_SIGN_IN_NEEDS_APP, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
+import type { BrowserAutomationTool, BrowserToolContext, BrowserToolResult } from '../../src/shared/browser/automation'
+
+const PROFILE = '22222222-2222-4222-8222-222222222222'
+const HOME = '33333333-3333-4333-8333-333333333333'
+const BOT = 'bot_1'
+
+function fixture(options: { window?: boolean; tabs?: string[]; refuse?: string[] } = {}) {
+  const tabs = [...(options.tabs ?? [])]
+  let window = options.window ?? true
+  let serial = 0
+  const opened: Array<{ target: BrowserToolContext['target']; runId?: string }> = []
+  const closedTabs: Array<{ sessionId: string; tabId?: string; runId?: string }> = []
+  const closedSessions: Array<{ sessionId: string; runId?: string }> = []
+  const requested: string[] = []
+  const purged: string[] = []
+  const views = {
+    view: vi.fn(async () => ({ open: true, control: 'bot' as const })),
+    watch: vi.fn(async () => ({ open: true, control: 'bot' as const })),
+    unwatch: vi.fn(),
+    hold: vi.fn(async () => ({ browser: { open: true, control: 'owner' as const }, hold: { holdId: 'hold_1' } })),
+    send: vi.fn(async () => ({ acks: [], lastSeq: 1 })),
+    chooseFiles: vi.fn(),
+    endHoldsOf: vi.fn(async () => undefined),
+    tab: vi.fn()
+  }
+  const browser = {
+    windowPresent: () => window,
+    botTabs: (home: string) => (home === HOME ? [...tabs] : []),
+    waitForBotTab: vi.fn(async (_home: string, key: string, pick: () => string | undefined) => {
+      requested.push(key)
+      // The window opens a bot tab for the request.
+      tabs.push(`tab_new_${tabs.length + 1}`)
+      return pick()!
+    }),
+    queueBotPurge: (home: string) => { purged.push(home) },
+    dispatch: vi.fn(async (context: BrowserToolContext, name: BrowserAutomationTool): Promise<BrowserToolResult> => {
+      if (name !== 'browser_open') return { ok: true, value: {} }
+      const target = context.target!
+      if (target.backend === 'electron-attached' && options.refuse?.includes(target.uiTabId))
+        return { ok: false, error: { code: 'human_controlled', message: 'This browser tab is in use by another agent execution' } }
+      opened.push({ target, runId: context.execution.runId })
+      const sessionId = `session_${++serial}`
+      return { ok: true, value: { session: { id: sessionId } as never, observation: { sessionId, tabId: `public_${serial}`, warnings: [] } as never } }
+    }),
+    sessions: {
+      tabs: vi.fn(async (context: BrowserToolContext, sessionId: string, input: { tabId?: string }) => { closedTabs.push({ sessionId, tabId: input.tabId, runId: context.execution.runId }); return {} }),
+      close: vi.fn(async (context: BrowserToolContext, sessionId: string) => { closedSessions.push({ sessionId, runId: context.execution.runId }); return {} })
+    },
+    artifacts: {},
+    views
+  } as unknown as BotTabsBrowser
+  let deleted = false
+  const bots = new BotTabs({ profileId: PROFILE, browser: () => browser, homeThread: () => (deleted ? undefined : HOME), formerHomeThread: () => HOME })
+  const run = (activationId: string, runId: string) => {
+    const turn = bots.turn({ botId: BOT, activationId, lane: 'work', homeThreadId: HOME, runId, signal: new AbortController().signal })!
+    const context: BrowserToolContext = { execution: turn.binding.execution, policy: turn.binding.policy }
+    return { open: (url = 'https://example.com') => turn.runtime.dispatch(context, 'browser_open', { url }) }
+  }
+  return { bots, browser, views, run, opened, closedTabs, closedSessions, requested, purged, setWindow: (on: boolean) => { window = on }, deleteBot: () => { deleted = true } }
+}
+
+describe('a bot run while a Mousse window is on screen', () => {
+  it('opens its browser in the bot\'s own in-app tab, asking the window for one when it has none', async () => {
+    const f = fixture({ window: true, tabs: [] })
+    await f.run('act_1', 'run_1').open()
+    expect(f.requested).toEqual(['run_1'])
+    expect(f.opened).toEqual([{ target: { backend: 'electron-attached', uiTabId: 'tab_new_1' }, runId: 'run_1' }])
+  })
+
+  it('uses a bot tab already open (the one its owner signed in with) without asking for another', async () => {
+    const f = fixture({ window: true, tabs: ['tab_signed_in'] })
+    await f.run('act_1', 'run_1').open()
+    expect(f.requested).toEqual([])
+    expect(f.opened[0]!.target).toEqual({ backend: 'electron-attached', uiTabId: 'tab_signed_in' })
+  })
+})
+
+describe('two runs of one bot at once (its chat and its work)', () => {
+  it('each drives a tab of its own, and each run\'s end closes only the tab opened for it', async () => {
+    const f = fixture({ window: true, tabs: ['tab_owner'] })
+    const chat = f.run('act_chat', 'run_chat')
+    const work = f.run('act_work', 'run_work')
+    await chat.open()
+    await work.open()
+    expect(f.opened.map((open) => [open.runId, open.target])).toEqual([
+      ['run_chat', { backend: 'electron-attached', uiTabId: 'tab_owner' }],
+      ['run_work', { backend: 'electron-attached', uiTabId: 'tab_new_2' }]
+    ])
+    f.bots.activationEnded({ botId: BOT, activationId: 'act_work' })
+    await vi.waitFor(() => expect(f.closedSessions).toEqual([{ sessionId: 'session_2', runId: 'run_work' }]))
+    // The work's own tab closed, through its own session; the chat's tab and session are untouched.
+    expect(f.closedTabs).toEqual([{ sessionId: 'session_2', tabId: 'public_2', runId: 'run_work' }])
+    f.bots.activationEnded({ botId: BOT, activationId: 'act_chat' })
+    await vi.waitFor(() => expect(f.closedSessions).toContainEqual({ sessionId: 'session_1', runId: 'run_chat' }))
+    // The chat used its owner's tab: it stays open.
+    expect(f.closedTabs).toHaveLength(1)
+  })
+
+  it('gets a fresh tab when the window says another run already drives the one it chose', async () => {
+    const f = fixture({ window: true, tabs: ['tab_busy'], refuse: ['tab_busy'] })
+    await f.run('act_1', 'run_1').open()
+    expect(f.opened).toEqual([{ target: { backend: 'electron-attached', uiTabId: 'tab_new_2' }, runId: 'run_1' }])
+  })
+
+  it('work that waits for its owner keeps its tab open', async () => {
+    const f = fixture({ window: true, tabs: [] })
+    await f.run('act_1', 'run_1').open()
+    f.bots.activationEnded({ botId: BOT, activationId: 'act_1', waitingForOwner: true })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(f.closedTabs).toEqual([])
+    expect(f.closedSessions).toEqual([])
+  })
+})
+
+describe('a bot run with no Mousse window open', () => {
+  it('falls back to a signed-out browser without a window, and is told so', async () => {
+    const f = fixture({ window: false, tabs: [] })
+    const output = await f.run('act_1', 'run_1').open()
+    expect(f.opened).toEqual([{ target: { backend: 'managed-chromium' }, runId: 'run_1' }])
+    expect(f.requested).toEqual([])
+    expect(output.observation?.warnings).toContain(BOT_HEADLESS_NOTE)
+    // The owner's view says so too.
+    expect((await f.bots.view(BOT)).background).toBe(BOT_HEADLESS_NOTE)
+  })
+
+  it('refuses signing in for the bot, and says to open Mousse', async () => {
+    const f = fixture({ window: false })
+    await expect(f.bots.open(BOT, 'https://accounts.example.com', { viewId: 'view_1', connectionId: 'conn_1' })).rejects.toThrow(BOT_SIGN_IN_NEEDS_APP)
+    expect(f.views.hold).not.toHaveBeenCalled()
+  })
+
+  it('a run that already drives an in-app tab keeps it when the window goes off screen', async () => {
+    const f = fixture({ window: true, tabs: ['tab_1'] })
+    const run = f.run('act_1', 'run_1')
+    await run.open()
+    f.setWindow(false)
+    await run.open('https://example.com/next')
+    expect(f.opened.map((open) => open.target)).toEqual([{ backend: 'electron-attached', uiTabId: 'tab_1' }, { backend: 'electron-attached', uiTabId: 'tab_1' }])
+  })
+})
+
+describe('deleting a bot', () => {
+  it.each([
+    [true, [HOME]],
+    [false, []]
+  ])('purge %s: erases its in-app sign-ins (%j), even once it is marked deleted', async (purge, expected) => {
+    const f = fixture()
+    f.deleteBot()
+    await f.bots.removeBot(BOT, purge)
+    expect(f.purged).toEqual(expected)
+  })
+})
+
+describe('the owner\'s views of the bot\'s browser', () => {
+  it('are the home thread\'s views: another computer\'s connection as it is, this app\'s as one that follows the in-app tab', async () => {
+    const f = fixture()
+    await f.bots.hold(BOT, 'view_1', { op: 'take' }, 'remote:nod_phone')
+    expect(f.views.hold).toHaveBeenLastCalledWith(HOME, 'view_1', { op: 'take' }, 'remote:nod_phone')
+    await f.bots.send(BOT, 'view_1', 'hold_1', [{ seq: 1, input: { kind: 'click', x: 1, y: 2 } }] as never, 'remote:nod_phone')
+    expect(f.views.send).toHaveBeenLastCalledWith(HOME, 'view_1', 'hold_1', expect.any(Array), 'remote:nod_phone')
+    await f.bots.hold(BOT, 'view_2', { op: 'take' }, 'conn_app')
+    expect(f.views.hold).toHaveBeenLastCalledWith(HOME, 'view_2', { op: 'take' }, 'remote:app:conn_app')
+    await f.bots.endHoldsOf(BOT, 'remote:nod_phone')
+    expect(f.views.endHoldsOf).toHaveBeenLastCalledWith('remote:nod_phone', [HOME])
+  })
+
+  it('signing in from a phone while the window is open takes the bot\'s tab for that view', async () => {
+    const f = fixture({ window: true, tabs: ['tab_1'] })
+    const answer = await f.bots.open(BOT, undefined, { viewId: 'view_1', connectionId: 'remote:nod_phone' })
+    expect(f.views.hold).toHaveBeenCalledWith(HOME, 'view_1', { op: 'take' }, 'remote:nod_phone')
+    expect(answer.hold).toEqual({ holdId: 'hold_1' })
+  })
+})
+
+describe('a bot run through the profile\'s real browser service', () => {
+  it('opens an unattended in-app session on its own bot tab, and a second run at once on a tab the window opens for it', async () => {
+    const { MmsBrowserService } = await import('../../src/mms/browser/MmsBrowserService')
+    const { BrowserArtifactService } = await import('../../src/mms/browser/BrowserArtifactService')
+    const { dispatchBrowserTool } = await import('../../src/mms/orchestrator/browser/dispatch')
+    const { makeBrowserCommandTempRoot, removeBrowserCommandTempRoot } = await import('../fixtures/agent-platform/browser-command-transport/ownedTemp')
+    const { randomBytes, randomUUID } = await import('node:crypto')
+    const { join } = await import('node:path')
+    const root = makeBrowserCommandTempRoot()
+    const opens: Array<Record<string, unknown>> = []
+    let serial = 0
+    const router = { dispatch: vi.fn(async (input: { request: { id: string; method: string; params: Record<string, unknown> } }) => {
+      const { request } = input
+      if (request.method === 'session.open') opens.push(request.params)
+      const result = request.method === 'session.open'
+        ? { session: { id: `session_${++serial}`, profileId: PROFILE, threadId: request.params.threadId, runId: request.params.runId, backend: 'electron-attached', persistent: false, browserVersion: 'fixture', generation: 1, lifecycle: 'agent-controlled', controlLeaseId: 'lease_1', createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' } }
+        : { ok: true }
+      return { status: 'completed' as const, dispatched: true as const, response: { version: 1 as const, id: request.id, ok: true as const, result } }
+    }) }
+    const artifacts = new BrowserArtifactService({ profileId: PROFILE, profileRoot: root, workerArtifactRoot: join(root, 'browser', 'worker-artifacts') })
+    const service = new MmsBrowserService({ profileId: PROFILE, profileRoot: root, workerArtifactRoot: join(root, 'browser', 'worker-artifacts'), artifacts,
+      installationBrowserRoot: join(root, 'browser-binaries'), threadExists: () => true, isBotHomeThread: (threadId) => threadId === HOME, commandRouter: router as never,
+      tabWait: { pollMs: 1, timeoutMs: 5_000 } })
+    const owner = { connectionId: 'conn_1', profileId: PROFILE, profileEpoch: 1 }
+    const registered: Array<{ registrationId: string; registrationEpoch: number }> = []
+    const register = (uiTabId: string) => {
+      const registration = service.registerAttachment({ registrationId: randomUUID(), registrationEpoch: 1, closureToken: randomBytes(32).toString('base64url'), uiTabId, threadId: HOME, botHomeThreadId: HOME }, owner)
+      service.completeAttachment?.(registration as never, owner)
+      registered.push(registration)
+    }
+    try {
+      register('bot_tab_1')
+      service.tabRequestState({ visible: true })
+      const bots = new BotTabs({ profileId: PROFILE, browser: () => service, homeThread: () => HOME })
+      const call = (activationId: string, runId: string) => {
+        const turn = bots.turn({ botId: BOT, activationId, lane: 'work', homeThreadId: HOME, runId, signal: new AbortController().signal })!
+        return dispatchBrowserTool({ port: turn.runtime, binding: turn.binding, name: 'browser_open', args: { url: 'https://example.com' } })
+      }
+      const first = await call('act_chat', 'run_chat')
+      expect(first.isError, first.text).toBe(false)
+      // The second run's tab: the window answers its request by opening one in the bot's partition.
+      const second = call('act_work', 'run_work')
+      await vi.waitFor(() => expect(service.tabRequestState({ visible: true }).tabRequests).toEqual([{ requestId: expect.any(String), threadId: HOME, bot: true }]))
+      register('bot_tab_2')
+      const answered = await second
+      expect(answered.isError, answered.text).toBe(false)
+      expect(opens.map((params) => [params.uiTabId, params.threadId, params.runId])).toEqual([['bot_tab_1', HOME, 'run_chat'], ['bot_tab_2', HOME, 'run_work']])
+    } finally {
+      for (const registration of registered) service.unregisterAttachment(registration, owner)
+      await service.dispose(); await artifacts.dispose()
+      removeBrowserCommandTempRoot(root)
+    }
+  })
+})
