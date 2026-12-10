@@ -44,6 +44,11 @@ export interface HumanInputHost {
   readsHits(): boolean
   /** The person's own navigation, answered once the page has committed. */
   navigate(tab: HumanInputTab, input: HumanNavigationInput, signal?: AbortSignal): Promise<BrowserNavigation>
+  /**
+   * The person's navigation answered before any dialog of the page opened: only then is its address the tab's. A page
+   * that asked first (leave this page?) may still stay where it was, and its commit says where it went.
+   */
+  navigated?(tab: HumanInputTab, navigation: BrowserNavigation): void
   /** A tab's address, by CDP session, when its frame's own is not known. */
   tabUrl?(cdpSessionId: string): string | undefined
   /** The page opened a dialog, or it was answered. */
@@ -147,6 +152,8 @@ export class HumanInputDriver {
   private readonly owedRelease = new Map<string, HumanPressed>()
   /** Each tab's own world for reading what is under a point (`readHits`), by CDP session, for its current page. */
   private readonly hitWorlds = new Map<string, { page: string; contextId: Promise<number> }>()
+  /** Counts each tab's documents: a file picker read for one page is never kept once another committed. */
+  private readonly documents = new Map<string, number>()
 
   constructor(private readonly host: HumanInputHost) {}
 
@@ -159,6 +166,12 @@ export class HumanInputDriver {
   dialog(cdpSessionId: string): BrowserPageDialog | undefined { return this.dialogs.get(cdpSessionId) }
   chooser(cdpSessionId: string): BrowserFileChooser | undefined { return viewerChooser(this.choosers.get(cdpSessionId)) }
   hasChooser(cdpSessionId: string): boolean { return this.choosers.has(cdpSessionId) }
+
+  /** A new document committed in a tab: its page's file picker, waiting or still being read, is gone. */
+  committed(cdpSessionId: string): void {
+    this.documents.set(cdpSessionId, (this.documents.get(cdpSessionId) ?? 0) + 1)
+    if (this.choosers.has(cdpSessionId)) this.pageChooser(cdpSessionId, undefined)
+  }
   anyDialog(): boolean { return this.dialogs.size > 0 }
   anyChooser(): boolean { return this.choosers.size > 0 }
 
@@ -169,6 +182,7 @@ export class HumanInputDriver {
     this.owedRelease.delete(cdpSessionId)
     this.hitWorlds.delete(cdpSessionId)
     this.selects.delete(cdpSessionId)
+    this.documents.delete(cdpSessionId)
   }
 
   /** The browser is gone: every waiting input is woken, and everything kept is dropped. */
@@ -217,8 +231,10 @@ export class HumanInputDriver {
     const opened = params as { mode?: string; backendNodeId?: number; frameId?: string }
     if (typeof opened.backendNodeId !== 'number') return
     const chooser: PageChooser = { mode: opened.mode === 'selectMultiple' ? 'selectMultiple' : 'selectSingle', backendNodeId: opened.backendNodeId }
+    const document = this.documents.get(cdpSessionId) ?? 0
     void this.chooserSite(cdpSessionId, opened.frameId).then((site) => {
-      if (!still()) return
+      // Another page committed while the site was read: this picker's input is gone with its page.
+      if (!still() || (this.documents.get(cdpSessionId) ?? 0) !== document) return
       this.pageChooser(cdpSessionId, { ...chooser, ...(site ? { site } : {}) })
     })
   }
@@ -248,12 +264,18 @@ export class HumanInputDriver {
    * While a person holds the browser through a view, the tabs they took answer their file pickers through it
    * (`Page.fileChooserOpened`). Off again, a picker waiting is dropped.
    */
-  async interceptChooser(cdpSessionIds: readonly string[], enabled: boolean): Promise<void> {
+  async interceptChooser(cdpSessionIds: readonly string[], enabled: boolean, options: { strict?: boolean } = {}): Promise<void> {
     const cdp = this.host.cdp()
-    if (!cdp) return
+    if (!cdp) {
+      if (options.strict) throw new Error('The browser is gone')
+      return
+    }
     for (const sessionId of cdpSessionIds) {
       if (!enabled) this.pageChooser(sessionId, undefined)
-      await cdp.send('Page.setInterceptFileChooserDialog', { enabled }, { sessionId, timeoutMs: MARK_ANSWER_MS }).catch(() => undefined)
+      const sent = cdp.send('Page.setInterceptFileChooserDialog', { enabled }, { sessionId, timeoutMs: MARK_ANSWER_MS })
+      // `strict`: a switch Chromium did not confirm fails, so the caller can try it again.
+      if (options.strict) await sent
+      else await sent.catch(() => undefined)
     }
   }
 
@@ -283,6 +305,7 @@ export class HumanInputDriver {
         // A page that asks first (leave this page?) waits for the person's answer: the navigation is under way.
         const navigation = await this.untilDialog(tab, this.host.navigate(tab, input, signal))
         if (!navigation) return { applied: true }
+        this.host.navigated?.(tab, navigation)
         return { applied: true, navigation }
       }
       case 'release':

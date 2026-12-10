@@ -784,15 +784,18 @@ export class AttachedPageSession {
     }
   }
 
-  /** A tab a person's view names (the current one when it names none): known to the session, never claimed by reading it. */
+  /**
+   * A tab a person's view names (the current one when it names none). A view elsewhere sees only the tabs of the
+   * session's own thread that the session drives: never a tab kept in every thread (even one its agent may use), never
+   * another thread's, and never one the session only listed (watching it would hold its debugger from the agent that
+   * claims it next). Reading it never claims it.
+   */
   private async viewerTab(tabId: unknown): Promise<SessionTab> {
     this.refreshTabs()
     const tab = typeof tabId === 'string' ? this.tabs.get(tabId) : this.current
     if (!tab) fail('stale_ref', 'Unknown attached tab')
-    if (this.port && tab !== this.anchor && !this.port.visible(this.threadId, this.ownThreadOnly).includes(tab.uiTabId)) {
-      this.forget(tab)
-      fail('stale_ref', 'This tab is no longer one of the thread\'s tabs')
-    }
+    if (tab !== this.anchor && !tab.claimed) fail('stale_ref', 'This tab is not one the agent uses')
+    if (this.port && !this.port.visible(this.threadId, true).includes(tab.uiTabId)) fail('policy_denied', 'This tab is not the thread\'s own')
     await this.assertBinding(tab)
     await this.attach(tab)
     return tab
@@ -858,10 +861,21 @@ export class AttachedPageSession {
         await viewer.cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, { signal: abort.signal })
         results = await viewer.input(entries, abort.signal)
       } finally {
-        await viewer.cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false }, { timeoutMs: 1_000 }).catch(() => undefined)
-        if (this.keyboardFocus === focus) this.keyboardFocus = null
-        await focus?.release(true)
-        signal?.removeEventListener('abort', onAbort)
+        try {
+          if (focus) {
+            try {
+              await viewer.cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false }, { timeoutMs: 1_000 })
+            } catch (error) {
+              // Emulated focus must not outlive the person's input: detaching clears it, before the scope is let go.
+              tab.transport?.releaseAttachment()
+              throw error
+            }
+          }
+        } finally {
+          if (this.keyboardFocus === focus) this.keyboardFocus = null
+          await focus?.release(true)
+          signal?.removeEventListener('abort', onAbort)
+        }
       }
     }
     tab.activity.noteUserInput('window')

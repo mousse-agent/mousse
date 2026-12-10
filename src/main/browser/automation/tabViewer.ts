@@ -35,7 +35,7 @@ export const WINDOW_HIDDEN = 'The Mousse window on that computer is minimized or
 const CAPTURE_METHODS: ReadonlySet<string> = new Set(['Page.captureScreenshot', 'Page.startScreencast'])
 
 /** The keyboard inputs: they need the tab's keyboard focus in its window. */
-const KEY_KINDS: ReadonlySet<string> = new Set(['keys', 'type', 'paste', 'compose'])
+const KEY_KINDS: ReadonlySet<string> = new Set(['key', 'keys', 'type', 'paste', 'compose'])
 
 export function keyboardInput(input: BrowserHumanInput): boolean {
   return KEY_KINDS.has(input.kind)
@@ -109,14 +109,19 @@ export class AttachedTabViewer {
   private paused = false
   /** The page's size last seen, for an answer while the window is off screen. */
   private viewport?: { width: number; height: number }
+  /** Whether Chromium confirmed it sends the page's file picker to the view. */
   private chooserIntercepted = false
+  /** Counts the tab's resizes: a press on a picture from before one is refused (`HumanInputDriver`). */
+  private sizeSeq = 0
+  /** The waiting `next` of each watch: its stop ends it, even before it reached the captures. */
+  private readonly polls = new Map<string, AbortController>()
 
   constructor(readonly transport: ElectronDebuggerTransport, private readonly host: AttachedTabViewerHost) {
     const key = host.key
     this.cdp = viewerTransport(transport, key, () => host.visible())
     this.human = new HumanInputDriver({
       cdp: () => (this.cdp.connected ? this.cdp : undefined),
-      sizeSeq: () => 0,
+      sizeSeq: () => this.sizeSeq,
       readsHits: () => host.held(),
       navigate: (_tab, input, signal) => this.navigate(input, signal),
       tabUrl: () => host.url(),
@@ -130,11 +135,17 @@ export class AttachedTabViewer {
       dialog: (sessionId) => this.human.dialog(sessionId),
       chooser: (sessionId) => this.human.chooser(sessionId),
       hits: () => this.human.readHits(this.tab()),
+      // Each picture is marked with the resize it was taken after; the tab keeps its window's size and scale.
+      page: () => ({ width: 0, height: 0, scale: 1, seq: this.sizeSeq }),
       maxPictureChars: ATTACHED_MAX_PICTURE_CHARS,
       ...(host.now ? { now: host.now } : {})
     })
     const onDialog = (params: unknown) => this.human.pageDialog(key, pageDialogOf(params))
     const onDialogClosed = () => { if (this.human.dialog(key)) this.human.pageDialog(key, undefined) }
+    const onResized = () => {
+      this.sizeSeq += 1
+      this.captures.resized(key)
+    }
     const onChooser = (params: unknown) => {
       if (!this.chooserIntercepted) return
       this.human.chooserOpened(key, params, () => this.chooserIntercepted)
@@ -142,7 +153,9 @@ export class AttachedTabViewer {
     this.cdp.on('Page.javascriptDialogOpening', onDialog)
     this.cdp.on('Page.javascriptDialogClosed', onDialogClosed)
     this.cdp.on('Page.fileChooserOpened', onChooser)
+    this.cdp.on('Page.frameResized', onResized)
     this.stopEvents = () => {
+      this.cdp.off('Page.frameResized', onResized)
       this.cdp.off('Page.javascriptDialogOpening', onDialog)
       this.cdp.off('Page.javascriptDialogClosed', onDialogClosed)
       this.cdp.off('Page.fileChooserOpened', onChooser)
@@ -167,7 +180,24 @@ export class AttachedTabViewer {
    * The view's next update (`frame.next`). While the window is off screen it waits (up to `waitMs`) for it to come
    * back, then answers with nothing new and `paused`, never asking Chromium for a picture it will not paint.
    */
-  async next(params: Record<string, unknown>, signal: AbortSignal): Promise<BrowserViewerUpdate> {
+  async next(params: Record<string, unknown>, outer: AbortSignal): Promise<BrowserViewerUpdate> {
+    const watchKey = String(params.watchKey)
+    // A new poll of the watch answers the one before; its stop (`stop`) ends this one wherever it waits.
+    this.polls.get(watchKey)?.abort()
+    const poll = new AbortController()
+    this.polls.set(watchKey, poll)
+    const signal = AbortSignal.any([outer, poll.signal])
+    try {
+      const update = await this.nextOf(watchKey, params, signal)
+      // Stopped while it started the capture: the watch it registered goes again.
+      if (poll.signal.aborted) this.captures.stop(watchKey)
+      return update
+    } finally {
+      if (this.polls.get(watchKey) === poll) this.polls.delete(watchKey)
+    }
+  }
+
+  private async nextOf(watchKey: string, params: Record<string, unknown>, signal: AbortSignal): Promise<BrowserViewerUpdate> {
     const count = (value: unknown, min: number, max: number, fallback: number) => typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.floor(value))) : fallback
     const afterFrame = count(params.afterFrame, 0, Number.MAX_SAFE_INTEGER, 0)
     const afterState = count(params.afterState, 0, Number.MAX_SAFE_INTEGER, 0)
@@ -184,7 +214,7 @@ export class AttachedTabViewer {
       this.captures.committed(this.host.key, this.host.url(), this.host.documentId())
     }
     const update = await this.captures.next(this.info(), {
-      watchKey: String(params.watchKey),
+      watchKey,
       maxWidth: count(params.maxWidth, 160, WATCHED_BROWSER_PANE.maxWidth, 960),
       maxFps: count(params.maxFps, 1, 30, 15),
       afterFrame,
@@ -239,11 +269,15 @@ export class AttachedTabViewer {
     }
   }
 
-  stop(watchKey: string): void { this.captures.stop(watchKey) }
+  stop(watchKey: string): void {
+    this.polls.get(watchKey)?.abort()
+    this.polls.delete(watchKey)
+    this.captures.stop(watchKey)
+  }
 
   /** A new document in the tab: its screencast starts again, and a file picker of the page before is no longer waiting. */
   committed(): void {
-    if (this.human.hasChooser(this.host.key)) this.human.pageChooser(this.host.key, undefined)
+    this.human.committed(this.host.key)
     this.captures.committed(this.host.key, this.host.url(), this.host.documentId())
   }
 
@@ -263,14 +297,17 @@ export class AttachedTabViewer {
    */
   async interceptChooser(enabled: boolean): Promise<void> {
     if (this.chooserIntercepted === enabled) return
+    // Recorded once Chromium confirms it: a switch that failed throws, and is tried again next time.
+    if (!enabled) this.chooserIntercepted = false
+    await this.human.interceptChooser([this.host.key], enabled, { strict: true })
     this.chooserIntercepted = enabled
-    await this.human.interceptChooser([this.host.key], enabled)
   }
 
   /** The person left: what they held down is let go of, and the window's own picker comes back. */
   async released(): Promise<void> {
     await this.human.release({ cdpSessionId: this.host.key })
-    await this.interceptChooser(false)
+    // A switch back Chromium did not confirm stays to try again: the person has left all the same.
+    await this.interceptChooser(false).catch(() => undefined)
   }
 
   dispose(): void {

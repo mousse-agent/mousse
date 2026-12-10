@@ -316,15 +316,18 @@ export class ManagedSession {
     cdp: () => this.chrome?.cdp,
     sizeSeq: () => this.sizeSeq,
     readsHits: () => this.controlOwner === 'human' && !this.closed && !this.closing,
-    navigate: async (target, input, signal) => {
+    navigate: (target, input, signal) => {
       const tab = [...this.tabs.values()].find((entry) => entry.cdpSessionId === target.cdpSessionId)
       if (!tab) fail('stale_ref', 'The tab is gone')
-      const navigation = await (input.kind === 'navigate'
+      return input.kind === 'navigate'
         ? this.navigateTabOf(tab, input.url, { signal, untilCommit: true })
-        : this.navigateHistoryOf(tab, input.kind, { signal, untilCommit: true }))
-      // The page it committed, known now (Chromium's commit event may come a moment after the answer).
-      if (navigation.state !== 'failed') tab.url = sanitizeUrl(navigation.url)
-      return navigation
+        : this.navigateHistoryOf(tab, input.kind, { signal, untilCommit: true })
+    },
+    // The page it committed, known now (Chromium's commit event may come a moment after the answer). A navigation a
+    // dialog of the page cut in on never gets here: the page may stay where it was.
+    navigated: (target, navigation) => {
+      const tab = [...this.tabs.values()].find((entry) => entry.cdpSessionId === target.cdpSessionId)
+      if (tab && navigation.state !== 'failed') tab.url = sanitizeUrl(navigation.url)
     },
     tabUrl: (cdpSessionId) => [...this.tabs.values()].find((entry) => entry.cdpSessionId === cdpSessionId)?.url,
     onDialog: (cdpSessionId, dialog) => this.viewers?.dialog(cdpSessionId, dialog),
@@ -535,7 +538,7 @@ export class ManagedSession {
       navigated.documentId = 'doc_' + randomUUID()
       navigated.page = 'doc_' + randomUUID()
       // A file picker of the page before is no longer waiting.
-      if (this.human.hasChooser(navigated.cdpSessionId)) this.human.pageChooser(navigated.cdpSessionId, undefined)
+      this.human.committed(navigated.cdpSessionId)
       // Chromium may send no more screencast pictures once a new page commits: a watched tab's starts again.
       this.viewers?.committed(navigated.cdpSessionId, navigated.url, navigated.page)
       // A person watching sees a page that could not be loaded as such (Chromium's error page has no code to show).

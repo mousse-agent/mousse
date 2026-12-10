@@ -74,7 +74,18 @@ export class ElectronDebuggerTransport implements CdpTransport {
    * session must not end because a picture never came. Its late answer, if any, is dropped.
    */
   async sendBounded<T = unknown>(method: string, params?: Record<string, unknown>, options: CdpCommandOptions = {}): Promise<T> {
-    return this.sendOwned<T>(method, params, options, false)
+    const raw = this.sendOwned<T>(method, params, options, false)
+    raw.catch(() => undefined)
+    // The caller hears at its deadline or abort, whether or not Chromium ever answers the raw command.
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(Object.assign(new Error(`CDP timeout: ${method}`), { code: 'timeout' })), options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+      const onAbort = () => reject(Object.assign(new Error('cancelled'), { code: 'cancelled' }))
+      options.signal?.addEventListener('abort', onAbort, { once: true })
+      raw.then(resolve, reject).finally(() => {
+        clearTimeout(timer)
+        options.signal?.removeEventListener('abort', onAbort)
+      })
+    })
   }
 
   private async sendOwned<T = unknown>(method: string, params: Record<string, unknown> | undefined, options: CdpCommandOptions, detachOnTimeout: boolean): Promise<T> {
