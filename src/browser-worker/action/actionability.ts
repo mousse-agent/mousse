@@ -7,6 +7,8 @@ import type { ObservedNode } from '../observation/ReferenceStore'
 export interface ActionableTarget {
   cdpSessionId: string
   backendNodeId: number
+  /** The frame its document is in, as the observation that named it said (a saved password's field is checked there). */
+  frameId?: string
   objectId: string
   point: BrowserPoint
   /**
@@ -68,6 +70,25 @@ export const TRUSTED_HIT = `function(x, y) {
   const ok = el === hit || el.contains(hit);
   return { ok, occluded: !ok, hitTag: hit.tagName || '', hitText: String(hit.innerText || hit.getAttribute('aria-label') || '').slice(0, 80) };
 }`
+
+/** The form field a label names, for a node in that label that is not a field itself (its words, a span); else null. */
+const LABELLED_CONTROL = `function() {
+  const el = this && this.nodeType === 3 ? this.parentElement : this;
+  if (!el || el.nodeType !== 1 || el.matches('input, textarea, select, button, [contenteditable]:not([contenteditable="false"])')) return null;
+  const label = el.closest('label');
+  const control = label && label.control;
+  return control && control !== el ? control : null;
+}`
+
+/** The backend node of the field a label names, when `backendNodeId` is that label or inside it (`LABELLED_CONTROL`). */
+export async function labelledControl(cdp: CdpTransport, sessionId: string, backendNodeId: number, signal?: AbortSignal): Promise<number | undefined> {
+  const resolved = await cdp.send<{ object: { objectId?: string } }>('DOM.resolveNode', { backendNodeId }, { sessionId, signal }).catch(() => undefined)
+  if (!resolved?.object?.objectId) return undefined
+  const control = await cdp.send<{ result: { objectId?: string } }>('Runtime.callFunctionOn', { objectId: resolved.object.objectId, functionDeclaration: LABELLED_CONTROL }, { sessionId, signal })
+  if (!control.result?.objectId) return undefined
+  const described = await cdp.send<{ node: { backendNodeId?: number } }>('DOM.describeNode', { objectId: control.result.objectId }, { sessionId, signal })
+  return described.node?.backendNodeId
+}
 
 async function resolveObject(cdp: CdpTransport, sessionId: string, backendNodeId: number, signal?: AbortSignal): Promise<string> {
   const resolved = await cdp.send<{ object: { objectId?: string } }>('DOM.resolveNode', { backendNodeId }, { sessionId, signal })
@@ -145,6 +166,7 @@ export async function prepareActionableTarget(
   return {
     cdpSessionId: cdpSessionId,
     backendNodeId: node.backendNodeId,
+    ...(node.frameId ? { frameId: node.frameId } : {}),
     objectId,
     point,
     bounds: second,

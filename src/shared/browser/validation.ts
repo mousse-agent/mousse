@@ -1,4 +1,5 @@
 import { knownAppError } from '../errors'
+import { isKeyName } from '../automationKeys'
 import { MAX_BROWSER_PASTE_CHARS, type BrowserAction, type BrowserActionRequest, type BrowserHumanInput, type BrowserTarget, type BrowserWaitCondition } from './types'
 
 // A check given its field's name (`field`) says it, so a model that sent a wrong or missing field can fix that call.
@@ -74,7 +75,19 @@ export function validateBrowserAction(value: unknown, staged: { files?: boolean 
       if (p.button !== undefined && !['left', 'right', 'middle'].includes(p.button as string)) throw invalidAction('invalid_action: unsupported button')
       return { type, target: target(p.target), ...(p.button === undefined ? {} : { button: p.button as 'left' | 'right' | 'middle' }) }
     }
-    case 'fill': case 'type': { const p = object(value, ['type', 'target', 'text']); return { type, target: target(p.target), text: string(p.text, 64_000, true, 'text') } }
+    case 'fill': {
+      const p = object(value, ['type', 'target', 'text', 'secret', 'signInOrigin'])
+      if (p.secret === undefined) {
+        if (p.signInOrigin !== undefined) throw invalidAction('invalid_action: unexpected field "signInOrigin"')
+        return { type, target: target(p.target), text: string(p.text, 64_000, true, 'text') }
+      }
+      // A saved sign-in password, by name: as asked (no text), or as Mousse resolved it (its value and its site).
+      if (!isKeyName(p.secret)) throw invalidAction('invalid_action: secret must be the name of a saved secret, like SITE_PASSWORD')
+      if ((p.text === undefined) !== (p.signInOrigin === undefined)) throw invalidAction('invalid_action: fill takes text or secret, not both')
+      if (p.text === undefined) return { type, target: target(p.target), text: '', secret: p.secret }
+      return { type, target: target(p.target), text: string(p.text, 64_000, false, 'text'), secret: p.secret, signInOrigin: new URL(browserNavigationUrl(p.signInOrigin, 'signInOrigin')).origin }
+    }
+    case 'type': { const p = object(value, ['type', 'target', 'text']); return { type, target: target(p.target), text: string(p.text, 64_000, true, 'text') } }
     case 'key': {
       const p = object(value, ['type', 'key', 'target'])
       // The space bar's key is a space.

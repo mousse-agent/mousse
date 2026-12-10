@@ -114,7 +114,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
     if (args.for !== undefined) {
       if (!ctx.turn.bot) return { text: 'Service bindings are available to bots only.', isError: true }
       try { binding = resolveSecretBinding(args.for) } catch (error) {
-        return { text: error instanceof Error ? error.message : 'Choose a service or an https origin.', isError: true }
+        return { text: error instanceof Error ? error.message : 'Choose a service, an https origin or a sign-in site.', isError: true }
       }
     }
     const input: SecretRequestInput = {
@@ -220,7 +220,8 @@ export function secretTools(host: AppToolHost): MousseTool[] {
         ...REQUEST_PARAMETERS.properties,
         for: Type.Optional(Type.Union([
           Type.Object({ service: Type.String({ description: 'Known service: openai, anthropic, github, stripe, notion, huggingface.' }) }, { additionalProperties: false }),
-          Type.Object({ origin: Type.String({ description: 'Public https origin only, without a path or user name.' }) }, { additionalProperties: false })
+          Type.Object({ origin: Type.String({ description: 'Public https origin only, without a path or user name.' }) }, { additionalProperties: false }),
+          Type.Object({ signIn: Type.String({ description: 'A site\'s password, for signing in there in your browser: the sign-in page\'s origin (https://host, or http://localhost for a local app).' }) }, { additionalProperties: false })
         ]))
       }) }),
       access: 'actsAsCaller',
@@ -228,7 +229,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       asksUser: 'question',
       // A personal bot's card shows in its own chat, where its owner types the secret; its turn waits for that answer.
       botAsksOwner: true,
-      botDescription: 'Ask your owner for a secret (an API key, a token, a password) when the work your owner asked for needs one. A private card shows in your chat, where your owner types it or picks a saved one; never ask for a secret in a message, and never repeat one. You get only its name (like HF_TOKEN), never the value. Optionally bind it with for: {service} or {origin}, read only: Mousse adds its value only in secret_fetch; secret_run refuses bound secrets. Without a binding use secret_run. The call waits for your owner\'s answer (up to an hour), so ask only when they are expecting it.',
+      botDescription: 'Ask your owner for a secret (an API key, a token, a password) when the work your owner asked for needs one. A private card shows in your chat, where your owner types it or picks a saved one; never ask for a secret in a message, and never repeat one. You get only its name (like HF_TOKEN), never the value. Optionally bind it with for: {service} or {origin}, read only: Mousse adds its value only in secret_fetch; secret_run refuses bound secrets. Without a binding use secret_run. For a site\'s password when your owner asks you to sign in there, use for: {signIn: "<the sign-in page\'s origin>"}: Mousse types it only into a password field on that site, with browser_act fill and secret. The call waits for your owner\'s answer (up to an hour), so ask only when they are expecting it.',
       listed: () => Boolean(secrets()),
       available: () => (secrets() ? true : 'Secret requests are not available here.'),
       offered: () => Boolean(secrets()),

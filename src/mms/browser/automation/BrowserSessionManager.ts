@@ -58,6 +58,20 @@ export interface BrowserSessionManagerOptions {
   stageUpload?: (scope: { profileId: string; sessionId: string }, file: BrowserUploadFile, maxBytes: number) => Promise<BrowserResolvedArtifact>
   /** Drops a closed session's staged upload copies. */
   dropUploads?: (scope: { profileId: string; sessionId: string }) => Promise<void>
+  /**
+   * A saved sign-in password by name (`BrowserSignInSecrets`), for a `fill` that names one in a kept browser (a bot's own).
+   * Without it no such fill runs.
+   */
+  signInSecrets?: BrowserSignInSecrets
+}
+
+/**
+ * The host's saved sign-in passwords: the one `name` the thread may use, its value and the one site it is for; `used`
+ * once it was typed (a single-use secret is then gone). Refuses (throws a `BrowserAutomationError`) a secret the thread
+ * may not use or one not saved for signing in.
+ */
+export interface BrowserSignInSecrets {
+  resolve(input: { name: string; threadId: string }): { value: string; origin: string; used(): void }
 }
 
 interface StoredSession {
@@ -405,15 +419,31 @@ export class BrowserSessionManager {
   async act(context: BrowserToolContext, input: { sessionId: string; tabId: string; generation: number; observationId: string; controlLeaseId: string; action: BrowserAction; timeoutMs?: number; expected?: BrowserWaitCondition }): Promise<BrowserToolOutput> {
     this.authorize(context, 'browser_act', 'browser.action', 'external', input)
     const entry = this.requireOwned(input.sessionId, context)
-    const action = input.action.type === 'upload' ? await this.stagedUpload(context, entry, input.action) : input.action
+    const staged = input.action.type === 'upload' ? await this.stagedUpload(context, entry, input.action) : input.action
     const requestId = `${context.execution.runId ?? context.execution.threadId}_${randomUUID()}`
+    const signIn = input.action.type === 'fill' && 'secret' in input.action ? this.signInSecret(entry, context, input.action) : undefined
     const result = await this.call(context.execution.profileId, 'act', {
       requestId, sessionId: input.sessionId, tabId: input.tabId, generation: input.generation,
-      observationId: input.observationId, controlLeaseId: input.controlLeaseId, action,
+      observationId: input.observationId, controlLeaseId: input.controlLeaseId, action: signIn?.action ?? staged,
       timeoutMs: input.timeoutMs ?? 30_000, ...(input.expected ? { expected: input.expected } : {}),
       ...(entry.record.backend === 'electron-attached' ? { turn: stepTurn(context.execution) } : {})
     }, this.signal(context))
-    return { action: await this.actionResult(context, input.sessionId, result as BrowserActionResult) }
+    const action = result as BrowserActionResult
+    if (signIn && action.dispatched) signIn.used()
+    return { action: await this.actionResult(context, input.sessionId, action) }
+  }
+
+  /**
+   * A `fill` that names a saved sign-in password: only in a kept browser (a bot's own) on the managed browser, and only a
+   * secret the thread may use that was saved for signing in. The value goes to the worker with its one site, which
+   * types it only into a password field there; it is never in what comes back.
+   */
+  private signInSecret(entry: StoredSession, context: BrowserToolContext, action: Extract<BrowserAction, { secret: string }>): { action: BrowserAction; used(): void } {
+    if (action.signInOrigin !== undefined || action.text) throw new BrowserAutomationError({ code: 'invalid_action', message: 'fill takes text or secret, not both' })
+    if (!this.options.signInSecrets || entry.record.backend !== 'managed-chromium' || !(entry.owner.keeper ?? workspaceKeeper(entry.record.workspaceId)))
+      throw new BrowserAutomationError({ code: 'unsupported', message: 'A saved password is typed only in a bot\'s own browser.' })
+    const secret = this.options.signInSecrets.resolve({ name: action.secret, threadId: context.execution.threadId })
+    return { action: { ...action, text: secret.value, signInOrigin: secret.origin }, used: () => secret.used() }
   }
 
   /**

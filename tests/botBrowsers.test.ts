@@ -25,6 +25,9 @@ import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../src/shared
 import type { BrowserObservation, BrowserSessionRecord } from '../src/shared/browser/types'
 import type { BotBrowserFrameEvent } from '../src/shared/bots/personal/browser'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
+import { SecretVault } from '../src/mms/secrets/SecretVault'
+import { vaultSignInSecrets } from '../src/mms/secrets/signInSecrets'
+import { resolveSecretBinding } from '../src/mms/secrets/secretBinding'
 
 const chrome = await ensureManagedChrome()
 const profileId = '22222222-2222-4222-8222-222222222222'
@@ -45,8 +48,10 @@ async function fixture() {
   const broker = new BrowserBroker({ profileRoot: root, browserRoot: MANAGED_BROWSER_ROOT, artifactRoot: workerArtifactRoot, policy: createAllowHttpPolicy(), transport: 'in-process' })
   await broker.start()
   const artifacts = new BrowserArtifactService({ profileId, profileRoot: root, workerArtifactRoot })
+  // The profile's secret store, as Mousse hands a bot's browser its saved sign-in passwords.
+  const vault = new SecretVault({ profileRoot: root, threadAlive: () => true })
   const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts, installationBrowserRoot: MANAGED_BROWSER_ROOT,
-    threadExists: () => true, createManagedBackend: () => broker })
+    threadExists: () => true, createManagedBackend: () => broker, signInSecrets: vaultSignInSecrets(() => vault) })
   const idle: Array<() => void> = []
   // The bot's actions don't wait for an owner who holds the browser here: they are refused at once.
   const bots = new BotBrowsers({ profileId, browser: () => browser, homeThread: (botId) => HOMES[botId], ownerWaitMs: 0, setTimer: (fn) => { idle.push(fn); return { clear: () => { idle.splice(idle.indexOf(fn) >>> 0, 1) } } } })
@@ -105,7 +110,7 @@ async function fixture() {
       return result
     }
   }
-  return { browser, bots, turn, call, idle, origin: site.origin, workerCalls, slowTabList, holdUpdatesOf }
+  return { browser, bots, vault, turn, call, idle, origin: site.origin, workerCalls, slowTabList, holdUpdatesOf }
 }
 
 /** A view watching a bot's browser: what it was sent, and how long each delivery takes. */
@@ -350,6 +355,42 @@ describe.skipIf(!chrome.ok)('a bot\'s own browser', () => {
     expect(text).toContain('owner-first:false')
     await bots.input(BOT_A, { kind: 'navigate', url: `${origin}/remember.html` })
     expect((await bots.view(BOT_A, { frame: true })).tab?.url).toBe(`${origin}/remember.html`)
+  }, 60_000)
+
+  it('a bot fills a form through its tools: text, number, checkboxes, a radio, a select and a text area reach the page on submit, also when it aims at a label\'s words', async () => {
+    const { turn, call, origin } = await fixture()
+    const bot = turn(BOT_A, 'act-1')
+    const opened = await call(bot, 'browser_open', { url: `${origin}/forms.html` })
+    expect(opened.error).toBeUndefined()
+    let seen = opened.observation!
+    const lease = opened.session!.controlLeaseId
+    const find = (name: string, role?: string) => {
+      const match = seen.elements.find((element) => (element.name ?? '').includes(name) && (role ? element.role === role : !['StaticText', 'LabelText'].includes(element.role)))
+      if (!match) throw new Error(`missing ${name}: ${seen.elements.map((element) => `${element.role}:${element.name}`).join(' | ')}`)
+      return { kind: 'ref', ref: match.ref }
+    }
+    const act = async (action: Record<string, unknown>) => {
+      const result = await call(bot, 'browser_act', { sessionId: seen.sessionId, tabId: seen.tabId, generation: seen.generation, observationId: seen.observationId, controlLeaseId: lease, action })
+      expect(result.error, JSON.stringify(action)).toBeUndefined()
+      seen = result.action!.observation ?? (await call(bot, 'browser_observe', {})).observation!
+      return result.action!
+    }
+    await act({ type: 'fill', target: find('Full name', 'textbox'), text: 'Ada Lovelace' })
+    // A label's words, listed beside the field they name, stand for that field.
+    await act({ type: 'type', target: find('Age', 'StaticText'), text: '36' })
+    await act({ type: 'check', target: find('Send me news'), checked: true })
+    await act({ type: 'check', target: find('I agree'), checked: true })
+    await act({ type: 'check', target: find('I agree'), checked: false })
+    await act({ type: 'click', target: find('Pro', 'radio') })
+    await act({ type: 'select', target: find('Country', 'StaticText'), values: ['France'] })
+    await act({ type: 'fill', target: find('Notes'), text: 'first line\nsecond line' })
+    await act({ type: 'click', target: find('Create account', 'button') })
+    expect((await call(bot, 'browser_extract', {})).extraction!.text).toContain('profile:{"fullname":"Ada Lovelace","age":"36","news":"yes","plan":"pro","country":"fr","notes":"first line\\nsecond line"}')
+    // The sign-in form: an email, a password, and Enter submits it.
+    await act({ type: 'fill', target: find('Email'), text: 'ada@local.test' })
+    await act({ type: 'fill', target: find('Password'), text: 'hunter22' })
+    await act({ type: 'key', key: 'Enter', target: find('Password') })
+    expect((await call(bot, 'browser_extract', {})).extraction!.text).toContain('signin:{"email":"ada@local.test","password":"pwlen=8"}')
   }, 60_000)
 
   it('gives each of two activations opening pages at once its own tab', async () => {
@@ -1222,6 +1263,82 @@ describe.skipIf(!chrome.ok)('a slow page is not a failed page', () => {
     const bot = turn(BOT_A, 'act-1')
     const botOpened = modelResult(await call(bot, 'browser_open', { url: `${origin}/login` }))
     expect(botOpened.navigation).toMatchObject({ state: 'ready', note: expect.stringMatching(/You have no sign-in of your own: ask your owner to sign in here/) })
+  }, 60_000)
+
+  it('a bot signs in with a password its owner saved for the site: the page gets it, the bot never sees it, and it goes only into a password field there', async () => {
+    const { browser, vault, turn, call, origin } = await fixture()
+    const PASSWORD = 'correct-horse-battery-staple'
+    vault.store('SITE_PASSWORD', PASSWORD, { threadId: HOMES[BOT_A]!, keep: 'saved', binding: resolveSecretBinding({ signIn: origin }) })
+    vault.store('OTHER_SITE_PASSWORD', PASSWORD, { threadId: HOMES[BOT_A]!, keep: 'saved', binding: resolveSecretBinding({ signIn: 'https://accounts.example.com' }) })
+    const bot = turn(BOT_A, 'act-1')
+    const outputs: string[] = []
+    const opened = await call(bot, 'browser_open', { url: `${origin}/forms.html` })
+    let seen = opened.observation!
+    const field = (name: string) => ({ kind: 'ref', ref: seen.elements.find((element) => element.role === 'textbox' && element.name?.includes(name))!.ref })
+    const act = async (action: Record<string, unknown>, as = bot) => {
+      const result = await call(as, 'browser_act', { sessionId: seen.sessionId, tabId: seen.tabId, generation: seen.generation, observationId: seen.observationId, controlLeaseId: opened.session!.controlLeaseId, action })
+      outputs.push(JSON.stringify(result))
+      if (result.action?.observation) seen = result.action.observation
+      return result
+    }
+    expect((await act({ type: 'fill', target: field('Email'), text: 'ada@local.test' })).error).toBeUndefined()
+    // Not into a text field, not for another site, not a secret the bot was not given, and never with its own text.
+    expect((await act({ type: 'fill', target: field('Email'), secret: 'SITE_PASSWORD' })).error).toMatch(/only into a password field/)
+    expect((await act({ type: 'fill', target: field('Password'), secret: 'OTHER_SITE_PASSWORD' })).error).toMatch(/saved for signing in at accounts\.example\.com/)
+    expect((await act({ type: 'fill', target: field('Password'), secret: 'SITE_PASSWORD' }, turn(BOT_B, 'act-b'))).error).toBeDefined()
+    expect((await act({ type: 'fill', target: field('Password'), secret: 'NOT_GIVEN' })).error).toMatch(/no secret named NOT_GIVEN/)
+    expect((await act({ type: 'fill', target: field('Password'), secret: 'SITE_PASSWORD', text: 'x' })).error).toMatch(/text or secret, not both/)
+    expect((await act({ type: 'fill', target: field('Password'), secret: 'SITE_PASSWORD', text: 'mine', signInOrigin: origin })).error).toMatch(/text or secret, not both/)
+    const filled = await act({ type: 'fill', target: field('Password'), secret: 'SITE_PASSWORD' })
+    expect(filled.error).toBeUndefined()
+    expect(filled.action!.outcome).not.toBe('failed')
+    expect(seen.elements.find((element) => element.name?.includes('Password') && element.role === 'textbox')!.states).toContain('secret')
+    expect((await act({ type: 'key', key: 'Enter', target: field('Password') })).error).toBeUndefined()
+    const extracted = await call(bot, 'browser_extract', {})
+    outputs.push(JSON.stringify(extracted), JSON.stringify(opened), JSON.stringify(await call(bot, 'browser_observe', {})))
+    // The page got the whole password (its length shows), and the email the bot typed.
+    expect(extracted.extraction!.text).toContain(`signin:{"email":"ada@local.test","password":"pwlen=${PASSWORD.length}"}`)
+    for (const output of outputs) expect(output).not.toContain(PASSWORD)
+    // A browser no keeper holds (a thread agent's) never types a saved password.
+    const policy = new ExecutionPolicyService().snapshot(profileId, { allowedTools: [...BROWSER_AUTOMATION_TOOLS], allowedCapabilities: [...new Set(BROWSER_AUTOMATION_TOOLS.map(browserToolCapability))], allowedEffects: ['read', 'external'], maxToolCalls: 50, maxElapsedMs: 60_000 })
+    const context: BrowserToolContext = { execution: { profileId, threadId: HOMES[BOT_A]!, turnId: 'agent-turn', actor: { kind: 'main' }, source: 'gui', policySnapshotId: policy.id, cancellationId: 'agent-turn' }, policy, target: { backend: 'managed-chromium' } }
+    const agentOpened = await browser.tools.invoke('browser_open', { url: `${origin}/forms.html` }, context)
+    const page = agentOpened.ok ? agentOpened.value.observation! : undefined
+    const password = page!.elements.find((element) => element.role === 'textbox' && element.name?.includes('Password'))!
+    const refused = await browser.tools.invoke('browser_act', { sessionId: page!.sessionId, tabId: page!.tabId, generation: page!.generation, observationId: page!.observationId, controlLeaseId: agentOpened.ok ? agentOpened.value.session!.controlLeaseId : '', action: { type: 'fill', target: { kind: 'ref', ref: password.ref }, secret: 'SITE_PASSWORD' } }, context)
+    expect(refused.ok ? undefined : refused.error.message).toMatch(/only in a bot's own browser/)
+  }, 60_000)
+
+  it("a page can't pass for the saved site to its own scripts, and a password the page shows is cleared first", async () => {
+    const { vault, turn, call, origin } = await fixture()
+    const PASSWORD = 'correct-horse-battery-staple'
+    vault.store('SITE_PASSWORD', PASSWORD, { threadId: HOMES[BOT_A]!, keep: 'saved', binding: resolveSecretBinding({ signIn: origin }) })
+    vault.store('OTHER_SITE_PASSWORD', PASSWORD, { threadId: HOMES[BOT_A]!, keep: 'saved', binding: resolveSecretBinding({ signIn: 'https://accounts.example.com' }) })
+    const bot = turn(BOT_A, 'act-1')
+    const outputs: string[] = []
+    const open = async (path: string) => {
+      const opened = await call(bot, 'browser_open', { url: `${origin}${path}` })
+      let seen = opened.observation!
+      const act = async (action: Record<string, unknown>) => {
+        const result = await call(bot, 'browser_act', { sessionId: seen.sessionId, tabId: seen.tabId, generation: seen.generation, observationId: seen.observationId, controlLeaseId: opened.session!.controlLeaseId, action })
+        outputs.push(JSON.stringify(result))
+        if (result.action?.observation) seen = result.action.observation
+        return result
+      }
+      const ref = (name: string) => ({ kind: 'ref', ref: seen.elements.find((element) => element.name?.includes(name) && element.role !== 'StaticText')!.ref })
+      return { act, ref }
+    }
+    // The page says to its own scripts that it is accounts.example.com: the password saved for that site is not typed.
+    const spoof = await open('/sign-in-spoof.html')
+    expect((await spoof.act({ type: 'fill', target: spoof.ref('Password'), secret: 'OTHER_SITE_PASSWORD' })).error).toMatch(/saved for signing in at accounts\.example\.com; the field is on 127\.0\.0\.1/)
+    expect((await call(bot, 'browser_extract', {})).extraction!.text).toContain('idle')
+    // A "show password" button turns the field into a plain one: the password leaves it first.
+    const reveal = await open('/sign-in-reveal.html')
+    expect((await reveal.act({ type: 'fill', target: reveal.ref('Passphrase'), secret: 'SITE_PASSWORD' })).error).toBeUndefined()
+    expect((await reveal.act({ type: 'click', target: reveal.ref('Show') })).error).toBeUndefined()
+    outputs.push(JSON.stringify(await call(bot, 'browser_observe', {})), JSON.stringify(await call(bot, 'browser_extract', {})))
+    expect((await call(bot, 'browser_find', { sessionId: (await call(bot, 'browser_observe', {})).observation!.sessionId, tabId: (await call(bot, 'browser_observe', {})).observation!.tabId, query: PASSWORD.slice(0, 8) })).matches ?? []).toEqual([])
+    for (const output of outputs) expect(output).not.toContain(PASSWORD)
   }, 60_000)
 
   it('the owner signs in by clicking and typing: the view no longer says the page needs a sign-in', async () => {

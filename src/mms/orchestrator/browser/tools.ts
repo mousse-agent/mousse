@@ -160,6 +160,7 @@ function actionSchema(vision: boolean, capabilities: BrowserBackendCapabilities)
     ['target', ['click', 'double-click', 'hover', 'fill', 'type', 'select', 'check', 'upload', 'key', 'scroll'], target('The element; optional for key and scroll.')],
     ['button', ['click', 'double-click', 'hover'], oneOf(['left', 'right', 'middle'], 'For clicks and hover; optional.')],
     ['text', ['fill', 'type'], Type.String({ description: 'For fill and type.' })],
+    ['secret', ['fill'], Type.String({ description: 'For fill, not with text: a saved password\'s name.' })],
     ['key', ['key'], Type.String({ description: 'For key, such as Enter.' })],
     ['values', ['select'], Type.Array(Type.String(), { description: 'For select.' })],
     ['checked', ['check'], Type.Boolean({ description: 'For check.' })],

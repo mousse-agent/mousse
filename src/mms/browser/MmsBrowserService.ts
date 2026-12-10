@@ -15,7 +15,7 @@ import { BrowserBroker } from './BrowserBroker'
 import { BrowserBackendRouter, type BrowserBackendPort } from './BrowserBackendRouter'
 import { BrowserArtifactService } from './BrowserArtifactService'
 import { createAllowHttpPolicy } from './defaultPorts'
-import { BrowserAutomationError, BrowserSessionManager } from './automation/BrowserSessionManager'
+import { BrowserAutomationError, BrowserSessionManager, type BrowserSignInSecrets } from './automation/BrowserSessionManager'
 import { BrowserToolDispatcher } from './automation/BrowserToolDispatcher'
 import { ManagedBrowserWorkflowAdapter } from './automation/BrowserWorkflowAdapter'
 import { ThreadBrowsers, type ThreadBrowsersOptions } from './viewer/ThreadBrowsers'
@@ -65,6 +65,8 @@ export interface MmsBrowserServiceOptions {
   workerModulePath?: string
   threadExists: (threadId: string) => boolean
   commandRouter?: AttachedCommandDispatchPort
+  /** Saved sign-in passwords a bot's `fill` may name (`BrowserSignInSecrets`). */
+  signInSecrets?: BrowserSignInSecrets
   createManagedBackend?: () => BrowserBackendPort
   admitManagedLaunch?: () => Promise<{ release(): void }>
   /** The thread browsers' view clock and hold lease (tests). */
@@ -148,6 +150,7 @@ export class MmsBrowserService {
       profileId: options.profileId,
       profileRoot: options.profileRoot,
       broker: this.router,
+      ...(options.signInSecrets ? { signInSecrets: options.signInSecrets } : {}),
       decorateObservation: (context, observation) => this.artifacts.decorateObservation(context, observation),
       stageUpload: (scope, file, maxBytes) => this.artifacts.stageUpload(scope, file, maxBytes),
       dropUploads: (scope) => this.artifacts.dropUploads(scope)

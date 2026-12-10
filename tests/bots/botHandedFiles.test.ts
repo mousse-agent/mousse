@@ -4,7 +4,8 @@
  * Inputs: a file already in the files folder, one in the turn's scratch folder, two of the same name, one outside every
  * folder the bot may read, a folder, a file over the size limit, more files than one message holds (also once pictures
  * arrive while files are copied), a `sent` folder that is a link out of the files folder, and a disk that writes a copy
- * a few bytes at a time or not at all.
+ * a few bytes at a time or not at all. Also how often a file shows: once per message, however many calls of the turn, or of
+ * the work whose report a reply relays, named it.
  */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -47,6 +48,8 @@ import { handedFileTools } from '../../src/mms/run/mcp/appTools/handedFiles'
 import type { AppToolTurn, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
+
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
 let f: BotFixture
 let outside: string
@@ -153,7 +156,6 @@ describe('files_attach in a bot\'s turn', () => {
 
   it('refuses a file whose room was taken by pictures while it was copied, and removes its copy', async () => {
     const { bot } = await chatTurn()
-    const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
     keepToolImages({ activationId: bot.activationId, filesFolder: filesOf(), source: 'tool', images: Array.from({ length: 4 }, () => ({ data: PNG })) })
     const early = Array.from({ length: 4 }, (_, index) => {
       const path = join(bot.workspace!.scratch, `early${index}.txt`)
@@ -202,5 +204,69 @@ describe('files_attach in a bot\'s turn', () => {
     const { refusal } = await attach(bot, [{ path: made }])
     expect(refusal).toContain('could not be saved in your files folder')
     expect(readdirSync(join(filesOf(), 'sent', day()))).toEqual([])
+  })
+
+  it('refuses a scratch file an earlier call copied, and still takes another file of the same name', async () => {
+    const { bot } = await chatTurn()
+    mkdirSync(join(bot.workspace!.scratch, 'b'))
+    const first = join(bot.workspace!.scratch, 'report.csv')
+    const other = join(bot.workspace!.scratch, 'b', 'report.csv')
+    writeFileSync(first, 'one')
+    writeFileSync(other, 'two')
+    expect((await attach(bot, [{ path: first }])).answer.attached).toHaveLength(1)
+    expect((await attach(bot, [{ path: first }])).refusal).toContain('already attached')
+    expect((await attach(bot, [{ path: other }])).answer.attached).toHaveLength(1)
+    expect(readdirSync(join(filesOf(), 'sent', day())).sort()).toEqual(['report (2).csv', 'report.csv'])
+    expect(takeToolImages(bot.activationId).map((file) => file.name)).toEqual(['report.csv', 'report (2).csv'])
+  })
+
+  it('shows the files a relayed reply hands, once each, not every file its work handed on the way', async () => {
+    // As seen in a real chat: work attached a note and the RFQ, a steering note had it attach the renamed note and the RFQ
+    // again, and the chat turn relaying its report attached the renamed note and the RFQ too. The reply showed all six.
+    const { botId, payload, bot } = await chatTurn()
+    const [note, study, rfq] = ['Selection.pdf', 'study.pdf', 'rfq.pdf'].map((name) => {
+      writeFileSync(join(filesOf(), name), '%PDF-1.4\n')
+      return join(filesOf(), name)
+    })
+    const work = { ...bot, activationId: 'act_work' } as BotAuthority
+    expect((await attach(work, [{ path: note }, { path: rfq }])).answer.attached).toHaveLength(2)
+    const steered = (await attach(work, [{ path: study }, { path: rfq }])).answer
+    expect(steered.attached.map((file: { name: string }) => file.name)).toEqual(['study.pdf'])
+    expect(steered.refused).toEqual([{ path: rfq, reason: 'That file is already attached.' }])
+    keepToolImages({ activationId: 'act_work', filesFolder: filesOf(), source: 'browser', images: [{ data: PNG }] })
+    expect((await attach(bot, [{ path: study }, { path: rfq }])).answer.attached).toHaveLength(2)
+
+    const reply = f.bots.chat.post({
+      botId, author: 'bot', kind: 'text', text: 'Here is the new RFQ.', activationId: bot.activationId, threadId: payload.threadId,
+      workMedia: { activationId: 'act_work', threadId: 'work-thread', result: 'Rebuilt the RFQ.' }
+    })
+    // The work's screenshot still shows; its handed files gave way to the ones the reply chose.
+    expect(reply.attachments?.map((file) => file.name)).toEqual(['study.pdf', 'rfq.pdf', expect.stringMatching(/^browser.*\.png$/)])
+    expect(takeToolImages('act_work')).toEqual([])
+  })
+
+  it('shows the work\'s files, once each, under a relayed reply that hands none', async () => {
+    const { botId, payload, bot } = await chatTurn()
+    const pdf = join(filesOf(), 'rfq.pdf')
+    writeFileSync(pdf, '%PDF-1.4\n')
+    await attach({ ...bot, activationId: 'act_work' } as BotAuthority, [{ path: pdf }])
+    const reply = f.bots.chat.post({
+      botId, author: 'bot', kind: 'text', text: 'Here is the new RFQ.', activationId: bot.activationId, threadId: payload.threadId,
+      workMedia: { activationId: 'act_work', threadId: 'work-thread', result: 'Rebuilt the RFQ.' }
+    })
+    expect(reply.attachments).toEqual([{ name: 'rfq.pdf', path: pdf }])
+  })
+
+  it('refuses a file an earlier call of the turn attached, and the reply shows it once', async () => {
+    const { botId, payload, bot } = await chatTurn()
+    const pdf = join(filesOf(), 'rfq.pdf')
+    writeFileSync(pdf, '%PDF-1.4\n')
+    expect((await attach(bot, [{ path: pdf }])).answer.attached).toHaveLength(1)
+    const again = await attach(bot, [{ path: pdf }])
+    expect(again.refusal).toContain('already attached')
+
+    await finish(f, payload, 'completed', { text: 'Here it is.' })
+    const reply = chatOf(f, botId).filter((message) => message.author === 'bot').at(-1)!
+    expect(reply.attachments).toEqual([{ name: 'rfq.pdf', path: pdf }])
   })
 })

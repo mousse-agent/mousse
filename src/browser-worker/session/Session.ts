@@ -40,7 +40,7 @@ import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, readViewportScr
 import { captureViewportScreenshot } from '../observation/screenshot'
 import { framesInside, placeAttachedFrame, type FrameBounds, type FrameTreeEntry, type FrameTreeNode } from './frameTree'
 import { MAX_WAIT_MS, SCREENCAST_MAX_HEIGHT, ViewerCaptures, type ViewerTabInfo } from '../observation/screencast'
-import { prepareActionableTarget, readControlValue, TRUSTED_HIT, type ActionableTarget } from '../action/actionability'
+import { labelledControl, prepareActionableTarget, readControlValue, TRUSTED_HIT, type ActionableTarget } from '../action/actionability'
 import { frameStepAt, pointInFrame } from '../action/framePoint'
 import { dispatchAction, dispatchHumanInput, navigateHistory, navigateTab, navigationPace, readOpenedPageSigns, readPageSigns, readSelectedText, type DispatchedHumanInput, type NavigationOptions } from '../action/dispatch'
 import { BROWSER_PROBLEM_CODES, browserNoteForPerson, browserProblemMessage, classifyOpenedPage, hostOf, type BrowserNavigation, type BrowserProblem } from '../../shared/browser/navigation'
@@ -128,6 +128,12 @@ function encloses(outer: FrameBounds, inner: FrameBounds): boolean {
 
 /** How many frames from other sites, one inside the next, an image point is followed into. */
 const MAX_IMAGE_POINT_FRAME_DEPTH = 8
+
+/**
+ * Actions that need the field itself: one aimed at a label's words acts on the field the label names. Not `check`: a
+ * styled checkbox hides its input, and a click on its label's words already toggles it.
+ */
+const FIELD_ACTIONS = new Set<BrowserActionRequest['action']['type']>(['fill', 'type', 'select'])
 
 /** A target that is only a viewport point (a wheel at a spot): no element stands behind it. */
 function pointTarget(cdpSessionId: string, point: { x: number; y: number }): ActionableTarget {
@@ -3148,7 +3154,10 @@ export class ManagedSession {
     if (stored.identity.documentId !== tab.documentId) fail('stale_ref', 'Reference belongs to a previous document')
     const sessionId = stored.cdpSessionId ?? tab.cdpSessionId
     if (sessionId !== tab.cdpSessionId && this.frames.get(sessionId)?.pageSessionId !== tab.cdpSessionId) fail('stale_ref', 'Frame session is detached')
-    return prepareActionableTarget(this.requireChrome().cdp, sessionId, stored, this.inFlight?.abort.signal)
+    const signal = this.inFlight?.abort.signal
+    // A form action on a label's words, which observations list beside the field they name, goes to that field.
+    const control = FIELD_ACTIONS.has(request.action.type) ? await labelledControl(this.requireChrome().cdp, sessionId, stored.backendNodeId, signal) : undefined
+    return prepareActionableTarget(this.requireChrome().cdp, sessionId, control ? { ...stored, backendNodeId: control } : stored, signal)
   }
 
   private requireObservationIdentity(request: BrowserActionRequest, tab: TabState): ReferenceIdentity {
