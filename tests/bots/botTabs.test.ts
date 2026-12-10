@@ -254,6 +254,8 @@ describe('the owner\'s views of the bot\'s browser', () => {
     const answer = await f.bots.open(BOT, undefined, { viewId: 'view_1', connectionId: 'remote:nod_phone' })
     // Always the in-app tab, where the sign-in is kept, never a background browser still open.
     expect(f.views.hold).toHaveBeenCalledWith(HOME, 'view_1', { op: 'take' }, 'remote:nod_phone', { inApp: true })
+    // A session is opened on that very tab first, so the hold has one to take.
+    expect(f.opened).toEqual([{ target: { backend: 'electron-attached', uiTabId: 'tab_1' }, runId: `owner-${BOT}` }])
     expect(answer.hold).toEqual({ holdId: 'hold_1' })
   })
 })
@@ -305,6 +307,10 @@ describe('a bot run through the profile\'s real browser service', () => {
       const answered = await second
       expect(answered.isError, answered.text).toBe(false)
       expect(opens.map((params) => [params.uiTabId, params.threadId, params.runId])).toEqual([['bot_tab_1', HOME, 'run_chat'], ['bot_tab_2', HOME, 'run_work']])
+      // The owner signs in from a phone: a session opens on the bot's tab, and the phone's view holds that tab.
+      const signIn = await bots.open(BOT, undefined, { viewId: 'view_phone', connectionId: 'remote:nod_phone' })
+      expect(opens.at(-1)).toMatchObject({ uiTabId: 'bot_tab_1', threadId: HOME, runId: `owner-${BOT}` })
+      expect(signIn.hold).toBeDefined()
     } finally {
       for (const registration of registered) service.unregisterAttachment(registration, owner)
       await service.dispose(); await artifacts.dispose()

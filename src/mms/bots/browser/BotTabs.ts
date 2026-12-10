@@ -396,7 +396,16 @@ export class BotTabs implements BotBrowserHost {
     if (!browser.windowPresent()) throw new BrowserAutomationError({ code: 'setup_required', message: BOT_SIGN_IN_NEEDS_APP })
     // The sign-in page loads once the owner has the tab: a view elsewhere navigates from its hold.
     void url
-    await browser.waitForBotTab(state.homeThreadId, `owner-${botId}`, () => browser.botTabs(state.homeThreadId)[0])
+    const uiTabId = await browser.waitForBotTab(state.homeThreadId, `owner-${botId}`, () => browser.botTabs(state.homeThreadId)[0])
+    // A session on that very tab, which the views then follow (the newest in-app one): a tab alone has none to hold.
+    const policy = this.policy()
+    const ownerRun = `owner-${botId}`
+    const opened = await browser.dispatch({
+      execution: { profileId: this.options.profileId, threadId: state.homeThreadId, runId: ownerRun, turnId: ownerRun, actor: { kind: 'main' }, policySnapshotId: policy.id, source: 'schedule', cancellationId: ownerRun },
+      policy,
+      target: { backend: 'electron-attached', uiTabId }
+    }, 'browser_open', {})
+    unwrap(opened)
     if (!view.viewId) return { browser: await this.view(botId, { ...(view.connectionId ? { connectionId: view.connectionId } : {}) }) }
     // Always the bot's in-app tab, never a background browser still open: a sign-in there would not be kept.
     const { browser: held, hold } = await browser.views.hold(state.homeThreadId, view.viewId, { op: 'take', ...(view.platform ? { platform: view.platform } : {}) }, viewConnection(view.connectionId ?? 'local')!, { inApp: true })
