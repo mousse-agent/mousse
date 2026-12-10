@@ -206,6 +206,8 @@ export class BrowserBroker {
     if (!staged) return { error: 'Upload files were not checked and staged by Mousse' }
     if (!files.length || staged.length !== files.length) return { error: 'Upload staging is incomplete' }
     const sessionId = typeof request.params.sessionId === 'string' ? request.params.sessionId : ''
+    // Plain ids only: the folder trusted below is built from them.
+    if (!/^[a-zA-Z0-9:_-]{1,160}$/.test(sessionId) || !/^[a-zA-Z0-9:_-]{1,160}$/.test(request.profileId)) return { error: 'Upload staging is invalid' }
     let folder: string
     try { folder = await realpath(browserUploadsFolder(resolve(this.config.artifactRoot), request.profileId, sessionId)) }
     catch { return { error: 'Upload staging is unavailable' } }

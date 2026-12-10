@@ -40,7 +40,7 @@ describe('group resource RPC admission', () => {
     await expect(request('chatResources.presence.update', { target: { kind: 'browser', id: 'session' }, cursor: { kind: 'file', line: 1, column: 1, revision: 'a'.repeat(64) } })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(request('chatResources.presence.update', { target: { kind: 'browser', id: 'session' }, cursor: { kind: 'browser', tabId: 'tab', generation: 1, x: -1, y: 1 } })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(request('chatResources.presence.update', { target: { kind: 'terminal', id: 'pty', extra: true } })).rejects.toMatchObject({ code: 'unknown_field' })
-    await expect(request('chatResources.browser.action', { sessionId: 'session', tabId: 'tab', generation: 1, observationId: 'observation', action: { type: 'upload', target: { kind: 'ref', ref: 'ref' }, artifactIds: [] } })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(request('chatResources.browser.action', { sessionId: 'session', tabId: 'tab', generation: 1, observationId: 'observation', action: { type: 'upload', target: { kind: 'ref', ref: 'ref' }, files: ['/home/sam/cv.txt'] } })).rejects.toMatchObject({ code: 'invalid_params', message: 'Unsupported shared browser action' })
     await expect(request('chatResources.terminal.resize', { terminalId: 'pty', columns: 2000, rows: 20 })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(request('chatResources.file.write', { path: 'source.txt', content: 'draft', expectedRevision: 'bad' })).rejects.toMatchObject({ code: 'invalid_params' })
   })
