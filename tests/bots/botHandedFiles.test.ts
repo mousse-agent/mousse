@@ -206,6 +206,20 @@ describe('files_attach in a bot\'s turn', () => {
     expect(readdirSync(join(filesOf(), 'sent', day()))).toEqual([])
   })
 
+  it('refuses a scratch file an earlier call copied, and still takes another file of the same name', async () => {
+    const { bot } = await chatTurn()
+    mkdirSync(join(bot.workspace!.scratch, 'b'))
+    const first = join(bot.workspace!.scratch, 'report.csv')
+    const other = join(bot.workspace!.scratch, 'b', 'report.csv')
+    writeFileSync(first, 'one')
+    writeFileSync(other, 'two')
+    expect((await attach(bot, [{ path: first }])).answer.attached).toHaveLength(1)
+    expect((await attach(bot, [{ path: first }])).refusal).toContain('already attached')
+    expect((await attach(bot, [{ path: other }])).answer.attached).toHaveLength(1)
+    expect(readdirSync(join(filesOf(), 'sent', day())).sort()).toEqual(['report (2).csv', 'report.csv'])
+    expect(takeToolImages(bot.activationId).map((file) => file.name)).toEqual(['report.csv', 'report (2).csv'])
+  })
+
   it('shows the files a relayed reply hands, once each, not every file its work handed on the way', async () => {
     // As seen in a real chat: work attached a note and the RFQ, a steering note had it attach the renamed note and the RFQ
     // again, and the chat turn relaying its report attached the renamed note and the RFQ too. The reply showed all six.

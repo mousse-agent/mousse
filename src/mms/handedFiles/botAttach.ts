@@ -111,7 +111,7 @@ export async function attachBotFiles(args: Record<string, unknown>, bot: BotAuth
   // Its real path is what every copy is checked against, so the folder is made first if this is its first file.
   await mkdir(folder, { recursive: true, mode: 0o700 }).catch(() => undefined)
   const ownFolder = await realpath(folder).catch(() => folder)
-  const ready: Array<{ asked: string; file: KeptImage; size: number; copied: boolean }> = []
+  const ready: Array<{ asked: string; file: KeptImage; size: number; copied: boolean; source: string }> = []
   const taken = new Set<string>()
   const full = `Your next message already holds ${MAX_FILES_PER_MESSAGE} files.`
   for (const file of wanted) {
@@ -129,7 +129,7 @@ export async function attachBotFiles(args: Record<string, unknown>, bot: BotAuth
       const own = inside(ownFolder, opened.real)
       const path = own ? opened.real : await copyInto(opened.handle, opened.size, ownFolder, ['sent', day(now)], attachmentFileName(basename(opened.real)))
       taken.add(opened.real)
-      ready.push({ asked: file.path, file: { name: (file.name ?? basename(path)).slice(0, MAX_HANDED_FILE_NAME_CHARS), path }, size: opened.size, copied: !own })
+      ready.push({ asked: file.path, file: { name: (file.name ?? basename(path)).slice(0, MAX_HANDED_FILE_NAME_CHARS), path }, size: opened.size, copied: !own, source: opened.real })
     } catch (error) {
       refuse(error instanceof OutsideFilesFolder
         ? 'Your files folder\'s sent folder leads outside it, so nothing was copied there.'
@@ -139,7 +139,7 @@ export async function attachBotFiles(args: Record<string, unknown>, bot: BotAuth
     }
   }
   // Room is decided again as the files are kept: pictures a tool handed the turn while these were copied count too.
-  const kept = keepToolFiles(bot.activationId, ready.map((entry) => entry.file))
+  const kept = keepToolFiles(bot.activationId, ready.map((entry) => ({ ...entry.file, ...(entry.copied ? { source: entry.source } : {}) })))
   for (const [index, entry] of ready.entries()) {
     if (index < kept.length) { answer.attached.push({ id: entry.file.path, name: entry.file.name, size: entry.size }); continue }
     answer.refused.push({ path: entry.asked, reason: full })
