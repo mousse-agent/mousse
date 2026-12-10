@@ -185,6 +185,8 @@ export const MAX_BROWSER_PASTE_CHARS = 64_000
  *   browser's own clipboard never holds it, and the page hears no copy.
  * - `dialog` answers the page's alert, confirm, prompt or leave-page question; `files` answers its
  *   file picker with files the person chose in this computer's own file dialog (none: cancelled).
+ * - `pick` chooses option `index` (its label `label`) of the dropdown the person's press or key opened
+ *   (`BrowserSelectPicker`): a browser without a window never draws a dropdown's list, so the view draws it.
  * - A positioned input (`click`, `scroll`, `pointer`) needs the spot of the picture it was made on;
  *   without one it is refused (a button the person holds is still let go of).
  * - `release` lets go of every key and button the person left down, and any composition.
@@ -201,6 +203,7 @@ export type BrowserHumanInput =
   | { kind: 'copy'; cut?: boolean }
   | { kind: 'dialog'; accept: boolean; text?: string }
   | { kind: 'files'; paths: string[] }
+  | { kind: 'pick'; index: number; label: string }
   | { kind: 'release' }
   | { kind: 'navigate'; url: string }
   | { kind: 'back' }
@@ -256,15 +259,32 @@ export interface BrowserFileChooser {
   site?: string
 }
 
+/** The most options a dropdown's list shows (`BrowserSelectPicker`), and the most characters of an option's label or group. */
+export const MAX_BROWSER_PICKER_OPTIONS = 1_000
+export const MAX_BROWSER_PICKER_LABEL = 200
+
 /**
- * What became of one input in `human.input`: applied (with what a copy read, how far a point moved
+ * A page's dropdown (a `<select>` that picks one option) the person opened with a press or a key. A browser
+ * without a window never draws its list, so the person's view draws it from this and answers with `pick`.
+ * `box` is the dropdown on the page, in the viewport's CSS pixels; `options` are its visible options in
+ * order, each with its index among all of them (`pick` names it), its group's label, and whether it is
+ * disabled; `selected` is the index chosen now (-1: none).
+ */
+export interface BrowserSelectPicker {
+  box: { x: number; y: number; width: number; height: number }
+  options: Array<{ index: number; label: string; group?: string; disabled?: true }>
+  selected: number
+}
+
+/**
+ * What became of one input in `human.input`: applied (with what a copy read, the dropdown a press or key opened, how far a point moved
  * because the page scrolled since its picture, or how a navigation went), or refused with a code:
  * `page_changed` (the picture was of another page, of what has scrolled out of view, or what was under
- * the press has changed; or the input came with no picture to place it), `dialog_open` (the page waits
- * for its dialog), `no_chooser`, `too_large`.
+ * the press has changed, or the dropdown a `pick` names is gone or changed; or the input came with no picture
+ * to place it), `dialog_open` (the page waits for its dialog), `no_chooser`, `too_large`.
  */
 export type BrowserHumanInputResult =
-  | { applied: true; copied?: string; shifted?: { x: number; y: number }; navigation?: import('./navigation').BrowserNavigation }
+  | { applied: true; copied?: string; picker?: BrowserSelectPicker; shifted?: { x: number; y: number }; navigation?: import('./navigation').BrowserNavigation }
   | { applied: false; code: 'page_changed' | 'dialog_open' | 'no_chooser' | 'too_large'; message: string }
 
 export interface BrowserViewerNavigation {

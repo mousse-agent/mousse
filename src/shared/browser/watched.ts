@@ -1,6 +1,6 @@
 import type { BrowserAgentCursor } from './agentCursor'
 import type { BrowserProblem } from './navigation'
-import type { BrowserHumanInput } from './types'
+import type { BrowserHumanInput, BrowserSelectPicker } from './types'
 import { validateBrowserHumanInput } from './validation'
 
 /**
@@ -78,6 +78,8 @@ export interface WatchedBrowserAck {
   detail?: string
   /** A copy or cut: the page's selected text, for the person's clipboard alone. */
   copied?: string
+  /** A press or key that opened a dropdown: its list, for this view to draw (a browser without a window never does). */
+  picker?: BrowserSelectPicker
 }
 
 /**

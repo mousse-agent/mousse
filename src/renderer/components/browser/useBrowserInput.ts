@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type CompositionEvent, type FormEvent, type KeyboardEvent, type PointerEvent, type RefObject } from 'react'
 import type { WatchedBrowserAck, WatchedBrowserInput, WatchedBrowserView } from '../../../shared/browser/watched'
-import { BROWSER_MODIFIERS, MAX_BROWSER_PASTE_CHARS, type BrowserMouseButton } from '../../../shared/browser/types'
+import { BROWSER_MODIFIERS, MAX_BROWSER_PASTE_CHARS, type BrowserMouseButton, type BrowserSelectPicker } from '../../../shared/browser/types'
 import { viewerPlatform } from '../../stores/browserInputChannel'
 import { zoomKey } from './watchedBrowserZoom'
 
@@ -81,6 +81,11 @@ export function useBrowserInput(options: {
   menu?(at: { x: number; y: number }): void
   /** The window does not hold the browser yet: takes it, resolving true once it does. Absent: the page can't be taken here. */
   take?(): Promise<boolean>
+  /**
+   * The list of a page's dropdown, drawn by the view: a press or key that opens one answers with its list (`open`). A
+   * press while the list is shown closes it (and goes to the page), as a press on a dropdown with its list open does.
+   */
+  dropdown?: { shown(): boolean; open(picker: BrowserSelectPicker): void; close(): void }
 }) {
   const { owner, frame, keys } = options
   const [marks, setMarks] = useState<InputMark[]>([])
@@ -127,6 +132,20 @@ export function useBrowserInput(options: {
     ? (input: WatchedBrowserInput) => optionsRef.current.send(input, pinned.picture)
     : send
 
+  /**
+   * A press or key that may open a page's dropdown: its answer brings the list to draw. One while the list is shown
+   * closes it instead.
+   */
+  const opens = (sent: { done: Promise<WatchedBrowserAck> }) => {
+    const dropdown = optionsRef.current.dropdown
+    if (!dropdown) return
+    if (dropdown.shown()) {
+      dropdown.close()
+      return
+    }
+    void sent.done.then((ack) => { if (ack.status === 'applied' && ack.picker) optionsRef.current.dropdown?.open(ack.picker) })
+  }
+
   /** A small mark where the person pressed, that settles when the host answers. */
   const mark = (sent: { seq: number; done: Promise<WatchedBrowserAck> }, at: { left: number; top: number }) => {
     setMarks((list) => [...list.filter((entry) => entry.seq !== sent.seq), { seq: sent.seq, left: at.left, top: at.top, state: 'pending' }])
@@ -165,6 +184,7 @@ export function useBrowserInput(options: {
     out({ kind: 'pointer', type: 'move', x: at.x, y: at.y, button: 'none', buttons: 0 })
     const down = out({ kind: 'pointer', type: 'down', x: at.x, y: at.y, button, buttons: BUTTON_BITS[button], clicks })
     out({ kind: 'pointer', type: 'up', x: at.x, y: at.y, button, buttons: 0, clicks })
+    opens(down)
     mark(down, at)
     placeKeys(at)
   }
@@ -172,6 +192,8 @@ export function useBrowserInput(options: {
   const scrollBy = (event: { clientX: number; clientY: number }, dx: number, dy: number, modifiers = 0) => {
     const at = point(event)
     if (!at || (!dx && !dy)) return
+    // The page moves under a dropdown's list: it closes, as it does in a browser.
+    if (optionsRef.current.dropdown?.shown()) optionsRef.current.dropdown.close()
     send({ kind: 'scroll', x: at.x, y: at.y, deltaX: Math.round(dx * at.scale), deltaY: Math.round(dy * at.scale), ...(modifiers ? { modifiers } : {}) })
   }
 
@@ -293,6 +315,7 @@ export function useBrowserInput(options: {
     lastPoint.current = { x: at.x, y: at.y }
     const clicks = clickCount(button, at.x, at.y)
     const down = sender(pinned)({ kind: 'pointer', type: 'down', x: at.x, y: at.y, button, buttons: buttonsHeld(), clicks, modifiers: modifiersOf(event) & ~(mac && button === 'right' && event.ctrlKey ? BROWSER_MODIFIERS.ctrl : 0) })
+    opens(down)
     mark(down, at)
     placeKeys(at)
   }
@@ -365,7 +388,7 @@ export function useBrowserInput(options: {
       const text = typed(event)
       const id = event.code || event.key
       const modifiers = modifiersOf(event)
-      send({ kind: 'keys', type: 'down', key: event.key, code: event.code, keyCode: event.keyCode, modifiers, ...(text ? { text } : {}), ...(event.repeat ? { repeat: true } : {}) })
+      opens(send({ kind: 'keys', type: 'down', key: event.key, code: event.code, keyCode: event.keyCode, modifiers, ...(text ? { text } : {}), ...(event.repeat ? { repeat: true } : {}) }))
       // A Mac window never hears a key go up while Command is held: a Command shortcut's key goes up at once, so it is not left pressed.
       if (mac && event.metaKey && !MODIFIER_KEYS.has(event.key)) {
         send({ kind: 'keys', type: 'up', key: event.key, code: event.code, keyCode: event.keyCode, modifiers })

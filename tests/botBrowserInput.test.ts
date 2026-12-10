@@ -192,6 +192,21 @@ describe.skipIf(!chrome.ok)('a person\'s input in a bot\'s browser', () => {
     expect(copied!.copied).toMatch(/these words/)
   }, 90_000)
 
+  it('a press on a dropdown answers with its list (once: never for a resend), and the owner\'s pick chooses in the page', async () => {
+    const { lab, number, raw, send, noted } = await fixture()
+    await lab('select-lab.html')
+    const opened = number(press(120, 48))
+    const acks = await raw(opened)
+    expect(applied(acks)).toBe(true)
+    // The press's answer carries the list a browser without a window never draws, for the view to draw.
+    expect(acks[1]!.picker).toMatchObject({ box: { x: 40, y: 30, width: 240, height: 36 }, selected: 0, options: [{ index: 0, label: 'Small' }, { index: 1, label: 'Medium' }, { index: 2, label: 'Large' }] })
+    expect(acks[0]!.picker).toBeUndefined()
+    // A resend of the same press (a lost answer) is a duplicate: it opens no list again.
+    expect((await raw(opened)).map((ack) => [ack.status, ack.picker])).toEqual([['duplicate', undefined], ['duplicate', undefined], ['duplicate', undefined]])
+    expect(applied(await send([{ kind: 'pick', index: 2, label: 'Large' }]))).toBe(true)
+    await noted('chose:l')
+  }, 60_000)
+
   it('runs the page\'s select-all shortcut, pastes text in, and commits IME composition', async () => {
     const { lab, send, noted, page } = await fixture()
     await lab()

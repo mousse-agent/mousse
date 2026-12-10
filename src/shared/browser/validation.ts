@@ -1,5 +1,5 @@
 import { knownAppError } from '../errors'
-import { MAX_BROWSER_PASTE_CHARS, type BrowserAction, type BrowserActionRequest, type BrowserHumanInput, type BrowserTarget, type BrowserWaitCondition } from './types'
+import { MAX_BROWSER_PASTE_CHARS, MAX_BROWSER_PICKER_LABEL, MAX_BROWSER_PICKER_OPTIONS, type BrowserAction, type BrowserActionRequest, type BrowserHumanInput, type BrowserTarget, type BrowserWaitCondition } from './types'
 
 // A check given its field's name (`field`) says it, so a model that sent a wrong or missing field can fix that call.
 const missing = (value: unknown, field: string | undefined) => (field && value === undefined ? `invalid_action: ${field} is missing` : undefined)
@@ -200,6 +200,10 @@ export function validateBrowserHumanInput(value: unknown): BrowserHumanInput {
       const paths = strings(p.paths, 32, 4096)
       if (paths.some((path) => !path || path.includes('\0'))) throw invalidAction('invalid_action: invalid file path')
       return { kind, paths }
+    }
+    case 'pick': {
+      const p = object(value, ['kind', 'index', 'label'])
+      return { kind, index: Math.floor(number(p.index, 0, MAX_BROWSER_PICKER_OPTIONS * 100)), label: string(p.label, MAX_BROWSER_PICKER_LABEL, true) }
     }
     case 'release': object(value, ['kind']); return { kind }
     case 'navigate': { const p = object(value, ['kind', 'url']); return { kind, url: browserNavigationUrl(p.url) } }

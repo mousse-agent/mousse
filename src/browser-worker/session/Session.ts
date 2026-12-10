@@ -17,6 +17,7 @@ import {
   type BrowserPoint,
   type BrowserPictureHits,
   type BrowserPictureSpot,
+  type BrowserSelectPicker,
   type BrowserSessionRecord,
   type BrowserTab,
   type BrowserTakeoverEffect,
@@ -45,6 +46,7 @@ import { frameStepAt, pointInFrame } from '../action/framePoint'
 import { dispatchAction, dispatchHumanInput, navigateHistory, navigateTab, navigationPace, readOpenedPageSigns, readPageSigns, readSelectedText, type DispatchedHumanInput, type NavigationOptions } from '../action/dispatch'
 import { BROWSER_PROBLEM_CODES, browserNoteForPerson, browserProblemMessage, classifyOpenedPage, hostOf, type BrowserNavigation, type BrowserProblem } from '../../shared/browser/navigation'
 import { ScopedActionJournal } from '../action/journal'
+import { forgetSelect, pickerOpener, pickOption, readOpenedSelect } from '../action/selectPicker'
 import { CdpDisconnectedError, isCdpTargetGoneError } from '../cdp/connection'
 import { boundText, nowIso, optionalBoolean, optionalString, requiredId, sanitizeUrl, sleep, workerWarning } from '../util'
 import { BrowserWorkerError, isBrowserWorkerError } from '../errors'
@@ -307,6 +309,8 @@ export class ManagedSession {
   private readonly tabDialogs = new Map<string, BrowserPageDialog>()
   /** Each tab's file picker waiting for the person, and the site that asks, by CDP session. */
   private readonly tabChoosers = new Map<string, PageChooser>()
+  /** The dropdown the person's last press or key opened in each tab (its handle in the page), for their `pick`. */
+  private readonly tabSelects = new Map<string, string>()
   /** A person's input waiting on a tab that may open a dialog (`untilDialog`), by CDP session. */
   private readonly dialogWaiters = new Map<string, Set<() => void>>()
   /** What the person holds down now, so it is let go of when they leave (`releaseHuman`). */
@@ -630,6 +634,7 @@ export class ManagedSession {
         this.tabChoosers.delete(detached.cdpSessionId)
         this.owedRelease.delete(detached.cdpSessionId)
         this.hitWorlds.delete(detached.cdpSessionId)
+        this.tabSelects.delete(detached.cdpSessionId)
         this.viewers?.forget(detached.cdpSessionId)
         this.refs.invalidateTab(detached.publicId)
         this.tabs.delete(detached.publicId)
@@ -939,6 +944,7 @@ export class ManagedSession {
     this.tabChoosers.clear()
     this.owedRelease.clear()
     this.hitWorlds.clear()
+    this.tabSelects.clear()
     this.readingTabs.clear()
     this.humanPressed = { keys: new Map(), buttons: new Set(), composing: false }
     this.frontTargetId = ''
@@ -1013,6 +1019,7 @@ export class ManagedSession {
     this.tabChoosers.clear()
     this.owedRelease.clear()
     this.hitWorlds.clear()
+    this.tabSelects.clear()
     for (const timer of this.pageRechecks.values()) clearTimeout(timer)
     this.pageRechecks.clear()
     const chrome = this.chrome
@@ -1939,6 +1946,14 @@ export class ManagedSession {
         await cdp.send('DOM.setFileInputFiles', { files: input.paths, backendNodeId: chooser.backendNodeId }, { sessionId: tab.cdpSessionId, signal, timeoutMs: 10_000 })
         return { applied: true }
       }
+      case 'pick': {
+        const objectId = this.tabSelects.get(tab.cdpSessionId)
+        if (!objectId) return { applied: false, code: 'page_changed', message: 'The list is not open now' }
+        this.tabSelects.delete(tab.cdpSessionId)
+        const picked = await pickOption(cdp, tab.cdpSessionId, objectId, input.index, input.label, signal)
+        forgetSelect(cdp, tab.cdpSessionId, objectId)
+        return picked ? { applied: true } : { applied: false, code: 'page_changed', message: 'The list changed: open it again' }
+      }
       case 'copy': {
         // The selection is read as plain text for the person's clipboard alone. The browser's own copy
         // never runs: its clipboard never holds what the person copied, for a page or the bot to read
@@ -1973,7 +1988,36 @@ export class ManagedSession {
     // the page waits for its answer, which comes next.
     await this.untilDialog(tab, dispatchHumanInput(cdp, tab.cdpSessionId, sent, signal))
     this.notePressed(tab, sent)
-    return { applied: true, ...(shifted ? { shifted } : {}) }
+    const picker = await this.openedSelect(tab, sent, signal)
+    return { applied: true, ...(picker ? { picker } : {}), ...(shifted ? { shifted } : {}) }
+  }
+
+  /**
+   * The dropdown a press or key of the person's opened, read once the input went to the page, for their view to
+   * draw its list (a browser without a window never does). Any other press or key that could open one forgets
+   * the last. Nothing while the page waits on its dialog.
+   */
+  private async openedSelect(tab: TabState, sent: DispatchedHumanInput, signal?: AbortSignal): Promise<BrowserSelectPicker | undefined> {
+    const opener = pickerOpener(sent)
+    if (!opener) return undefined
+    const cdp = this.requireChrome().cdp
+    const last = this.tabSelects.get(tab.cdpSessionId)
+    if (last) {
+      this.tabSelects.delete(tab.cdpSessionId)
+      forgetSelect(cdp, tab.cdpSessionId, last)
+    }
+    if (this.tabDialogs.has(tab.cdpSessionId)) return undefined
+    try {
+      const frameId = tab.frameId || (await cdp.send<{ frameTree?: { frame?: { id?: string } } }>('Page.getFrameTree', {}, { sessionId: tab.cdpSessionId, signal, timeoutMs: 2_000 })).frameTree?.frame?.id
+      if (!frameId) return undefined
+      const opened = await this.untilDialog(tab, readOpenedSelect(cdp, tab.cdpSessionId, frameId, opener, signal))
+      if (!opened) return undefined
+      this.tabSelects.set(tab.cdpSessionId, opened.objectId)
+      return opened.picker
+    } catch {
+      // The page did not answer, or moved on: the press went to it all the same, and opens no list.
+      return undefined
+    }
   }
 
   /**

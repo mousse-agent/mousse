@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Select lab</title>
+  <style>
+    body { margin: 0; font: 16px sans-serif; }
+    #size { position: absolute; left: 40px; top: 30px; width: 240px; height: 36px; font: 16px sans-serif; }
+    #notes { position: absolute; left: 40px; top: 120px; }
+  </style>
+</head>
+<body>
+  <select id="size" aria-label="Size">
+    <option value="s">Small</option>
+    <option value="m">Medium</option>
+    <option value="l">Large</option>
+  </select>
+  <p id="notes">notes:</p>
+  <script>
+    const size = document.getElementById('size')
+    size.addEventListener('change', () => { document.getElementById('notes').textContent += ' chose:' + size.value })
+  </script>
+</body>
+</html>
