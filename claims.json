@@ -20,17 +20,6 @@
       "expiresAt": "2026-12-10T07:08:14.032Z"
     },
     {
-      "task": "feat-bot-native-browser-panel",
-      "session": "animatrix-k-7d0991",
-      "machine": "animatrix-k",
-      "branch": "feat-bot-native-browser-panel",
-      "paths": [
-        "src/renderer/components/BrowserPanel.tsx"
-      ],
-      "claimedAt": "2026-12-10T15:59:42.722Z",
-      "expiresAt": "2026-12-10T17:59:42.722Z"
-    },
-    {
       "task": "perf/lazy-net-schemas",
       "session": "animatrix-k-6d1d74",
       "machine": "animatrix-k",
