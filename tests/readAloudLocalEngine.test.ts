@@ -256,6 +256,8 @@ beforeEach(async () => {
   native = fakeNative()
   vi.stubGlobal('Worker', FakeWorker)
   vi.stubGlobal('AudioContext', FakeAudioContext)
+  // 8 cores with shared memory: a budget of 4 threads per model.
+  vi.stubGlobal('navigator', { hardwareConcurrency: 8 })
   vi.stubGlobal('window', { addEventListener: vi.fn(), mousse: { readAloud: { readLocalModelFile: vi.fn(async () => new Uint8Array()), ...native } } })
   // The engine keeps its worker pool, timer and request ids at module level.
   vi.resetModules()
@@ -541,7 +543,7 @@ describe('local read aloud when a read is cut short', () => {
 
     const [stopped, replacement] = workers()
     expect(stopped.terminated).toBe(1)
-    expect(replacement.posted).toEqual([{ type: 'init', modelId: 'kitten-tts-micro' }])
+    expect(replacement.posted).toEqual([{ type: 'init', modelId: 'kitten-tts-micro', threads: 2 }])
   })
 
   it('keeps an idle slot that had nothing in flight when the read stopped', async () => {
@@ -720,7 +722,7 @@ describe('local read aloud with more than one model', () => {
 
     const [kitten] = workers()
     expect(kitten.url.pathname).toMatch(/kittenWorker\.ts$/)
-    expect(kitten.posted[0]).toEqual({ type: 'init', modelId: 'kitten-tts-micro' })
+    expect(kitten.posted[0]).toEqual({ type: 'init', modelId: 'kitten-tts-micro', threads: 2 })
     // Kokoro runs on a native slot instead of a worker.
     expect(workers()).toHaveLength(1)
     expect(native.nativeOpen).toHaveBeenCalledWith('kokoro-82m')
@@ -741,7 +743,7 @@ describe('local read aloud with more than one model', () => {
     await finishRead(startRead(SHORT, new AbortController(), 'supertonic-3'))
     const [worker] = workers()
     expect(worker.url.pathname).toMatch(/supertonicWorker\.ts$/)
-    expect(worker.posted[0]).toEqual({ type: 'init', modelId: 'supertonic-3' })
+    expect(worker.posted[0]).toEqual({ type: 'init', modelId: 'supertonic-3', threads: 4 })
     expect(worker.speakRequests()[0]).toMatchObject({ voice: 'F1' })
   })
 
@@ -755,7 +757,7 @@ describe('local read aloud with more than one model', () => {
     await finishRead(startRead(SHORT, new AbortController(), 'pocket-tts-fr'))
     const [worker] = workers()
     expect(worker.url.pathname).toMatch(/pocketWorker\.ts$/)
-    expect(worker.posted[0]).toEqual({ type: 'init', modelId: 'pocket-tts-fr' })
+    expect(worker.posted[0]).toEqual({ type: 'init', modelId: 'pocket-tts-fr', threads: 2 })
     expect(worker.speakRequests()[0]).toMatchObject({ voice: 'alba' })
   })
 

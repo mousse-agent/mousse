@@ -9,9 +9,9 @@ import type { SentenceCut } from './speechText'
  * time. Each model family (`runtime`) has its own worker file that supplies only `load`.
  */
 
-/** Messages from the page to a worker. `init` comes first and names the model. */
+/** Messages from the page to a worker. `init` comes first and names the model and its ONNX Runtime threads. */
 export type LocalTtsWorkerRequest =
-  | { type: 'init'; modelId: LocalTtsModelId }
+  | { type: 'init'; modelId: LocalTtsModelId; threads: number }
   | { type: 'speak'; id: number; text: string; voice: string; speed: number; cut?: SentenceCut }
   | { type: 'cancel'; id: number }
   | ModelFileResponse
@@ -102,7 +102,7 @@ export function runLocalTtsWorker<Model extends LocalTtsModel>({ accepts, load }
       const chosen = findLocalTtsModel(message.modelId)
       if (!chosen || !accepts(chosen) || model) return
       model = chosen
-      support = setupLocalModelWorker({ repo: chosen.repo, files: chosen.files, post })
+      support = setupLocalModelWorker({ repo: chosen.repo, files: chosen.files, post, threads: message.threads })
     } else if (message.type === 'speak') {
       queue = queue.then(() => speak(message.id, message.text, message.voice, message.speed, message.cut))
     } else if (message.type === 'cancel') {
