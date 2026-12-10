@@ -41,7 +41,7 @@ type ChipKind =
   | 'search' | 'fetch' | 'service_read' | 'browse' | 'read' | 'change' | 'save' | 'draft' | 'lookback' | 'consult' | 'skill' | 'tool' | 'mcp' | 'schedules'
   | 'schedule' | 'unschedule' | 'remember' | 'forget' | 'depth' | 'profile' | 'model'
   | 'work' | 'work_stop' | 'work_note' | 'remind' | 'unremind' | 'work_look' | 'wake' | 'watch' | 'unwatch' | 'bot_send' | 'bot_look'
-  | 'threads_look' | 'profiler' | 'themes_look' | 'theme' | 'thread_wait' | 'thread_start' | 'thread_send' | 'thread_stop' | 'thread_archive' | 'thread_hide' | 'picture'
+  | 'threads_look' | 'profiler' | 'themes_look' | 'theme' | 'voice_look' | 'voice' | 'thread_wait' | 'thread_start' | 'thread_send' | 'thread_stop' | 'thread_archive' | 'thread_hide' | 'picture'
   | 'thread_steer' | 'thread_fork' | 'thread_merge' | 'approval' | 'queue' | 'jobs' | 'secret' | 'secret_run' | 'quick_action'
   | 'subagent' | 'subagent_wait' | 'subagent_look' | 'computer'
 
@@ -297,6 +297,8 @@ function classify(name: string, input: unknown, ctx: BotChipContext): Classified
     // Mousse's look ("change how Mousse looks"): reading the themes, and changing them.
     case 'theme_read': return { kind: 'themes_look', icon: 'read', live: 'looking at your themes' }
     case 'theme_set': return { kind: 'theme', icon: 'edit', live: 'changing how Mousse looks' }
+    case 'voice_settings_read': return { kind: 'voice_look', icon: 'read', live: 'looking at voice settings' }
+    case 'voice_settings_set': return { kind: 'voice', icon: 'edit', live: 'changing voice settings' }
     case 'thread_create': {
       const title = str(args.title)
       return { kind: 'thread_start', icon: 'think', live: 'starting a thread', ...(title ? { detail: shortChipText(title, 40) } : {}) }
@@ -501,6 +503,8 @@ function groupChip(kind: ChipKind, icon: BotChipIcon, calls: readonly Classified
     case 'profiler': return chip("checked Mousse's memory and CPU")
     case 'themes_look': return chip('looked at your themes')
     case 'theme': return chip('changed how Mousse looks')
+    case 'voice_look': return chip('looked at voice settings')
+    case 'voice': return chip('changed voice settings')
     case 'queue': return chip("changed a thread's queue")
     case 'jobs': return chip('changed your scheduled jobs')
     case 'secret': return chip('asked you for a secret')

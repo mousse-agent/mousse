@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { COHERE_LANGUAGES, findLocalSttModel } from '../../shared/dictation'
 import { normalizeVocabulary, type DictationVocabularyTerm } from '../../shared/dictationVocabulary'
 import { findLocalTtsModel, resolveProviderTtsVoice, type ReadAloudSelection } from '../../shared/readAloud'
+import { isSpeechSpeed } from '../../shared/settings'
 import { SPEECH_SPEEDS } from '../../shared/speechRelay'
 import { setLocalDictationOptions, setLocalDictationVocabulary } from '../dictation/localEngine'
 import type { PostProcessOptions } from '../dictation/postProcess'
@@ -195,12 +196,26 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
     profileId: null,
     preferences: { ...DEFAULT_SPEECH_PREFERENCES },
     syncProfile: (profileId) => {
+      followSettings()
       if (get().profileId === profileId) return
       const preferences = load(profileId)
       set({ profileId, preferences })
       syncLocalEngine(preferences)
+      // The speed saved in the profile's settings wins over this window's copy.
+      void window.mousse?.settings?.get?.()?.then((settings) => {
+        if (get().profileId !== profileId) return
+        if (isSpeechSpeed(settings?.speech?.speed)) return takeSettingsSpeed(settings)
+        // A speed chosen before it was saved in settings is seeded there once, so the voice settings tools step from it.
+        const current = get().preferences.speed
+        if (settings && current !== DEFAULT_SPEECH_PREFERENCES.speed && isSpeechSpeed(current))
+          void window.mousse?.settings?.set({ speech: { speed: current } })?.catch(() => {})
+      }, () => {})
     },
-    setSpeed: (speed) => update({ speed }),
+    setSpeed: (speed) => {
+      update({ speed })
+      // Saved in the profile's settings too: every window follows it, and the voice settings tools read it.
+      if (isSpeechSpeed(speed)) void window.mousse?.settings?.set({ speech: { speed } })?.catch(() => {})
+    },
     setVoice: (selection, voice) => update({ voices: { ...get().preferences.voices, [readAloudVoiceKey(selection)]: voice } }),
     setReduceNoise: (reduceNoise) => update({ reduceNoise }),
     setIsolateVoice: (isolateVoice) => update({ isolateVoice }),
@@ -224,6 +239,31 @@ if (typeof window !== 'undefined') {
     useSpeechPreferences.setState({ preferences })
     syncLocalEngine(preferences)
   })
+}
+
+let followingSettings = false
+
+/**
+ * Takes the read aloud speed from the profile's settings (`speech.speed`) into this window's preferences, so a change
+ * made in another window, or by an agent's `voice_settings_set`, applies at the next spoken chunk.
+ */
+export function takeSettingsSpeed(settings: { speech?: { speed?: unknown } } | null | undefined): void {
+  const speed = settings?.speech?.speed
+  if (!isSpeechSpeed(speed)) return
+  const state = useSpeechPreferences.getState()
+  if (state.preferences.speed === speed) return
+  const preferences = { ...state.preferences, speed }
+  if (state.profileId) save(state.profileId, preferences)
+  useSpeechPreferences.setState({ preferences })
+}
+
+/** Listens for settings changes once per window. */
+function followSettings(): void {
+  if (followingSettings || typeof window === 'undefined') return
+  const settings = window.mousse?.settings
+  if (!settings?.onChanged) return
+  followingSettings = true
+  settings.onChanged(takeSettingsSpeed)
 }
 
 /** The current profile's preferences, loaded on first use. */

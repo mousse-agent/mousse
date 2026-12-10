@@ -2,6 +2,7 @@ import { normalizeErrorReportSettings, type ErrorReportSettings } from './bugRep
 import { normalizeProfilerSettings, type ProfilerSettings } from './diagnostics/profiler'
 import { normalizeDriverPath } from './computerUse'
 import type { PillSettings } from './pill'
+import { SPEECH_SPEEDS } from './speechRelay'
 import type { MousseIntegrationsSettings, SkillModelSettings } from './integrations'
 import { isExpiryPreset, type ExpiryPreset } from './threadExpiry'
 import type { LocalModelFacts } from './localServers'
@@ -591,6 +592,8 @@ export interface MousseSettings {
   shortcuts: ShortcutOverrides
   /** Absent until set. The pill's defaults live in DEFAULT_PILL_SETTINGS. */
   pill?: PillSettings
+  /** Read aloud, shared by every window and the voice settings tools. Absent until set; defaults in DEFAULT_SPEECH_SETTINGS. */
+  speech?: SpeechSettings
   permissions: PermissionSettings
   context: ContextSettings
   agentAccess: AgentAccessSettings
@@ -1275,4 +1278,23 @@ export function resolveModelForMode(
   }
 
   return selection
+}
+
+/** A read aloud playback speed. */
+export type SpeechSpeed = (typeof SPEECH_SPEEDS)[number]
+
+/** Read aloud settings every window follows (the voice chat's speaking speed). */
+export interface SpeechSettings {
+  speed: SpeechSpeed
+}
+
+export const DEFAULT_SPEECH_SETTINGS: SpeechSettings = { speed: 1 }
+
+export function isSpeechSpeed(value: unknown): value is SpeechSpeed {
+  return typeof value === 'number' && (SPEECH_SPEEDS as readonly number[]).includes(value)
+}
+
+/** The speech settings from disk or an update; an unknown speed reads as the default. */
+export function normalizeSpeechSettings(raw?: Partial<SpeechSettings> | null): SpeechSettings {
+  return { speed: isSpeechSpeed(raw?.speed) ? raw.speed : DEFAULT_SPEECH_SETTINGS.speed }
 }

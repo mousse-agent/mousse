@@ -310,7 +310,9 @@ export const MOUSSE_BUILTIN_TOOLS: MousseBuiltInToolInfo[] = [
   { id: 'mousse_gui_evaluate', label: 'mousse_gui_evaluate', description: 'Dev only: run JS in the renderer (DOM inspection).', group: 'devgui' },
   { id: 'mousse_gui_status', label: 'mousse_gui_status', description: 'Dev only: check dev-window attach state (instant).', group: 'devgui' },
   { id: 'theme_read', label: 'theme_read', description: 'Read the themes and a short styling guide.', group: 'appearance' },
-  { id: 'theme_set', label: 'theme_set', description: 'Create or update a theme and switch to it, or switch themes.', group: 'appearance' }
+  { id: 'theme_set', label: 'theme_set', description: 'Create or update a theme and switch to it, or switch themes.', group: 'appearance' },
+  { id: 'voice_settings_read', label: 'voice_settings_read', description: 'Read voice chat settings, such as speaking speed. Voice chat only.', group: 'appearance' },
+  { id: 'voice_settings_set', label: 'voice_settings_set', description: 'Change speaking speed and voice chat settings when asked. Voice chat only.', group: 'appearance' }
 ]
 
 export const MOUSSE_BUILTIN_TOOL_IDS: string[] = MOUSSE_BUILTIN_TOOLS.map((tool) => tool.id)

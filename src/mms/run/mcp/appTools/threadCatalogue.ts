@@ -24,6 +24,7 @@ import {
   SKILLS_BULLET,
   TERMINAL_READ_BULLET,
   THEMES_BULLET,
+  VOICE_SETTINGS_BULLET,
   THREAD_CREATE_BULLET,
   THREAD_READING_BULLET,
   THREAD_SEND_SENTENCES,
@@ -143,6 +144,12 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
     line: 'how Mousse looks (dark mode, colors, wallpaper), only when the user asks',
     tools: ['theme_read', 'theme_set'],
     guidance: bullet(THEMES_BULLET)
+  },
+  {
+    id: 'voice',
+    line: 'voice chat settings (speaking speed, filler cues), only in voice chat and when the person asks',
+    tools: ['voice_settings_read', 'voice_settings_set'],
+    guidance: bullet(VOICE_SETTINGS_BULLET)
   },
   {
     id: 'computer',

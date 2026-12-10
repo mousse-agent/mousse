@@ -1,7 +1,7 @@
 import { normalizeErrorReportSettings } from '../../shared/bugReports'
 import type { ContextSettings, MousseSettings, MousseSettingsUpdate } from '../../shared/settings'
 import { THEME_CSS_MAX_LENGTH, themeCssTooLong } from '../../shared/themes/cssSafety'
-import { CONTEXT_COMPACTION_DEFAULT_MARKER, DEFAULT_CONTEXT_COMPACTION_TOKENS, REMOVED_THEME_IDS, getDefaultSettings, normalizeAgentAccessSettings, normalizeAppearance, normalizeContextSettings, normalizeExperimentalSettings, normalizePermissionSettings, normalizeRunSettings, normalizeGuardrailSettings, normalizeStorageSettings, normalizeBranchNamingSettings } from '../../shared/settings'
+import { CONTEXT_COMPACTION_DEFAULT_MARKER, DEFAULT_CONTEXT_COMPACTION_TOKENS, REMOVED_THEME_IDS, getDefaultSettings, normalizeAgentAccessSettings, normalizeAppearance, normalizeContextSettings, normalizeExperimentalSettings, normalizePermissionSettings, normalizeRunSettings, normalizeGuardrailSettings, normalizeStorageSettings, normalizeBranchNamingSettings, normalizeSpeechSettings } from '../../shared/settings'
 import { MOUSSE_BUILTIN_TOOL_IDS } from '../../shared/integrations'
 import { canonicalToolName } from '../../shared/toolAliases'
 import { normalizeShortcuts } from '../../shared/commands'
@@ -122,6 +122,7 @@ function normalizeSettings(settings: MousseSettings): MousseSettings {
     ...otherSettings,
     profile,
     ...(pill ? { pill } : {}),
+    ...(settings.speech ? { speech: normalizeSpeechSettings(settings.speech) } : {}),
     appearance: normalizeAppearance(settings.appearance),
     context: normalizeContextSettings(settings.context),
     // The daemon and the desktop run on one machine, so its platform resolves the defaults.

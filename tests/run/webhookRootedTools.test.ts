@@ -65,7 +65,7 @@ describe('a run whose tree a webhook started', () => {
     expect(refusalOf(edit)?.code).toBe('started_by_webhook')
     expect(w.usable('hook', run)).toContain('theme_read')
     expect((await w.call('hook', run, 'theme_read', {})).isError).toBeFalsy()
-    expect([...WEBHOOK_ROOTED_REFUSED].sort()).toEqual(['automation_enable', 'automation_update', 'computer_use_request', 'create_quick_action', 'schedule_create', 'schedule_run', 'schedule_update', 'theme_set'])
+    expect([...WEBHOOK_ROOTED_REFUSED].sort()).toEqual(['automation_enable', 'automation_update', 'computer_use_request', 'create_quick_action', 'schedule_create', 'schedule_run', 'schedule_update', 'theme_set', 'voice_settings_set'])
   })
 
   it('carries to its subagents and to the messages its agents send', async () => {

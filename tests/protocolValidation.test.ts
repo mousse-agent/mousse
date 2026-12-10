@@ -129,6 +129,10 @@ describe('protocol nested validators', () => {
     expect(asSettingsPartial({ notifications: { threadCompletionSound: false } })).toEqual({
       notifications: { threadCompletionSound: false }
     })
+    // Read aloud speed: only a speed Mousse has.
+    expect(asSettingsPartial({ speech: { speed: 1.5 } })).toEqual({ speech: { speed: 1.5 } })
+    expect(() => asSettingsPartial({ speech: { speed: 1.1 } })).toThrow(/partial\.speech\.speed/)
+    expect(() => asSettingsPartial({ speech: { voice: 'x' } })).toThrow(/partial\.speech\.voice is not allowed/)
     // Shortcut overrides, including `null` for an unbound command, pass through unchanged.
     expect(asSettingsPartial({ shortcuts: { 'thread.new': 'CommandOrControl+Shift+X', 'thread.next': null } })).toEqual({
       shortcuts: { 'thread.new': 'CommandOrControl+Shift+X', 'thread.next': null }

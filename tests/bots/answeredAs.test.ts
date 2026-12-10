@@ -108,6 +108,8 @@ describe('threads answered as a bot', () => {
       expect(row).not.toHaveProperty('spoken')
     }
     expect(vendor.bridges.map((bridge) => bridge.turnPreamble.includes(SPOKEN_REPLY_PREAMBLE))).toEqual([true, true, false])
+    // A spoken turn's Mousse tools include the voice settings tools; a typed one's do not.
+    expect(vendor.bridges.map((bridge) => bridge.turnPreamble.includes('voice_settings_set'))).toEqual([true, true, false])
   })
 
   it('refuses projects, unknown or foreign bots, deleted bots and callers on another computer before writing a thread', async () => {
