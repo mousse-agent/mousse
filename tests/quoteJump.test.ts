@@ -121,19 +121,24 @@ describe('a quoted message shown', () => {
     expect(seen).toEqual(['lit', 'soft', 'lit', 'soft', 'out'])
   })
 
-  it('of selected words: motion turned off while they blink leaves them lit and still until they go out', () => {
+  it.each([
+    ['lit', 100],
+    ['between its blinks', 400],
+  ])('of selected words: motion turned off while they are %s keeps their shade, still, until they go out', (_when, offAt) => {
     const { element, range } = message('The deploy script reads the wrong region.')
+    const shade = () => (highlights.has(QUOTE_HIGHLIGHT_NAME) ? 'lit' : highlights.has(QUOTE_HIGHLIGHT_SOFT_NAME) ? 'soft' : 'out')
     showQuoted(element, [range])
-    vi.advanceTimersByTime(100)
+    vi.advanceTimersByTime(offAt)
     setAnimationSpeed('off')
     try {
-      for (let at = 100; at < SHOWN_MS; at += 50) {
-        expect(highlights.has(QUOTE_HIGHLIGHT_NAME)).toBe(true)
-        expect(highlights.has(QUOTE_HIGHLIGHT_SOFT_NAME)).toBe(false)
+      const held = shade()
+      expect(held).toBe(offAt < SHOWN_MS * 0.17 ? 'lit' : 'soft')
+      for (let at = offAt; at < SHOWN_MS - 50; at += 50) {
+        expect(shade()).toBe(held)
         vi.advanceTimersByTime(50)
       }
-      vi.advanceTimersByTime(50)
-      expect(highlights.size).toBe(0)
+      vi.advanceTimersByTime(100)
+      expect(shade()).toBe('out')
     } finally {
       setAnimationSpeed('normal')
     }

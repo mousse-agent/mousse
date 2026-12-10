@@ -224,8 +224,11 @@ export function showQuoted(element: HTMLElement, ranges: readonly Range[] = []):
     const steps = motionOff()
       ? []
       : WORD_STEPS.map(({ at, name }) =>
-          // Motion turned off meanwhile (the OS setting, Animation speed): the words stay lit, still, until they go out.
-          window.setTimeout(() => paintWords(ranges, motionOff() ? QUOTE_HIGHLIGHT_NAME : name), Math.round(duration * at)),
+          // Motion turned off meanwhile (the OS setting, Animation speed): the words keep their shade, still, until they
+          // go out.
+          window.setTimeout(() => {
+            if (!motionOff()) paintWords(ranges, name);
+          }, Math.round(duration * at)),
         );
     lit = { element: null, timers: [...steps, window.setTimeout(putOut, duration)] };
     return;
