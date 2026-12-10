@@ -5,6 +5,8 @@ import { botBrowserKit, useBotBrowserStore, useBotBrowserStream, useBotBrowserWa
 import { BrowserPreview } from '../browser/BrowserPreview'
 import { WatchedBrowserPane, sinceText, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserStatus } from '../browser/WatchedBrowserPane'
 import { botSetupBlock } from './botSetup'
+import { useAppStore } from '../../stores/appStore'
+import { botHasNativeBrowser, openBotBrowserPanel } from '../../lib/botNativeBrowser'
 import './botBrowser.css'
 
 export { filesAskText } from '../browser/WatchedBrowserPane'
@@ -42,7 +44,12 @@ export function BotBrowserPreview({ bot, anchor }: {
   // The chat watches browser metadata. Only the preview re-renders for every frame and cursor move.
   const view = useBotBrowserStore((state) => state.views[bot.id])
   const page = pageAddress(view?.tab?.url)
-  const paneOpen = useBotBrowserStore((state) => state.pane === bot.id)
+  const watchedPaneOpen = useBotBrowserStore((state) => state.pane === bot.id)
+  // A bot of this computer browses in in-app tabs: Expand shows them in the Browser panel (`openBotBrowserPanel`).
+  const profileId = useAppStore((state) => state.profileId)
+  const native = botHasNativeBrowser(bot, view, profileId)
+  const nativeOpen = useAppStore((state) => state.botBrowserPanel?.botId === bot.id)
+  const paneOpen = watchedPaneOpen || (native && nativeOpen)
   const [dismissed, setDismissed] = useState(() => dismissedBrowsers.has(bot.id))
   const eligible = page && view?.open && !view.windowed && !view.setup && !paneOpen
   // Watch the composer so pictures can recover without an empty preview on screen.
@@ -54,7 +61,7 @@ export function BotBrowserPreview({ bot, anchor }: {
   return <BrowserPreview view={view} label={`${bot.name}'s browser`} title={view?.tab?.title || page?.hostname || ''}
     {...(page && !bot.lives ? { favicon: page.origin } : {})}
     status={status} dismissed={Boolean(eligible && dismissed)} positionKey={POSITION_KEY}
-    onExpand={() => useBotBrowserStore.getState().openPane(bot.id)}
+    onExpand={() => native ? openBotBrowserPanel(bot) : useBotBrowserStore.getState().openPane(bot.id)}
     onDismiss={() => {
       dismissedBrowsers.add(bot.id)
       setDismissed(true)

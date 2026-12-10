@@ -39,6 +39,7 @@ import { BrowserLoadErrorPage } from './browser/BrowserLoadErrorPage'
 import { isPrivateBrowserTab } from '../lib/localTabs'
 import { isPageLoadRejection, isShownLoadFailure, type BrowserLoadFailure } from './browser/browserLoadError'
 import { browserTabPartition, tabLoopbackNode } from '../../shared/browser/remoteTabs'
+import { BOT_BROWSER_PANEL_ID, botBrowserTabs, type BotBrowserScope } from '../lib/botNativeBrowser'
 
 const BLANK_URL = 'about:blank'
 
@@ -447,13 +448,20 @@ function showAgentTab(threadId: string, tabId: string) {
   if (store.mainView !== 'browser' || !store.mainAreaOpen || !store.openedSurfaceKinds.includes('browser')) store.openSurfaceKind('browser')
 }
 
-export function BrowserPanel({ active = true }: { active?: boolean }) {
+/**
+ * `botBrowser`: the panel shows a bot's own browser instead of the active thread's tabs: only its home thread's tabs,
+ * new ones in its partition, none kept in every thread. The guests are the same ones, so switching keeps every page.
+ */
+export function BrowserPanel({ active = true, botBrowser = null }: { active?: boolean; botBrowser?: BotBrowserScope | null }) {
   const profileId = useAppStore((s) => s.profileId)
-  return <ProfileBrowserPanel key={profileId} profileId={profileId} active={active} />
+  return <ProfileBrowserPanel key={profileId} profileId={profileId} active={active} botBrowser={botBrowser} />
 }
 
-function ProfileBrowserPanel({ profileId, active }: { profileId: string; active: boolean }) {
-  const activeThreadId = useAppStore((s) => s.activeThreadId)
+function ProfileBrowserPanel({ profileId, active, botBrowser }: { profileId: string; active: boolean; botBrowser: BotBrowserScope | null }) {
+  const threadOnScreen = useAppStore((s) => s.activeThreadId)
+  // The thread whose tabs show: the bot's home thread while its browser is shown, else the thread on screen.
+  const activeThreadId = botBrowser ? botBrowser.homeThreadId : threadOnScreen
+  const forBot = botBrowser !== null
   const tabs = useAppStore((s) => s.browserTabs)
   const activeByThread = useAppStore((s) => s.browserActiveTabByThread)
   const addTab = useAppStore((s) => s.addBrowserTab)
@@ -473,8 +481,8 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
   const menuRef = useRef<HTMLDivElement>(null)
   const key = activeThreadId ?? '__standalone__'
   const visibleTabs = useMemo(
-    () => tabs.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
-    [activeThreadId, tabs]
+    () => forBot ? botBrowserTabs(tabs, activeThreadId!) : tabs.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
+    [activeThreadId, forBot, tabs]
   )
   const hasVisibleTabs = visibleTabs.length > 0
   const requestedActiveId = activeByThread[key]
@@ -856,6 +864,7 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
 
   return (
     <div
+      {...(forBot ? { id: BOT_BROWSER_PANEL_ID, role: 'tabpanel' } : {})}
       className={`browser-panel${picking ? ' browser-panel-picking' : ''}${
         !hasVisibleTabs ? ' browser-panel-empty' : ''
       }`}
@@ -863,7 +872,7 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
       <KeepMountedStack>
       <KeepMounted active preserveLayout className="keep-mounted-pane browser-manual-surface">
       {/* The thread agent's browser without a window, when it has one open: its line, and its view over the tabs. */}
-      {activeThreadId && <ThreadBrowserRow threadId={activeThreadId} active={active} />}
+      {activeThreadId && !forBot && <ThreadBrowserRow threadId={activeThreadId} active={active} />}
       {!hasVisibleTabs && noticeView}
       {hasVisibleTabs ? (
         <>
@@ -875,7 +884,8 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
             <form className="browser-url-form" onSubmit={(event) => { event.preventDefault(); navigate() }}>
               <input className="browser-url-input" aria-label="Browser address" value={inputUrl} onFocus={() => { editingAddress.current = true; pinAddress(true) }} onBlur={() => { editingAddress.current = false; pinAddress(false) }} onChange={(event) => setInputUrl(event.target.value)} placeholder="Search or enter URL" spellCheck={false} />
             </form>
-            <button
+            {/* A picked element goes to a thread's composer: a bot's browser has none here. */}
+            {!forBot && <button
               type="button"
               className={`browser-toolbar-btn${picking ? ' active' : ''}`}
               onClick={() => void chooseElement()}
@@ -884,7 +894,7 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
               title={picking ? 'Cancel element selection (Esc)' : 'Point and click to select element'}
             >
               <Crosshair size={16} />
-            </button>
+            </button>}
             <BrowserActivityIndicator activity={activity} busy={browserBusy} onResume={() => void resumeAgent()} />
             <div className="browser-menu-wrap">
               <button
@@ -917,9 +927,13 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
                     </button>
                     <div className="browser-menu-zoom"><span>Zoom</span><button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => changeZoom(-0.1)}><Minus size={14} aria-hidden="true" /></button><span>{Math.round(activeTab.zoomFactor * 100)}%</span><button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => changeZoom(0.1)}><Plus size={14} aria-hidden="true" /></button></div>
                     {/* This computer's tab in a thread of another computer stays in that thread, private to it. */}
-                    {!isPrivateBrowserTab(activeTab) && <button type="button" role="menuitemcheckbox" aria-checked={activeTab.ownerThreadId === null} onClick={() => { updateTab(activeTab.id, { ownerThreadId: activeTab.ownerThreadId === null ? activeThreadId : null }); setMenuOpen(false) }}>
+                    {/* A bot's tab stays the bot's: main refuses to share it with other threads. */}
+                    {!isPrivateBrowserTab(activeTab) && !activeTab.bot && !forBot && <button type="button" role="menuitemcheckbox" aria-checked={activeTab.ownerThreadId === null} onClick={() => { updateTab(activeTab.id, { ownerThreadId: activeTab.ownerThreadId === null ? activeThreadId : null }); setMenuOpen(false) }}>
                       <span className="browser-menu-label"><BrowserTab size={14} />Keep tab in every thread</span>{activeTab.ownerThreadId === null && <Check size={14} />}
                     </button>}
+                    {/* Clearing reaches the profile's session (or a thread computer's), never a bot's partition: a bot's tab
+                        offers neither, so clearing never signs the owner out while the bot stays signed in. */}
+                    {!activeTab.bot && <>
                     <div className="browser-menu-separator" />
                     <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setConfirmClearCookies({ node: activeTabNode() }) }}>
                       <span className="browser-menu-label"><Cookie size={14} />Clear cookies…</span>
@@ -927,6 +941,7 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
                     <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); void clearBrowserData('cache', activeTabNode()) }}>
                       <span className="browser-menu-label"><Clean size={14} />Clear cache</span>
                     </button>
+                    </>}
                   </div>
                 </FloatingPortal>
               )}
@@ -942,8 +957,8 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
         <div className="browser-empty-state" role="status">
           <MousseLogoOutline className="browser-empty-logo" />
           <p className="browser-empty-title">No tabs open</p>
-          <p className="browser-empty-copy">Open a tab to browse the web for this thread.</p>
-          <button type="button" className="browser-empty-action" onClick={() => addTab(activeThreadId)}>
+          <p className="browser-empty-copy">{forBot ? 'Open a tab to sign in to a site for the bot. It uses the tabs open here.' : 'Open a tab to browse the web for this thread.'}</p>
+          <button type="button" className="browser-empty-action" onClick={() => addTab(activeThreadId, forBot ? { bot: true } : undefined)}>
             <Plus size={14} />
             New tab
           </button>
@@ -970,7 +985,7 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
       </KeepMounted>
       </KeepMounted>
       </KeepMountedStack>
-      {activeThreadId && <ThreadBrowserLayer threadId={activeThreadId} />}
+      {activeThreadId && !forBot && <ThreadBrowserLayer threadId={activeThreadId} />}
       {confirmClearCookies && (
         <FloatingPortal>
           <ClearCookiesDialog

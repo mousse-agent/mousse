@@ -80,11 +80,14 @@ const threadsSidebarMaxWidth = (): number =>
  * them, and the panel area's right edge. The panel area keeps a width in pixels within this row's
  * bounds (lib/panelSplit).
  */
-function conversationRow(sidebar: HTMLElement | null) {
+export function conversationRow(sidebar: HTMLElement | null) {
   const main = sidebar?.parentElement?.querySelector<HTMLElement>(':scope > .main-area')
   if (!sidebar || !main) return null
   const { right, width: mainWidth } = main.getBoundingClientRect()
-  const width = sidebar.getBoundingClientRect().width + mainWidth
+  // In Chats, a bot's browser panel sits beside the chats pane while this aside is hidden: measure the pane on screen.
+  const asideWidth = sidebar.getBoundingClientRect().width
+  const chats = asideWidth > 0 ? null : sidebar.parentElement?.querySelector<HTMLElement>(':scope > .keep-mounted-pane:not([hidden])')
+  const width = (chats ? chats.getBoundingClientRect().width : asideWidth) + mainWidth
   return width > 0 ? { right, width, mainWidth } : null
 }
 
@@ -196,8 +199,11 @@ export default function App() {
 
   const mainAreaOpen = useAppStore((s) => s.mainAreaOpen)
   // The app panel stays laid out while it slides out (app.css: .main-area.is-closing).
-  const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent')
-  const panelOpen = mainAreaOpen && panelAvailable
+  // A bot's own in-app browser, beside its chat (`botBrowserPanel`): the panel shows only that bot's tabs.
+  const botBrowserPanel = useAppStore((s) => s.botBrowserPanel)
+  const botBrowser = layoutMode === 'chats' && botThread === null ? botBrowserPanel : null
+  const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent') || botBrowser !== null
+  const panelOpen = botBrowser !== null || (mainAreaOpen && panelAvailable)
   const panelClosing = usePanelClosing(panelOpen) && panelAvailable
   const panelShown = panelOpen || panelClosing
 
@@ -814,8 +820,8 @@ export default function App() {
           // Beside it: the threads sidebar and its divider when open (the Runs list sits outside the workspace), and the 1px divider before it.
           style={mainAreaStyle(mainAreaWidth, (threadsSidebarOpen && !inboxThread ? threadsSidebarWidth + 1 : 0) + 1)}>
           {/* Before the binding the panel area only keeps its width, so the conversation does not move when it fills. */}
-          {profileReady && <MainViewTabs />}
-          {profileReady && <MainViewPanel open={panelShown} />}
+          {profileReady && <MainViewTabs botBrowser={botBrowser} />}
+          {profileReady && <MainViewPanel open={panelShown} botBrowser={botBrowser} />}
         </KeepMounted>
         </>}
         </div>

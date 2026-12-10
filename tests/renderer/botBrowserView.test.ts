@@ -37,6 +37,8 @@ let refuseWatch: unknown
 let hangWatch: Promise<void> | undefined
 /** The list a press on the page opens (a dropdown under it), as the host answers it. */
 let dropdown: BrowserSelectPicker | undefined
+/** Holds every answer about the browser until it opens (its first state still on its way). */
+let viewGate: Promise<void> | undefined
 const chatsInitial = useChatsStore.getInitialState()
 const botsInitial = useBotsStore.getInitialState()
 const browserInitial = useBotBrowserStore.getInitialState()
@@ -113,12 +115,14 @@ beforeEach(() => {
   refuseWatch = undefined
   hangWatch = undefined
   dropdown = undefined
+  viewGate = undefined
   browser = {
     open: true, control: 'bot', tab: { url: 'https://bank.example.com/statements', title: 'Statements' }, activations: ['act1'], activationId: 'act1',
     frame: FRAME, cursor: { x: 640, y: 180, action: 'click', at: Date.now(), viewport: { width: 1280, height: 720 } }
   }
   setBotBrowserTransport((async <M extends BotsBrowserMethod>(method: M, params: BotsBrowserApi[M]['params']) => {
     calls.push([method, params as Record<string, unknown>])
+    if (viewGate && method !== 'bots.browser.unwatch') await viewGate
     if (method === 'bots.browser.watch' && refuseWatch) throw refuseWatch
     if (method === 'bots.browser.watch' && hangWatch) await hangWatch
     if (method === 'bots.browser.unwatch') return { ok: true }
@@ -498,6 +502,79 @@ describe('what a page ran into', () => {
     const note = host.querySelector('.watched-browser-pane .watched-browser-note')!
     expect(note.querySelector('span')!.textContent).toBe('shop.example.com refused this browser')
     expect(note.getAttribute('title')).toContain('HTTP 403')
+  })
+})
+
+describe('a bot of this computer, in its in-app tabs', () => {
+  const PROFILE = '22222222-2222-4222-8222-222222222222'
+  const HOME = '33333333-3333-4333-8333-333333333333'
+  afterEach(() => {
+    delete (window.mousse as { inAppBrowser?: unknown }).inAppBrowser
+    useAppStore.setState({ botBrowserPanel: null, browserTabs: [], browserActiveTabByThread: {} })
+  })
+  const openNative = async (over: Partial<typeof noobesh> = {}) => {
+    ;(window.mousse as { inAppBrowser?: unknown }).inAppBrowser = {}
+    useAppStore.setState({ profileId: PROFILE, browserTabs: [], browserActiveTabByThread: {}, botBrowserPanel: null })
+    fake.bots = [{ ...noobesh, homeThreadId: HOME, chat: { activationId: 'act1' }, ...over }]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot(noobesh.id))
+    await act(async () => {})
+  }
+
+  it('Expand shows its own tabs in the Browser panel, not pictures; with none yet, a new tab in its partition', async () => {
+    await openNative()
+    await click(button('Expand Noobesh\'s browser'))
+    expect(host.querySelector('.watched-browser-pane')).toBeNull()
+    expect(useAppStore.getState().botBrowserPanel).toEqual({ botId: 'noobesh', homeThreadId: HOME })
+    expect(useAppStore.getState().browserTabs).toEqual([expect.objectContaining({ ownerThreadId: HOME, bot: true })])
+    // The preview gives way to the panel, as it does to the split view.
+    expect(host.querySelector('.browser-preview:not([hidden]) [role=img]')).toBeNull()
+    // Leaving its chat hands the panel back to the threads; the tab keeps its page.
+    await act(async () => root.render(createElement('div')))
+    expect(useAppStore.getState().botBrowserPanel).toBeNull()
+    expect(useAppStore.getState().browserTabs).toHaveLength(1)
+  })
+
+  it('its side panel\'s Browser opens the same panel, and gives it its room', async () => {
+    await openNative()
+    await act(async () => useBotBrowserStore.getState().openPane('noobesh'))
+    await settle()
+    expect(host.querySelector('.watched-browser-pane')).toBeNull()
+    expect(useAppStore.getState().botBrowserPanel?.homeThreadId).toBe(HOME)
+    // No second browser beside the chat: the side panel's Browser tab closed with nothing else to show.
+    expect(host.querySelector('.bot-side[data-view=browser]')).toBeNull()
+  })
+
+  it('opened before its browser\'s state arrives, waits for it: a browser without a window is still watched there', async () => {
+    let release!: () => void
+    viewGate = new Promise((resolve) => { release = resolve })
+    browser = { ...browser, background: 'Noobesh works in a browser without a window.' }
+    await openNative()
+    await act(async () => useBotBrowserStore.getState().openPane('noobesh'))
+    await settle()
+    expect(useAppStore.getState().botBrowserPanel).toBeNull()
+    await act(async () => release())
+    await settle()
+    expect(useAppStore.getState().botBrowserPanel).toBeNull()
+    expect(host.querySelector('.watched-browser-pane')).not.toBeNull()
+  })
+
+  it('a bot that started threads keeps its side panel\'s Browser tab, for their browsers', async () => {
+    const started = { threadId: 'thread_started', title: 'Report', status: 'idle' as const, startedAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }
+    await openNative({ threads: [started] })
+    await act(async () => useBotBrowserStore.getState().openPane('noobesh'))
+    await settle()
+    expect(useAppStore.getState().botBrowserPanel?.homeThreadId).toBe(HOME)
+    expect(host.querySelector('.bot-side[data-view=browser]')).not.toBeNull()
+  })
+
+  it('while it works in its browser without a window, that browser is still watched as pictures', async () => {
+    browser = { ...browser, background: 'Noobesh works in a browser without a window.' }
+    await openNative()
+    await click(button('Expand Noobesh\'s browser'))
+    expect(host.querySelector('.watched-browser-pane')).not.toBeNull()
+    expect(useAppStore.getState().botBrowserPanel).toBeNull()
   })
 })
 

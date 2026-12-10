@@ -2,6 +2,7 @@ import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { useInboxShowsThread } from './automations/inbox/inboxStore'
 import { Suspense, useCallback, useEffect, useState } from 'react'
 import type { BrowserTabRequests } from '../../shared/browser/tabRequests'
+import type { BotBrowserScope } from '../lib/botNativeBrowser'
 // Each surface is its own chunk, loaded when the panel first draws it and preloaded once the window has painted.
 import { BrowserPanel, ChangesPanel, DocumentPanel, FilesPanel, ProjectTerminalPanel, PullRequestPanel, SideChatsPanel, SubagentSidePanel, mountKeptPanel, useKeptPanel } from '../lib/lazySurfaces'
 // Shared markdown rules, once loaded here with the Documents panel: kept in place so the stylesheet's order holds.
@@ -69,9 +70,14 @@ function useHeldFileLinks() {
  * The panel area's tabs. `open` is false while the panel is closed: it then stays mounted, faded out, for terminals
  * and browser guests, so every other tab draws nothing until it opens again.
  */
-export function MainViewPanel({ open = true }: { open?: boolean }) {
+export function MainViewPanel({ open = true, botBrowser = null }: {
+  open?: boolean
+  /** The bot whose own browser the panel shows, beside its chat: the Browser alone, with that bot's tabs. */
+  botBrowser?: BotBrowserScope | null
+}) {
   const selectedView = useAppStore((s) => s.mainView)
-  const mainAreaOpen = useAppStore((s) => s.mainAreaOpen) && open
+  // A bot's browser shows while it is chosen, whatever the active thread's panel was (`botBrowserPanel`).
+  const mainAreaOpen = (useAppStore((s) => s.mainAreaOpen) || botBrowser !== null) && open
   // The Automations page covers the panel, except while it shows a run's thread (the panel then serves that thread).
   const inboxThread = useInboxShowsThread()
   const overlayOpen = useAppStore((s) => s.settingsOpen || s.usageOpen || (s.scheduledOpen && !inboxThread))
@@ -101,8 +107,8 @@ export function MainViewPanel({ open = true }: { open?: boolean }) {
   })
   // A thread without surfaces shows the picker, but every thread's terminals and
   // browser guests stay mounted: an agent's tab must load and attach while hidden.
-  const empty = items.length === 0
-  const mainView = empty ? null : selectedView
+  const empty = items.length === 0 && !botBrowser
+  const mainView = botBrowser ? 'browser' : empty ? null : selectedView
 
   // Files, Terminal and Browser stay mounted once mounted. Each mounts the first time it shows, has tabs to keep
   // (restored or opened by an agent while hidden), or the idle warm-up after the first paint reaches it.
@@ -150,7 +156,7 @@ export function MainViewPanel({ open = true }: { open?: boolean }) {
         {terminalMounted && <Suspense fallback={null}><ProjectTerminalPanel /></Suspense>}
       </KeepMounted>
       <KeepMounted active={mainView === 'browser'} preserveLayout className="keep-mounted-pane">
-        {browserMounted && <Suspense fallback={null}><BrowserPanel active={mainView === 'browser' && visible} /></Suspense>}
+        {(browserMounted || botBrowser) && <Suspense fallback={null}><BrowserPanel active={mainView === 'browser' && visible} botBrowser={botBrowser} /></Suspense>}
       </KeepMounted>
       {/* An extension panel mounts while in front; one that keeps running (`keepAlive`) stays mounted behind the others. */}
       {activeThreadId && extensionPanels.map((panel) => {
@@ -166,7 +172,7 @@ export function MainViewPanel({ open = true }: { open?: boolean }) {
       {mainView !== 'files' && mainView !== 'terminal' && mainView !== 'browser' && mainView !== 'extensionPanel' && (
         <div key={activeThreadId} className="keep-mounted-pane"><Suspense fallback={null}>{transientPanel}</Suspense></div>
       )}
-      {!empty && <ComputerSurfaceNote />}
+      {!empty && !botBrowser && <ComputerSurfaceNote />}
     </KeepMountedStack>
   )
 }
