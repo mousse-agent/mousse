@@ -321,6 +321,32 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     await w.host.shutdown()
   })
 
+  it('moves a session to the tab the window shows for its thread at the agent\'s next turn, never during a turn', async () => {
+    const w = await window()
+    const a = await w.tab('local_a', 'thread_host')
+    const b = await w.tab('local_b', 'thread_host')
+    const opened = await w.invoke(a.uiTabId, 'session.open', { uiTabId: a.uiTabId, threadId: 'thread_host', turn: 'run_1/turn_1' })
+    const sessionId = (opened.result as { session: BrowserSessionRecord }).session.id
+    const active = async (turn: string) => {
+      const listed = (await w.invoke(a.uiTabId, 'tabs.list', { sessionId, turn })).result as { tabs: Array<{ title: string; active: boolean }> }
+      return listed.tabs.find((tab) => tab.active)?.title
+    }
+    expect(await active('run_1/turn_1')).toBe('local_a')
+    // The person switches to their other tab of the thread while the agent is mid-turn: the window tells the daemon.
+    await w.host.selectTab(w.owner as never, 'local_b', 'thread_host')
+    expect(w.requests).toContainEqual(['browser.attachments.select', { uiTabId: b.uiTabId, threadId: 'thread_host' }])
+    expect(await active('run_1/turn_1')).toBe('local_a')
+    // The agent's next turn works in the tab the person shows.
+    expect(await active('run_1/turn_2')).toBe('local_b')
+    // A tab another thread had, moved to this one, can be its front tab too.
+    const moved = await w.tab('local_moved', 'thread_2')
+    w.host.setTabOwner(w.owner as never, 'local_moved', 'thread_host')
+    await w.host.selectTab(w.owner as never, 'local_moved', 'thread_host')
+    expect(await active('run_1/turn_3')).toBe('local_moved')
+    expect(moved.uiTabId).toBeTruthy()
+    await w.host.shutdown()
+  })
+
   it('takes a tab moved to another thread from this thread\'s agent and ends its handover; moving its first tab ends the session', async () => {
     const w = await window()
     const a = await w.tab('local_a', 'thread_host')

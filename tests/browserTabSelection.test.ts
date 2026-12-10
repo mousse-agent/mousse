@@ -30,4 +30,26 @@ describe('in-app tab selection for an agent', () => {
     await service.dispose()
     await artifacts.dispose()
   })
+
+  it('gives an agent the tab its window shows for the thread, not the first one registered, and follows each switch', async () => {
+    const profileId = '22222222-2222-4222-8222-222222222222'
+    const root = makeBrowserCommandTempRoot()
+    roots.push(root)
+    const artifacts = new BrowserArtifactService({ profileId, profileRoot: root, workerArtifactRoot: join(root, 'browser', 'worker-artifacts') })
+    const service = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot: join(root, 'browser', 'worker-artifacts'), artifacts,
+      installationBrowserRoot: join(root, 'browser-binaries'), threadExists: () => true })
+    const owner = { connectionId: 'conn_1', profileId, profileEpoch: 1 }
+    const register = (uiTabId: string, threadId: string) => service.registerAttachment({ registrationId: randomUUID(), registrationEpoch: 1,
+      closureToken: randomBytes(32).toString('base64url'), uiTabId, threadId }, owner)
+    const registrations = [register('first_tab', 'thread_1'), register('front_tab', 'thread_1')]
+    // Before the window reports a tab, the thread's first tab is the fallback.
+    expect(service.selectedTarget('thread_1')).toEqual({ backend: 'electron-attached', uiTabId: 'first_tab' })
+    service.selectAttachment({ uiTabId: 'front_tab', threadId: 'thread_1' }, owner)
+    expect(service.selectedTarget('thread_1')).toEqual({ backend: 'electron-attached', uiTabId: 'front_tab' })
+    service.selectAttachment({ uiTabId: 'first_tab', threadId: 'thread_1' }, owner)
+    expect(service.selectedTarget('thread_1')).toEqual({ backend: 'electron-attached', uiTabId: 'first_tab' })
+    for (const registration of registrations) service.unregisterAttachment(registration, owner)
+    await service.dispose()
+    await artifacts.dispose()
+  })
 })
