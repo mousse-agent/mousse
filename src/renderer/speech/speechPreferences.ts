@@ -208,7 +208,14 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
       set({ profileId, preferences })
       syncLocalEngine(preferences)
       // The speed saved in the profile's settings wins over this window's copy.
-      void window.mousse?.settings?.get?.()?.then(takeSettingsSpeed, () => {})
+      void window.mousse?.settings?.get?.()?.then((settings) => {
+        if (get().profileId !== profileId) return
+        if (isSpeechSpeed(settings?.speech?.speed)) return takeSettingsSpeed(settings)
+        // A speed chosen before it was saved in settings is seeded there once, so the voice settings tools step from it.
+        const current = get().preferences.speed
+        if (settings && current !== DEFAULT_SPEECH_PREFERENCES.speed && isSpeechSpeed(current))
+          void window.mousse?.settings?.set({ speech: { speed: current } })?.catch(() => {})
+      }, () => {})
     },
     setSpeed: (speed) => {
       update({ speed })

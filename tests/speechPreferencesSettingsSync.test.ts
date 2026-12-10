@@ -63,6 +63,19 @@ describe('read aloud speed follows settings', () => {
     expect(w.saved).toEqual([{ speech: { speed: 1.75 } }])
   })
 
+  it.each([[1.5, [{ speech: { speed: 1.5 } }]], [1, []]] as const)('seeds a speed of %s kept only in this window into settings that have none', async (speed, writes) => {
+    vi.resetModules()
+    const fake = fakeWindow({})
+    vi.stubGlobal('window', fake.win)
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ speed }), setItem: () => {} })
+    const module = await import('../src/renderer/speech/speechPreferences')
+    module.useSpeechPreferences.getState().syncProfile('p1')
+    await vi.waitFor(() => expect(fake.win.mousse.settings.get).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fake.saved).toEqual(writes)
+    expect(module.useSpeechPreferences.getState().preferences.speed).toBe(speed)
+  })
+
   it('works with no settings bridge (tests, a page without the preload)', async () => {
     vi.resetModules()
     vi.stubGlobal('window', { addEventListener: () => {} })
