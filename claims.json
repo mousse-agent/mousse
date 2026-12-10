@@ -2,6 +2,17 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-chat-single-typing-bubble",
+      "session": "animatrix-k-3e626b",
+      "machine": "animatrix-k",
+      "branch": "bot-chat-single-typing-bubble",
+      "paths": [
+        "src/renderer/components/bots/BotChatView.tsx"
+      ],
+      "claimedAt": "2026-12-10T08:47:19.120Z",
+      "expiresAt": "2026-12-10T10:47:19.120Z"
+    },
+    {
       "task": "bot-chat-work-bubble-alone-after-handoff",
       "session": "animatrix-k-8f1767",
       "machine": "animatrix-k",
