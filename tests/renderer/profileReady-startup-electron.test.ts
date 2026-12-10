@@ -58,7 +58,8 @@ it('paints the real shell and retryable skeleton before trusted binding, then pr
     expect(report.after.calls.some((row: any) => row.method === 'platformRequest.request' && row.params === 'chats.snapshot')).toBe(true)
     const browserCalls = report.after.calls.filter((row: any) => row.method === 'platformRequest.request' && row.params === 'browser.tabRequests')
     expect(browserCalls.length).toBeGreaterThan(0)
-    for (const call of browserCalls) expect(call.input).toEqual({ profileId: 'prf_startup-bound' })
+    // The bound profile, and whether the window is on screen (a window that asks while shown counts as open).
+    for (const call of browserCalls) expect(call.input).toEqual({ profileId: 'prf_startup-bound', visible: expect.any(Boolean) })
     for (const sample of report.acrylic) {
       expect(sample.root.background).not.toBe('rgba(0, 0, 0, 0)')
       // The shell is the glass itself; the chat pane is a faint lift of it (frameless-shell.css).

@@ -154,7 +154,6 @@
   "browser": [
     "tests/botBrowserClipboard.test.ts",
     "tests/botBrowserInput.test.ts",
-    "tests/botBrowsers.test.ts",
     "tests/browser-passkeys-electron.test.ts",
     "tests/chatBrowserSnapshots.test.ts",
     "tests/chatUndoFullShell.test.ts",

@@ -170,6 +170,16 @@ vi.mock('../src/main/devgui/devGuiMain', () => ({ isDevGuiMainEnabled: () => fal
 vi.mock('../src/main/devgui/devGuiPoller', () => ({ startDevGuiPoller: vi.fn() }))
 vi.mock('../src/main/linuxRendering', () => ({ configureLinuxGraphics: () => false, configureLinuxVsync: () => false, configureLinuxWindowing: () => false, linuxTransparencyOptions: () => ({}) }))
 
+/**
+ * Imports the main process afresh and waits for its own service controller: startup awaits disk work before it builds
+ * one, and until then `startup.controller` is still the previous import's.
+ */
+async function startMain(): Promise<void> {
+  const before = startup.controllers.length
+  await import('../src/main/index')
+  await vi.waitFor(() => expect(startup.controllers.length).toBeGreaterThan(before))
+}
+
 it('loads and shows only the real main window while MMS readiness remains withheld', async () => {
   await import('../src/main/index')
   await vi.waitFor(() => expect(startup.windows).toHaveLength(1))
@@ -252,7 +262,7 @@ it('recreates the main window through the pill’s Open Mousse callback', async 
   vi.resetModules()
   startup.windows.length = 0
   startup.tray.enabled = false
-  await import('../src/main/index')
+  await startMain()
   await vi.waitFor(() => expect(startup.controller.start).toHaveBeenCalledOnce())
   const original = startup.windows[0]
   original.close()
@@ -278,7 +288,7 @@ it('delivers a second launch to the pill once settings arrive, leaves the main w
   vi.stubEnv('XDG_SESSION_TYPE', 'x11')
   vi.stubEnv('WAYLAND_DISPLAY', undefined)
   try {
-    await import('../src/main/index')
+    await startMain()
     await vi.waitFor(() => expect(startup.controller.request).toHaveBeenCalledWith('settings.get'))
     const main = startup.windows[0]
     app.emit('second-instance', {}, ['mousse', '--pill=quick-chat'])
@@ -307,8 +317,11 @@ it('restarts from Settings without replaying a cold pill launch', async () => {
   process.argv = [argv[0]!, '.', '--pill=toggle-pill', '--ozone-platform=x11', '--pill=dictate']
   const { app } = await import('electron')
   try {
+    const previous = startup.ipcDeps
     await import('../src/main/index')
     expect(startup.windows).toHaveLength(0)
+    // This start's own IPC, once it has set it up (startup awaits disk work first), not the previous import's.
+    await vi.waitFor(() => expect(startup.ipcDeps).not.toBe(previous))
     await startup.ipcDeps.requestAppRestart()
     expect(app.relaunch).toHaveBeenCalledExactlyOnceWith({ args: ['.', '--ozone-platform=x11'] })
   } finally {
@@ -323,7 +336,7 @@ it('keeps the tray label in sync with the pill and only writes settings when tur
   startup.tray.enabled = true
   const { app } = await import('electron') as unknown as { app: import('node:events').EventEmitter }
   app.removeAllListeners('second-instance')
-  await import('../src/main/index')
+  await startMain()
   startup.ready({ instanceId: 'ready' })
   await vi.waitFor(() => expect(startup.controller.request).toHaveBeenCalledWith('settings.get'))
   const tray = startup.tray.made[0]!
@@ -368,7 +381,7 @@ it('keeps the pill visible on the tray, shortcut, and launch-command routes whil
   const { app } = await import('electron') as unknown as { app: import('node:events').EventEmitter }
   app.removeAllListeners('second-instance')
   try {
-    await import('../src/main/index')
+    await startMain()
     startup.ready({ instanceId: 'ready' })
     await vi.waitFor(() => expect(startup.registerShortcut).toHaveBeenCalledTimes(4))
     const pill = startup.windows[1]
@@ -423,7 +436,7 @@ it('routes a captured desktop chord to the focused main window when its profile 
   vi.stubEnv('XDG_SESSION_TYPE', 'x11')
   vi.stubEnv('WAYLAND_DISPLAY', undefined)
   try {
-    await import('../src/main/index')
+    await startMain()
     startup.ready({ instanceId: 'ready' })
     await vi.waitFor(() => expect(startup.registerShortcut).toHaveBeenCalledTimes(4))
     const [main, pill] = startup.windows
