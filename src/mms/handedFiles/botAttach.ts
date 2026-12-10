@@ -6,7 +6,7 @@ import { attachmentFileName } from '../../shared/bots/personal/attachments'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../shared/bots/personal/methods'
 import { MAX_HANDED_FILE_NAME_CHARS } from '../../shared/handedFiles'
 import { openReadChecked, type BotFileRefusal, type BotFileUnusable } from '../bots/files/BotFileAccess'
-import { keepToolFiles, toolFilesRoom, MAX_FILES_PER_MESSAGE, type KeptImage } from '../bots/chat/toolImages'
+import { keepToolFiles, toolFileWaiting, toolFilesRoom, MAX_FILES_PER_MESSAGE, type KeptImage } from '../bots/chat/toolImages'
 import { pathOf, refusalText, scopeOf } from '../run/mcp/appTools/botFiles'
 import { wantedFiles, type HandedFilesAnswer } from './attach'
 
@@ -123,7 +123,8 @@ export async function attachBotFiles(args: Record<string, unknown>, bot: BotAuth
     if ('unusable' in opened) { refuse(unusableReason(opened.unusable)); continue }
     if ('ok' in opened) { refuse(refusalText(TOOL, given.path, 'read', opened as BotFileRefusal)); continue }
     try {
-      if (taken.has(opened.real)) { refuse('That file is already attached.'); continue }
+      // Named twice in this call, or by an earlier call of this activation: it shows once either way.
+      if (taken.has(opened.real) || toolFileWaiting(bot.activationId, opened.real)) { refuse('That file is already attached.'); continue }
       if (opened.size > MAX_BOT_HANDED_FILE_BYTES) { refuse(`That file is larger than ${MAX_BOT_HANDED_FILE_BYTES / 1024 / 1024} MB. Tell your owner where it is in words.`); continue }
       const own = inside(ownFolder, opened.real)
       const path = own ? opened.real : await copyInto(opened.handle, opened.size, ownFolder, ['sent', day(now)], attachmentFileName(basename(opened.real)))
