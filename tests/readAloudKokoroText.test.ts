@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { KokoroFrontEnd, KokoroTokenizer, MAX_TOKENS, kokoroStyle } from '../src/main/readAloud/kokoroText'
+import { espeakSafeText } from '../src/shared/espeakText'
 import { KOKORO_82M } from '../src/shared/readAloud'
 
 // The model's own tokenizer files (onnx-community/Kokoro-82M-v1.0-ONNX at the pinned revision).
@@ -46,8 +47,9 @@ const CORPUS: Array<[string, string]> = [
 ]
 
 describe('Kokoro text front end', () => {
-  it("gives the model exactly kokoro-js's token ids and style", async () => {
-    const expected = await kokoroJsInputs(CORPUS)
+  // Other scripts and emoji are dropped before kokoro-js's steps (src/shared/espeakText.ts).
+  it("gives the model exactly kokoro-js's token ids and style for the text espeak can read", async () => {
+    const expected = await kokoroJsInputs(CORPUS.map(([text, voice]) => [espeakSafeText(text), voice]))
     const frontEnd = new KokoroFrontEnd(KOKORO_82M, readFile)
     const actual = []
     for (const [text, voice] of CORPUS) {
@@ -90,5 +92,13 @@ describe('Kokoro text front end', () => {
     expect(() => KokoroTokenizer.fromJson({ ...json, pre_tokenizer: { type: 'Whitespace' } })).toThrow('tokenizer')
     expect(() => KokoroTokenizer.fromJson({})).toThrow('tokenizer')
     expect(() => kokoroStyle(new Float32Array(100), 3)).toThrow('damaged')
+  })
+})
+
+describe('Kokoro phonemes for text in other scripts', () => {
+  it('drops other scripts and emoji instead of reading their Unicode names', async () => {
+    const { kokoroPhonemes } = await import('../src/main/readAloud/kokoroText')
+    expect(await kokoroPhonemes('Read తెలుగు and 你好 😀 now.', 'a')).toBe(await kokoroPhonemes('Read and now.', 'a'))
+    expect(await kokoroPhonemes('తెలుగు', 'a')).toBe('')
   })
 })

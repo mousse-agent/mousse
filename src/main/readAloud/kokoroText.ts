@@ -1,4 +1,5 @@
 import { phonemize } from 'phonemizer'
+import { espeakSafeText } from '../../shared/espeakText'
 import type { KokoroTtsModel } from '../../shared/readAloud'
 
 /**
@@ -110,7 +111,8 @@ const PUNCTUATION_RUN = new RegExp(`(\\s*[${PUNCTUATION.replace(/[.*+?^${}()|[\]
  * American English, `b` British English.
  */
 export async function kokoroPhonemes(text: string, language: string, speak: PhonemizeText = phonemize): Promise<string> {
-  const normalized = normalizeKokoroText(text)
+  // Other scripts and emoji would be read out as Unicode names and codes.
+  const normalized = normalizeKokoroText(espeakSafeText(text))
   // Punctuation is kept as it is; only the text between it is phonemized.
   const parts: Array<{ punctuation: boolean; text: string }> = []
   let from = 0
