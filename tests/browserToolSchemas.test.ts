@@ -15,7 +15,7 @@ const actions = [
   { type: 'key', key: 'Enter' }, { type: 'select', target, values: ['one'] },
   { type: 'check', target, checked: true }, { type: 'scroll', deltaX: 0, deltaY: 500 },
   { type: 'drag', from: target, to: { kind: 'ref', ref: 'el_destination' } },
-  { type: 'upload', target, artifactIds: ['artifact_1'] }, { type: 'dialog', accept: true }
+  { type: 'upload', target, files: ['/home/sam/cv.pdf'] }, { type: 'dialog', accept: true }
 ]
 const conditions = [
   { type: 'url', equals: 'https://example.com/' }, { type: 'url', includes: '/done' },
@@ -41,7 +41,7 @@ describe('model-visible browser tool contract', () => {
     for (const invalid of [{ ref: target.ref }, { elementRef: target.ref }, { kind: 'semantic', ref: target.ref }, { ...target, selector: 'input' }]) {
       expect(check({ ...envelope, action: { type: 'fill', target: invalid, text: 'hello' } })).toBe(false)
     }
-    expect(check({ ...envelope, action: { type: 'upload', target, artifactIds: ['artifact_1'], resolvedArtifacts: [] } })).toBe(false)
+    expect(check({ ...envelope, action: { type: 'upload', target, files: ['/home/sam/cv.pdf'], resolvedArtifacts: [] } })).toBe(false)
   })
 
   it('lists each action field once, saying which types use it in words a compact listing keeps, in a few thousand characters', () => {
@@ -61,7 +61,7 @@ describe('model-visible browser tool contract', () => {
         if (name !== 'type') expect(compact[part].properties[name]?.description, `${part}.${name}`).toBe(field.description)
     // A backend without uploads lists neither the type nor its field.
     const attached = getBrowserToolDefinitions({ vision: false, backend: 'electron-attached' }).find((tool) => tool.name === 'browser_act')!
-    expect(JSON.stringify(attached.parameters)).not.toContain('artifactIds')
+    expect(JSON.stringify(attached.parameters)).not.toContain('"files"')
   })
 
   it('refuses a missing, wrong or extra action field by name', () => {
@@ -72,7 +72,10 @@ describe('model-visible browser tool contract', () => {
     expect(refused({ type: 'drag', from: target, to: { kind: 'ref' } })).toBe('invalid_action: to.ref is missing')
     expect(refused({ type: 'scroll', deltaX: 0 })).toBe('invalid_action: deltaY is missing')
     expect(refused({ type: 'tap', target })).toBe('invalid_action: unsupported action type "tap"')
-    expect(refused({ type: 'upload', target, artifactIds: [] })).toMatch(/^invalid_action: artifactIds is empty/)
+    expect(refused({ type: 'upload', target, files: [] })).toMatch(/^invalid_action: files is empty: give the full path of each file/)
+    expect(refused({ type: 'upload', target, artifactIds: ['cv'] })).toBe('invalid_action: upload takes files (the full paths of the files to attach), not artifactIds')
+    // The staged copies are Mousse's to add: a model (or a client) naming them is refused.
+    expect(refused({ type: 'upload', target, files: ['/home/sam/cv.pdf'], resolvedArtifacts: [{ artifactId: 'a', path: '/etc/passwd', byteLength: 1, displayName: 'passwd' }] })).toBe('invalid_action: unexpected field "resolvedArtifacts"')
     expect(() => validateBrowserWait({ type: 'text', text: 'Saved', present: 'yes' })).toThrow('invalid_action: present must be true or false')
     expect(() => validateBrowserWait({ type: 'url' })).toThrow('invalid_action: a url condition takes exactly one of equals or includes')
   })

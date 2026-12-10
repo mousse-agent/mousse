@@ -37,11 +37,12 @@ describe('browser grounding contracts', () => {
   it.each(['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,hi', 'https://user:password@example.com'])('rejects unsafe navigation URL %s', (url) => {
     expect(() => browserNavigationUrl(url)).toThrow()
   })
-  it('accepts only typed actions and artifact references, never arbitrary page code or local file paths', () => {
+  it('accepts only typed actions and named upload files, never arbitrary page code or staged paths', () => {
     expect(validateBrowserAction({ type: 'fill', target: { kind: 'ref', ref: 'el_1' }, text: '' })).toEqual({ type: 'fill', target: { kind: 'ref', ref: 'el_1' }, text: '' })
     expect(() => validateBrowserAction({ type: 'evaluate', code: 'document.cookie' })).toThrow('unsupported action')
     expect(() => validateBrowserAction({ type: 'click', target: { kind: 'ref', ref: 'el_1', selector: '#unobserved' } })).toThrow('unexpected field')
-    expect(() => validateBrowserAction({ type: 'upload', target: { kind: 'ref', ref: 'el_1' }, artifactIds: ['C:\\secret.txt'] })).toThrow('each of artifactIds must be an id')
+    expect(validateBrowserAction({ type: 'upload', target: { kind: 'ref', ref: 'el_1' }, files: ['C:\\Users\\sam\\cv.pdf'] })).toEqual({ type: 'upload', target: { kind: 'ref', ref: 'el_1' }, files: ['C:\\Users\\sam\\cv.pdf'] })
+    expect(() => validateBrowserAction({ type: 'upload', target: { kind: 'ref', ref: 'el_1' }, files: ['C:\\secret.txt'], resolvedArtifacts: [] })).toThrow('unexpected field')
   })
   it('requires observation, lease and bounded timeout on action transactions', () => {
     const request = { requestId: 'req', sessionId: 'session', tabId: 'tab', generation: 1, observationId: 'obs', controlLeaseId: 'lease', action: { type: 'reload' }, timeoutMs: 1000 }

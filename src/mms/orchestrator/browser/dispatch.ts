@@ -2,6 +2,7 @@ import { digestToolArguments } from '../../agentDefinitions/runtimePolicy'
 import type {
   BrowserAutomationTool,
   BrowserToolContext,
+  BrowserUploadSource,
   BrowserToolOutput
 } from '../../../shared/browser/automation'
 import type { BrowserRuntimePort } from '../../../shared/browser/runtime'
@@ -84,6 +85,8 @@ export async function dispatchBrowserTool(input: {
   name: string
   args: unknown
   signal?: AbortSignal
+  /** The files an upload may take, from the turn the call runs in (`BrowserToolContext.uploads`). */
+  uploads?: BrowserUploadSource
 }): Promise<BrowserDispatchResult> {
   if (!isBrowserAutomationTool(input.name)) {
     return { text: `Unknown browser tool: ${input.name}`, isError: true, dispatched: false }
@@ -145,7 +148,8 @@ export async function dispatchBrowserTool(input: {
     policy: input.binding.policy,
     signal: input.signal,
     vision: input.binding.vision === true,
-    target: resolved.target
+    target: resolved.target,
+    ...(input.uploads ? { uploads: input.uploads } : {})
   }
   // A bot has no sign-in of its own: a page's sign-in form, or a check a person can pass, is its owner's to do.
   const actor = input.binding.execution.actor

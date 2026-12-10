@@ -2,13 +2,14 @@ import type { ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { BrowserActionResult, BrowserElement, BrowserObservation, BrowserSessionRecord } from '../src/shared/browser/types'
 import { BrowserBroker } from '../src/mms/browser/BrowserBroker'
-import { createAllowHttpPolicy, createFilesystemArtifactPort } from '../src/mms/browser/defaultPorts'
+import { createAllowHttpPolicy } from '../src/mms/browser/defaultPorts'
+import { browserUploadsFolder } from '../src/mms/browser/uploads'
 import { isProcessAlive } from '../src/browser-worker/lifecycle/process'
 import { journalPath, processRecordPath } from '../src/browser-worker/lifecycle/paths'
 import { productBuild, sharedBuild } from './support/build'
@@ -377,24 +378,22 @@ describe.skipIf(!chrome.ok)('atomic action execution', () => {
     await broker.close()
   }, 120_000)
 
-  it('uploads only a broker-resolved staged artifact and reports selected names', async () => {
-    const stage = await mkdtemp(join(tmpdir(), 'mousse-browser-stage-'))
-    const staged = join(stage, 'note.txt')
-    await writeFile(staged, 'safe fixture text')
-    const filesystem = createFilesystemArtifactPort(stage)
-    const artifacts = {
-      write: filesystem.write,
-      resolveReadOnly: async ({ artifactIds }: { profileId: string; sessionId: string; artifactIds: string[] }) => artifactIds.map((artifactId) => ({ artifactId, path: staged, byteLength: 17, displayName: 'note.txt', mediaType: 'text/plain' }))
-    }
-    const { broker } = await createInProcessBroker({ artifacts })
+  it('uploads only a copy staged in the session uploads folder and reports selected names', async () => {
+    const { broker, roots } = await createInProcessBroker()
     const opened = await broker.call(workerRequest('profile_upload', 'session.open', { url: `${origin}/upload.html` }))
     expect(opened.ok, JSON.stringify(opened.error)).toBe(true)
     const payload = opened.result as { session: BrowserSessionRecord; observation: BrowserObservation }
     const input = named(payload.observation, 'Files')
-    const uploaded = await broker.call(workerRequest('profile_upload', 'act', actParams(payload.session, payload.observation, { type: 'upload', target: { kind: 'ref', ref: input.ref }, artifactIds: ['grant_note'] }, 'upload_fixture')))
+    const staged = join(browserUploadsFolder(roots.artifactRoot, 'profile_upload', payload.session.id), 'upload_1', 'note.txt')
+    await mkdir(dirname(staged), { recursive: true })
+    await writeFile(staged, 'safe fixture text')
+    const uploaded = await broker.call(workerRequest('profile_upload', 'act', actParams(payload.session, payload.observation, { type: 'upload', target: { kind: 'ref', ref: input.ref }, files: ['/home/sam/note.txt'], resolvedArtifacts: [{ artifactId: 'upload_1', path: staged, byteLength: 17, displayName: 'note.txt', mediaType: 'text/plain' }] }, 'upload_fixture')))
     expect(uploaded.ok, JSON.stringify(uploaded.error)).toBe(true)
     const result = uploaded.result as BrowserActionResult
     expect(result.observation?.elements.map((element) => element.text ?? '').join(' ')).toContain('note.txt')
+    // Without its staged copies an upload never reaches the page.
+    const unstaged = await broker.call(workerRequest('profile_upload', 'act', actParams(payload.session, result.observation!, { type: 'upload', target: { kind: 'ref', ref: input.ref }, files: ['/home/sam/note.txt'] }, 'upload_unstaged')))
+    expect(unstaged.error?.code).toBe('artifact_denied')
     await broker.close()
   }, 120_000)
 

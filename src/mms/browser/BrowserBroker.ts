@@ -3,10 +3,11 @@ import { browserWorkerEnvironment } from './workerEnvironment'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { validateBrowserWorkerRequest, validateBrowserWorkerResponse } from '../../shared/browser/envelope'
-import type { BrowserWorkerRequest, BrowserWorkerResponse } from '../../shared/browser/types'
+import type { BrowserResolvedArtifact, BrowserWorkerRequest, BrowserWorkerResponse } from '../../shared/browser/types'
+import { MAX_BROWSER_UPLOAD_BYTES, browserUploadsFolder } from './uploads'
 import { encodeWorkerFrame, WorkerFrameDecoder } from '../../browser-worker/ipc/framing'
 import { runBrowserWorkerHost } from '../../browser-worker/ipc/host'
 import type { CapabilityReport } from '../../browser-worker/session/SessionManager'
@@ -183,32 +184,46 @@ export class BrowserBroker {
       })
     }
     let workerRequest = validated
-    if (validated.method === 'act' && validated.params.action && typeof validated.params.action === 'object' && (validated.params.action as { type?: unknown }).type === 'upload') {
-      const action = validated.params.action as { type: 'upload'; artifactIds: string[]; [key: string]: unknown }
-      const resolver = this.artifacts.resolveReadOnly
-      if (!resolver) return { version: 1, id: validated.id, ok: false, error: { code: 'artifact_denied', message: 'Upload artifacts require an MMS grant resolver' } }
-      const resolved = await resolver({ profileId: validated.profileId, sessionId: String(validated.params.sessionId ?? ''), artifactIds: action.artifactIds })
-      if (resolved.length !== action.artifactIds.length || resolved.some((item, index) => item.artifactId !== action.artifactIds[index])) {
-        return { version: 1, id: validated.id, ok: false, error: { code: 'artifact_denied', message: 'Upload artifact grant is incomplete' } }
-      }
-      const normalized = [] as typeof resolved
-      for (const item of resolved) {
-        if (!isAbsolute(item.path) || !Number.isSafeInteger(item.byteLength) || item.byteLength < 0 || item.byteLength > 100 * 1024 * 1024) {
-          return { version: 1, id: validated.id, ok: false, error: { code: 'artifact_denied', message: 'Upload artifact grant is invalid' } }
-        }
-        try {
-          const resolvedPath = await realpath(item.path)
-          const details = await stat(resolvedPath)
-          if (!details.isFile() || details.size !== item.byteLength) throw new Error('invalid staged artifact')
-          normalized.push({ ...item, path: resolvedPath })
-        } catch {
-          return { version: 1, id: validated.id, ok: false, error: { code: 'artifact_denied', message: 'Upload artifact path is unavailable' } }
-        }
-      }
-      workerRequest = { ...validated, params: { ...validated.params, action: { ...action, resolvedArtifacts: normalized } } }
+    if (validated.params.action && typeof validated.params.action === 'object' && (validated.params.action as { type?: unknown }).type === 'upload') {
+      const checked = await this.checkStagedUpload(validated)
+      if ('error' in checked) return { version: 1, id: validated.id, ok: false, error: { code: 'artifact_denied', message: checked.error } }
+      workerRequest = { ...validated, params: { ...validated.params, action: checked.action } }
     }
     const raw = await this.sendRaw(workerRequest, options.timeoutMs ?? this.config.requestTimeoutMs ?? 60_000, options.signal)
     return validateBrowserWorkerResponse(raw)
+  }
+
+  /**
+   * An upload's staged copies, as the worker may read them: only an agent's `act`, one copy per named file, each a plain
+   * file of the size staged, whose real path lies in its session's uploads folder (`browserUploadsFolder`), where MMS
+   * staged it after the caller's file check (`BrowserSessionManager`). No other path reaches the worker.
+   */
+  private async checkStagedUpload(request: BrowserWorkerRequest): Promise<{ action: Record<string, unknown> } | { error: string }> {
+    const action = request.params.action as { files?: unknown; resolvedArtifacts?: unknown; [key: string]: unknown }
+    if (request.method !== 'act') return { error: 'Only an agent action uploads files' }
+    const files = Array.isArray(action.files) ? action.files : []
+    const staged = Array.isArray(action.resolvedArtifacts) ? action.resolvedArtifacts as BrowserResolvedArtifact[] : undefined
+    if (!staged) return { error: 'Upload files were not checked and staged by Mousse' }
+    if (!files.length || staged.length !== files.length) return { error: 'Upload staging is incomplete' }
+    const sessionId = typeof request.params.sessionId === 'string' ? request.params.sessionId : ''
+    let folder: string
+    try { folder = await realpath(browserUploadsFolder(resolve(this.config.artifactRoot), request.profileId, sessionId)) }
+    catch { return { error: 'Upload staging is unavailable' } }
+    const normalized: BrowserResolvedArtifact[] = []
+    for (const item of staged) {
+      if (!item || typeof item.path !== 'string' || !isAbsolute(item.path) || !Number.isSafeInteger(item.byteLength) || item.byteLength < 0 || item.byteLength > MAX_BROWSER_UPLOAD_BYTES) return { error: 'Upload staging is invalid' }
+      try {
+        const resolvedPath = await realpath(item.path)
+        const inFolder = relative(folder, resolvedPath)
+        if (!inFolder || inFolder.startsWith('..') || isAbsolute(inFolder)) return { error: 'Upload file was not staged by Mousse' }
+        const details = await stat(resolvedPath)
+        if (!details.isFile() || details.size !== item.byteLength) throw new Error('invalid staged artifact')
+        normalized.push({ ...item, path: resolvedPath })
+      } catch {
+        return { error: 'Upload staged file is unavailable' }
+      }
+    }
+    return { action: { ...action, resolvedArtifacts: normalized } }
   }
 
   close(): Promise<void> {

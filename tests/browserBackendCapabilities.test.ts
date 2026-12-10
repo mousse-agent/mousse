@@ -51,7 +51,7 @@ describe('host-owned browser backend capability reporting', () => {
       expect(schema('browser_tabs', 'electron-attached')({ sessionId: 'session_1', operation })).toBe(true)
       expect(schema('browser_tabs', 'managed-chromium')({ sessionId: 'session_1', operation })).toBe(true)
     }
-    const upload = { sessionId: 'session_1', tabId: 'tab_1', generation: 1, observationId: 'obs_1', controlLeaseId: 'lease_1', action: { type: 'upload', target: { kind: 'ref', ref: 'el_1' }, artifactIds: ['artifact_1'] } }
+    const upload = { sessionId: 'session_1', tabId: 'tab_1', generation: 1, observationId: 'obs_1', controlLeaseId: 'lease_1', action: { type: 'upload', target: { kind: 'ref', ref: 'el_1' }, files: ['/home/sam/cv.pdf'] } }
     expect(schema('browser_act', 'electron-attached')(upload)).toBe(false)
     expect(schema('browser_act', 'managed-chromium')(upload)).toBe(true)
   })

@@ -7,6 +7,7 @@ import type {
   BrowserAction,
   BrowserActionResult,
   BrowserObservation,
+  BrowserResolvedArtifact,
   BrowserSessionRecord,
   BrowserHumanInput,
   BrowserHumanInputResult,
@@ -21,8 +22,9 @@ import { browserNavigationUrl } from '../../../shared/browser/validation'
 import type { BrowserNavigation } from '../../../shared/browser/navigation'
 import type { BrowserWindowDisplay, BrowserWindowState } from '../../../shared/browser/window'
 import { watchedBrowserPageSize, type WatchedBrowserPageSize } from '../../../shared/browser/watched'
-import type { BrowserAutomationTool, BrowserSessionKeeper, BrowserToolContext, BrowserToolError, BrowserToolOutput } from '../../../shared/browser/automation'
+import type { BrowserAutomationTool, BrowserSessionKeeper, BrowserToolContext, BrowserToolError, BrowserToolOutput, BrowserUploadFile } from '../../../shared/browser/automation'
 import type { BrowserBroker } from '../BrowserBroker'
+import { MAX_BROWSER_UPLOAD_BYTES } from '../uploads'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import { assertOwnedPath, assertProfileId } from '../../profiles/pathSafety'
 
@@ -49,6 +51,13 @@ export interface BrowserSessionManagerOptions {
   policy?: BrowserAutomationPolicy
   /** Host import hook; public observations never need to expose worker file paths. */
   decorateObservation?: (context: BrowserToolContext, observation: BrowserObservation) => Promise<BrowserObservation>
+  /**
+   * Stages a copy of one file an upload names, opened through the caller's file check (`BrowserToolContext.uploads`),
+   * where the worker may read it (`BrowserArtifactService.stageUpload`). Absent: uploads are refused.
+   */
+  stageUpload?: (scope: { profileId: string; sessionId: string }, file: BrowserUploadFile, maxBytes: number) => Promise<BrowserResolvedArtifact>
+  /** Drops a closed session's staged upload copies. */
+  dropUploads?: (scope: { profileId: string; sessionId: string }) => Promise<void>
 }
 
 interface StoredSession {
@@ -306,6 +315,7 @@ export class BrowserSessionManager {
     entry.record = { ...entry.record, lifecycle: 'closed', humanHandoff: entry.record.humanHandoff ? { ...entry.record.humanHandoff, state: 'closed', updatedAt: new Date().toISOString() } : undefined, updatedAt: new Date().toISOString() }
     this.observations.delete(sessionId)
     this.persist()
+    await this.options.dropUploads?.({ profileId: entry.record.profileId, sessionId }).catch(() => undefined)
     return { session: { ...entry.record } }
   }
 
@@ -395,14 +405,34 @@ export class BrowserSessionManager {
   async act(context: BrowserToolContext, input: { sessionId: string; tabId: string; generation: number; observationId: string; controlLeaseId: string; action: BrowserAction; timeoutMs?: number; expected?: BrowserWaitCondition }): Promise<BrowserToolOutput> {
     this.authorize(context, 'browser_act', 'browser.action', 'external', input)
     const entry = this.requireOwned(input.sessionId, context)
+    const action = input.action.type === 'upload' ? await this.stagedUpload(context, entry, input.action) : input.action
     const requestId = `${context.execution.runId ?? context.execution.threadId}_${randomUUID()}`
     const result = await this.call(context.execution.profileId, 'act', {
       requestId, sessionId: input.sessionId, tabId: input.tabId, generation: input.generation,
-      observationId: input.observationId, controlLeaseId: input.controlLeaseId, action: input.action,
+      observationId: input.observationId, controlLeaseId: input.controlLeaseId, action,
       timeoutMs: input.timeoutMs ?? 30_000, ...(input.expected ? { expected: input.expected } : {}),
       ...(entry.record.backend === 'electron-attached' ? { turn: stepTurn(context.execution) } : {})
     }, this.signal(context))
     return { action: await this.actionResult(context, input.sessionId, result as BrowserActionResult) }
+  }
+
+  /**
+   * An upload with a staged copy of each file it names: each opened only through the caller's file check
+   * (`context.uploads`), never by a path the call supplies to the worker. The worker reads only the copies.
+   */
+  private async stagedUpload(context: BrowserToolContext, entry: StoredSession, action: Extract<BrowserAction, { type: 'upload' }>): Promise<BrowserAction> {
+    if (action.resolvedArtifacts) throw new BrowserAutomationError({ code: 'artifact_denied', message: 'An upload names its files; their copies are made by Mousse' })
+    if (entry.record.backend !== 'managed-chromium') throw new BrowserAutomationError({ code: 'unsupported', message: 'This browser tab cannot take file uploads. Uploads work in the managed browser.' })
+    const stage = this.options.stageUpload
+    if (!context.uploads || !stage) throw new BrowserAutomationError({ code: 'artifact_denied', message: 'No files can be uploaded from this conversation: it has no folder to take them from.' })
+    const maxBytes = Math.min(MAX_BROWSER_UPLOAD_BYTES, Number.isSafeInteger(context.policy.maxArtifactBytes) && context.policy.maxArtifactBytes > 0 ? context.policy.maxArtifactBytes : MAX_BROWSER_UPLOAD_BYTES)
+    const resolvedArtifacts: BrowserResolvedArtifact[] = []
+    for (const name of action.files) {
+      const file = await context.uploads.open(name)
+      try { resolvedArtifacts.push(await stage({ profileId: context.execution.profileId, sessionId: entry.record.id }, file, maxBytes)) }
+      finally { await file.close().catch(() => undefined) }
+    }
+    return { ...action, resolvedArtifacts }
   }
 
   /** Execute one generation-fenced action while an explicit human lease is active. */

@@ -104,7 +104,11 @@ export type BrowserAction =
   | { type: 'check'; target: BrowserTarget; checked: boolean }
   | { type: 'scroll'; target?: BrowserTarget; deltaX: number; deltaY: number }
   | { type: 'drag'; from: BrowserTarget; to: BrowserTarget }
-  | { type: 'upload'; target: BrowserTarget; artifactIds: string[]; /** MMS broker-injected, never model supplied. */ resolvedArtifacts?: BrowserResolvedArtifact[] }
+  /**
+   * Puts files in an `<input type=file>`. `files` are full paths the caller names; MMS checks each against the caller's
+   * file access and stages a copy (`resolvedArtifacts`, one per file, in order), which is all the worker reads.
+   */
+  | { type: 'upload'; target: BrowserTarget; files: string[]; /** MMS-staged copies; never taken from a model or a client. */ resolvedArtifacts?: BrowserResolvedArtifact[] }
   | { type: 'dialog'; accept: boolean; promptText?: string }
 
 export type BrowserWaitCondition =

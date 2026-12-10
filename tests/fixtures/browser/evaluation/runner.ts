@@ -126,7 +126,7 @@ async function runModelTrial(
   const counters = site.counterSnapshot()
   const traces: ActionTrace[] = []
   const downloads: string[] = []
-  const availableArtifacts: Array<{ artifactId: string; displayName: string; mediaType: string; byteLength: number }> = []
+  const availableFiles: Array<{ path: string; displayName: string; mediaType: string; byteLength: number }> = []
   let session: BrowserSessionRecord | undefined
   let observation: BrowserObservation | undefined
   let error: string | undefined
@@ -145,12 +145,7 @@ async function runModelTrial(
     observation = ready.value.observation
     if (task.id === 'files.upload') {
       const staged = await runtime.stageUpload('safe fixture text', 'note.txt')
-      availableArtifacts.push({
-        artifactId: staged.artifactId,
-        displayName: staged.grant.displayName,
-        mediaType: staged.grant.mediaType,
-        byteLength: staged.grant.byteLength
-      })
+      availableFiles.push(staged)
     }
     if (observationMode !== 'structured') {
       observation = (await observe(runtime.tools, context, session.id, observation.tabId, observationMode)).observation
@@ -165,7 +160,7 @@ async function runModelTrial(
         goal: task.goal,
         observation: modelObservation,
         ...(screenshot ? { screenshot } : {}),
-        ...(availableArtifacts.length ? { availableArtifacts } : {}),
+        ...(availableFiles.length ? { availableFiles } : {}),
         stepIndex
       })
       if (decision.kind === 'stop' || decision.kind === 'unavailable') { error = decision.reason; break }
@@ -392,7 +387,7 @@ async function runTask(
       }
       if (step.kind === 'upload') {
         const staged = await runtime.stageUpload('safe fixture text', 'note.txt')
-        const action: BrowserAction = { type: 'upload', target: targetFor(mode === 'screenshot' ? 'screenshot' : 'structured', observation, step.query), artifactIds: [staged.artifactId] }
+        const action: BrowserAction = { type: 'upload', target: targetFor(mode === 'screenshot' ? 'screenshot' : 'structured', observation, step.query), files: [staged.path] }
         const uploaded = await invokeAct(runtime, context, session, observation, action)
         applyAct(uploaded, traces, baseTrace, stepIso, stepStarted, action.type, observation)
         const result = uploaded.result

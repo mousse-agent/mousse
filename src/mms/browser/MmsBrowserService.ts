@@ -148,7 +148,9 @@ export class MmsBrowserService {
       profileId: options.profileId,
       profileRoot: options.profileRoot,
       broker: this.router,
-      decorateObservation: (context, observation) => this.artifacts.decorateObservation(context, observation)
+      decorateObservation: (context, observation) => this.artifacts.decorateObservation(context, observation),
+      stageUpload: (scope, file, maxBytes) => this.artifacts.stageUpload(scope, file, maxBytes),
+      dropUploads: (scope) => this.artifacts.dropUploads(scope)
     })
     this.tools = new BrowserToolDispatcher({ sessions: this.sessions,
       requestHuman: ({ context, request }) => this.sessions.requestHuman(context, request) })
