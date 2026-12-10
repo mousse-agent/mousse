@@ -45,20 +45,6 @@
       "expiresAt": "2026-12-10T07:08:14.032Z"
     },
     {
-      "task": "feat-attached-browser-active-tab",
-      "session": "animatrix-k-d8640d",
-      "machine": "animatrix-k",
-      "branch": "feat-attached-browser-active-tab",
-      "paths": [
-        "src/renderer/components/BrowserPanel.tsx",
-        "src/main/browser/AttachedBrowserHost.ts",
-        "src/mms/browser/MmsBrowserService.ts",
-        "src/main/browser/automation/session.ts"
-      ],
-      "claimedAt": "2026-12-10T12:34:33.931Z",
-      "expiresAt": "2026-12-10T14:34:33.931Z"
-    },
-    {
       "task": "needs-me-open-questions",
       "session": "animatrix-k-1a7316",
       "machine": "animatrix-k",
