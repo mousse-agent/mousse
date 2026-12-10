@@ -45,6 +45,20 @@
       "expiresAt": "2026-12-10T07:08:14.032Z"
     },
     {
+      "task": "feat-attached-browser-remote-streaming",
+      "session": "animatrix-k-f77a70",
+      "machine": "animatrix-k",
+      "branch": "feat-attached-browser-remote-streaming",
+      "paths": [
+        "src/main/browser/automation",
+        "src/mms/protocol/connectionCommands.ts",
+        "src/mms/browser/viewer",
+        "src/browser-worker/session"
+      ],
+      "claimedAt": "2026-12-10T13:00:44.494Z",
+      "expiresAt": "2026-12-10T15:00:44.494Z"
+    },
+    {
       "task": "feat-bot-browser-partition",
       "session": "animatrix-k-05f598",
       "machine": "animatrix-k",
