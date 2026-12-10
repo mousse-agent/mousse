@@ -195,8 +195,7 @@ export class ThreadBrowsers {
   // -- the thread agents' calls
 
   /**
-   * A thread agent's call on the managed browser (`MmsBrowserService.dispatch`; never a bot's, which
-   * carries its keeper). A call on the session the view follows goes in its turn. While a person holds
+   * A thread agent's call on the managed browser (`MmsBrowserService.dispatch`). A call on the session the view follows goes in its turn. While a person holds
    * the thread's browser, a call that acts, opens or loads a page, or asks for a person, is refused in
    * plain words; reads go on. The view then follows the tab the agent used, and an action Take over cut
    * short tells the agent whether it took effect. An agent that asked for a person waits for them: in a later
@@ -204,7 +203,7 @@ export class ThreadBrowsers {
    */
   async agentCall(context: BrowserToolContext, name: BrowserAutomationTool, args: unknown, invoke: (held?: AbortSignal) => Promise<BrowserToolResult>): Promise<BrowserToolResult> {
     const threadId = context.execution.threadId
-    if (context.keeper || !this.options.threadExists(threadId)) return invoke()
+    if (!this.options.threadExists(threadId)) return invoke()
     const params = args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {}
     const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
     const managed = this.threads.get(threadId)

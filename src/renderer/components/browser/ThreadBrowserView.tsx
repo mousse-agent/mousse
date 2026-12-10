@@ -149,7 +149,7 @@ export function ThreadBrowserPreview({ threadId, remote, area, composer }: {
     if (open === false) setDismissed(false)
   }, [open])
   const page = pageAddress(view?.tab?.url)
-  const eligible = Boolean(view?.open && !view.windowed && !paneOpen)
+  const eligible = Boolean(view?.open && !paneOpen)
   useThreadBrowserWatch(threadId, composer, eligible && !dismissed ? WATCHED_BROWSER_PREVIEW : undefined)
   const stream = useThreadBrowserStream(threadId)
   const live = useThreadBrowserStore((state) => state.views[threadId])

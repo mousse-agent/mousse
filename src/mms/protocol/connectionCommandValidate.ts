@@ -270,10 +270,6 @@ export function validateAttachedBrowserWorkerRequest(value: unknown): BrowserWor
         ...(v.input === undefined ? {} : { input: validateBrowserHumanInput(v.input) }), ...(inputs ? { inputs } : {}) }
       break
     }
-    // A window of its own is a managed browser's: an in-app tab is already in the app's window.
-    case 'window.open':
-    case 'window.close':
-    case 'window.wait':
     case 'page.resize':
       throw new Error(`${request.method} is not an attached browser method`)
   }

@@ -372,11 +372,6 @@ export class BotTabs implements BotBrowserHost {
     return this.service().views.chooseFiles(state.homeThreadId, viewId, holdId, paths, viewConnection(connectionId)!, release)
   }
 
-  /** The browser as a window of its own is gone: the bot's tabs are the desktop app's own. */
-  async window(_botId: string, _viewId: string, _holdId: string, _op: 'open' | 'close', _display: unknown, _connectionId = 'local'): Promise<BotBrowserView> {
-    throw new BrowserAutomationError({ code: 'unsupported', message: 'The bot\'s browser opens in the Mousse window\'s Browser panel now.' })
-  }
-
   /** An older app's Take over and input: it is asked to update. */
   async control(_botId: string, _control: 'owner' | 'bot', _connectionId = 'local'): Promise<BotBrowserView> {
     throw new BrowserAutomationError({ code: 'unsupported', message: 'Update Mousse to take over the bot\'s browser.' })

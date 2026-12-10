@@ -13,7 +13,7 @@ import type { HandlerContext } from '../src/mms/protocol/handlers'
 import { parseEnvelope } from '../src/mms/protocol/validators'
 import { MMS_PROTOCOL_MAX_CONNECTION_EVENT_BYTES, MMS_PROTOCOL_MAX_FRAME_EVENT_BYTES } from '../src/mms/protocol/types'
 import { registerBotBrowserMethods } from '../src/mms/bots/browser/registerBotBrowserMethods'
-import type { BotBrowsers } from '../src/mms/bots/browser/BotBrowsers'
+import type { BotTabs } from '../src/mms/bots/browser/BotTabs'
 import { BOT_BROWSER_FILES_METHOD, BOTS_BROWSER_METHODS, BOTS_BROWSER_STREAM_CAPABILITY } from '../src/shared/bots/personal/browser'
 
 const BOT = 'bot-aaaaaaaaaaaa'
@@ -27,7 +27,7 @@ function setup() {
   const send = vi.fn(async () => ({ acks: [], lastSeq: 0 }))
   const chooseFiles = vi.fn(async () => ({ token: 'files_0123456789ab', count: 1 }))
   const tab = vi.fn(async () => ({ browser: { open: true, control: 'owner' as const, activations: [] } }))
-  const browsers = { watch, unwatch, view, close, hold, send, chooseFiles, tab } as unknown as BotBrowsers
+  const browsers = { watch, unwatch, view, close, hold, send, chooseFiles, tab } as unknown as BotTabs
   const domains = new DomainHandlerRegistry()
   registerBotBrowserMethods(domains, () => browsers)
   domains.seal()

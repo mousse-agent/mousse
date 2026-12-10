@@ -29,10 +29,9 @@ import {
 } from '../../../shared/browser/watched'
 import { BROWSER_MODIFIERS, type BrowserEditCommand, type BrowserHumanInput, type BrowserPictureSpot } from '../../../shared/browser/types'
 import { agentCursorLive, type BrowserAgentCursor } from '../../../shared/browser/agentCursor'
-import type { BrowserAutomationTool, BrowserSessionKeeper, BrowserToolContext } from '../../../shared/browser/automation'
+import type { BrowserAutomationTool, BrowserToolContext } from '../../../shared/browser/automation'
 import type { BrowserSessionRecord, BrowserViewerUpdate } from '../../../shared/browser/types'
 import { BROWSER_PROBLEM_CODES, browserProblemForPerson, browserProblemMessage, type BrowserProblem } from '../../../shared/browser/navigation'
-import type { BrowserWindowDisplay, BrowserWindowState } from '../../../shared/browser/window'
 import { BrowserAutomationError } from '../automation/BrowserSessionManager'
 import type { MmsBrowserService } from '../MmsBrowserService'
 import { InputSequencer } from './InputSequencer'
@@ -40,7 +39,7 @@ import { InputSequencer } from './InputSequencer'
 /**
  * One browser without a window, as a person's views watch and hold it: the session that the profile
  * and thread own in the browser inventory (`profileId`, `threadId`), whichever one is open now
- * (`sessionId`), answering only its keeper.
+ * (`sessionId`).
  *
  * - Views watch it (`watch`): pictures of the followed tab are pushed to each watching view as the
  *   page paints (one capture shared by every view, each view with its own latest-wins slot and cap),
@@ -68,8 +67,6 @@ export interface WatchedBrowserOptions {
   threadId: string
   /** The session open now; undefined while the browser is closed (it is a new one each time it opens). */
   sessionId(): string | undefined
-  /** The session's keeper, when one keeps it (a bot's browser): it answers calls that carry it alone. */
-  keeper?: BrowserSessionKeeper
   /** The profile's browser composition; undefined when it is shutting down. */
   browser(): WatchedBrowserService | undefined
   /** One call in the person's scope over this browser; `signal` ends it early. */
@@ -97,8 +94,6 @@ export interface WatchedBrowserOptions {
   givenBack?(): void
   /** A hold ran out: the view that held it went away. */
   expired?(): void
-  /** The browser's real window ("Open in a window") stopped by itself (a crash, or its process ended from outside). */
-  windowStopped?(): void
   /** What the person reads in the words of the browser's user. */
   text: {
     /** The browser is closed. */
@@ -177,8 +172,6 @@ export interface OwnerHold {
    * made on those pictures (typing meant for what was clicked) is refused too.
    */
   staleThrough: number
-  /** An older app's window (`control`, `input`), renewed by its calls; its inputs are numbered here. */
-  legacy?: { count: number }
 }
 
 interface Viewer extends WatchedBrowserWatcher {
@@ -246,8 +239,6 @@ const BROWSER_STOPPED = 'The browser stopped.'
 const HELD_TAB_CLOSED = 'The tab you took over has closed.'
 /** The limit on a picture taken for a view that asks each time: quick or broken. */
 export const BROWSER_SIDE_CALL_MS = 15_000
-/** How long one wait for the window to change lasts (`windowWait`); the worker answers at once when it does. */
-const WINDOW_WAIT_MS = 20_000
 
 /**
  * Pictures remembered per browser for the input made on them: always the last `MIN_PICTURES` (a still
@@ -257,9 +248,6 @@ const WINDOW_WAIT_MS = 20_000
 const MIN_PICTURES = 32
 const PICTURE_KEEP_MS = 5_000
 const MAX_PICTURES = 256
-
-/** An older app's window, as a view: its connection (it names no view of its own). */
-export const legacyView = (connectionId: string): string => `app-${connectionId}`
 
 /** Why a hold ends: given back, or `replaced` (the same view took the browser over again: a fresh channel, and nothing to tell). */
 type HoldEndReason = WatchedBrowserHoldEnd | 'given-back' | 'replaced'
@@ -427,8 +415,6 @@ export class WatchedBrowser {
   private readonly now: () => number
   private readonly holdLeaseMs: number
   private readonly leaseTimer: (fn: () => void, ms: number) => { clear(): void }
-  /** The browser is open in a real window for the view that holds it ("Open in a window"): the window's last known change. */
-  private windowed?: { serial: number }
   /** The page's size in the open session, as last set (a session opens at the default). */
   private pageSet: WatchedBrowserPageSize = { ...WATCHED_BROWSER_PAGE.default }
   /** A resize is under way: the next waits for it, and goes at the size wanted then. */
@@ -487,8 +473,7 @@ export class WatchedBrowser {
       ...(open && this.loading ? { loading: true } : {}),
       ...(open && this.problem ? { problem: { ...this.problem } } : {}),
       ...(open && this.stalled ? { stalled: this.stalled } : {}),
-      ...(!open && this.stopped() ? { stopped: true as const } : {}),
-      ...(open && this.windowed ? { windowed: true as const } : {})
+      ...(!open && this.stopped() ? { stopped: true as const } : {})
     }
   }
 
@@ -505,8 +490,6 @@ export class WatchedBrowser {
   async watch(watchId: string, input: { width: number; fps: number; connectionId: string; viewId?: string; page?: WatchedBrowserPageSize } & WatchedBrowserWatcher): Promise<WatchedBrowserView> {
     const key = `${input.connectionId}\u0000${watchId}`
     let viewer = this.viewers.get(key)
-    // An older app's window keeps its hold alive by watching (it has no heartbeat).
-    if (this.hold?.legacy && this.hold.viewId === legacyView(input.connectionId)) this.beat(this.hold)
     if (!viewer) {
       for (const other of [...this.viewers.values()]) if (other.connectionId === input.connectionId) this.dropViewer(other.key)
       if (this.viewers.size >= MAX_BROWSER_VIEWERS) throw new BrowserAutomationError({ code: 'timeout', message: this.options.text.tooManyViews })
@@ -728,17 +711,6 @@ export class WatchedBrowser {
     return hold
   }
 
-  /** An older app's Take over (`owner`) or Give back (`bot`): a hold of that window's connection. */
-  async control(control: 'owner' | 'bot', connectionId = 'local'): Promise<WatchedBrowserView> {
-    const viewId = legacyView(connectionId)
-    if (control === 'owner') await this.takeHold(viewId, connectionId, { force: true, keep: true, platform: process.platform === 'darwin' ? 'mac' : 'other', legacy: true })
-    else await this.inTurn(async () => {
-      if (this.hold) await this.endHold(this.hold, 'given-back')
-      else if (this.record()?.lifecycle === 'human-controlled') await this.options.call((context) => this.sessions().control(context, this.requireLive(), 'agent'))
-    })
-    return this.viewAfterChange()
-  }
-
   /**
    * Resolves true once no view holds the browser and the agent has it again (at once when none holds it), false after
    * `ms` or when `signal` ends: what an agent's action waits for while the person uses the browser.
@@ -782,57 +754,12 @@ export class WatchedBrowser {
     })
   }
 
-  /** An older app's click, scroll, typing or navigation, while its window holds the browser (`control`). */
-  async input(input: PageInput, connectionId = 'local'): Promise<WatchedBrowserView> {
-    this.requireLive()
-    const hold = this.hold
-    if (!hold?.legacy || hold.viewId !== legacyView(connectionId)) throw new BrowserAutomationError({ code: 'human_controlled', message: 'Take control of the browser first' })
-    this.beat(hold)
-    hold.legacy.count += 1
-    const ack = await hold.channel.submit(hold.legacy.count, { seq: hold.legacy.count, input })
-    if (ack.status === 'refused') {
-      // A page that failed keeps its class and Chromium's code, as the worker said it.
-      const problem = ack.reason === 'failed' && (input.kind === 'navigate' || input.kind === 'back' || input.kind === 'forward' || input.kind === 'reload') ? this.agentProblem : undefined
-      if (problem) throw new BrowserAutomationError({ code: BROWSER_PROBLEM_CODES[problem.kind], message: browserProblemMessage(problem), details: { problem } })
-      throw new BrowserAutomationError({ code: ack.reason === 'tab-closed' ? 'stale_ref' : ack.reason === 'page-changed' ? 'stale_observation' : 'not_actionable', message: ack.text ?? 'The input did not reach the page' })
-    }
-    return this.viewAfterChange()
-  }
-
   /** After the person changed something: a watching view gets the new picture pushed; an older one takes a fresh frame. */
   viewAfterChange(viewId?: string, connectionId?: string): Promise<WatchedBrowserView> {
     const asked = { ...(viewId ? { viewId } : {}), ...(connectionId ? { connectionId } : {}) }
     if (this.viewers.size) return this.view({ last: true, ...asked })
     this.frameAt = undefined
     return this.view({ frame: true, ...asked })
-  }
-
-  /**
-   * Opens the browser for the person, under their control (to sign in to a site, say): it is the
-   * view's hold (`viewId`; an older app's window when `legacy`), bound to its connection. An open
-   * browser is handed to the person as it is, on `url` when one is given; one another view holds is
-   * refused ("Held in another window": only Take over takes it from there). `ensure` opens a closed
-   * one blank, in the same call, and it is the person's before it loads anything, so `url` loads as
-   * their page.
-   */
-  async open(viewId: string, connectionId: string, options: { platform: 'mac' | 'other'; legacy?: boolean; url?: string }, ensure: (context: BrowserToolContext) => Promise<string>): Promise<OwnerHold> {
-    return this.inTurn(async () => {
-      if (this.hold && this.hold.viewId !== viewId) throw heldElsewhere()
-      // The person takes the tab they see (with none followed, the one the last picture showed).
-      if (!this.hold && !this.follow && this.pictureTab) this.followTab(this.pictureTab)
-      await this.options.call(async (context) => {
-        const sessionId = await ensure(context)
-        if (this.record()?.lifecycle !== 'human-controlled') await this.sessions().control(context, sessionId, 'human', { ...(this.follow ? { tabId: this.follow } : {}), chooser: true })
-      })
-      const held = await this.holdFor(viewId, connectionId, { keep: true, platform: options.platform, ...(options.legacy ? { legacy: true } : {}) })
-      // The page loads as the person's input: in the next turn, so it never lands beside an agent's call.
-      if (options.url) {
-        const sessionId = this.requireLive()
-        const url = options.url
-        await this.options.input((context) => this.sessions().humanInput(context, { sessionId, input: { kind: 'navigate', url }, ...(held.tabId ? { tabId: held.tabId } : {}) }), held.tabId)
-      }
-      return held
-    })
   }
 
   /** Who holds the browser, as the view `viewId` sees it. */
@@ -853,7 +780,7 @@ export class WatchedBrowser {
   }
 
   /** `take`: the browser becomes the view's (see `holdRequest`). */
-  private takeHold(viewId: string, connectionId: string, options: { force?: boolean; keep?: boolean; platform: 'mac' | 'other'; legacy?: boolean }): Promise<OwnerHold> {
+  private takeHold(viewId: string, connectionId: string, options: { force?: boolean; keep?: boolean; platform: 'mac' | 'other' }): Promise<OwnerHold> {
     return this.inTurn(async () => {
       const sessionId = this.requireLive()
       const current = this.hold
@@ -876,7 +803,7 @@ export class WatchedBrowser {
    * The view's hold of a browser the person has (in turn): its own, kept (`keep`, on the same
    * connection), or a fresh one, which ends the hold before it, this view's own or another's.
    */
-  private async holdFor(viewId: string, connectionId: string, options: { keep?: boolean; platform: 'mac' | 'other'; legacy?: boolean; tabId?: string }): Promise<OwnerHold> {
+  private async holdFor(viewId: string, connectionId: string, options: { keep?: boolean; platform: 'mac' | 'other'; tabId?: string }): Promise<OwnerHold> {
     const current = this.hold
     if (current?.viewId === viewId && current.connectionId === connectionId && options.keep) {
       this.beat(current)
@@ -895,7 +822,6 @@ export class WatchedBrowser {
       platform: options.platform,
       beatAt: this.now(),
       staleThrough: 0,
-      ...(options.legacy ? { legacy: { count: 0 } } : {}),
       channel: undefined as unknown as InputSequencer<WatchedBrowserSent>
     }
     hold.channel = new InputSequencer<WatchedBrowserSent>({ apply: (sent) => this.applyInput(hold, sent) })
@@ -955,8 +881,6 @@ export class WatchedBrowser {
     hold.lease = undefined
     dropFiles(hold)
     await hold.channel.close('not-held', end === 'taken' ? 'Held in another window' : end === 'replaced' ? 'You took the browser over again' : 'You gave the browser back')
-    // The window lasts as long as its hold: it closes first, while the person still holds the browser.
-    if (this.windowed) await this.shutWindow()
     const sessionId = this.liveSession()
     if (sessionId) {
       if (options.keepControl) {
@@ -992,7 +916,6 @@ export class WatchedBrowser {
 
   /** A hold ends with its browser (closed, its user gone): nothing to give back. */
   private dropHold(): void {
-    this.windowed = undefined
     const hold = this.hold
     if (!hold) return
     this.hold = undefined
@@ -1017,13 +940,10 @@ export class WatchedBrowser {
 
   /**
    * Where a picture the person acted on was taken, when this host can say: one of the pictures it
-   * remembers, of the tab the view took, with its document and scroll. An older app names no picture:
-   * its input is placed on the latest picture of that tab (the one it asked for last).
+   * remembers, of the tab the view took, with its document and scroll.
    */
   private place(hold: OwnerHold, picture: number | undefined): BrowserPictureSpot | undefined {
-    const record = picture !== undefined
-      ? this.pictures.find((entry) => entry.id === picture)
-      : hold.legacy ? [...this.pictures].reverse().find((entry) => entry.tabId === hold.tabId) : undefined
+    const record = picture !== undefined ? this.pictures.find((entry) => entry.id === picture) : undefined
     return record?.spot && record.tabId === hold.tabId ? record.spot : undefined
   }
 
@@ -1039,7 +959,6 @@ export class WatchedBrowser {
    */
   private async applyInput(hold: OwnerHold, sent: WatchedBrowserSent): Promise<Omit<WatchedBrowserAck, 'seq'>> {
     if ('skip' in sent) return refused('skipped', 'Skipped')
-    if (this.windowed) return refused('failed', 'The browser is open in a window: use it there.')
     const sessionId = this.liveSession()
     if (!sessionId || this.hold !== hold) return refused('not-held', 'You gave the browser back')
     const tabId = hold.tabId
@@ -1053,12 +972,7 @@ export class WatchedBrowser {
       if (!paths) return refused('failed', 'Choose the file again')
       input = { kind: 'files', paths }
     } else input = inputForPage(sent.input, hold.platform)
-    let spot = this.place(hold, sent.picture)
-    // An older app names no picture: with none of the tab known yet, the page as it is now is its picture.
-    if (!spot && hold.legacy && located(input)) {
-      await this.takeFrame().catch(() => undefined)
-      spot = this.place(hold, sent.picture)
-    }
+    const spot = this.place(hold, sent.picture)
     if (located(input)) {
       // A button let go of goes without a place: the worker lets it go where the pointer is.
       if (!spot && !(input.kind === 'pointer' && input.type === 'up')) {
@@ -1101,7 +1015,7 @@ export class WatchedBrowser {
   }
 
   /**
-   * The person holds the browser: a view's hold (`holdRequest`, `open`, or an older app's `control`), the one rule
+   * The person holds the browser: a view's hold (`holdRequest`), the one rule
    * for who controls it. The session is the person's (human-controlled) exactly while a hold lasts; in the moment
    * between the two, inside Take over, the worker itself refuses the agent's actions.
    */
@@ -1285,7 +1199,6 @@ export class WatchedBrowser {
   private tabsUsable(): string {
     if (!this.options.tabs) throw new BrowserAutomationError({ code: 'unsupported', message: 'This browser does not list its tabs.' })
     const sessionId = this.requireLive()
-    if (this.windowed) throw new BrowserAutomationError({ code: 'not_actionable', message: 'The browser is open in a window: use its tabs there.' })
     return sessionId
   }
 
@@ -1313,32 +1226,6 @@ export class WatchedBrowser {
         hold.tabId = tabId
       }
       this.followTab(tabId)
-    })
-  }
-
-  /**
-   * The person opens a new tab: theirs, as a browser's new tab is. This view takes the browser over (or keeps its
-   * hold; another view's is refused as `held_elsewhere`), and the tab opens blank in front, unmarked as theirs from its
-   * first script, with their input and file picker going to it; `url` loads there as their input. A closed browser
-   * opens on its first tab instead (`open`).
-   */
-  async openTab(viewId: string, connectionId: string, options: { platform: 'mac' | 'other'; url?: string }, ensure: (context: BrowserToolContext) => Promise<string>): Promise<OwnerHold> {
-    if (!this.liveSession()) return this.open(viewId, connectionId, options, ensure)
-    this.tabsUsable()
-    const current = this.hold
-    const hold = current && current.viewId === viewId && current.connectionId === connectionId ? current : await this.takeHold(viewId, connectionId, { platform: options.platform })
-    return this.inTurn(async () => {
-      if (this.hold !== hold) throw holdEnded()
-      const sessionId = this.tabsUsable()
-      const tab = await this.options.input((context) => this.sessions().personTab(context, { sessionId }))
-      hold.tabId = tab.id
-      this.followTab(tab.id)
-      await this.refreshTabs()
-      if (options.url) {
-        const url = options.url
-        await this.options.input((context) => this.sessions().humanInput(context, { sessionId, input: { kind: 'navigate', url }, tabId: tab.id }), tab.id)
-      }
-      return hold
     })
   }
 
@@ -1381,7 +1268,6 @@ export class WatchedBrowser {
 
   /** The session is closing: a hold ends with it, and the views follow no tab. */
   closed(): void {
-    this.windowed = undefined
     this.dropHold()
     this.pageSet = { ...WATCHED_BROWSER_PAGE.default }
     this.follow = undefined
@@ -1428,91 +1314,6 @@ export class WatchedBrowser {
     this.cursor = frame.cursor
   }
 
-  // -- a real window ("Open in a window")
-
-  /**
-   * The browser opens as a real window on the screen of the app that asked, for the view that holds it (`holdId`, on
-   * this connection). The same hold, with its heartbeat, lasts as long as the window: the agent stays refused, and is
-   * told its owner uses the browser. Nothing is pictured meanwhile. The window ending by itself (its own close, or its
-   * browser stopping) gives the browser back to the agent; a browser that stopped is told (`windowStopped`).
-   */
-  async openWindow(viewId: string, holdId: string, connectionId: string, display: BrowserWindowDisplay | undefined): Promise<WatchedBrowserView> {
-    await this.inTurn(async () => {
-      const hold = this.hold
-      if (!hold || !this.claim(hold, viewId, holdId, connectionId)) throw holdEnded()
-      this.beat(hold)
-      if (this.windowed) return
-      const sessionId = this.requireLive()
-      const state = await this.options.call((context) => this.sessions().window(context, { sessionId, op: 'open', ...(display ? { display } : {}) }))
-      const run = { serial: state.serial }
-      this.windowed = run
-      this.stopCapture()
-      void this.followWindow(sessionId, run)
-    })
-    return this.view({ viewId, connectionId })
-  }
-
-  /** Close window: the window closes (its cookies read while it still has them) and the browser goes back to the agent. */
-  async closeWindow(viewId: string, holdId: string, connectionId: string): Promise<WatchedBrowserView> {
-    await this.inTurn(async () => {
-      const hold = this.hold
-      if (!hold || !this.claim(hold, viewId, holdId, connectionId)) throw holdEnded()
-      await this.endHold(hold, 'given-back')
-    })
-    return this.viewAfterChange(viewId, connectionId)
-  }
-
-  /** Waits for the window to end by itself, then gives the browser back as Give back would. */
-  private async followWindow(sessionId: string, run: { serial: number }): Promise<void> {
-    let failures = 0
-    while (this.windowed === run) {
-      let state: BrowserWindowState
-      try {
-        state = await this.options.call((context) => this.sessions().windowWait(context, { sessionId, after: run.serial, waitMs: WINDOW_WAIT_MS }))
-        failures = 0
-      } catch (error) {
-        if (this.windowed !== run) return
-        // The browser itself is gone (closed, or stopped and not back): the hold went or goes with it.
-        if (!this.liveSession() || (failures += 1) >= 3) {
-          console.warn(`a ${this.options.log.name} window is no longer followed`, { ...this.options.log.fields, error: error instanceof Error ? error.message : String(error) })
-          this.windowed = undefined
-          return
-        }
-        await new Promise((resolve) => setTimeout(resolve, 1_000))
-        continue
-      }
-      if (this.windowed !== run) return
-      run.serial = state.serial
-      if (state.open) continue
-      this.windowed = undefined
-      if (state.ended === 'crashed') this.options.windowStopped?.()
-      await this.inTurn(async () => {
-        const hold = this.hold
-        if (hold) await this.endHold(hold, 'given-back')
-      }).catch((error) => console.warn(`a ${this.options.log.name} could not be given back after its window closed`, { ...this.options.log.fields, error: error instanceof Error ? error.message : String(error) }))
-      return
-    }
-  }
-
-  /** The window closes for the person (Close window, Give back, a hold taken elsewhere or run out). */
-  private async shutWindow(): Promise<void> {
-    const sessionId = this.liveSession()
-    this.windowed = undefined
-    if (!sessionId) return
-    await this.options.call((context) => this.sessions().window(context, { sessionId, op: 'close' })).catch((error) => {
-      console.warn(`a ${this.options.log.name} window could not be closed`, { ...this.options.log.fields, error: error instanceof Error ? error.message : String(error) })
-    })
-  }
-
-  /** The capture stops (the browser is in a window). */
-  private stopCapture(): void {
-    const capture = this.capture
-    if (!capture) return
-    this.capture = undefined
-    this.stopWorkerWatch(capture.key)
-    capture.wake?.()
-  }
-
   // -- watching views
 
   /** A capture starts if views wait for one, at the size and rate they ask for now. */
@@ -1528,8 +1329,7 @@ export class WatchedBrowser {
    * delivering, Chromium is asked for nothing.
    */
   private runCapture(): void {
-    // A browser in a window is seen there: nothing is pictured meanwhile.
-    if (this.capture || this.windowed || !this.viewers.size || !this.liveSession()) return
+    if (this.capture || !this.viewers.size || !this.liveSession()) return
     const capture: Capture = { key: `view_${randomUUID()}`, afterFrame: 0, afterState: 0 }
     this.capture = capture
     void (async () => {
@@ -1835,12 +1635,12 @@ export class WatchedBrowser {
 
   // -- the session's record
 
-  /** The session's record in the profile's browser inventory, reached through its keeper. */
+  /** The session's record in the profile's browser inventory. */
   record(): BrowserSessionRecord | undefined {
     const sessionId = this.options.sessionId()
     if (!sessionId) return undefined
     try {
-      return this.options.browser()?.sessions.trustedSessionScope({ profileId: this.options.profileId, threadId: this.options.threadId, sessionId, keeper: this.options.keeper }).record
+      return this.options.browser()?.sessions.trustedSessionScope({ profileId: this.options.profileId, threadId: this.options.threadId, sessionId }).record
     } catch {
       return undefined
     }

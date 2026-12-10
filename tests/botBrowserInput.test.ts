@@ -1,5 +1,6 @@
 /**
- * A person's input in a bot's browser, on real managed Chromium (needs the managed Chrome; skipped
+ * A person's input in a browser without a window, as a thread's view (`ThreadBrowsers`) sends it, and a bot's run that
+ * falls back to one (`BotTabs`), on real managed Chromium (needs the managed Chrome; skipped
  * without it): each input of a hold is applied once, in order, and answered. Text typed before Enter is
  * in the field when the form submits, however the batches arrive; wheel turns add up; pointer events
  * make drags, double and right clicks and text selection; shortcuts carry their modifiers and editing
@@ -11,7 +12,7 @@
  * inner scroll has changed what was there is refused; a positioned input with no picture never reaches
  * the page; keys held when a dialog opened go up once it is answered; a page that stops answering
  * while the person types holds back their typing, then the channel recovers by itself with nothing
- * applied twice. Taking the browser over while the bot acts tells the bot whether its action took
+ * applied twice. Taking the browser over while a bot acts tells the bot whether its action took
  * effect.
  */
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -23,13 +24,15 @@ import { MmsBrowserService } from '../src/mms/browser/MmsBrowserService'
 import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
 import { createAllowHttpPolicy } from '../src/mms/browser/defaultPorts'
 import { ExecutionPolicyService } from '../src/mms/execution/ExecutionPolicyService'
-import { BOT_BROWSER_KEEPER, BotBrowsers } from '../src/mms/bots/browser/BotBrowsers'
+import { BotTabs } from '../src/mms/bots/browser/BotTabs'
 import { dispatchBrowserTool } from '../src/mms/orchestrator/browser/dispatch'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../src/shared/browser/automation'
 import { BROWSER_MODIFIERS, type BrowserObservation } from '../src/shared/browser/types'
-import type { BotBrowserAck, BotBrowserFrameEvent, BotBrowserInput, BotBrowserSent } from '../src/shared/bots/personal/browser'
+import type { BotBrowserAck, BotBrowserInput, BotBrowserSent } from '../src/shared/bots/personal/browser'
+import type { ThreadBrowserFrameEvent } from '../src/shared/browser/threadView'
 import { BrowserInputChannel, type ChannelHealth } from '../src/renderer/stores/browserInputChannel'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
+import { threadView } from './fixtures/browser/threadView'
 
 const chrome = await ensureManagedChrome()
 const profileId = '33333333-3333-4333-8333-333333333333'
@@ -50,34 +53,33 @@ async function fixture() {
   const broker = new BrowserBroker({ profileRoot: root, browserRoot: MANAGED_BROWSER_ROOT, artifactRoot: workerArtifactRoot, policy: createAllowHttpPolicy(), transport: 'in-process' })
   await broker.start()
   const artifacts = new BrowserArtifactService({ profileId, profileRoot: root, workerArtifactRoot })
-  const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts, installationBrowserRoot: MANAGED_BROWSER_ROOT, threadExists: () => true, createManagedBackend: () => broker })
-  const bots = new BotBrowsers({ profileId, browser: () => browser, homeThread: () => 'home-input', setTimer: () => ({ clear: () => undefined }), computerName: 'Test computer' })
+  const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts, installationBrowserRoot: MANAGED_BROWSER_ROOT, threadExists: () => true, createManagedBackend: () => broker, views: { computerName: 'Test computer' } })
   const site = await startFixtureSite()
   cleanups.push(async () => {
-    await bots.removeBot(BOT, true)
     await browser.dispose()
     await broker.close()
     await site.close()
     await rm(root, { force: true, recursive: true })
   })
   const policy = new ExecutionPolicyService().snapshot(profileId, { allowedTools: [...BROWSER_AUTOMATION_TOOLS], allowedCapabilities: ['browser.session', 'browser.observe'], allowedEffects: ['read', 'external'], maxToolCalls: 1_000, maxElapsedMs: 600_000 })
-  const home: BrowserToolContext = { execution: { profileId, threadId: 'home-input', turnId: 'reader', actor: { kind: 'main' }, source: 'schedule', policySnapshotId: policy.id, cancellationId: 'reader' }, policy, target: { backend: 'managed-chromium' }, keeper: BOT_BROWSER_KEEPER }
+  const views = threadView(browser, { profileId, threadId: 'home-input', policy })
+  const home: BrowserToolContext = { execution: { profileId, threadId: 'home-input', turnId: 'reader', actor: { kind: 'main' }, source: 'schedule', policySnapshotId: policy.id, cancellationId: 'reader' }, policy, target: { backend: 'managed-chromium' } }
   /** What the page wrote down (it notes every input that reached it), and its title (it carries the scroll). */
   const page = async (): Promise<{ text: string; title: string }> => {
-    const sessionId = browser.sessions.listThreadSessions({ profileId, threadId: 'home-input', keeper: BOT_BROWSER_KEEPER })[0]!.id
+    const sessionId = views.sessionId()
     const seen = await browser.tools.invoke('browser_observe', { sessionId }, home)
     if (!seen.ok) throw new Error(seen.error.message)
     const observation = seen.value.observation as BrowserObservation
     return { text: observation.elements.map((element) => `${element.name ?? ''} ${element.text ?? ''}`).join(' '), title: observation.title }
   }
-  const events: BotBrowserFrameEvent[] = []
+  const events: ThreadBrowserFrameEvent[] = []
   let seq = 0
   let holdId = ''
   /** The owner's view: it holds the browser on the lab page, and watches it (pictures with their numbers). */
   const lab = async (path = 'input-lab.html') => {
-    const { hold } = await bots.open(BOT, `${site.origin}/${path}`, { viewId: VIEW, platform: PLATFORM })
+    const { hold } = await views.open(`${site.origin}/${path}`, { viewId: VIEW, platform: PLATFORM })
     holdId = hold!.id
-    await bots.watch(BOT, 'w1', { width: 960, fps: 30, connectionId: 'c1', viewId: VIEW, emit: async (event) => { events.push(event) } })
+    await views.watch('w1', { width: 960, fps: 30, connectionId: 'c1', viewId: VIEW, emit: async (event) => { events.push(event) } })
     await expect.poll(() => events.filter((event) => event.frame).length, { timeout: 10_000 }).toBeGreaterThan(0)
     return hold!
   }
@@ -89,7 +91,7 @@ async function fixture() {
   /** Numbers inputs in order, without sending them, made on `picture` (the latest by default). */
   const number = (inputs: BotBrowserInput[], picture = shown()): BotBrowserSent[] => inputs.map((input) => ({ seq: ++seq, input, ...(picture !== undefined ? { picture } : {}) }))
   /** Sends numbered inputs as one batch. */
-  const raw = async (sent: BotBrowserSent[]): Promise<BotBrowserAck[]> => (await bots.send(BOT, VIEW, holdId, sent)).acks
+  const raw = async (sent: BotBrowserSent[]): Promise<BotBrowserAck[]> => (await views.send(VIEW, holdId, sent)).acks
   const send = (inputs: BotBrowserInput[], picture?: number) => raw(number(inputs, picture))
   /** The latest picture's number, once one newer than `after` has come. */
   const picture = async (after = 0): Promise<number> => {
@@ -98,7 +100,7 @@ async function fixture() {
   }
   /** Waits until the page has written `line` down. */
   const noted = (line: string, timeout = 5_000) => expect.poll(async () => { const seen = await page(); return `${seen.text} ${seen.title}` }, { timeout }).toContain(line)
-  return { bots, browser, page, lab, number, raw, send, picture, noted, events, origin: site.origin, hold: () => holdId, policy }
+  return { views, browser, page, lab, number, raw, send, picture, noted, events, origin: site.origin, hold: () => holdId, policy }
 }
 
 const press = (x: number, y: number, button: 'left' | 'right' = 'left', clicks = 1): BotBrowserInput[] => [
@@ -232,7 +234,7 @@ describe.skipIf(!chrome.ok)('a person\'s input in a bot\'s browser', () => {
   }, 90_000)
 
   it('answers the page\'s alert and prompt in the view, and a file the person chose reaches its file picker', async () => {
-    const { bots, lab, send, noted, events, hold } = await fixture()
+    const { views, lab, send, noted, events, hold } = await fixture()
     await lab()
     // The click that opens the alert is done once the alert is open; the view is told, and its answer goes next.
     expect(applied(await send(press(90, 256)))).toBe(true)
@@ -253,8 +255,8 @@ describe.skipIf(!chrome.ok)('a person\'s input in a bot\'s browser', () => {
     expect(applied(await send(press(190, 316)))).toBe(true)
     await expect.poll(() => events.some((event) => event.chooser && !event.chooser.multiple && event.chooser.site === '127.0.0.1'), { timeout: 5_000 }).toBe(true)
     // Paths never come on the channel; one file only for this picker.
-    await expect(bots.chooseFiles(BOT, VIEW, hold(), [chosen, chosen])).rejects.toMatchObject({ message: 'The page takes one file here.' })
-    const { token } = await bots.chooseFiles(BOT, VIEW, hold(), [chosen])
+    await expect(views.chooseFiles(VIEW, hold(), [chosen, chosen])).rejects.toMatchObject({ message: 'The page takes one file here.' })
+    const { token } = await views.chooseFiles(VIEW, hold(), [chosen])
     expect(applied(await send([{ kind: 'files', token }]))).toBe(true)
     await noted('file:note.txt:12')
     // The token was used once: it gives nothing again.
@@ -322,7 +324,7 @@ describe.skipIf(!chrome.ok)('a person\'s input in a bot\'s browser', () => {
   }, 90_000)
 
   it('a dialog that opens while a press is being checked lets its answer go first: the press is refused at once, not stuck', async () => {
-    const { lab, send, noted, events, bots, hold } = await fixture()
+    const { lab, send, noted, events, views, hold } = await fixture()
     await lab('changing.html')
     // The page will be busy a moment, then open an alert, while the press after this key is checked.
     expect(applied(await send(key('d', 'KeyD', 68)))).toBe(true)
@@ -332,7 +334,7 @@ describe.skipIf(!chrome.ok)('a person\'s input in a bot\'s browser', () => {
     expect(Date.now() - startedAt).toBeLessThan(4_000)
     await expect.poll(() => events.some((event) => event.dialog?.message === 'later'), { timeout: 5_000 }).toBe(true)
     // Its answer goes next, and the page carries on.
-    expect((await bots.send(BOT, VIEW, hold(), [{ seq: 100, input: { kind: 'dialog', accept: true } }])).acks[0]).toMatchObject({ status: 'refused', reason: 'gap' })
+    expect((await views.send(VIEW, hold(), [{ seq: 100, input: { kind: 'dialog', accept: true } }])).acks[0]).toMatchObject({ status: 'refused', reason: 'gap' })
     expect(applied(await send([{ kind: 'dialog', accept: true }]))).toBe(true)
     await noted('alert:answered')
   }, 60_000)
@@ -354,8 +356,8 @@ describe.skipIf(!chrome.ok)('a person\'s input in a bot\'s browser', () => {
     expect(acks[1]).toMatchObject({ status: 'refused', reason: 'page-changed', text: 'Page changed · click again' })
     // At the worker: one that comes without the spot of its picture is refused too.
     const policy = new ExecutionPolicyService().snapshot(profileId, { allowedTools: [...BROWSER_AUTOMATION_TOOLS], allowedCapabilities: ['browser.session', 'browser.observe', 'browser.action'], allowedEffects: ['read', 'external'], maxToolCalls: 1_000, maxElapsedMs: 600_000 })
-    const owner: BrowserToolContext = { execution: { profileId, threadId: 'home-input', turnId: 'owner', actor: { kind: 'main' }, source: 'gui', policySnapshotId: policy.id, cancellationId: 'owner' }, policy, target: { backend: 'managed-chromium' }, keeper: BOT_BROWSER_KEEPER }
-    const sessionId = browser.sessions.listThreadSessions({ profileId, threadId: 'home-input', keeper: BOT_BROWSER_KEEPER })[0]!.id
+    const owner: BrowserToolContext = { execution: { profileId, threadId: 'home-input', turnId: 'owner', actor: { kind: 'main' }, source: 'gui', policySnapshotId: policy.id, cancellationId: 'owner' }, policy, target: { backend: 'managed-chromium' } }
+    const sessionId = browser.sessions.listThreadSessions({ profileId, threadId: 'home-input' })[0]!.id
     const listed = await browser.sessions.tabs(owner, sessionId, { operation: 'list' }) as { tabs?: Array<{ id: string }> }
     const results = await browser.sessions.humanInputs(owner, { sessionId, tabId: listed.tabs![0]!.id, inputs: [{ input: { kind: 'click', x: 190, y: 420 } }, { input: { kind: 'pointer', type: 'down', x: 190, y: 420, button: 'left', buttons: 1, clicks: 1 } }] })
     expect(results).toEqual([{ applied: false, code: 'page_changed', message: 'No picture places this input' }, { applied: false, code: 'page_changed', message: 'No picture places this input' }])
@@ -364,24 +366,24 @@ describe.skipIf(!chrome.ok)('a person\'s input in a bot\'s browser', () => {
   }, 60_000)
 
   it('a key held when the page opened a dialog goes up once the dialog is answered, even after another window took over', async () => {
-    const { bots, lab, send, noted, events } = await fixture()
+    const { views, lab, send, noted, events } = await fixture()
     await lab()
     expect(applied(await send([{ kind: 'keys', type: 'down', key: 'Shift', code: 'ShiftLeft', keyCode: 16, modifiers: BROWSER_MODIFIERS.shift }]))).toBe(true)
     expect(applied(await send(press(90, 256)))).toBe(true)
     await expect.poll(() => events.some((event) => event.dialog?.type === 'alert'), { timeout: 5_000 }).toBe(true)
     // Another window takes over while the page waits for its dialog: the Shift the first left down cannot go up yet.
-    const taken = await bots.hold(BOT, 'view-two', { op: 'take', force: true, platform: PLATFORM }, 'c2')
+    const taken = await views.hold('view-two', { op: 'take', force: true, platform: PLATFORM }, 'c2')
     // The dialog is answered there: the Shift goes up then, not never.
-    expect((await bots.send(BOT, 'view-two', taken.hold!.id, [{ seq: 1, input: { kind: 'dialog', accept: true } }], 'c2')).acks[0]).toMatchObject({ status: 'applied' })
+    expect((await views.send('view-two', taken.hold!.id, [{ seq: 1, input: { kind: 'dialog', accept: true } }], 'c2')).acks[0]).toMatchObject({ status: 'applied' })
     await noted('alert:answered')
     await noted('keyup:Shift')
   }, 60_000)
 
   it('a page that stops answering while the person types: typing is held back, then the channel recovers by itself, nothing applied twice', async () => {
-    const { bots, lab, page, events, hold } = await fixture()
+    const { views, lab, page, events, hold } = await fixture()
     await lab('freezing.html?ms=4000')
     const healths: ChannelHealth[] = []
-    const channel = new BrowserInputChannel({ send: (inputs) => bots.send(BOT, VIEW, hold(), inputs), health: (health) => healths.push(health) })
+    const channel = new BrowserInputChannel({ send: (inputs) => views.send(VIEW, hold(), inputs), health: (health) => healths.push(health) })
     const shown = () => Math.max(0, ...events.map((event) => event.frame?.id ?? 0)) || undefined
     const click = (x: number, y: number) => { for (const input of press(x, y)) channel.push(input, shown()) }
     click(240, 60)
@@ -413,7 +415,7 @@ describe.skipIf(!chrome.ok)('a person\'s input in a bot\'s browser', () => {
   }, 90_000)
 
   it('Give back lets go of a key and a button the person left down', async () => {
-    const { bots, lab, send, noted, page } = await fixture()
+    const { views, lab, send, noted, page } = await fixture()
     const hold = await lab()
     expect(applied(await send([
       { kind: 'keys', type: 'down', key: 'Shift', code: 'ShiftLeft', keyCode: 16, modifiers: BROWSER_MODIFIERS.shift },
@@ -421,13 +423,15 @@ describe.skipIf(!chrome.ok)('a person\'s input in a bot\'s browser', () => {
       { kind: 'pointer', type: 'down', x: 190, y: 715, button: 'left', buttons: 1, clicks: 1 }
     ]))).toBe(true)
     expect((await page()).text).not.toContain('keyup:Shift')
-    await bots.hold(BOT, VIEW, { op: 'release', holdId: hold.id })
+    await views.hold(VIEW, { op: 'release', holdId: hold.id })
     await noted('keyup:Shift')
     await noted('mouseup:far')
   }, 60_000)
 
   it('taking over while the bot acts tells the bot whether its action took effect', async () => {
-    const { bots, origin } = await fixture()
+    const { browser, origin } = await fixture()
+    // With no Mousse window on screen, the bot's run works in a browser without a window on its home thread.
+    const bots = new BotTabs({ profileId, browser: () => browser, homeThread: () => 'home-input' })
     const controller = new AbortController()
     const prepared = bots.turn({ botId: BOT, activationId: 'act-1', lane: 'run', homeThreadId: 'home-input', runId: 'run-1', signal: controller.signal })!
     const call = (name: string, args: Record<string, unknown>) => dispatchBrowserTool({ port: prepared.runtime, binding: prepared.binding, name, args })
@@ -443,7 +447,7 @@ describe.skipIf(!chrome.ok)('a person\'s input in a bot\'s browser', () => {
     expect(told.isError).toBe(true)
     const result = JSON.parse(told.text) as { action: { outcome: string; code: string; takeover: string; message: string } }
     expect(result.action).toMatchObject({ outcome: 'blocked', code: 'human_controlled', takeover: 'not-applied' })
-    expect(result.action.message).toMatch(/^Your owner took over the browser before this action ran: it was not applied/)
+    expect(result.action.message).toMatch(/^The user took over the browser before this action ran: it was not applied/)
     controller.abort()
   }, 60_000)
 })

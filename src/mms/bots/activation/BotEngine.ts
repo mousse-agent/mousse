@@ -632,7 +632,7 @@ export interface BotEngineHost {
    */
   mcp?: BotMcpHost
   /**
-   * The bot's own browser (`BotBrowsers`): a turn whose grant holds "use the browser" gets its
+   * The bot's own browser (`BotTabs`): a turn whose grant holds "use the browser" gets its
    * browser tools on it, and an ended activation's tabs close. Absent: no bot gets the browser.
    */
   browser?: BotBrowserHost

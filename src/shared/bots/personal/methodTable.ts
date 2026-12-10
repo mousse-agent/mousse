@@ -5,9 +5,7 @@ import type { BotDeviceLocalMethod } from './deviceAccess'
 import {
   BOTS_BROWSER_HOLD_CAPABILITY,
   BOTS_BROWSER_STREAM_CAPABILITY,
-  BOTS_BROWSER_WINDOW_CAPABILITY,
   type BOT_BROWSER_FILES_METHOD,
-  type BOT_BROWSER_WINDOW_METHOD,
   type BotsBrowserMethod
 } from './browser'
 import { BOT_LARGE_FILE_VERSION, BOT_LARGE_SEND_VERSION } from './remoteFiles'
@@ -324,8 +322,7 @@ export const BOT_METHODS = {
   'bots.browser.send': { level: 'full', local: browser(['botId', 'viewId', 'holdId', 'inputs'], BOTS_BROWSER_HOLD_CAPABILITY), remote: acts(['botId', 'viewId', 'holdId', 'inputs']) },
   // The owner's tabs: show, open and close them, as their view's hold for a new one.
   'bots.browser.tab': { level: 'full', local: browser(['botId', 'viewId', 'request'], BOTS_BROWSER_HOLD_CAPABILITY), remote: acts(['botId', 'viewId', 'request']) },
-  // The app's main process's alone: the renderer's request bridge does not offer them.
-  'bots.browser.window': { level: 'local', local: browser(['botId', 'viewId', 'holdId', 'op', 'display'], BOTS_BROWSER_WINDOW_CAPABILITY) },
+  // The app's main process's alone: the renderer's request bridge does not offer it.
   'bots.browser.files': { level: 'local', local: browser(['botId', 'viewId', 'holdId', 'paths'], BOTS_BROWSER_HOLD_CAPABILITY) }
 } as const satisfies Record<string, BotMethodRow>
 
@@ -341,7 +338,7 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
 const LISTS_MATCH: [
   Same<LocalBotMethod<'chat'>, BotsPersonalV2Method>,
   Same<LocalBotMethod<'devices'>, BotDeviceLocalMethod>,
-  Same<LocalBotMethod<'browser'>, BotsBrowserMethod | typeof BOT_BROWSER_WINDOW_METHOD | typeof BOT_BROWSER_FILES_METHOD>
+  Same<LocalBotMethod<'browser'>, BotsBrowserMethod | typeof BOT_BROWSER_FILES_METHOD>
 ] = [true, true, true]
 void LISTS_MATCH
 

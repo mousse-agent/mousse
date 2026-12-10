@@ -33,10 +33,6 @@ const bots = createWatchedBrowserStore<BotBrowserView, BotBrowserFrameEvent>({
   chooseFiles: () => {
     const choose = window.mousse?.personalBots?.chooseBrowserFiles
     return choose ? ({ key, ...request }) => choose({ botId: key, ...request }) : undefined
-  },
-  window: () => {
-    const open = window.mousse?.personalBots?.browserWindow
-    return open ? ({ key, ...request }) => open({ botId: key, ...request }) : undefined
   }
 })
 

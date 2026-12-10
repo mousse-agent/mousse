@@ -1,8 +1,8 @@
 /**
- * What reaches the person's clipboard from a bot's browser, on real managed Chromium (needs the
+ * What reaches the person's clipboard from a browser without a window (a thread's view, `ThreadBrowsers`), on real managed Chromium (needs the
  * managed Chrome; skipped without it). The person's copy reads the page's selection as plain text,
  * for their clipboard alone (the app writes it there): the browser's own copy never runs, so its
- * clipboard never holds it for a page or the bot to read back, and cut deletes the selection in a
+ * clipboard never holds it for a page or the agent to read back, and cut deletes the selection in a
  * field. While the person holds the browser a page can neither write nor read a clipboard
  * (`navigator.clipboard` is refused). On a Mac the system clipboard is checked too: nothing the page
  * does, and nothing the browser does, changes it (skipped elsewhere). A duplicate of a copy carries
@@ -18,15 +18,15 @@ import { MmsBrowserService } from '../src/mms/browser/MmsBrowserService'
 import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
 import { createAllowHttpPolicy } from '../src/mms/browser/defaultPorts'
 import { ExecutionPolicyService } from '../src/mms/execution/ExecutionPolicyService'
-import { BOT_BROWSER_KEEPER, BotBrowsers } from '../src/mms/bots/browser/BotBrowsers'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../src/shared/browser/automation'
 import type { BrowserObservation } from '../src/shared/browser/types'
-import type { BotBrowserFrameEvent, BotBrowserInput } from '../src/shared/bots/personal/browser'
+import type { BotBrowserInput } from '../src/shared/bots/personal/browser'
+import type { ThreadBrowserFrameEvent } from '../src/shared/browser/threadView'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
+import { threadView } from './fixtures/browser/threadView'
 
 const chrome = await ensureManagedChrome()
 const profileId = '44444444-4444-4444-8444-444444444444'
-const BOT = 'bot-clipboardabc'
 const VIEW = 'view-one'
 const mac = process.platform === 'darwin'
 const cleanups: Array<() => Promise<void>> = []
@@ -48,36 +48,35 @@ async function fixture() {
   const broker = new BrowserBroker({ profileRoot: root, browserRoot: MANAGED_BROWSER_ROOT, artifactRoot: workerArtifactRoot, policy: createAllowHttpPolicy(), transport: 'in-process' })
   await broker.start()
   const artifacts = new BrowserArtifactService({ profileId, profileRoot: root, workerArtifactRoot })
-  const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts, installationBrowserRoot: MANAGED_BROWSER_ROOT, threadExists: () => true, createManagedBackend: () => broker })
-  const bots = new BotBrowsers({ profileId, browser: () => browser, homeThread: () => 'home-clip', setTimer: () => ({ clear: () => undefined }), computerName: 'Test computer' })
+  const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts, installationBrowserRoot: MANAGED_BROWSER_ROOT, threadExists: () => true, createManagedBackend: () => broker, views: { computerName: 'Test computer' } })
   const site = await startFixtureSite()
   const saved = mac ? systemClipboard.read() : undefined
   cleanups.push(async () => {
     if (saved !== undefined) systemClipboard.write(saved)
-    await bots.removeBot(BOT, true)
     await browser.dispose()
     await broker.close()
     await site.close()
     await rm(root, { force: true, recursive: true })
   })
   const policy = new ExecutionPolicyService().snapshot(profileId, { allowedTools: [...BROWSER_AUTOMATION_TOOLS], allowedCapabilities: ['browser.session', 'browser.observe'], allowedEffects: ['read', 'external'], maxToolCalls: 1_000, maxElapsedMs: 600_000 })
-  const home: BrowserToolContext = { execution: { profileId, threadId: 'home-clip', turnId: 'reader', actor: { kind: 'main' }, source: 'schedule', policySnapshotId: policy.id, cancellationId: 'reader' }, policy, target: { backend: 'managed-chromium' }, keeper: BOT_BROWSER_KEEPER }
+  const views = threadView(browser, { profileId, threadId: 'home-clip', policy })
+  const home: BrowserToolContext = { execution: { profileId, threadId: 'home-clip', turnId: 'reader', actor: { kind: 'main' }, source: 'schedule', policySnapshotId: policy.id, cancellationId: 'reader' }, policy, target: { backend: 'managed-chromium' } }
   /** What the page wrote down, and its title. */
   const page = async (): Promise<string> => {
-    const sessionId = browser.sessions.listThreadSessions({ profileId, threadId: 'home-clip', keeper: BOT_BROWSER_KEEPER })[0]!.id
+    const sessionId = browser.sessions.listThreadSessions({ profileId, threadId: 'home-clip' })[0]!.id
     const seen = await browser.tools.invoke('browser_observe', { sessionId }, home)
     if (!seen.ok) throw new Error(seen.error.message)
     const observation = seen.value.observation as BrowserObservation
     return `${observation.title} ${observation.elements.map((element) => `${element.name ?? ''} ${element.text ?? ''}`).join(' ')}`
   }
-  const events: BotBrowserFrameEvent[] = []
-  const { hold } = await bots.open(BOT, `${site.origin}/clipboard-lab.html`, { viewId: VIEW, platform: mac ? 'mac' : 'other' })
-  await bots.watch(BOT, 'w1', { width: 960, fps: 30, connectionId: 'c1', viewId: VIEW, emit: async (event) => { events.push(event) } })
+  const events: ThreadBrowserFrameEvent[] = []
+  const { hold } = await views.open(`${site.origin}/clipboard-lab.html`, { viewId: VIEW, platform: mac ? 'mac' : 'other' })
+  await views.watch('w1', { width: 960, fps: 30, connectionId: 'c1', viewId: VIEW, emit: async (event) => { events.push(event) } })
   await expect.poll(() => events.filter((event) => event.frame).length, { timeout: 10_000 }).toBeGreaterThan(0)
   let seq = 0
   const shown = () => Math.max(...events.map((event) => event.frame?.id ?? 0))
-  const send = async (inputs: BotBrowserInput[]) => (await bots.send(BOT, VIEW, hold!.id, inputs.map((input) => ({ seq: ++seq, picture: shown(), input })))).acks
-  const resend = async (seqs: number[], inputs: BotBrowserInput[]) => (await bots.send(BOT, VIEW, hold!.id, inputs.map((input, index) => ({ seq: seqs[index]!, picture: shown(), input })))).acks
+  const send = async (inputs: BotBrowserInput[]) => (await views.send(VIEW, hold!.id, inputs.map((input) => ({ seq: ++seq, picture: shown(), input })))).acks
+  const resend = async (seqs: number[], inputs: BotBrowserInput[]) => (await views.send(VIEW, hold!.id, inputs.map((input, index) => ({ seq: seqs[index]!, picture: shown(), input })))).acks
   const noted = (line: string) => expect.poll(page, { timeout: 5_000 }).toContain(line)
   return { send, resend, page, noted, seqNow: () => seq }
 }
@@ -95,7 +94,7 @@ const selectWords: BotBrowserInput[] = [
   { kind: 'pointer', type: 'up', x: 300, y: 42, button: 'left', buttons: 0, clicks: 1 }
 ]
 
-describe.skipIf(!chrome.ok)('the person\'s clipboard and a bot\'s browser', () => {
+describe.skipIf(!chrome.ok)('the person\'s clipboard and a browser without a window', () => {
   it('the person\'s copy is the selection as plain text, for them alone: the page hears no copy, and the browser\'s clipboard stays empty of it', async () => {
     const { send, resend, page, seqNow } = await fixture()
     if (mac) systemClipboard.write('before the copy')
