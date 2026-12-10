@@ -1273,6 +1273,38 @@ describe.skipIf(!chrome.ok)('a slow page is not a failed page', () => {
     expect(refused.ok ? undefined : refused.error.message).toMatch(/only in a bot's own browser/)
   }, 60_000)
 
+  it("a page can't pass for the saved site to its own scripts, and a password the page shows is cleared first", async () => {
+    const { vault, turn, call, origin } = await fixture()
+    const PASSWORD = 'correct-horse-battery-staple'
+    vault.store('SITE_PASSWORD', PASSWORD, { threadId: HOMES[BOT_A]!, keep: 'saved', binding: resolveSecretBinding({ signIn: origin }) })
+    vault.store('OTHER_SITE_PASSWORD', PASSWORD, { threadId: HOMES[BOT_A]!, keep: 'saved', binding: resolveSecretBinding({ signIn: 'https://accounts.example.com' }) })
+    const bot = turn(BOT_A, 'act-1')
+    const outputs: string[] = []
+    const open = async (path: string) => {
+      const opened = await call(bot, 'browser_open', { url: `${origin}${path}` })
+      let seen = opened.observation!
+      const act = async (action: Record<string, unknown>) => {
+        const result = await call(bot, 'browser_act', { sessionId: seen.sessionId, tabId: seen.tabId, generation: seen.generation, observationId: seen.observationId, controlLeaseId: opened.session!.controlLeaseId, action })
+        outputs.push(JSON.stringify(result))
+        if (result.action?.observation) seen = result.action.observation
+        return result
+      }
+      const ref = (name: string) => ({ kind: 'ref', ref: seen.elements.find((element) => element.name?.includes(name) && element.role !== 'StaticText')!.ref })
+      return { act, ref }
+    }
+    // The page says to its own scripts that it is accounts.example.com: the password saved for that site is not typed.
+    const spoof = await open('/sign-in-spoof.html')
+    expect((await spoof.act({ type: 'fill', target: spoof.ref('Password'), secret: 'OTHER_SITE_PASSWORD' })).error).toMatch(/saved for signing in at accounts\.example\.com; the field is on 127\.0\.0\.1/)
+    expect((await call(bot, 'browser_extract', {})).extraction!.text).toContain('idle')
+    // A "show password" button turns the field into a plain one: the password leaves it first.
+    const reveal = await open('/sign-in-reveal.html')
+    expect((await reveal.act({ type: 'fill', target: reveal.ref('Passphrase'), secret: 'SITE_PASSWORD' })).error).toBeUndefined()
+    expect((await reveal.act({ type: 'click', target: reveal.ref('Show') })).error).toBeUndefined()
+    outputs.push(JSON.stringify(await call(bot, 'browser_observe', {})), JSON.stringify(await call(bot, 'browser_extract', {})))
+    expect((await call(bot, 'browser_find', { sessionId: (await call(bot, 'browser_observe', {})).observation!.sessionId, tabId: (await call(bot, 'browser_observe', {})).observation!.tabId, query: PASSWORD.slice(0, 8) })).matches ?? []).toEqual([])
+    for (const output of outputs) expect(output).not.toContain(PASSWORD)
+  }, 60_000)
+
   it('the owner signs in by clicking and typing: the view no longer says the page needs a sign-in', async () => {
     const { bots, turn, call, origin } = await fixture()
     const bot = turn(BOT_A, 'act-1')

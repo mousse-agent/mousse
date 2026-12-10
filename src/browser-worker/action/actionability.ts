@@ -7,6 +7,8 @@ import type { ObservedNode } from '../observation/ReferenceStore'
 export interface ActionableTarget {
   cdpSessionId: string
   backendNodeId: number
+  /** The frame its document is in, as the observation that named it said (a saved password's field is checked there). */
+  frameId?: string
   objectId: string
   point: BrowserPoint
   /**
@@ -145,6 +147,7 @@ export async function prepareActionableTarget(
   return {
     cdpSessionId: cdpSessionId,
     backendNodeId: node.backendNodeId,
+    ...(node.frameId ? { frameId: node.frameId } : {}),
     objectId,
     point,
     bounds: second,
