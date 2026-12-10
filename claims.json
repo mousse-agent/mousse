@@ -18,19 +18,6 @@
       "expiresAt": "2026-12-10T10:49:57.313Z"
     },
     {
-      "task": "bot-browser-forms",
-      "session": "animatrix-k-7e3e38",
-      "machine": "animatrix-k",
-      "branch": "bot-browser-forms",
-      "paths": [
-        "src/browser-worker/session/Session.ts",
-        "src/browser-worker/action/actionability.ts",
-        "tests/botBrowsers.test.ts"
-      ],
-      "claimedAt": "2026-12-10T08:52:53.188Z",
-      "expiresAt": "2026-12-10T10:52:53.188Z"
-    },
-    {
       "task": "bot-browser-secret-sign-in",
       "session": "animatrix-k-603bc2",
       "machine": "animatrix-k",
@@ -170,20 +157,6 @@
       ],
       "claimedAt": "2026-12-09T10:33:10.238Z",
       "expiresAt": "2026-12-09T12:33:10.238Z"
-    },
-    {
-      "task": "phone-speech-follows-run-on",
-      "session": "animatrix-k-7497df",
-      "machine": "animatrix-k",
-      "branch": "phone-speech-follows-run-on",
-      "paths": [
-        "src/renderer/speechRelay",
-        "src/mms/bridge/remote/speech.ts",
-        "src/mms/speech/SpeechRelay.ts",
-        "src/shared/speechRelay.ts"
-      ],
-      "claimedAt": "2026-12-09T07:03:59.721Z",
-      "expiresAt": "2026-12-09T09:03:59.721Z"
     },
     {
       "task": "wallpaper-store-full-drops-new-unused",
