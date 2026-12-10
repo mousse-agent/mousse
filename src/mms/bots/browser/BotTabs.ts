@@ -196,10 +196,12 @@ export class BotTabs implements BotBrowserHost {
     }
     // Its sign-ins and site data go: the window's main process erases its partition now, or when it next opens.
     if (!purge) return
+    // With no browser (the profile stops) nothing is erased: the purge fails, and the engine tries it again later.
     const browser = this.options.browser()
-    if (homeThreadId) browser?.queueBotPurge(homeThreadId)
+    if (!browser) throw new BrowserAutomationError({ code: 'session_closed', message: 'The bot\'s browser data could not be erased now: the browser is not available.' })
+    if (homeThreadId) browser.queueBotPurge(homeThreadId)
     // Sign-ins from before bots used the in-app browser: its own profile of the managed browser goes too.
-    if (browser) await rm(browser.workspaceDataDir(`${LEGACY_WORKSPACE_PREFIX}${botId}`), { recursive: true, force: true })
+    await rm(browser.workspaceDataDir(`${LEGACY_WORKSPACE_PREFIX}${botId}`), { recursive: true, force: true })
   }
 
   private async dispatch(state: BotState, activationId: string, run: RunBrowser, turnSignal: AbortSignal, original: BrowserToolContext, name: BrowserAutomationTool, args: unknown): Promise<BrowserToolOutput> {

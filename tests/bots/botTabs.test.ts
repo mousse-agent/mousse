@@ -217,6 +217,12 @@ describe('the bot\'s chat notice when a hold runs out', () => {
 })
 
 describe('deleting a bot', () => {
+  it('purge with no browser available fails, so the purge is tried again; a plain removal still succeeds', async () => {
+    const bots = new BotTabs({ profileId: PROFILE, browser: () => undefined, homeThread: () => HOME })
+    await expect(bots.removeBot(BOT, true)).rejects.toThrow(/could not be erased/)
+    await expect(bots.removeBot(BOT, false)).resolves.toBeUndefined()
+  })
+
   it.each([
     [true, [HOME]],
     [false, []]
