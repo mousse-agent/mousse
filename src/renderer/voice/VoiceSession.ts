@@ -226,6 +226,7 @@ export class VoiceSession {
     this.muted = muted
     if (muted) this.captureGeneration++
     this.heard = false
+    this.turnPausedReply = false
     this.interruptCandidate = false
     this.partial = ''
     // Speech cut off by muting never decides anything: the paused reply plays on.
@@ -474,7 +475,8 @@ export class VoiceSession {
           throw result.reason
         }
         const words = result.value.trim()
-        if (pausedReply) {
+        // Send now is the user's choice to send: the reply already stopped, and every word goes.
+        if (pausedReply && !sendNow) {
           // A paused reply plays on after noise or one stray word; a stop phrase alone stops it and sends nothing.
           if (!interruptsReply(words)) {
             this.resumeHeld()

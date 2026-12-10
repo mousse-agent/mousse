@@ -615,6 +615,19 @@ describe('a pause while sound over a reply is checked', () => {
     expect(session.snapshot.state).toBe('speaking')
   })
 
+  it('stops a paused reply and sends one word on Send now', async () => {
+    const session = await start(true)
+    chat.reply('An answer.')
+    audio.onPlaying?.()
+    await afterFlush()
+    mocks.transcribeLocalSamples.mockResolvedValue('Yes.')
+    frames(8, 0.9)
+    expect(pauseAudio).toHaveBeenLastCalledWith(true)
+    session.sendNow()
+    expect(abortAudio).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Yes.', { spoken: true }))
+  })
+
   it('stops a paused reply at once on a tap', async () => {
     const session = await start(true)
     chat.reply('An answer.')
