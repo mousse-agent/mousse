@@ -115,7 +115,8 @@ import type { PlatformRequestMethod, PlatformResponse } from '../../shared/platf
 import { WORKFLOW_RUN_METHODS } from '../../shared/workflowRunPlatform'
 import { BROWSER_GUI_METHODS } from '../../shared/browser/host'
 import { BROWSER_VIEW_METHODS } from '../../shared/browser/threadView'
-import { BROWSER_TAB_REQUEST_METHODS } from '../../shared/browser/tabRequests'
+import { BROWSER_TAB_REQUEST_METHODS, type BrowserTabRequests } from '../../shared/browser/tabRequests'
+import { purgeBotBrowserPartition } from '../browser/botPartitions'
 import { BROWSER_SETUP_METHODS } from '../../shared/browser/setup'
 import {
   appearanceUsesAcrylic,
@@ -4581,6 +4582,23 @@ export function registerGuiIpc(
   })
   registerHandler('browser:clearCache', async (_e, node?: unknown) => {
     await clearedSession(node).clearCache()
+  })
+  // A deleted bot's in-app browser data: the service names the partitions (never the page), each checked to be a bot
+  // partition of this window's profile before anything is cleared; the folder goes at the next start.
+  registerHandler('browser:purgeDeletedBots', async () => {
+    const profileId = boundBrowserProfile()
+    const state = await guiMms.request<BrowserTabRequests>('browser.tabRequests', { profileId })
+    let purged = 0
+    for (const partition of state.botPurges ?? []) {
+      try {
+        await purgeBotBrowserPartition({ userDataPath: app.getPath('userData'), fromPartition: (name) => session.fromPartition(name) }, profileId, partition)
+        await guiMms.request('browser.botPurged', { profileId, partition })
+        purged++
+      } catch (error) {
+        console.warn('a deleted bot\'s browser data could not be erased', { error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    return purged
   })
   registerHandler('browser:setVisible', (_e, visible: boolean) => {
     browserView.setProfile(boundBrowserProfile())

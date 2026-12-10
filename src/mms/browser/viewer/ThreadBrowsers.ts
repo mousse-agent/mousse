@@ -1,7 +1,7 @@
 import { hostname } from 'node:os'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserAutomationTool, type BrowserToolContext, type BrowserToolOutput, type BrowserToolResult } from '../../../shared/browser/automation'
 import { MAX_BROWSER_VIEW_ASK_CHARS, REMOTE_VIEW_CONNECTION_PREFIX, type ThreadBrowserFrameEvent, type ThreadBrowserView } from '../../../shared/browser/threadView'
-import { WATCHED_BROWSER_AGENT_WAIT_MS, type WatchedBrowserAck, type WatchedBrowserHold, type WatchedBrowserHoldRequest, type WatchedBrowserPageSize, type WatchedBrowserSent, type WatchedBrowserView } from '../../../shared/browser/watched'
+import { WATCHED_BROWSER_AGENT_WAIT_MS, type WatchedBrowserAck, type WatchedBrowserHold, type WatchedBrowserHoldRequest, type WatchedBrowserPageSize, type WatchedBrowserSent, type WatchedBrowserTabRequest, type WatchedBrowserView } from '../../../shared/browser/watched'
 import { browserTakeoverMessage, type BrowserSessionRecord } from '../../../shared/browser/types'
 import type { BrowserProblem } from '../../../shared/browser/navigation'
 import type { ExecutionPolicySnapshot } from '../../../shared/execution/types'
@@ -108,6 +108,7 @@ export class ThreadBrowsers {
   private readonly policies = new ExecutionPolicyService()
   private readonly now: () => number
   private readonly computer: string
+  private expired: ((threadId: string) => void) | undefined
 
   constructor(private readonly options: ThreadBrowsersOptions) {
     this.now = options.now ?? Date.now
@@ -137,10 +138,23 @@ export class ThreadBrowsers {
     }
   }
 
-  async hold(threadId: string, viewId: string, request: WatchedBrowserHoldRequest, connectionId: string): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
-    const state = this.stateFor(threadId, connectionId)
+  /** `inApp`: the thread's in-app tab, even while a browser without a window is open too (a bot's sign-in). */
+  async hold(threadId: string, viewId: string, request: WatchedBrowserHoldRequest, connectionId: string, options: { inApp?: boolean } = {}): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
+    const state = options.inApp && remoteConnection(connectionId) ? this.inAppState(threadId) : this.stateFor(threadId, connectionId)
     const { browser, hold } = await state.viewer.holdRequest(viewId, request, connectionId)
     return { browser: this.threadView(state, browser), ...(hold ? { hold } : {}) }
+  }
+
+  /**
+   * A view's tab operation (`show`, `close`): a browser that lists its tabs answers it; a new tab opens from where the
+   * browser is shown (the desktop app's Browser panel).
+   */
+  async tab(threadId: string, viewId: string, request: WatchedBrowserTabRequest, connectionId: string): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
+    const state = this.stateFor(threadId, connectionId)
+    if (request.op === 'new') throw new BrowserAutomationError({ code: 'unsupported', message: 'Open a new tab from the Mousse window\'s Browser panel.' })
+    if (request.op === 'show') await state.viewer.showTab(viewId, connectionId, request.tabId)
+    else await state.viewer.closeTab(viewId, connectionId, request.tabId)
+    return { browser: this.threadView(state, await state.viewer.viewAfterChange(viewId, connectionId)) }
   }
 
   async send(threadId: string, viewId: string, holdId: string, inputs: WatchedBrowserSent[], connectionId: string): Promise<{ acks: WatchedBrowserAck[]; lastSeq: number }> {
@@ -347,6 +361,9 @@ export class ThreadBrowsers {
    */
   private stateFor(threadId: string, connectionId?: string): ThreadBrowserState {
     if (!this.options.threadExists(threadId)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Thread does not belong to this profile' })
+    // The in-app tab a view elsewhere holds stays the one its views use while it is held.
+    const heldInApp = remoteConnection(connectionId) ? this.attached.get(threadId) : undefined
+    if (heldInApp?.viewer.held) return heldInApp
     const state = this.state(threadId)
     this.sync(state)
     if (!remoteConnection(connectionId) || state.sessionId) return state
@@ -355,6 +372,18 @@ export class ThreadBrowsers {
     if (inApp.sessionId || inApp.viewer.held || inApp.viewer.watched()) return inApp
     this.prune(inApp)
     return state
+  }
+
+  private inAppState(threadId: string): ThreadBrowserState {
+    if (!this.options.threadExists(threadId)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Thread does not belong to this profile' })
+    const inApp = this.state(threadId, 'attached')
+    this.sync(inApp)
+    return inApp
+  }
+
+  /** Called with the thread whose browser a view held until its window went away (its lease ran out). */
+  onHoldExpired(listener: ((threadId: string) => void) | undefined): void {
+    this.expired = listener
   }
 
   private state(threadId: string, kind: ThreadBrowserState['kind'] = 'managed'): ThreadBrowserState {
@@ -374,6 +403,7 @@ export class ThreadBrowsers {
       ...(kind === 'managed' ? { resize: <T>(call: (context: BrowserToolContext) => Promise<T>) => state.turns.personCall((held) => this.personCall(state, call, held), { busy: inputBusy }) } : {}),
       // The agent has its browser again: the view follows the tab it used last.
       givenBack: () => state.viewer.followTab(state.tab),
+      expired: () => this.expired?.(threadId),
       text: { closed: 'No browser is open for this thread.', tooManyViews: 'Too many windows are watching this browser. Close one, then try again.' },
       log: { name: 'thread browser', fields: { threadId } },
       now: this.now,

@@ -63,6 +63,11 @@ export interface BrowserSessionManagerOptions {
    * Without it no such fill runs.
    */
   signInSecrets?: BrowserSignInSecrets
+  /**
+   * The thread is a bot's home thread (`MmsBrowserService`): its in-app sessions run only in that bot's own partition,
+   * which the window's main process enforces, so a saved password may be typed there too.
+   */
+  botHomeThread?: (threadId: string) => boolean
 }
 
 /**
@@ -276,7 +281,7 @@ export class BrowserSessionManager {
     const workspaceOwner = workspaceKeeper(input.workspaceId)
     if (workspaceOwner && workspaceOwner !== keeper) throw new BrowserAutomationError({ code: 'policy_denied', message: workspaceOwner.refusal })
     const execution = context.execution
-    const target = resolveBrowserTarget(context)
+    const target = resolveBrowserTarget(context, this.options.botHomeThread?.(context.execution.threadId) === true)
     if (target.backend === 'electron-attached' && (input.persistent !== undefined || input.workspaceId !== undefined)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'The selected in-app tab retains its existing browser storage' })
     const signal = this.signal(context)
     const params: Record<string, unknown> = {
@@ -314,7 +319,8 @@ export class BrowserSessionManager {
     }
   }
 
-  async close(context: BrowserToolContext, sessionId: string): Promise<BrowserToolOutput> {
+  /** `closeTab`: an in-app session's first tab closes in the window too, when an agent of its thread opened it. */
+  async close(context: BrowserToolContext, sessionId: string, options: { closeTab?: boolean } = {}): Promise<BrowserToolOutput> {
     this.authorize(context, undefined, 'browser.session', 'external', { sessionId })
     // A session that already ended (its tab went to another thread) is closed: closing it again says so.
     const ended = this.sessions.get(sessionId)
@@ -324,7 +330,8 @@ export class BrowserSessionManager {
     }
     const entry = this.requireOwned(sessionId, context)
     // A worker that no longer knows the session (it restarted or crashed) has nothing left to close.
-    try { await this.call(context.execution.profileId, 'session.close', { sessionId }, this.signal(context)) }
+    const closeTab = options.closeTab === true && entry.record.backend === 'electron-attached'
+    try { await this.call(context.execution.profileId, 'session.close', { sessionId, ...(closeTab ? { closeTab: true } : {}) }, this.signal(context)) }
     catch (error) { if (!isUnknownSession(error)) throw error }
     entry.record = { ...entry.record, lifecycle: 'closed', humanHandoff: entry.record.humanHandoff ? { ...entry.record.humanHandoff, state: 'closed', updatedAt: new Date().toISOString() } : undefined, updatedAt: new Date().toISOString() }
     this.observations.delete(sessionId)
@@ -436,13 +443,16 @@ export class BrowserSessionManager {
   }
 
   /**
-   * A `fill` that names a saved sign-in password: only in a kept browser (a bot's own) on the managed browser, and only a
-   * secret the thread may use that was saved for signing in. The value goes to the worker with its one site, which
-   * types it only into a password field there; it is never in what comes back.
+   * A `fill` that names a saved sign-in password: only in a bot's own browser, and only a secret the thread may use that
+   * was saved for signing in. A bot's own browser is a kept one on the managed browser, or an in-app session of the
+   * bot's home thread, whose tabs main keeps to the bot's own partition (and checks again). The value goes to the worker
+   * with its one site, which types it only into a password field there; it is never in what comes back.
    */
   private signInSecret(entry: StoredSession, context: BrowserToolContext, action: Extract<BrowserAction, { secret: string }>): { action: BrowserAction; used(): void } {
     if (action.signInOrigin !== undefined || action.text) throw new BrowserAutomationError({ code: 'invalid_action', message: 'fill takes text or secret, not both' })
-    if (!this.options.signInSecrets || entry.record.backend !== 'managed-chromium' || !(entry.owner.keeper ?? workspaceKeeper(entry.record.workspaceId)))
+    const keptManaged = entry.record.backend === 'managed-chromium' && !!(entry.owner.keeper ?? workspaceKeeper(entry.record.workspaceId))
+    const botInApp = entry.record.backend === 'electron-attached' && entry.owner.threadId === context.execution.threadId && this.options.botHomeThread?.(context.execution.threadId) === true
+    if (!this.options.signInSecrets || !(keptManaged || botInApp))
       throw new BrowserAutomationError({ code: 'unsupported', message: 'A saved password is typed only in a bot\'s own browser.' })
     const secret = this.options.signInSecrets.resolve({ name: action.secret, threadId: context.execution.threadId })
     return { action: { ...action, text: secret.value, signInOrigin: secret.origin }, used: () => secret.used() }
@@ -844,7 +854,11 @@ function isIdentifier(value: string): boolean {
   return /^[a-zA-Z0-9:_-]{1,160}$/.test(value)
 }
 
-function resolveBrowserTarget(context: BrowserToolContext): NonNullable<BrowserToolContext['target']> {
+/**
+ * The host's target for a session. An in-app tab is a person's window: only a run a person started there drives one,
+ * and a bot's runs on its home thread (`botHome`), whose tabs are the bot's own, kept to that thread by main.
+ */
+function resolveBrowserTarget(context: BrowserToolContext, botHome = false): NonNullable<BrowserToolContext['target']> {
   const target = context.target
   if (!target) {
     if (context.execution.source === 'gui') throw new BrowserAutomationError({ code: 'setup_required', message: 'Select an in-app browser tab or an explicit managed session before running browser tools' })
@@ -863,7 +877,7 @@ function resolveBrowserTarget(context: BrowserToolContext): NonNullable<BrowserT
     || typeof target.uiTabId !== 'string' || !/^[a-zA-Z0-9:_-]{1,160}$/.test(target.uiTabId)) {
     throw new BrowserAutomationError({ code: 'invalid_action', message: 'Host attached-browser target is invalid' })
   }
-  if (context.execution.source !== 'gui') {
+  if (context.execution.source !== 'gui' && !botHome) {
     throw new BrowserAutomationError({ code: 'invalid_action', message: 'Unattended browser execution requires managed Chromium' })
   }
   return { backend: 'electron-attached', uiTabId: target.uiTabId }

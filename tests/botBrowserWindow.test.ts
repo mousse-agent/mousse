@@ -200,10 +200,10 @@ describe('who reaches the window', () => {
     await expect(call(BOT_BROWSER_WINDOW_METHOD, { ...request, display: { LD_PRELOAD: '/x.so' } })).rejects.toMatchObject({ code: 'invalid_params' })
   })
 
-  it('tells only the desktop app on this computer that it may open one', async () => {
+  it('tells no view it may open one: a bot\'s browser is the desktop app\'s own in-app tabs now', async () => {
     const { call, connection } = protocol()
     const app = await call('bots.browser.get', { botId: BOT }) as { browser: { windowable?: boolean } }
-    expect(app.browser.windowable).toBe(await serviceHasDesktop() ? true : undefined)
+    expect(app.browser.windowable).toBeUndefined()
     const remote = await call('bots.browser.get', { botId: BOT }, connection({ bridgeCaller: { node: 'n', user: 'u', maxPermissionMode: 'ask' } })) as { browser: { windowable?: boolean } }
     expect(remote.browser.windowable).toBeUndefined()
   })

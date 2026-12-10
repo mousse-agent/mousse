@@ -2835,6 +2835,11 @@ export interface BrowserTabState {
    * window's sign-ins, and is private to this window. No agent is offered it, here or on the thread's computer.
    */
   local?: true
+  /**
+   * A tab of a bot's own browser: `ownerThreadId` is the bot's home thread, and the page loads in the bot's partition
+   * (`botBrowserPartition`), where the sign-ins made for the bot live, never the profile's own.
+   */
+  bot?: true
 }
 
 export interface BrowserState {

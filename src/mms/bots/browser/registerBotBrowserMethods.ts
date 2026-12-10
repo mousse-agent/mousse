@@ -17,7 +17,7 @@ import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, 
 import type { HandlerContext } from '../../protocol/handlers'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import { isBotId } from '../definitions/BotDefinitionStore'
-import type { BotBrowsers } from './BotBrowsers'
+import type { BotTabs as BotBrowsers } from './BotTabs'
 
 /**
  * The owner's view of each bot's browser (`bots.browser.*`): the live preview and the split view.
@@ -138,24 +138,14 @@ function handle(context: HandlerContext, method: BotsBrowserMethod, p: Record<st
   }
 }
 
-/** Whether the calling connection is the desktop app's own on this computer. */
-function isAppWindow(context: HandlerContext): boolean {
-  try {
-    appWindowConnection(context, '')
-    return true
-  } catch {
-    return false
-  }
-}
-
 /**
  * A view of the bot's browser, as the asking connection may see it: the desktop app on this computer, on a service that
  * runs on a desktop a window can appear on, is told it may open the browser in a window (`windowable`).
  */
 async function withWindowable(context: HandlerContext, result: unknown): Promise<unknown> {
-  const browser = (result as { browser?: Record<string, unknown> } | null)?.browser
-  if (!browser || typeof browser !== 'object' || !isAppWindow(context) || !(await serviceHasDesktop())) return result
-  return { ...(result as object), browser: { ...browser, windowable: true } }
+  // A bot's browser is the desktop app's own in-app tabs now: it never opens as a window of its own.
+  void context
+  return result
 }
 
 /**

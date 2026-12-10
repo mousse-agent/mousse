@@ -1,5 +1,8 @@
 import { workspaceUserDataDir } from '../../browser-worker/lifecycle/paths'
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { botBrowserPartition, botPartitionHomeThread } from '../../shared/browser/botTabs'
 import type { ExecutionContext } from '../../shared/execution/types'
 import type { BrowserTabRequests } from '../../shared/browser/tabRequests'
 import type { BrowserAutomationTool, BrowserToolContext, BrowserToolResult } from '../../shared/browser/automation'
@@ -23,6 +26,10 @@ import {
   AttachedBrowserConnectionBackend,
   type AttachedCommandDispatchPort
 } from './AttachedBrowserConnectionBackend'
+
+/** How long after the window last asked for tab requests while on screen it still counts as open (`windowPresent`). */
+export const BROWSER_WINDOW_SEEN_MS = 3_000
+const BOT_PURGES_FILE = 'bot-browser-purges.json'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const IDENTIFIER = /^[a-zA-Z0-9:_-]{1,160}$/
@@ -133,7 +140,12 @@ export class MmsBrowserService {
   private readonly unproven = new Map<string, PendingGuestClosure>()
   private readonly managed: LazyManagedBrowserBackend
   private disposed = false
-  private readonly tabRequests = new Map<string, { requestId: string; waiters: number }>()
+  /** Tabs agents wait for, by key: a thread's id, or a bot run's own key (`waitForBotTab`). */
+  private readonly tabRequests = new Map<string, { requestId: string; threadId: string; bot?: true; waiters: number }>()
+  /** When a window on screen last asked for tab requests (`windowPresent`). */
+  private windowSeenAt: number | undefined
+  /** Deleted bots' partitions the window's main process has yet to erase (read from disk on first use). */
+  private botPurges: string[] | undefined
 
   constructor(private readonly options: MmsBrowserServiceOptions) {
     this.artifacts = options.artifacts
@@ -155,6 +167,8 @@ export class MmsBrowserService {
       profileRoot: options.profileRoot,
       broker: this.router,
       ...(options.signInSecrets ? { signInSecrets: options.signInSecrets } : {}),
+      // Only a thread the profile names a bot's home: never one a window's tab alone says is.
+      botHomeThread: (threadId) => this.options.isBotHomeThread?.(threadId) === true,
       decorateObservation: (context, observation) => this.artifacts.decorateObservation(context, observation),
       stageUpload: (scope, file, maxBytes) => this.artifacts.stageUpload(scope, file, maxBytes),
       dropUploads: (scope) => this.artifacts.dropUploads(scope)
@@ -229,9 +243,84 @@ export class MmsBrowserService {
     }
   }
 
-  /** The in-app tabs thread agents wait for (`browser.tabRequests`): the window opens one for each. */
-  tabRequestState(): BrowserTabRequests {
-    return { tabRequests: [...this.tabRequests].map(([threadId, request]) => ({ requestId: request.requestId, threadId })) }
+  /**
+   * The in-app tabs agents wait for (`browser.tabRequests`): the window opens one for each. A window that asks while on
+   * screen (`visible`) counts as open for a while (`windowPresent`). It also learns the deleted bots' partitions to erase.
+   */
+  tabRequestState(input: { visible?: boolean } = {}): BrowserTabRequests {
+    if (input.visible) this.windowSeenAt = this.clock()
+    const purges = this.pendingBotPurges()
+    return {
+      tabRequests: [...this.tabRequests.values()].map((request) => ({ requestId: request.requestId, threadId: request.threadId, ...(request.bot ? { bot: true as const } : {}) })),
+      ...(purges.length ? { botPurges: [...purges] } : {})
+    }
+  }
+
+  /** Whether a window of this profile is on screen now, so an in-app tab can open and be used (`browser.tabRequests`). */
+  windowPresent(): boolean {
+    return this.windowSeenAt !== undefined && this.clock() - this.windowSeenAt < BROWSER_WINDOW_SEEN_MS
+  }
+
+  /** The bot's in-app tabs registered now (in its own partition, bound to its home thread), oldest first. */
+  botTabs(homeThreadId: string): string[] {
+    return [...this.live.values()].filter((tab) => tab.botHomeThreadId === homeThreadId).map((tab) => tab.uiTabId)
+  }
+
+  /**
+   * A bot tab for one run: `pick` chooses among the bot's registered tabs (one no other run drives). With none, the
+   * window is asked for a new one in the bot's partition, under `key` (one request per run), until `pick` finds one.
+   */
+  async waitForBotTab(homeThreadId: string, key: string, pick: () => string | undefined, signal?: AbortSignal): Promise<string> {
+    this.assertActive()
+    const found = pick()
+    if (found) return found
+    let chosen: string | undefined
+    await this.waitForTab(`bot:${key}`, { threadId: homeThreadId, bot: true }, () => (chosen = pick()) !== undefined, signal)
+    return chosen!
+  }
+
+  /**
+   * A deleted bot's in-app sign-ins and site data go: its partition waits here (on disk, so a restart keeps it) until a
+   * window's main process says it erased it (`botPurged`).
+   */
+  queueBotPurge(homeThreadId: string): void {
+    const partition = botBrowserPartition(this.options.profileId, homeThreadId)
+    if (!partition) return
+    const purges = this.pendingBotPurges()
+    if (purges.includes(partition)) return
+    // Kept only once it is on disk: a failed write throws, and the next try writes it again.
+    this.writeBotPurges([...purges, partition])
+  }
+
+  /** The window erased a deleted bot's partition: it is no longer asked to. */
+  botPurged(partition: string): boolean {
+    if (!botPartitionHomeThread(this.options.profileId, partition)) return false
+    const purges = this.pendingBotPurges()
+    const index = purges.indexOf(partition)
+    if (index < 0) return false
+    this.writeBotPurges(purges.filter((item) => item !== partition))
+    return true
+  }
+
+  private pendingBotPurges(): string[] {
+    if (this.botPurges) return this.botPurges
+    let read: unknown
+    try { read = JSON.parse(readFileSync(join(this.options.profileRoot, BOT_PURGES_FILE), 'utf8')) } catch { read = [] }
+    this.botPurges = Array.isArray(read) ? read.filter((item): item is string => !!botPartitionHomeThread(this.options.profileId, item)) : []
+    return this.botPurges
+  }
+
+  /** Saves the list, then keeps it in memory; throws when it could not be saved. */
+  private writeBotPurges(purges: string[]): void {
+    const file = join(this.options.profileRoot, BOT_PURGES_FILE)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(`${file}.tmp`, JSON.stringify(purges), 'utf8')
+    renameSync(`${file}.tmp`, file)
+    this.botPurges = purges
+  }
+
+  private clock(): number {
+    return (this.options.tabWait?.now ?? Date.now)()
   }
 
   /**
@@ -252,9 +341,14 @@ export class MmsBrowserService {
     // An agent that only reads pages holds no tab lease, so it gets no tab of its own (docs/plans/tool-api.md §2.6 "Tabs").
     if (context.browserGrant && !context.browserGrant.lease && !mayTakeFreeTab(context))
       throw new BrowserAutomationError({ code: 'setup_required', message: 'This agent only reads pages and has no browser tab of its own. Its parent can open pages.' })
-    const request = this.tabRequests.get(threadId) ?? { requestId: randomUUID(), waiters: 0 }
+    await this.waitForTab(threadId, { threadId, ...(this.isBotHome(threadId) ? { bot: true as const } : {}) }, () => this.targetFor(context) !== undefined, signal)
+  }
+
+  /** Asks the window for a tab under `key` until `ready`, the call's end or the wait's limit. */
+  private async waitForTab(key: string, entry: { threadId: string; bot?: true }, ready: () => boolean, signal?: AbortSignal): Promise<void> {
+    const request = this.tabRequests.get(key) ?? { requestId: randomUUID(), ...entry, waiters: 0 }
     request.waiters++
-    this.tabRequests.set(threadId, request)
+    this.tabRequests.set(key, request)
     const wait = this.options.tabWait ?? {}
     const now = wait.now ?? Date.now
     const pause = wait.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
@@ -263,12 +357,12 @@ export class MmsBrowserService {
       while (true) {
         this.assertActive()
         if (signal?.aborted) throw new BrowserAutomationError({ code: 'cancelled', message: 'Opening the in-app browser was cancelled' })
-        if (this.targetFor(context)) return
+        if (ready()) return
         if (now() >= deadline) throw new BrowserAutomationError({ code: 'setup_required', message: 'The in-app browser did not connect in time. Keep the Mousse window open and retry.' })
         await pause(wait.pollMs ?? 100)
       }
     } finally {
-      if (--request.waiters === 0) this.tabRequests.delete(threadId)
+      if (--request.waiters === 0) this.tabRequests.delete(key)
     }
   }
 
@@ -443,7 +537,8 @@ export class MmsBrowserService {
       profileId: owner.profileId,
       profileEpoch: owner.profileEpoch,
       ...(threadId === undefined ? {} : { threadId }),
-      ...(botHomeThreadId === undefined ? {} : { botHomeThreadId })
+      // A bot's tab is its home thread's alone: always selected for it, so each of the bot's runs may open its own.
+      ...(botHomeThreadId === undefined ? {} : { botHomeThreadId, selectedThreadId: botHomeThreadId })
     }
     this.live.set(registrationId, record)
     this.byUiTab.set(uiTabId, registrationId)

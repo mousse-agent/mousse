@@ -1,6 +1,6 @@
 import { isId } from '../net/ids'
 import { parseQualifiedId } from '../threadRef'
-import { botPartitionHomeThread, looksLikeBotPartition } from './botTabs'
+import { botBrowserPartition, botPartitionHomeThread, looksLikeBotPartition } from './botTabs'
 
 /**
  * Browser tabs of a thread that runs on another computer. The page is drawn here, but its loopback addresses
@@ -64,8 +64,11 @@ export function tabLoopbackNode(tab: { ownerThreadId?: string | null; local?: bo
 /** The partition a tab's page loads in. */
 export function browserTabPartition(
   profileId: string,
-  tab: { ownerThreadId?: string | null; local?: boolean }
+  tab: { ownerThreadId?: string | null; local?: boolean; bot?: boolean }
 ): string {
+  // A bot's tab loads only in that bot's partition: a malformed one names a bot partition main refuses, never the
+  // profile's own session, where the owner's sign-ins are.
+  if (tab.bot) return (tab.ownerThreadId ? botBrowserPartition(profileId, tab.ownerThreadId) : undefined) ?? `${profilePartition(profileId)}-bot-invalid`
   const node = tabLoopbackNode(tab)
   return node ? remoteBrowserPartition(profileId, node) : profilePartition(profileId)
 }

@@ -85,7 +85,7 @@ import { openPersonalBots } from './bots/activation/open'
 import { botApiHost, createBotConnectivity } from './bots/activation/connectivity'
 import { createBotActivitySink } from './bots/activity/BotActivitySink'
 import { isStepMessage } from './bots/activity/statusLine'
-import { BotBrowsers } from './bots/browser/BotBrowsers'
+import { BotTabs } from './bots/browser/BotTabs'
 import { publishedApplets } from './bots/chat/replyApplets'
 import { botFilesFolder } from './bots/grants/compile'
 import { BotImageMaker } from './bots/images/BotImageMaker'
@@ -557,7 +557,7 @@ export class MmsProfileServices {
   /** Usage limits met by any of the profile's requests, shared by bots' model choice and Automatic thread naming. */
   readonly usageLimits = new UsageLimitTracker()
   /** Each bot's own browser (`bots.browser.*`, the browser tools of a bot with "use the browser"). */
-  readonly botBrowsers: BotBrowsers
+  readonly botBrowsers: BotTabs
   /** Which devices reach each bot (About → Devices), in `<profile>/bots/device-access.json`. */
   readonly botDeviceAccess: BotDeviceAccessStore
   /** The phones already put on every bot once (`offerBotsToPhones`). */
@@ -962,8 +962,8 @@ export class MmsProfileServices {
       generate: (request) => harness.generateImage(request),
       log: (message, details) => console.warn(message, details)
     })
-    // Each bot's own browser: a managed Chromium session on a profile of its own, apart from the owner's tabs.
-    const botBrowsers = new BotBrowsers({
+    // Each bot's own browser: its own in-app tabs while a window is open, else a signed-out browser without a window.
+    const botBrowsers = new BotTabs({
       profileId: this.profileId,
       browser: () => {
         try { return this.platform.browser } catch { return undefined }
@@ -971,7 +971,9 @@ export class MmsProfileServices {
       homeThread: (botId) => {
         const entry = this.botStore?.registry(botId)
         return entry && !entry.deletedAt ? entry.homeThreadId ?? undefined : undefined
-      }
+      },
+      // A deleted bot's too: its browser data is erased after it is marked deleted.
+      formerHomeThread: (botId) => this.botStore?.registry(botId)?.homeThreadId ?? undefined
     })
     this.botBrowsers = botBrowsers
     this.botDeviceAccess = new BotDeviceAccessStore(join(homeDir, 'bots'))

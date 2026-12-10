@@ -162,7 +162,9 @@ export function validateAttachedBrowserWorkerRequest(value: unknown): BrowserWor
       break
     }
     case 'session.close': {
-      const v = exact(['sessionId']); params = { sessionId: id(v.sessionId) }; break
+      const v = exact(['sessionId'], ['closeTab'])
+      if (v.closeTab !== undefined && v.closeTab !== true) throw new Error('invalid parameters for session.close')
+      params = { sessionId: id(v.sessionId), ...(v.closeTab ? { closeTab: true } : {}) }; break
     }
     case 'tabs.list': {
       const v = exact(['sessionId'], ['turn', 'viewer'])

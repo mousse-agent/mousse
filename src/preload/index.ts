@@ -1022,6 +1022,8 @@ const api = {
     /** Clears the session of the tab's computer (`node`, for a tab of a thread on another computer), else this computer's. */
     clearCookies: (node?: string): Promise<void> => invoke('browser:clearCookies', node),
     clearCache: (node?: string): Promise<void> => invoke('browser:clearCache', node),
+    /** Erases the sign-ins and site data of the profile's deleted bots that the service still lists; how many went. */
+    purgeDeletedBots: (): Promise<number> => invoke('browser:purgeDeletedBots'),
     setVisible: (visible: boolean): Promise<void> =>
       invoke('browser:setVisible', visible),
     setBounds: (bounds: BrowserBounds): Promise<void> =>

@@ -131,13 +131,19 @@ export function registerBrowserMethods(
       scope: 'profile',
       capability: BROWSER_VIEWER_CAPABILITY,
       requiredCapabilities: [BROWSER_VIEWER_CAPABILITY],
-      validate: (value) => domainObject(value ?? {}, ['profileId']),
-      async handle(context, _params, binding) {
+      validate: (value) => {
+        const p = domainObject(value ?? {}, method === 'browser.botPurged' ? ['profileId', 'partition'] : ['profileId', 'visible'])
+        if (p.visible !== undefined && typeof p.visible !== 'boolean') throw new DomainRpcError('invalid_params', 'visible must be true or false')
+        if (method === 'browser.botPurged' && (typeof p.partition !== 'string' || p.partition.length > 300)) throw new DomainRpcError('invalid_params', 'A partition is required')
+        return p
+      },
+      async handle(context, params, binding) {
         try {
           const owner = requireGui(context)
           if (binding && (binding.profileId !== owner.profileId || binding.epoch !== owner.profileEpoch)) throw new DomainRpcError('profile_mismatch', 'Browser request does not match the connection binding')
           const browser = await resolve(owner.profileId)
-          return browser.tabRequestState()
+          if (method === 'browser.botPurged') return { ok: browser.botPurged(params.partition as string) }
+          return browser.tabRequestState({ visible: params.visible === true })
         } catch (error) { rpc(error) }
       }
     })
