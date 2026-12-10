@@ -27,6 +27,24 @@
       "expiresAt": "2026-12-09T14:40:18.673Z"
     },
     {
+      "task": "dictation-remove-noise-reduction",
+      "session": "animatrix-k-12ba9a",
+      "machine": "animatrix-k",
+      "branch": "dictation-remove-noise-reduction",
+      "paths": [
+        "src/renderer/dictation/useDictation.ts",
+        "src/renderer/pill/pillDictationRuntime.ts",
+        "src/renderer/speech/SpeechSettings.tsx",
+        "src/renderer/speech/RemoteSpeechSettings.tsx",
+        "src/renderer/speech/speechPreferences.ts",
+        "src/renderer/lib/settingsSearch.ts",
+        "src/renderer/speechRelay/PhoneSpeechHost.tsx",
+        "src/renderer/speechRelay/phoneSpeechJobs.ts"
+      ],
+      "claimedAt": "2026-12-10T05:08:14.032Z",
+      "expiresAt": "2026-12-10T07:08:14.032Z"
+    },
+    {
       "task": "issue-888-regenerate-title-command",
       "session": "animatrix-k-93bf96",
       "machine": "animatrix-k",
