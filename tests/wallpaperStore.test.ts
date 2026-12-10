@@ -174,7 +174,10 @@ describe('WallpaperStore', () => {
   it('a full store first drops images no theme uses, however recent, and refuses only when that is not enough', async () => {
     const { home, files, image } = setup()
     const used = new Set<string>()
-    const store = new WallpaperStore(home, { used: () => used, maxBytes: image.length * 2 + 10 })
+    // The files carry times later than the store's clock, as when saved within its current millisecond (file times are
+    // finer than Date.now()) or after the clock was set back: being full still drops an unused one.
+    const clock = Date.now() - 60_000
+    const store = new WallpaperStore(home, { used: () => used, maxBytes: image.length * 2 + 10, now: () => clock })
     const write = (name: string, extra: number) => { const path = join(files, name); writeFileSync(path, pngHeader(640, 480, image.length - 33 + extra)); return path }
     const kept = (await store.importFile(write('a.png', 1))).id
     used.add(kept)
