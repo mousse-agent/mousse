@@ -150,7 +150,7 @@ describe('splitPocketChunks', () => {
   })
 
   it('does not end a sentence at the dot of a decimal number', () => {
-    const chunks = splitPocketChunks('hello 3.4 world', tokenizer, { ...OPTIONS, maxTokensPerChunk: 8 })
+    const chunks = splitPocketChunks('hello 3.4 world', tokenizer, { ...OPTIONS, maxTokensPerChunk: 12 })
     expect(chunks.map((chunk) => chunk.text)).toEqual(['Hello 3.4 world.'])
   })
 
@@ -160,6 +160,18 @@ describe('splitPocketChunks', () => {
     for (const chunk of chunks.slice(0, -1)) expect(chunk.text).toMatch(/,$/)
     for (const chunk of chunks.slice(1)) expect(chunk.text).toMatch(/^[a-z]/)
     expect(chunks.at(-1)!.text).toMatch(/\.$/)
+  })
+
+  it('cuts an over-long sentence with no clause break between words, so no chunk passes the limit', () => {
+    // Twenty-one one-token words and a period: 22 tokens, no comma, semicolon or colon.
+    const words = Array.from({ length: 21 }, (_, index) => 'abc'[index % 3])
+    const chunks = splitPocketChunks(`${words.join(' ')}.`, tokenizer, { ...OPTIONS, maxTokensPerChunk: 8 })
+    expect(chunks.length).toBeGreaterThan(1)
+    for (const chunk of chunks) expect(tokenizer.encode(chunk.text).length).toBeLessThanOrEqual(8)
+    expect(chunks.map((chunk) => chunk.text).join(' ').replace(/[.,]/g, '').toLowerCase()).toBe(words.join(' '))
+    // A single word longer than the limit stands alone.
+    const long = splitPocketChunks(`a ${'hello'.repeat(4)} b`, tokenizer, { ...OPTIONS, maxTokensPerChunk: 3 })
+    expect(long.map((chunk) => chunk.text.replace(/[.,]/g, '').toLowerCase())).toEqual(['a', 'hello'.repeat(4), 'b'])
   })
 
   it('reads a piece cut from a longer sentence as part of it', () => {

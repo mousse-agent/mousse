@@ -149,6 +149,11 @@ export class UnigramTokenizer {
     return ids.reverse()
   }
 
+  /** Whether the piece `id` starts a word (begins with the space mark). */
+  startsWord(id: number): boolean {
+    return this.pieces[id]?.startsWith(SPACE_MARK) ?? false
+  }
+
   /** Text for `ids`, with the leading space mark dropped. */
   decode(ids: readonly number[]): string {
     const bytes: number[] = []
@@ -263,8 +268,31 @@ function segmentsFrom(tokens: readonly number[], indices: readonly number[], tok
 }
 
 /**
+ * Cuts a part that is still over `limit` tokens at word starts, as many words as fit in each
+ * piece. A single word longer than `limit` stands alone.
+ */
+function splitAtWords(part: { tokens: number; text: string }, tokenizer: UnigramTokenizer, limit: number): Array<{ tokens: number; text: string }> {
+  if (part.tokens <= limit) return [part]
+  const ids = tokenizer.encode(part.text.trim())
+  const indices = [0]
+  let start = 0
+  let wordStart = 0
+  for (let end = 1; end <= ids.length; end += 1) {
+    if (end < ids.length && !tokenizer.startsWord(ids[end])) continue
+    // The word [wordStart, end) does not fit after the piece so far: cut before it.
+    if (end - start > limit && wordStart > start) indices.push((start = wordStart))
+    // A word longer than the limit stands alone.
+    if (end - start > limit && end < ids.length) indices.push((start = end))
+    wordStart = end
+  }
+  indices.push(ids.length)
+  return segmentsFrom(ids, indices, tokenizer)
+}
+
+/**
  * Splits text into chunks of at most `maxTokensPerChunk` tokens at sentence ends, then at commas,
- * semicolons and colons inside sentences that are too long, and regroups short sentences. A chunk
+ * semicolons and colons inside sentences that are too long, then between words when a part still
+ * has no break short enough, and regroups short sentences. A chunk
  * that ends inside a sentence keeps its comma rather than getting a period, and the chunk after it
  * is not capitalized; `cut` says whether the whole input starts or ends inside a sentence.
  */
@@ -295,9 +323,10 @@ export function splitPocketChunks(
       return
     }
     const subTokens = tokenizer.encode(sentence.text.trim())
-    const parts = segmentsFrom(subTokens, boundaryIndices(subTokens, new Set(weakEnds)), tokenizer)
-    if (parts.length > 1) refined.push(...parts.map((part, at) => ({ ...part, ends: at === parts.length - 1 && ends })))
-    else refined.push({ ...sentence, ends })
+    const clauses = segmentsFrom(subTokens, boundaryIndices(subTokens, new Set(weakEnds)), tokenizer)
+    // One token is left for the comma a piece cut between words gets when it is prepared.
+    const parts = clauses.flatMap((clause) => splitAtWords(clause, tokenizer, options.maxTokensPerChunk - 1))
+    refined.push(...parts.map((part, at) => ({ ...part, ends: at === parts.length - 1 && ends })))
   })
 
   const chunks: Array<{ text: string; ends: boolean }> = []

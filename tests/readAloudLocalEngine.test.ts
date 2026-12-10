@@ -765,7 +765,7 @@ describe('local read aloud with more than one model', () => {
     await finishRead(startRead(SHORT, new AbortController(), 'phonon-31m-en'))
     const [worker] = workers()
     expect(worker.url.pathname).toMatch(/phononWorker\.ts$/)
-    expect(worker.posted[0]).toEqual({ type: 'init', modelId: 'phonon-31m-en' })
+    expect(worker.posted[0]).toEqual({ type: 'init', modelId: 'phonon-31m-en', threads: 2 })
     expect(worker.speakRequests()[0]).toMatchObject({ voice: 'default' })
   })
 
