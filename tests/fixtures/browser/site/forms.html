@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Forms</title>
+  <style>body{font:16px sans-serif;margin:16px} form{margin-bottom:16px} label{display:block;margin:4px 0}</style>
+</head>
+<body>
+  <h1>Sign in and sign up</h1>
+  <form id="signin">
+    <label>Email <input id="email" name="email" type="email" autocomplete="off"></label>
+    <label>Password <input id="password" name="password" type="password" autocomplete="off"></label>
+    <button id="signin-go" type="submit">Sign in</button>
+  </form>
+  <form id="profile">
+    <label>Full name <input name="fullname" autocomplete="off"></label>
+    <label>Age <input name="age" type="number"></label>
+    <label><input name="news" type="checkbox" value="yes"> Send me news</label>
+    <label><input name="terms" type="checkbox" value="agreed"> I agree to the terms</label>
+    <fieldset><legend>Plan</legend>
+      <label><input name="plan" type="radio" value="free" checked> Free</label>
+      <label><input name="plan" type="radio" value="pro"> Pro</label>
+    </fieldset>
+    <label>Country <select name="country"><option value="">Choose</option><option value="in">India</option><option value="fr">France</option></select></label>
+    <label>Notes <textarea name="notes" rows="3"></textarea></label>
+    <button id="profile-go" type="submit">Create account</button>
+  </form>
+  <pre id="result">idle</pre>
+  <script>
+    for (const form of document.forms) form.addEventListener('submit', (event) => {
+      event.preventDefault()
+      const data = new FormData(form)
+      const out = {}
+      for (const [key, value] of data) out[key] = key === 'password' ? 'pwlen=' + String(value).length : value
+      document.getElementById('result').textContent = form.id + ':' + JSON.stringify(out)
+    })
+  </script>
+</body>
+</html>
