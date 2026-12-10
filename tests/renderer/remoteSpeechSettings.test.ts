@@ -268,7 +268,8 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
     // Whether that computer serves speech is shown, not switched: it changes only on that computer.
     expect(container.textContent).toContain('Change it on Studio GPU.')
     const switches = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')]
-    expect(switches).toHaveLength(1) // Reduce background noise only.
+    expect(switches).toHaveLength(0)
+    expect(container.textContent).not.toContain('Reduce background noise')
 
     // Open "Get more models" dialog for Read aloud and trigger a remote model download with live progress.
     const getMoreBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
@@ -490,8 +491,9 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
 
     expect(container.textContent).toContain("Uses Studio GPU's read aloud model, voice and speed.")
     expect(container.textContent).toContain("Uses Studio GPU's dictation model and vocabulary.")
-    // Reduce background noise still stays on this computer for local mic capture.
-    expect(container.textContent).toContain('Reduce background noise')
+    // Ignore other voices still stays on this computer for local mic capture; dictation has no noise reduction switch.
+    expect(container.textContent).toContain('Ignore other voices')
+    expect(container.textContent).not.toContain('Reduce background noise')
     // This computer's own models stay manageable: other devices may still use them.
     expect(container.textContent?.match(/Model on this computer/g)).toHaveLength(2)
 

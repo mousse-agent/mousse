@@ -188,8 +188,8 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
         return
       }
       if (selection?.source === 'local') warmLocalEngine(selection.modelId)
-      const { dictationReduceNoise, dictationIsolateVoice } = currentSpeechPreferences()
-      const device = await openMicrophone({ reduceNoise: dictationReduceNoise, isolateVoice: dictationIsolateVoice })
+      const { dictationIsolateVoice } = currentSpeechPreferences()
+      const device = await openMicrophone({ reduceNoise: false, isolateVoice: dictationIsolateVoice })
       const releaseClaim = release
       release = undefined
       let stopped = false

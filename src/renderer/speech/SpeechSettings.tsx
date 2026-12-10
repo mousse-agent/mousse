@@ -436,7 +436,6 @@ function DictationSpeechSettings({
   onOpenComputer: (node: string) => void
 }) {
   const serviceSelectId = useId()
-  const noiseSwitchId = useId()
   const voiceSwitchId = useId()
   const languageSelectId = useId()
   const cleanUpSwitchId = useId()
@@ -444,10 +443,7 @@ function DictationSpeechSettings({
   const selection = useDictationStore((state) => state.selection)
   const setSelection = useDictationStore((state) => state.setSelection)
   const syncDictation = useDictationStore((state) => state.syncProfile)
-  // Dictation's own filters: voice chat keeps `reduceNoise` and `isolateVoice` on.
-  const reduceNoise = useSpeechPreferences((state) => state.preferences.dictationReduceNoise)
   const syncPreferences = useSpeechPreferences((state) => state.syncProfile)
-  const setReduceNoise = useSpeechPreferences((state) => state.setDictationReduceNoise)
   const isolateVoice = useSpeechPreferences((state) => state.preferences.dictationIsolateVoice)
   const setIsolateVoice = useSpeechPreferences((state) => state.setDictationIsolateVoice)
   const vocabulary = useSpeechPreferences((state) => state.preferences.vocabulary)
@@ -554,15 +550,6 @@ function DictationSpeechSettings({
             control={<Switch id={cleanUpSwitchId} checked={cleanUp} onChange={setCleanUp} />}
           />
         )}
-      {(selection || remoteNode) && (
-        <SettingsRow
-          title="Reduce background noise"
-          anchor="speech-noise"
-          description="For noisy rooms: removes fans, typing and street noise before your speech is turned into text. Off by default, since a quiet room is transcribed best as it is."
-          htmlFor={noiseSwitchId}
-          control={<Switch id={noiseSwitchId} checked={reduceNoise} onChange={setReduceNoise} />}
-        />
-      )}
       {(selection || remoteNode) && (
         <SettingsRow
           title="Ignore other voices"
