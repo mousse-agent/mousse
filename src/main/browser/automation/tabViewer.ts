@@ -115,6 +115,8 @@ export class AttachedTabViewer {
   private sizeSeq = 0
   /** The waiting `next` of each watch: its stop ends it, even before it reached the captures. */
   private readonly polls = new Map<string, AbortController>()
+  /** The newest poll of each watch: a stopped poll unwinding late leaves a newer poll's watch alone. */
+  private readonly latestPoll = new Map<string, AbortController>()
 
   constructor(readonly transport: ElectronDebuggerTransport, private readonly host: AttachedTabViewerHost) {
     const key = host.key
@@ -142,8 +144,12 @@ export class AttachedTabViewer {
     })
     const onDialog = (params: unknown) => this.human.pageDialog(key, pageDialogOf(params))
     const onDialogClosed = () => { if (this.human.dialog(key)) this.human.pageDialog(key, undefined) }
+    // The window resized the tab: a screencast picture painted before it may still arrive, so pictures place nothing
+    // until a still taken after the resize shows the new layout (as a managed browser's resize does).
     const onResized = () => {
+      this.captures.pageResizing()
       this.sizeSeq += 1
+      this.captures.pageResized()
       this.captures.resized(key)
     }
     const onChooser = (params: unknown) => {
@@ -186,14 +192,17 @@ export class AttachedTabViewer {
     this.polls.get(watchKey)?.abort()
     const poll = new AbortController()
     this.polls.set(watchKey, poll)
+    this.latestPoll.set(watchKey, poll)
     const signal = AbortSignal.any([outer, poll.signal])
     try {
       const update = await this.nextOf(watchKey, params, signal)
       // Stopped while it started the capture: the watch it registered goes again.
-      if (poll.signal.aborted) this.captures.stop(watchKey)
+      // Only while no newer poll of the same watch has started: that one's watch is its own.
+      if (poll.signal.aborted && this.latestPoll.get(watchKey) === poll) this.captures.stop(watchKey)
       return update
     } finally {
       if (this.polls.get(watchKey) === poll) this.polls.delete(watchKey)
+      if (poll.signal.aborted && this.latestPoll.get(watchKey) === poll) this.latestPoll.delete(watchKey)
     }
   }
 
@@ -298,7 +307,6 @@ export class AttachedTabViewer {
   async interceptChooser(enabled: boolean): Promise<void> {
     if (this.chooserIntercepted === enabled) return
     // Recorded once Chromium confirms it: a switch that failed throws, and is tried again next time.
-    if (!enabled) this.chooserIntercepted = false
     await this.human.interceptChooser([this.host.key], enabled, { strict: true })
     this.chooserIntercepted = enabled
   }
@@ -311,6 +319,9 @@ export class AttachedTabViewer {
   }
 
   dispose(): void {
+    for (const poll of this.polls.values()) poll.abort()
+    this.polls.clear()
+    this.latestPoll.clear()
     this.stopEvents()
     this.captures.dispose()
     this.human.clear()

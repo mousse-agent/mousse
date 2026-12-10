@@ -110,6 +110,60 @@ describe('a view\'s watch and input', () => {
     expect(current.results[0]!.applied).toBe(true)
   })
 
+  it('a poll stopped while a new poll of the same watch began never ends the new one', async () => {
+    const { call, open, next, add } = harness()
+    const pair = add('uitab_own', threadId)
+    let visible = false
+    ;(pair.guest as unknown as { windowVisible: () => boolean }).windowVisible = () => visible
+    const sent: string[] = []
+    const send = pair.debugger.sendCommand.bind(pair.debugger)
+    pair.debugger.sendCommand = async (method, params, sessionId) => { sent.push(method); return send(method, params, sessionId) }
+    const { session } = await open('uitab_own')
+    const stopped = next(session.id, { waitMs: 20_000 })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await call('frame.stop', { sessionId: session.id, watchKey: 'watch_1' })
+    visible = true
+    await next(session.id, { waitMs: 0 })
+    const before = sent.length
+    await stopped
+    // The stopped poll unwinds after the new one began: the new watch's screencast goes on.
+    expect(sent.slice(before)).not.toContain('Page.stopScreencast')
+  })
+
+  it('a screencast picture that arrives after a resize places nothing until a picture taken after it', async () => {
+    const { open, next, add } = harness()
+    const pair = add('uitab_own', threadId)
+    const { session } = await open('uitab_own')
+    await next(session.id)
+    pair.debugger.emitEvent('Page.frameResized', {})
+    // Painted before the resize, delivered after it.
+    pair.debugger.emitEvent('Page.screencastFrame', { data: 'AAAA', sessionId: 1, metadata: {} })
+    const update = (await next(session.id, { waitMs: 300 })).result as { picture?: { spot?: { sizeSeq?: number } } }
+    if (update.picture?.spot) expect(update.picture.spot.sizeSeq).toBe(-1)
+    expect(update.picture?.spot?.sizeSeq).not.toBe(1)
+  })
+
+  it('a file picker switch back that Chromium did not confirm is tried again when the person next leaves', async () => {
+    const switches: boolean[] = []
+    let refuseOff = true
+    const { call, open, add } = harness()
+    const pair = add('uitab_own', threadId)
+    const send = pair.debugger.sendCommand.bind(pair.debugger)
+    pair.debugger.sendCommand = async (method, params, sessionId) => {
+      if (method === 'Page.setInterceptFileChooserDialog') {
+        const enabled = (params as { enabled: boolean }).enabled
+        switches.push(enabled)
+        if (!enabled && refuseOff) { refuseOff = false; throw new Error('no answer') }
+      }
+      return send(method, params, sessionId)
+    }
+    const { session, observation } = await open('uitab_own')
+    const take = async (chooser: boolean) => ((await call('control.take', { sessionId: session.id, owner: 'human', tabId: observation.tabId, ...(chooser ? { chooser: true } : {}) })).result as { controlLeaseId: string }).controlLeaseId
+    expect((await call('control.release', { sessionId: session.id, controlLeaseId: await take(true) })).ok).toBe(true)
+    expect((await call('control.release', { sessionId: session.id, controlLeaseId: await take(false) })).ok).toBe(true)
+    expect(switches).toEqual([true, false, false])
+  })
+
   it('a single key press takes the tab\'s keyboard focus, as typing does', async () => {
     const { call, open, add } = harness()
     const pair = add('uitab_own', threadId)
