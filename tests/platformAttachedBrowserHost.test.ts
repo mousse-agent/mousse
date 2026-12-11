@@ -321,6 +321,20 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     await w.host.shutdown()
   })
 
+  it('asks the window that owns a page\'s tab to open the page\'s new tab next to it; a page with no tab gets none', async () => {
+    const w = await window()
+    const a = await w.tab('local_a', 'thread_host')
+    expect(w.host.openPageTab(a.guest as never, { url: 'https://example.com/terms', activate: false })).toBe(true)
+    expect(w.owner.sent.filter((event) => event.channel === 'browser:tab-command').map((event) => event.payload))
+      .toEqual([{ kind: 'open', openerLocalTabId: 'local_a', url: 'https://example.com/terms', activate: false }])
+    // A page the window never registered as a tab (still registering) opens nothing here; its address loads in place.
+    const stray = new Contents(99, w.owner, page('stray'))
+    w.host.observeGuest(w.owner as never, stray as never)
+    expect(w.host.openPageTab(stray as never, { url: 'https://example.com/x', activate: true })).toBe(false)
+    await w.host.shutdown()
+    expect(w.host.openPageTab(a.guest as never, { url: 'https://example.com/y', activate: true })).toBe(false)
+  })
+
   it('moves a session to the tab the window shows for its thread at the agent\'s next turn, never during a turn', async () => {
     const w = await window()
     const a = await w.tab('local_a', 'thread_host')

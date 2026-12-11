@@ -585,6 +585,11 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       if (store.browserTabs.some((tab) => tab.id === command.localTabId)) store.closeBrowserTab(command.localTabId)
       return
     }
+    // A page opened a new tab: next to its own, in its thread and session; never an agent's tab.
+    if ('openerLocalTabId' in command) {
+      store.openTabBeside(command.openerLocalTabId, { url: command.url, activate: command.activate })
+      return
+    }
     const previous = store.browserActiveTabByThread[command.threadId]
     const tabId = store.addBrowserTab(command.threadId, command.bot ? { bot: true } : undefined)
     openRequests.current.set(tabId, command.requestId)

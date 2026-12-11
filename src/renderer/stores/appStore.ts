@@ -728,6 +728,13 @@ export interface AppState {
   addBrowserTab: (ownerThreadId: string | null, options?: { local?: boolean; bot?: boolean }) => string
   /** Create a default tab only when none are visible for this thread (incl. pinned). Idempotent. */
   ensureBrowserTab: (ownerThreadId: string | null) => string
+  /**
+   * A page of tab `openerId` opened `url` as a new tab: right after the opener and the tabs it opened before, with the
+   * opener's thread, session and privacy. `activate`: it takes the opener's place wherever the opener is on screen.
+   * Null when the opener is gone.
+   */
+  openTabBeside: (openerId: string, input: { url: string; activate: boolean }) => string | null
+  /** Closing the tab on screen shows the tab that opened it, if it is still open, else another of the thread's. */
   closeBrowserTab: (id: string) => void
   /** Closes the tabs these threads own; tabs kept in every thread stay. */
   closeThreadBrowserTabs: (threadIds: readonly string[]) => void
@@ -1930,15 +1937,50 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     })
     return ensuredId
   },
+  openTabBeside: (openerId, input) => {
+    let openedId: string | null = null
+    set((s) => {
+      const at = s.browserTabs.findIndex((tab) => tab.id === openerId)
+      if (at === -1) return s
+      const opener = s.browserTabs[at]
+      // After the opener and the run of tabs it opened before, as a browser places a link's new tab.
+      let insert = at + 1
+      while (insert < s.browserTabs.length && s.browserTabs[insert].openerTabId === openerId) insert += 1
+      const id = crypto.randomUUID()
+      openedId = id
+      browserTabsOpenedThisSession.add(id)
+      const tab: BrowserTabState = {
+        id,
+        ownerThreadId: opener.ownerThreadId,
+        url: input.url,
+        title: input.url,
+        zoomFactor: 1,
+        deviceToolbarOpen: false,
+        devicePreset: 'responsive',
+        ...(opener.local ? { local: true as const } : {}),
+        ...(opener.bot ? { bot: true as const } : {}),
+        openerTabId: openerId
+      }
+      const browserTabs = [...s.browserTabs.slice(0, insert), tab, ...s.browserTabs.slice(insert)]
+      if (!input.activate) return { browserTabs }
+      // Shown wherever its opener is on screen; an opener out of sight (an agent's page) opens it behind.
+      const browserActiveTabByThread = { ...s.browserActiveTabByThread }
+      for (const [key, activeId] of Object.entries(browserActiveTabByThread)) if (activeId === openerId) browserActiveTabByThread[key] = id
+      return { browserTabs, browserActiveTabByThread }
+    })
+    return openedId
+  },
   closeBrowserTab: (id) =>
     set((s) => {
+      const closed = s.browserTabs.find((tab) => tab.id === id)
       const browserTabs = s.browserTabs.filter((tab) => tab.id !== id)
       const browserActiveTabByThread = { ...s.browserActiveTabByThread }
+      const opener = closed?.openerTabId ? browserTabs.find((tab) => tab.id === closed.openerTabId) : undefined
       for (const [key, activeId] of Object.entries(browserActiveTabByThread)) {
         if (activeId !== id) continue
         const owner = key === '__standalone__' ? null : key
-        browserActiveTabByThread[key] =
-          browserTabs.find((tab) => tab.ownerThreadId === owner || tab.ownerThreadId === null)?.id ?? ''
+        const shows = (tab: BrowserTabState) => tab.ownerThreadId === owner || tab.ownerThreadId === null
+        browserActiveTabByThread[key] = (opener && shows(opener) ? opener.id : browserTabs.find(shows)?.id) ?? ''
       }
       return { browserTabs, browserActiveTabByThread }
     }),

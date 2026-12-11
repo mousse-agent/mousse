@@ -119,6 +119,11 @@
       "run": ["tests/browser-passkeys-electron.test.ts"]
     },
     {
+      "name": "the window-open fixture is bundled at run time, so the import graph cannot see it",
+      "when": ["tests/fixtures/browser-window-open/**", "src/main/browser/windowOpen.ts", "src/main/browser/browserPolicy.ts"],
+      "run": ["tests/browser-window-open-electron.test.ts"]
+    },
+    {
       "name": "protocol test vectors are read from disk",
       "when": ["test-vectors/**"],
       "run": ["tests/net/plus/enrollment-seal.test.ts", "tests/net/identity/privateStreamKeys.test.ts", "tests/net/protocol/codec.test.ts", "tests/net/spaces/private/service.test.ts", "tests/net/spaces/host/invites.test.ts", "tests/net/spaces/host/meta.test.ts"]

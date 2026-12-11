@@ -2840,6 +2840,8 @@ export interface BrowserTabState {
    * (`botBrowserPartition`), where the sign-ins made for the bot live, never the profile's own.
    */
   bot?: true
+  /** The tab whose page opened this one as a new tab (`target=_blank`, `window.open(url)`): closing this one shows it. */
+  openerTabId?: string
 }
 
 export interface BrowserState {
