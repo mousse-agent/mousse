@@ -32,6 +32,70 @@ function deadlineFor(method: PhoneSpeechMethod): number {
   return DEFAULT_DEADLINE_MS
 }
 
+/** How long one progress event keeps trying while the window's event slots are all taken. */
+export const PROGRESS_RETRY_MS = 15_000
+const PROGRESS_RETRY_STEP_MS = 20
+
+type EmitProgress = (data: unknown) => Promise<void>
+
+/**
+ * Sends a call's progress to the window one event at a time, in order. The server takes only a few
+ * events per window at once (other features, such as a bot's browser view, use the same slots) and
+ * refuses the rest, so an event that is refused for that reason waits and is sent again.
+ *
+ * `lossless` keeps every event (read aloud audio, where a lost part loses the rest of the reading);
+ * otherwise only the newest one waiting is kept (download status, dictation partials). `settled`
+ * resolves once everything was sent, with the first error that lost an event, if any.
+ */
+export function createProgressForwarder(emit: EmitProgress, signal: AbortSignal, lossless: boolean, retryMs = PROGRESS_RETRY_MS) {
+  const waiting: unknown[] = []
+  let running: Promise<void> | null = null
+  let lost: unknown = null
+
+  const sendOne = async (data: unknown): Promise<void> => {
+    const deadline = Date.now() + retryMs
+    for (;;) {
+      if (signal.aborted) return
+      try {
+        await emit(data)
+        return
+      } catch (error) {
+        const full = error instanceof DomainRpcError && error.code === 'resource_limit'
+        if (!full || Date.now() >= deadline || signal.aborted) throw error
+        await new Promise((resolve) => setTimeout(resolve, PROGRESS_RETRY_STEP_MS))
+      }
+    }
+  }
+
+  const pump = async (): Promise<void> => {
+    await Promise.resolve()
+    while (waiting.length > 0 && !signal.aborted) {
+      const data = waiting.shift()
+      try {
+        await sendOne(data)
+      } catch (error) {
+        lost ??= error
+        if (lossless) waiting.length = 0
+      }
+    }
+    waiting.length = 0
+    running = null
+  }
+
+  return {
+    push(data: unknown): void {
+      if (signal.aborted || (lossless && lost)) return
+      if (!lossless) waiting.length = 0
+      waiting.push(data)
+      running ??= pump()
+    },
+    async settled(): Promise<unknown> {
+      while (running) await running
+      return lost
+    }
+  }
+}
+
 export interface SpeechRemotePeersPort {
   client(node: NodeId): BridgeClient
   name(node: NodeId, fallback?: string): string
@@ -145,24 +209,27 @@ export function registerSpeechRemoteMethods(
           ? AbortSignal.any([controller.signal, connection.lifetime])
           : controller.signal
         const capability = PHONE_SPEECH_CAPABILITIES[speechMethod]
-        const onProgress =
-          requestId && connection.emitConnectionEvent
-            ? (data: unknown) => {
-                if (signal.aborted) return
-                void connection
-                  .emitConnectionEvent!(SPEECH_REMOTE_PROGRESS_EVENT, { requestId, node, data }, signal)
-                  .catch(() => undefined)
-              }
-            : undefined
+        const emit = connection.emitConnectionEvent
+        // Read aloud's audio comes only as progress: every part must reach the window.
+        const lossless = speechMethod === PHONE_SPEECH_METHODS.speak
+        const progress =
+          requestId && emit
+            ? createProgressForwarder((data) => emit(SPEECH_REMOTE_PROGRESS_EVENT, { requestId, node, data }, signal), signal, lossless)
+            : null
 
         try {
-          return await client.rpc(speechMethod, speechParams, {
+          const answer = await client.rpc(speechMethod, speechParams, {
             id: rpcId,
             ...(capability.mutating ? { idem: randomUUID() } : {}),
             deadlineMs: deadlineFor(speechMethod),
             signal,
-            ...(onProgress ? { onProgress } : {})
+            ...(progress ? { onProgress: (data: unknown) => progress.push(data) } : {})
           })
+          // The answer goes after the progress, so the window has every part when it reads it.
+          const lost = progress ? await progress.settled() : null
+          if (lost && lossless && !signal.aborted)
+            throw new DomainRpcError('failed', `Part of the audio from ${computer.name} could not reach this window.`)
+          return answer
         } catch (error) {
           throw translateNetError(error, computer, speechMethod) ?? error
         } finally {
