@@ -89,7 +89,7 @@ function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<st
     if (next.front) for (const known of Object.values(facts)) known.front = false
     facts[uiTabId] = { ...facts[uiTabId], ...next }
   }
-  return { bots, browser, views, run, opened, setFacts, openTab: (uiTabId: string) => { tabs.push(uiTabId) }, closedTabs, closedSessions, removedDirs, requested, purged, setWindow: (on: boolean) => { window = on }, deleteBot: () => { deleted = true } }
+  return { bots, browser, views, run, opened, setFacts, openTab: (uiTabId: string) => { tabs.push(uiTabId) }, closeTab: (uiTabId: string) => { tabs.splice(tabs.indexOf(uiTabId), 1) }, closedTabs, closedSessions, removedDirs, requested, purged, setWindow: (on: boolean) => { window = on }, deleteBot: () => { deleted = true } }
 }
 
 describe('a bot run while a Mousse window is on screen', () => {
@@ -266,6 +266,21 @@ describe('a bot run with no Mousse window open', () => {
       expect(f.opened).toEqual([{ target: { backend: 'managed-chromium' }, runId: 'run_1' }])
       expect(output.observation?.warnings).toContain(BOT_HEADLESS_NOTE)
     }
+  })
+
+  it('a picked tab its owner closes before the session opens: the run goes on in another tab of the window', async () => {
+    const f = fixture({ window: true, tabs: ['tab_gone', 'tab_2'], facts: { tab_gone: { front: true } } })
+    const dispatch = f.browser.dispatch as unknown as ReturnType<typeof vi.fn>
+    const real = dispatch.getMockImplementation()!
+    dispatch.mockImplementation(async (context: BrowserToolContext, name: BrowserAutomationTool, args: unknown) => {
+      if (context.target?.backend === 'electron-attached' && context.target.uiTabId === 'tab_gone') {
+        f.closeTab('tab_gone')
+        return { ok: false, error: { code: 'setup_required', message: 'The selected in-app browser is not connected' } }
+      }
+      return real(context, name, args)
+    })
+    await f.run('act_1', 'run_1').open()
+    expect(f.opened).toEqual([{ target: { backend: 'electron-attached', uiTabId: 'tab_2' }, runId: 'run_1' }])
   })
 
   it('refuses signing in for the bot, and says to open Mousse', async () => {

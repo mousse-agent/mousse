@@ -49,6 +49,8 @@ export const BOT_SESSION_GONE = 'That browser session ended with your earlier tu
  * the signed-out browser without a window then, which would quietly drop its owner's sign-ins.
  */
 export const BOT_TAB_NOT_READY = 'The Mousse window is open, but its in-app tab for this bot did not get ready in time. Nothing was opened; try browser_open again.'
+/** How many more tabs a run tries when the one it picked is refused or goes away before its session opens. */
+const BOT_TAB_RETRIES = 2
 /** The answer to signing in for a bot while no window is open. */
 export const BOT_SIGN_IN_NEEDS_APP = 'Open Mousse on this computer to sign in for this bot: its sign-ins live in the desktop app\'s browser.'
 
@@ -287,16 +289,22 @@ export class BotTabs implements BotBrowserHost {
         const context: BrowserToolContext = { ...original, signal, target: { backend: 'electron-attached', uiTabId } }
         const result = await browser.dispatch(context, name, params)
         // Another run of the bot drives this tab already (its other lane): this run gets a tab of its own.
-        if (!result.ok && result.error.code === 'human_controlled' && /another agent execution/.test(result.error.message) && attempt < 2) {
+        if (!result.ok && result.error.code === 'human_controlled' && /another agent execution/.test(result.error.message) && attempt < BOT_TAB_RETRIES) {
           run.refused.add(uiTabId)
           run.uiTabId = undefined
           continue
         }
-        // The tab went away before its session opened: nothing was done in it. The run goes on without a window only
-        // once the window is gone; while it is alive, as above.
+        // The tab went away before its session opened (its owner closed it): nothing was done in it. While the window is
+        // alive the run tries another tab, a few times; the run goes on without a window only once the window is gone.
         if (!result.ok && result.error.code === 'setup_required') {
           run.uiTabId = undefined
-          if (browser.windowPresent()) throw new BrowserAutomationError({ code: 'setup_required', message: BOT_TAB_NOT_READY })
+          if (browser.windowPresent()) {
+            if (attempt < BOT_TAB_RETRIES) {
+              run.refused.add(uiTabId)
+              continue
+            }
+            throw new BrowserAutomationError({ code: 'setup_required', message: BOT_TAB_NOT_READY })
+          }
           inApp = false
           break
         }
