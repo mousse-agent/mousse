@@ -148,9 +148,10 @@ function reconcilePanelTabs(state: SideState, sessions: readonly string[], nextI
 
 /**
  * `browserInUse`: the bot's browser is open (a run of it opened a page, or left one open). Its strip then lists the
- * browser, so the owner sees it and can switch to it whatever they opened the panel on.
+ * browser, so the owner sees it and can switch to it whatever they opened the panel on. `browserPages`: the ids of the
+ * browser's pages (its in-app tabs, or the pages of a browser watched as pictures): a new one lists it again.
  */
-export function useBotSidePanel(botId: string, browserInUse = false): BotSidePanelState {
+export function useBotSidePanel(botId: string, browserInUse = false, browserPages: readonly string[] = []): BotSidePanelState {
   const aboutOpen = useBotsStore((s) => s.aboutOpen)
   const paneOpen = useBotBrowserStore((s) => s.pane === botId)
   const nextId = useRef(1)
@@ -329,17 +330,23 @@ export function useBotSidePanel(botId: string, browserInUse = false): BotSidePan
     else if (!paneOpen && was && state.open && activeView(state) === 'browser') closeTab(state.active)
   }, [paneOpen, show, closeTab])
 
-  // The bot's browser comes into use (or is in use when its chat opens): the strip gets a Browser tab, once. A panel with
-  // only the picker opens on the browser; a panel with other tabs keeps the one in front, the picker the owner just
-  // added too. A Browser tab the owner closes stays closed until the browser is used again.
+  // The bot's browser comes into use (or is in use when its chat opens), or opens a page it did not have: the strip gets
+  // a Browser tab. A panel with only the picker opens on the browser; a panel with other tabs keeps the one in front, the
+  // picker the owner just added too. A Browser tab the owner closes stays closed until the browser is used again.
+  const browserSeen = useRef<{ botId: string; inUse: boolean; pages: ReadonlySet<string> }>({ botId, inUse: false, pages: new Set() })
+  const pagesKey = browserPages.join('\n')
   useEffect(() => {
-    if (!browserInUse) return
+    const pages = pagesKey ? pagesKey.split('\n') : []
+    const seen = browserSeen.current.botId === botId ? browserSeen.current : { inUse: false, pages: new Set<string>() }
+    const fresh = pages.some((page) => !seen.pages.has(page))
+    browserSeen.current = { botId, inUse: browserInUse, pages: new Set(pages) }
+    if (!browserInUse || (seen.inUse && !fresh)) return
     const state = current.current
     if (state.tabs.some((tab) => tab.view === 'browser')) return
     if (state.tabs.length === 1 && activeView(state) === null)
       return apply({ ...state, tabs: [{ ...state.tabs[0]!, view: 'browser' }] })
     apply({ ...state, tabs: [...state.tabs, { id: nextId.current++, view: 'browser' }] })
-  }, [botId, browserInUse, apply])
+  }, [botId, browserInUse, pagesKey, apply])
 
   return { open: side.open, tabs: side.tabs, active: side.active, view: activeView(side), ownBrowserAsked, show, pick, select, closeTab, addPicker, openTerminal, close, toggle }
 }

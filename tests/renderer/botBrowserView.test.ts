@@ -604,6 +604,23 @@ describe('a bot of this computer, in its in-app tabs', () => {
     expect(slot()).not.toBeNull()
   })
 
+  it('a page the bot opens after the owner closed its last one lists again, though the browser never read as closed', async () => {
+    await openNative()
+    await act(async () => { runTab('Filters') })
+    await click(button('Show side panel'))
+    await settle()
+    expect(stripNames()).toEqual(['Filters'])
+    // The owner closes the page; the bot opens another before the browser's state says it closed.
+    await click(button('Close Filters'))
+    expect(stripNames()).toEqual([])
+    await act(async () => { runTab('Labels') })
+    // Closing its last tab closed the panel: opened again, it shows the new page.
+    await click(button('Show side panel'))
+    await settle()
+    expect(stripNames()).toEqual(['Labels'])
+    expect(slot()).not.toBeNull()
+  })
+
   it('its browser coming into use never takes the place of a picker the owner just added beside other tabs', async () => {
     browser = { open: false, control: 'bot', activations: [] }
     await openNative()
