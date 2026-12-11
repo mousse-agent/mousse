@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { copyFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { copyFile, lstat, mkdir, open, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { dialog, shell, type BrowserWindow } from 'electron'
 import type { LocalFilePreview } from '../shared/filePreview'
@@ -125,16 +126,40 @@ async function previewFile(folder: unknown, path: unknown, expected?: unknown): 
 }
 
 /**
+ * A kept preview's text, or null when it is not a plain file or is larger than one that would be kept. Read through
+ * one handle opened without following a link, and never more than that size, however the file changes meanwhile.
+ */
+async function readKept(kept: string): Promise<string | null> {
+  const before = await lstat(kept).catch(() => null)
+  if (!before?.isFile() || before.size > MAX_KEPT_BYTES) return null
+  const handle = await open(kept, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(() => null)
+  if (!handle) return null
+  try {
+    if (!(await handle.stat()).isFile()) return null
+    const buffer = Buffer.alloc(MAX_KEPT_BYTES + 1)
+    let length = 0
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length)
+      if (bytesRead === 0) break
+      length += bytesRead
+    }
+    return length > MAX_KEPT_BYTES ? null : buffer.toString('utf8', 0, length)
+  } catch {
+    return null
+  } finally {
+    await handle.close().catch(() => undefined)
+  }
+}
+
+/**
  * The preview kept for the file at `path` as it is now (and as `expected` says, when given), or null when none is kept
  * (or it is unreadable, too large, or not a plain file).
  */
 export async function readFilePreview(folder: unknown, path: unknown, expected?: unknown): Promise<FilePreview | null> {
   const kept = await previewFile(folder, path, expected)
   if (!kept) return null
-  const info = await lstat(kept).catch(() => null)
-  if (!info?.isFile() || info.size > MAX_KEPT_BYTES) return null
-  const text = await readFile(kept, 'utf8').catch(() => null)
-  if (text === null || text.length > MAX_KEPT_BYTES) return null
+  const text = await readKept(kept)
+  if (text === null) return null
   try {
     const value = JSON.parse(text) as Partial<Record<keyof FilePreview, unknown>>
     if (typeof value.data !== 'string' || typeof value.width !== 'number' || typeof value.height !== 'number') return null
