@@ -346,3 +346,121 @@ describe('Marketplace sync', () => {
     expect(dialog()?.querySelector('.extension-lightbox-img')?.getAttribute('src')).toBe(shotUrl)
   })
 })
+
+describe('An accounts setting', () => {
+  const KEY_JSON = JSON.stringify({ installed: { client_id: '1234-abc.apps.googleusercontent.com', client_secret: 'GOCSPX-x' } })
+  const withAccounts = () => studio({
+    manifest: {
+      ...studio().record.manifest,
+      contributes: { settings: [{ key: 'accounts', label: 'Accounts', kind: 'accounts', accounts: { google: { scopes: ['https://mail.google.com/'], setupUrl: 'https://console.cloud.google.com/auth/overview/personal' }, appPassword: {} } }] }
+    }
+  })
+  const typeText = (field: HTMLTextAreaElement | HTMLInputElement, text: string) => act(async () => {
+    const proto = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(field, text)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  async function openAccounts(rows: Array<Record<string, unknown>>) {
+    let view = { extensionId: 'acme.studio', key: 'accounts', accounts: rows }
+    const finish = { resolve: (_: unknown) => undefined as void }
+    const accounts = {
+      list: vi.fn(async () => view),
+      checkStatus: vi.fn(async () => view),
+      startGoogleSignIn: vi.fn(async () => ({ attemptId: 'a1', authUrl: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=x' })),
+      finishGoogleSignIn: vi.fn(() => new Promise((resolve) => { finish.resolve = resolve })),
+      cancelGoogleSignIn: vi.fn(async () => ({ cancelled: true })),
+      addAppPassword: vi.fn(),
+      setDefault: vi.fn(async (request: { email: string }) => {
+        view = { ...view, accounts: view.accounts.map((row) => ({ ...row, isDefault: row.email === request.email })) }
+        return view
+      }),
+      remove: vi.fn(async (request: { email: string }) => {
+        view = { ...view, accounts: view.accounts.filter((row) => row.email !== request.email) }
+        return view
+      })
+    }
+    const api = fakeExtensions([withAccounts()])
+    ;(api as Record<string, unknown>).accounts = accounts
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    disconnect = connectExtensionsStore()
+    await act(async () => root.render(createElement(ExtensionsPage)))
+    await flush()
+    await click(host.querySelector('[data-extension-id="acme.studio"] .extension-row-open')!)
+    await flush()
+    return { accounts, open, finish, setView: (next: typeof view) => { view = next } }
+  }
+
+  it('connects the first account: make a key, paste it, sign in with Google, then the account is listed as default', async () => {
+    const { accounts, open, finish } = await openAccounts([])
+    expect(accounts.checkStatus).toHaveBeenCalledWith({ extensionId: 'acme.studio', key: 'accounts' })
+    const add = host.querySelector<HTMLButtonElement>('[data-action="add-account"]')!
+    expect(add.textContent).toBe('Connect Studio')
+    await click(add)
+
+    await click(dialog()!.querySelector('[data-action="open-setup"]')!)
+    expect(open).toHaveBeenCalledWith('https://console.cloud.google.com/auth/overview/personal', '_blank', 'noopener,noreferrer')
+
+    const signIn = () => dialog()!.querySelector<HTMLButtonElement>('[data-action="sign-in-google"]')!
+    expect(signIn().disabled).toBe(true)
+    const textarea = dialog()!.querySelector('textarea')!
+    await typeText(textarea, JSON.stringify({ web: { client_id: '1234-abc.apps.googleusercontent.com', client_secret: 'GOCSPX-x' } }))
+    expect(dialog()!.querySelector('[role="alert"]')?.textContent).toBe('This is a Web application key. Make a Desktop app key instead.')
+    expect(signIn().disabled).toBe(true)
+
+    await typeText(textarea, KEY_JSON)
+    expect(dialog()!.querySelector('[role="alert"]')).toBeNull()
+    await click(signIn())
+    await flush()
+    expect(accounts.startGoogleSignIn).toHaveBeenCalledWith({ extensionId: 'acme.studio', key: 'accounts', keyJson: KEY_JSON })
+    expect(open).toHaveBeenCalledWith('https://accounts.google.com/o/oauth2/v2/auth?client_id=x', '_blank', 'noopener,noreferrer')
+    expect(dialog()!.querySelector('[role="status"]')?.textContent).toContain('Waiting for you to finish in the browser')
+
+    await act(async () => finish.resolve({ email: 'me@gmail.com', view: { extensionId: 'acme.studio', key: 'accounts', accounts: [{ email: 'me@gmail.com', method: 'google', isDefault: true, addedAt: 'now' }] } }))
+    await flush()
+    expect(dialog()).toBeNull()
+    const row = host.querySelector('[data-account="me@gmail.com"]')!
+    expect(row.textContent).toContain('Default')
+    expect(host.querySelector('[role="status"]')?.textContent).toBe('Signed in as me@gmail.com')
+    expect(host.querySelector('[data-action="add-account"]')!.textContent).toBe('Add account')
+    open.mockRestore()
+  })
+
+  it('Cancel stops a waiting sign-in', async () => {
+    const { accounts } = await openAccounts([])
+    await click(host.querySelector('[data-action="add-account"]')!)
+    await typeText(dialog()!.querySelector('textarea')!, KEY_JSON)
+    await click(dialog()!.querySelector('[data-action="sign-in-google"]')!)
+    await flush()
+    await click(dialog()!.querySelector('[data-action="cancel-sign-in"]')!)
+    expect(accounts.cancelGoogleSignIn).toHaveBeenCalledWith({ extensionId: 'acme.studio' })
+    expect(dialog()!.querySelector('[data-action="sign-in-google"]')).not.toBeNull()
+  })
+
+  it('a signed-out account offers Sign in again; others can be made default or signed out', async () => {
+    const { accounts } = await openAccounts([
+      { email: 'me@gmail.com', method: 'google', isDefault: true, addedAt: 'a', status: 'needs_sign_in' },
+      { email: 'work@example.com', method: 'app-password', isDefault: false, addedAt: 'b' }
+    ])
+    const me = () => host.querySelector('[data-account="me@gmail.com"]')!
+    const work = () => host.querySelector('[data-account="work@example.com"]')!
+    expect(me().textContent).toContain('Signed out by Google')
+    expect(me().querySelector('[data-action="make-default"]')).toBeNull()
+    expect(work().textContent).toContain('App password')
+
+    await click(me().querySelector('[data-action="sign-in-again"]')!)
+    await flush()
+    expect(accounts.startGoogleSignIn).toHaveBeenCalledWith({ extensionId: 'acme.studio', key: 'accounts', email: 'me@gmail.com' })
+    expect(me().textContent).toContain('Waiting for Google')
+
+    await click(work().querySelector('[data-action="make-default"]')!)
+    await flush()
+    expect(accounts.setDefault).toHaveBeenCalledWith({ extensionId: 'acme.studio', key: 'accounts', email: 'work@example.com' })
+    expect(work().textContent).toContain('Default')
+
+    await click(work().querySelector('[data-action="sign-out"]')!)
+    await flush()
+    expect(accounts.remove).toHaveBeenCalledWith({ extensionId: 'acme.studio', key: 'accounts', email: 'work@example.com' })
+    expect(host.querySelector('[data-account="work@example.com"]')).toBeNull()
+  })
+})

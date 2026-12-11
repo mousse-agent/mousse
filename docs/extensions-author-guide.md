@@ -13,7 +13,7 @@ The design behind it lives in [`docs/plans/mousse-extensions.md`](plans/mousse-e
 | `skills`      | `SKILL.md` folders agents can load                             | `skills`                                    |
 | `mcpServers`  | A bundled local MCP server, or a remote HTTPS one              | `mcp:local-process`, or `mcp:remote` + `network:<host>` |
 | `sidePanels`  | A sandboxed web view beside a thread or bot chat               | `sidePanel` (+ `sidePanel:media`, `sidePanel:keepAlive`, `agent:summon-panel`) |
-| `settings`    | Declarative settings on the extension's page; secret slots     | `secrets` for `kind: "secret"`              |
+| `settings`    | Declarative settings on the extension's page; secret slots     | `secrets` for `kind: "secret"` or `"accounts"` |
 
 Your MCP server is your extension's only backend. There is no separate extension host: panels and agents both talk to
 the same server, and Mousse tells the server who is calling.
@@ -154,15 +154,63 @@ Mousse refuses a package that would be unsafe to unpack on Windows, macOS or Lin
 - **`sidePanels[]`**: `{ id, title, entry, icon?, scope?, keepAlive?, summonable?, summonDescription?,
   summonPayloadSchema?, capabilities? }`. `scope: "thread"` (default) gives each thread or bot chat its own session;
   `"profile"` shares one session across the profile.
-- **`settings[]`**: `{ key, label, kind, description?, required?, default?, options?, minimum?, maximum? }` with
-  `kind` one of `string`, `boolean`, `number`, `select`, `secret`. Secret values are stored in Mousse's secret store
-  under `ext.<extensionId>.<key>` and never have a default.
+- **`settings[]`**: `{ key, label, kind, description?, required?, default?, options?, minimum?, maximum?, accounts? }`
+  with `kind` one of `string`, `boolean`, `number`, `select`, `secret`, `accounts`. Secret and accounts values are
+  stored in Mousse's secret store under `ext.<extensionId>.<key>` and never have a default. See
+  [Accounts](#accounts) for `accounts`.
 
 **Environment and headers.** In `env` and `headers`, Mousse expands only `${extensionRoot}` and
-`${secret:<key>}` (a declared secret setting). `$HOME`, `${PATH}` and `%USERPROFILE%` stay literal text: your server
+`${secret:<key>}` (a declared secret or accounts setting). `$HOME`, `${PATH}` and `%USERPROFILE%` stay literal text: your server
 never sees the user's shell environment. It starts with a small clean environment (`PATH`, home, temp and
 `SYSTEMROOT` on Windows). You may not set `NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`,
 `DYLD_*` or `ELECTRON_RUN_AS_NODE`.
+
+### Accounts
+
+An `accounts` setting lets people connect one or more Google accounts on your extension's page, without ever seeing or
+pasting a token. At most one per extension.
+
+```json
+{
+  "key": "accounts",
+  "label": "Accounts",
+  "kind": "accounts",
+  "accounts": {
+    "google": {
+      "scopes": ["https://www.googleapis.com/auth/gmail.modify"],
+      "setupUrl": "https://console.cloud.google.com/auth/overview/personal?apis=ws&clientType=desktop",
+      "helpUrl": "https://support.google.com/cloud/answer/15549945"
+    },
+    "appPassword": { "helpUrl": "https://myaccount.google.com/apppasswords" }
+  }
+}
+```
+
+- `google` offers Sign in with Google. Each account brings its own Google key (a Desktop app OAuth client, best made
+  in Google's Personal mode, which needs no verification and keeps sign-ins from expiring); `setupUrl` is where the
+  "Create your Google key" button goes. Mousse runs the sign-in (loopback redirect, PKCE, offline access) and adds
+  `openid email` to your `scopes`, which must be `https://www.googleapis.com/auth/...` or `https://mail.google.com/`.
+- `appPassword` also offers "Use an app password instead": an email and a 16-letter Google app password. `note`
+  replaces the default line under the fields.
+- Links are `https:` only.
+
+Read the value with `"env": { "GMAIL_ACCOUNTS": "${secret:accounts}" }`. It is JSON, written only by Mousse:
+
+```json
+{
+  "v": 1,
+  "default": "me@gmail.com",
+  "accounts": [
+    { "email": "me@gmail.com", "method": "google", "clientId": "…", "clientSecret": "…", "refreshToken": "…",
+      "scopes": ["…"], "addedAt": "2026-12-11T10:00:00.000Z" },
+    { "email": "x@gmail.com", "method": "app-password", "appPassword": "abcdefghijklmnop", "addedAt": "…" }
+  ]
+}
+```
+
+Emails are lower case and unique. `default` always names one of `accounts` (the first added, or the one the person
+picks); it is absent, and the variable is empty, when no account is connected. Refresh access tokens yourself with
+each account's own `clientId` and `clientSecret`. Any change restarts your servers with the new value.
 
 ### Permissions must match what you contribute
 
@@ -178,7 +226,7 @@ Mousse refuses a manifest that contributes something without the permission for 
 | a panel with `keepAlive: true`                  | `sidePanel:keepAlive` |
 | a panel with `summonable: true`                 | `agent:summon-panel` and a `summonDescription` |
 | a panel `connectHosts` entry `cdn.acme.video`   | `network:cdn.acme.video` |
-| a `secret` setting                              | `secrets` |
+| a `secret` or `accounts` setting                | `secrets` |
 
 `workspace:read` and `workspace:write` tell the user your tools read or change files in the thread's project or the
 bot's files folder.
