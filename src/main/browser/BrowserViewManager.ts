@@ -1,7 +1,7 @@
-import { app, session, WebContentsView, type BrowserWindow } from 'electron'
-import { WINDOW_RESIZE_BORDER } from '../../shared/windowResize'
+import { app, session, shell, WebContentsView, type BrowserWindow } from 'electron'
 import type { BrowserBounds, BrowserState } from '../../shared/types'
-import { isAllowedBrowserPopupUrl, profileBrowserPartition } from './browserPolicy'
+import { browserPopupDecision, profileBrowserPartition } from './browserPolicy'
+import { nativeViewBounds } from './popupTabs'
 import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browserGuestPreload'
 import { markWebContentsRole } from '../diagnostics/webContentsRoles'
 
@@ -97,22 +97,12 @@ export class BrowserViewManager {
       const wc = this.view.webContents
       const view = this.view
       markWebContentsRole(wc, 'browser', () => view.getBounds(), () => view.getVisible())
-      wc.setWindowOpenHandler(({ url }) => {
-        if (!isAllowedBrowserPopupUrl(url)) return { action: 'deny' }
-        return {
-          action: 'allow',
-          overrideBrowserWindowOptions: {
-            parent: win,
-            autoHideMenuBar: true,
-            webPreferences: {
-              session: wc.session,
-              nodeIntegration: false,
-              contextIsolation: true,
-              sandbox: true,
-              ...BROWSER_GUEST_FRAMES
-            }
-          }
-        }
+      // One page and no tabs: a new window's address opens in it. Never a window of its own.
+      wc.setWindowOpenHandler((details) => {
+        const decision = browserPopupDecision(details)
+        if (decision.kind === 'external') void shell.openExternal(decision.url).catch(() => {})
+        else if (decision.kind !== 'deny' && details.url && details.url !== 'about:blank') void wc.loadURL(details.url).catch(() => {})
+        return { action: 'deny' }
       })
 
       const emit = () => this.sendState?.(this.getState())
@@ -134,23 +124,7 @@ export class BrowserViewManager {
 
   private clampBounds(bounds: BrowserBounds): BrowserBounds {
     const win = this.getWindow?.()
-    const contentBounds = win && !win.isDestroyed() ? win.getContentBounds() : null
-    // Native child views paint above renderer chrome. Leave the Linux resize
-    // border reachable even when the embedded browser touches a window edge.
-    const inset = process.platform === 'linux' && win && !win.isDestroyed() && !win.isMaximized() && !win.isFullScreen() ? WINDOW_RESIZE_BORDER : 0
-    const maxWidth = Math.max(0, (contentBounds?.width ?? bounds.x + bounds.width) - inset)
-    const maxHeight = Math.max(0, (contentBounds?.height ?? bounds.y + bounds.height) - inset)
-    const x = Math.min(maxWidth, Math.max(inset, Math.round(bounds.x)))
-    const y = Math.min(maxHeight, Math.max(inset, Math.round(bounds.y)))
-    const right = Math.min(maxWidth, Math.max(x, Math.round(bounds.x + bounds.width)))
-    const bottom = Math.min(maxHeight, Math.max(y, Math.round(bounds.y + bounds.height)))
-
-    return {
-      x,
-      y,
-      width: Math.max(0, right - x),
-      height: Math.max(0, bottom - y)
-    }
+    return win ? nativeViewBounds(win, bounds) : bounds
   }
 
   private applyBounds(bounds: BrowserBounds): void {

@@ -18,6 +18,7 @@ import type { BotBrowserView } from '../../src/shared/bots/personal/browser'
 import type { BotLaunchedThread, BotSummary } from '../../src/shared/bots/personal/chat'
 import type { ThreadBrowserView } from '../../src/shared/browser/threadView'
 import { botBrowserPartition } from '../../src/shared/browser/botTabs'
+import type { InAppBrowserPopupEvent } from '../../src/shared/browser/inApp'
 
 vi.mock('../../src/renderer/components/bots/BotAboutPanel', () => ({ BotAboutPanel: () => null }))
 
@@ -32,6 +33,7 @@ let threadViews: Record<string, ThreadBrowserView>
 let botView: BotBrowserView
 /** Holds every answer about started threads' browsers until it settles (their state still on its way). */
 let threadGate: Promise<void> | undefined
+let popupEvent: (event: InAppBrowserPopupEvent) => void
 const threadInitial = useThreadBrowserStore.getInitialState()
 const botInitial = useBotBrowserStore.getInitialState()
 const realRect = HTMLElement.prototype.getBoundingClientRect
@@ -58,7 +60,11 @@ beforeEach(() => {
     platformRequest: { request: vi.fn(async () => ({ tabRequests: [] })) },
     browser: { onViewFrame: () => () => {}, purgeDeletedBots: vi.fn(async () => 0) },
     personalBots: { onBrowserFrame: () => () => {} },
-    inAppBrowser: { registerTab: vi.fn(async () => ({ uiTabId: 'ui' })), onState: () => () => {}, onTabCommand: () => () => {} }
+    inAppBrowser: {
+      registerTab: vi.fn(async () => ({ uiTabId: 'ui' })), onState: () => () => {}, onTabCommand: () => () => {},
+      onPopup: (listener: (event: InAppBrowserPopupEvent) => void) => { popupEvent = listener; return () => {} },
+      setPopupView: vi.fn(async () => undefined), popupCommand: vi.fn(async () => undefined), closePopup: vi.fn(async () => undefined)
+    }
   }
   threadGate = undefined
   setThreadBrowserTransport((async (method: string, params: Record<string, unknown>) => {
@@ -149,6 +155,34 @@ describe('a bot of this computer, its browser in its side panel', () => {
     await settle()
     expect(slot()).not.toBeNull()
     expect(host.querySelector('webview')).toBe(webview)
+  })
+
+  it('shows a sign-in popup of its page as a tab of its strip right after the page, in its session, until the popup closes itself', async () => {
+    const mail = titled('Mail')
+    titled('Docs')
+    useAppStore.getState().setActiveBrowserTab(HOME, mail)
+    act(() => root.render(createElement(Harness, { bot: quiet })))
+    await settle()
+    const webview = host.querySelector<HTMLElement>(`webview[data-browser-tab-id="${mail}"]`)!
+    Object.assign(webview, {
+      getURL: () => 'https://mail.example.com/', getTitle: () => 'Mail', canGoBack: () => false, canGoForward: () => false,
+      isLoading: () => false, setZoomFactor: () => {}, getWebContentsId: () => 7
+    })
+    act(() => { webview.dispatchEvent(new Event('dom-ready')) })
+    await settle()
+
+    act(() => popupEvent({ kind: 'opened', popupId: 'popup_1', openerWebContentsId: 7, webContentsId: 21, url: 'https://accounts.example.com/signin' }))
+    act(() => popupEvent({ kind: 'state', popupId: 'popup_1', url: 'https://accounts.example.com/signin', title: 'Sign in', canGoBack: false, canGoForward: false, loading: false }))
+    await settle()
+    expect(names()).toEqual(['Mail', 'Sign in', 'Docs'])
+    expect(current()).toEqual(['Sign in'])
+    // The bot's own tab: its home thread and partition, never one of the owner's.
+    expect(homeTabs()[1]).toMatchObject({ bot: true, ownerThreadId: HOME, popupId: 'popup_1', openerTabId: mail })
+
+    act(() => popupEvent({ kind: 'closed', popupId: 'popup_1' }))
+    await settle()
+    expect(names()).toEqual(['Mail', 'Docs'])
+    expect(current()).toEqual(['Mail'])
   })
 
   it('lists its tabs beside the other panel tabs: choosing shows one, Browser in the picker opens another, closing the last closes Browser', async () => {

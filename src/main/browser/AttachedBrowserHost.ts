@@ -123,11 +123,31 @@ export class AttachedBrowserHost {
   private readonly context = new AsyncLocalStorage<{ host: WindowHost; record: Registration; command: AttachedBrowserCommand }>()
   private readonly orphaned = new Map<string, OrphanedRegistration>()
   private readonly pendingOpens = new Map<string, PendingOpen>()
+  private readonly embedded = new WeakMap<WebContents, WebContents>()
 
   constructor(private readonly connection: HostConnection, private readonly options: AttachedBrowserHostOptions = {}) {}
 
   observeGuest(sender: WebContents, guest: WebContents): void {
     if (guest.hostWebContents !== sender) invalid('Browser guest does not belong to this window')
+    this.track(sender, guest)
+  }
+
+  /**
+   * A page main itself hosts in a view of the window (a popup tab's, `BrowserPopupTabs`): it has no `hostWebContents`,
+   * so main vouches for its window here. Main-only; the renderer can only name pages main observed.
+   */
+  observeEmbedded(sender: WebContents, page: WebContents): void {
+    if (page.hostWebContents || page === sender) invalid('Browser page is not a popup of this window')
+    this.embedded.set(page, sender)
+    this.track(sender, page)
+  }
+
+  /** The window's renderer a guest belongs to: its `<webview>`'s, or the window main hosts it in. */
+  private embedderOf(guest: WebContents): WebContents | undefined {
+    return guest.hostWebContents ?? this.embedded.get(guest)
+  }
+
+  private track(sender: WebContents, guest: WebContents): void {
     let guests = this.observed.get(sender.id)
     if (!guests) {
       guests = new Map()
@@ -156,7 +176,7 @@ export class AttachedBrowserHost {
     if (!Number.isSafeInteger(input.webContentsId) || input.webContentsId < 1) invalid('Invalid guest handle')
     const requestedThread = input.threadId === undefined ? undefined : identifier(input.threadId)
     const guest = this.observed.get(sender.id)?.get(input.webContentsId)
-    if (!guest || guest.isDestroyed() || sender.isDestroyed() || guest.hostWebContents !== sender) invalid('Guest has not been attached to this window')
+    if (!guest || guest.isDestroyed() || sender.isDestroyed() || this.embedderOf(guest) !== sender) invalid('Guest has not been attached to this window')
     // A tab in a bot's own session belongs to that bot's home thread, whatever the window says.
     const botHomeThreadId = (this.options.botHomeThreadOf ?? botHomeThreadOfGuest)(guest)
     if (botHomeThreadId && requestedThread !== undefined && requestedThread !== botHomeThreadId) invalid('A bot\'s browser tab stays in its home thread')
@@ -188,7 +208,7 @@ export class AttachedBrowserHost {
       activity: new TabActivity(this.options.activityClock), stopActivity: [],
       closureToken: randomBytes(32).toString('base64url'), pending: new Set(), stopping: false
     }
-    const guestHandle = wrapElectronWebContents(guest)
+    const guestHandle = wrapElectronWebContents(guest, this.embedded.get(guest))
     host.registry.registerGuest({ guest: guestHandle, owner: wrapElectronWebContents(sender),
       profileId: binding.profileId, profileEpoch: String(binding.epoch), uiTabId: record.uiTabId,
       thread: threadId ? { kind: 'thread', threadId } : { kind: 'unbound' }, ...(botPartition ? { botPartition } : {}) })

@@ -198,7 +198,7 @@ import type { BotBrowserFrameEvent } from '../shared/bots/personal/browser'
 import type { ThreadBrowserFrameEvent } from '../shared/browser/threadView'
 import type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMethod, PlatformResponse } from '../shared/platform'
 import type { ChatReference } from '../shared/chatReferences'
-import type { InAppBrowserApi, InAppBrowserCursor, InAppBrowserState, InAppBrowserTabCommand } from '../shared/browser/inApp'
+import type { InAppBrowserApi, InAppBrowserCursor, InAppBrowserPopupEvent, InAppBrowserState, InAppBrowserTabCommand } from '../shared/browser/inApp'
 import type { ReviewFileParams, ReviewFileResult, ReviewFilesParams, ReviewFilesResult } from '../shared/review'
 import type { TurnFileParams, TurnFileRead, TurnFileReply } from '../shared/turnFiles'
 import type {
@@ -1011,7 +1011,15 @@ const api = {
       const handler = (_event: Electron.IpcRendererEvent, command: InAppBrowserTabCommand) => listener(command)
       ipcRenderer.on('browser:tab-command', handler)
       return () => { ipcRenderer.removeListener('browser:tab-command', handler) }
-    }
+    },
+    onPopup: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, popup: InAppBrowserPopupEvent) => listener(popup)
+      ipcRenderer.on('browser:popup', handler)
+      return () => { ipcRenderer.removeListener('browser:popup', handler) }
+    },
+    setPopupView: (view) => invoke('browser:popup-view', view),
+    popupCommand: (command) => invoke('browser:popup-command', command),
+    closePopup: (popupId) => invoke('browser:popup-close', popupId)
   } satisfies InAppBrowserApi,
   browser: {
     navigate: (url: string): Promise<BrowserState> => invoke('browser:navigate', url),

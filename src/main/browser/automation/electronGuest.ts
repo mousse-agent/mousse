@@ -69,6 +69,41 @@ async function acquireKeyboardFocus(contents: WebContents, signal: AbortSignal) 
   }
 }
 
+/**
+ * Keyboard scope of a page main hosts in a view of the window (a popup tab): no `<webview>` element to focus, and
+ * focusing the view natively could bring its window forward. The scope only keeps keyboard actions of the window's
+ * pages one at a time; the action's emulated focus (`Emulation.setFocusEmulationEnabled`) gives the page the keys.
+ */
+async function acquireEmbeddedKeyboardFocus(contents: WebContents, owner: WebContents, signal: AbortSignal) {
+  if (owner.isDestroyed()) throw new Error('Attached guest has no live embedder')
+  const previous = keyboardOwners.get(owner) ?? Promise.resolve()
+  let unlock!: () => void
+  const reservation = new Promise<void>((resolve) => { unlock = resolve })
+  keyboardOwners.set(owner, reservation)
+  const check = () => { if (signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' }) }
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    unlock()
+    if (keyboardOwners.get(owner) === reservation) keyboardOwners.delete(owner)
+  }
+  try {
+    await previous
+    check()
+  } catch (error) {
+    release()
+    throw error
+  }
+  return {
+    async focus() {
+      check()
+      if (contents.isDestroyed()) throw new Error('Owned page is no longer attached')
+    },
+    async release() { release() }
+  }
+}
+
 class ElectronDebuggerAdapter implements GuestDebuggerHandle {
   constructor(private readonly debuggerRef: ElectronDebugger) {}
 
@@ -98,7 +133,12 @@ class ElectronDebuggerAdapter implements GuestDebuggerHandle {
   }
 }
 
-export function wrapElectronWebContents(contents: WebContents): GuestWebContentsHandle {
+/**
+ * `embedder`: the window's renderer, for a page main hosts in a view of that window (a popup tab), which has no
+ * `hostWebContents` of its own. Only main passes it, for pages it made.
+ */
+export function wrapElectronWebContents(contents: WebContents, embedder?: WebContents): GuestWebContentsHandle {
+  const hostOf = (): WebContents | null => embedder ?? contents.hostWebContents
   return {
     nativeId: contents.id,
     isDestroyed: () => {
@@ -124,7 +164,7 @@ export function wrapElectronWebContents(contents: WebContents): GuestWebContents
     },
     hostWebContents: () => {
       try {
-        const host = contents.hostWebContents
+        const host = hostOf()
         return host && !host.isDestroyed() ? wrapElectronWebContents(host) : null
       } catch {
         return null
@@ -142,14 +182,14 @@ export function wrapElectronWebContents(contents: WebContents): GuestWebContents
     debugger: new ElectronDebuggerAdapter(contents.debugger),
     windowVisible: () => {
       try {
-        const host = contents.hostWebContents
+        const host = hostOf()
         const window = host && !host.isDestroyed() ? BrowserWindow.fromWebContents(host) : null
         return !!window && !window.isDestroyed() && window.isVisible() && !window.isMinimized()
       } catch {
         return false
       }
     },
-    acquireKeyboardFocus: (signal) => acquireKeyboardFocus(contents, signal),
+    acquireKeyboardFocus: (signal) => (embedder ? acquireEmbeddedKeyboardFocus(contents, embedder, signal) : acquireKeyboardFocus(contents, signal)),
     onDestroyed(listener) {
       const onDestroyed = () => listener()
       contents.once('destroyed', onDestroyed)

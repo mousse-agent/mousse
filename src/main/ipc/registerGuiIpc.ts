@@ -91,6 +91,7 @@ import { refreshApplicationMenu } from '../applicationMenu'
 import { setGuestShortcuts } from '../menu/guestShortcutForward'
 import type { ShortcutOverrides } from '../../shared/commands'
 import { BrowserViewManager } from '../browser/BrowserViewManager'
+import type { BrowserPopupTabs } from '../browser/popupTabs'
 import type { AttachedBrowserHost } from '../browser/AttachedBrowserHost'
 import { DomainRpcError, domainObject, type TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
@@ -264,6 +265,8 @@ export interface GuiIpcServices {
    */
   settings: SettingsStore
   browserView: BrowserViewManager
+  /** Pages the window's browser tabs opened as new windows, shown as tabs (`browser:popup-*`). */
+  browserPopups?: BrowserPopupTabs
   attachedBrowserHost?: AttachedBrowserHost
   repoRoot: string
   requestAppRestart?: () => Promise<void>
@@ -656,6 +659,20 @@ export function registerGuiIpc(
     const input = domainObject(raw, ['localTabId', 'threadId'])
     browserHost(event).setTabOwner(event.sender, input.localTabId as string, input.threadId === null ? null : input.threadId as string)
   })
+  const browserPopups = (event: Electron.IpcMainInvokeEvent): BrowserPopupTabs => {
+    if (event.senderFrame !== event.sender.mainFrame || !services.browserPopups) throw new Error('In-app browser pop-ups are unavailable')
+    return services.browserPopups
+  }
+  registerHandler('browser:popup-view', async (event, raw: unknown) => {
+    const input = domainObject(raw, ['popupId', 'bounds'])
+    const bounds = input.bounds === null ? null : domainObject(input.bounds, ['x', 'y', 'width', 'height'])
+    browserPopups(event).setView(event.sender, { ...input, bounds } as unknown as Parameters<BrowserPopupTabs['setView']>[1])
+  })
+  registerHandler('browser:popup-command', async (event, raw: unknown) => {
+    const input = domainObject(raw, ['popupId', 'command', 'url', 'factor'])
+    browserPopups(event).command(event.sender, input as unknown as Parameters<BrowserPopupTabs['command']>[1])
+  })
+  registerHandler('browser:popup-close', async (event, popupId: unknown) => browserPopups(event).close(event.sender, popupId as string))
 
   // Bot names seen in the Bot UI's replies, and the bot rows already announced, for bot notifications.
   const botNotifications = new BotNotificationIndex()
