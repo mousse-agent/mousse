@@ -118,6 +118,15 @@ export class BrowserArtifactService {
     })
   }
 
+  /** Where an artifact of this scope is saved on this computer, or nothing when it is not this scope's (or gone). */
+  savedPath(scope: BrowserArtifactScope, artifactId: string): string | undefined {
+    try {
+      const record = this.index(this.scope(scope), artifactId)
+      const file = join(this.options.profileRoot, 'artifacts', record.ref.id, 'blob')
+      return existsSync(file) ? file : undefined
+    } catch { return undefined }
+  }
+
   /** Only the canonical worker PNG for this already-authorized session is imported. */
   importWorkerScreenshot(scope: BrowserArtifactScope, screenshot: BrowserScreenshot, maxBytes: number): Promise<ScreenshotImport> {
     const owner = this.scope(scope), bound = this.limit(maxBytes)

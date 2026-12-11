@@ -56,7 +56,8 @@ const ASSET_MIME_TYPES: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
   gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml',
   avif: 'image/avif', mp4: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg',
-  mov: 'video/quicktime', m4v: 'video/x-m4v'
+  mov: 'video/quicktime', m4v: 'video/x-m4v',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg', opus: 'audio/ogg'
 }
 
 /** Writes every byte of `bytes` at the start of the file. */
@@ -116,7 +117,7 @@ export class FileService {
     const extension = filePath.split('.').pop()?.toLowerCase() ?? ''
     const mimeType = ASSET_MIME_TYPES[extension]
     if (!mimeType) throw new Error('This file type does not support binary preview')
-    const maxBytes = allowLargeVideo && mimeType.startsWith('video/') ? MAX_VIDEO_ASSET_BYTES : MAX_ASSET_BYTES
+    const maxBytes = allowLargeVideo && (mimeType.startsWith('video/') || mimeType.startsWith('audio/')) ? MAX_VIDEO_ASSET_BYTES : MAX_ASSET_BYTES
     if (info.size > maxBytes) {
       const limitLabel = maxBytes >= 1024 * 1024 * 1024
         ? `${maxBytes / 1024 / 1024 / 1024}GB`

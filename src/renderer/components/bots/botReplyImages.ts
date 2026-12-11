@@ -3,6 +3,8 @@ import { botImageSource, fileNameOf, isImageAttachment, isImageFile } from './im
 import { linkBotPaths } from './botPaths'
 import { botFileRef } from '../../../shared/bots/personal/remoteFiles'
 import { parseQualifiedId } from '../../../shared/threadRef'
+import { localFilePath } from '../../../shared/replyImages'
+import { botFileKind, previewFiles, type BotShownFile } from './botFileKinds'
 
 /**
  * The pictures of a bot's reply, which the chat shows as a messenger does: above the reply's words, at a good size,
@@ -36,10 +38,13 @@ const FILE_LINK = /\]\(mousse-file:\/\/open\?path=([^)\s]+)\)/g
  * that computer (`remote`, its place), one elsewhere stays in the words (it can't show here); its files (their copies
  * here) and `data:` images show too.
  */
-export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'>, remote = false, botId?: string): { images: ReplyImage[]; text: string } {
+export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'>, remote = false, botId?: string): { images: ReplyImage[]; files: BotShownFile[]; text: string } {
   // The bot's own id there: its files folder is named by it.
   const ownId = remote && botId ? parseQualifiedId(botId)?.id ?? botId : undefined
   const images: ReplyImage[] = []
+  // The videos, sounds and PDFs its words show as images (`![clip](/…/clip.mp4)`): they play or show in place under
+  // the words (`BotFilePreviews`), never as a broken picture.
+  const files: BotShownFile[] = []
   const add = (image: ReplyImage) => {
     const known = images.find((entry) => entry.key === image.key)
     if (known) { if (image.chip) known.chip = true; return }
@@ -58,6 +63,15 @@ export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'
     }
     const kept = line.replace(MARKDOWN_IMAGE, (whole, alt: string, bracketed?: string, bare?: string) => {
       const source = botImageSource(bracketed ?? bare)
+      const media = source.kind === 'blocked' ? localFilePath(bracketed ?? bare ?? '') : null
+      if (media && botFileKind(media) !== 'other') {
+        const name = alt.trim() || fileNameOf(media)
+        if (!remote) { files.push({ name, path: media }); return '' }
+        const ref = ownId ? botFileRef(media, ownId) : undefined
+        if (!ref) return whole
+        files.push({ name, path: '', remote: ref })
+        return ''
+      }
       if (source.kind === 'file' && remote) {
         const ref = ownId ? botFileRef(source.path, ownId) : undefined
         if (!ref) return whole
@@ -86,5 +100,14 @@ export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'
     else if (file.path) add({ key: file.path, path: file.path, name: file.name, ...(file.remote ? { place: file.remote } : {}) })
   }
   const text = lines.filter((line): line is string => line !== null).join('\n').replace(/\n{3,}/g, '\n\n').trim()
-  return { images, text }
+  return { images, files, text }
+}
+
+/**
+ * The files a message shows as previews or chips, not pictures (`previewFiles`): for a bot's message the videos,
+ * sounds and PDFs its words show, then its attached files; for the owner's, its attached files.
+ */
+export function messageFiles(message: Pick<BotChatMessage, 'author' | 'text' | 'attachments'>, remote = false, botId?: string): BotShownFile[] {
+  const fromWords = message.author === 'owner' || !message.text.includes('![') ? [] : replyImages(message, remote, botId).files
+  return fromWords.length || message.attachments?.length ? previewFiles(fromWords, message.attachments) : []
 }

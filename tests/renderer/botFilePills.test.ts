@@ -14,7 +14,7 @@ vi.mock('../../src/renderer/stores/botsStore', async (importOriginal) => ({
   readRemoteFile: remote.read
 }))
 
-import { BotOtherFiles } from '../../src/renderer/components/bots/BotImages'
+import { BotFilePreviews as BotOtherFiles } from '../../src/renderer/components/bots/BotFilePreviews'
 import { BotFilesProvider } from '../../src/renderer/components/bots/BotFiles'
 import { resetRemoteBotFiles } from '../../src/renderer/stores/remoteBotFiles'
 
@@ -110,6 +110,19 @@ describe('a bot message\'s file pills', () => {
     await act(async () => { pill('report.csv')!.click() })
     expect(remote.read).toHaveBeenCalledTimes(3)
     expect(remote.read).toHaveBeenLastCalledWith('bot-1', 'sent/2026-12-04/report.csv', undefined, undefined, 'bm_1')
+  })
+
+  // A copy read for an earlier message is the file as that message had it: the bot may have written it over since.
+  it.each([['report.csv'], ['report.pdf']])('open %s through its newer message even once a copy from an earlier one is here', async (name) => {
+    const file = { name, path: '', remote: `sent/2026-12-04/${name}` }
+    show([file], true, 'bm_1')
+    await act(async () => { pill(name)!.click() })
+    expect(remote.read).toHaveBeenCalledTimes(1)
+    // The chat now places that copy on every message naming the file.
+    show([{ ...file, path: `C:\\copies\\${name}` }], true, 'bm_2')
+    await act(async () => { pill(name)!.click() })
+    expect(remote.read).toHaveBeenCalledTimes(2)
+    expect(remote.read).toHaveBeenLastCalledWith('bot-1', `sent/2026-12-04/${name}`, undefined, undefined, 'bm_2')
   })
 
   it('read a file again once when its copy here is gone', async () => {

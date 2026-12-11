@@ -1,6 +1,7 @@
 import type { AppletApi, AppletUiEvent } from '../shared/appletRuntime'
 import type { MeetingAudioChunk, MeetingDetail, MeetingRecord, MeetingSegment, MeetingSource } from '../mms/meetings/types'
 import type { GitSetup } from '../shared/gitSetup'
+import type { LocalFilePreview } from '../shared/filePreview'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import type { BreachKind, MemoryNotice, MemoryStatus } from '../shared/diagnostics/memory'
 import type { WindowCacheSize } from '../shared/diagnostics/profiler'
@@ -198,7 +199,7 @@ import type { BotBrowserFrameEvent } from '../shared/bots/personal/browser'
 import type { ThreadBrowserFrameEvent } from '../shared/browser/threadView'
 import type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMethod, PlatformResponse } from '../shared/platform'
 import type { ChatReference } from '../shared/chatReferences'
-import type { InAppBrowserApi, InAppBrowserCursor, InAppBrowserPopupEvent, InAppBrowserState, InAppBrowserTabCommand } from '../shared/browser/inApp'
+import type { InAppBrowserApi, InAppBrowserCursor, InAppBrowserState, InAppBrowserTabCommand } from '../shared/browser/inApp'
 import type { ReviewFileParams, ReviewFileResult, ReviewFilesParams, ReviewFilesResult } from '../shared/review'
 import type { TurnFileParams, TurnFileRead, TurnFileReply } from '../shared/turnFiles'
 import type {
@@ -967,7 +968,18 @@ const api = {
     /** Shows the file or folder selected in the computer's file manager. */
     showInFolder: (path: string): Promise<void> => invoke('localFiles:showInFolder', path),
     /** Saves a copy where the person picks; the path it was saved to, or null when they closed the dialog. */
-    saveCopy: (path: string): Promise<string | null> => invoke('localFiles:saveCopy', path)
+    saveCopy: (path: string): Promise<string | null> => invoke('localFiles:saveCopy', path),
+    /** The file's size and write time. */
+    stamp: (path: string): Promise<{ size: number; mtimeMs: number }> => invoke('localFiles:stamp', path),
+    /**
+     * The drawn preview a bot's files folder keeps for the file as it is now (a PDF's first page), or null; also null
+     * when the file is no longer as `expected` (its size and write time) says.
+     */
+    readPreview: (folder: string, path: string, expected?: { size: number; mtimeMs: number }): Promise<LocalFilePreview | null> => invoke('localFiles:readPreview', folder, path, expected),
+    /** Keeps a drawn preview of the file in the bot's files folder, unless it changed since `expected` (the stamp it was drawn from). */
+    writePreview: (folder: string, path: string, preview: LocalFilePreview, expected?: { size: number; mtimeMs: number }): Promise<void> => invoke('localFiles:writePreview', folder, path, preview, expected),
+    /** Saves picture bytes (a video's frame) where the person picks; the path, or null when they closed the dialog. */
+    savePicture: (bytes: Uint8Array, name: string): Promise<string | null> => invoke('localFiles:savePicture', bytes, name)
   },
   /**
    * Dragging a file out of the window into Finder, File Explorer or another app. Call from a `dragstart` handler that
@@ -1011,15 +1023,7 @@ const api = {
       const handler = (_event: Electron.IpcRendererEvent, command: InAppBrowserTabCommand) => listener(command)
       ipcRenderer.on('browser:tab-command', handler)
       return () => { ipcRenderer.removeListener('browser:tab-command', handler) }
-    },
-    onPopup: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, popup: InAppBrowserPopupEvent) => listener(popup)
-      ipcRenderer.on('browser:popup', handler)
-      return () => { ipcRenderer.removeListener('browser:popup', handler) }
-    },
-    setPopupView: (view) => invoke('browser:popup-view', view),
-    popupCommand: (command) => invoke('browser:popup-command', command),
-    closePopup: (popupId) => invoke('browser:popup-close', popupId)
+    }
   } satisfies InAppBrowserApi,
   browser: {
     navigate: (url: string): Promise<BrowserState> => invoke('browser:navigate', url),

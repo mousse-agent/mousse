@@ -1270,6 +1270,18 @@ describe('a video streamed over mousse-media', () => {
   })
   afterEach(() => { for (const sender of opened.splice(0)) sender.destroy() })
 
+  // A bot chat's small player streams sounds the same way; any other file is refused.
+  it('streams a sound as it streams a video, and refuses a file that is neither', async () => {
+    request.mockImplementation(async (method: string, params?: unknown) => {
+      calls.push({ method, params })
+      const { path } = params as { path: string }
+      return { mimeType: path.endsWith('.mp3') ? 'audio/mpeg' : 'application/pdf', size: work.length, mtimeMs: 5, data: work.subarray(0, 1).toString('base64') }
+    })
+    const sender = windowOf(105)
+    await expect(open(sender, 'memo.mp3')).resolves.toMatchObject({ url: expect.stringMatching(/^mousse-media:/) })
+    await expect(open(sender, 'report.pdf')).rejects.toThrow('This file type does not support media streaming')
+  })
+
   it('plays the bytes of the profile the window is bound to, while the window stays on that profile', async () => {
     const { url } = await open(windowOf(101))
     const bytesOf = async (response: Response) => Buffer.from(await response.arrayBuffer())

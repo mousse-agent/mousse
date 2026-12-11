@@ -2840,13 +2840,6 @@ export interface BrowserTabState {
    * (`botBrowserPartition`), where the sign-ins made for the bot live, never the profile's own.
    */
   bot?: true
-  /** The tab whose page opened this one as a new window (`target=_blank`, `window.open`): closing this one shows it again. */
-  openerTabId?: string
-  /**
-   * The page main keeps for a new window a tab's page opened, with its `window.opener` (`InAppBrowserPopupEvent`).
-   * Only for the life of that page: a tab without it loads `url` in a page of its own when shown.
-   */
-  popupId?: string
 }
 
 export interface BrowserState {

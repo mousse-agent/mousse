@@ -4551,9 +4551,6 @@ html[data-theme='high-contrast'] {
 
 .browser-manual-surface { position: relative; }
 
-/* A popup tab's place: main lays the page (a view of its own, with its opener) over it while it is not covered. */
-.browser-popup-place { flex: 1 1 auto; align-self: stretch; min-width: 0; min-height: 0; }
-
 /* Over a page while an agent's step changes it: the person's first touch stops the step and gives the tab back. */
 .browser-agent-shield { position: absolute; inset: 0; z-index: 3; cursor: default; }
 

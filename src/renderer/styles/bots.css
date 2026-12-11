@@ -423,6 +423,45 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-file-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 8px; font-size: var(--bot-meta, 12.5px); line-height: 18px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
 button.bot-file-pill { border: 0; font-family: inherit; cursor: pointer; }
 button.bot-file-pill:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 15%, transparent); }
+/* A message's files in place (BotFilePreviews.tsx): a video's frame and player, a sound's small player, a PDF's card,
+   and any other file's chip with its type's icon and size. One quiet surface each, no borders. */
+.bot-file-previews { flex-direction: column; align-items: flex-start; }
+.bot-you-content > .bot-file-previews { align-items: flex-end; }
+.bot-file-chip, .bot-file-chip-slot { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.bot-file-pill-icon { width: 14px; height: 14px; flex: none; }
+.bot-file-pill-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-file-pill-size { color: var(--text-tertiary, var(--text-secondary)); opacity: .8; }
+.bot-file-load { height: 24px; padding: 0 9px; border: 0; border-radius: 8px; font: inherit; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); background: transparent; cursor: pointer; }
+.bot-file-load:hover, .bot-file-load:focus-visible { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
+.bot-file-video { position: relative; max-width: 100%; overflow: hidden; border-radius: 12px; background: color-mix(in srgb, var(--text-secondary) 12%, #000 20%); }
+.bot-file-video > video, .bot-file-video-poster, .bot-file-video-poster > img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.bot-file-video > video { background: #000; }
+.bot-file-video-poster { position: relative; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.bot-file-video-play { position: absolute; left: 50%; top: 50%; display: grid; place-items: center; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, .55); box-shadow: var(--ui-specular, none); transition: transform 120ms ease, background 120ms ease; }
+.bot-file-video-poster:hover .bot-file-video-play, .bot-file-video-poster:focus-visible .bot-file-video-play { background: rgba(0, 0, 0, .7); transform: scale(1.06); }
+.bot-file-video-caption { position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 10px 6px; overflow: hidden; font-size: 11.5px; color: rgba(255, 255, 255, .92); white-space: nowrap; text-overflow: ellipsis; pointer-events: none; background: linear-gradient(transparent, rgba(0, 0, 0, .55)); }
+.bot-file-video-failed { display: grid; place-items: center; height: 100%; margin: 0; padding: 12px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); text-align: center; }
+.bot-file-audio { display: flex; align-items: center; gap: 10px; width: 300px; max-width: 100%; padding: 6px 10px 6px 6px; border-radius: 12px; background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
+.bot-file-audio > audio { flex: 1 1 auto; min-width: 0; height: 32px; }
+.bot-file-audio > audio + .bot-file-audio-text { display: none; }
+.bot-file-audio-play { display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 16%, transparent); cursor: pointer; }
+.bot-file-audio-play:hover, .bot-file-audio-play:focus-visible { background: color-mix(in srgb, var(--text-secondary) 24%, transparent); }
+.bot-file-audio-text, .bot-file-pdf-text { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.bot-file-audio-name, .bot-file-pdf-name { overflow: hidden; font-size: 13px; color: var(--text-primary); white-space: nowrap; text-overflow: ellipsis; }
+.bot-file-audio-size, .bot-file-pdf-details { font-size: 11.5px; color: var(--text-secondary); }
+.bot-file-pdf { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; }
+.bot-file-pdf-open { display: flex; flex-direction: column; width: 220px; max-width: 100%; padding: 0; overflow: hidden; border: 0; border-radius: 12px; font: inherit; text-align: left; background: color-mix(in srgb, var(--text-secondary) 9%, transparent); cursor: pointer; }
+.bot-file-pdf-open:hover { background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
+.bot-file-pdf-page { display: grid; place-items: center; width: 100%; aspect-ratio: 210 / 140; max-height: 300px; overflow: hidden; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 7%, transparent); }
+.bot-file-pdf-page > img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.bot-file-pdf-text { padding: 7px 10px 8px; }
+.bot-file-same { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 24px; padding: 0 8px; border: 0; border-radius: 8px; font: inherit; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); background: transparent; cursor: pointer; }
+.bot-file-audio-player { display: block; width: 100%; }
+.bot-file-same:hover, .bot-file-same:focus-visible { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
+.bot-file-same-name { overflow: hidden; color: var(--text-tertiary, var(--text-secondary)); white-space: nowrap; text-overflow: ellipsis; }
+.is-shown-file { animation: bot-file-shown calc(1.9s * var(--ui-motion-scale, 1)) ease-out; }
+@keyframes bot-file-shown { 0%, 30%, 60% { box-shadow: 0 0 0 2px rgba(var(--accent-rgb), .9); } 15%, 45% { box-shadow: 0 0 0 2px rgba(var(--accent-rgb), .2); } 100% { box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0); } }
+@media (prefers-reduced-motion: reduce) { .is-shown-file { animation: none; box-shadow: 0 0 0 2px rgba(var(--accent-rgb), .6); } }
 /* Pictures (BotImages.tsx), as a messaging app shows them: rounded thumbnails in fixed boxes, so nothing moves when one
    loads. One alone is large; two or four sit in a square grid; three put the first across the top. */
 .bot-images { --thumb: 150px; display: grid; grid-template-columns: repeat(2, var(--thumb)); gap: 4px; }

@@ -193,7 +193,10 @@ export class MediaStreamRegistry {
       'Content-Type': handle.mimeType,
       'Accept-Ranges': 'bytes',
       'Content-Length': String(contentLength),
-      'Cache-Control': 'no-store'
+      'Cache-Control': 'no-store',
+      // The window reads a frame of what it plays (a bot chat's video poster, Save frame): a canvas drawn from a
+      // `crossOrigin` video. The address is an unguessable token bound to the window that opened it.
+      'Access-Control-Allow-Origin': '*'
     }
     if (status === 206) headers['Content-Range'] = `bytes ${start}-${end}/${handle.size}`
 

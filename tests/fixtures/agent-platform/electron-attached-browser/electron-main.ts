@@ -190,13 +190,43 @@ async function main(): Promise<void> {
   const guest = await attached
   if (guest.getURL() !== site.origin + '/page.html') throw new Error('Attached guest loaded an unexpected fixture URL: ' + guest.getURL())
   if (await guest.executeJavaScript('document.readyState') !== 'complete') throw new Error('Attached fixture document did not finish loading')
-  await host.webContents.executeJavaScript('const input = document.createElement("input"); input.id = "owner-focus"; document.body.append(input); input.focus()')
-  await guest.executeJavaScript('window.fixtureInputCount = 0; document.getElementById("name").addEventListener("input", () => window.fixtureInputCount++)')
 
   const opened = await backend.call(request(profileId, 'session.open', { uiTabId, threadId }))
   if (!opened.ok) throw new Error('session.open failed: ' + opened.error?.message)
-  const payload = opened.result as { session: BrowserSessionRecord; observation: BrowserObservation }
-  const session = payload.session
+  const first = opened.result as { session: BrowserSessionRecord; observation: BrowserObservation }
+  const session = first.session
+  // The agent's reload reloads its tab's page, never the window around it (which would take every tab with it).
+  await host.webContents.executeJavaScript('window.fixtureHostMark = "kept"')
+  await guest.executeJavaScript('window.fixtureGuestMark = "old"')
+  const reloaded = await backend.call(request(profileId, 'act', {
+    requestId: 'reload_page', sessionId: session.id, tabId: first.observation.tabId, generation: session.generation,
+    observationId: first.observation.observationId, controlLeaseId: session.controlLeaseId, timeoutMs: 10_000, action: { type: 'reload' }
+  }))
+  const hostMarkAfterReload = await host.webContents.executeJavaScript('window.fixtureHostMark ?? "reloaded"') as string
+  if (!reloaded.ok) throw new Error('reload failed: ' + reloaded.error?.message + '; window mark=' + hostMarkAfterReload)
+  if (hostMarkAfterReload !== 'kept') throw new Error('The agent\'s reload reloaded the window around its tab')
+  const guestMarkAfterReload = await guest.executeJavaScript('window.fixtureGuestMark ?? "reloaded"') as string
+  if (guestMarkAfterReload !== 'reloaded') throw new Error('The agent\'s reload left its page as it was')
+  // Back goes through the page's own history too, and the window around it stays.
+  const reloadedObs = (reloaded.result as BrowserActionResult).observation!
+  const away = await backend.call(request(profileId, 'act', {
+    requestId: 'go_other', sessionId: session.id, tabId: reloadedObs.tabId, generation: reloadedObs.generation,
+    observationId: reloadedObs.observationId, controlLeaseId: session.controlLeaseId, timeoutMs: 10_000, action: { type: 'navigate', url: site.origin + '/other.html' }
+  }))
+  if (!away.ok) throw new Error('navigate before back failed: ' + away.error?.message)
+  const awayObs = (away.result as BrowserActionResult).observation!
+  const wentBack = await backend.call(request(profileId, 'act', {
+    requestId: 'go_back', sessionId: session.id, tabId: awayObs.tabId, generation: awayObs.generation,
+    observationId: awayObs.observationId, controlLeaseId: session.controlLeaseId, timeoutMs: 10_000, action: { type: 'back' }
+  }))
+  const hostMarkAfterBack = await host.webContents.executeJavaScript('window.fixtureHostMark ?? "reloaded"') as string
+  if (!wentBack.ok) throw new Error('back failed: ' + wentBack.error?.message + '; window mark=' + hostMarkAfterBack)
+  const urlAfterBack = guest.getURL()
+  const backObserved = await backend.call(request(profileId, 'observe', { sessionId: session.id }))
+  if (!backObserved.ok) throw new Error('observe after back failed: ' + backObserved.error?.message)
+  const payload = { session, observation: backObserved.result as BrowserObservation }
+  await host.webContents.executeJavaScript('const input = document.createElement("input"); input.id = "owner-focus"; document.body.append(input); input.focus()')
+  await guest.executeJavaScript('window.fixtureInputCount = 0; document.getElementById("name").addEventListener("input", () => window.fixtureInputCount++)')
   const name = named(payload.observation, 'Name', 'textbox')
   const filled = await backend.call(request(profileId, 'act', {
     requestId: 'fill_name',
@@ -355,6 +385,10 @@ async function main(): Promise<void> {
   markHoldStarted = null
   const evidence = {
     passed: true,
+    hostMarkAfterReload,
+    guestMarkAfterReload,
+    hostMarkAfterBack,
+    urlAfterBack,
     liveName,
     inputCount,
     restoredOwnerFocus,

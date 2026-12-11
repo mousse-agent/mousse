@@ -590,6 +590,14 @@ html.platform-darwin .overlay-titlebar {
   visibility: hidden;
 }
 
+/* A hidden tab an agent drives or pictures (BrowserPanel's `parked`) sits behind the app, nearly transparent, and so
+   does every hidden layer around it: at opacity 0 Chromium may stop drawing the page, at 0.01 it draws every frame, so
+   the agent's input lands and its screenshots show the page as it is now. Input still never reaches it. */
+.keep-mounted-layout-inactive:is(.browser-viewport-parked, :has(.browser-viewport-parked)) {
+  opacity: 0.01 !important;
+  z-index: -1 !important;
+}
+
 /* A split-out page or panel whose chunk did not load (lib/lazyComponent.tsx). */
 .lazy-load-failed {
   padding: 12px 14px;

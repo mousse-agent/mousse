@@ -12,6 +12,7 @@ import {
   type OwnedProcessTree
 } from '../lifecycle/ownedTree'
 import { fail } from '../errors'
+import { reducedChromeUserAgent } from '../../shared/browser/chromeIdentity'
 
 /** How long a browser asked to close has to end by itself before its processes are stopped. */
 const GRACEFUL_EXIT_MS = 3_000
@@ -51,12 +52,7 @@ export interface LaunchChromeOptions {
  * read as a robot even when a person is the one clicking.
  */
 export function windowedChromeUserAgent(browserVersion: string | undefined, platform: NodeJS.Platform = process.platform): string | undefined {
-  const major = /^(\d+)\.\d/.exec(browserVersion ?? '')?.[1]
-  if (!major) return undefined
-  const system = platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7'
-    : platform === 'win32' ? 'Windows NT 10.0; Win64; x64'
-    : 'X11; Linux x86_64'
-  return `Mozilla/5.0 (${system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`
+  return reducedChromeUserAgent(browserVersion, platform)
 }
 
 /**

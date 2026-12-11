@@ -69,38 +69,25 @@ async function acquireKeyboardFocus(contents: WebContents, signal: AbortSignal) 
   }
 }
 
-/**
- * Keyboard scope of a page main hosts in a view of the window (a popup tab): no `<webview>` element to focus, and
- * focusing the view natively could bring its window forward. The scope only keeps keyboard actions of the window's
- * pages one at a time; the action's emulated focus (`Emulation.setFocusEmulationEnabled`) gives the page the keys.
- */
-async function acquireEmbeddedKeyboardFocus(contents: WebContents, owner: WebContents, signal: AbortSignal) {
-  if (owner.isDestroyed()) throw new Error('Attached guest has no live embedder')
-  const previous = keyboardOwners.get(owner) ?? Promise.resolve()
-  let unlock!: () => void
-  const reservation = new Promise<void>((resolve) => { unlock = resolve })
-  keyboardOwners.set(owner, reservation)
-  const check = () => { if (signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' }) }
+// Holds that keep a page painting while out of sight (`holdBackgroundPainting`), counted per page: an agent's turn and
+// its screenshots can overlap, and throttling comes back only when the last one lets go.
+const paintingHolds = new WeakMap<WebContents, number>()
+
+/** Turns background throttling off for `contents` until every hold taken on it is released. */
+export function holdBackgroundPainting(contents: WebContents): () => void {
+  const held = paintingHolds.get(contents) ?? 0
+  paintingHolds.set(contents, held + 1)
+  if (held === 0) {
+    try { contents.setBackgroundThrottling(false) } catch { /* already gone */ }
+  }
   let released = false
-  const release = () => {
+  return () => {
     if (released) return
     released = true
-    unlock()
-    if (keyboardOwners.get(owner) === reservation) keyboardOwners.delete(owner)
-  }
-  try {
-    await previous
-    check()
-  } catch (error) {
-    release()
-    throw error
-  }
-  return {
-    async focus() {
-      check()
-      if (contents.isDestroyed()) throw new Error('Owned page is no longer attached')
-    },
-    async release() { release() }
+    const left = (paintingHolds.get(contents) ?? 1) - 1
+    if (left > 0) { paintingHolds.set(contents, left); return }
+    paintingHolds.delete(contents)
+    try { if (!contents.isDestroyed()) contents.setBackgroundThrottling(true) } catch { /* already gone */ }
   }
 }
 
@@ -133,12 +120,7 @@ class ElectronDebuggerAdapter implements GuestDebuggerHandle {
   }
 }
 
-/**
- * `embedder`: the window's renderer, for a page main hosts in a view of that window (a popup tab), which has no
- * `hostWebContents` of its own. Only main passes it, for pages it made.
- */
-export function wrapElectronWebContents(contents: WebContents, embedder?: WebContents): GuestWebContentsHandle {
-  const hostOf = (): WebContents | null => embedder ?? contents.hostWebContents
+export function wrapElectronWebContents(contents: WebContents): GuestWebContentsHandle {
   return {
     nativeId: contents.id,
     isDestroyed: () => {
@@ -162,9 +144,10 @@ export function wrapElectronWebContents(contents: WebContents, embedder?: WebCon
         return ''
       }
     },
+    reload: () => contents.reload(),
     hostWebContents: () => {
       try {
-        const host = hostOf()
+        const host = contents.hostWebContents
         return host && !host.isDestroyed() ? wrapElectronWebContents(host) : null
       } catch {
         return null
@@ -182,14 +165,18 @@ export function wrapElectronWebContents(contents: WebContents, embedder?: WebCon
     debugger: new ElectronDebuggerAdapter(contents.debugger),
     windowVisible: () => {
       try {
-        const host = hostOf()
+        const host = contents.hostWebContents
         const window = host && !host.isDestroyed() ? BrowserWindow.fromWebContents(host) : null
         return !!window && !window.isDestroyed() && window.isVisible() && !window.isMinimized()
       } catch {
         return false
       }
     },
-    acquireKeyboardFocus: (signal) => (embedder ? acquireEmbeddedKeyboardFocus(contents, embedder, signal) : acquireKeyboardFocus(contents, signal)),
+    holdBackgroundPainting: () => holdBackgroundPainting(contents),
+    invalidate: () => {
+      try { if (!contents.isDestroyed()) contents.invalidate() } catch { /* already gone */ }
+    },
+    acquireKeyboardFocus: (signal) => acquireKeyboardFocus(contents, signal),
     onDestroyed(listener) {
       const onDestroyed = () => listener()
       contents.once('destroyed', onDestroyed)

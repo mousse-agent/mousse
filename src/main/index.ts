@@ -50,10 +50,14 @@ import { refreshWindowChrome } from './windowsChrome'
 import { MAC_VIBRANCY, windowsBackgroundMaterial } from './windowMaterial'
 import { BrowserViewManager } from './browser/BrowserViewManager'
 import { AttachedBrowserHost } from './browser/AttachedBrowserHost'
+import { startBrowserWindowPresence } from './browser/windowPresence'
 import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browser/browserGuestPreload'
+import { reducedChromeUserAgent } from '../shared/browser/chromeIdentity'
 import { drainBotPartitionPurges, markBotSession } from './browser/botPartitions'
-import { MOUSSE_BROWSER_PARTITION } from './browser/browserPolicy'
-import { BrowserPopupTabs, windowPopupFrame } from './browser/popupTabs'
+import {
+  isAllowedBrowserPopupUrl,
+  MOUSSE_BROWSER_PARTITION
+} from './browser/browserPolicy'
 import { answerProxyLogin, RemoteBrowserSessions, type BrowserProxyAccess } from './browser/remoteBrowserSessions'
 import { guestPartition } from '../shared/browser/remoteTabs'
 import { applyAppIcon, getAppIconPath } from './appIcon'
@@ -89,6 +93,34 @@ import type { MousseSettings } from '../shared/settings'
 import type { PillAction, PillPosition, PillSettings } from '../shared/pill'
 import { WindowRoles } from './windows/windowRoles'
 import { attachPairLinks, pairLinkFrom, PAIR_LINK_IPC } from './pairLink'
+
+function configureBrowserPopupPolicy(contents: WebContents, parent: BrowserWindow): void {
+  contents.setWindowOpenHandler(({ url }) => {
+    if (!isAllowedBrowserPopupUrl(url)) return { action: 'deny' }
+
+    // Let Chromium create the requested window itself. This preserves form POST bodies,
+    // referrers, opener state, and the shared persistent session used by OAuth flows.
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        parent,
+        autoHideMenuBar: true,
+        webPreferences: {
+          session: contents.session,
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true,
+          ...BROWSER_GUEST_FRAMES
+        }
+      }
+    }
+  })
+
+  contents.on('did-create-window', (child) => {
+    child.removeMenu()
+    configureBrowserPopupPolicy(child.webContents, parent)
+  })
+}
 
 /** User args for dual-mode CLI (`Mousse.exe --cli …` or dev `electron . --cli …`). */
 function electronCliArgv(): string[] {
@@ -159,6 +191,10 @@ function startGuiApp(): void {
   // extension panel schemes (`mousse-ext://` package files, `mousse-ext-media://` leased media), served only in panel
   // slot partitions.
   protocol.registerSchemesAsPrivileged([MOUSSE_MEDIA_SCHEME_PRIVILEGES, ...EXTENSION_SCHEME_PRIVILEGES])
+  // Every session reports Chrome's reduced User-Agent unless it sets its own: no `Electron/...` or app product, which
+  // sign-in pages reject. The in-app browser's sessions also set it themselves (prepareBrowserGuestSession).
+  const chromeUserAgent = reducedChromeUserAgent(process.versions.chrome, process.platform)
+  if (chromeUserAgent) app.userAgentFallback = chromeUserAgent
   const windows = new WindowRoles()
   let mainWindow: BrowserWindow | null = null
   let mainWindowLoad: Promise<void> | null = null
@@ -201,29 +237,6 @@ function startGuiApp(): void {
   let stopServiceOnQuit = false
 
   const browserView = new BrowserViewManager()
-  /**
-   * Readies a page of the window's browser: a tab's `<webview>` guest, or a page a tab opened as a new window
-   * (`embedded`, hosted in a view of the window). Its new windows become tabs, a remote tab's lost proxy is asked for
-   * again, agents may reach it once the window registers its tab, and the app's shortcuts work in it.
-   */
-  const prepareBrowserPage = (page: WebContents, owner: WebContents, embedded: boolean): void => {
-    // A popup's own new windows are made its tabs as it is adopted.
-    if (!embedded) browserPopups.attach(page, owner)
-    // A remote tab whose proxy stopped answering asks for it again, and loads the page once it has it.
-    const pagePartition = remoteBrowsers.partitionOf(page.session)
-    if (pagePartition)
-      page.on('did-fail-load', (_event, errorCode, _description, url, isMainFrame) =>
-        remoteBrowsers.loadFailed(pagePartition, page.id, errorCode, url, isMainFrame)
-      )
-    if (embedded) attachedBrowserHost?.observeEmbedded(owner, page)
-    else attachedBrowserHost?.observeGuest(owner, page)
-    attachGuestShortcuts(page, owner)
-  }
-  const browserPopups: BrowserPopupTabs = new BrowserPopupTabs({
-    frame: windowPopupFrame,
-    openExternal: (url) => shell.openExternal(url),
-    preparePage: (page, owner) => prepareBrowserPage(page, owner, true)
-  })
   const presentation = new PresentationState()
 
   const gotSingleInstanceLock = app.requestSingleInstanceLock()
@@ -482,6 +495,8 @@ function startGuiApp(): void {
 
     windows.register(mainWindow, 'main')
     const browserOwner = mainWindow
+    // Bots use this window's tabs for as long as it is alive, shown or not (`browser.windowPresence`).
+    startBrowserWindowPresence(browserOwner, () => guiMms)
     mainWindow.on('close', () => console.info('[window] Main window close event'))
     mainWindow.on('closed', () => {
       if (mainWindow !== browserOwner) return
@@ -553,7 +568,7 @@ function startGuiApp(): void {
       const guestSession = session.fromPartition(webPreferences.partition)
       // Every browser session (a profile's, another computer's) gets the Chrome-like User-Agent and the app's preload
       // for browser pages, which tells pages which passkey sign-ins can work here.
-      prepareBrowserGuestSession(guestSession, app.name)
+      prepareBrowserGuestSession(guestSession)
       // A bot's own session: its tabs are bound to the bot's home thread from this, never from the page.
       if (chosen.botHomeThreadId) markBotSession(guestSession, chosen.botHomeThreadId)
       params.useragent = guestSession.getUserAgent()
@@ -561,7 +576,15 @@ function startGuiApp(): void {
     browserOwner.webContents.on('did-attach-webview', (_event, guest) => {
       if (adoptExtensionPanelWebview(browserOwner.webContents, guest)) return
       if (adoptAppletWebview(browserOwner.webContents, guest)) return
-      prepareBrowserPage(guest, browserOwner.webContents, false)
+      configureBrowserPopupPolicy(guest, browserOwner)
+      // A remote tab whose proxy stopped answering asks for it again, and loads the page once it has it.
+      const guestPartition = remoteBrowsers.partitionOf(guest.session)
+      if (guestPartition)
+        guest.on('did-fail-load', (_event, errorCode, _description, url, isMainFrame) =>
+          remoteBrowsers.loadFailed(guestPartition, guest.id, errorCode, url, isMainFrame)
+        )
+      attachedBrowserHost?.observeGuest(browserOwner.webContents, guest)
+      attachGuestShortcuts(guest, browserOwner.webContents)
     })
     const browserOwnerId = browserOwner.webContents.id
     browserOwner.webContents.once('destroyed', () => clearGuestShortcuts(browserOwnerId))
@@ -676,7 +699,6 @@ function startGuiApp(): void {
             presentation,
             settings,
             browserView,
-            browserPopups,
             attachedBrowserHost,
             repoRoot,
             requestAppRestart: () => coordinatedRestart(),
@@ -865,7 +887,7 @@ function startGuiApp(): void {
     .then(async () => {
       setupApplicationMenu()
       applyAppIcon()
-      prepareBrowserGuestSession(session.fromPartition(MOUSSE_BROWSER_PARTITION), app.name)
+      prepareBrowserGuestSession(session.fromPartition(MOUSSE_BROWSER_PARTITION))
       // Folders of deleted bots' browser sessions go before any page can open in them.
       await drainBotPartitionPurges(app.getPath('userData')).catch(() => [])
       return bootstrap()

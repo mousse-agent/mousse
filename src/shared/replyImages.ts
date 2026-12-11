@@ -53,6 +53,15 @@ const decoded = (value: string): string | null => {
  * for anything else: relative paths, network shares, other schemes and other file types.
  */
 export function localImagePath(src: string): string | null {
+  const path = localFilePath(src)
+  return path && isImageFile(path) ? path : null
+}
+
+/**
+ * The file of this computer an image's `src` names, of any type: a full local path or a `file:` URL of one. Null for
+ * relative paths, network shares and other schemes.
+ */
+export function localFilePath(src: string): string | null {
   const value = src.trim()
   let path: string | null = value
   if (/^file:/i.test(value)) {
@@ -72,7 +81,7 @@ export function localImagePath(src: string): string | null {
   }
   if (!path || path.includes('\0') || /^[\\/]{2}/.test(path)) return null
   if (!DRIVE.test(path) && !path.startsWith('/')) return null
-  return isImageFile(path) ? path : null
+  return path
 }
 
 /** The web address an image's `src` names: `https:` only, as one spelling (`URL.href`, without its `#` part); else null. */

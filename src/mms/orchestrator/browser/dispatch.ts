@@ -164,9 +164,18 @@ export async function dispatchBrowserTool(input: {
       if (!context.vision || !input.port.readScreenshot || !screenshot || !output.observation) {
         return { text: 'Screenshot image delivery is unavailable for this model or browser session.', isError: true, dispatched: true }
       }
-      const shot = await input.port.readScreenshot(context, output.observation.sessionId, screenshot.artifactId)
-      result.image = { data: shot.data, mimeType: shot.mimeType }
-      if (shot.note) result.text = `${result.text}\n${shot.note}`
+      const observation = output.observation
+      try {
+        const shot = await input.port.readScreenshot(context, observation.sessionId, screenshot.artifactId)
+        result.image = { data: shot.data, mimeType: shot.mimeType }
+        if (shot.note) result.text = `${result.text}\n${shot.note}`
+      } catch (error) {
+        // The screenshot was taken: say why its picture is missing, and where it is saved.
+        let saved: string | undefined
+        try { saved = input.port.screenshotPath?.(context, observation.sessionId, screenshot.artifactId) } catch { saved = undefined }
+        const reason = formatBrowserError(error, 'Screenshot image delivery failed.')
+        return { text: `${result.text}\nThe screenshot was taken but its picture could not be attached: ${reason}${saved ? `\nIt is saved at ${saved}` : ''}`, isError: true, dispatched: true }
+      }
     } else if (input.name === 'browser_observe' && args.includeScreenshot === true && context.vision && screenshot && output.observation && input.port.readScreenshot) {
       // An observation that asked for a screenshot delivers its image too, never to a model without vision.
       try {

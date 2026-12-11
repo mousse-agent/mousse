@@ -122,6 +122,9 @@ export function readRemoteCopy(path: string): Promise<FileAsset> {
   return window.mousse.fs.readAsset(at.path, undefined, null, at.root)
 }
 
+/** The copy here of a file of `botId` at `ref` this window already read, if any. */
+export const knownRemoteCopy = (botId: string, ref: string): string | undefined => copies.get(keyOf(botId, ref))
+
 /** Calls `listener` with the bot whose file was just copied here; its chat is placed again. Returns the stop. */
 export function onRemoteFileCopied(listener: (botId: string) => void): () => void {
   listeners.add(listener)

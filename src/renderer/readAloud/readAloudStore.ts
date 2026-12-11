@@ -130,6 +130,8 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         : speakWithProvider(selection!.providerId, selection!.modelId, text, options)
     run
       .catch((error: unknown) => {
+        // The reading did not start: the button goes back to idle, with the reason only in its tooltip.
+        console.warn('[read aloud] could not read aloud', error)
         if (session === mine) showError(key, ipcErrorMessage(error) || 'Read aloud failed')
       })
       .finally(() => {
@@ -224,6 +226,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
           if (!signal.aborted) return speak(route, options)
         })
         .catch((error: unknown) => {
+          console.warn('[read aloud] could not read aloud', error)
           if (session === mine) {
             const message = ipcErrorMessage(error) || 'Read aloud failed'
             if (lifecycle?.onError) lifecycle.onError(message)

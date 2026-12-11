@@ -62,12 +62,14 @@ describe('a bot\'s browser partition name', () => {
   })
 
   it('gets the Chrome User-Agent and the browser preload like every other in-app session', () => {
-    let ua = 'Mozilla/5.0 Chrome/140.0.0.0 Mousse/1.0.0 Electron/38.0.0 Safari/537.36'
+    let ua = 'Mozilla/5.0 Chrome/140.0.7339.5 Mousse/1.0.0 Electron/38.0.0 Safari/537.36'
     const scripts: Array<{ id: string }> = []
     const botSession = { getUserAgent: () => ua, setUserAgent: (next: string) => { ua = next }, getPreloadScripts: () => scripts,
-      registerPreloadScript: (script: { id: string }) => { scripts.push(script); return script.id } }
-    prepareBrowserGuestSession(botSession as never, 'Mousse', '/app/out/preload/browserGuest.cjs', 'linux')
-    expect(ua).toBe('Mozilla/5.0 Chrome/140.0.0.0 Safari/537.36')
+      registerPreloadScript: (script: { id: string }) => { scripts.push(script); return script.id },
+      webRequest: { onBeforeSendHeaders: vi.fn() } }
+    prepareBrowserGuestSession(botSession as never, { filePath: '/app/out/preload/browserGuest.cjs', platform: 'linux', chromeVersion: '140.0.7339.5' })
+    expect(ua).toBe('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36')
+    expect(botSession.webRequest.onBeforeSendHeaders).toHaveBeenCalledTimes(1)
     expect(scripts).toHaveLength(1)
     markBotSession(botSession as never, HOME)
     expect(botHomeThreadOfGuest({ session: botSession } as never)).toBe(HOME)
@@ -365,11 +367,32 @@ describe('the daemon\'s side of a bot\'s in-app tabs', () => {
     await s.dispose()
   })
 
+  it('knows a window is alive while its main process says so, shown or not, until it goes or its connection closes', async () => {
+    const s = service()
+    // The window is hidden (the renderer reports nothing on screen), but the main process says it is alive.
+    s.browser.tabRequestState({ visible: false })
+    s.browser.windowPresence('conn_1', true)
+    expect(s.browser.windowPresent()).toBe(true)
+    // Beats keep it alive well past the renderer's on-screen window.
+    for (let beat = 0; beat < 10; beat += 1) { s.clock.now += 1_000; s.browser.windowPresence('conn_1', true) }
+    expect(s.browser.windowPresent()).toBe(true)
+    // A window that stops beating (its main process hung or gone) stops counting.
+    s.clock.now += 5_000
+    expect(s.browser.windowPresent()).toBe(false)
+    s.browser.windowPresence('conn_1', true)
+    s.browser.windowPresence('conn_2', true)
+    s.browser.windowPresence('conn_1', false)
+    expect(s.browser.windowPresent()).toBe(true)
+    s.browser.revokeConnection('conn_2')
+    expect(s.browser.windowPresent()).toBe(false)
+    await s.dispose()
+  })
+
   it('asks the window for a tab in the bot\'s partition, and gives the run the bot tab that registers', async () => {
     const s = service()
     s.register('owner_tab', OTHER)
     const waiting = s.browser.waitForBotTab(HOME, 'run_1', () => s.browser.botTabs(HOME)[0])
-    await vi.waitFor(() => expect(s.browser.tabRequestState().tabRequests).toEqual([{ requestId: expect.any(String), threadId: HOME, bot: true }]))
+    await vi.waitFor(() => expect(s.browser.tabRequestState().tabRequests).toEqual([{ requestId: expect.any(String), threadId: HOME, bot: true, registeredTabs: 0 }]))
     s.register('bot_tab', HOME, HOME)
     await expect(waiting).resolves.toBe('bot_tab')
     expect(s.browser.tabRequestState().tabRequests).toEqual([])

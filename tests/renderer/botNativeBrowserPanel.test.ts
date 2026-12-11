@@ -12,8 +12,9 @@ import { MainViewPanel } from '../../src/renderer/components/MainViewPanel'
 import { BrowserDockSlot, BrowserPanelDock } from '../../src/renderer/components/BrowserDock'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { claimBrowserDock, releaseBrowserDock, useBrowserDock } from '../../src/renderer/lib/browserDock'
-import { botHasNativeBrowser, type BotBrowserScope } from '../../src/renderer/lib/botNativeBrowser'
+import { BOT_TAB_REGISTER_WAIT_MS, botHasNativeBrowser, type BotBrowserScope } from '../../src/renderer/lib/botNativeBrowser'
 import { botBrowserPartition } from '../../src/shared/browser/botTabs'
+import { readFileSync } from 'node:fs'
 
 vi.mock('../../src/renderer/components/FilesPanel', () => ({ FilesPanel: () => null }))
 vi.mock('../../src/renderer/components/ProjectTerminalPanel', () => ({ ProjectTerminalPanel: () => null }))
@@ -149,6 +150,116 @@ describe('the docked Browser panel', () => {
     expect(after.get(own)).toBe(before.get(own))
     expect(after.get(bot)).toBe(before.get(bot))
     expect(after.get(bot)!.isConnected).toBe(true)
+  })
+
+  it('a bot asking for a tab after the window reloaded gets its own tab back, loaded out of sight, and no new tab', async () => {
+    // A bot's tab restored from before the window reloaded: its page is not loaded, and its side panel is closed.
+    const bot = 'bot-tab-restored'
+    useAppStore.setState({ browserTabs: [{ id: bot, ownerThreadId: HOME, bot: true, url: 'https://mail.example.com/', title: 'Mail', zoomFactor: 1, deviceToolbarOpen: false, devicePreset: 'responsive' } as never] })
+    render(threadSlot())
+    await settle()
+    // A bot's tab loads at once, out of sight: its page is there for the bot before it asks.
+    const loaded = webviews().get(bot)
+    expect(loaded?.getAttribute('partition')).toBe(botBrowserPartition(profileId, HOME))
+    // The bot's run asks for a tab (`browser.tabRequests`), as its next browser call does once its session is gone.
+    const request = (window as unknown as { mousse: { platformRequest: { request: ReturnType<typeof vi.fn> } } }).mousse.platformRequest.request
+    // None of its tabs has registered yet (its page is loading again): that tab answers the run once it registers.
+    request.mockImplementation(async () => ({ tabRequests: [{ requestId: 'req-bot', threadId: HOME, bot: true, registeredTabs: 0 }] }))
+    for (let poll = 0; poll < 3; poll += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 800)) })
+    expect(webviews().get(bot)?.getAttribute('partition')).toBe(botBrowserPartition(profileId, HOME))
+    expect(useAppStore.getState().browserTabs.map((tab) => tab.id)).toEqual([bot])
+    // The same page: asking never loads it anew.
+    expect(webviews().get(bot)).toBe(loaded)
+  })
+
+  it("a second run of a bot whose only tab another run drives gets a tab of its own", async () => {
+    // The bot's one tab is registered and driven by its first run.
+    const first = 'bot-tab-first-run'
+    useAppStore.setState({ browserTabs: [{ id: first, ownerThreadId: HOME, bot: true, url: 'https://mail.example.com/', title: 'Mail', zoomFactor: 1, deviceToolbarOpen: false, devicePreset: 'responsive' } as never] })
+    render(threadSlot())
+    await settle()
+    // Its second run (the other lane, or a retry after a person took the tab over) asks for a tab.
+    const request = (window as unknown as { mousse: { platformRequest: { request: ReturnType<typeof vi.fn> } } }).mousse.platformRequest.request
+    request.mockImplementation(async () => ({ tabRequests: [{ requestId: 'req-second-run', threadId: HOME, bot: true, registeredTabs: 1 }] }))
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+      expect(useAppStore.getState().browserTabs.filter((tab) => tab.bot && tab.ownerThreadId === HOME)).toHaveLength(2)
+    }, { timeout: 3_000 })
+    const second = useAppStore.getState().browserTabs.find((tab) => tab.id !== first)!
+    expect(webviews().get(second.id)?.getAttribute('partition')).toBe(botBrowserPartition(profileId, HOME))
+    // The first run's page stays as it was.
+    expect(webviews().get(first)).toBeDefined()
+  })
+
+  it('a bot tab that never registers gives way to a new tab after a short wait', async () => {
+    const stuck = 'bot-tab-stuck'
+    useAppStore.setState({ browserTabs: [{ id: stuck, ownerThreadId: HOME, bot: true, url: 'https://mail.example.com/', title: 'Mail', zoomFactor: 1, deviceToolbarOpen: false, devicePreset: 'responsive' } as never] })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      render(threadSlot())
+      await settle()
+      const request = (window as unknown as { mousse: { platformRequest: { request: ReturnType<typeof vi.fn> } } }).mousse.platformRequest.request
+      request.mockImplementation(async () => ({ tabRequests: [{ requestId: 'req-stuck', threadId: HOME, bot: true, registeredTabs: 0 }] }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+      expect(useAppStore.getState().browserTabs).toHaveLength(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(BOT_TAB_REGISTER_WAIT_MS + 1_000) })
+      expect(useAppStore.getState().browserTabs.filter((tab) => tab.bot)).toHaveLength(2)
+    } finally { vi.useRealTimers() }
+  })
+
+  it("after the window reloads with the side panel closed, loads every bot's tab and the thread's tab, and no other", async () => {
+    const restored = (id: string, ownerThreadId: string, bot = false) => ({ id, ownerThreadId, ...(bot ? { bot: true } : {}), url: `https://${id}.example.com/`, title: id, zoomFactor: 1, deviceToolbarOpen: false, devicePreset: 'responsive' }) as never
+    useAppStore.setState({
+      browserTabs: [restored('mail', HOME, true), restored('cal', HOME, true), restored('docs', THREAD), restored('old', THREAD)],
+      browserActiveTabByThread: { [THREAD]: 'docs' }
+    })
+    // No place shows the browser: the Projects panel is closed.
+    render()
+    await settle()
+    expect(docked()).toBe(false)
+    expect([...webviews().keys()].sort()).toEqual(['cal', 'docs', 'mail'])
+  })
+
+  it('a tab that closes keeps its page for a moment, then lets it go', async () => {
+    const { own, kept } = seed()
+    render(threadSlot())
+    await settle()
+    const page = webviews().get(kept)
+    expect(page).toBeDefined()
+    await act(async () => useAppStore.getState().closeBrowserTab(kept))
+    expect(webviews().get(kept)).toBe(page)
+    expect(webviews().get(own)).toBeDefined()
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)) })
+      expect(webviews().has(kept)).toBe(false)
+    }, { timeout: 3_000 })
+    expect(page!.isConnected).toBe(false)
+  })
+
+  it('a hidden tab an agent drives is parked behind the app (drawn, nearly transparent), and the tab on screen is not', async () => {
+    let emit: ((state: unknown) => void) | undefined
+    ;(window as unknown as { mousse: { inAppBrowser: { onState: unknown } } }).mousse.inAppBrowser.onState = (listener: (state: unknown) => void) => { emit = listener; return () => {} }
+    const { own, bot } = seed()
+    render(threadSlot())
+    await settle()
+    const viewport = (id: string) => webviews().get(id)!.closest('.browser-viewport')!
+    const drive = (uiTabId: string) => act(async () => emit!({ profileId, uiTabId, sessionId: `sess-${uiTabId}`, owner: 'agent', controlLeaseId: 'l', generation: 1, lifecycle: 'agent-controlled', activity: 'idle' }))
+    await drive(bot)
+    await drive(own)
+    expect(viewport(bot).classList.contains('browser-viewport-parked')).toBe(true)
+    expect(viewport(own).classList.contains('browser-viewport-parked')).toBe(false)
+    // The panel goes out of sight: the thread's tab is parked too.
+    render()
+    await settle()
+    expect(viewport(own).classList.contains('browser-viewport-parked')).toBe(true)
+  })
+
+  it('parks a driven hidden tab, and each hidden layer around it, at opacity 0.01 behind the app, never at 0 or display:none', () => {
+    const css = readFileSync('src/renderer/styles/global.css', 'utf8')
+    const rule = /\.keep-mounted-layout-inactive:is\(\.browser-viewport-parked, :has\(\.browser-viewport-parked\)\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(rule).toMatch(/opacity:\s*0\.01 !important/)
+    expect(rule).toMatch(/z-index:\s*-1 !important/)
+    expect(rule).not.toMatch(/display|visibility/)
   })
 
   it('a full screen claim gives the toolbar its full screen button', async () => {

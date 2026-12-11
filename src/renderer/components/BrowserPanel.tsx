@@ -18,7 +18,7 @@ import {
 } from '../lib/icons'
 import { isTurnActivePhase, type BrowserElementAttachment, type BrowserTabState } from '../../shared/types'
 import type { BrowserTabRequests } from '../../shared/browser/tabRequests'
-import type { InAppBrowserActivity, InAppBrowserPopupCommand, InAppBrowserPopupFailure, InAppBrowserState } from '../../shared/browser/inApp'
+import type { InAppBrowserActivity, InAppBrowserState } from '../../shared/browser/inApp'
 import type { BrowserAgentCursor } from '../../shared/browser/agentCursor'
 import { AgentCursor } from './browser/AgentCursor'
 import { ThreadBrowserLayer, ThreadBrowserRow } from './browser/ThreadBrowserView'
@@ -26,7 +26,7 @@ import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import { browserTabsOpenedThisSession, useAppStore } from '../stores/appStore'
 import { MousseLogoOutline } from './MousseLogoOutline'
 import { KeepMounted, KeepMountedStack } from './KeepMounted'
-import { NO_LOADED_BROWSER_TABS, nextLoadedBrowserTabs, type LoadedBrowserTabs } from '../lib/loadedBrowserTabs'
+import { BROWSER_TAB_UNLOAD_GRACE_MS, NO_LOADED_BROWSER_TABS, nextLoadedBrowserTabs, nextRenderedBrowserTabs, type LoadedBrowserTabs, type RenderedBrowserTab } from '../lib/loadedBrowserTabs'
 import {
   BrowserActivityIndicator,
   BrowserDeviceToolbar,
@@ -38,11 +38,10 @@ import {
   type BrowserNoticeState
 } from './browser/BrowserToolbarParts'
 import { BrowserLoadErrorPage } from './browser/BrowserLoadErrorPage'
-import { BrowserPopupView } from './browser/BrowserPopupView'
 import { isPrivateBrowserTab } from '../lib/localTabs'
 import { isPageLoadRejection, isShownLoadFailure, type BrowserLoadFailure } from './browser/browserLoadError'
 import { browserTabPartition, tabLoopbackNode } from '../../shared/browser/remoteTabs'
-import { botBrowserTabs, type BotBrowserScope } from '../lib/botNativeBrowser'
+import { BOT_TAB_REGISTER_WAIT_MS, botBrowserTabs, botTabRequestAnswer, type BotBrowserScope } from '../lib/botNativeBrowser'
 import type { WatchedBrowserFullScreen } from './browser/WatchedBrowserPane'
 
 const BLANK_URL = 'about:blank'
@@ -52,14 +51,6 @@ function reportBrowserActivity(activity: InAppBrowserActivity): void {
   const pending = window.mousse?.inAppBrowser?.reportActivity?.(activity)
   // A tab not registered yet has no agent to give way.
   void pending?.catch(() => {})
-}
-
-/** Asks a popup tab's page (kept by main) to go back, reload, open an address... A page already gone ignores it. */
-function popupCommand(command: InAppBrowserPopupCommand): void {
-  void window.mousse?.inAppBrowser?.popupCommand?.(command)?.catch(() => {})
-}
-function closePopupPage(popupId: string): void {
-  void window.mousse?.inAppBrowser?.closePopup?.(popupId)?.catch(() => {})
 }
 
 /** How long a success notice stays under the toolbar. Errors stay until dismissed or replaced. */
@@ -264,6 +255,8 @@ interface BrowserWebviewProps {
   active: boolean
   /** An agent session drives this tab, or a person holds it from a view elsewhere: its page keeps drawing while hidden, for the agent's screenshots and that view's pictures. */
   agentBound: boolean
+  /** Bound (`agentBound`) and out of sight: parked behind the app, nearly transparent, so Chromium keeps painting it. */
+  parked: boolean
   /** One of the agent's steps is changing the page now: a shield takes the person's first touch and stops it. */
   agentBusy: boolean
   /** Where the agent acts in this tab: drawn over the page, never in it. */
@@ -275,7 +268,7 @@ interface BrowserWebviewProps {
   onMedia: (id: string, playing: boolean) => void
 }
 
-function BrowserWebview({ tab, profileId, active, agentBound, agentBusy, agentCursor, onReady, onState, onNavState, onMedia }: BrowserWebviewProps) {
+function BrowserWebview({ tab, profileId, active, agentBound, parked, agentBusy, agentCursor, onReady, onState, onNavState, onMedia }: BrowserWebviewProps) {
   const ref = useRef<HTMLWebViewElement>(null)
   // src is the mount URL. Observed URLs (including redirects) must never be
   // written back to src: doing so starts a second, competing guest navigation.
@@ -407,7 +400,7 @@ function BrowserWebview({ tab, profileId, active, agentBound, agentBusy, agentCu
   const takeOver = () => reportBrowserActivity({ localTabId: tab.id, kind: 'input' })
   return (
     <KeepMounted active={active} preserveLayout
-      className={`browser-viewport${active ? ' active' : ''}${blank || failed ? ' browser-viewport-blank' : ''}`}
+      className={`browser-viewport${active ? ' active' : ''}${parked ? ' browser-viewport-parked' : ''}${blank || failed ? ' browser-viewport-blank' : ''}`}
       style={tab.deviceToolbarOpen && preset?.width ? { width: preset.width } : undefined}
     >
       {blank && <BrowserStartPage />}
@@ -448,7 +441,10 @@ export function purgeDeletedBots(profileId: string, partitions: readonly string[
   purging = true
   const store = useAppStore.getState()
   for (const tab of store.browserTabs) if (tab.bot && partitions.includes(browserTabPartition(profileId, tab))) store.closeBrowserTab(tab.id)
-  void Promise.resolve(window.mousse?.browser?.purgeDeletedBots?.()).catch(() => undefined).finally(() => { purging = false })
+  // A closed tab's page stays for its grace (`BROWSER_TAB_UNLOAD_GRACE_MS`): the data is erased once it is gone.
+  setTimeout(() => {
+    void Promise.resolve(window.mousse?.browser?.purgeDeletedBots?.()).catch(() => undefined).finally(() => { purging = false })
+  }, BROWSER_TAB_UNLOAD_GRACE_MS + 250)
 }
 
 /** Makes an agent's tab its thread's current tab, and opens the browser when that thread is on screen (once a session). */
@@ -482,10 +478,6 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
   const setActiveTab = useAppStore((s) => s.setActiveBrowserTab)
   const addElementAttachment = useAppStore((s) => s.addBrowserElementAttachment)
   const webviews = useRef(new Map<string, HTMLWebViewElement>())
-  /** Popup tabs' pages (kept by main), by `popupId`: their `webContentsId`, and the session they were opened in. */
-  const popupPages = useRef(new Map<string, { webContentsId: number; partition: string }>())
-  /** A popup tab's page it could not open, until a page commits. */
-  const [popupFailures, setPopupFailures] = useState<Record<string, InAppBrowserPopupFailure>>({})
   const loadedTabs = useRef<LoadedBrowserTabs>(NO_LOADED_BROWSER_TABS)
   const [mediaTabs, setMediaTabs] = useState<ReadonlySet<string>>(() => new Set())
   const registrations = useRef(new Map<string, Promise<unknown>>())
@@ -519,6 +511,9 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
   const provisionedRequests = useRef(new Set<string>())
   const agentTabByThread = useRef(new Map<string, { tabId: string; sessionId?: string }>())
   const [controlByTab, setControlByTab] = useState<Record<string, InAppBrowserState>>({})
+  /** When the window first saw each bot request it is waiting on (a tab of the bot still registering), by request. */
+  const waitingBotRequests = useRef(new Map<string, number>())
+  const [botRequestRecheck, setBotRequestRecheck] = useState(0)
   const [cursorByTab, setCursorByTab] = useState<Record<string, BrowserAgentCursor>>({})
   const [browserBusy, setBrowserBusy] = useState(false)
   const [notice, setNotice] = useState<BrowserNoticeState | null>(null)
@@ -538,7 +533,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
         if (!disposed && state.botPurges?.length) purgeDeletedBots(profileId, state.botPurges)
         if (!disposed) setTabRequests((previous) => {
           const next = state.tabRequests ?? []
-          const same = previous.length === next.length && previous.every((request, index) => request.requestId === next[index]?.requestId)
+          const same = previous.length === next.length && previous.every((request, index) => request.requestId === next[index]?.requestId && request.registeredTabs === next[index]?.registeredTabs)
           return same ? previous : next
         })
       } catch { /* Reconnect on the next poll. */ }
@@ -553,16 +548,35 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
     for (const id of provisionedRequests.current) {
       if (!liveIds.has(id)) provisionedRequests.current.delete(id)
     }
+    for (const id of waitingBotRequests.current.keys()) {
+      if (!liveIds.has(id)) waitingBotRequests.current.delete(id)
+    }
+    let recheckIn: number | undefined
     for (const request of pending) {
       if (provisionedRequests.current.has(request.requestId)) continue
-      provisionedRequests.current.add(request.requestId)
       const store = useAppStore.getState()
+      if (request.bot) {
+        // A bot's tab still loading (after the window reloaded) registers by itself and answers the run: no new tab
+        // piles up beside it. A run whose bot's tabs are all registered (another run drives them) gets a new one.
+        const now = Date.now()
+        const since = waitingBotRequests.current.get(request.requestId) ?? now
+        if (botTabRequestAnswer(store.browserTabs, request.threadId, request.registeredTabs, now - since) === 'wait') {
+          waitingBotRequests.current.set(request.requestId, since)
+          recheckIn = Math.min(recheckIn ?? Infinity, since + BOT_TAB_REGISTER_WAIT_MS - now)
+          continue
+        }
+        waitingBotRequests.current.delete(request.requestId)
+      }
+      provisionedRequests.current.add(request.requestId)
       // The tab belongs to the requesting thread. Hidden guests still load, so the
       // trusted host registers it on dom-ready and wakes the waiting tool call.
       agentOpenedTabs.current.add(store.addBrowserTab(request.threadId, request.bot ? { bot: true } : undefined))
       if (store.activeThreadId === request.threadId) store.openSurfaceKind('browser')
     }
-  }, [tabRequests])
+    if (recheckIn === undefined) return
+    const timer = setTimeout(() => setBotRequestRecheck((count) => count + 1), Math.max(0, recheckIn) + 50)
+    return () => clearTimeout(timer)
+  }, [tabRequests, botRequestRecheck])
   // An agent's own new tab (`browser_tabs` new) and its closing one. A tab opened while the person uses another stays
   // in the background, so it never takes the page from under them.
   useEffect(() => window.mousse?.inAppBrowser?.onTabCommand?.((command) => {
@@ -702,9 +716,9 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
     }
   }, [activeByThread, tabs, reportFront])
 
-  /** A tab's page is ready (its `<webview>` guest, or a popup tab's page kept by main), or gone (`null`). */
-  const registerPage = useCallback((id: string, webContentsId: number | null) => {
-    if (webContentsId !== null) {
+  const registerWebview = useCallback((id: string, webview: HTMLWebViewElement | null) => {
+    if (webview) {
+      webviews.current.set(id, webview)
       const tab = useAppStore.getState().browserTabs.find((entry) => entry.id === id)
       // A tab of a thread of another computer is no agent's here: one whose localhost is that computer's browses in its
       // session, and this computer's own tab there ("Local browser") browses as any tab does. Neither is registered,
@@ -715,7 +729,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
         const openRequestId = openRequests.current.get(id)
         openRequests.current.delete(id)
         const registration = window.mousse.inAppBrowser.registerTab({
-          localTabId: id, webContentsId, ...(threadId ? { threadId } : {}), ...(openRequestId ? { openRequestId } : {}),
+          localTabId: id, webContentsId: webview.getWebContentsId(), ...(threadId ? { threadId } : {}), ...(openRequestId ? { openRequestId } : {}),
           ...(agentOpenedTabs.current.has(id) ? { agentOpened: true } : {})
         })
         registrations.current.set(id, registration)
@@ -732,16 +746,12 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
     }
     else {
       // An unloaded tab's page is gone with its registration; the page it loads when shown again registers anew.
+      webviews.current.delete(id)
       registrations.current.delete(id)
       reportedOwners.current.delete(id)
       for (const [threadId, tabId] of reportedFront.current) if (tabId === id) reportedFront.current.delete(threadId)
     }
   }, [reportFront, setBrowserError])
-  const registerWebview = useCallback((id: string, webview: HTMLWebViewElement | null) => {
-    if (webview) webviews.current.set(id, webview)
-    else webviews.current.delete(id)
-    registerPage(id, webview ? webview.getWebContentsId() : null)
-  }, [registerPage])
   const handleMedia = useCallback((id: string, playing: boolean) => {
     setMediaTabs((previous) => {
       if (previous.has(id) === playing) return previous
@@ -772,58 +782,6 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
     })
   }, [])
 
-  /** The tab whose page is `webContentsId`: a `<webview>` guest's, or a popup tab's page. */
-  const tabOfPage = useCallback((webContentsId: number): string | undefined => {
-    for (const [popupId, page] of popupPages.current) {
-      if (page.webContentsId === webContentsId) return useAppStore.getState().browserTabs.find((tab) => tab.popupId === popupId)?.id
-    }
-    for (const [tabId, webview] of webviews.current) if (withWebview(webview, (wv) => wv.getWebContentsId(), -1) === webContentsId) return tabId
-    return undefined
-  }, [])
-  // A tab's page opened a new window (a link to a new tab, a sign-in popup): main keeps the page Chromium made, with
-  // its opener, and it shows here as a tab right after its opener. Never a window of its own.
-  useEffect(() => window.mousse?.inAppBrowser?.onPopup?.((event) => {
-    const store = useAppStore.getState()
-    if (event.kind === 'opened' || event.kind === 'open-url') {
-      const openerId = tabOfPage(event.openerWebContentsId)
-      const opener = openerId ? store.browserTabs.find((tab) => tab.id === openerId) : undefined
-      if (event.kind === 'open-url') {
-        if (opener) store.openPopupTab(opener.id, { url: event.url, activate: !event.background })
-        return
-      }
-      // Its opener's tab closed meanwhile: no tab shows the page, so it closes.
-      if (!opener) { closePopupPage(event.popupId); return }
-      // The popup's tab shares its opener's thread and session (`openPopupTab`).
-      popupPages.current.set(event.popupId, { webContentsId: event.webContentsId, partition: browserTabPartition(profileId, opener) })
-      if (!store.openPopupTab(opener.id, { url: event.url, activate: true, popupId: event.popupId })) {
-        popupPages.current.delete(event.popupId)
-        closePopupPage(event.popupId)
-      }
-      return
-    }
-    if (event.kind === 'closed') popupPages.current.delete(event.popupId)
-    const tab = store.browserTabs.find((entry) => entry.popupId === event.popupId)
-    if (!tab) return
-    if (event.kind === 'closed') {
-      // The page closed itself (a sign-in popup once it is done): its tab closes, and its opener shows again.
-      store.closeBrowserTab(tab.id)
-      return
-    }
-    store.updateBrowserTab(tab.id, { url: event.url, title: event.title || (event.url === BLANK_URL ? 'New tab' : event.url) })
-    handleNavState(tab.id, { canGoBack: event.canGoBack, canGoForward: event.canGoForward, isLoading: event.loading })
-    const failure = event.failure
-    setPopupFailures((previous) => {
-      const current = previous[tab.id]
-      if (!failure) {
-        if (!current) return previous
-        const { [tab.id]: _cleared, ...rest } = previous
-        return rest
-      }
-      if (current && current.url === failure.url && current.errorCode === failure.errorCode) return previous
-      return { ...previous, [tab.id]: failure }
-    })
-  }), [profileId, handleNavState, tabOfPage])
-
   const getActiveWebview = useCallback((): HTMLWebViewElement | undefined => {
     if (!activeTab) return undefined
     return webviews.current.get(activeTab.id)
@@ -841,55 +799,25 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
     return busy
   }, [controlByTab, mediaTabs])
   const tabIds = useMemo(() => tabs.map((tab) => tab.id), [tabs])
+  // Bots' tabs stay loaded however they are left (the panel closed, the window reloaded): a bot finds its page there.
+  const botTabIds = useMemo(() => new Set(tabs.filter((tab) => tab.bot).map((tab) => tab.id)), [tabs])
   loadedTabs.current = nextLoadedBrowserTabs(loadedTabs.current, {
-    tabIds, activeTabId: activeTab?.id, shown: active, openedThisSession: browserTabsOpenedThisSession, busy: busyTabs
+    tabIds, activeTabId: activeTab?.id, shown: active, openedThisSession: browserTabsOpenedThisSession, busy: busyTabs, pinned: botTabIds
   })
   const loaded = loadedTabs.current.loaded
-
-  // A popup tab keeps its page while it is loaded. Closed, its page closes; unloaded (or moved to another computer's
-  // session), the page closes and the tab loads its address in a page of its own when shown again.
+  // A tab that unloads or closes keeps its page for a moment, so one back at once (a remount) is never loaded anew.
+  const renderedTabs = useRef<RenderedBrowserTab<BrowserTabState>[]>([])
+  const [, redrawAfterGrace] = useState(0)
+  const rendering = nextRenderedBrowserTabs(renderedTabs.current, tabs.filter((tab) => loaded.has(tab.id)), Date.now())
+  renderedTabs.current = rendering.rendered
+  const graceEnds = rendering.nextExpiry
   useEffect(() => {
-    for (const tab of tabs) {
-      if (!tab.popupId) continue
-      const page = popupPages.current.get(tab.popupId)
-      if (loaded.has(tab.id) && page && page.partition === browserTabPartition(profileId, tab)) continue
-      if (page) { closePopupPage(tab.popupId); popupPages.current.delete(tab.popupId) }
-      updateTab(tab.id, { popupId: undefined })
-    }
-    const current = useAppStore.getState().browserTabs
-    for (const popupId of [...popupPages.current.keys()]) {
-      if (current.some((tab) => tab.popupId === popupId)) continue
-      closePopupPage(popupId)
-      popupPages.current.delete(popupId)
-    }
-  }, [tabs, loaded, profileId, updateTab])
-  // The panel goes (another profile's opens): its popup pages close, and their tabs load their addresses when shown.
-  useEffect(() => () => {
-    const store = useAppStore.getState()
-    for (const popupId of popupPages.current.keys()) {
-      closePopupPage(popupId)
-      const tab = store.browserTabs.find((entry) => entry.popupId === popupId)
-      if (tab) store.updateBrowserTab(tab.id, { popupId: undefined })
-    }
-    popupPages.current.clear()
-  }, [])
-
-  /** The toolbar's action on the tab on screen: its `<webview>`, or a popup tab's page through main. */
-  const onActivePage = (command: 'back' | 'forward' | 'reload' | 'reloadIgnoringCache' | 'devtools', run: (webview: HTMLWebViewElement) => void) => {
-    if (activeTab?.popupId) {
-      popupCommand({ popupId: activeTab.popupId, command })
-      return
-    }
-    withWebview(getActiveWebview(), run, undefined)
-  }
+    if (graceEnds === undefined) return
+    const timer = setTimeout(() => redrawAfterGrace((count) => count + 1), Math.max(0, graceEnds - Date.now()) + 16)
+    return () => clearTimeout(timer)
+  }, [graceEnds])
 
   const navigate = () => {
-    if (activeTab?.popupId) {
-      editingAddress.current = false
-      setNotice(null)
-      popupCommand({ popupId: activeTab.popupId, command: 'navigate', url: normalizeUrl(inputUrl) })
-      return
-    }
     const webview = getActiveWebview()
     if (!activeTab || !webview) return
     const url = normalizeUrl(inputUrl)
@@ -993,9 +921,9 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
         <>
           {/* Using the toolbar is using the tab: an agent's step there gives way. */}
           <div className="browser-toolbar" onPointerDownCapture={reportToolbarInput} onKeyDownCapture={reportToolbarInput}>
-            <button type="button" className="browser-toolbar-btn" disabled={!canGoBack} onClick={() => onActivePage('back', (wv) => wv.goBack())} aria-label="Back"><ArrowLeft size={16} /></button>
-            <button type="button" className="browser-toolbar-btn" disabled={!canGoForward} onClick={() => onActivePage('forward', (wv) => wv.goForward())} aria-label="Forward"><ArrowRight size={16} /></button>
-            <button type="button" className="browser-toolbar-btn" onClick={() => onActivePage('reload', (wv) => wv.reload())} aria-label="Reload"><RefreshCw size={16} className={loading ? 'spin' : ''} /></button>
+            <button type="button" className="browser-toolbar-btn" disabled={!canGoBack} onClick={() => withWebview(getActiveWebview(), (wv) => wv.goBack(), undefined)} aria-label="Back"><ArrowLeft size={16} /></button>
+            <button type="button" className="browser-toolbar-btn" disabled={!canGoForward} onClick={() => withWebview(getActiveWebview(), (wv) => wv.goForward(), undefined)} aria-label="Forward"><ArrowRight size={16} /></button>
+            <button type="button" className="browser-toolbar-btn" onClick={() => withWebview(getActiveWebview(), (wv) => wv.reload(), undefined)} aria-label="Reload"><RefreshCw size={16} className={loading ? 'spin' : ''} /></button>
             <form className="browser-url-form" onSubmit={(event) => { event.preventDefault(); navigate() }}>
               <input className="browser-url-input" aria-label="Browser address" value={inputUrl} onFocus={() => { editingAddress.current = true; pinAddress(true) }} onBlur={() => { editingAddress.current = false; pinAddress(false) }} onChange={(event) => setInputUrl(event.target.value)} placeholder="Search or enter URL" spellCheck={false} />
             </form>
@@ -1004,8 +932,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
               type="button"
               className={`browser-toolbar-btn${picking ? ' active' : ''}`}
               onClick={() => void chooseElement()}
-              // A popup tab's page is main's: the picker reaches only a tab's own `<webview>`.
-              disabled={!activeTab || activeTab.url === BLANK_URL || Boolean(activeTab.popupId)}
+              disabled={!activeTab || activeTab.url === BLANK_URL}
               aria-label={picking ? 'Cancel element selection' : 'Point and click to select element'}
               title={picking ? 'Cancel element selection (Esc)' : 'Point and click to select element'}
             >
@@ -1032,10 +959,10 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
                     onPointerDown={() => setMenuOpen(false)}
                   />
                   <div className="browser-menu browser-menu-floating" ref={menuRef} style={menuStyle} role="menu" aria-label="Browser menu">
-                    <button type="button" role="menuitem" onClick={() => { onActivePage('reloadIgnoringCache', (wv) => wv.reloadIgnoringCache()); setMenuOpen(false) }}>
+                    <button type="button" role="menuitem" onClick={() => { withWebview(getActiveWebview(), (wv) => wv.reloadIgnoringCache(), undefined); setMenuOpen(false) }}>
                       <span className="browser-menu-label"><RefreshCw size={14} />Hard reload</span>
                     </button>
-                    <button type="button" role="menuitem" onClick={() => { onActivePage('devtools', (wv) => wv.openDevTools()); setMenuOpen(false) }}>
+                    <button type="button" role="menuitem" onClick={() => { withWebview(getActiveWebview(), (wv) => wv.openDevTools(), undefined); setMenuOpen(false) }}>
                       <span className="browser-menu-label"><Code2 size={14} />DevTools</span>
                     </button>
                     <button type="button" role="menuitemcheckbox" aria-checked={activeTab.deviceToolbarOpen} onClick={() => { updateTab(activeTab.id, { deviceToolbarOpen: !activeTab.deviceToolbarOpen }); setMenuOpen(false) }}>
@@ -1084,19 +1011,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       )}
       {/* Loaded guests stay mounted across threads, so going back to a recent tab neither reloads it nor loses its page. */}
       <KeepMounted active={hasVisibleTabs} preserveLayout className="browser-content">
-        {tabs.filter((tab) => loaded.has(tab.id)).map((tab) => tab.popupId ? (
-          <BrowserPopupView
-            key={`popup:${tab.popupId}`}
-            tab={tab as BrowserTabState & { popupId: string }}
-            active={tab.id === activeTab?.id}
-            shown={active}
-            covered={menuOpen || confirmClearCookies !== null}
-            failure={popupFailures[tab.id]}
-            loading={navByTab[tab.id]?.isLoading ?? false}
-            webContentsId={popupPages.current.get(tab.popupId)?.webContentsId}
-            onReady={registerPage}
-          />
-        ) : (
+        {rendering.rendered.map(({ tab }) => (
           <BrowserWebview
             // A page's session is fixed once it loads: a tab that moves to another computer's session loads anew there.
             key={`${browserTabPartition(profileId, tab)}:${tab.id}`}
@@ -1104,6 +1019,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
             profileId={profileId}
             active={tab.id === activeTab?.id}
             agentBound={controlByTab[tab.id]?.owner === 'agent' || controlByTab[tab.id]?.owner === 'human'}
+            parked={(controlByTab[tab.id]?.owner === 'agent' || controlByTab[tab.id]?.owner === 'human') && !(active && tab.id === activeTab?.id)}
             agentBusy={controlByTab[tab.id]?.owner !== 'disconnected' && controlByTab[tab.id]?.activity === 'agent-busy'}
             agentCursor={cursorByTab[tab.id]}
             onReady={registerWebview}

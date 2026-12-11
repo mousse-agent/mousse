@@ -82,7 +82,7 @@ import {
 } from '../mms/protocolEventBridge'
 import { SettingsStore } from '../../mms/settings/SettingsStore'
 import { listEditors, openInEditor, openRemoteInEditor } from '../editors'
-import { openLocalPath, saveFileCopy, showFileInFolder } from '../localFiles'
+import { localFileStamp, openLocalPath, readFilePreview, saveFileCopy, savePictureBytes, showFileInFolder, writeFilePreview } from '../localFiles'
 import { startFileDrag } from './fileDragIpc'
 import { nodeOfThread, remoteRoute } from '../remoteEditorFlow'
 import { EDITOR_PROXY_READY, type RemoteAskResult, type RemoteOpenResult, type RemoteRoute } from '../../shared/remoteEditor'
@@ -91,7 +91,6 @@ import { refreshApplicationMenu } from '../applicationMenu'
 import { setGuestShortcuts } from '../menu/guestShortcutForward'
 import type { ShortcutOverrides } from '../../shared/commands'
 import { BrowserViewManager } from '../browser/BrowserViewManager'
-import type { BrowserPopupTabs } from '../browser/popupTabs'
 import type { AttachedBrowserHost } from '../browser/AttachedBrowserHost'
 import { DomainRpcError, domainObject, type TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
@@ -265,8 +264,6 @@ export interface GuiIpcServices {
    */
   settings: SettingsStore
   browserView: BrowserViewManager
-  /** Pages the window's browser tabs opened as new windows, shown as tabs (`browser:popup-*`). */
-  browserPopups?: BrowserPopupTabs
   attachedBrowserHost?: AttachedBrowserHost
   repoRoot: string
   requestAppRestart?: () => Promise<void>
@@ -659,20 +656,6 @@ export function registerGuiIpc(
     const input = domainObject(raw, ['localTabId', 'threadId'])
     browserHost(event).setTabOwner(event.sender, input.localTabId as string, input.threadId === null ? null : input.threadId as string)
   })
-  const browserPopups = (event: Electron.IpcMainInvokeEvent): BrowserPopupTabs => {
-    if (event.senderFrame !== event.sender.mainFrame || !services.browserPopups) throw new Error('In-app browser pop-ups are unavailable')
-    return services.browserPopups
-  }
-  registerHandler('browser:popup-view', async (event, raw: unknown) => {
-    const input = domainObject(raw, ['popupId', 'bounds'])
-    const bounds = input.bounds === null ? null : domainObject(input.bounds, ['x', 'y', 'width', 'height'])
-    browserPopups(event).setView(event.sender, { ...input, bounds } as unknown as Parameters<BrowserPopupTabs['setView']>[1])
-  })
-  registerHandler('browser:popup-command', async (event, raw: unknown) => {
-    const input = domainObject(raw, ['popupId', 'command', 'url', 'factor'])
-    browserPopups(event).command(event.sender, input as unknown as Parameters<BrowserPopupTabs['command']>[1])
-  })
-  registerHandler('browser:popup-close', async (event, popupId: unknown) => browserPopups(event).close(event.sender, popupId as string))
 
   // Bot names seen in the Bot UI's replies, and the bot rows already announced, for bot notifications.
   const botNotifications = new BotNotificationIndex()
@@ -4048,7 +4031,7 @@ export function registerGuiIpc(
         ...scope, ...browsed, ...canonicalFileParams(details, threadId),
         path: filePath, offset: 0, length: 1
       })
-      if (!first.mimeType.startsWith('video/')) {
+      if (!first.mimeType.startsWith('video/') && !first.mimeType.startsWith('audio/')) {
         throw new Error('This file type does not support media streaming')
       }
       const caller = early ?? mediaCallerOf(event.sender)
@@ -4490,6 +4473,11 @@ export function registerGuiIpc(
   registerHandler('localFiles:showInFolder', async (_e, path: unknown) => { await showFileInFolder(path) })
   registerHandler('localFiles:saveCopy', async (event, path: unknown) =>
     saveFileCopy(path, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads')))
+  registerHandler('localFiles:stamp', async (_e, path: unknown) => localFileStamp(path))
+  registerHandler('localFiles:readPreview', async (_e, folder: unknown, path: unknown, expected: unknown) => readFilePreview(folder, path, expected))
+  registerHandler('localFiles:writePreview', async (_e, folder: unknown, path: unknown, preview: unknown, expected: unknown) => { await writeFilePreview(folder, path, preview, expected) })
+  registerHandler('localFiles:savePicture', async (event, bytes: unknown, name: unknown) =>
+    savePictureBytes(bytes, name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads')))
   // A file dragged out of the window into Finder, Explorer or another app (fileDrag.ts): the window names it, this
   // process checks that it belongs to the thread and starts the system's drag.
   registerHandler('files:startDrag', async (event, request: unknown) => startFileDrag(event.sender, request, {

@@ -185,6 +185,13 @@ describe('browser daemon composition', () => {
     await vi.waitFor(() => expect(browser.tabRequestState().tabRequests).toEqual([{ requestId: expect.any(String), threadId: otherThread.id }]))
     // The window reads the same list to open the tab.
     expect(await alice.request<BrowserTabRequests>('browser.tabRequests')).toEqual({ tabRequests: [{ requestId: expect.any(String), threadId: otherThread.id }] })
+    // The window's main process says the window is alive, shown or not; it checks what it is told.
+    expect(browser.windowPresent()).toBe(false)
+    await expect(alice.request('browser.windowPresence', { present: 'yes' })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(alice.request('browser.windowPresence', { present: true })).resolves.toEqual({ ok: true })
+    expect(browser.windowPresent()).toBe(true)
+    await alice.request('browser.windowPresence', { present: false })
+    expect(browser.windowPresent()).toBe(false)
     missingTabAbort.abort()
     await expect(missingTab).resolves.toMatchObject({
       ok: false,

@@ -77,6 +77,8 @@ describe('MediaStreamRegistry', () => {
     expect(partial.headers.get('content-type')).toBe('video/mp4')
     expect(partial.headers.get('accept-ranges')).toBe('bytes')
     expect(partial.headers.get('content-range')).toBe('bytes 10-25/40')
+    // A frame of it can be drawn and read back by the window (a video loaded with `crossOrigin`).
+    expect(partial.headers.get('access-control-allow-origin')).toBe('*')
     expect(partial.headers.get('content-length')).toBe('16')
     const body = Buffer.from(await partial.arrayBuffer())
     expect(body.equals(payload.subarray(10, 26))).toBe(true)

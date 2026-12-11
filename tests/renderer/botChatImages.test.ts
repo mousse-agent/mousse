@@ -79,7 +79,7 @@ afterEach(() => {
 })
 
 describe('the owner’s attached images', () => {
-  it('show as thumbnails above the words, with other files as pills, and open the preview with Previous and Next', async () => {
+  it('show as thumbnails above the words, with other files under them (a PDF as its card), and open the preview with Previous and Next', async () => {
     fake.chats.trip = [
       message(1, {
         author: 'owner', text: 'Plan three days like this?', attachments: [
@@ -103,7 +103,7 @@ describe('the owner’s attached images', () => {
     const content = owner.querySelector('.bot-you-content')!
     const parts = ['bot-images', 'bot-you-bubble', 'bot-you-files']
     expect([...content.children].map((child) => parts.find((name) => child.classList.contains(name)))).toEqual(parts)
-    expect([...owner.querySelectorAll('.bot-file-pill')].map((pill) => pill.textContent)).toEqual(['tickets.pdf'])
+    expect([...owner.querySelectorAll('.bot-you-files button.bot-file-pdf-open')].map((card) => card.getAttribute('aria-label'))).toEqual(['Open tickets.pdf'])
 
     await click(tiles[1])
     expect(shown()).toEqual({ label: 'harbour.jpg', counter: '2 / 4' })
@@ -269,12 +269,12 @@ describe('images in the bot’s replies', () => {
     expect(transcript().querySelector('img')).toBeNull()
   })
 
-  it('shows files the bot sends: images as its pictures, the rest as pills', async () => {
+  it('shows files the bot sends: images as its pictures, a PDF as its card', async () => {
     fake.chats.trip = [message(1, { text: 'Done.', attachments: [{ name: 'plan.pdf', path: '/home/me/plan.pdf' }, { name: 'map.gif', path: '/home/me/map.gif' }] })]
     await open()
     const reply = transcript().querySelector('.from-agent')!
     expect([...reply.querySelectorAll('.bot-reply-media button.bot-picture')].map((tile) => tile.getAttribute('aria-label'))).toEqual(['Open picture: map.gif'])
-    expect([...reply.querySelectorAll('.bot-file-pill')].map((pill) => pill.textContent)).toEqual(['plan.pdf'])
+    expect([...reply.querySelectorAll('button.bot-file-pdf-open')].map((card) => card.getAttribute('aria-label'))).toEqual(['Open plan.pdf'])
   })
 })
 
