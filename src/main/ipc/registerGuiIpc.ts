@@ -82,7 +82,7 @@ import {
 } from '../mms/protocolEventBridge'
 import { SettingsStore } from '../../mms/settings/SettingsStore'
 import { listEditors, openInEditor, openRemoteInEditor } from '../editors'
-import { openLocalPath, saveFileCopy, showFileInFolder } from '../localFiles'
+import { localFileStamp, openLocalPath, readFilePreview, saveFileCopy, savePictureBytes, showFileInFolder, writeFilePreview } from '../localFiles'
 import { startFileDrag } from './fileDragIpc'
 import { nodeOfThread, remoteRoute } from '../remoteEditorFlow'
 import { EDITOR_PROXY_READY, type RemoteAskResult, type RemoteOpenResult, type RemoteRoute } from '../../shared/remoteEditor'
@@ -4031,7 +4031,7 @@ export function registerGuiIpc(
         ...scope, ...browsed, ...canonicalFileParams(details, threadId),
         path: filePath, offset: 0, length: 1
       })
-      if (!first.mimeType.startsWith('video/')) {
+      if (!first.mimeType.startsWith('video/') && !first.mimeType.startsWith('audio/')) {
         throw new Error('This file type does not support media streaming')
       }
       const caller = early ?? mediaCallerOf(event.sender)
@@ -4473,6 +4473,11 @@ export function registerGuiIpc(
   registerHandler('localFiles:showInFolder', async (_e, path: unknown) => { await showFileInFolder(path) })
   registerHandler('localFiles:saveCopy', async (event, path: unknown) =>
     saveFileCopy(path, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads')))
+  registerHandler('localFiles:stamp', async (_e, path: unknown) => localFileStamp(path))
+  registerHandler('localFiles:readPreview', async (_e, folder: unknown, path: unknown, expected: unknown) => readFilePreview(folder, path, expected))
+  registerHandler('localFiles:writePreview', async (_e, folder: unknown, path: unknown, preview: unknown, expected: unknown) => { await writeFilePreview(folder, path, preview, expected) })
+  registerHandler('localFiles:savePicture', async (event, bytes: unknown, name: unknown) =>
+    savePictureBytes(bytes, name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads')))
   // A file dragged out of the window into Finder, Explorer or another app (fileDrag.ts): the window names it, this
   // process checks that it belongs to the thread and starts the system's drag.
   registerHandler('files:startDrag', async (event, request: unknown) => startFileDrag(event.sender, request, {

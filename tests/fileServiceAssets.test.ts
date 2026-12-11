@@ -27,7 +27,13 @@ describe('FileService rich assets', () => {
     ['manual.pdf', 'application/pdf'],
     ['proposal.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
     ['budget.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
-    ['deck.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation']
+    ['deck.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+    // Sounds stream to a bot chat's small player.
+    ['memo.mp3', 'audio/mpeg'],
+    ['voice.m4a', 'audio/mp4'],
+    ['take.wav', 'audio/wav'],
+    ['song.ogg', 'audio/ogg'],
+    ['note.opus', 'audio/ogg']
   ])('serves %s as a binary preview asset with MIME %s', async (name, expectedMime) => {
     const root = await mkdtemp(join(tmpdir(), 'mousse-assets-'))
     roots.push(root)

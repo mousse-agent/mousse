@@ -46,8 +46,11 @@ export function fileNameOf(path: string): string {
 
 type BotFile = NonNullable<BotChatMessage['attachments']>[number]
 
-/** An attached file shows as a picture when its copy (or, before it is sent, its name) is an image type. */
-export const isImageAttachment = (file: BotFile): boolean => isImageFile(file.path || file.name)
+/**
+ * An attached file shows as a picture when its copy (or its place on a bot's computer, or, before it is sent, its name)
+ * is an image type.
+ */
+export const isImageAttachment = (file: BotFile): boolean => isImageFile(file.path || file.remote || file.name)
 
 /**
  * Every image the chat shows, in display order, for the shared preview's Previous and Next: an owner's message shows
