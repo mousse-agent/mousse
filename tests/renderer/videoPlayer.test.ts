@@ -88,4 +88,13 @@ describe('VideoPlayer', () => {
     expect(video()?.controls).toBe(false)
     expect(status()).toBeNull()
   })
+
+  it('tries a failed stream again when it comes back after another one', async () => {
+    await render('mousse-media://asset/1')
+    await failed(4)
+    await render('mousse-media://asset/2')
+    await render('mousse-media://asset/1')
+    expect(video()?.getAttribute('src')).toBe('mousse-media://asset/1')
+    expect(status()).toBeNull()
+  })
 })
