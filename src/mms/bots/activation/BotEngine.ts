@@ -12019,7 +12019,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * Turn `from` of bot `botId` answers thread `threadId` (qualified: a thread of another computer) that this computer
-   * can't reach (it is paired one way: that computer uses this one, never the other way round). Allowed only for a
+   * can't send to (it is paired one way: that computer uses this one, never the other way round; or that computer's
+   * person lets this computer's agents change only the threads they started there). Allowed only for a
    * thread that messaged the bot (`threadMessage` from that computer's link) within `REPLY_WINDOW_MS`, at most
    * `MAX_REPLIES_PER_MESSAGE` answers per message, text only, never from a webhook's chain. The answer waits in this
    * bot's outbox; that computer pulls it over the link it already reads the bot through, checks it against its own

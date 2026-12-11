@@ -1090,12 +1090,14 @@ export class MmsProfileServices {
       deviceLimit: (botId, node) => this.botReach?.turnLimit?.(botId, node),
       deviceLevel: (node) => this.botReach?.level(node),
       otherComputersBots: () => this.otherComputersBots,
-      // A bot of another computer, which can't reach this computer's threads, answered a thread here that messaged it:
+      // A bot of another computer, which can't send to this computer's threads, answered a thread here that messaged it:
       // a note from Mousse with the bot's words quoted, which starts a turn on an idle thread. Keyed by the answer.
       threadReply: ({ threadId, id, from, text }) => {
         const thread = this.threads.getThread(threadId)
         const record = this.threads.lifecycleStore.get(threadId)
         if (!thread || (record && record.state !== 'active') || !this.runEngine) return false
+        // An archived thread comes back, as a message to it brings it back.
+        if (thread.archivedAt) this.threads.setThreadArchived(threadId, false)
         const where = from.computer ? ` on ${from.computer}` : ''
         postNote(this.runEngine, `bot-thread-reply:${id}`, {
           kind: 'agent_note', senderThreadId: threadId, senderRunId: '', senderTitle: null, senderAccess: 'agent', from: 'relay', attention: 'needed',

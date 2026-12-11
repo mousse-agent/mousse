@@ -23,6 +23,7 @@ import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appTools
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { listedTool } from '../../src/mms/run/mcp/MousseMcpServer'
+import { RemoteThreadRefusal } from '../../src/mms/orchestrator/RemoteLaunchedThreads'
 
 const NOW = '2026-11-13T10:00:00.000Z'
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({ id, name: `Thread ${id}`, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1', ...patch }) as Thread
@@ -576,6 +577,23 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(out.isError, out.text).toBeFalsy()
     expect(JSON.parse(out.text)).toMatchObject({ threadId: id, computer: 'animatrix-k', status: 'queued', delivery: 'queued', answersLeft: 2 })
     expect(out.text).not.toContain('Settings → Devices')
+  })
+
+  // Paired both ways, but that computer lets this one's agents change only the threads they started: its refusal
+  // (outside_agent_reach) sent nothing, and the bot answers the thread that messaged it over that thread's link.
+  it('thread_send refused there with outside_agent_reach answers a thread that messaged the bot over that link', async () => {
+    const far = 'nod_11111111111111111111111111'
+    const id = `${far}:plus-1`
+    const replyElsewhere = vi.fn(() => ({ queued: true as const, replayed: false, left: 2, until: '2026-11-14T10:00:00.000Z' }))
+    const { call, host } = await world({ threads: 'all', jobs: { open: () => ({ jobId: 'j' }), replyElsewhere } as never })
+    const reach = vi.fn(() => ({ ok: true as const, node: far, remoteThreadId: 'plus-1', computer: 'animatrix-k', threadId: id }))
+    const send = vi.fn(async () => { throw new RemoteThreadRefusal('outside_agent_reach', 'The message was refused: the person on animatrix-k lets this computer\'s agents change only the threads they started there.', 'animatrix-k') })
+    ;(host as { remoteThreads?: unknown }).remoteThreads = { self: () => 'nod_00000000000000000000000000', paired: () => true, homeId: (threadId: string) => threadId, homes: () => [], reach, send }
+    const out = await call('thread_send', { threadId: id, content: 'Here are my notes.' })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(replyElsewhere).toHaveBeenCalledWith('b1', 'act-1', id, expect.objectContaining({ message: 'Here are my notes.', computer: 'animatrix-k' }))
+    expect(out.isError, out.text).toBeFalsy()
+    expect(JSON.parse(out.text)).toMatchObject({ threadId: id, status: 'queued', delivery: 'queued' })
   })
 
   it('a bot\'s thread_create kind subagent is its own work, through its own tool (S7d4a), never an agent\'s subagent', async () => {
