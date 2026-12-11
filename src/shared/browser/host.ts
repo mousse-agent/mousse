@@ -22,7 +22,8 @@ export const BROWSER_ATTACHMENT_METHODS = [
   'browser.attachments.unregister',
   'browser.attachments.acknowledgeClosed',
   'browser.attachments.select',
-  'browser.attachments.owner'
+  'browser.attachments.owner',
+  'browser.attachments.botTab'
 ] as const
 
 export type BrowserGuiMethod = (typeof BROWSER_GUI_METHODS)[number]
@@ -63,6 +64,16 @@ export interface BrowserAttachmentSelectParams {
 export interface BrowserAttachmentOwnerParams {
   uiTabId: string
   threadId?: string
+}
+
+/**
+ * What a bot's in-app tab shows and who has it, as its window says: `blank`, no page yet; `kept`, its owner took it back
+ * from the bot (the bot's runs leave it alone until it is shared again).
+ */
+export interface BrowserAttachmentBotTabParams {
+  uiTabId: string
+  blank?: boolean
+  kept?: boolean
 }
 
 export interface BrowserAttachmentRegisterResult {

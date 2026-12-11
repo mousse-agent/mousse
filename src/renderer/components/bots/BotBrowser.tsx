@@ -1,4 +1,7 @@
-import { useState, type RefObject } from 'react'
+import { useEffect, useState, type RefObject } from 'react'
+import type { InAppBrowserThumbnail } from '../../../shared/browser/inApp'
+import { botHasNativeBrowser, botPreviewTab, botTabHolderLabel } from '../../lib/botNativeBrowser'
+import { useAppStore } from '../../stores/appStore'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_BROWSER_PREVIEW_WATCH, type BotBrowserView } from '../../../shared/bots/personal/browser'
 import { botBrowserKit, useBotBrowserStore, useBotBrowserStream, useBotBrowserWatch, type BotBrowserStream } from '../../stores/botBrowserStore'
@@ -35,8 +38,112 @@ useBotBrowserStore.subscribe(({ views }) => {
 
 const POSITION_KEY = 'mousse.botBrowserPreviewPosition'
 
-/** A thumbnail above the composer. Expand opens the same browser in the side panel. */
+/**
+ * A thumbnail above the composer. A bot of this computer's shows one of its in-app tabs (`BotTabPreview`); any other
+ * bot's, the pictures of its browser. Expand opens the same browser in the side panel.
+ */
 export function BotBrowserPreview({ bot, anchor }: {
+  bot: BotSummary; anchor: RefObject<HTMLDivElement | null>
+}) {
+  const view = useBotBrowserStore((state) => state.views[bot.id])
+  const profileId = useAppStore((state) => state.profileId)
+  if (bot.homeThreadId && botHasNativeBrowser(bot, view, profileId)) return <BotTabPreview bot={bot} homeThreadId={bot.homeThreadId} />
+  return <WatchedBotPreview bot={bot} anchor={anchor} />
+}
+
+/** Tabs whose preview the owner dismissed, by bot and tab: a tab of the bot's that opens later shows it again. */
+const dismissedTabs = new Set<string>()
+/** How often the preview of a bot's tab asks for a new picture while it shows. */
+const TAB_PICTURE_MS = 1_500
+
+/**
+ * The preview of a bot of this computer: the same tab list as its side panel (`botPreviewTab`), the tab in front when it
+ * has a page. Its picture is the tab's own, taken now and then while it shows; Expand opens that very tab in the side
+ * panel.
+ */
+function BotTabPreview({ bot, homeThreadId }: { bot: BotSummary; homeThreadId: string }) {
+  const working = useBotBrowserStore((state) => Boolean(state.views[bot.id]?.open))
+  const tab = useAppStore((state) => botPreviewTab(state.browserTabs, homeThreadId, state.browserActiveTabByThread[homeThreadId], working))
+  const paneOpen = useBotBrowserStore((state) => state.pane === bot.id)
+  const key = tab ? `${bot.id}:${tab.id}` : ''
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set(dismissedTabs))
+  const shown = Boolean(tab) && !paneOpen
+  const isDismissed = dismissed.has(key)
+  // Pictures are taken while the side panel shows the tab too: out of sight it is not drawn, and the preview shows the
+  // last one taken.
+  const picture = useTabPicture(tab && !isDismissed ? tab.id : undefined)
+  if (!tab) return null
+  const page = pageAddress(tab.url)
+  const pageKey = JSON.stringify([tab.id, tab.url])
+  const view = {
+    open: true,
+    tabId: tab.id,
+    tab: { url: tab.url, title: tab.title, pageKey },
+    ...(picture ? { frame: { data: picture.data, mimeType: 'image/jpeg' as const, width: picture.width, height: picture.height, viewport: { width: picture.width, height: picture.height }, at: picture.at, pageKey: picture.pageKey === tab.url ? pageKey : picture.pageKey } } : {})
+  }
+  const owner = botTabHolderLabel(tab, bot.name)
+  const status: WatchedBrowserStatus | undefined = shown ? { live: true, text: owner === 'You' ? 'You have this tab' : `${owner} has this tab` } : undefined
+  return <BrowserPreview view={view} label={`${bot.name}'s browser`} title={tab.title && tab.title !== 'New tab' ? tab.title : page?.hostname || 'New tab'}
+    {...(page ? { favicon: page.origin } : {})}
+    status={status} dismissed={shown && isDismissed} positionKey={POSITION_KEY}
+    onExpand={() => {
+      // That very tab, in front of the side panel's browser.
+      useAppStore.getState().setActiveBrowserTab(homeThreadId, tab.id)
+      useBotBrowserStore.getState().openPane(bot.id)
+    }}
+    onDismiss={() => {
+      dismissedTabs.add(key)
+      setDismissed(new Set(dismissedTabs))
+    }}
+    onShow={() => {
+      dismissedTabs.delete(key)
+      setDismissed(new Set(dismissedTabs))
+    }} />
+}
+
+type TabPicture = InAppBrowserThumbnail & { at: number; pageKey: string; tabId: string }
+/** The last picture of each bot tab, kept while the tab is out of sight (not drawn, so no new picture comes). */
+const tabPictures = new Map<string, TabPicture>()
+
+/**
+ * A still picture of one of the window's bot tabs, taken again every `TAB_PICTURE_MS` while the window is on screen. A
+ * tab out of sight gives none: the last one taken stays.
+ */
+function useTabPicture(tabId: string | undefined): (InAppBrowserThumbnail & { at: number; pageKey: string }) | undefined {
+  const [picture, setPicture] = useState<TabPicture | undefined>(() => (tabId ? tabPictures.get(tabId) : undefined))
+  useEffect(() => {
+    const capture = window.mousse?.inAppBrowser?.captureTab
+    if (!tabId || !capture) return
+    let disposed = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const kept = tabPictures.get(tabId)
+    if (kept) setPicture(kept)
+    const take = async () => {
+      // A tab out of sight is not drawn: no picture is asked of it (the last one stays).
+      const webview = document.querySelector(`webview[data-browser-tab-id="${CSS.escape(tabId)}"]`)
+      const hidden = webview instanceof HTMLElement && webview.checkVisibility?.({ visibilityProperty: true }) === false
+      if (document.visibilityState === 'visible' && !hidden) {
+        const url = useAppStore.getState().browserTabs.find((tab) => tab.id === tabId)?.url ?? ''
+        const taken = await capture(tabId).catch(() => null)
+        if (!disposed && taken) {
+          const next = { ...taken, at: Date.now(), pageKey: url, tabId }
+          tabPictures.set(tabId, next)
+          // Pictures of closed tabs go with them.
+          const open = new Set(useAppStore.getState().browserTabs.map((tab) => tab.id))
+          for (const id of tabPictures.keys()) if (!open.has(id)) tabPictures.delete(id)
+          setPicture(next)
+        }
+      }
+      if (!disposed) timer = setTimeout(() => void take(), TAB_PICTURE_MS)
+    }
+    void take()
+    return () => { disposed = true; if (timer) clearTimeout(timer) }
+  }, [tabId])
+  return picture && picture.tabId === tabId ? picture : undefined
+}
+
+/** The preview of a bot whose browser is watched as pictures: another computer's, or one working without a window. */
+function WatchedBotPreview({ bot, anchor }: {
   bot: BotSummary; anchor: RefObject<HTMLDivElement | null>
 }) {
   // The chat watches browser metadata. Only the preview re-renders for every frame and cursor move.

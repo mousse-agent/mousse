@@ -24,7 +24,8 @@ const ATTACH_FIELDS: Record<(typeof BROWSER_ATTACHMENT_METHODS)[number], readonl
   'browser.attachments.unregister': ['registrationId', 'registrationEpoch'],
   'browser.attachments.acknowledgeClosed': ['registrationId', 'registrationEpoch', 'closureToken'],
   'browser.attachments.select': ['uiTabId', 'threadId'],
-  'browser.attachments.owner': ['uiTabId', 'threadId']
+  'browser.attachments.owner': ['uiTabId', 'threadId'],
+  'browser.attachments.botTab': ['uiTabId', 'blank', 'kept']
 }
 const GUI_FIELDS: Record<(typeof BROWSER_GUI_METHODS)[number], readonly string[]> = {
   'browser.sessions.resume': ['threadId', 'sessionId'],
@@ -49,6 +50,11 @@ function asString(value: unknown, key: string, max = 160): string {
 
 function optionalString(value: unknown, key: string, max = 160): string | undefined {
   return value === undefined ? undefined : asString(value, key, max)
+}
+
+function asBoolean(value: unknown, key: string): boolean {
+  if (typeof value !== 'boolean') throw new DomainRpcError('invalid_params', 'Invalid ' + key)
+  return value
 }
 
 function asEpoch(value: unknown, key: string): number {
@@ -212,6 +218,13 @@ export function registerBrowserMethods(
             return browser.setAttachmentOwner({
               uiTabId: asString(params.uiTabId, 'uiTabId'),
               ...(params.threadId === undefined ? {} : { threadId: asString(params.threadId, 'threadId') })
+            }, owner)
+          }
+          if (method === 'browser.attachments.botTab') {
+            return browser.setBotTab({
+              uiTabId: asString(params.uiTabId, 'uiTabId'),
+              ...(params.blank === undefined ? {} : { blank: asBoolean(params.blank, 'blank') }),
+              ...(params.kept === undefined ? {} : { kept: asBoolean(params.kept, 'kept') })
             }, owner)
           }
           return browser.selectAttachment({

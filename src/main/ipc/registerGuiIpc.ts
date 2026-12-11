@@ -656,6 +656,11 @@ export function registerGuiIpc(
     const input = domainObject(raw, ['localTabId', 'threadId'])
     browserHost(event).setTabOwner(event.sender, input.localTabId as string, input.threadId === null ? null : input.threadId as string)
   })
+  registerHandler('browser:bot-tab', async (event, raw: unknown) => {
+    const input = domainObject(raw, ['localTabId', 'blank', 'kept'])
+    await browserHost(event).setBotTab(event.sender, input.localTabId as string, { ...(input.blank === undefined ? {} : { blank: input.blank as boolean }), ...(input.kept === undefined ? {} : { kept: input.kept as boolean }) })
+  })
+  registerHandler('browser:capture-tab', async (event, localTabId: unknown) => browserHost(event).captureTab(event.sender, localTabId as string))
 
   // Bot names seen in the Bot UI's replies, and the bot rows already announced, for bot notifications.
   const botNotifications = new BotNotificationIndex()

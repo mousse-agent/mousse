@@ -340,6 +340,8 @@ describe('browser daemon composition', () => {
     // own), the session that ran through it closes here with no call to the window, and the other thread has it.
     const movedSession = replacementOpen.value.session!.id
     await reconnected.request('browser.attachments.owner', { uiTabId: 'window1:tab_live', threadId: otherThread.id })
+    // Only a bot's tab says what it shows and who has it (`browser.attachments.botTab`).
+    await expect(reconnected.request('browser.attachments.botTab', { uiTabId: 'window1:tab_live', kept: true })).rejects.toMatchObject({ code: 'invalid_action' })
     expect(browser.selectedTarget(thread.id)).toBeUndefined()
     expect(browser.listPublicSessions(thread.id).map((record) => record.id)).not.toContain(movedSession)
     const closedMoved = await browser.sessions.close(context(h.alice.id, thread.id), movedSession)

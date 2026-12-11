@@ -27,7 +27,7 @@ describe('the browser permission, in plain words', () => {
       expect(grantRequestOf({ tool })).toEqual({ tool: 'browser' })
       expect(permissionText({ tool })).toBe('Use the browser')
     }
-    expect(askText({ tool: 'browser' }).note).toMatch(/apart from your tabs/)
+    expect(askText({ tool: 'browser' }).note).toMatch(/shares with you/)
     expect(grantRequestOf({ tool: 'shell' })).toEqual({ tool: 'shell' })
   })
 

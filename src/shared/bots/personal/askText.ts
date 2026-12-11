@@ -47,7 +47,7 @@ const TOOL_TEXT: Record<string, AskText> = {
   shell_full: { title: 'run full commands', note: 'Any command without asking you, destructive ones too.' },
   web_search: { title: 'search the web', note: 'It sees search results, not your files.' },
   web_fetch: { title: 'read web pages', note: 'It sees the pages, not your files.' },
-  browser: { title: 'use the browser', note: 'Its own browser, apart from your tabs. It can open pages, click and type. Sites you sign in to there stay signed in for it.' },
+  browser: { title: 'use the browser', note: 'A browser it shares with you: the tabs you open there are its tabs too, until you take one back. It can open pages, click and type. Sites you sign in to there stay signed in for it.' },
   computer: {
     title: 'use the computer',
     note: 'Sees and operates apps on this computer: windows, clicks and typing.',

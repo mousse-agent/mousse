@@ -41,7 +41,8 @@ import { BrowserLoadErrorPage } from './browser/BrowserLoadErrorPage'
 import { isPrivateBrowserTab } from '../lib/localTabs'
 import { isPageLoadRejection, isShownLoadFailure, type BrowserLoadFailure } from './browser/browserLoadError'
 import { browserTabPartition, tabLoopbackNode } from '../../shared/browser/remoteTabs'
-import { BOT_TAB_REGISTER_WAIT_MS, botBrowserTabs, botTabRequestAnswer, type BotBrowserScope } from '../lib/botNativeBrowser'
+import { BOT_TAB_REGISTER_WAIT_MS, botBrowserTabs, botTabFacts, botTabRequestAnswer, type BotBrowserScope } from '../lib/botNativeBrowser'
+import { BotTabHandover } from './bots/BotTabHandover'
 import type { WatchedBrowserFullScreen } from './browser/WatchedBrowserPane'
 
 const BLANK_URL = 'about:blank'
@@ -508,6 +509,8 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
   const agentOpenedTabs = useRef(new Set<string>())
   // The thread each registered tab was last reported to main as belonging to.
   const reportedOwners = useRef(new Map<string, string | null>())
+  /** What each registered bot tab was last reported to main as (`botTabFacts`), so a change is told once. */
+  const reportedBotTabs = useRef(new Map<string, string>())
   const provisionedRequests = useRef(new Set<string>())
   const agentTabByThread = useRef(new Map<string, { tabId: string; sessionId?: string }>())
   const [controlByTab, setControlByTab] = useState<Record<string, InAppBrowserState>>({})
@@ -570,7 +573,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       provisionedRequests.current.add(request.requestId)
       // The tab belongs to the requesting thread. Hidden guests still load, so the
       // trusted host registers it on dom-ready and wakes the waiting tool call.
-      agentOpenedTabs.current.add(store.addBrowserTab(request.threadId, request.bot ? { bot: true } : undefined))
+      agentOpenedTabs.current.add(store.addBrowserTab(request.threadId, request.bot ? { bot: true, botHolder: 'bot' } : undefined))
       if (store.activeThreadId === request.threadId) store.openSurfaceKind('browser')
     }
     if (recheckIn === undefined) return
@@ -591,7 +594,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       return
     }
     const previous = store.browserActiveTabByThread[command.threadId]
-    const tabId = store.addBrowserTab(command.threadId, command.bot ? { bot: true } : undefined)
+    const tabId = store.addBrowserTab(command.threadId, command.bot ? { bot: true, botHolder: 'bot' } : undefined)
     openRequests.current.set(tabId, command.requestId)
     agentOpenedTabs.current.add(tabId)
     if (!command.activate && previous && previous !== tabId) store.setActiveBrowserTab(command.threadId, previous)
@@ -605,9 +608,30 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       void pending?.catch(() => { /* A tab unloaded meanwhile registers with its owner again. */ })
     }
   }, [tabs])
+  // A bot's tabs say what they show and who has them, so the bot's runs choose the tab in front, an open page, then a
+  // blank one, and leave one its owner took back alone (`BotTabs.tabFor`).
+  const reportBotTab = useCallback((tab: BrowserTabState) => {
+    const registration = registrations.current.get(tab.id)
+    if (!tab.bot || !registration) return
+    const facts = botTabFacts(tab)
+    const key = JSON.stringify(facts)
+    if (reportedBotTabs.current.get(tab.id) === key) return
+    reportedBotTabs.current.set(tab.id, key)
+    void registration
+      .then(() => window.mousse?.inAppBrowser?.setBotTab?.({ localTabId: tab.id, ...facts }))
+      .catch(() => { if (reportedBotTabs.current.get(tab.id) === key) reportedBotTabs.current.delete(tab.id) })
+  }, [])
+  useEffect(() => {
+    for (const tab of tabs) reportBotTab(tab)
+  }, [tabs, reportBotTab])
   useEffect(() => window.mousse?.inAppBrowser?.onState((state) => {
     if (state.profileId !== profileId) return
     setControlByTab((previous) => ({ ...previous, [state.uiTabId]: state }))
+    // The bot drives one of its tabs its owner had not taken back: it shows as the bot's now.
+    if (state.owner === 'agent') {
+      const tab = useAppStore.getState().browserTabs.find((entry) => entry.id === state.uiTabId)
+      if (tab?.bot && tab.botHolder === undefined) useAppStore.getState().updateBrowserTab(tab.id, { botHolder: 'bot' })
+    }
     const { threadId } = state
     // Who is using a tab (`activity`) arrives for tabs no agent session holds too: only a session's states show its tab.
     if (!threadId || !state.sessionId) return
@@ -739,6 +763,8 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
         })
         registrations.current.set(id, registration)
         reportedOwners.current.set(id, threadId ?? null)
+        reportedBotTabs.current.delete(id)
+        if (tab?.bot) reportBotTab(tab)
         if (threadId && useAppStore.getState().browserActiveTabByThread[threadId] === id) reportFront(threadId, id)
         void registration.catch((error) => {
           // A tab that unloaded meanwhile has nothing to report.
@@ -754,9 +780,10 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       webviews.current.delete(id)
       registrations.current.delete(id)
       reportedOwners.current.delete(id)
+      reportedBotTabs.current.delete(id)
       for (const [threadId, tabId] of reportedFront.current) if (tabId === id) reportedFront.current.delete(threadId)
     }
-  }, [reportFront, setBrowserError])
+  }, [reportFront, reportBotTab, setBrowserError])
   const handleMedia = useCallback((id: string, playing: boolean) => {
     setMediaTabs((previous) => {
       if (previous.has(id) === playing) return previous
@@ -943,6 +970,8 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
             >
               <Crosshair size={16} />
             </button>}
+            {/* Who has the bot's tab, and the handover: Share with bot, or Take back. */}
+            {forBot && activeTab?.bot && <BotTabHandover botId={botBrowser!.botId} homeThreadId={botBrowser!.homeThreadId} tab={activeTab} />}
             <BrowserActivityIndicator activity={activity} busy={browserBusy} onResume={() => void resumeAgent()} />
             <div className="browser-menu-wrap">
               <button

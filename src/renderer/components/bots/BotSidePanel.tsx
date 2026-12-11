@@ -21,7 +21,8 @@ import { PanelPicker, PanelPickerRow } from '../OpenSurfaceMenu'
 import { BotAboutPanel } from './BotAboutPanel'
 import { BotBrowserPane } from './BotBrowser'
 import { botSetupBlock } from './botSetup'
-import { botBrowserTabs, botHasNativeBrowser } from '../../lib/botNativeBrowser'
+import { botBrowserTabs, botHasNativeBrowser, botTabHolderLabel } from '../../lib/botNativeBrowser'
+import './botTabHandover.css'
 import { BrowserDockSlot } from '../BrowserDock'
 import { ThreadBrowserPane } from '../browser/ThreadBrowserView'
 import { BotFilePane, fileActions, useBotFiles } from './BotFiles'
@@ -70,6 +71,8 @@ interface StripItem {
   title?: string
   icon: typeof Globe
   browser?: boolean
+  /** Who has the bot's page: "You" or the bot's name (`botTabHolderLabel`). */
+  owner?: string
   selected: boolean
   select(): void
   /** None: it closes with what it shows (a started thread's browser). */
@@ -475,7 +478,7 @@ export function botBrowserPages(view: BotBrowserView | undefined, blocked: strin
 function BrowserView({ bot, view, native, fullScreen, tabs, shown, threadView }: {
   bot: BotSummary
   view: BotBrowserView | undefined
-  /** A bot of this computer: its own browser is its in-app tabs (`botHasNativeBrowser`), once its state has arrived. */
+  /** A bot of this computer: its own browser is its in-app tabs (`botHasNativeBrowser`), unless it browses in the background. */
   native: boolean
   fullScreen: WatchedBrowserFullScreen
   tabs: readonly BotLaunchedThread[]
@@ -574,12 +577,15 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   }, [tabIds, bot.threads])
   const shownThread = shownBrowserTab(chosen, tabs, Boolean(browser))
   const blocked = botSetupBlock(bot)
-  // A bot of this computer browses in in-app tabs of its home thread, each a tab of this strip; only once its state has
-  // arrived, as a bot working in its browser without a window (`background`) is still watched as pictures.
-  const native = browser !== undefined && botHasNativeBrowser(bot, browser, profileId)
+  // A bot of this computer browses in in-app tabs of its home thread, each a tab of this strip, the same list its chat's
+  // preview reads; only a bot working in its browser without a window (`background`) is still watched as pictures. Its
+  // open tabs show at once; with none, the panel waits for its browser's state, so a bot working in the background
+  // never gets a tab opened for nothing.
   const allBrowserTabs = useAppStore((s) => s.browserTabs)
+  const homeTabs = bot.homeThreadId ? botBrowserTabs(allBrowserTabs, bot.homeThreadId) : []
+  const native = (browser !== undefined || homeTabs.length > 0) && botHasNativeBrowser(bot, browser, profileId)
   const nativeActiveId = useAppStore((s) => (bot.homeThreadId ? s.browserActiveTabByThread[bot.homeThreadId] : undefined))
-  const nativeTabs = native ? botBrowserTabs(allBrowserTabs, bot.homeThreadId!) : []
+  const nativeTabs = native ? homeTabs : []
   const activeNativeTab = nativeTabs.find((tab) => tab.id === nativeActiveId) ?? nativeTabs[0]
   const pages = native ? [] : botBrowserPages(browser, blocked)
   const shownPage = pages.find((page) => page.id === browser?.tabId)?.id ?? pages[0]?.id
@@ -685,8 +691,9 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
     const own: StripItem[] = nativeTabs.length
       ? nativeTabs.map((page, index) => {
         const label = browserTabLabel(page, index, nativeTabs.length)
+        const owner = botTabHolderLabel(page, bot.name)
         return {
-          key: `tab:${page.id}`, label, title: page.url && page.url !== 'about:blank' ? `${label}\n${page.url}` : label, icon: Globe, browser: true,
+          key: `tab:${page.id}`, label, owner, title: `${page.url && page.url !== 'about:blank' ? `${label}\n${page.url}` : label}\n${owner === 'You' ? 'You have this tab' : `${owner} has this tab`}`, icon: Globe, browser: true,
           selected: front && shownThread === null && page.id === activeNativeTab?.id,
           select: () => {
             state.select(tab.id)
@@ -791,6 +798,7 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
               <button type="button" className="main-view-tab-select" aria-current={item.selected ? 'page' : undefined} title={item.title ?? item.label} onClick={item.select}>
                 <Icon size={14} strokeWidth={2} className="main-view-tab-icon" />
                 <span className="main-view-tab-label">{item.label}</span>
+                {item.owner && <span className="main-view-tab-owner">{item.owner}</span>}
               </button>
               {item.close && <button type="button" className="main-view-tab-close" aria-label={`Close ${item.label}`} onClick={item.close}><X size={12} strokeWidth={2} /></button>}
             </div>
