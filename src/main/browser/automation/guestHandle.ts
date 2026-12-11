@@ -44,6 +44,18 @@ export interface GuestWebContentsHandle {
   onUserNavigation?(listener: () => void): () => void
   /** Whether the window around the tab is on screen (not minimized, not hidden): Chromium paints the tab only then. */
   windowVisible?(): boolean
+  /**
+   * Reloads the page from the main process. Never through the debugger: for a page embedded in the window, the
+   * debugger's `Page.reload` reloads the window around it, and every tab with it.
+   */
+  reload?(): void
+  /**
+   * Keeps the page running and painting at full rate while it is out of sight (background throttling off) until the
+   * returned release is called. Holds are counted per page: throttling comes back once the last one is released.
+   */
+  holdBackgroundPainting?(): () => void
+  /** Asks the page for a new frame now (before a screenshot of a page out of sight). */
+  invalidate?(): void
   /** Trusted embedder routing only; never focuses or shows an OS window. */
   acquireKeyboardFocus(signal: AbortSignal): Promise<GuestKeyboardFocusScope>
   /** Test/fixture inspection only. Production automation never uses this as a model API. */

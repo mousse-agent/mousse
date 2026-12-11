@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { BROWSER_TAB_REQUEST_METHODS } from '../../shared/browser/tabRequests'
+import { BROWSER_TAB_REQUEST_METHODS, BROWSER_WINDOW_PRESENCE_METHOD } from '../../shared/browser/tabRequests'
 import { BROWSER_ATTACHED_V1_CAPABILITY } from '../../shared/browser/connectionCommands'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../../shared/browser/automation'
 import {
@@ -148,6 +148,28 @@ export function registerBrowserMethods(
       }
     })
   }
+
+  // A window's main process: the window is alive, shown or not (`MmsBrowserService.windowPresence`).
+  domains.register({
+    method: BROWSER_WINDOW_PRESENCE_METHOD,
+    scope: 'profile',
+    capability: BROWSER_VIEWER_CAPABILITY,
+    requiredCapabilities: [BROWSER_VIEWER_CAPABILITY],
+    validate: (value) => {
+      const p = domainObject(value ?? {}, ['profileId', 'present'])
+      if (typeof p.present !== 'boolean') throw new DomainRpcError('invalid_params', 'present must be true or false')
+      return p
+    },
+    async handle(context, params, binding) {
+      try {
+        const owner = requireGui(context)
+        if (binding && (binding.profileId !== owner.profileId || binding.epoch !== owner.profileEpoch)) throw new DomainRpcError('profile_mismatch', 'Browser request does not match the connection binding')
+        const browser = await resolve(owner.profileId)
+        browser.windowPresence(owner.connectionId, params.present === true)
+        return { ok: true }
+      } catch (error) { rpc(error) }
+    }
+  })
 
   for (const method of BROWSER_ATTACHMENT_METHODS) {
     domains.register({

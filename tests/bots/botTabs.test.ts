@@ -318,9 +318,9 @@ describe('a bot run through the profile\'s real browser service', () => {
       }
       const first = await call('act_chat', 'run_chat')
       expect(first.isError, first.text).toBe(false)
-      // The second run's tab: the window answers its request by opening one in the bot's partition.
+      // The second run's tab: its bot's one registered tab is the first run's, so the window opens a new one.
       const second = call('act_work', 'run_work')
-      await vi.waitFor(() => expect(service.tabRequestState({ visible: true }).tabRequests).toEqual([{ requestId: expect.any(String), threadId: HOME, bot: true }]))
+      await vi.waitFor(() => expect(service.tabRequestState({ visible: true }).tabRequests).toEqual([{ requestId: expect.any(String), threadId: HOME, bot: true, registeredTabs: 1 }]))
       register('bot_tab_2')
       const answered = await second
       expect(answered.isError, answered.text).toBe(false)
