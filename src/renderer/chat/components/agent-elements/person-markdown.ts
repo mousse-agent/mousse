@@ -13,13 +13,23 @@ import { findSentChips, type SentChip } from "../../../../shared/inlineAttachmen
 const BARE_LIST_MARKER = /^( {0,3})(\d{1,9}[.)]|[*+-])[ \t]*$/;
 const SETEXT_UNDERLINE = /^( {0,3})(=+|-+)[ \t]*$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+/**
+ * A line that starts a raw HTML block (after a blank line, as an HTML block must): it and the lines up to the next blank
+ * one show as typed, where an escape would show its backslash, so none is escaped.
+ */
+const HTML_START = /^ {0,3}<[A-Za-z!?/]/;
 
 export function guardCasualMarkdown(text: string): string {
   if (!/^ {0,3}(?:\d{1,9}[.)]|[*+=-])/m.test(text)) return text;
   const lines = text.split("\n");
   let fence: string | null = null;
+  let html = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!.replace(/\r$/, "");
+    if (html || (!fence && HTML_START.test(line) && (i === 0 || !lines[i - 1]!.trim()))) {
+      html = line.trim() !== "";
+      if (html) continue;
+    }
     const open = FENCE.exec(line);
     if (fence) {
       if (open && open[1]![0] === fence[0] && open[1]!.length >= fence.length && !line.slice(open[0].length).trim()) fence = null;

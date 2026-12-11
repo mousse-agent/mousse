@@ -122,6 +122,12 @@ describe('the casual-text guard', () => {
     expect(guardCasualMarkdown('```\n1.\na\n---\n```\n*')).toBe('```\n1.\na\n---\n```\n\\*')
   })
 
+  it('leaves a raw HTML block as typed, where an escape would show', () => {
+    expect(guardCasualMarkdown('<div>\n1.\n---\n</div>\n\n1.')).toBe('<div>\n1.\n---\n</div>\n\n1\\.')
+    // HTML inside a paragraph is not a block: the line under it is still guarded.
+    expect(guardCasualMarkdown('text\n<b>hi</b>\n---')).toBe('text\n<b>hi</b>\n\\---')
+  })
+
   it('leaves real Markdown alone', () => {
     const real = '1. one\n- two\n\n---\n\n# Title\n* item'
     expect(guardCasualMarkdown(real)).toBe(real)
