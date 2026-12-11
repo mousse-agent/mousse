@@ -41,10 +41,13 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
   attached = false
   foreignAttached = false
   focusEmulated = false
+  /** Commands that typed text reached the page: inserts and key presses' characters. */
   insertedTextCount = 0
   hold = new Map<string, { promise: Promise<void>; release: () => void; entered: Promise<void>; markEntered: () => void }>()
   private page: FakePageState
   private focused = 2
+  /** The name field's text is all selected (a select or Ctrl/Cmd+A): the next typed character replaces it. */
+  private selectedAll = false
   /** Tells a load waiter that subscribes after `Page.navigate` that the page loaded (otherwise it waits its full time). */
   replayLoad = false
   private loadPending = false
@@ -115,6 +118,11 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
     if (!this.attached && !this.foreignAttached) throw new Error('Debugger is not attached')
     if (this.page.destroyed) throw new Error('WebContents is destroyed')
     return this.dispatch(method, commandParams ?? {})
+  }
+
+  private typeText(text: string): void {
+    this.page.nameValue = this.selectedAll ? text : this.page.nameValue + text
+    this.selectedAll = false
   }
 
   private nodes(): FakeNode[] {
@@ -250,7 +258,7 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
         if (declaration.includes('elementFromPoint')) {
           return { result: { value: { ok: true, occluded: false, hitTag: node?.tag ?? '', hitText: node?.name ?? '' } } }
         }
-        if (declaration.includes('this.select')) return { result: { value: null } }
+        if (declaration.includes('this.select')) { this.selectedAll = true; return { result: { value: null } } }
         if (declaration.includes('el.value') || declaration.includes('secret')) {
           return {
             result: {
@@ -268,10 +276,18 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
       }
       case 'Input.insertText':
         this.insertedTextCount++
-        if (this.focusEmulated && this.focused === 2) this.page.nameValue = String(params.text ?? '')
+        if (this.focusEmulated && this.focused === 2) this.typeText(String(params.text ?? ''))
         return {}
-      case 'Input.dispatchKeyEvent':
+      case 'Input.dispatchKeyEvent': {
+        // A key press types its character as a page's field takes it; Ctrl or Cmd+A selects the field's text.
+        const modifiers = Number(params.modifiers ?? 0)
+        if (params.type !== 'keyUp' && params.key === 'a' && (modifiers & 6)) this.selectedAll = true
+        else if (params.type === 'char') {
+          this.insertedTextCount++
+          if (this.focusEmulated && this.focused === 2) this.typeText(String(params.text ?? ''))
+        }
         return {}
+      }
       case 'Input.dispatchMouseEvent': {
         const type = String(params.type ?? '')
         const x = Number(params.x)

@@ -126,10 +126,11 @@ async function main(): Promise<void> {
     artifacts: createFilesystemArtifactPort(artifactRoot),
     uploads: attachedUploadPort((profile, sessionId) => join(artifactRoot, profile, sessionId)),
     browserVersion: process.versions.chrome,
-    interceptCommand: async (method) => {
+    interceptCommand: async (method, params) => {
       // A real embedder focus transition can happen after target selection.
       // Emulating focus inside the guest alone does not repair this routing.
-      if (method === 'Input.insertText' && blurBeforeInsert) {
+      const typesText = method === 'Input.insertText' || (method === 'Input.dispatchKeyEvent' && params?.type === 'char')
+      if (typesText && blurBeforeInsert) {
         blurBeforeInsert = false
         await host.webContents.executeJavaScript('document.getElementById("guest").blur(); document.getElementById("owner-focus").focus()')
       }
@@ -245,7 +246,8 @@ async function main(): Promise<void> {
   const liveName = await guest.executeJavaScript('document.getElementById("name").value') as string
   const inputCount = await guest.executeJavaScript('window.fixtureInputCount') as number
   const restoredOwnerFocus = await host.webContents.executeJavaScript('document.activeElement.id') as string
-  if (inputCount !== 1 || restoredOwnerFocus !== 'owner-focus' || host.isFocused()) throw new Error('Keyboard action did not preserve scoped focus and single input dispatch')
+  // 'Ada' is typed a key at a time: one input event per character, none twice.
+  if (inputCount !== 3 || restoredOwnerFocus !== 'owner-focus' || host.isFocused()) throw new Error(`Keyboard action did not preserve scoped focus and one input per key (inputs=${inputCount}, focus=${restoredOwnerFocus})`)
   const afterFill = (filled.result as BrowserActionResult).observation ?? payload.observation
   const save = named(afterFill, 'Save', 'button')
   const clicked = await backend.call(request(profileId, 'act', {

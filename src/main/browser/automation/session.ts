@@ -25,7 +25,7 @@ import { BrowserWorkerError, fail, isBrowserWorkerError } from '../../../browser
 import { prepareActionableTarget, readControlValue, type ActionableTarget } from '../../../browser-worker/action/actionability'
 import { dispatchAction, waitForLoad } from '../../../browser-worker/action/dispatch'
 import { parseBotBrowserPartition } from '../../../shared/browser/botTabs'
-import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, readViewportScroll, type ObservationCandidate, type ViewportScroll } from '../../../browser-worker/observation/collect'
+import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, readViewportScroll, type ObservationCandidate, type ObservationMatch, type ViewportScroll } from '../../../browser-worker/observation/collect'
 import { NO_PROGRESS_MESSAGE, RepeatedActionTracker, sameDocumentUrl, unknownEffectCode } from '../../../browser-worker/session/progress'
 import { captureViewportScreenshot } from '../../../browser-worker/observation/screenshot'
 import { BrowserReferenceStore, type ObservedNode, type ReferenceIdentity } from '../../../browser-worker/observation/ReferenceStore'
@@ -544,7 +544,8 @@ export class AttachedPageSession {
     return { closed: tabId, tabs: this.listTabs(), ...(anchorUiTabId ? { anchorUiTabId } : {}) }
   }
 
-  async observe(params: Record<string, unknown>): Promise<BrowserObservation> {
+  /** `match`: only the elements it names are read, from the whole tree, before the observation's budget is spent. */
+  async observe(params: Record<string, unknown>, search?: { match?: ObservationMatch }): Promise<BrowserObservation> {
     const tab = await this.resolveTab(params.tabId)
     const state = tab.state
     const includeScreenshot = optionalBoolean(params.includeScreenshot) === true
@@ -565,7 +566,8 @@ export class AttachedPageSession {
       visibleOnly: optionalBoolean(params.visibleOnly),
       continuation: optionalString(params.continuation, 64),
       maxElements: requestedMax,
-      ...(include ? { include } : {})
+      ...(include ? { include } : {}),
+      ...(search?.match ? { match: search.match } : {})
     })
     state.url = collected.url
     state.title = collected.title
@@ -672,10 +674,14 @@ export class AttachedPageSession {
   }
 
   async find(params: Record<string, unknown>): Promise<{ observationId: string; generation: number; controlLeaseId: string; elements: BrowserElement[]; truncated: boolean }> {
-    const observation = await this.observe({ ...params, includeScreenshot: false })
     const role = optionalString(params.role, 64)?.toLowerCase()
     const name = optionalString(params.name, 240)?.toLowerCase()
     const text = optionalString(params.text, 240)?.toLowerCase()
+    // A search reads the whole page, off screen too, and spends the budget only on what it finds.
+    const observation = await this.observe(
+      { ...params, includeScreenshot: false, visibleOnly: optionalBoolean(params.visibleOnly) ?? false },
+      { match: { ...(role ? { role } : {}), ...(name ? { name } : {}), ...(text ? { text } : {}) } }
+    )
     const maxResults = Math.min(50, typeof params.maxResults === 'number' ? params.maxResults : 20)
     const elements = observation.elements.filter((element) => {
       if (role && (element.role ?? '').toLowerCase() !== role) return false
@@ -701,13 +707,17 @@ export class AttachedPageSession {
     // The element waited for, by its node: every observation mints new refs, so the caller's ref never reappears.
     const node = condition.type === 'element' ? this.resolveHeldRef(tab, condition.ref, params.observationId).backendNodeId : undefined
     // An element condition's ref is what it waits for, not a narrowing of what it reads.
-    const observeParams = { ...params, ref: undefined }
-    let observation = await this.observe(observeParams)
+    // Text is looked for on the whole page, off screen too, and the budget is spent only on where it is.
+    const observeParams = condition.type === 'text'
+      ? { ...params, ref: undefined, visibleOnly: optionalBoolean(params.visibleOnly) ?? false }
+      : { ...params, ref: undefined }
+    const search = condition.type === 'text' ? { match: { text: condition.text } } : undefined
+    let observation = await this.observe(observeParams, search)
     while (Date.now() < deadline) {
       if (signal?.aborted) fail('cancelled', 'Wait cancelled')
       if (await this.matchWait(observation, condition, tab, node)) return observation
       await new Promise((resolve) => setTimeout(resolve, 100))
-      observation = await this.observe(observeParams)
+      observation = await this.observe(observeParams, search)
     }
     fail('timeout', 'Wait condition was not met')
   }
@@ -1488,7 +1498,9 @@ export class AttachedPageSession {
       throw error
     }
     if (stored.identity.documentId !== state.documentId) fail('stale_ref', 'Reference belongs to a previous document')
-    return prepareActionableTarget(cdp, stored.cdpSessionId ?? ATTACHED_CDP_SESSION, stored, this.inFlight?.abort.signal)
+    // A file input takes its files without a click: one hidden behind a styled button still takes them.
+    return prepareActionableTarget(cdp, stored.cdpSessionId ?? ATTACHED_CDP_SESSION, stored, this.inFlight?.abort.signal,
+      request.action.type === 'upload' ? { fileInput: true } : undefined)
   }
 
   /**
@@ -1497,6 +1509,7 @@ export class AttachedPageSession {
    */
   private async glideCursor(request: BrowserActionRequest, tab: SessionTab, target: ActionableTarget | { from: ActionableTarget; to: ActionableTarget } | undefined, signal: AbortSignal): Promise<void> {
     if (!this.onAgentCursor) return
+    if (target && !('from' in target) && target.unplaced) return
     const point = target ? ('from' in target ? target.from.point : target.point) : undefined
     const viewport = this.observations.get(request.observationId)?.viewport
     if (!viewport) return
@@ -1602,7 +1615,10 @@ export class AttachedPageSession {
         return observation.url.includes(condition.includes ?? '')
       case 'text': {
         const haystack = `${observation.title} ${observation.elements.map((element) => `${element.name ?? ''} ${element.text ?? ''}`).join(' ')}`
-        return condition.present === haystack.includes(condition.text)
+        if (haystack.includes(condition.text)) return condition.present
+        // Cut short by its budget, the observation may not reach the text: the whole page is searched for it.
+        if (!observation.truncated) return !condition.present
+        return condition.present === await this.pageHasText(tab, condition.text)
       }
       case 'element': {
         const element = node === undefined ? undefined : this.elementOfNode(observation, node)
@@ -1615,6 +1631,12 @@ export class AttachedPageSession {
       case 'document-ready':
         return this.documentReady(tab)
     }
+  }
+
+  /** Whether the page shows `text` anywhere, read from its whole tree (no refs are given out). */
+  private async pageHasText(tab: SessionTab, text: string): Promise<boolean> {
+    const collected = await collectStructuredObservation(this.requireCdp(tab), ATTACHED_CDP_SESSION, { visibleOnly: false, maxElements: 50, match: { text } })
+    return collected.title.includes(text) || collected.elements.some((element) => `${element.name ?? ''} ${element.text ?? ''}`.includes(text))
   }
 
   private classifyActError(error: unknown, dispatched: boolean): BrowserActionResult['outcome'] {

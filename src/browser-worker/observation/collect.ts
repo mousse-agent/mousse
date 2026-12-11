@@ -10,12 +10,25 @@ const MAX_ROLE = 64
 const MAX_NAME = 240
 const MAX_TEXT = 240
 const CHAR_BUDGET = 12_000
-const SKIP_ROLES = new Set(['none', 'presentation', 'InlineTextBox', 'generic'])
 const SECRET_TYPES = new Set(['password'])
 /** Controls kept without a layout box when the page gave no layout at all: dropping them would hide the form. */
 const INTERACTIVE_ROLES = new Set(['textbox', 'button', 'combobox', 'checkbox', 'radio', 'link', 'listbox', 'menuitem', 'tab', 'switch', 'searchbox', 'spinbutton', 'slider'])
 /** Controls a person types into: one may be a password field, which only its layout box (its input type) tells. */
 const TEXT_ENTRY_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton'])
+/** Controls that are on or off: each says which (`checked` or `unchecked`). */
+const CHECKABLE_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'])
+/** Kept with no name, value or description: what they are says something (a dialog, an image, a control). */
+const MEANINGFUL_UNNAMED_ROLES = new Set([...INTERACTIVE_ROLES, 'dialog', 'alertdialog', 'alert', 'heading', 'img', 'image', 'progressbar', 'meter', 'status'])
+/**
+ * Where a control with no name looks for words to name it: its own row or list item is the last place it looks, and
+ * a part of the page this big (a form, a table, a list) is too big to name one control by.
+ */
+const LABEL_ROW_ROLES = new Set(['row', 'listitem', 'article', 'treeitem', 'option'])
+const LABEL_TOO_WIDE_ROLES = new Set(['RootWebArea', 'WebArea', 'main', 'form', 'table', 'grid', 'treegrid', 'list', 'dialog', 'alertdialog', 'navigation', 'region', 'banner', 'contentinfo', 'complementary', 'document', 'application', 'tablist', 'menu', 'menubar', 'toolbar', 'listbox', 'tree', 'rowgroup', 'Iframe'])
+const MAX_CONTEXT_LABEL = 120
+const MAX_SELECT_OPTIONS = 30
+/** Most file inputs listed beyond those the accessibility tree shows. */
+const MAX_FILE_INPUTS = 20
 
 interface AxNode {
   nodeId: string
@@ -63,6 +76,136 @@ function axString(value: { value?: string } | undefined): string {
 
 function axProperty(node: AxNode, name: string): unknown {
   return node.properties?.find((property) => property.name === name)?.value?.value
+}
+
+/** The nodes in document order: the tree is walked from its roots (Chromium lists it level by level). */
+function documentOrder(nodes: AxNode[], byId: Map<string, AxNode>, parents: Map<string, string>): AxNode[] {
+  const ordered: AxNode[] = []
+  const done = new Set<string>()
+  const walk = (root: AxNode) => {
+    const stack = [root]
+    while (stack.length) {
+      const node = stack.pop()!
+      if (done.has(node.nodeId)) continue
+      done.add(node.nodeId)
+      ordered.push(node)
+      const children = (node.childIds ?? []).map((id) => byId.get(id)).filter((child): child is AxNode => !!child)
+      for (let index = children.length - 1; index >= 0; index -= 1) stack.push(children[index]!)
+    }
+  }
+  for (const node of nodes) if (!parents.has(node.nodeId)) walk(node)
+  // Nodes no root reaches keep their place after the rest.
+  for (const node of nodes) if (!done.has(node.nodeId)) walk(node)
+  return ordered
+}
+
+/** The words under a node, in order, leaving out one subtree (the control being named). */
+function subtreeText(root: AxNode, byId: Map<string, AxNode>, skip: string, max: number): string {
+  const parts: string[] = []
+  let length = 0
+  let visited = 0
+  const stack = [root]
+  while (stack.length && length < max && visited < 400) {
+    const node = stack.pop()!
+    visited += 1
+    if (node.nodeId === skip) continue
+    if (axString(node.role) === 'StaticText' && !node.ignored) {
+      const text = axString(node.name).trim()
+      if (text) { parts.push(text); length += text.length + 1 }
+      continue
+    }
+    const children = node.childIds ?? []
+    for (let index = children.length - 1; index >= 0; index -= 1) {
+      const child = byId.get(children[index]!)
+      if (child) stack.push(child)
+    }
+  }
+  return boundText(parts.join(' ').replace(/\s+/g, ' ').trim(), max)
+}
+
+/** Words for a control with no name: from beside it, or from its row (a checkbox in a mail list says which mail). */
+function contextLabel(node: AxNode, byId: Map<string, AxNode>, parents: Map<string, string>): string {
+  let current = node
+  for (let depth = 0; depth < 4; depth += 1) {
+    const parentId = parents.get(current.nodeId)
+    const parent = parentId ? byId.get(parentId) : undefined
+    if (!parent) return ''
+    const role = axString(parent.role) || axString(parent.chromeRole)
+    if (LABEL_TOO_WIDE_ROLES.has(role)) return ''
+    const text = subtreeText(parent, byId, node.nodeId, MAX_CONTEXT_LABEL)
+    if (text) return text
+    if (LABEL_ROW_ROLES.has(role)) return ''
+    current = parent
+  }
+  return ''
+}
+
+/** A select's options as one line, the chosen ones marked: `Red | [selected] Green | Blue`. */
+function selectOptions(node: AxNode, byId: Map<string, AxNode>): string {
+  const options: string[] = []
+  let more = 0
+  const stack = [...(node.childIds ?? [])].reverse()
+  let visited = 0
+  while (stack.length && visited < 2_000) {
+    const node = byId.get(stack.pop()!)
+    visited += 1
+    if (!node) continue
+    const role = axString(node.role) || axString(node.chromeRole)
+    if (role === 'option' || role === 'MenuListOption') {
+      if (options.length >= MAX_SELECT_OPTIONS) { more += 1; continue }
+      const selected = axProperty(node, 'selected') === true || axProperty(node, 'selected') === 'true'
+      options.push(`${selected ? '[selected] ' : ''}${boundText(axString(node.name).trim(), 80)}`)
+      continue
+    }
+    const children = node.childIds ?? []
+    for (let index = children.length - 1; index >= 0; index -= 1) stack.push(children[index]!)
+  }
+  if (!options.length) return ''
+  return `Options: ${options.join(' | ')}${more ? ` | (${more} more)` : ''}`
+}
+
+/** A file input the accessibility tree leaves out (`display: none` behind a styled label), with words that name it. */
+interface FileInputNode { backendNodeId: number; label: string; accept: string; multiple: boolean }
+
+const FILE_INPUT_LABEL = `function() {
+  const label = this.labels && this.labels[0] ? this.labels[0].innerText : '';
+  return {
+    label: String(label || this.getAttribute('aria-label') || this.title || this.name || this.id || '').replace(/\\s+/g, ' ').trim().slice(0, 120),
+    accept: String(this.accept || '').slice(0, 120),
+    multiple: !!this.multiple
+  };
+}`
+
+async function fileInputs(cdp: CdpTransport, cdpSessionId: string): Promise<FileInputNode[]> {
+  const objectGroup = 'mousse-observe-files'
+  try {
+    const listed = await cdp.send<{ result?: { objectId?: string } }>('Runtime.evaluate', {
+      expression: `[...document.querySelectorAll('input[type=file]')].slice(0, ${MAX_FILE_INPUTS})`,
+      objectGroup
+    }, { sessionId: cdpSessionId })
+    if (!listed.result?.objectId) return []
+    const properties = await cdp.send<{ result?: Array<{ name: string; value?: { objectId?: string } }> }>('Runtime.getProperties', {
+      objectId: listed.result.objectId, ownProperties: true
+    }, { sessionId: cdpSessionId })
+    const out: FileInputNode[] = []
+    for (const property of properties.result ?? []) {
+      const objectId = property.value?.objectId
+      if (!/^\d+$/.test(property.name) || !objectId) continue
+      const described = await cdp.send<{ node?: { backendNodeId?: number } }>('DOM.describeNode', { objectId }, { sessionId: cdpSessionId })
+      const backendNodeId = described.node?.backendNodeId
+      if (!backendNodeId) continue
+      const read = await cdp.send<{ result?: { value?: { label?: string; accept?: string; multiple?: boolean } } }>('Runtime.callFunctionOn', {
+        objectId, functionDeclaration: FILE_INPUT_LABEL, returnByValue: true
+      }, { sessionId: cdpSessionId })
+      const value = read.result?.value
+      out.push({ backendNodeId, label: value?.label ?? '', accept: value?.accept ?? '', multiple: value?.multiple === true })
+    }
+    return out
+  } catch {
+    return []
+  } finally {
+    await cdp.send('Runtime.releaseObjectGroup', { objectGroup }, { sessionId: cdpSessionId }).catch(() => undefined)
+  }
 }
 
 function intersectsViewport(bounds: BrowserBounds, viewport: BrowserViewport): boolean {
@@ -259,6 +402,8 @@ export async function collectStructuredObservation(
   let emitted = 0
   const counts = new Map<string, number>()
   const axById = new Map(ax.nodes.map((node) => [node.nodeId, node]))
+  const parents = new Map<string, string>()
+  for (const node of ax.nodes) for (const child of node.childIds ?? []) if (!parents.has(child)) parents.set(child, node.nodeId)
   const axRole = (node: AxNode) => boundText(axString(node.role) || axString(node.chromeRole), MAX_ROLE)
   // No layout boxes at all (the snapshot failed, or came back empty): controls are kept and the reader is told.
   const layoutMissing = layout.size === 0
@@ -266,33 +411,77 @@ export async function collectStructuredObservation(
     && ax.nodes.some((node) => node.backendDOMNodeId && !node.ignored && INTERACTIVE_ROLES.has(axRole(node)))) {
     warnings.push('layout-snapshot-unavailable')
   }
-  for (const node of ax.nodes) {
+  /** Hidden file inputs, listed (or passed over) before the tree: not listed again from it. */
+  const listedFiles = new Set<number>()
+  const truncatedResult = (): CollectedObservation => ({
+    url, title, viewport, documentId, loaderId: main.loaderId, frameId: main.id,
+    documentFingerprint: `${main.id}|${main.loaderId}|${url}|${title}`,
+    nodes, elements, truncated: true, continuation: String(offset + emitted), warnings: addFrameWarnings(warnings, childFrameCount, axById)
+  })
+  /** Counts, budgets and keeps one element; false once the budget is spent (the observation is cut there). */
+  const keep = (raw: Omit<BrowserElement, 'ref'>, node: ObservedNode): boolean => {
+    const cost = JSON.stringify(raw).length
+    if (emitted >= maxElements || used + cost > CHAR_BUDGET) return false
+    used += cost
+    emitted += 1
+    nodes.push(node)
+    elements.push(raw)
+    return true
+  }
+  // A file input hidden behind a styled button (`display: none`) is not in the accessibility tree, yet takes an upload.
+  // Listed first: a page of thousands of elements would otherwise spend the budget before them.
+  for (const input of await fileInputs(cdp, cdpSessionId)) {
+    const box = layout.get(input.backendNodeId)
+    const hidden = !box || box.hiddenAttr || box.display === 'none' || box.visibility === 'hidden' || box.opacity === 0
+    // One on screen was offered above (or left out as out of view): only a hidden one is added.
+    if (!hidden) continue
+    listedFiles.add(input.backendNodeId)
+    if (options.include && !options.include({ backendNodeId: input.backendNodeId, frameId: main.id })) continue
+    const role = 'button'
+    const name = boundText(input.label || 'File input', MAX_NAME)
+    const text = boundText(`File input${input.multiple ? ' (several files)' : ''}${input.accept ? `, accepts ${input.accept}` : ''}`, MAX_TEXT)
+    if (options.match && !matches(options.match, role, name, text)) continue
+    seen += 1
+    if (seen <= offset) continue
+    const key = `${role}:${name}`
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+    const frameRef = 'frame_' + main.id
+    const fingerprint = elementFingerprint({ role, name, tag: 'INPUT', inputType: 'file', nth: counts.get(key) })
+    const raw: Omit<BrowserElement, 'ref'> = { frameRef, role, name, text, states: ['hidden', 'enabled', 'file-input'] }
+    if (!keep(raw, { backendNodeId: input.backendNodeId, frameRef, cdpSessionId, fingerprint, frameId: main.id })) return truncatedResult()
+  }
+  for (const node of documentOrder(ax.nodes, axById, parents)) {
     const role = axRole(node)
-    if (!node.backendDOMNodeId) continue
+    if (!node.backendDOMNodeId || listedFiles.has(node.backendDOMNodeId)) continue
     const focused = axProperty(node, 'focused') === true
     const modal = axProperty(node, 'modal') === true
     const checked = axProperty(node, 'checked')
-    // Unnamed structural wrappers say nothing and would use up the budget, ignored or not.
-    if (SKIP_ROLES.has(role) && !axString(node.name) && !axString(node.value) && !axString(node.description)
+    // Unnamed structural wrappers (rows, cells, paragraphs) say nothing and would use up the budget, ignored or not.
+    if (!MEANINGFUL_UNNAMED_ROLES.has(role) && !axString(node.name) && !axString(node.value) && !axString(node.description)
       && !focused && !modal && checked === undefined) continue
-    const name = boundText(axString(node.name), MAX_NAME)
     const box = layout.get(node.backendDOMNodeId)
-    const isPassword = SECRET_TYPES.has((box?.inputType ?? '').toLowerCase()) || role === 'textbox' && /password/i.test(name)
     const hiddenProp = axProperty(node, 'hidden') === true || box?.hiddenAttr || box?.display === 'none' || box?.visibility === 'hidden' || box?.opacity === 0
-    const disabled = axProperty(node, 'disabled') === true
-    const readonly = axProperty(node, 'readonly') === true
     const localBounds = box ? toViewportBounds(box.bounds, viewport) : undefined
     if (visibleOnly && (hiddenProp || (localBounds && !intersectsViewport(localBounds, viewport)))) continue
     if (visibleOnly && !localBounds && !['dialog', 'alert', 'heading'].includes(role) && !(layoutMissing && INTERACTIVE_ROLES.has(role))) continue
     const bounds = localBounds ? translateBounds(localBounds, options.viewportOffset) : undefined
     if (options.include && !options.include({ backendNodeId: node.backendDOMNodeId, frameId: node.frameId || main.id, ...(bounds ? { bounds } : {}) })) continue
+    // A control with no name of its own is named by the words beside it or in its row.
+    const ownName = axString(node.name).trim()
+    const name = boundText(ownName || (INTERACTIVE_ROLES.has(role) ? contextLabel(node, axById, parents) : ''), MAX_NAME)
+    const isPassword = SECRET_TYPES.has((box?.inputType ?? '').toLowerCase()) || role === 'textbox' && /password/i.test(name)
+    const disabled = axProperty(node, 'disabled') === true
+    const readonly = axProperty(node, 'readonly') === true
+    // A text control with no layout box has no known input type: it may be a password field whatever
+    // its name says, so its value and description are never read out.
     const typeUnknown = !box && TEXT_ENTRY_ROLES.has(role)
-    const text = isPassword || typeUnknown ? undefined : boundText(axString(node.value) || axString(node.description), MAX_TEXT)
+    // A select says what it may be set to, not only what it is set to.
+    const choices = box?.tag === 'SELECT' || role === 'listbox' ? selectOptions(node, axById) : ''
+    const valueText = isPassword || typeUnknown ? '' : axString(node.value) || axString(node.description)
+    const text = isPassword || typeUnknown ? undefined : boundText(choices ? `${valueText ? `${valueText}. ` : ''}${choices}` : valueText, choices ? MAX_TEXT * 4 : MAX_TEXT)
     if (options.match && !matches(options.match, role, name, text ?? '')) continue
     seen += 1
     if (seen <= offset) continue
-    // A text control with no layout box has no known input type: it may be a password field whatever
-    // its name says, so its value and description are never read out.
     const states: string[] = []
     // Without any layout, nothing says a control is on screen: it is not called visible, only hidden when it is.
     if (hiddenProp) states.push('hidden')
@@ -302,6 +491,8 @@ export async function collectStructuredObservation(
     if (focused) states.push('focused')
     if (modal) states.push('overlay')
     if (checked === true || checked === 'true' || checked === 'mixed') states.push('checked')
+    else if (CHECKABLE_ROLES.has(role)) states.push('unchecked')
+    if (checked === 'mixed') states.push('mixed')
     if (isPassword) states.push('secret')
     const key = `${role}:${name}`
     counts.set(key, (counts.get(key) ?? 0) + 1)
@@ -315,24 +506,7 @@ export async function collectStructuredObservation(
       ...(bounds ? { bounds } : {}),
       states
     }
-    const cost = JSON.stringify(raw).length
-    if (emitted >= maxElements || used + cost > CHAR_BUDGET) {
-      return {
-        url, title, viewport, documentId, loaderId: main.loaderId, frameId: main.id,
-        documentFingerprint: `${main.id}|${main.loaderId}|${url}|${title}`,
-        nodes, elements, truncated: true, continuation: String(offset + emitted), warnings: addFrameWarnings(warnings, childFrameCount, axById)
-      }
-    }
-    used += cost
-    emitted += 1
-    nodes.push({
-      backendNodeId: node.backendDOMNodeId,
-      frameRef,
-      cdpSessionId,
-      fingerprint,
-      frameId: node.frameId || main.id
-    })
-    elements.push(raw)
+    if (!keep(raw, { backendNodeId: node.backendDOMNodeId, frameRef, cdpSessionId, fingerprint, frameId: node.frameId || main.id })) return truncatedResult()
   }
   if (childFrameCount > 0 && ![...axById.values()].some((node) => node.frameId && node.frameId !== main.id)) {
     warnings.push('unsupported-oopif')

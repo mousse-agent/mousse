@@ -161,7 +161,10 @@ export async function dispatchAction(
       const guarded = action.type === 'fill' && 'secret' in action ? await signInField(cdp, target, action.signInOrigin, signal, { focused: true }) : undefined
       if (guarded) await guardSignInField(cdp, target, guarded, signal)
 
-      if (action.text) await cdp.send('Input.insertText', { text: action.text }, { sessionId: cdpSessionId, signal })
+      if (!action.text) return
+      // A saved password goes in as one insert, as it always has: its field's guard watches for that.
+      if ((action.type === 'fill' && 'secret' in action) || !typesAsKeys(action.text)) await cdp.send('Input.insertText', { text: action.text }, { sessionId: cdpSessionId, signal })
+      else await typeKeys(cdp, cdpSessionId, action.text, signal)
       return
     }
     case 'key': {
@@ -177,17 +180,20 @@ export async function dispatchAction(
     case 'select': {
       if (!target || 'from' in target) fail('invalid_action', 'Select requires a target')
       if (target.disabled) fail('not_actionable', 'Target is disabled')
-      await cdp.send('Runtime.callFunctionOn', {
+      const picked = await cdp.send<{ result?: { value?: SelectOutcome } }>('Runtime.callFunctionOn', {
         objectId: target.objectId,
-        functionDeclaration: `function(values) {
-          if (!(this instanceof HTMLSelectElement)) throw new Error('not a select');
-          const wanted = new Set(values);
-          for (const option of this.options) option.selected = wanted.has(option.value) || wanted.has(option.text);
-          this.dispatchEvent(new Event('input', { bubbles: true }));
-          this.dispatchEvent(new Event('change', { bubbles: true }));
-        }`,
-        arguments: [{ value: action.values }]
+        functionDeclaration: SELECT_OPTIONS,
+        arguments: [{ value: action.values }],
+        returnByValue: true
       }, { sessionId: cdpSessionId, signal })
+      const outcome = picked.result?.value
+      if (!outcome) fail('not_actionable', 'The select could not be read')
+      if (outcome.notSelect) fail('not_actionable', `Select works on a <select> element; this is <${outcome.notSelect.toLowerCase()}>: click it to open its list, then click the option`)
+      if (outcome.missing.length) {
+        const listed = outcome.options.map((option) => option.label === option.value || !option.value ? JSON.stringify(option.label) : `${JSON.stringify(option.label)} (value ${JSON.stringify(option.value)})`)
+        fail('not_actionable', `No option matches ${outcome.missing.map((value) => JSON.stringify(value)).join(', ')}. Options: ${listed.join(', ')}${outcome.more ? `, and ${outcome.more} more` : ''}`)
+      }
+      if (outcome.tooMany) fail('not_actionable', 'This select takes one option; give one value')
       return
     }
     case 'check': {
@@ -255,6 +261,76 @@ export async function dispatchAction(
       return
     default:
       fail('unsupported', 'Unsupported action')
+  }
+}
+
+/** What `SELECT_OPTIONS` did: the values no option matched (nothing is changed then), with the options there are. */
+interface SelectOutcome {
+  notSelect?: string
+  tooMany?: boolean
+  missing: string[]
+  options: Array<{ value: string; label: string }>
+  more: number
+}
+
+/**
+ * Sets a select's options to those named (by value, then by label, then by label in any case and spacing) and fires
+ * input and change as a person's pick would. When any name matches no option, nothing changes.
+ */
+const SELECT_OPTIONS = `function(values) {
+  if (!(this instanceof HTMLSelectElement)) return { notSelect: this.tagName || 'node', missing: [], options: [], more: 0 };
+  const options = [...this.options];
+  const norm = (text) => String(text).replace(/\\s+/g, ' ').trim().toLowerCase();
+  const label = (option) => String(option.label || option.text || '').replace(/\\s+/g, ' ').trim();
+  const missing = [];
+  const chosen = new Set();
+  for (const value of values) {
+    const found = options.find((option) => option.value === value)
+      || options.find((option) => label(option) === value)
+      || options.find((option) => norm(label(option)) === norm(value));
+    if (found) chosen.add(found); else missing.push(value);
+  }
+  const listed = options.slice(0, 50).map((option) => ({ value: String(option.value), label: label(option) }));
+  if (missing.length) return { missing, options: listed, more: Math.max(0, options.length - 50) };
+  if (!this.multiple && chosen.size > 1) return { tooMany: true, missing: [], options: listed, more: 0 };
+  for (const option of options) option.selected = chosen.has(option);
+  this.dispatchEvent(new Event('input', { bubbles: true }));
+  this.dispatchEvent(new Event('change', { bubbles: true }));
+  return { missing: [], options: [], more: 0 };
+}`
+
+/** Text typed as key presses at most: longer text, several lines or other than plain ASCII go in as one insert. */
+const MAX_KEYED_TEXT = 200
+/** Key presses sent before the step checks it was not cancelled. */
+const KEY_CHUNK = 64
+
+/** Whether text is typed as key presses (`typeKeys`) rather than inserted at once. */
+export function typesAsKeys(text: string): boolean {
+  return text.length <= MAX_KEYED_TEXT && /^[\x20-\x7e]*$/.test(text)
+}
+
+/** The key a printable ASCII character is on, as a US keyboard has it (shifted characters with Shift). */
+function characterKey(char: string): { key: string; code?: string; keyCode?: number; modifiers?: number } {
+  if (/^[a-z]$/.test(char)) return { key: char, code: `Key${char.toUpperCase()}`, keyCode: char.toUpperCase().charCodeAt(0) }
+  if (/^[A-Z]$/.test(char)) return { key: char, code: `Key${char}`, keyCode: char.charCodeAt(0), modifiers: BROWSER_MODIFIERS.shift }
+  if (/^[0-9]$/.test(char)) return { key: char, code: `Digit${char}`, keyCode: char.charCodeAt(0) }
+  if (char === ' ') return { key: ' ', code: 'Space', keyCode: 32 }
+  return { key: char }
+}
+
+/** Types plain text as a person does, a key at a time (down, character, up), in chunks of `KEY_CHUNK`. */
+async function typeKeys(cdp: CdpTransport, sessionId: string, text: string, signal?: AbortSignal): Promise<void> {
+  const chars = [...text]
+  for (let start = 0; start < chars.length; start += KEY_CHUNK) {
+    if (signal?.aborted) fail('cancelled', 'Typing cancelled')
+    for (const char of chars.slice(start, start + KEY_CHUNK)) {
+      const { key, code, keyCode, modifiers } = characterKey(char)
+      const common = { key, ...(code ? { code } : {}), ...(keyCode ? { windowsVirtualKeyCode: keyCode } : {}), ...(modifiers ? { modifiers } : {}) }
+      // One after another: the debugger may wait before each key event (`beforeKeyboardDispatch`), so sends overlapping could reorder.
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...common }, { sessionId, signal })
+      await cdp.send('Input.dispatchKeyEvent', { type: 'char', ...common, text: char, unmodifiedText: char }, { sessionId, signal })
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...common }, { sessionId, signal })
+    }
   }
 }
 

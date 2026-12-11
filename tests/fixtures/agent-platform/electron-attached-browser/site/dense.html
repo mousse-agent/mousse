@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Dense inbox</title>
+  <style>
+    body { font: 14px sans-serif; margin: 12px; }
+    table { border-collapse: collapse; }
+    td { padding: 2px 6px; }
+    .fancy { position: relative; padding: 6px 14px; }
+    .fancy .ripple { position: absolute; inset: 0; }
+    #blocked-wrap { position: relative; display: inline-block; }
+    #overlay { position: absolute; inset: -4px; background: rgba(0, 0, 0, 0.2); }
+    .upload-label { border: 1px solid #888; padding: 4px 8px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h1>Dense inbox</h1>
+  <form id="controls" onsubmit="return false">
+    <p>
+      <label><input id="agree" type="checkbox"> I agree to the terms</label>
+      <label><input id="news" type="checkbox" checked> Send me news</label>
+    </p>
+    <p>
+      <label for="colour">Colour</label>
+      <select id="colour">
+        <option value="r">Red</option>
+        <option value="g" selected>Green</option>
+        <option value="b">Blue</option>
+      </select>
+      <span id="colour-out">g</span>
+    </p>
+    <p>
+      <label for="note">Note</label>
+      <input id="note" autocomplete="off">
+      <span id="note-keys">0</span>
+    </p>
+    <p>
+      <label class="upload-label" for="attach">Attach a file</label>
+      <input id="attach" type="file" accept=".txt" style="display:none">
+    </p>
+    <p>
+      <button id="fancy" class="fancy" type="button"><span class="label">Archive all</span><span class="ripple"></span></button>
+      <span id="blocked-wrap"><button id="blocked" type="button">Delete all</button><span id="overlay"></span></span>
+      <span id="clicks">none</span>
+    </p>
+  </form>
+  <table id="mail"></table>
+  <p id="end">Final marker: the quarterly report is ready</p>
+  <script>
+    const rows = []
+    for (let i = 1; i <= 120; i += 1) {
+      rows.push('<tr><td><input type="checkbox"></td><td>Message ' + i + ' from sender' + i + '@example.com about the weekly planning notes</td><td><button type="button"><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="5"></circle></svg></button></td></tr>')
+    }
+    document.getElementById('mail').innerHTML = rows.join('')
+    document.getElementById('colour').addEventListener('change', (event) => { document.getElementById('colour-out').textContent = event.target.value })
+    const note = document.getElementById('note')
+    let keys = 0
+    note.addEventListener('keydown', (event) => { if (event.metaKey || event.ctrlKey) return; keys += 1; document.getElementById('note-keys').textContent = String(keys) })
+    document.getElementById('fancy').addEventListener('click', () => { document.getElementById('clicks').textContent = 'archived' })
+    document.getElementById('blocked').addEventListener('click', () => { document.getElementById('clicks').textContent = 'deleted' })
+  </script>
+</body>
+</html>

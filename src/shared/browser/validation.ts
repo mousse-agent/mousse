@@ -94,11 +94,18 @@ export function validateBrowserAction(value: unknown, staged: { files?: boolean 
       const key = p.key === ' ' ? ' ' : string(p.key, 64, false, 'key')
       return { type, key, ...(p.target === undefined ? {} : { target: target(p.target) }) }
     }
-    case 'select': { const p = object(value, ['type', 'target', 'values']); return { type, target: target(p.target), values: strings(p.values, 100, 4096, 'values') } }
+    case 'select': {
+      const p = object(value, ['type', 'target', 'values'])
+      const values = strings(p.values, 100, 4096, 'values')
+      if (!values.length) throw invalidAction('invalid_action: values is empty: give the value or label of the option to pick')
+      return { type, target: target(p.target), values }
+    }
     case 'check': { const p = object(value, ['type', 'target', 'checked']); return { type, target: target(p.target), checked: boolean(p.checked, 'checked') } }
     case 'scroll': {
       const p = object(value, ['type', 'target', 'deltaX', 'deltaY'])
-      return { type, deltaX: number(p.deltaX, -100_000, 100_000, 'deltaX'), deltaY: number(p.deltaY, -100_000, 100_000, 'deltaY'), ...(p.target === undefined ? {} : { target: target(p.target) }) }
+      // A delta not given is no movement that way: a scroll down names only deltaY.
+      const delta = (value: unknown, field: string) => value === undefined ? 0 : number(value, -100_000, 100_000, field)
+      return { type, deltaX: delta(p.deltaX, 'deltaX'), deltaY: delta(p.deltaY, 'deltaY'), ...(p.target === undefined ? {} : { target: target(p.target) }) }
     }
     case 'drag': { const p = object(value, ['type', 'from', 'to']); return { type, from: target(p.from, 'from'), to: target(p.to, 'to') } }
     case 'upload': {
