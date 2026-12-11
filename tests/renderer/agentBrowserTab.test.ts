@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserPanel } from '../../src/renderer/components/BrowserPanel'
 import { MainViewPanel } from '../../src/renderer/components/MainViewPanel'
+import { BrowserPanelDock } from '../../src/renderer/components/BrowserDock'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { BrowserTabRequests } from '../../src/shared/browser/tabRequests'
 import type { InAppBrowserState } from '../../src/shared/browser/inApp'
@@ -106,7 +107,8 @@ describe("an agent's browser tab", () => {
   it('stays mounted while a thread without surfaces shows the picker', async () => {
     const hidden = useAppStore.getState().addBrowserTab('thread_b')
     useAppStore.setState({ openedSurfaceKinds: ['browser'], mainView: 'browser' })
-    await render(() => createElement(MainViewPanel))
+    // The panel area beside the one Browser panel, as App.tsx lays them out.
+    await render(() => createElement('div', null, createElement(MainViewPanel), createElement(BrowserPanelDock)))
     expect(host.querySelector(`webview`)).not.toBeNull()
     expect(host.textContent).not.toContain(hidden)
     expect(host.querySelector('.keep-mounted-layout-inactive webview')).not.toBeNull()

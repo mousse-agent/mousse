@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
+  ArrowShrink,
+  Maximize,
   ArrowRight,
   BrowserTab,
   Check,
@@ -39,7 +41,8 @@ import { BrowserLoadErrorPage } from './browser/BrowserLoadErrorPage'
 import { isPrivateBrowserTab } from '../lib/localTabs'
 import { isPageLoadRejection, isShownLoadFailure, type BrowserLoadFailure } from './browser/browserLoadError'
 import { browserTabPartition, tabLoopbackNode } from '../../shared/browser/remoteTabs'
-import { BOT_BROWSER_PANEL_ID, botBrowserTabs, type BotBrowserScope } from '../lib/botNativeBrowser'
+import { botBrowserTabs, type BotBrowserScope } from '../lib/botNativeBrowser'
+import type { WatchedBrowserFullScreen } from './browser/WatchedBrowserPane'
 
 const BLANK_URL = 'about:blank'
 
@@ -451,13 +454,14 @@ function showAgentTab(threadId: string, tabId: string) {
 /**
  * `botBrowser`: the panel shows a bot's own browser instead of the active thread's tabs: only its home thread's tabs,
  * new ones in its partition, none kept in every thread. The guests are the same ones, so switching keeps every page.
+ * `fullScreen`: the place showing the panel can go full screen (a bot's side panel); its toolbar then has the button.
  */
-export function BrowserPanel({ active = true, botBrowser = null }: { active?: boolean; botBrowser?: BotBrowserScope | null }) {
+export function BrowserPanel({ active = true, botBrowser = null, fullScreen }: { active?: boolean; botBrowser?: BotBrowserScope | null; fullScreen?: WatchedBrowserFullScreen }) {
   const profileId = useAppStore((s) => s.profileId)
-  return <ProfileBrowserPanel key={profileId} profileId={profileId} active={active} botBrowser={botBrowser} />
+  return <ProfileBrowserPanel key={profileId} profileId={profileId} active={active} botBrowser={botBrowser} fullScreen={fullScreen} />
 }
 
-function ProfileBrowserPanel({ profileId, active, botBrowser }: { profileId: string; active: boolean; botBrowser: BotBrowserScope | null }) {
+function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { profileId: string; active: boolean; botBrowser: BotBrowserScope | null; fullScreen: WatchedBrowserFullScreen | undefined }) {
   const threadOnScreen = useAppStore((s) => s.activeThreadId)
   // The thread whose tabs show: the bot's home thread while its browser is shown, else the thread on screen.
   const activeThreadId = botBrowser ? botBrowser.homeThreadId : threadOnScreen
@@ -864,7 +868,6 @@ function ProfileBrowserPanel({ profileId, active, botBrowser }: { profileId: str
 
   return (
     <div
-      {...(forBot ? { id: BOT_BROWSER_PANEL_ID, role: 'tabpanel' } : {})}
       className={`browser-panel${picking ? ' browser-panel-picking' : ''}${
         !hasVisibleTabs ? ' browser-panel-empty' : ''
       }`}
@@ -946,6 +949,8 @@ function ProfileBrowserPanel({ profileId, active, botBrowser }: { profileId: str
                 </FloatingPortal>
               )}
             </div>
+            {fullScreen && <button type="button" className="browser-toolbar-btn" aria-label={fullScreen.on ? 'Exit full screen' : 'Full screen'} title={fullScreen.on ? 'Exit full screen' : 'Full screen'}
+              aria-pressed={fullScreen.on} onClick={fullScreen.toggle}>{fullScreen.on ? <ArrowShrink size={16} /> : <Maximize size={16} />}</button>}
           </div>
           {activeTab?.deviceToolbarOpen && (
             <BrowserDeviceToolbar presetId={activeTab.devicePreset} onChange={(devicePreset) => updateTab(activeTab.id, { devicePreset })} />

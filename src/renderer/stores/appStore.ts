@@ -728,13 +728,6 @@ export interface AppState {
   addBrowserTab: (ownerThreadId: string | null, options?: { local?: boolean; bot?: boolean }) => string
   /** Create a default tab only when none are visible for this thread (incl. pinned). Idempotent. */
   ensureBrowserTab: (ownerThreadId: string | null) => string
-  /**
-   * The bot whose own in-app browser the Browser panel shows (in the Chats view, beside that bot's chat): its tabs only,
-   * those of its home thread, in its partition (`botBrowserPartition`). Null: the panel serves the active thread.
-   * Never saved: it lasts while that bot's chat is on screen.
-   */
-  botBrowserPanel: { botId: string; homeThreadId: string } | null
-  setBotBrowserPanel: (panel: { botId: string; homeThreadId: string } | null) => void
   closeBrowserTab: (id: string) => void
   /** Closes the tabs these threads own; tabs kept in every thread stay. */
   closeThreadBrowserTabs: (threadIds: readonly string[]) => void
@@ -1318,10 +1311,6 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   browserTabs: [],
   browserActiveTabByThread: {},
   browserElementAttachmentsByThread: {},
-  botBrowserPanel: null,
-  setBotBrowserPanel: (botBrowserPanel) => set((s) => (
-    s.botBrowserPanel?.botId === botBrowserPanel?.botId && s.botBrowserPanel?.homeThreadId === botBrowserPanel?.homeThreadId ? s : { botBrowserPanel }
-  )),
   reviewIgnoreWhitespace: false,
   setReviewIgnoreWhitespace: (reviewIgnoreWhitespace) => set({ reviewIgnoreWhitespace }),
   threadsSidebarView: 'projects',

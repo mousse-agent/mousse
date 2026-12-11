@@ -8,6 +8,7 @@ import { scheduleHighlighterWarmup } from './chat/components/agent-elements/code
 import { MainViewTabs } from './components/MainViewTabs'
 
 import { MainViewPanel } from './components/MainViewPanel'
+import { BrowserPanelDock } from './components/BrowserDock'
 import { KeepMounted } from './components/KeepMounted'
 
 import { ThreadsSidebar } from './components/ThreadsSidebar'
@@ -199,11 +200,8 @@ export default function App() {
 
   const mainAreaOpen = useAppStore((s) => s.mainAreaOpen)
   // The app panel stays laid out while it slides out (app.css: .main-area.is-closing).
-  // A bot's own in-app browser, beside its chat (`botBrowserPanel`): the panel shows only that bot's tabs.
-  const botBrowserPanel = useAppStore((s) => s.botBrowserPanel)
-  const botBrowser = layoutMode === 'chats' && botThread === null ? botBrowserPanel : null
-  const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent') || botBrowser !== null
-  const panelOpen = botBrowser !== null || (mainAreaOpen && panelAvailable)
+  const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent')
+  const panelOpen = mainAreaOpen && panelAvailable
   const panelClosing = usePanelClosing(panelOpen) && panelAvailable
   const panelShown = panelOpen || panelClosing
 
@@ -820,9 +818,12 @@ export default function App() {
           // Beside it: the threads sidebar and its divider when open (the Runs list sits outside the workspace), and the 1px divider before it.
           style={mainAreaStyle(mainAreaWidth, (threadsSidebarOpen && !inboxThread ? threadsSidebarWidth + 1 : 0) + 1)}>
           {/* Before the binding the panel area only keeps its width, so the conversation does not move when it fills. */}
-          {profileReady && <MainViewTabs botBrowser={botBrowser} />}
-          {profileReady && <MainViewPanel open={panelShown} botBrowser={botBrowser} />}
+          {profileReady && <MainViewTabs />}
+          {profileReady && <MainViewPanel open={panelShown} closing={panelClosing} />}
         </KeepMounted>
+        {/* The one Browser panel: never moved or unmounted, it is laid over the place that shows it (the Browser tab
+            above, a bot's side panel), and keeps every page running while none does. */}
+        {profileReady && <BrowserPanelDock />}
         </>}
         </div>
 
