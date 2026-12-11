@@ -69,6 +69,28 @@ async function acquireKeyboardFocus(contents: WebContents, signal: AbortSignal) 
   }
 }
 
+// Holds that keep a page painting while out of sight (`holdBackgroundPainting`), counted per page: an agent's turn and
+// its screenshots can overlap, and throttling comes back only when the last one lets go.
+const paintingHolds = new WeakMap<WebContents, number>()
+
+/** Turns background throttling off for `contents` until every hold taken on it is released. */
+export function holdBackgroundPainting(contents: WebContents): () => void {
+  const held = paintingHolds.get(contents) ?? 0
+  paintingHolds.set(contents, held + 1)
+  if (held === 0) {
+    try { contents.setBackgroundThrottling(false) } catch { /* already gone */ }
+  }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const left = (paintingHolds.get(contents) ?? 1) - 1
+    if (left > 0) { paintingHolds.set(contents, left); return }
+    paintingHolds.delete(contents)
+    try { if (!contents.isDestroyed()) contents.setBackgroundThrottling(true) } catch { /* already gone */ }
+  }
+}
+
 class ElectronDebuggerAdapter implements GuestDebuggerHandle {
   constructor(private readonly debuggerRef: ElectronDebugger) {}
 
@@ -149,6 +171,10 @@ export function wrapElectronWebContents(contents: WebContents): GuestWebContents
       } catch {
         return false
       }
+    },
+    holdBackgroundPainting: () => holdBackgroundPainting(contents),
+    invalidate: () => {
+      try { if (!contents.isDestroyed()) contents.invalidate() } catch { /* already gone */ }
     },
     acquireKeyboardFocus: (signal) => acquireKeyboardFocus(contents, signal),
     onDestroyed(listener) {

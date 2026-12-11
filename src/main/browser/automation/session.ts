@@ -202,6 +202,11 @@ interface SessionTab {
   readonly gone: AbortController
   /** A person's view of the tab from another computer or a phone (`frame.next`, `human.input`), on its debugger. */
   viewer: AttachedTabViewer | null
+  /**
+   * A bot's tab, while the session's debugger is on it: it paints out of sight (`holdBackgroundPainting`) and has emulated
+   * focus for the whole turn, so a hidden tab takes keys and draws live screenshots. Let go when the debugger leaves.
+   */
+  turnHold: (() => void) | null
 }
 
 /** Options a mutating call carries: the turn (for the conflict breaker) and its cancellation. */
@@ -412,8 +417,10 @@ export class AttachedPageSession {
       this.dropViewer(tab)
       tab.stopNav?.()
       tab.stopNav = null
+      // Detaching the debugger ends the emulated focus too.
       try { await tab.transport?.close() } catch { /* already gone */ }
       tab.transport = null
+      this.releaseTurnHold(tab)
     }
     this.touch()
     this.emitControl('all')
@@ -433,6 +440,7 @@ export class AttachedPageSession {
       this.dropViewer(tab)
       tab.stopNav?.()
       tab.stopNav = null
+      this.releaseTurnHold(tab)
       if (reason !== 'debugger') {
         try { tab.transport?.releaseAttachment() } catch { /* already gone */ }
       }
@@ -592,16 +600,24 @@ export class AttachedPageSession {
         const routeAtCapture = state.routeSeq
         const cdp = this.requireCdp(tab)
         // The scroll is read again as the picture is taken: a page that moved since it was read is pictured where it is now.
-        const before = await readViewportScroll(cdp, ATTACHED_CDP_SESSION).catch(() => undefined)
-        const viewport = before ? { ...collected.viewport, ...before } : collected.viewport
+        const releasePainting = tab.guest.guest.holdBackgroundPainting?.()
+        let before: ViewportScroll | undefined
         try {
-          captured = await captureViewportScreenshot(cdp, ATTACHED_CDP_SESSION, viewport, clip, { timeoutMs: 8_000 })
-        } catch {
+          // A page out of sight may have drawn nothing lately: a fresh frame first, so the picture is the page now.
+          await this.nudgePaint(tab, cdp)
+          before = await readViewportScroll(cdp, ATTACHED_CDP_SESSION).catch(() => undefined)
+          const viewport = before ? { ...collected.viewport, ...before } : collected.viewport
           try {
-            captured = await captureViewportScreenshot(cdp, ATTACHED_CDP_SESSION, viewport, clip, { fromSurface: false, timeoutMs: 8_000 })
+            captured = await captureViewportScreenshot(cdp, ATTACHED_CDP_SESSION, viewport, clip, { timeoutMs: 8_000 })
           } catch {
-            warnings.push('screenshot-unavailable')
+            try {
+              captured = await captureViewportScreenshot(cdp, ATTACHED_CDP_SESSION, viewport, clip, { fromSurface: false, timeoutMs: 8_000 })
+            } catch {
+              warnings.push('screenshot-unavailable')
+            }
           }
+        } finally {
+          releasePainting?.()
         }
         if (captured) {
           const after = await readViewportScroll(cdp, ATTACHED_CDP_SESSION).catch(() => undefined)
@@ -871,7 +887,8 @@ export class AttachedPageSession {
         results = await viewer.input(entries, abort.signal)
       } finally {
         try {
-          if (focus) {
+          // A bot's tab keeps its emulated focus for the whole turn (`holdForTurn`).
+          if (focus && !tab.turnHold) {
             try {
               await viewer.cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false }, { timeoutMs: 1_000 })
             } catch (error) {
@@ -940,7 +957,7 @@ export class AttachedPageSession {
         const fence = new AbortController()
         const stopPreempt = tab.activity.onPreempt(() => fence.abort(PREEMPTED))
         try {
-          return await run(fence.signal)
+          return await this.painting(tab, () => run(fence.signal))
         } catch (error) {
           // Stopped by the person before anything reached the page: it is tried again once they are done. Only a step
           // that says so is; one stopped after dispatch (even while its outcome is being written) never is.
@@ -1123,7 +1140,8 @@ export class AttachedPageSession {
         else await dispatchAction(input, actionSessionId, request.action, target, abort.signal)
       } finally {
         try {
-          if (keyboardInput && cdp.connected) {
+          // A bot's tab keeps its emulated focus for the whole turn (`holdForTurn`).
+          if (keyboardInput && cdp.connected && !(tab.turnHold && actionSessionId === ATTACHED_CDP_SESSION)) {
             try {
               // Cancellation still has to restore the human tab's real focus state.
               await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false }, { sessionId: actionSessionId, timeoutMs: 1_000 })
@@ -1226,6 +1244,7 @@ export class AttachedPageSession {
       claimed: false,
       gone: new AbortController(),
       viewer: null,
+      turnHold: null,
       state: {
         publicId: 'tab_' + randomUUID(),
         url: sanitizeUrl(guest.guest.getURL()),
@@ -1252,6 +1271,7 @@ export class AttachedPageSession {
     tab.stopNav = null
     const transport = tab.transport
     tab.transport = null
+    this.releaseTurnHold(tab)
     try { transport?.releaseAttachment() } catch { /* already gone */ }
     tab.gone.abort()
     this.tabs.delete(tab.state.publicId)
@@ -1372,6 +1392,44 @@ export class AttachedPageSession {
       cdp.send('Accessibility.enable', {}, { sessionId: ATTACHED_CDP_SESSION }),
       cdp.send('Page.setLifecycleEventsEnabled', { enabled: true }, { sessionId: ATTACHED_CDP_SESSION })
     ])
+    if (tab.guest.botPartition !== undefined) await this.holdForTurn(tab, cdp)
+  }
+
+  /**
+   * A bot's tab keeps painting out of sight and has emulated focus for as long as the session's debugger is on it (the
+   * bot's turn: its run closes the session when it ends). Its window may be hidden or the tab parked behind the app.
+   */
+  private async holdForTurn(tab: SessionTab, cdp: CdpTransport): Promise<void> {
+    if (!tab.turnHold) tab.turnHold = tab.guest.guest.holdBackgroundPainting?.() ?? (() => {})
+    try {
+      await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, { sessionId: ATTACHED_CDP_SESSION, timeoutMs: 2_000 })
+    } catch {
+      // A page that refused it still works where focus is not needed; the hold stays for its painting.
+    }
+  }
+
+  /** The bot's turn hold on a tab ends (`holdForTurn`): background throttling comes back once nothing else holds the page. */
+  private releaseTurnHold(tab: SessionTab): void {
+    const release = tab.turnHold
+    tab.turnHold = null
+    release?.()
+  }
+
+  /** Keeps a page out of sight painting while `run` works in it (a step, a screenshot), whatever session it is. */
+  private async painting<T>(tab: SessionTab, run: () => Promise<T>): Promise<T> {
+    const release = tab.guest.guest.holdBackgroundPainting?.()
+    try { return await run() }
+    finally { release?.() }
+  }
+
+  /** Asks a page out of sight for a fresh frame before it is pictured, and waits (briefly) for it to be drawn. */
+  private async nudgePaint(tab: SessionTab, cdp: CdpTransport): Promise<void> {
+    tab.guest.guest.invalidate?.()
+    await cdp.send('Runtime.evaluate', {
+      expression: 'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))',
+      awaitPromise: true,
+      returnByValue: true
+    }, { sessionId: ATTACHED_CDP_SESSION, timeoutMs: 500 }).catch(() => undefined)
   }
 
   private async resolveActionTarget(request: BrowserActionRequest, tab: SessionTab): Promise<ActionableTarget | { from: ActionableTarget; to: ActionableTarget } | undefined> {
@@ -1582,6 +1640,7 @@ export class AttachedPageSession {
 
   private handleDisconnect(tab: SessionTab, transport: ElectronDebuggerTransport): void {
     if (this.closed || tab.transport !== transport) return
+    this.releaseTurnHold(tab)
     if (tab === this.anchor) { this.markDisconnected('debugger'); return }
     // Another tab's debugger went away: the session attaches it again when it next uses that tab.
     if (this.inFlight?.tab === tab) this.fenceInFlight('cancelled')
