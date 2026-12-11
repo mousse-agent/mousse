@@ -16,3 +16,13 @@ export interface BrowserTabRequests {
 
 export const BROWSER_TAB_REQUEST_METHODS = ['browser.tabRequests', 'browser.botPurged'] as const
 export type BrowserTabRequestMethod = (typeof BROWSER_TAB_REQUEST_METHODS)[number]
+
+/**
+ * The main process of each window says, every `BROWSER_WINDOW_PRESENCE_INTERVAL_MS`, that the window is alive
+ * (`{ profileId, present: true }`), shown or not: its in-app tabs exist, so bots use them (`windowPresent`). Only main
+ * calls it; it is not one of the window's own requests.
+ */
+export const BROWSER_WINDOW_PRESENCE_METHOD = 'browser.windowPresence'
+export const BROWSER_WINDOW_PRESENCE_INTERVAL_MS = 1_000
+/** How long after its last beat a window still counts as alive. */
+export const BROWSER_WINDOW_PRESENCE_TTL_MS = 5_000

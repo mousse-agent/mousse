@@ -50,6 +50,7 @@ import { refreshWindowChrome } from './windowsChrome'
 import { MAC_VIBRANCY, windowsBackgroundMaterial } from './windowMaterial'
 import { BrowserViewManager } from './browser/BrowserViewManager'
 import { AttachedBrowserHost } from './browser/AttachedBrowserHost'
+import { startBrowserWindowPresence } from './browser/windowPresence'
 import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browser/browserGuestPreload'
 import { drainBotPartitionPurges, markBotSession } from './browser/botPartitions'
 import {
@@ -489,6 +490,8 @@ function startGuiApp(): void {
 
     windows.register(mainWindow, 'main')
     const browserOwner = mainWindow
+    // Bots use this window's tabs for as long as it is alive, shown or not (`browser.windowPresence`).
+    startBrowserWindowPresence(browserOwner, () => guiMms)
     mainWindow.on('close', () => console.info('[window] Main window close event'))
     mainWindow.on('closed', () => {
       if (mainWindow !== browserOwner) return

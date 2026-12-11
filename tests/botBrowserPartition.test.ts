@@ -365,6 +365,27 @@ describe('the daemon\'s side of a bot\'s in-app tabs', () => {
     await s.dispose()
   })
 
+  it('knows a window is alive while its main process says so, shown or not, until it goes or its connection closes', async () => {
+    const s = service()
+    // The window is hidden (the renderer reports nothing on screen), but the main process says it is alive.
+    s.browser.tabRequestState({ visible: false })
+    s.browser.windowPresence('conn_1', true)
+    expect(s.browser.windowPresent()).toBe(true)
+    // Beats keep it alive well past the renderer's on-screen window.
+    for (let beat = 0; beat < 10; beat += 1) { s.clock.now += 1_000; s.browser.windowPresence('conn_1', true) }
+    expect(s.browser.windowPresent()).toBe(true)
+    // A window that stops beating (its main process hung or gone) stops counting.
+    s.clock.now += 5_000
+    expect(s.browser.windowPresent()).toBe(false)
+    s.browser.windowPresence('conn_1', true)
+    s.browser.windowPresence('conn_2', true)
+    s.browser.windowPresence('conn_1', false)
+    expect(s.browser.windowPresent()).toBe(true)
+    s.browser.revokeConnection('conn_2')
+    expect(s.browser.windowPresent()).toBe(false)
+    await s.dispose()
+  })
+
   it('asks the window for a tab in the bot\'s partition, and gives the run the bot tab that registers', async () => {
     const s = service()
     s.register('owner_tab', OTHER)
