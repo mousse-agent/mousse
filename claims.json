@@ -28,19 +28,6 @@
       "expiresAt": "2026-12-11T07:21:25.792Z"
     },
     {
-      "task": "fix-bot-browser-side-panel-tab",
-      "session": "animatrix-k-39f20e",
-      "machine": "animatrix-k",
-      "branch": "fix-bot-browser-side-panel-tab",
-      "paths": [
-        "src/renderer/components/bots/BotSidePanel.tsx",
-        "src/renderer/components/bots/BotBrowser.tsx",
-        "src/renderer/components/bots/BotChatView.tsx"
-      ],
-      "claimedAt": "2026-12-11T12:57:38.507Z",
-      "expiresAt": "2026-12-11T14:57:38.507Z"
-    },
-    {
       "task": "fix-bot-held-extension-tools",
       "session": "animatrix-k-d733b9",
       "machine": "animatrix-k",
