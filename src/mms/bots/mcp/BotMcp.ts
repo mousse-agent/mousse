@@ -97,7 +97,8 @@ export type BotMcpWhere =
 export interface BotMcpHost {
   /** Reads the servers again when the listing is cold or old, waiting at most `BOT_MCP_WARM_MS`. Never throws. */
   warm(): Promise<void>
-  refresh?(serverId: string, toolName?: string): Promise<boolean>
+  /** With `botId`, an extension server connected to that bot is found too (as `servers(botId)` lists it). */
+  refresh?(serverId: string, toolName?: string, botId?: string): Promise<boolean>
   /**
    * The owner's servers a bot may hold tools of. Extension servers (`ext:<id>:<server>`) are never among them, except
    * with `botId`: then those of extensions connected to that bot now are added (Mousse Extensions Rule 7).
@@ -108,7 +109,8 @@ export interface BotMcpHost {
   inputSchema?(tool: BotMcpTool): unknown
   /** Configuration evidence remains available when a server has no successful tool listing. */
   configurationDigest?(serverId: string): string | undefined
-  binding?(tool: BotMcpTool): { serverId: string; tool: string; configDigest: string; schemaDigest: string } | undefined
+  /** With `botId`, a tool of an extension server connected to that bot binds too. */
+  binding?(tool: BotMcpTool, botId?: string): { serverId: string; tool: string; configDigest: string; schemaDigest: string } | undefined
   call?: BotMcp['call']
   /**
    * The granted tools (`<server id>::<tool>`) of servers set up now; with `botId`, also every tool of the extension
@@ -118,7 +120,7 @@ export interface BotMcpHost {
   /** Who answers whether an extension is connected to a bot now (`BotStore.botExtensionConnected`). */
   setExtensionConnectionChecker?(checker: BotExtensionConnectionChecker | undefined): void
   /** Where a granted server id stands now; undefined while the servers were not read yet. */
-  where?(serverId: string): BotMcpWhere | undefined
+  where?(serverId: string, botId?: string): BotMcpWhere | undefined
   /** Called whenever the servers or their tools change (each server's answer included); returns the unsubscribe. */
   onChange?(listener: () => void): () => void
 }
@@ -301,8 +303,8 @@ export class BotMcp implements BotMcpHost {
   }
 
   /** Send needs fresh server evidence, even when the ordinary turn cache is warm. */
-  async refresh(serverId: string, toolName?: string): Promise<boolean> {
-    const before = this.where(serverId)
+  async refresh(serverId: string, toolName?: string, botId?: string): Promise<boolean> {
+    const before = this.where(serverId, botId)
     const offered = before?.state === 'on' ? before.server.tools.find(t => t.tool === toolName) : undefined
     const hint = offered?.readOnlyHint
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -311,7 +313,7 @@ export class BotMcp implements BotMcpHost {
         ? this.deps.catalog.refreshServer(installationOf(serverId)).then(() => true)
         : this.deps.catalog.ensure(undefined, BOT_MCP_WARM_MS, { signIn: false, fresh: true }).then(() => true)
       const done = await Promise.race([read, new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), BOT_MCP_WARM_MS) })])
-      const where = this.where(serverId)
+      const where = this.where(serverId, botId)
       if (where?.state !== 'on' || where.server.failing || where.server.starting) return false
       if (done) return true
       const refreshedAt = this.deps.catalog.serverRefreshedAt?.(installationOf(serverId))
@@ -387,19 +389,24 @@ export class BotMcp implements BotMcpHost {
     return (this.deps.catalog.servers(undefined).find(s => s.installationId === installationOf(serverId)) as { configDigest?: string } | undefined)?.configDigest
   }
 
-  binding(tool: BotMcpTool): { serverId: string; tool: string; configDigest: string; schemaDigest: string } | undefined {
+  /**
+   * What a held call binds to. An extension server's tool is offered only for a bot connected to it, so a held call of
+   * one binds only with that bot's id (`botId`); without it, it never binds.
+   */
+  binding(tool: BotMcpTool, botId?: string): { serverId: string; tool: string; configDigest: string; schemaDigest: string } | undefined {
     if (!this.deps.enabled()) return undefined
     const server = this.deps.catalog.servers(undefined).find(s => s.installationId === installationOf(tool.server))
     const current = server?.tools.find(t => t.toolName === tool.tool)
     const configDigest = (server as { configDigest?: string } | undefined)?.configDigest
-    if (!server || !current || !configDigest || !this.offered(new Set([`${tool.server}::${tool.tool}`])).length) return undefined
+    if (!server || !current || !configDigest || !this.offered(new Set([`${tool.server}::${tool.tool}`]), botId).some(t => t.server === tool.server && t.tool === tool.tool)) return undefined
     return { serverId: tool.server, tool: tool.tool, configDigest, schemaDigest: shortHash(canonicalJson(current.inputSchema ?? {}), 64) }
   }
 
-  where(serverId: string): BotMcpWhere | undefined {
+  /** With `botId`, an extension server connected to that bot is `on` too; without it, never. */
+  where(serverId: string, botId?: string): BotMcpWhere | undefined {
     if (!this.deps.enabled()) return { state: 'mcp_off' }
     if (!this.listed()) return undefined
-    const servers = this.servers()
+    const servers = this.servers(botId)
     const live = servers.find((server) => server.serverId === serverId || server.installationId === serverId)
     if (live) return { state: 'on', server: live }
     const installation = installationOf(serverId)
