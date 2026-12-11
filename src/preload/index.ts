@@ -26,9 +26,11 @@ import { UPDATE_IPC, type UpdateChannel, type UpdateState } from '../shared/upda
 import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdates'
 import { ipcResult } from '../shared/ipcFailure'
 import type {
+  ExtensionAccountsView,
   ExtensionCatalogListRequest,
   ExtensionCatalogListResponse,
   ExtensionConnectionsView,
+  ExtensionGoogleSignInStartRequest,
   ExtensionInstallRequest,
   ExtensionListResponse,
   ExtensionMediaRequest,
@@ -309,6 +311,19 @@ export interface ExtensionsApi {
   updateSettings(request: ExtensionSettingsUpdateRequest): Promise<ExtensionSettingsView>
   setSecret(request: { extensionId: string; slot: string; value: string }): Promise<void>
   deleteSecret(request: { extensionId: string; slot: string }): Promise<void>
+  /** An `accounts` setting: answers never carry a token, client secret or app password. */
+  accounts: {
+    list(request: { extensionId: string; key: string }): Promise<ExtensionAccountsView>
+    checkStatus(request: { extensionId: string; key: string }): Promise<ExtensionAccountsView>
+    /** Checks the key and returns Google's consent page address, for the window to open. */
+    startGoogleSignIn(request: ExtensionGoogleSignInStartRequest): Promise<{ attemptId: string; authUrl: string }>
+    /** Waits for the browser sign-in to come back (up to five minutes). */
+    finishGoogleSignIn(request: { extensionId: string; key: string; attemptId: string }): Promise<{ email: string; view: ExtensionAccountsView }>
+    cancelGoogleSignIn(request: { extensionId: string }): Promise<{ cancelled: boolean }>
+    addAppPassword(request: { extensionId: string; key: string; email: string; appPassword: string }): Promise<ExtensionAccountsView>
+    setDefault(request: { extensionId: string; key: string; email: string }): Promise<ExtensionAccountsView>
+    remove(request: { extensionId: string; key: string; email: string }): Promise<ExtensionAccountsView>
+  }
   /** Native picker for sideloading: a `.mousse-ext` file, or an unpacked folder (developer mode). Null when cancelled. */
   pickLocalPackage(request?: { folder?: boolean }): Promise<string | null>
   panel: {
@@ -409,6 +424,16 @@ const api = {
     updateSettings: request => invoke('extensions:update-settings', request),
     setSecret: request => invoke('extensions:set-secret', request),
     deleteSecret: request => invoke('extensions:delete-secret', request),
+    accounts: {
+      list: request => invoke('extensions:accounts-list', request),
+      checkStatus: request => invoke('extensions:accounts-check-status', request),
+      startGoogleSignIn: request => invoke('extensions:accounts-start-google-sign-in', request),
+      finishGoogleSignIn: request => invoke('extensions:accounts-finish-google-sign-in', request),
+      cancelGoogleSignIn: request => invoke('extensions:accounts-cancel-google-sign-in', request),
+      addAppPassword: request => invoke('extensions:accounts-add-app-password', request),
+      setDefault: request => invoke('extensions:accounts-set-default', request),
+      remove: request => invoke('extensions:accounts-remove', request)
+    },
     pickLocalPackage: request => invoke('extensions:pick-local-package', request),
     panel: {
       listSessions: request => invoke('extensions:panel-list-sessions', request),
