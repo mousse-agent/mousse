@@ -7,7 +7,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { BrowserAutomationError } from '../../src/mms/browser/automation/BrowserSessionManager'
-import { BOT_SESSION_GONE, HOLD_EXPIRED_NOTICE, BOT_HEADLESS_NOTE, BOT_SIGN_IN_NEEDS_APP, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
+import { BOT_SESSION_GONE, HOLD_EXPIRED_NOTICE, BOT_HEADLESS_NOTE, BOT_SIGN_IN_NEEDS_APP, BOT_TAB_NOT_READY, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
 import type { BrowserAutomationTool, BrowserToolContext, BrowserToolResult } from '../../src/shared/browser/automation'
 
 const PROFILE = '22222222-2222-4222-8222-222222222222'
@@ -235,23 +235,37 @@ describe('a bot run with no Mousse window open', () => {
     expect((await f.bots.view(BOT)).background).toBe(BOT_HEADLESS_NOTE)
   })
 
-  it('a window on screen that never opens the tab: the run goes on in the browser without a window', async () => {
-    const f = fixture({ window: true, tabs: [], windowOpens: 'never' })
-    const output = await f.run('act_1', 'run_1').open()
-    expect(f.opened).toEqual([{ target: { backend: 'managed-chromium' }, runId: 'run_1' }])
-    expect(output.observation?.warnings).toContain(BOT_HEADLESS_NOTE)
-  })
-
-  it('the tab goes away before its session opens: the run goes on in the browser without a window', async () => {
-    const f = fixture({ window: true, tabs: ['tab_gone'] })
+  // While the window is alive (shown or hidden), a run never quietly lands in the signed-out browser: it has an in-app tab,
+  // or a clear error. Only once the window is gone does it go on without one.
+  it.each([
+    ['never opens the tab', 'stays', 'error'],
+    ['never opens the tab', 'goes', 'headless'],
+    ['loses the tab before its session opens', 'stays', 'error'],
+    ['loses the tab before its session opens', 'goes', 'headless']
+  ] as const)('a window that %s and then %s: %s', async (failure, window, outcome) => {
+    const f = fixture(failure === 'never opens the tab' ? { window: true, tabs: [], windowOpens: 'never' } : { window: true, tabs: ['tab_gone'] })
     const dispatch = f.browser.dispatch as unknown as ReturnType<typeof vi.fn>
     const real = dispatch.getMockImplementation()!
-    dispatch.mockImplementation(async (context: BrowserToolContext, name: BrowserAutomationTool, args: unknown) => context.target?.backend === 'electron-attached'
-      ? { ok: false, error: { code: 'setup_required', message: 'The selected in-app browser is not connected' } }
-      : real(context, name, args))
-    const output = await f.run('act_1', 'run_1').open()
-    expect(f.opened).toEqual([{ target: { backend: 'managed-chromium' }, runId: 'run_1' }])
-    expect(output.observation?.warnings).toContain(BOT_HEADLESS_NOTE)
+    if (failure === 'loses the tab before its session opens') {
+      dispatch.mockImplementation(async (context: BrowserToolContext, name: BrowserAutomationTool, args: unknown) => {
+        if (context.target?.backend !== 'electron-attached') return real(context, name, args)
+        if (window === 'goes') f.setWindow(false)
+        return { ok: false, error: { code: 'setup_required', message: 'The selected in-app browser is not connected' } }
+      })
+    } else if (window === 'goes') {
+      const wait = f.browser.waitForBotTab as unknown as ReturnType<typeof vi.fn>
+      const waitReal = wait.getMockImplementation()!
+      wait.mockImplementation(async (...args: Parameters<typeof waitReal>) => { f.setWindow(false); return waitReal(...args) })
+    }
+    const opening = f.run('act_1', 'run_1').open()
+    if (outcome === 'error') {
+      await expect(opening).rejects.toMatchObject({ code: 'setup_required', message: BOT_TAB_NOT_READY })
+      expect(f.opened.filter((open) => open.target?.backend === 'managed-chromium')).toEqual([])
+    } else {
+      const output = await opening
+      expect(f.opened).toEqual([{ target: { backend: 'managed-chromium' }, runId: 'run_1' }])
+      expect(output.observation?.warnings).toContain(BOT_HEADLESS_NOTE)
+    }
   })
 
   it('refuses signing in for the bot, and says to open Mousse', async () => {

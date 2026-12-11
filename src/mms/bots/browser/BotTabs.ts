@@ -28,9 +28,10 @@ import { keepToolImages } from '../chat/toolImages'
  *   and its work) gets a tab of its own, so neither drives the other's. A tab the owner took back is left alone. When
  *   a run ends its sessions close and every tab stays open, for the owner to look at or close; a bot never closes a
  *   tab its owner opened.
- * - With no window (the app quit, closed to the tray, or a computer with no screen), a run falls back to a browser
- *   without a window on its home thread (`ThreadBrowsers`): a fresh one each time, signed out, kept nowhere. It is told
- *   so, and its owner's view says so; signing in for it waits for the desktop app.
+ * - With no window (the app quit, closed to the tray, or a computer with no screen), and only then, a run falls back to a
+ *   browser without a window on its home thread (`ThreadBrowsers`): a fresh one each time, signed out, kept nowhere. It
+ *   is told so, and its owner's view says so; signing in for it waits for the desktop app. While a window is alive,
+ *   shown or hidden, a run whose in-app tab does not get ready is told so (`BOT_TAB_NOT_READY`) instead.
  * - The owner's views (`bots.browser.*`, from this computer's app or from a phone or another computer) are the thread
  *   browsers' views of the bot's home thread (`ThreadBrowsers`): the in-app tab a view elsewhere watches and uses, or
  *   the browser without a window. The desktop app here shows the in-app tabs themselves, in its Browser panel.
@@ -43,6 +44,11 @@ export const BOT_HEADLESS_NOTE = 'Background browser: not signed in; sign-ins li
  * and `browser_open` with no url picks its tab up again (the one in front, `tabFor`).
  */
 export const BOT_SESSION_GONE = 'That browser session ended with your earlier turn: each turn starts with no browser session. Your tabs are still open: call browser_open with no url to pick your tab up again.'
+/**
+ * What a run hears when the window is alive (shown or hidden) yet its in-app tab did not get ready: it never goes on in
+ * the signed-out browser without a window then, which would quietly drop its owner's sign-ins.
+ */
+export const BOT_TAB_NOT_READY = 'The Mousse window is open, but its in-app tab for this bot did not get ready in time. Nothing was opened; try browser_open again.'
 /** The answer to signing in for a bot while no window is open. */
 export const BOT_SIGN_IN_NEEDS_APP = 'Open Mousse on this computer to sign in for this bot: its sign-ins live in the desktop app\'s browser.'
 
@@ -271,8 +277,10 @@ export class BotTabs implements BotBrowserHost {
         try {
           uiTabId = await this.tabFor(state, run, signal)
         } catch (error) {
-          // A window on screen that never opened the tab (it closed meanwhile): the run goes on without a window.
+          // The window never opened the tab: the run goes on without a window only once the window is gone (it closed
+          // meanwhile); while it is alive, the run is told, and nothing opens in the signed-out browser.
           if (!(error instanceof BrowserAutomationError && error.code === 'setup_required')) throw error
+          if (browser.windowPresent()) throw new BrowserAutomationError({ code: 'setup_required', message: BOT_TAB_NOT_READY })
           inApp = false
           break
         }
@@ -284,10 +292,11 @@ export class BotTabs implements BotBrowserHost {
           run.uiTabId = undefined
           continue
         }
-        // The tab went away before its session opened (the window closed): nothing was done in it; the run goes on
-        // without a window.
+        // The tab went away before its session opened: nothing was done in it. The run goes on without a window only
+        // once the window is gone; while it is alive, as above.
         if (!result.ok && result.error.code === 'setup_required') {
           run.uiTabId = undefined
+          if (browser.windowPresent()) throw new BrowserAutomationError({ code: 'setup_required', message: BOT_TAB_NOT_READY })
           inApp = false
           break
         }
