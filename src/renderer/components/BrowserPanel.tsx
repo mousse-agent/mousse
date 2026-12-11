@@ -41,7 +41,7 @@ import { BrowserLoadErrorPage } from './browser/BrowserLoadErrorPage'
 import { isPrivateBrowserTab } from '../lib/localTabs'
 import { isPageLoadRejection, isShownLoadFailure, type BrowserLoadFailure } from './browser/browserLoadError'
 import { browserTabPartition, tabLoopbackNode } from '../../shared/browser/remoteTabs'
-import { botBrowserTabs, type BotBrowserScope } from '../lib/botNativeBrowser'
+import { botBrowserTabs, botTabForRequest, type BotBrowserScope } from '../lib/botNativeBrowser'
 import type { WatchedBrowserFullScreen } from './browser/WatchedBrowserPane'
 
 const BLANK_URL = 'about:blank'
@@ -506,6 +506,8 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
   const provisionedRequests = useRef(new Set<string>())
   const agentTabByThread = useRef(new Map<string, { tabId: string; sessionId?: string }>())
   const [controlByTab, setControlByTab] = useState<Record<string, InAppBrowserState>>({})
+  /** Bots' tabs loaded again for a bot that asked for a tab: they stay loaded until its session holds them. */
+  const [wokenBotTabs, setWokenBotTabs] = useState<ReadonlySet<string>>(() => new Set())
   const [cursorByTab, setCursorByTab] = useState<Record<string, BrowserAgentCursor>>({})
   const [browserBusy, setBrowserBusy] = useState(false)
   const [notice, setNotice] = useState<BrowserNoticeState | null>(null)
@@ -544,6 +546,13 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       if (provisionedRequests.current.has(request.requestId)) continue
       provisionedRequests.current.add(request.requestId)
       const store = useAppStore.getState()
+      // A bot that already has a tab gets it back, loaded out of sight if need be (its page is gone after the window
+      // reloaded): it registers on dom-ready and wakes the bot's call, and no new tab piles up beside it.
+      const existing = request.bot ? botTabForRequest(store.browserTabs, request.threadId, store.browserActiveTabByThread[request.threadId]) : undefined
+      if (existing) {
+        setWokenBotTabs((previous) => previous.has(existing) ? previous : new Set([...previous, existing]))
+        continue
+      }
       // The tab belongs to the requesting thread. Hidden guests still load, so the
       // trusted host registers it on dom-ready and wakes the waiting tool call.
       agentOpenedTabs.current.add(store.addBrowserTab(request.threadId, request.bot ? { bot: true } : undefined))
@@ -765,12 +774,17 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
   const canGoForward = activeNav?.canGoForward ?? false
   const loading = activeNav?.isLoading ?? false
 
-  // A tab an agent works in (or a person took over from one) keeps its page, so the agent's session goes on.
+  // A tab an agent works in (or a person took over from one) keeps its page, so the agent's session goes on; so does a
+  // bot's tab loaded again for it, until its session holds it.
   const busyTabs = useMemo(() => {
-    const busy = new Set(mediaTabs)
+    const busy = new Set([...mediaTabs, ...wokenBotTabs])
     for (const [id, state] of Object.entries(controlByTab)) if (state.owner === 'agent' || state.owner === 'human') busy.add(id)
     return busy
-  }, [controlByTab, mediaTabs])
+  }, [controlByTab, mediaTabs, wokenBotTabs])
+  useEffect(() => {
+    const held = [...wokenBotTabs].filter((id) => controlByTab[id]?.owner === 'agent' || controlByTab[id]?.owner === 'human' || !tabs.some((tab) => tab.id === id))
+    if (held.length) setWokenBotTabs((previous) => new Set([...previous].filter((id) => !held.includes(id))))
+  }, [controlByTab, tabs, wokenBotTabs])
   const tabIds = useMemo(() => tabs.map((tab) => tab.id), [tabs])
   loadedTabs.current = nextLoadedBrowserTabs(loadedTabs.current, {
     tabIds, activeTabId: activeTab?.id, shown: active, openedThisSession: browserTabsOpenedThisSession, busy: busyTabs

@@ -151,6 +151,23 @@ describe('the docked Browser panel', () => {
     expect(after.get(bot)!.isConnected).toBe(true)
   })
 
+  it('a bot asking for a tab after the window reloaded gets its own tab back, loaded out of sight, and no new tab', async () => {
+    // A bot's tab restored from before the window reloaded: its page is not loaded, and its side panel is closed.
+    const bot = 'bot-tab-restored'
+    useAppStore.setState({ browserTabs: [{ id: bot, ownerThreadId: HOME, bot: true, url: 'https://mail.example.com/', title: 'Mail', zoomFactor: 1, deviceToolbarOpen: false, devicePreset: 'responsive' } as never] })
+    render(threadSlot())
+    await settle()
+    expect(webviews().has(bot)).toBe(false)
+    // The bot's run asks for a tab (`browser.tabRequests`), as its next browser call does once its session is gone.
+    const request = (window as unknown as { mousse: { platformRequest: { request: ReturnType<typeof vi.fn> } } }).mousse.platformRequest.request
+    request.mockImplementation(async () => ({ tabRequests: [{ requestId: 'req-bot', threadId: HOME, bot: true }] }))
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+      expect(webviews().get(bot)?.getAttribute('partition')).toBe(botBrowserPartition(profileId, HOME))
+    }, { timeout: 3_000 })
+    expect(useAppStore.getState().browserTabs.map((tab) => tab.id)).toEqual([bot])
+  })
+
   it('a full screen claim gives the toolbar its full screen button', async () => {
     seed()
     const toggle = vi.fn()

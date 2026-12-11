@@ -122,6 +122,7 @@ export function wrapElectronWebContents(contents: WebContents): GuestWebContents
         return ''
       }
     },
+    reload: () => contents.reload(),
     hostWebContents: () => {
       try {
         const host = contents.hostWebContents

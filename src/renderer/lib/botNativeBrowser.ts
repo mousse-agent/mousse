@@ -21,3 +21,13 @@ export function botHasNativeBrowser(bot: Pick<BotSummary, 'lives' | 'homeThreadI
 export function botBrowserTabs(tabs: readonly BrowserTabState[], homeThreadId: string): BrowserTabState[] {
   return tabs.filter((tab) => tab.bot && tab.ownerThreadId === homeThreadId)
 }
+
+/**
+ * The tab a bot's request for a tab is answered with: the one its home thread shows, else its newest. Its page is gone
+ * when the window reloaded (or the tab unloaded out of sight), so it loads again rather than a new tab opening each
+ * time. Undefined when the bot has no tab yet.
+ */
+export function botTabForRequest(tabs: readonly BrowserTabState[], homeThreadId: string, shownTabId: string | undefined): string | undefined {
+  const own = botBrowserTabs(tabs, homeThreadId)
+  return (own.find((tab) => tab.id === shownTabId) ?? own[own.length - 1])?.id
+}

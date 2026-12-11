@@ -44,6 +44,11 @@ export interface GuestWebContentsHandle {
   onUserNavigation?(listener: () => void): () => void
   /** Whether the window around the tab is on screen (not minimized, not hidden): Chromium paints the tab only then. */
   windowVisible?(): boolean
+  /**
+   * Reloads the page from the main process. Never through the debugger: for a page embedded in the window, the
+   * debugger's `Page.reload` reloads the window around it, and every tab with it.
+   */
+  reload?(): void
   /** Trusted embedder routing only; never focuses or shows an OS window. */
   acquireKeyboardFocus(signal: AbortSignal): Promise<GuestKeyboardFocusScope>
   /** Test/fixture inspection only. Production automation never uses this as a model API. */

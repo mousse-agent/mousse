@@ -1117,7 +1117,10 @@ export class AttachedPageSession {
         if (keyboardInput) await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, { sessionId: actionSessionId, signal: abort.signal })
         // The agent's own back, forward, reload or URL: the window must not take it for the person's navigation.
         if (navigates) endNavigation = tab.activity.beginOwnNavigation()
-        await dispatchAction(input, actionSessionId, request.action, target, abort.signal)
+        // A reload goes through the page itself: the debugger's reload would reload the whole window, and every tab in it.
+        const page = tab.guest.guest
+        if (request.action.type === 'reload' && page.reload) page.reload()
+        else await dispatchAction(input, actionSessionId, request.action, target, abort.signal)
       } finally {
         try {
           if (keyboardInput && cdp.connected) {
