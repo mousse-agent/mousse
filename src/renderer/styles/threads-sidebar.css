@@ -1869,40 +1869,24 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
 }
 
 .thread-bot-face {
-  position: relative;
+  /* The whole face, ears and all: no circle crop, no backdrop (the faces are drawn on a clear ground). */
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
   width: 14px;
   height: 14px;
-  overflow: hidden;
-  border-radius: 50%;
-  background: rgba(var(--surface-soft-rgb), 0.9);
   color: var(--text-secondary);
   opacity: 0.55;
 }
 
 .thread-bot-face + .thread-bot-face {
-  margin-left: -4px;
+  margin-left: 2px;
 }
 
-.thread-bot-face:has(+ .thread-bot-face) {
-  /* The next face's centre is 17px in (14 - 4 + 7); it keeps a 2px gap around its 7px radius. */
-  mask: radial-gradient(circle at 17px 50%, transparent 8.5px, #000 9px);
-}
-
+/* A working bot shows at full strength; one that took part earlier stays faded. No coloured ring. */
 .thread-bot-face[data-working] {
   opacity: 1;
-}
-
-.thread-bot-face[data-working]::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1.5px var(--success);
-  pointer-events: none;
 }
 
 .thread-bot-face > :first-child {
@@ -1910,6 +1894,8 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
 }
 
 .thread-bot-more {
+  border-radius: 50%;
+  background: rgba(var(--surface-soft-rgb), 0.9);
   font-size: 8px;
   font-weight: 600;
   letter-spacing: -0.02em;
