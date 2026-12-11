@@ -184,6 +184,11 @@ interface TabState {
 
 /** A full navigation reported by one signal is the same one the other reports within this time. */
 const NAVIGATION_DEDUPE_MS = 2_000
+/**
+ * A tab whose debugger left keeps failing to take it again (a hung renderer): after this many tries in a row the session
+ * ends, so each later call fails at once instead of waiting out the attach commands' timeouts again.
+ */
+const MAX_REATTACH_FAILURES = 3
 
 /** The actions that load a page in the tab. */
 const NAVIGATING_ACTIONS: ReadonlySet<string> = new Set(['navigate', 'reload', 'back', 'forward'])
@@ -208,6 +213,8 @@ interface SessionTab {
    * focus for the whole turn, so a hidden tab takes keys and draws live screenshots. Let go when the debugger leaves.
    */
   turnHold: (() => void) | null
+  /** Attaching the debugger again after it left failed this many times in a row (`MAX_REATTACH_FAILURES`). */
+  reattachFailures: number
 }
 
 /** Options a mutating call carries: the turn (for the conflict breaker) and its cancellation. */
@@ -1275,6 +1282,7 @@ export class AttachedPageSession {
       gone: new AbortController(),
       viewer: null,
       turnHold: null,
+      reattachFailures: 0,
       state: {
         publicId: 'tab_' + randomUUID(),
         url: sanitizeUrl(guest.guest.getURL()),
@@ -1386,6 +1394,8 @@ export class AttachedPageSession {
   /** Attaches the debugger to a tab the session uses, once. */
   private async attach(tab: SessionTab): Promise<void> {
     if (tab.transport?.connected) return
+    // The session used this tab before and its debugger left (`handleDisconnect`): this attaches it again.
+    const reattaching = tab.attached
     tab.stopNav?.()
     const transport = new ElectronDebuggerTransport(tab.guest.guest.debugger, {
       interceptCommand: this.interceptCommand,
@@ -1415,13 +1425,35 @@ export class AttachedPageSession {
       this.invalidateDocument(tab, 'guest')
     })
     const cdp = this.requireCdp(tab)
-    await Promise.all([
+    const enabling = Promise.all([
       cdp.send('Page.enable', {}, { sessionId: ATTACHED_CDP_SESSION }),
       cdp.send('DOM.enable', {}, { sessionId: ATTACHED_CDP_SESSION }),
       cdp.send('Runtime.enable', {}, { sessionId: ATTACHED_CDP_SESSION }),
       cdp.send('Accessibility.enable', {}, { sessionId: ATTACHED_CDP_SESSION }),
       cdp.send('Page.setLifecycleEventsEnabled', { enabled: true }, { sessionId: ATTACHED_CDP_SESSION })
     ])
+    if (!reattaching) {
+      await enabling
+    } else {
+      try {
+        await enabling
+        tab.reattachFailures = 0
+      } catch (error) {
+        // The next call tries again from a fresh attach; past the limit the session ends.
+        if (tab.transport === transport) {
+          tab.stopNav?.()
+          tab.stopNav = null
+          tab.transport = null
+          try { transport.releaseAttachment() } catch { /* already gone */ }
+        }
+        tab.reattachFailures += 1
+        if (tab.reattachFailures >= MAX_REATTACH_FAILURES) {
+          this.markDisconnected('debugger')
+          fail('worker_disconnected', 'Attached debugger could not attach to the tab again')
+        }
+        throw error
+      }
+    }
     if (tab.guest.botPartition !== undefined) await this.holdForTurn(tab, cdp)
   }
 
@@ -1683,8 +1715,13 @@ export class AttachedPageSession {
   private handleDisconnect(tab: SessionTab, transport: ElectronDebuggerTransport): void {
     if (this.closed || tab.transport !== transport) return
     this.releaseTurnHold(tab)
-    if (tab === this.anchor) { this.markDisconnected('debugger'); return }
-    // Another tab's debugger went away: the session attaches it again when it next uses that tab.
+    // The first tab itself is gone: the session ends (the registry dropping the tab says the same).
+    if (tab === this.anchor && tab.guest.guest.isDestroyed()) { this.markDisconnected('debugger'); return }
+    // Only the debugger went away and the tab is still there. The session detaches it itself when a command times out
+    // (`detachOnTimeout`, a page frozen past the timeout) and when a failed focus restore lets it go
+    // (`releaseAttachment`). The session attaches it again when it next uses that tab (ending after
+    // `MAX_REATTACH_FAILURES` failed tries in a row). What was read of it before may be stale, so its refs go; a step
+    // running in it stops.
     if (this.inFlight?.tab === tab) this.fenceInFlight('cancelled')
     this.dropViewer(tab)
     tab.stopNav?.()

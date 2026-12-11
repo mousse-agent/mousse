@@ -47,6 +47,8 @@ app.whenReady().then(async () => {
 
   const host = new BrowserWindow({ show: false, x: 100, y: 100, width: 1000, height: 700, webPreferences: { webviewTag: true, contextIsolation: true, sandbox: true } })
   const tabs: Array<{ url: string; activate: boolean; fromGuest: boolean }> = []
+  // Whether the page has a registered tab to open beside (`openTab` true); false makes the address load in place.
+  let tabsOpen = true
   const windows: BrowserWindow[] = []
   const guestReady = new Promise<WebContents>((done) => {
     host.webContents.on('will-attach-webview', (_event, webPreferences) => {
@@ -56,7 +58,11 @@ app.whenReady().then(async () => {
     host.webContents.on('did-attach-webview', (_event, guest) => {
       routeWindowOpens(guest, {
         parent: () => host,
-        openTab: (opener, url, activate) => { tabs.push({ url, activate, fromGuest: opener === guest }); return true },
+        openTab: (opener, url, activate) => {
+          if (!tabsOpen) return false
+          tabs.push({ url, activate, fromGuest: opener === guest })
+          return true
+        },
         popupCreated: (popup) => { windows.push(popup) }
       })
       done(guest)
@@ -89,10 +95,19 @@ app.whenReady().then(async () => {
   // Nothing loaded in the page itself, and no other window opened.
   await new Promise((done) => setTimeout(done, 200))
 
+  const guestUrl = guest.getURL()
+  const openWindows = BrowserWindow.getAllWindows().filter((window) => window !== host).length
+
+  // The third way: a page with no tab to open beside loads the address in its own tab, and opens nothing else.
+  tabsOpen = false
+  await click('plain')
+  const sameTabUrl = await until(() => guest.getURL(), (url) => url.endsWith('/plain'))
+  await loaded(guest)
+
   writeFileSync(join(directory, 'evidence.json'), JSON.stringify({
     origin, tabs, popup: popupEvidence, received, openerSeesClosed,
-    windowsCreated: windows.length, guestUrl: guest.getURL(),
-    openWindows: BrowserWindow.getAllWindows().filter((window) => window !== host).length
+    windowsCreated: windows.length, guestUrl, openWindows,
+    sameTab: { url: sameTabUrl, tabsAfter: tabs.length, windowsAfter: windows.length }
   }))
   host.destroy()
   server.close()

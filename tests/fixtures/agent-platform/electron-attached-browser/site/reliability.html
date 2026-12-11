@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Reliability fixture</title>
+  <style>
+    body { margin: 0; font: 16px system-ui, sans-serif; background: #ffffff; }
+    /* Solid blocks of known colours: a picture of the page that is blank, black or stale shows none of them. */
+    #red { position: absolute; left: 0; top: 0; width: 640px; height: 200px; background: rgb(220, 20, 20); }
+    #blue { position: absolute; left: 640px; top: 0; width: 640px; height: 200px; background: rgb(20, 40, 220); }
+    form { position: absolute; left: 24px; top: 240px; display: grid; gap: 12px; width: 600px; }
+    textarea { height: 120px; }
+  </style>
+</head>
+<body>
+  <div id="red"></div>
+  <div id="blue"></div>
+  <form onsubmit="return false">
+    <label>Title <input id="title" type="text" aria-label="Title"></label>
+    <label>Notes <textarea id="notes" aria-label="Notes"></textarea></label>
+    <button id="save" type="button">Save</button>
+    <output id="saved">idle</output>
+  </form>
+  <script>
+    document.getElementById('save').addEventListener('click', () => {
+      document.getElementById('saved').textContent = 'saved:' + document.getElementById('title').value
+    })
+  </script>
+</body>
+</html>

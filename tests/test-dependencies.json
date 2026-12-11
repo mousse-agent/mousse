@@ -124,6 +124,11 @@
       "run": ["tests/browser-window-open-electron.test.ts"]
     },
     {
+      "name": "the reliability fixture and the browser preload are bundled at run time, so the import graph cannot see them",
+      "when": ["tests/fixtures/agent-platform/electron-attached-browser/electron-reliability-main.ts", "tests/fixtures/agent-platform/electron-attached-browser/site/reliability.html", "tests/fixtures/agent-platform/electron-attached-browser/host.html", "src/main/browser/automation/**", "src/main/browser/browserGuestPreload.ts", "src/main/browser/requestHeaders.ts", "src/preload/browserGuest.ts"],
+      "run": ["tests/browserReliability-electron.test.ts"]
+    },
+    {
       "name": "protocol test vectors are read from disk",
       "when": ["test-vectors/**"],
       "run": ["tests/net/plus/enrollment-seal.test.ts", "tests/net/identity/privateStreamKeys.test.ts", "tests/net/protocol/codec.test.ts", "tests/net/spaces/private/service.test.ts", "tests/net/spaces/host/invites.test.ts", "tests/net/spaces/host/meta.test.ts"]
