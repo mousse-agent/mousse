@@ -9,6 +9,7 @@ import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/person
 import { plainCards } from '../../../shared/bots/personal/cards'
 import { MAX_BOT_CHAT_TEXT, MAX_REMOTE_BOT_CHAT_BYTES } from '../../../shared/bots/personal/methods'
 import { useAppStore } from '../../stores/appStore'
+import { botBrowserTabs } from '../../lib/botNativeBrowser'
 import { botFaceState, botsClient, useBotsStore } from '../../stores/botsStore'
 import { errorText } from '../../services/personalBotsClient'
 import { BotChatGrantButton, BotChatGrantNotice, useChatGrant } from './BotChatGrant'
@@ -1325,8 +1326,16 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // The docked preview and side panel share the bot's browser.
   // A bot of another computer's too: watched from here at Use, taken over at Full (`botSetupBlock`).
   const browser = useBotBrowser(bot.id)
-  // The side panel docked beside the chat pane: the browser, the bot's files, Agent settings (BotSidePanel.tsx).
-  const side = useBotSidePanel(bot.id)
+  // The preview shows while the bot's browser is open, as a thread's does: work that opens a page for the owner and
+  // ends leaves the browser open for them, and the preview with it, until it closes or they dismiss it.
+  const browserShown = Boolean(browser?.open) && !unreachable
+  // Its pages: the in-app tabs of a bot of this computer, else the pages its browser lists.
+  const homeThreadId = bot.homeThreadId
+  const nativePages = useAppStore((s) => (homeThreadId ? botBrowserTabs(s.browserTabs, homeThreadId).map((tab) => tab.id).join('\n') : ''))
+  const browserPages = useMemo(() => [...(nativePages ? nativePages.split('\n') : []), ...(browser?.tabs ?? []).map((page) => page.id)], [nativePages, browser?.tabs])
+  // The side panel docked beside the chat pane: the browser, the bot's files, Agent settings (BotSidePanel.tsx). The
+  // bot's browser in use is one of its tabs.
+  const side = useBotSidePanel(bot.id, browserShown, browserPages)
   // A bot of another computer has no files folder here.
   const filesFolder = useMemo(() => (remote ? null : botFilesFolder(messages, bot.id)), [messages, bot.id, remote])
   // A file a chip opened, in the side panel's Files view, and how many times one was opened: opened again, it is read
@@ -1349,9 +1358,6 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     setFileOpened((count) => count + 1)
     showSide('files')
   }, fileFailed), [fileFailed, showSide])
-  // The preview shows while the bot's browser is open, as a thread's does: work that opens a page for the owner and
-  // ends leaves the browser open for them, and the preview with it, until it closes or they dismiss it.
-  const browserShown = Boolean(browser?.open) && !unreachable
   const composerArea = useRef<HTMLDivElement>(null)
   // A bot of another computer: whether this chat is allowed for bots here ("Allow for this chat"), as this computer says.
   const chatGrant = useChatGrant(bot.id, remote, !unreachable)
