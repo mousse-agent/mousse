@@ -67,9 +67,12 @@ function useDrawnPreview(kind: 'pdf' | 'video', path: string, stamp: Stamp, want
   return drawn?.key === key ? drawn.value : keptPreview(kind, path, ready)
 }
 
-/** A streaming address of the file (`mousse-media://`) while `path` is set: undefined while it opens, null when it can't. */
-function useMediaStream(path: string | null): string | null | undefined {
-  const [opened, setOpened] = useState<{ path: string; url: string | null }>()
+/**
+ * A streaming address of the file (`mousse-media://`) while `path` is set: undefined while it opens, null when it can't.
+ * A new `attempt` opens it again (Play pressed after it could not).
+ */
+function useMediaStream(path: string | null, attempt = 0): string | null | undefined {
+  const [opened, setOpened] = useState<{ path: string; attempt: number; url: string | null }>()
   useEffect(() => {
     if (!path) return
     const fs = window.mousse.fs
@@ -79,22 +82,26 @@ function useMediaStream(path: string | null): string | null | undefined {
     fs.openMediaUrl(at.path, undefined, null, at.root).then((media) => {
       if (!live) { void fs.releaseMediaUrl(media.url).catch(() => undefined); return }
       url = media.url
-      setOpened({ path, url: media.url })
-    }, () => { if (live) setOpened({ path, url: null }) })
+      setOpened({ path, attempt, url: media.url })
+    }, () => { if (live) setOpened({ path, attempt, url: null }) })
     return () => {
       live = false
       if (url) void fs.releaseMediaUrl(url).catch(() => undefined)
     }
-  }, [path])
-  return path && opened?.path === path ? opened.url : undefined
+  }, [path, attempt])
+  return path && opened?.path === path && opened.attempt === attempt ? opened.url : undefined
 }
 
 /** The name and size line under a preview, or in a chip. */
 const sizeOf = (stamp: Stamp) => (typeof stamp === 'object' ? formatBytes(stamp.size) : undefined)
 
-/** Opens a file in the chat's Files pane. */
-function useOpen(path: string): (() => void) | undefined {
+/**
+ * Opens a file in the chat's Files pane; `onOpen`, when given, instead (a file of a bot of another computer, read
+ * again for its message first).
+ */
+function useOpen(path: string, onOpen?: () => void): (() => void) | undefined {
   const host = useBotFiles()
+  if (onOpen) return onOpen
   return host && path ? () => host.open(path) : undefined
 }
 
@@ -124,11 +131,11 @@ function FileChip({ file, kind, stamp, onOpen, extra, video }: { file: BotShownF
 }
 
 /** A file of this computer with a chip, read for its size once near. */
-function LocalChip({ file }: { file: BotShownFile }) {
+function LocalChip({ file, onOpen }: { file: BotShownFile; onOpen?: () => void }) {
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
   const stamp = useFileStamp(file.path, near)
-  const open = useOpen(file.path)
+  const open = useOpen(file.path, onOpen)
   return <span ref={setBox} className="bot-file-chip-slot"><FileChip file={file} kind="other" stamp={stamp} {...(open ? { onOpen: open } : {})} /></span>
 }
 
@@ -147,7 +154,7 @@ function videoBox(preview: DrawnPreview | 'failed' | undefined): CSSProperties {
  * A video in place: its first frame and a Play button until played, then the player's own controls (play and pause,
  * seek, volume, full screen). Nothing plays on its own; the stream is opened at Play and let go when the message leaves.
  */
-function VideoInline({ file }: { file: BotShownFile }) {
+function VideoInline({ file, onOpen }: { file: BotShownFile; onOpen?: () => void }) {
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
   const stamp = useFileStamp(file.path, near)
@@ -155,7 +162,7 @@ function VideoInline({ file }: { file: BotShownFile }) {
   const [playing, setPlaying] = useState(false)
   const [failed, setFailed] = useState(false)
   const player = useRef<HTMLVideoElement>(null)
-  const open = useOpen(file.path)
+  const open = useOpen(file.path, onOpen)
   const large = typeof stamp === 'object' && stamp.size > LARGE_PREVIEW_BYTES
   const preview = useDrawnPreview('video', file.path, stamp, near && (!large || asked))
   const url = useMediaStream(playing ? file.path : null)
@@ -180,20 +187,21 @@ function VideoInline({ file }: { file: BotShownFile }) {
 }
 
 /** A sound in place: Play, its name and size, then the player's own controls once played. */
-function AudioInline({ file }: { file: BotShownFile }) {
+function AudioInline({ file, onOpen }: { file: BotShownFile; onOpen?: () => void }) {
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
   const stamp = useFileStamp(file.path, near)
   const [playing, setPlaying] = useState(false)
   const [failed, setFailed] = useState(false)
-  const open = useOpen(file.path)
-  const url = useMediaStream(playing ? file.path : null)
+  const [attempt, setAttempt] = useState(0)
+  const open = useOpen(file.path, onOpen)
+  const url = useMediaStream(playing ? file.path : null, attempt)
   const target: BotFileMenuTarget = { kind: 'audio', name: file.name, path: file.path, ...(open ? { onOpen: open } : {}) }
   const size = sizeOf(stamp)
   return <Framed target={target} fileKey={botFileKey(file)} className="bot-file-audio" boxRef={setBox}>
     {playing && url && !failed
       ? <audio src={url} controls autoPlay preload="metadata" aria-label={file.name} onError={() => setFailed(true)} />
-      : <button type="button" className="bot-file-audio-play" aria-label={`Play ${file.name}`} aria-busy={(playing && url === undefined) || undefined} onClick={() => { setFailed(false); setPlaying(true) }}><Play size={14} aria-hidden /></button>}
+      : <button type="button" className="bot-file-audio-play" aria-label={`Play ${file.name}`} aria-busy={(playing && url === undefined) || undefined} onClick={() => { setFailed(false); if (playing) setAttempt((n) => n + 1); setPlaying(true) }}><Play size={14} aria-hidden /></button>}
     <span className="bot-file-audio-text">
       <span className="bot-file-audio-name" title={file.path}>{file.name}</span>
       {(failed || url === null) && playing ? <span className="bot-file-audio-size">This sound can't be played here.</span> : size && <span className="bot-file-audio-size">{size}</span>}
@@ -202,12 +210,12 @@ function AudioInline({ file }: { file: BotShownFile }) {
 }
 
 /** A PDF as a card: its first page (drawn once, kept) and page count; a click opens it in the Files pane. */
-function PdfCard({ file }: { file: BotShownFile }) {
+function PdfCard({ file, onOpen }: { file: BotShownFile; onOpen?: () => void }) {
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
   const stamp = useFileStamp(file.path, near)
   const [asked, setAsked] = useState(false)
-  const open = useOpen(file.path)
+  const open = useOpen(file.path, onOpen)
   const bytes = typeof stamp === 'object' ? stamp.size : 0
   const readable = bytes <= PDF_READ_MAX_BYTES
   const waits = bytes > PDF_AUTO_BYTES && readable && !asked
@@ -249,32 +257,34 @@ function RemotePreview({ file, kind, messageId }: { file: BotShownFile; kind: Bo
     if (!botId || !file.remote) return Promise.reject(new Error('Nothing to read.'))
     return remoteFileToOpen(botId, file.remote, readRemoteFile, messageId, (path) => window.mousse.localFiles.open(path))
   }
-  if (copy) return <ShownFile file={{ ...file, path: copy }} kind={kind} />
+  // Open reads it again for this message first: the copy here may be of the file as an earlier message had it.
+  const openHere = host ? () => { void read().then((path) => host.open(path), (error: unknown) => host.failed?.(reason(error))) } : undefined
+  if (copy) return <ShownFile file={{ ...file, path: copy }} kind={kind} {...(openHere ? { onOpen: openHere } : {})} />
   const load = () => {
     setBusy(true)
     void read().then((path) => setCopy(path), (error: unknown) => host?.failed?.(reason(error))).finally(() => setBusy(false))
   }
-  const openHere = host ? () => { void read().then((path) => host.open(path), (error: unknown) => host.failed?.(reason(error))) } : undefined
   return <FileChip file={file} kind={kind} {...(openHere ? { onOpen: openHere } : {})} extra={<LoadPreview name={file.name} onLoad={load} busy={busy} />} />
 }
 
 /** A file of this computer as its kind shows it. */
-function ShownFile({ file, kind }: { file: BotShownFile; kind: BotFileKind }) {
-  if (kind === 'video') return <VideoInline file={file} />
-  if (kind === 'audio') return <AudioInline file={file} />
-  if (kind === 'pdf') return <PdfCard file={file} />
-  return <LocalChip file={file} />
+function ShownFile({ file, kind, onOpen }: { file: BotShownFile; kind: BotFileKind; onOpen?: () => void }) {
+  const opens = onOpen ? { onOpen } : {}
+  if (kind === 'video') return <VideoInline file={file} {...opens} />
+  if (kind === 'audio') return <AudioInline file={file} {...opens} />
+  if (kind === 'pdf') return <PdfCard file={file} {...opens} />
+  return <LocalChip file={file} {...opens} />
 }
 
 /**
  * "Same file as above": a small link that takes the reader to the message that already shows this file. A file of this
  * computer written after that message was sent is not the file it showed: it shows in full here instead.
  */
-function SameFileLink({ file, kind, first, same }: { file: BotShownFile; kind: BotFileKind; first: FirstPreview; same: BotSameFiles }) {
+function SameFileLink({ file, kind, first, same, messageId }: { file: BotShownFile; kind: BotFileKind; first: FirstPreview; same: BotSameFiles; messageId?: string }) {
   const key = botFileKey(file)
   const firstId = first.id
   const stamp = useFileStamp(file.path, true)
-  if (file.path && typeof stamp === 'object' && changedSince(first, stamp.mtimeMs)) return <ShownFile file={file} kind={kind} />
+  if (file.path && typeof stamp === 'object' && changedSince(first, stamp.mtimeMs)) return file.remote ? <RemotePreview file={file} kind={kind} messageId={messageId} /> : <ShownFile file={file} kind={kind} />
   return <button type="button" className="bot-file-same" title={file.name} aria-label={`Same file as above: ${file.name}`} onClick={() => same.show(firstId, key)}>
     <ArrowUp size={12} aria-hidden /><span>Same file as above</span><span className="bot-file-same-name">{file.name}</span>
   </button>
@@ -300,8 +310,9 @@ export function BotFilePreviews({ files, messageId }: { files: readonly BotShown
     if (seen.has(key)) return null
     seen.add(key)
     const first = kind !== 'other' && messageId ? same?.first.get(key) : undefined
-    if (first && first.id !== messageId && same) return <SameFileLink key={key} file={file} kind={kind} first={first} same={same} />
-    if (!file.path && file.remote) {
+    if (first && first.id !== messageId && same) return <SameFileLink key={key} file={file} kind={kind} first={first} same={same} messageId={messageId} />
+    // A file of a bot of another computer opens through its message, even once a copy is here.
+    if (file.remote) {
       return kind === 'other'
         ? <RemoteOtherChip key={key} file={file} messageId={messageId} />
         : <RemotePreview key={key} file={file} kind={kind} messageId={messageId} />

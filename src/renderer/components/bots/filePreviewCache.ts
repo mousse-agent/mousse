@@ -75,7 +75,8 @@ export function filePreview(kind: 'pdf' | 'video', path: string, stamp: FileStam
   const work = (async () => {
     const files = window.mousse.localFiles
     if (folder && files.readPreview) {
-      const stored = await files.readPreview(folder, path).catch(() => null)
+      const expected = { size: stamp.size, mtimeMs: stamp.mtimeMs }
+      const stored = await files.readPreview(folder, path, expected).catch(() => null)
       if (stored) return keep(key, asUrl(stored))
     }
     const done = await turn()
@@ -86,7 +87,8 @@ export function filePreview(kind: 'pdf' | 'video', path: string, stamp: FileStam
     } finally {
       done()
     }
-    if (folder && files.writePreview) void files.writePreview(folder, path, drawn).catch(() => undefined)
+    // Kept for the file as it was when its size and write time were read: one changed since is not kept under them.
+    if (folder && files.writePreview) void files.writePreview(folder, path, drawn, { size: stamp.size, mtimeMs: stamp.mtimeMs }).catch(() => undefined)
     return keep(key, asUrl(drawn))
   })()
   pending.set(key, work)
@@ -111,9 +113,13 @@ export async function drawPdfPreview(path: string): Promise<LocalFilePreview> {
   const data = asset.data instanceof Uint8Array ? asset.data : Uint8Array.from(asset.data)
   const pdfjs = await import('pdfjs-dist')
   if (!pdfjs.GlobalWorkerOptions.workerSrc) pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString()
-  const task = pdfjs.getDocument({ data: data.slice(), useSystemFonts: true })
-  const pdf = await task.promise
+  // The packaged character maps, as the Files pane's viewer reads them: without them some fonts (Japanese, Chinese)
+  // draw as the wrong letters, and that page would be kept.
+  const cMapUrl = window.location?.href ? new URL('./pdfjs/cmaps/', window.location.href).href : undefined
+  const task = pdfjs.getDocument({ data: data.slice(), useSystemFonts: true, ...(cMapUrl ? { cMapUrl, cMapPacked: true } : {}) })
   try {
+    // A PDF that can't be opened (damaged, or locked by a password) still lets its worker go below.
+    const pdf = await task.promise
     const page = await pdf.getPage(1)
     const plain = page.getViewport({ scale: 1 })
     const viewport = page.getViewport({ scale: drawnWidth() / plain.width })
@@ -127,7 +133,7 @@ export async function drawPdfPreview(path: string): Promise<LocalFilePreview> {
     await page.render({ canvasContext: context, viewport, canvas } as Parameters<typeof page.render>[0]).promise
     return { pages: pdf.numPages, width: canvas.width, height: canvas.height, mimeType: 'image/jpeg', data: await jpegOf(canvas) }
   } finally {
-    void task.destroy()
+    await task.destroy().catch(() => undefined)
   }
 }
 

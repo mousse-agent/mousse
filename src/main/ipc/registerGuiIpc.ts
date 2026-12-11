@@ -4474,8 +4474,8 @@ export function registerGuiIpc(
   registerHandler('localFiles:saveCopy', async (event, path: unknown) =>
     saveFileCopy(path, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads')))
   registerHandler('localFiles:stamp', async (_e, path: unknown) => localFileStamp(path))
-  registerHandler('localFiles:readPreview', async (_e, folder: unknown, path: unknown) => readFilePreview(folder, path))
-  registerHandler('localFiles:writePreview', async (_e, folder: unknown, path: unknown, preview: unknown) => { await writeFilePreview(folder, path, preview) })
+  registerHandler('localFiles:readPreview', async (_e, folder: unknown, path: unknown, expected: unknown) => readFilePreview(folder, path, expected))
+  registerHandler('localFiles:writePreview', async (_e, folder: unknown, path: unknown, preview: unknown, expected: unknown) => { await writeFilePreview(folder, path, preview, expected) })
   registerHandler('localFiles:savePicture', async (event, bytes: unknown, name: unknown) =>
     savePictureBytes(bytes, name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads')))
   // A file dragged out of the window into Finder, Explorer or another app (fileDrag.ts): the window names it, this

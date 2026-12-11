@@ -4,9 +4,10 @@
  * path; a copy takes a file only.
  * Real files on disk; Electron's shell and dialog are stand-ins.
  */
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const electron = vi.hoisted(() => ({
@@ -147,6 +148,54 @@ describe('file previews', () => {
     // Same size, newer write time: still another file.
     utimesSync(pdf, new Date(), new Date(Date.now() + 60_000))
     expect(await readFilePreview(bot, pdf)).toBeNull()
+  })
+
+  // The bot may write in its own folder, so it can plant a link where a preview is kept.
+  const keyOf = (file: string) => createHash('sha256').update(`${resolve(file)}\n${statSync(file).size}\n${statSync(file).mtimeMs}`).digest('hex').slice(0, 40)
+
+  // Making a link on Windows needs rights a test run lacks.
+  it.skipIf(process.platform === 'win32')('writes over a link left at a preview\'s place, never through it', async () => {
+    const outside = join(folder, 'settings.json')
+    writeFileSync(outside, '{"keep":true}')
+    mkdirSync(join(bot, '.mousse-previews'))
+    const kept = join(bot, '.mousse-previews', `${keyOf(pdf)}.json`)
+    symlinkSync(outside, kept)
+    await writeFilePreview(bot, pdf, preview)
+    expect(readFileSync(outside, 'utf8')).toBe('{"keep":true}')
+    expect(lstatSync(kept).isSymbolicLink()).toBe(false)
+    expect((await readFilePreview(bot, pdf))?.pages).toBe(3)
+    expect(readdirSync(join(bot, '.mousse-previews'))).toEqual([`${keyOf(pdf)}.json`])
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps nothing when the previews folder is a link, and reads no preview through a link', async () => {
+    const elsewhere = join(folder, 'elsewhere')
+    mkdirSync(elsewhere)
+    symlinkSync(elsewhere, join(bot, '.mousse-previews'))
+    await expect(writeFilePreview(bot, pdf, preview)).rejects.toThrow()
+    expect(readdirSync(elsewhere)).toEqual([])
+    rmSync(join(bot, '.mousse-previews'))
+    mkdirSync(join(bot, '.mousse-previews'))
+    const real = join(folder, 'preview.json')
+    writeFileSync(real, JSON.stringify({ width: 1, height: 1, mimeType: 'image/jpeg', data: Buffer.from(JPEG).toString('base64') }))
+    symlinkSync(real, join(bot, '.mousse-previews', `${keyOf(pdf)}.json`))
+    expect(await readFilePreview(bot, pdf)).toBeNull()
+  })
+
+  it('reads no kept preview larger than one it would keep', async () => {
+    mkdirSync(join(bot, '.mousse-previews'))
+    writeFileSync(join(bot, '.mousse-previews', `${keyOf(pdf)}.json`), JSON.stringify({ width: 1, height: 1, mimeType: 'image/jpeg', data: 'A'.repeat(4 * 1024 * 1024) }))
+    expect(await readFilePreview(bot, pdf)).toBeNull()
+  })
+
+  it('keeps nothing drawn from the file as it was before it changed', async () => {
+    const before = { size: statSync(pdf).size, mtimeMs: statSync(pdf).mtimeMs }
+    writeFileSync(pdf, '%PDF-1.7 rewritten while it was drawn')
+    await writeFilePreview(bot, pdf, preview, before)
+    expect(existsSync(join(bot, '.mousse-previews'))).toBe(false)
+    const now = { size: statSync(pdf).size, mtimeMs: statSync(pdf).mtimeMs }
+    await writeFilePreview(bot, pdf, preview, now)
+    expect(await readFilePreview(bot, pdf, before)).toBeNull()
+    expect((await readFilePreview(bot, pdf, now))?.pages).toBe(3)
   })
 
   it.each([

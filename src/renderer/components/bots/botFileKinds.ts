@@ -52,7 +52,8 @@ export function previewFiles(fromWords: readonly BotShownFile[], attachments: No
   const seen = new Map<string, BotShownFile>()
   const files: BotShownFile[] = []
   for (const file of [...fromWords, ...(attachments ?? [])]) {
-    if (isImageFile(file.path || file.name)) continue
+    // By its path, or its place on a bot's computer, before its name: the words may name a video `chart.png`.
+    if (isImageFile(file.path || file.remote || file.name)) continue
     if (!file.path && !file.remote) { files.push({ name: file.name, path: '' }); continue }
     const key = botFileKey(file)
     const known = seen.get(key)

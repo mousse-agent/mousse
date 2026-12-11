@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AT, fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
 import { botFileKey, botFileKind, changedSince, firstPreviews, previewFiles } from '../../src/renderer/components/bots/botFileKinds'
 import { DRAWING_AT_ONCE, filePreview, previewsDrawn, resetFilePreviews } from '../../src/renderer/components/bots/filePreviewCache'
+import { isImageAttachment } from '../../src/renderer/components/bots/imageSources'
 import type { LocalFilePreview } from '../../src/shared/filePreview'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -129,6 +130,14 @@ describe('what a file shows as', () => {
 })
 
 describe('a message\'s files, each once', () => {
+  it('tells a file of a bot of another computer by its place there, not the name its words give it', () => {
+    // `![chart.png](/…/bots/files/bot-1/clip.mp4)` from another computer: a video, not a picture to drop.
+    const files = previewFiles([{ name: 'chart.png', path: '', remote: 'clip.mp4' }], [{ name: 'shot.png', path: '', remote: 'sent/clip.mp4' }])
+    expect(files).toEqual([{ name: 'chart.png', path: '', remote: 'clip.mp4' }, { name: 'shot.png', path: '', remote: 'sent/clip.mp4' }])
+    expect(isImageAttachment({ name: 'shot.png', path: '', remote: 'sent/clip.mp4' })).toBe(false)
+    expect(isImageAttachment({ name: 'clip', path: '', remote: 'sent/map.png' })).toBe(true)
+  })
+
   it('shows a file its words show and also attach once, where the words put it, and pictures not at all', () => {
     const files = previewFiles([{ name: 'The clip', path: at('clip.mp4') }], [
       { name: 'clip.mp4', path: at('clip.mp4') },
@@ -179,7 +188,9 @@ describe('drawn previews', () => {
     finish.get('c')!()
     expect(await one).toBe(await again)
     await Promise.all([two, three])
-    expect(localFiles.writePreview).toHaveBeenCalledWith(FOLDER, at('a.pdf'), kept)
+    // Kept under the size and write time it was drawn from: the main process keeps nothing if the file changed since.
+    expect(localFiles.writePreview).toHaveBeenCalledWith(FOLDER, at('a.pdf'), kept, stampOf)
+    expect(readPreview).toHaveBeenCalledWith(FOLDER, at('a.pdf'), stampOf)
     // Kept for the window: drawn again only for a changed file.
     await filePreview('pdf', at('a.pdf'), stampOf, FOLDER, draw('never'))
     expect(previewsDrawn()).toBe(3)
@@ -233,6 +244,19 @@ describe('in the chat', () => {
     expect(article('o1').querySelector('.bot-file-pill')).toBeNull()
   })
 
+  it('a sound that could not be opened opens again when Play is pressed again', async () => {
+    openMediaUrl.mockRejectedValueOnce(new Error('Too many open files.'))
+    fake.chats.trip = [message(1, { id: 'b1', attachments: [{ name: 'memo.mp3', path: at('memo.mp3') }] })]
+    await open()
+    const reply = article('b1')
+    await click(button('Play memo.mp3', reply))
+    expect(reply.textContent).toContain("This sound can't be played here.")
+    expect(reply.querySelector('audio')).toBeNull()
+    await click(button('Play memo.mp3', reply))
+    expect(openMediaUrl).toHaveBeenCalledTimes(2)
+    expect(reply.querySelector<HTMLAudioElement>('.bot-file-audio audio')?.getAttribute('src')).toBe('mousse-media://stream/memo.mp3')
+  })
+
   it('a large video shows its chip and Load preview, and reads nothing for a frame until asked', async () => {
     sizes[at('long.mp4')] = 900 * MB
     fake.chats.trip = [message(1, { id: 'b1', attachments: [{ name: 'long.mp4', path: at('long.mp4') }] })]
@@ -241,7 +265,7 @@ describe('in the chat', () => {
     expect(button('Open long.mp4', reply)?.textContent).toContain('900.0 MB')
     expect(readPreview).not.toHaveBeenCalled()
     await click(button('Load preview of long.mp4', reply))
-    expect(readPreview).toHaveBeenCalledWith(FOLDER, at('long.mp4'))
+    expect(readPreview).toHaveBeenCalledWith(FOLDER, at('long.mp4'), { size: 900 * MB, mtimeMs: 1_700_000_000_000 })
     expect(button('Play long.mp4', reply)?.querySelector('img')).toBeTruthy()
   })
 
@@ -330,6 +354,19 @@ describe('in the chat', () => {
       expect(button('Open data.zip', later)).toBeTruthy()
       await click(button('Same file as above: clip.mp4', later))
       expect(article('b1').querySelector('.bot-file-video')?.classList.contains('is-shown-file')).toBe(true)
+    })
+
+    it('a file only in the plain copy of an earlier message\'s question is not its first preview', async () => {
+      // The question's bubble shows its words up to `plainFrom`; the clip after it is never drawn there.
+      const words = 'Which cut?'
+      fake.chats.trip = [
+        message(1, { id: 'q1', text: `${words}\n\n![clip](${at('clip.mp4')})`, plainFrom: words.length, question: { questionId: 'q_1', choices: [{ label: 'A' }, { label: 'B' }], other: false, status: 'open' } }),
+        message(2, { id: 'b2', text: 'Here it is.', attachments: [{ name: 'clip.mp4', path: at('clip.mp4') }] })
+      ]
+      await open()
+      expect(article('q1').querySelector('.bot-file-video')).toBeNull()
+      expect(button('Play clip.mp4', article('b2'))).toBeTruthy()
+      expect(article('b2').querySelector('[aria-label="Same file as above: clip.mp4"]')).toBeNull()
     })
 
     it('a file written over after the first message shows in full in the later one, not as "Same file as above"', async () => {

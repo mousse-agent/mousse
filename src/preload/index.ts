@@ -971,10 +971,13 @@ const api = {
     saveCopy: (path: string): Promise<string | null> => invoke('localFiles:saveCopy', path),
     /** The file's size and write time. */
     stamp: (path: string): Promise<{ size: number; mtimeMs: number }> => invoke('localFiles:stamp', path),
-    /** The drawn preview a bot's files folder keeps for the file as it is now (a PDF's first page), or null. */
-    readPreview: (folder: string, path: string): Promise<LocalFilePreview | null> => invoke('localFiles:readPreview', folder, path),
-    /** Keeps a drawn preview of the file as it is now in the bot's files folder. */
-    writePreview: (folder: string, path: string, preview: LocalFilePreview): Promise<void> => invoke('localFiles:writePreview', folder, path, preview),
+    /**
+     * The drawn preview a bot's files folder keeps for the file as it is now (a PDF's first page), or null; also null
+     * when the file is no longer as `expected` (its size and write time) says.
+     */
+    readPreview: (folder: string, path: string, expected?: { size: number; mtimeMs: number }): Promise<LocalFilePreview | null> => invoke('localFiles:readPreview', folder, path, expected),
+    /** Keeps a drawn preview of the file in the bot's files folder, unless it changed since `expected` (the stamp it was drawn from). */
+    writePreview: (folder: string, path: string, preview: LocalFilePreview, expected?: { size: number; mtimeMs: number }): Promise<void> => invoke('localFiles:writePreview', folder, path, preview, expected),
     /** Saves picture bytes (a video's frame) where the person picks; the path, or null when they closed the dialog. */
     savePicture: (bytes: Uint8Array, name: string): Promise<string | null> => invoke('localFiles:savePicture', bytes, name)
   },

@@ -476,6 +476,20 @@ function senderOf(message: BotChatMessage): string {
 const senderName = (from: Pick<BotMessageFrom, 'name'>, sender: BotSummary | undefined) => sender?.name ?? from.name
 
 /**
+ * A message as its bubble shows it: when cards, an answerable question (`answering`) or applets draw under its words,
+ * its words stop at their plain copy (`plainFrom`), and the pictures a gallery shows are not its attached files again.
+ * What the chat finds a file's first preview by ("Same file as above") is read from this too, so it points only at a
+ * preview that is drawn.
+ */
+export function shownRow(row: BotChatMessage, answering: boolean): BotChatMessage {
+  const cards = row.cards?.length ? row.cards : undefined
+  if ((!(answering && row.question) && !cards && !shownApplets(row.applets)) || row.plainFrom === undefined) return row
+  const inGallery = galleryPaths(cards)
+  const attachments = row.attachments?.filter((file) => !inGallery.has(file.remote ?? file.path))
+  return { ...row, text: row.text.slice(0, row.plainFrom).trimEnd(), ...(row.attachments ? { attachments } : {}) }
+}
+
+/**
  * A bot's message as a messenger shows it in a one-to-one chat: a bubble on the left, with no face or name (the header
  * says who it is), the time in its corner. A report reads as any reply that quotes the request; a list of keys and
  * values reads as a small card; the files it names are chips, its pictures a picture message above its words (the
@@ -483,7 +497,8 @@ const senderName = (from: Pick<BotMessageFrom, 'name'>, sender: BotSummary | und
  * Reply show beside it on hover; its applets sit under it; an open ask is quick replies under it. A message another of
  * the owner's bots sent it reads as in a group chat: that bot's face beside the bubble, its name on top, its colour.
  */
-const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settled, quote, starts, time, onReply, asked, hiddenWatchers, onApplet, live, follow, onRetry, expanded, onToggleExpand }: BotMessageProps) {
+const BotMessage = memo(
+function BotMessage({ bot, message: row, onAction, settled, quote, starts, time, onReply, asked, hiddenWatchers, onApplet, live, follow, onRetry, expanded, onToggleExpand }: BotMessageProps) {
   const store = useBotsStore.getState
   // A bubble that was the chat's live turn eases to each new size: a line that wraps, then its posted message's foot.
   const wasLive = useRef(false)
@@ -505,12 +520,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
   const cards = row.cards?.length ? row.cards : undefined
   // Its applets, drawn under its words; a bot of another computer's name each one in its words too, after `plainFrom`.
   const applets = useMemo(() => shownApplets(row.applets), [row.applets])
-  const message = useMemo(() => {
-    if ((!question && !cards && !applets) || row.plainFrom === undefined) return row
-    const inGallery = galleryPaths(cards)
-    const attachments = row.attachments?.filter((file) => !inGallery.has(file.remote ?? file.path))
-    return { ...row, text: row.text.slice(0, row.plainFrom).trimEnd(), ...(row.attachments ? { attachments } : {}) }
-  }, [question, cards, applets, row])
+  const message = useMemo(() => shownRow(row, Boolean(question)), [question, row])
   const computer = bot.lives?.name
   const appletsRemote = useMemo(() => (computer !== undefined ? { computer, offline: away } : undefined), [computer, away])
   const quoted = quote && message.replyTo
@@ -1676,7 +1686,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const faceState: BotFaceState = voiceFaceState(voiceState) ?? botFaceState(bot, happy)
 
   // Where each video, sound and PDF first shows among the loaded messages: a later message showing it again links there.
-  const firstFiles = useMemo(() => firstPreviews(messages.map((message) => ({ id: message.id, at: message.at, files: messageFiles(message, remote, bot.id) }))), [messages, remote, bot.id])
+  const answering = useBotsStore((s) => !s.questionsMissing) && !bot.lives?.offline
+  const firstFiles = useMemo(() => firstPreviews(messages.map((message) => ({ id: message.id, at: message.at, files: messageFiles(shownRow(message, answering), remote, bot.id) }))), [messages, remote, bot.id, answering])
   const sameFiles = useMemo((): BotSameFiles => ({ first: firstFiles, show: (id, key) => { void showFile(bot.id, id, key) } }), [firstFiles, bot.id])
 
   return <SecretSharesContext.Provider value={secretShares}><BotSameFilesContext.Provider value={sameFiles}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote} computer={bot.lives?.name} filesFolder={filesFolder}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
