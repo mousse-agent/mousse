@@ -2,6 +2,18 @@
   "version": 1,
   "claims": [
     {
+      "task": "appimage-restart-closes-inherited-files",
+      "session": "animatrix-k-110141",
+      "machine": "animatrix-k",
+      "branch": "master",
+      "paths": [
+        "src/main/updates/appImageInstall.ts",
+        "tests/updates/appImageInstall.test.ts"
+      ],
+      "claimedAt": "2026-12-11T08:22:58.512Z",
+      "expiresAt": "2026-12-11T10:22:58.512Z"
+    },
+    {
       "task": "extensions-accounts-google-sign-in",
       "session": "animatrix-k-0dcb4e",
       "machine": "animatrix-k",
