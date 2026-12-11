@@ -1,5 +1,6 @@
 import { defuse, notice, quoted, type NoticePart } from '../../mousseContext'
 import { threadLink } from '../../threadLink'
+import { MAX_REPLIES_PER_MESSAGE } from './botOutbox'
 
 /**
  * A bot's jobs (docs/plans/bot-context.md §16, "Work in threads"): each piece of work a bot hands to one of its owner's
@@ -290,7 +291,7 @@ export const PARENT_MESSAGE_MAX_CHARS = 16_000
  * instruction from the owner, and no permission. The turn may end with no reply. `tagged`: a thread the bot did not
  * start, whose agent messages it because the owner tagged the bot in their message there (`thread_send` to `bot:<id>`).
  */
-export function threadMessageInput(input: { threadId: string; title: string; message: string; tagged?: true }): string {
+export function threadMessageInput(input: { threadId: string; title: string; message: string; tagged?: true; elsewhere?: true }): string {
   return notice({ kind: 'thread_message', reply: 'if-needed', ref: input.threadId }, [
     input.tagged
       ? "The agent of one of your owner's threads sent you this message (your owner may have tagged you there, or it found you by name)."
@@ -298,8 +299,10 @@ export function threadMessageInput(input: { threadId: string; title: string; mes
     quoted('thread title', jobLine(input.title, 120)),
     `Link: ${threadLink(input.threadId)}`,
     quoted('its message', input.message.trim()),
-    input.tagged
-      ? 'Answer it with thread_send only when it needs an answer and you may reach that thread.'
-      : 'Answer it with thread_send only when it needs an answer. You are still told when it finishes.'
+    input.elsewhere
+      ? `Answer it with thread_send to that link only when it needs an answer. It is on another of your owner's computers; even when this computer can't reach that one, your answer goes back over the link this message came in on (text only, up to ${MAX_REPLIES_PER_MESSAGE} answers within 24 hours), so don't ask your owner to change their Devices settings for it.`
+      : input.tagged
+        ? 'Answer it with thread_send only when it needs an answer and you may reach that thread.'
+        : 'Answer it with thread_send only when it needs an answer. You are still told when it finishes.'
   ])
 }

@@ -554,6 +554,30 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(fork).toHaveBeenCalledWith(target, { atRunOrdinal: 'latest_stable', title: 'Another way' }, expect.objectContaining({ clientRequestId: expect.stringMatching(/^thread_fork:home:/) }))
   })
 
+  // A thread of a computer paired one way (it uses this one, never the other way round) messaged the bot: the bot's
+  // thread_send answers it over the link that message came in on (`replyElsewhere`), instead of a computer_not_used refusal.
+  it.each([true, false])('thread_send to a thread of a computer this one does not reach, that messaged the bot %s, answers it over that link', async (asked) => {
+    const far = 'nod_11111111111111111111111111'
+    const id = `${far}:plus-1`
+    const replyElsewhere = vi.fn(() => (asked ? { queued: true as const, replayed: false, left: 2, until: '2026-11-14T10:00:00.000Z' } : undefined))
+    const { call, host } = await world({ threads: 'all', jobs: { open: () => ({ jobId: 'j' }), replyElsewhere } as never })
+    const reach = vi.fn(() => ({ ok: false as const, code: 'computer_not_used', message: 'Turn on "Use animatrix-k from here…" on its row in Settings → Devices.', computer: 'animatrix-k' }))
+    const send = vi.fn()
+    ;(host as { remoteThreads?: unknown }).remoteThreads = { self: () => 'nod_00000000000000000000000000', paired: () => true, homeId: (threadId: string) => threadId, homes: () => [], reach, send }
+    const out = await call('thread_send', { threadId: id, content: 'Here are my notes.' })
+    expect(reach).toHaveBeenCalledWith('home', id)
+    expect(send).not.toHaveBeenCalled()
+    expect(replyElsewhere).toHaveBeenCalledWith('b1', 'act-1', id, { message: 'Here are my notes.', requestKey: expect.stringMatching(/^thread_send:home:/), computer: 'animatrix-k' })
+    if (!asked) {
+      expect(out.isError).toBe(true)
+      expect(refusalOf(out)?.details).toMatchObject({ code: 'computer_not_used', computer: 'animatrix-k' })
+      return
+    }
+    expect(out.isError, out.text).toBeFalsy()
+    expect(JSON.parse(out.text)).toMatchObject({ threadId: id, computer: 'animatrix-k', status: 'queued', delivery: 'queued', answersLeft: 2 })
+    expect(out.text).not.toContain('Settings → Devices')
+  })
+
   it('a bot\'s thread_create kind subagent is its own work, through its own tool (S7d4a), never an agent\'s subagent', async () => {
     const { text, host, registry, runId } = await world({ threads: 'all' })
     // Listed once, with what its kind "subagent" does here and that kind's arguments.
