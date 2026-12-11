@@ -41,19 +41,6 @@
       "expiresAt": "2026-12-11T07:16:39.860Z"
     },
     {
-      "task": "mousse/fix-user-message-markdown-rendering",
-      "session": "animatrix-k-bbb304",
-      "machine": "animatrix-k",
-      "branch": "mousse/fix-user-message-markdown-rendering",
-      "paths": [
-        "src/renderer/chat/components/agent-elements/user-message.tsx",
-        "src/renderer/chat/components/agent-elements/markdown.tsx",
-        "src/renderer/components/bots/BotFiles.tsx"
-      ],
-      "claimedAt": "2026-12-11T09:21:52.156Z",
-      "expiresAt": "2026-12-11T11:21:52.156Z"
-    },
-    {
       "task": "read-aloud-phonon",
       "session": "animatrix-k-2ad7b3",
       "machine": "animatrix-k",
