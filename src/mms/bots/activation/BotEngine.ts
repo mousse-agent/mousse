@@ -12038,6 +12038,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const rights = this.threadReplyRights(botId, ref.node, ref.id)
     const left = (right: ThreadReplyRight) => MAX_REPLIES_PER_MESSAGE - this.threadRepliesTo(botId, right.messageId)
     if (before) {
+      // The same key with another thread or other words is another answer: refused, never told it went.
+      if (before.kind !== 'thread_reply' || before.node !== ref.node || before.thread !== ref.id || before.text !== input.message.trim())
+        throw new BotEngineError('client_request_id_conflict', 'That request id was already used for another answer. Nothing was sent: send it again as a new call.')
       const right = rights.find((one) => one.messageId === before.replyTo)
       return { queued: true, replayed: true, left: right ? Math.max(0, left(right)) : 0, until: right ? new Date(Date.parse(right.at) + REPLY_WINDOW_MS).toISOString() : before.at }
     }
@@ -12805,7 +12808,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const messageId = requestedMessageId(`thread:${threadId}`, input.requestKey)
     // Kept before it goes, so an answer that comes back over this computer's link finds it (`receiveThreadReply`); a
     // message that did not go gets no answer there to take.
-    if (!this.threadSent(node, botId, messageId)) this.threadSent(node, botId, messageId, { messageId, threadId, at: new Date(this.now()).toISOString(), replies: [] })
+    // A retry of one with no answers yet starts its window again, so a first send that did not go keeps no old deadline.
+    if (!this.threadSent(node, botId, messageId)?.replies.length) this.threadSent(node, botId, messageId, { messageId, threadId, at: new Date(this.now()).toISOString(), replies: [] })
     const sent = await port.threadMessage(node, botId, { threadId, title: input.title, message: input.message, messageId, ...(input.from?.length ? { from: input.from } : {}) })
     return { bot: botAddressName({ name: bot.name, computer: bot.computer }), replayed: sent.replayed === true }
   }
@@ -15949,7 +15953,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // Cancelled or forgotten since the pass read it: nothing happens.
       if (this.store.reminder(wake.id)?.status !== 'waiting') return undefined
       // A wake or watcher set in a turn held to another device starts a turn held to it too.
-      if (!paused) refused = this.queueChatInTx(wake.botId, `wake:${wake.id}`, input, activationId, wake.device)
+      // A watcher's wake keeps the webhook ancestry of the turn that started its command (`webhookRooted`).
+      const starter = wake.event?.kind === 'watcher' && wake.event.startedBy ? this.store.activation(wake.event.startedBy) : undefined
+      const webhookRooted = starter !== undefined && starter.botId === wake.botId && this.webhookRooted(starter)
+      if (!paused) refused = this.queueChatInTx(wake.botId, `wake:${wake.id}`, input, activationId, wake.device, webhookRooted ? { webhookRooted: true } : undefined)
       // Nothing shows in the chat: the wake-up is the bot's to act on, and only what it says reaches the owner.
       if (!paused && !refused) {
         this.store.settleReminder(wake.id, 'delivered', { activationId })

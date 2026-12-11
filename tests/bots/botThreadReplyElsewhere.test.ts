@@ -152,6 +152,27 @@ describe('an answer to a thread of a computer that this one does not reach', () 
     expect(pc.replies).toHaveLength(1)
   })
 
+  it('the same request key with other words or another thread is refused, never told it went', async () => {
+    const turn = await threadAsks()
+    expect(answer(turn.activation.id, 'Notes.', 'k1')).toMatchObject({ replayed: false })
+    expect(() => answer(turn.activation.id, 'Other notes.', 'k1')).toThrow('already used for another answer')
+    expect(() => answer(turn.activation.id, 'Notes.', 'k1', 'another-thread')).toThrow('already used for another answer')
+    expect(mac.f.bots.outboxWaiting(mouskey, pc.node)).toBe(1)
+  })
+
+  it('a message that did not go, sent again later, gets its answers for 24 hours from when it went', async () => {
+    const offline = pc.port!
+    pc.port = { ...offline, threadMessage: async () => { throw Object.assign(new Error('offline'), { code: 'computer_offline' }) } }
+    await expect(pc.f.bots.tools.jobs!.messageElsewhere!(mac.node, mouskey, THREAD, { message: 'Notes please.', title: 'Plus', requestKey: 'thread_send:plus:late' })).rejects.toThrow('offline')
+    pc.port = offline
+    pc.f.clock.now += DAY + 1
+    mac.f.clock.now += DAY + 1
+    const turn = await threadAsks('thread_send:plus:late')
+    answer(turn.activation.id, 'Here they are.')
+    await outbox.pass()
+    expect(pc.replies.map((reply) => reply.text)).toEqual(['Here they are.'])
+  })
+
   it('the bots switch does not hold it: the owner\'s own thread asked', async () => {
     mac.closed.add(mouskey)
     pc.closed.add(mouskey)
