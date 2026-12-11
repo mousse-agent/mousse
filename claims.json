@@ -29,6 +29,17 @@
       "expiresAt": "2026-12-11T07:16:39.860Z"
     },
     {
+      "task": "fix-duplicate-bot-browser-panel",
+      "session": "animatrix-k-a95987",
+      "machine": "animatrix-k",
+      "branch": "fix-duplicate-bot-browser-panel",
+      "paths": [
+        "src/renderer/components/bots"
+      ],
+      "claimedAt": "2026-12-11T07:39:57.113Z",
+      "expiresAt": "2026-12-11T09:39:57.113Z"
+    },
+    {
       "task": "read-aloud-phonon",
       "session": "animatrix-k-2ad7b3",
       "machine": "animatrix-k",
