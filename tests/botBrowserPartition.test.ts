@@ -390,7 +390,7 @@ describe('the daemon\'s side of a bot\'s in-app tabs', () => {
     const s = service()
     s.register('owner_tab', OTHER)
     const waiting = s.browser.waitForBotTab(HOME, 'run_1', () => s.browser.botTabs(HOME)[0])
-    await vi.waitFor(() => expect(s.browser.tabRequestState().tabRequests).toEqual([{ requestId: expect.any(String), threadId: HOME, bot: true }]))
+    await vi.waitFor(() => expect(s.browser.tabRequestState().tabRequests).toEqual([{ requestId: expect.any(String), threadId: HOME, bot: true, registeredTabs: 0 }]))
     s.register('bot_tab', HOME, HOME)
     await expect(waiting).resolves.toBe('bot_tab')
     expect(s.browser.tabRequestState().tabRequests).toEqual([])

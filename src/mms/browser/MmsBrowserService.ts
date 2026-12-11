@@ -253,7 +253,8 @@ export class MmsBrowserService {
     if (input.visible) this.windowSeenAt = this.clock()
     const purges = this.pendingBotPurges()
     return {
-      tabRequests: [...this.tabRequests.values()].map((request) => ({ requestId: request.requestId, threadId: request.threadId, ...(request.bot ? { bot: true as const } : {}) })),
+      tabRequests: [...this.tabRequests.values()].map((request) => ({ requestId: request.requestId, threadId: request.threadId,
+        ...(request.bot ? { bot: true as const, registeredTabs: this.botTabs(request.threadId).length } : {}) })),
       ...(purges.length ? { botPurges: [...purges] } : {})
     }
   }

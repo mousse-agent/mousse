@@ -22,12 +22,16 @@ export function botBrowserTabs(tabs: readonly BrowserTabState[], homeThreadId: s
   return tabs.filter((tab) => tab.bot && tab.ownerThreadId === homeThreadId)
 }
 
+/** How long a bot's request waits for one of its tabs still loading to register before a new tab opens instead. */
+export const BOT_TAB_REGISTER_WAIT_MS = 5_000
+
 /**
- * The tab a bot's request for a tab is answered with: the one its home thread shows, else its newest. Its page is gone
- * when the window reloaded (or the tab unloaded out of sight), so it loads again rather than a new tab opening each
- * time. Undefined when the bot has no tab yet.
+ * How the window answers a bot run's request for a tab. The run asks only when none of the bot's registered tabs
+ * (`registeredTabs`) is free: another run drives it, or a person took it over. A tab of the bot not registered yet (its
+ * page loading again after the window reloaded; bots' tabs always load) registers by itself and answers the run, so
+ * the window waits for it (`wait`), up to `BOT_TAB_REGISTER_WAIT_MS`; otherwise it opens a new tab (`open`).
  */
-export function botTabForRequest(tabs: readonly BrowserTabState[], homeThreadId: string, shownTabId: string | undefined): string | undefined {
-  const own = botBrowserTabs(tabs, homeThreadId)
-  return (own.find((tab) => tab.id === shownTabId) ?? own[own.length - 1])?.id
+export function botTabRequestAnswer(tabs: readonly BrowserTabState[], homeThreadId: string, registeredTabs: number | undefined, waitedMs: number): 'wait' | 'open' {
+  const own = botBrowserTabs(tabs, homeThreadId).length
+  return own > (registeredTabs ?? 0) && waitedMs < BOT_TAB_REGISTER_WAIT_MS ? 'wait' : 'open'
 }

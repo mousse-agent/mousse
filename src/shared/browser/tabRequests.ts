@@ -6,11 +6,15 @@
  * The window asks with `visible` while it is on screen: the service then knows a window can open and show tabs, and a
  * bot uses its in-app tabs; with none, a bot falls back to a browser without a window.
  *
+ * A bot's request says how many of its tabs are registered now (`registeredTabs`): a run asks only when none of those is
+ * free (another run drives it, or a person took it over), so the window opens a new tab, unless the bot has a tab not
+ * registered yet (its page still loading after the window reloaded), which registers by itself and answers the run.
+ *
  * `botPurges`: partitions of deleted bots whose sign-ins and site data the window's main process must erase
  * (`purgeBotBrowserPartition`); it says so with `browser.botPurged`.
  */
 export interface BrowserTabRequests {
-  tabRequests: Array<{ requestId: string; threadId: string; bot?: true }>
+  tabRequests: Array<{ requestId: string; threadId: string; bot?: true; registeredTabs?: number }>
   botPurges?: string[]
 }
 
