@@ -92,10 +92,11 @@ const type = async (area: HTMLTextAreaElement, value: string) => {
 }
 
 describe('queued messages in the conversation', () => {
-  it('shows each one as a prompt bubble with its full text, line breaks included', async () => {
-    await show([queued('a', LIST), queued('b', 'Then deploy')])
-    const texts = rows().map((entry) => entry.querySelector('.chat-user-bubble p')?.textContent)
-    expect(texts).toEqual([LIST, 'Then deploy'])
+  it('shows each one as a prompt bubble with its full text, as Markdown with its line breaks', async () => {
+    await show([queued('a', LIST), queued('b', 'Then deploy\nand tell me')])
+    const [list, plain] = rows()
+    expect([...list!.querySelectorAll('.chat-user-bubble ol > li')].map((item) => item.textContent)).toEqual(['Run the tests', 'Fix what fails', 'Open the PR'])
+    expect(plain!.querySelector('.chat-user-bubble p')?.textContent).toBe('Then deploy\nand tell me')
   })
 
   it('hides the markers the agent reads and keeps them when the text is edited', async () => {

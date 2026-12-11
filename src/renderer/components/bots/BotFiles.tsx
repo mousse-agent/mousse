@@ -207,7 +207,7 @@ const ownerMarkdownComponents: Partial<Components> = {
  * file's chip in place, as a thread's prompt draws it.
  */
 export const OwnerMarkdown = memo(function OwnerMarkdown({ text, files, className }: { text: string; files: readonly OwnerFile[]; className?: string }) {
-  return <Markdown content={ownerChipMarkdown(text, files)} className={className} images={BOT_IMAGES} components={ownerMarkdownComponents} />
+  return <Markdown content={ownerChipMarkdown(text, files)} className={className} images={BOT_IMAGES} components={ownerMarkdownComponents} person />
 })
 
 /** A bot message's text, drawn as a thread's reply is (headings, lists, tables, code), with its paths as chips. */

@@ -233,8 +233,8 @@ describe('a sent message with a thread link', () => {
     const { UserMessage } = await import('../../src/renderer/chat/components/agent-elements/user-message')
     const text = 'Pick up where mousse://thread/thread-b left off, not `mousse://thread/thread-a`'
     await act(async () => root.render(createElement(UserMessage, { message: { id: 'm1', role: 'user', parts: [{ type: 'text', text }] } as UIMessage })))
-    const prompt = host.querySelector('.chat-user-text')!
+    const prompt = host.querySelector('.chat-user-text p')!
     expect([...prompt.childNodes].map((node) => (node as Element).classList?.contains('thread-chip') ? `[${node.textContent}]` : node.textContent))
-      .toEqual(['Pick up where ', '[Design notes]', ' left off, not `mousse://thread/thread-a`'])
+      .toEqual(['Pick up where ', '[Design notes]', ' left off, not ', 'mousse://thread/thread-a'])
   })
 })

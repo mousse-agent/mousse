@@ -5,7 +5,7 @@ import { SHOWN_MS, SHOWN_STILL_MS } from "../../../components/bots/botMessageJum
 import { isTextPart } from "./utils/assistant-blocks";
 import { searchableParts, type FindTurn } from "./find/find-index";
 import { collectFindRanges } from "./find/dom-highlight";
-import { promptDisplayText } from "./prompt-links";
+import { markdownToSearchBlocks } from "./find/search-text";
 
 /**
  * Taking the reader from a reply's quote to the message it quotes (#2041). A quote carries only its words: a reply to a
@@ -55,11 +55,11 @@ function wordsOf(message: UIMessage): { written: string; shown: string } | null 
   const parts = message.parts ?? [];
   if (message.role === "user") {
     const text = parts.filter(isTextPart).map((part) => part.text).join("");
-    const own = splitSentMessage(text)
-      .filter((segment) => segment.kind === "text")
-      .map((segment) => segment.text)
-      .join("\n\n");
-    return own.trim() ? { written: loose(own), shown: loose(promptDisplayText(own)) } : null;
+    // Each text part is drawn on its own (`WithSentQuotes`), so each is read on its own.
+    const segments = splitSentMessage(text).filter((segment) => segment.kind === "text");
+    const own = segments.map((segment) => segment.text).join("\n\n");
+    const drawn = segments.flatMap((segment) => markdownToSearchBlocks(segment.text, { person: true })).join(" ");
+    return own.trim() ? { written: loose(own), shown: loose(drawn) } : null;
   }
   const written = shown
     .map(({ partIndex }) => parts[partIndex])

@@ -167,3 +167,13 @@ describe('a quoted message shown', () => {
     expect(second.element.classList.contains(QUOTE_SHOWN_CLASS)).toBe(true)
   })
 })
+
+describe("a prompt's words as its bubble draws them", () => {
+  it('selected words of a prompt drawn as Markdown are found, each part around its quote read on its own', () => {
+    const prompts = [
+      { key: 'p0', userMsg: user('p0', '```text\nalpha\n\n> earlier\n\n**beta** and **gamma**'), assistantMsgs: [reply('pa0', 'Ok.')] },
+      { key: 'p1', userMsg: user('p1', 'next'), assistantMsgs: [] }
+    ]
+    expect(findQuotedMessage(prompts, { text: 'beta and gamma', before: 'p1' })?.messageId).toBe('p0')
+  })
+})

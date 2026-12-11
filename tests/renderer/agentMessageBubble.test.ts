@@ -151,7 +151,8 @@ describe('a message another thread\'s agent sent', () => {
     await show([old, reply('t1')])
     const [bubble] = bubbles()
     expect(header(bubble!)?.textContent).toBe('Agent·Fix flaky test')
-    expect(bubble!.querySelector('.chat-user-text')?.textContent).toBe(old.content)
+    // Its words are Markdown: each paragraph of the content is a paragraph of the bubble.
+    expect([...bubble!.querySelectorAll('.chat-user-text p')].map((p) => p.textContent).join('\n\n')).toBe(old.content)
   })
 
   it('a long message folds behind "Show full message", measured on the words', async () => {
