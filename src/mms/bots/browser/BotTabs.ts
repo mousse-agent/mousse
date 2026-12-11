@@ -165,6 +165,9 @@ export class BotTabs implements BotBrowserHost {
       resolveTarget: () => ({ backend: 'managed-chromium' }),
       requestAccess: async () => 'already-allowed',
       readScreenshot: (context, sessionId, artifactId) => this.readScreenshot(state, run, context, sessionId, artifactId, { activationId: input.activationId, filesFolder: input.filesFolder }),
+      screenshotPath: (_context, sessionId, artifactId) => run.sessions.has(sessionId)
+        ? this.service().artifacts.savedPath({ profileId: this.options.profileId, threadId: state.homeThreadId, runId: run.runId, sessionId }, artifactId)
+        : undefined,
       dispatch: (context, name, args) => this.dispatch(state, input.activationId, run, input.signal, context, name, args)
     }
     return { binding, runtime }

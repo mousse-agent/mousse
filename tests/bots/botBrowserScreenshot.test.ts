@@ -33,7 +33,7 @@ afterEach(() => {
  * session whose screenshot is `PNG`. The screenshot is saved in the real artifact store under the scope of the call that
  * took it (its run included), as the session manager saves it, so reading it back checks the same ownership as the app.
  */
-function fakeService(): BotTabsBrowser {
+function fakeService(mediaType = 'image/png'): BotTabsBrowser {
   let record: BrowserSessionRecord | undefined
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-shot-store-')))
   folders.push(root)
@@ -48,7 +48,7 @@ function fakeService(): BotTabsBrowser {
       }
       if (name === 'browser_screenshot') {
         const { execution } = context
-        const ref = await artifacts.put({ profileId, threadId: execution.threadId, runId: execution.runId, sessionId: 'sess_1' }, { bytes: PNG, mediaType: 'image/png', displayName: 'browser-observation.png' }, 1024 * 1024)
+        const ref = await artifacts.put({ profileId, threadId: execution.threadId, runId: execution.runId, sessionId: 'sess_1' }, { bytes: PNG, mediaType, displayName: 'browser-observation.png' }, 1024 * 1024)
         return { ok: true, value: { observation: { tabId: 'tab_1', sessionId: 'sess_1', screenshot: { artifactId: ref.id, pixelWidth: 1, pixelHeight: 1, cssToImageScaleX: 1, cssToImageScaleY: 1 } } } }
       }
       return { ok: true, value: { observation: { tabId: 'tab_1', sessionId: 'sess_1' } } }
@@ -61,8 +61,8 @@ function fakeService(): BotTabsBrowser {
 }
 
 /** A bot's browser over the fake service; `turn` is one activation's. */
-function browser() {
-  const service = fakeService()
+function browser(mediaType?: string) {
+  const service = fakeService(mediaType)
   const bots = new BotTabs({ profileId, browser: () => service, homeThread: () => 'home' })
   const turn = (activationId: string, filesFolder?: string) => {
     const made = bots.turn({ botId: BOT, activationId, lane: 'run', homeThreadId: 'home', runId: `run-${activationId}`, signal: new AbortController().signal, ...(filesFolder ? { filesFolder } : {}) })!
@@ -135,6 +135,21 @@ describe("a bot's browser screenshot", () => {
     expect(result.text).toContain('Not saved or shown to your owner')
     expect(readdirSync(outside, { recursive: true })).toEqual([])
     expect(takeToolImages('act-link')).toEqual([])
+  })
+
+  it('whose picture cannot be read back says why and where it is saved, instead of a failed browser call', async () => {
+    // A saved screenshot that is not a PNG: reading its picture back fails after the browser took it.
+    const run = browser('image/jpeg').turn('act-unread')
+    await run.open()
+    const result = await run.screenshot()
+    expect(result.isError).toBe(true)
+    expect(result.image).toBeUndefined()
+    expect(result.text).not.toContain('Browser tool dispatch failed')
+    expect(result.text).toContain('could not be attached')
+    expect(result.text).toContain('must be PNG')
+    const saved = /It is saved at (.+)$/m.exec(result.text)?.[1]
+    expect(saved).toBeDefined()
+    expect(readFileSync(saved!).equals(PNG)).toBe(true)
   })
 
   it('past the pictures one message shows, is not kept, and the bot is told so', async () => {
