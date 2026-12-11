@@ -28,17 +28,6 @@
       "expiresAt": "2026-12-11T07:21:25.792Z"
     },
     {
-      "task": "feat-bot-browser-in-side-panel",
-      "session": "animatrix-k-253af9",
-      "machine": "animatrix-k",
-      "branch": "feat-bot-browser-in-side-panel",
-      "paths": [
-        "src/renderer/components/bots"
-      ],
-      "claimedAt": "2026-12-11T07:49:16.842Z",
-      "expiresAt": "2026-12-11T09:49:16.842Z"
-    },
-    {
       "task": "fix-bot-held-extension-tools",
       "session": "animatrix-k-d733b9",
       "machine": "animatrix-k",
