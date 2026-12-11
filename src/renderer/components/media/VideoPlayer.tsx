@@ -5,7 +5,7 @@ import './videoPlayer.css'
 const CANT_PLAY = "This video can't be played here."
 
 /** Why the player stopped a video, in plain words, from its `MediaError` code. */
-export function videoFailureText(code: number | undefined): string {
+function videoFailureText(code: number | undefined): string {
   switch (code) {
     case 4: return "This video's format or codec isn't supported here."
     case 3: return "This video's codec can't be decoded here."
@@ -23,20 +23,18 @@ interface Played { url: string; ready: boolean; width?: number; height?: number;
  * enough for the controls. It shows the app's loader until the video's first details arrive, and says plainly when the
  * stream can't be opened or its format or codec can't be played; `actions` (Show in folder) follow that line.
  */
-export function VideoPlayer({ url, label, failure, actions }: {
+export function VideoPlayer({ url, label, actions }: {
   /** The stream: undefined while it opens, null when it couldn't be opened. */
   url: string | null | undefined
   /** The file's name, for the player and its loader. */
   label: string
-  /** Said when the stream couldn't be opened. */
-  failure?: string
   /** Shown under a failure. */
   actions?: ReactNode
 }) {
   const [played, setPlayed] = useState<Played | null>(null)
   // What was learned of an earlier stream is dropped when another one comes.
   const now = played && played.url === url ? played : null
-  const failed = url === null ? failure ?? CANT_PLAY : now?.failed
+  const failed = url === null ? CANT_PLAY : now?.failed
   if (failed !== undefined) {
     return <div className="video-player-failed">
       <p role="status">{failed}</p>
