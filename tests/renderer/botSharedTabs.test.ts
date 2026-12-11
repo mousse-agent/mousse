@@ -222,6 +222,19 @@ describe("the preview of a bot's browser above its chat", () => {
     await vi.waitFor(() => expect(status()).toBe('You have this tab'))
   })
 
+  it('takes its picture while the side panel shows the tab, and keeps the last one once the tab is out of sight', async () => {
+    const mail = opened('Mail')
+    act(() => useBotBrowserStore.getState().openPane('quiet'))
+    await render()
+    // The side panel shows the tab: no preview, but its picture is taken.
+    await vi.waitFor(() => expect(captureTab).toHaveBeenCalledWith(mail))
+    expect(preview()).toBeNull()
+    // Out of sight the tab is not drawn: no new picture comes, and the preview shows the last one.
+    captureTab.mockImplementation(async () => null)
+    act(() => useBotBrowserStore.getState().closePane())
+    await vi.waitFor(() => expect(preview()?.querySelector('.watched-browser-frame img')?.getAttribute('src')).toBe('data:image/jpeg;base64,/9j/TAB'))
+  })
+
   it('shows the newest tab with a page when the tab in front is blank, and Expand opens that very tab', async () => {
     opened('Mail')
     const bank = opened('Bank')

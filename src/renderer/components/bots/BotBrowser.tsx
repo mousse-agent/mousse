@@ -69,7 +69,9 @@ function BotTabPreview({ bot, homeThreadId }: { bot: BotSummary; homeThreadId: s
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set(dismissedTabs))
   const shown = Boolean(tab) && !paneOpen
   const isDismissed = dismissed.has(key)
-  const picture = useTabPicture(shown && !isDismissed ? tab?.id : undefined)
+  // Pictures are taken while the side panel shows the tab too: out of sight it is not drawn, and the preview shows the
+  // last one taken.
+  const picture = useTabPicture(tab && !isDismissed ? tab.id : undefined)
   if (!tab) return null
   const page = pageAddress(tab.url)
   const pageKey = JSON.stringify([tab.id, tab.url])
@@ -99,19 +101,38 @@ function BotTabPreview({ bot, homeThreadId }: { bot: BotSummary; homeThreadId: s
     }} />
 }
 
-/** A still picture of one of the window's bot tabs, taken again every `TAB_PICTURE_MS` while the window is on screen. */
+type TabPicture = InAppBrowserThumbnail & { at: number; pageKey: string; tabId: string }
+/** The last picture of each bot tab, kept while the tab is out of sight (not drawn, so no new picture comes). */
+const tabPictures = new Map<string, TabPicture>()
+
+/**
+ * A still picture of one of the window's bot tabs, taken again every `TAB_PICTURE_MS` while the window is on screen. A
+ * tab out of sight gives none: the last one taken stays.
+ */
 function useTabPicture(tabId: string | undefined): (InAppBrowserThumbnail & { at: number; pageKey: string }) | undefined {
-  const [picture, setPicture] = useState<(InAppBrowserThumbnail & { at: number; pageKey: string; tabId: string }) | undefined>()
+  const [picture, setPicture] = useState<TabPicture | undefined>(() => (tabId ? tabPictures.get(tabId) : undefined))
   useEffect(() => {
     const capture = window.mousse?.inAppBrowser?.captureTab
     if (!tabId || !capture) return
     let disposed = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    const kept = tabPictures.get(tabId)
+    if (kept) setPicture(kept)
     const take = async () => {
-      if (document.visibilityState === 'visible') {
+      // A tab out of sight is not drawn: no picture is asked of it (the last one stays).
+      const webview = document.querySelector(`webview[data-browser-tab-id="${CSS.escape(tabId)}"]`)
+      const hidden = webview instanceof HTMLElement && webview.checkVisibility?.({ visibilityProperty: true }) === false
+      if (document.visibilityState === 'visible' && !hidden) {
         const url = useAppStore.getState().browserTabs.find((tab) => tab.id === tabId)?.url ?? ''
         const taken = await capture(tabId).catch(() => null)
-        if (!disposed && taken) setPicture({ ...taken, at: Date.now(), pageKey: url, tabId })
+        if (!disposed && taken) {
+          const next = { ...taken, at: Date.now(), pageKey: url, tabId }
+          tabPictures.set(tabId, next)
+          // Pictures of closed tabs go with them.
+          const open = new Set(useAppStore.getState().browserTabs.map((tab) => tab.id))
+          for (const id of tabPictures.keys()) if (!open.has(id)) tabPictures.delete(id)
+          setPicture(next)
+        }
       }
       if (!disposed) timer = setTimeout(() => void take(), TAB_PICTURE_MS)
     }

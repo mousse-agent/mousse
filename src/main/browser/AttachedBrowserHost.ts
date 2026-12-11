@@ -11,7 +11,7 @@ import { browserNavigationUrl } from '../../shared/browser/validation'
 import { assertOwnedPath } from '../../mms/profiles/pathSafety'
 import { botHomeThreadOfGuest } from './botPartitions'
 import { botBrowserPartition } from '../../shared/browser/botTabs'
-import { ElectronAttachedBrowserBackend, TrustedGuestRegistry, wrapElectronWebContents } from './automation'
+import { ElectronAttachedBrowserBackend, TrustedGuestRegistry, captureGuestThumbnail, wrapElectronWebContents } from './automation'
 import type { AttachedWindowTabs } from './automation/backend'
 import { attachedUploadPort } from './automation/uploads'
 import { TabActivity, type ActivityClock } from './automation/tabActivity'
@@ -20,6 +20,7 @@ import type { InAppBrowserActivity, InAppBrowserCursor, InAppBrowserTabCommand, 
 
 /** How wide the chat's preview picture of a bot's tab is, at most (`captureTab`). */
 const THUMBNAIL_WIDTH = 480
+
 import type {
   BrowserAttachmentAcknowledgeClosedParams,
   BrowserAttachmentOwnerParams,
@@ -396,24 +397,12 @@ export class AttachedBrowserHost {
 
   /**
    * A small still picture of one of the window's bot tabs, for the chat's preview of it. None while the page is not
-   * painted (its window off screen, or nothing drawn yet): the preview then shows the page's name alone.
+   * drawn (a tab out of sight: the side panel closed, its window off screen); the preview keeps its last picture then.
    */
   async captureTab(sender: WebContents, localTabId: string): Promise<InAppBrowserThumbnail | null> {
     const record = this.windows.get(sender.id)?.records.get(identifier(localTabId))
     if (!record || record.stopping || !record.botHomeThreadId || record.guest.isDestroyed()) return null
-    try {
-      const image = await Promise.race([
-        record.guest.capturePage(),
-        new Promise<null>((resolve) => { const timer = setTimeout(() => resolve(null), 2_000); timer.unref?.() })
-      ])
-      if (!image || image.isEmpty()) return null
-      const size = image.getSize()
-      const scaled = size.width > THUMBNAIL_WIDTH ? image.resize({ width: THUMBNAIL_WIDTH, quality: 'good' }) : image
-      const { width, height } = scaled.getSize()
-      return { data: scaled.toJPEG(70).toString('base64'), width, height }
-    } catch {
-      return null
-    }
+    return captureGuestThumbnail(record.guest, THUMBNAIL_WIDTH, 2_000)
   }
 
   /** **Resume agent**: the person hands a tab back to the agent that asked them to step in. Taking over needs no call. */

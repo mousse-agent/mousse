@@ -1,4 +1,4 @@
-import { BrowserWindow, session as electronSession, type Debugger as ElectronDebugger, type WebContents } from 'electron'
+import { BrowserWindow, nativeImage, session as electronSession, type Debugger as ElectronDebugger, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import type { GuestDebuggerHandle, GuestWebContentsHandle } from './guestHandle'
 
@@ -91,10 +91,75 @@ export function holdBackgroundPainting(contents: WebContents): () => void {
   }
 }
 
+/**
+ * Debuggers attached only to take a still picture of the tab (`captureGuestThumbnail`). They never stand in an agent's
+ * way: such a debugger reads as free, and a session attaching takes it over (the picture is given up).
+ */
+const pictureDebuggers = new WeakSet<ElectronDebugger>()
+
+/**
+ * A small still picture of an in-app tab, as JPEG. A webview's own `capturePage` comes back black, so the picture is the
+ * page's (`Page.captureScreenshot`), over the debugger a session of the tab already holds, or one borrowed for the
+ * picture alone when none does. A tab out of sight is not drawn: its picture never comes, and after `timeoutMs` there is
+ * none.
+ */
+export async function captureGuestThumbnail(contents: WebContents, maxWidth: number, timeoutMs: number): Promise<{ data: string; width: number; height: number } | null> {
+  const ref = contents.debugger
+  let borrowed = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    if (!ref.isAttached()) {
+      ref.attach('1.3')
+      pictureDebuggers.add(ref)
+      borrowed = true
+    }
+    const shot = await Promise.race([
+      // PNG: a page that sets no background is see-through, which JPEG turns black.
+      ref.sendCommand('Page.captureScreenshot', { format: 'png' }) as Promise<{ data?: string }>,
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); timer.unref?.() })
+    ])
+    if (!shot?.data) return null
+    let image = nativeImage.createFromBuffer(Buffer.from(shot.data, 'base64'))
+    if (image.isEmpty()) return null
+    if (image.getSize().width > maxWidth) image = image.resize({ width: maxWidth, quality: 'good' })
+    // A tall, narrow tab (the side panel's) shows its top, at most 16:10, as the preview's frame is wide.
+    const scaled = image.getSize()
+    const top = Math.round(scaled.width * 10 / 16)
+    if (scaled.height > top) image = image.crop({ x: 0, y: 0, width: scaled.width, height: top })
+    const { width, height } = image.getSize()
+    // Laid on white, as a browser draws a page that sets no background (the bitmap's colours are premultiplied).
+    const pixels = image.toBitmap()
+    for (let at = 0; at + 3 < pixels.length; at += 4) {
+      const clear = 255 - pixels[at + 3]!
+      if (clear === 0) continue
+      pixels[at] = Math.min(255, pixels[at]! + clear)
+      pixels[at + 1] = Math.min(255, pixels[at + 1]! + clear)
+      pixels[at + 2] = Math.min(255, pixels[at + 2]! + clear)
+      pixels[at + 3] = 255
+    }
+    const flat = nativeImage.createFromBitmap(pixels, { width, height })
+    return { data: flat.toJPEG(70).toString('base64'), width, height }
+  } catch {
+    return null
+  } finally {
+    if (timer) clearTimeout(timer)
+    // Still ours (no session took it over meanwhile): let it go.
+    if (borrowed && pictureDebuggers.has(ref)) {
+      pictureDebuggers.delete(ref)
+      try { if (!contents.isDestroyed() && ref.isAttached()) ref.detach() } catch { /* already gone */ }
+    }
+  }
+}
+
 class ElectronDebuggerAdapter implements GuestDebuggerHandle {
   constructor(private readonly debuggerRef: ElectronDebugger) {}
 
   attach(protocolVersion?: string): void {
+    // A debugger borrowed for a picture gives way to the session.
+    if (pictureDebuggers.has(this.debuggerRef)) {
+      pictureDebuggers.delete(this.debuggerRef)
+      try { this.debuggerRef.detach() } catch { /* already detached */ }
+    }
     this.debuggerRef.attach(protocolVersion)
   }
 
@@ -103,7 +168,7 @@ class ElectronDebuggerAdapter implements GuestDebuggerHandle {
   }
 
   isAttached(): boolean {
-    return this.debuggerRef.isAttached()
+    return this.debuggerRef.isAttached() && !pictureDebuggers.has(this.debuggerRef)
   }
 
   sendCommand(method: string, commandParams?: Record<string, unknown>, sessionId?: string): Promise<unknown> {

@@ -57,7 +57,7 @@
   font-size: 11px;
 }
 
-/* A narrow panel keeps the handover, not the name. */
-@container browser-panel (max-width: 360px) {
+/* A narrow panel (the side panel's, as a rule) keeps the address and the handover; the strip still names who has the tab. */
+@container browser-panel (max-width: 520px) {
   .bot-tab-owner { display: none; }
 }
