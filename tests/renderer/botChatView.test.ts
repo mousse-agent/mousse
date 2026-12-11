@@ -476,7 +476,7 @@ describe('the transcript', () => {
     expect(host.querySelector('aside.bot-file-pane')).toBeNull()
   })
 
-  it('a video a reply names plays in the Files pane from a stream of the file, released on close; one that can’t play offers its folder', async () => {
+  it('a video a reply names plays in the Files pane from a stream of the file, released on close; one that can’t play says why and offers its folder', async () => {
     const folder = 'C:\\Users\\me\\.mousse\\profiles\\d9d018ad-5de0\\bots\\files\\inbox'
     fake.chats.inbox = [message(1, { id: 'b1', text: `Recorded: \`${folder}\\demo.mp4\`\n\nAnd \`${folder}\\broken.mov\`.` })]
     const readFile = vi.fn(async () => '\0\0binary')
@@ -493,11 +493,17 @@ describe('the transcript', () => {
     const video = host.querySelector<HTMLVideoElement>('aside.bot-file-pane video')
     expect(openMediaUrl).toHaveBeenCalledWith('demo.mp4', undefined, null, folder)
     expect(video?.getAttribute('src')).toBe('mousse-media://stream/1')
-    expect(video?.controls).toBe(true)
     expect(readFile).not.toHaveBeenCalled()
-    // A stream the player can't decode is said the same way as one that never opened.
+    // The player's controls come with the video's first details, so a loading stream shows only the app's loader.
+    expect(video?.controls).toBe(false)
+    Object.defineProperties(video!, { videoWidth: { value: 720 }, videoHeight: { value: 68 } })
+    await act(async () => { video!.dispatchEvent(new Event('loadedmetadata')) })
+    expect(video?.controls).toBe(true)
+    // A codec the player can't decode says so, and still offers the folder.
+    Object.defineProperty(video!, 'error', { value: { code: 4 } })
     await act(async () => { video!.dispatchEvent(new Event('error')) })
-    expect(host.querySelector('aside.bot-file-pane [role="status"]')?.textContent).toBe("This video can't be played here.")
+    expect(host.querySelector('aside.bot-file-pane [role="status"]')?.textContent).toBe("This video's format or codec isn't supported here.")
+    expect(button('Show in folder', host.querySelector<HTMLElement>('.bot-file-body')!)).toBeTruthy()
     expect(releaseMediaUrl).not.toHaveBeenCalled()
     await click(button('Close file'))
     expect(releaseMediaUrl).toHaveBeenCalledWith('mousse-media://stream/1')

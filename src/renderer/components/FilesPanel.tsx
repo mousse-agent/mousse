@@ -22,6 +22,7 @@ import { fileTabTarget, fileWorkspaceScope, useFileWorkspaceStore, type FileTabT
 import { SerializedAutosave, normalizeWorkspacePath, reconcileExternalContent } from '../utils/fileWorkspace'
 import { isAssetView, isBinaryContent, isDocumentView, languageForPath, viewKindForPath, type FileViewKind } from '../utils/fileEditor'
 import { DocumentViewer } from './documents/DocumentViewer'
+import { VideoPlayer } from './media/VideoPlayer'
 import { applyEditorTheme, MOUSSE_EDITOR_THEME, prepareFileEditor } from '../utils/monacoTheme'
 import { MarkdownDocumentEditor } from './editors/MarkdownDocumentEditor'
 import { clampReadingZoom, parseReadingMargin, parseReadingZoom, READING_MARGIN_SIZE, stepReadingZoom } from './editors/markdownReading'
@@ -1164,7 +1165,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
               if (key && width && height) setImageSizes((sizes) => sizes[key]?.width === width && sizes[key]?.height === height ? sizes : { ...sizes, [key]: { width, height } })
             }} />
           </div>
-          : selected && selected.kind === 'video' && selected.assetUrl ? <div className="files-asset-preview files-video-preview"><video key={selected.assetUrl} src={selected.assetUrl} controls playsInline preload="metadata" /></div>
+          : selected && selected.kind === 'video' && selected.assetUrl ? <div className="files-asset-preview files-video-preview"><VideoPlayer url={selected.assetUrl} label={basename(selected.path)} /></div>
           : selected?.binary ? <div className="files-editor-empty">Binary files cannot be edited.</div>
           : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} keepModel value={selected.content} readOnly={lacksWorkspaceBinding(selected)} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} previewZoom={readingZoom} onPreviewZoomStep={onReadingZoomStep} previewMargin={READING_MARGIN_SIZE[readingMargin]} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
           : selected && selected.kind === 'html' && selectedPreview ? <iframe className="files-asset-preview files-html-preview" srcDoc={selected.content} sandbox="" title={`HTML preview: ${selected.path}`} />
