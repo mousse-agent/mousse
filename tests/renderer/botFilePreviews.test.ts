@@ -10,8 +10,8 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
-import { botFileKey, botFileKind, firstPreviews, previewFiles } from '../../src/renderer/components/bots/botFileKinds'
+import { AT, fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
+import { botFileKey, botFileKind, changedSince, firstPreviews, previewFiles } from '../../src/renderer/components/bots/botFileKinds'
 import { DRAWING_AT_ONCE, filePreview, previewsDrawn, resetFilePreviews } from '../../src/renderer/components/bots/filePreviewCache'
 import type { LocalFilePreview } from '../../src/shared/filePreview'
 
@@ -141,10 +141,19 @@ describe('a message\'s files, each once', () => {
 
   it('links a later message showing the same video, sound or PDF to the first one, never a chip', () => {
     const first = firstPreviews([
-      { id: 'a', files: [{ name: 'clip.mp4', path: at('clip.mp4') }, { name: 'data.zip', path: at('data.zip') }] },
-      { id: 'b', files: [{ name: 'clip.mp4', path: at('clip.mp4') }, { name: 'memo.mp3', path: at('memo.mp3') }] }
+      { id: 'a', at: '2026-01-01T00:00:00Z', files: [{ name: 'clip.mp4', path: at('clip.mp4') }, { name: 'data.zip', path: at('data.zip') }] },
+      { id: 'b', at: '2026-01-02T00:00:00Z', files: [{ name: 'clip.mp4', path: at('clip.mp4') }, { name: 'memo.mp3', path: at('memo.mp3') }] }
     ])
-    expect(Object.fromEntries(first)).toEqual({ [botFileKey({ path: at('clip.mp4') })]: 'a', [botFileKey({ path: at('memo.mp3') })]: 'b' })
+    expect(Object.fromEntries(first)).toEqual({
+      [botFileKey({ path: at('clip.mp4') })]: { id: 'a', at: '2026-01-01T00:00:00Z' },
+      [botFileKey({ path: at('memo.mp3') })]: { id: 'b', at: '2026-01-02T00:00:00Z' }
+    })
+  })
+
+  it('counts a file written after the first message showing it as a different file', () => {
+    const first = { id: 'a', at: '2026-01-01T00:00:00Z' }
+    expect(changedSince(first, Date.parse('2025-12-31T23:59:00Z'))).toBe(false)
+    expect(changedSince(first, Date.parse('2026-01-01T00:00:01Z'))).toBe(true)
   })
 })
 
@@ -321,6 +330,18 @@ describe('in the chat', () => {
       expect(button('Open data.zip', later)).toBeTruthy()
       await click(button('Same file as above: clip.mp4', later))
       expect(article('b1').querySelector('.bot-file-video')?.classList.contains('is-shown-file')).toBe(true)
+    })
+
+    it('a file written over after the first message shows in full in the later one, not as "Same file as above"', async () => {
+      stamp.mockImplementation(async () => ({ size: 2 * MB, mtimeMs: Date.parse(AT) + 60_000 }))
+      fake.chats.trip = [
+        message(1, { id: 'b1', text: 'First take.', attachments: [{ name: 'clip.mp4', path: at('clip.mp4') }] }),
+        message(3, { id: 'b3', text: 'New cut, same name.', attachments: [{ name: 'clip.mp4', path: at('clip.mp4') }] })
+      ]
+      await open()
+      const later = article('b3')
+      expect(later.querySelector('.bot-file-video')).toBeTruthy()
+      expect(later.querySelector('[aria-label="Same file as above: clip.mp4"]')).toBeNull()
     })
   })
 })

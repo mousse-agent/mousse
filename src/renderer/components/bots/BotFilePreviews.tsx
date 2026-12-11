@@ -8,7 +8,7 @@ import { readRemoteFile } from '../../stores/botsStore'
 import { knownRemoteCopy, onRemoteFileCopied, remoteFileToOpen } from '../../stores/remoteBotFiles'
 import { reason, useBotFiles } from './botFilesHost'
 import { useBotFileMenu, type BotFileMenuTarget } from './botFileMenu'
-import { botFileKey, shownFileKind, LARGE_PREVIEW_BYTES, PDF_READ_MAX_BYTES, type BotFileKind, type BotShownFile } from './botFileKinds'
+import { botFileKey, changedSince, shownFileKind, type FirstPreview, LARGE_PREVIEW_BYTES, PDF_READ_MAX_BYTES, type BotFileKind, type BotShownFile } from './botFileKinds'
 import { drawPdfPreview, drawVideoPreview, filePreview, keptPreview, PREVIEW_WIDTH, type DrawnPreview, type FileStamp } from './filePreviewCache'
 
 /**
@@ -24,7 +24,7 @@ import { drawPdfPreview, drawVideoPreview, filePreview, keptPreview, PREVIEW_WID
  * Where each previewed file first shows among the chat's loaded messages (`firstPreviews`), and how the chat takes the
  * reader to that message. A later message showing the same file says "Same file as above" instead.
  */
-export type BotSameFiles = { first: ReadonlyMap<string, string>; show(messageId: string, key: string): void }
+export type BotSameFiles = { first: ReadonlyMap<string, FirstPreview>; show(messageId: string, key: string): void }
 export const BotSameFilesContext = createContext<BotSameFiles | null>(null)
 
 /** A PDF this large or smaller has its first page drawn on its own; a larger one when asked. */
@@ -266,9 +266,15 @@ function ShownFile({ file, kind }: { file: BotShownFile; kind: BotFileKind }) {
   return <LocalChip file={file} />
 }
 
-/** "Same file as above": a small link that takes the reader to the message that already shows this file. */
-function SameFileLink({ file, firstId, same }: { file: BotShownFile; firstId: string; same: BotSameFiles }) {
+/**
+ * "Same file as above": a small link that takes the reader to the message that already shows this file. A file of this
+ * computer written after that message was sent is not the file it showed: it shows in full here instead.
+ */
+function SameFileLink({ file, kind, first, same }: { file: BotShownFile; kind: BotFileKind; first: FirstPreview; same: BotSameFiles }) {
   const key = botFileKey(file)
+  const firstId = first.id
+  const stamp = useFileStamp(file.path, true)
+  if (file.path && typeof stamp === 'object' && changedSince(first, stamp.mtimeMs)) return <ShownFile file={file} kind={kind} />
   return <button type="button" className="bot-file-same" title={file.name} aria-label={`Same file as above: ${file.name}`} onClick={() => same.show(firstId, key)}>
     <ArrowUp size={12} aria-hidden /><span>Same file as above</span><span className="bot-file-same-name">{file.name}</span>
   </button>
@@ -293,8 +299,8 @@ export function BotFilePreviews({ files, messageId }: { files: readonly BotShown
     // A stored message that lists one file twice shows it once.
     if (seen.has(key)) return null
     seen.add(key)
-    const firstId = kind !== 'other' && messageId ? same?.first.get(key) : undefined
-    if (firstId && firstId !== messageId && same) return <SameFileLink key={key} file={file} firstId={firstId} same={same} />
+    const first = kind !== 'other' && messageId ? same?.first.get(key) : undefined
+    if (first && first.id !== messageId && same) return <SameFileLink key={key} file={file} kind={kind} first={first} same={same} />
     if (!file.path && file.remote) {
       return kind === 'other'
         ? <RemoteOtherChip key={key} file={file} messageId={messageId} />

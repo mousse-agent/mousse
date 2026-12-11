@@ -1676,7 +1676,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const faceState: BotFaceState = voiceFaceState(voiceState) ?? botFaceState(bot, happy)
 
   // Where each video, sound and PDF first shows among the loaded messages: a later message showing it again links there.
-  const firstFiles = useMemo(() => firstPreviews(messages.map((message) => ({ id: message.id, files: messageFiles(message, remote, bot.id) }))), [messages, remote, bot.id])
+  const firstFiles = useMemo(() => firstPreviews(messages.map((message) => ({ id: message.id, at: message.at, files: messageFiles(message, remote, bot.id) }))), [messages, remote, bot.id])
   const sameFiles = useMemo((): BotSameFiles => ({ first: firstFiles, show: (id, key) => { void showFile(bot.id, id, key) } }), [firstFiles, bot.id])
 
   return <SecretSharesContext.Provider value={secretShares}><BotSameFilesContext.Provider value={sameFiles}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote} computer={bot.lives?.name} filesFolder={filesFolder}><ImageGalleryProvider images={chatImages} actions={pictureActions}>

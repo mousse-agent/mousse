@@ -65,19 +65,33 @@ export function previewFiles(fromWords: readonly BotShownFile[], attachments: No
   return files
 }
 
+/** The first message showing a previewed file: its id and when it was sent. */
+export type FirstPreview = { id: string; at: string }
+
 /**
  * Where each previewed file (a video, a sound, a PDF) first shows among the chat's loaded messages, in order: by its
- * key (`botFileKey`), the id of the first message showing it. A later message showing the same file links to that one
- * ("Same file as above") instead of drawing a second big preview. A chip (any other file) always shows.
+ * key (`botFileKey`), the first message showing it. A later message showing the same file links to that one ("Same
+ * file as above") instead of drawing a second big preview, unless the file changed after that message was sent
+ * (`changedSince`). A chip (any other file) always shows.
  */
-export function firstPreviews(messages: ReadonlyArray<{ id: string; files: readonly BotShownFile[] }>): ReadonlyMap<string, string> {
-  const first = new Map<string, string>()
+export function firstPreviews(messages: ReadonlyArray<{ id: string; at: string; files: readonly BotShownFile[] }>): ReadonlyMap<string, FirstPreview> {
+  const first = new Map<string, FirstPreview>()
   for (const message of messages) {
     for (const file of message.files) {
       if ((!file.path && !file.remote) || shownFileKind(file) === 'other') continue
       const key = botFileKey(file)
-      if (!first.has(key)) first.set(key, message.id)
+      if (!first.has(key)) first.set(key, { id: message.id, at: message.at })
     }
   }
   return first
+}
+
+/**
+ * Whether the file at a path was written after the first message showing it was sent (`first.at`): it is then not the
+ * file that message showed, and a later message shows it in full rather than as "Same file as above". A message keeps
+ * only the path, so its write time is the one sign of a file written over in place.
+ */
+export function changedSince(first: FirstPreview, mtimeMs: number): boolean {
+  const sent = Date.parse(first.at)
+  return Number.isFinite(sent) && mtimeMs > sent
 }
