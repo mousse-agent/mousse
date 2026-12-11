@@ -20,7 +20,7 @@ interface StoredReference extends ObservedNode { ref: string; identity: Referenc
 /** Backend node IDs are private; only observations may mint model-visible references. */
 export class BrowserReferenceStore {
   private readonly observations = new Map<string, Map<string, StoredReference>>()
-  constructor(private readonly owner: Pick<ReferenceIdentity, 'profileId' | 'sessionId' | 'generation'>, private readonly maxObservations = 8, private readonly maxElements = 1000) {
+  constructor(private readonly owner: Pick<ReferenceIdentity, 'profileId' | 'sessionId' | 'generation'>, private readonly maxObservations = 32, private readonly maxElements = 1000) {
     if (!owner.profileId || !owner.sessionId || !Number.isSafeInteger(owner.generation) || owner.generation < 1 || !Number.isSafeInteger(maxObservations) || maxObservations < 1 || !Number.isSafeInteger(maxElements) || maxElements < 1) throw new Error('Invalid reference store bounds')
     this.owner = Object.freeze({ ...owner })
   }

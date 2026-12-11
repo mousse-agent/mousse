@@ -25,6 +25,8 @@ export interface ActionableTarget {
   tag: string
   type: string
   secret: boolean
+  /** A hidden file input: it has no place on the page, so `point` and `bounds` say nothing and no cursor is shown. */
+  unplaced?: boolean
 }
 
 export interface CoordinateTarget extends ActionableTarget {
@@ -57,9 +59,13 @@ const TRUSTED_STATE = `function() {
   };
 }`
 
+/** The elements a click goes to as one control: the innermost one holding a node is the control it belongs to. */
+const INTERACTIVE_CONTROL = "button, a[href], input, select, textarea, summary, [role=button], [role=link], [role=checkbox], [role=radio], [role=switch], [role=tab], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=option], [role=treeitem], [contenteditable]:not([contenteditable=false])"
+
 /**
  * Whether the element hit at a viewport point of its own frame (in its own shadow root, if any) is
- * this element or inside it; run on the element (a text node stands for its parent element).
+ * this element, inside it, or another part of the same control (a button's ripple over its words);
+ * run on the element (a text node stands for its parent element).
  */
 export const TRUSTED_HIT = `function(x, y) {
   const el = this && this.nodeType === 3 ? this.parentElement : this;
@@ -67,7 +73,8 @@ export const TRUSTED_HIT = `function(x, y) {
   const root = el.getRootNode && el.getRootNode();
   const hit = root && typeof root.elementFromPoint === 'function' ? root.elementFromPoint(x, y) : document.elementFromPoint(x, y);
   if (!hit) return { ok: false, occluded: true, hitTag: '', hitText: '' };
-  const ok = el === hit || el.contains(hit);
+  const control = el.closest(${JSON.stringify(INTERACTIVE_CONTROL)});
+  const ok = el === hit || el.contains(hit) || (!!control && control === hit.closest(${JSON.stringify(INTERACTIVE_CONTROL)}));
   return { ok, occluded: !ok, hitTag: hit.tagName || '', hitText: String(hit.innerText || hit.getAttribute('aria-label') || '').slice(0, 80) };
 }`
 
@@ -110,6 +117,15 @@ async function quads(cdp: CdpTransport, sessionId: string, backendNodeId: number
   return { x, y, width, height }
 }
 
+function isFileInput(node: { nodeName?: string; attributes?: string[] } | undefined): boolean {
+  if (node?.nodeName?.toUpperCase() !== 'INPUT') return false
+  const attributes = node.attributes ?? []
+  for (let index = 0; index + 1 < attributes.length; index += 2) {
+    if (attributes[index]!.toLowerCase() === 'type') return attributes[index + 1]!.toLowerCase() === 'file'
+  }
+  return false
+}
+
 function sameBounds(a: BrowserBounds, b: BrowserBounds): boolean {
   return Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1
 }
@@ -119,15 +135,34 @@ export async function prepareActionableTarget(
   cdpSessionId: string,
   node: ObservedNode,
   signal?: AbortSignal,
-  /** `point`: a viewport CSS point the caller chose (an image point); hit-tested as is, without scrolling the target. */
-  options?: { point?: BrowserPoint }
+  /**
+   * `point`: a viewport CSS point the caller chose (an image point); hit-tested as is, without scrolling the target.
+   * `fileInput`: the target of an upload: a file input takes its files with no click, so a hidden one is not refused.
+   */
+  options?: { point?: BrowserPoint; fileInput?: boolean }
 ): Promise<ActionableTarget> {
   const requestedPoint = options?.point
   await cdp.send('DOM.enable', {}, { sessionId: cdpSessionId, signal })
+  let described: { node?: { nodeName?: string; attributes?: string[] } }
   try {
-    await cdp.send('DOM.describeNode', { backendNodeId: node.backendNodeId }, { sessionId: cdpSessionId, signal })
+    described = await cdp.send<{ node?: { nodeName?: string; attributes?: string[] } }>('DOM.describeNode', { backendNodeId: node.backendNodeId }, { sessionId: cdpSessionId, signal })
   } catch {
     fail('stale_ref', 'Observed node is detached')
+  }
+  if (options?.fileInput && isFileInput(described.node)) {
+    const unplacedObject = await resolveObject(cdp, cdpSessionId, node.backendNodeId, signal)
+    const unplacedState = await cdp.send<{ result: { value?: ControlState } }>('Runtime.callFunctionOn', {
+      objectId: unplacedObject, functionDeclaration: TRUSTED_STATE, returnByValue: true
+    }, { sessionId: cdpSessionId, signal })
+    const value = unplacedState.result?.value
+    if (!value) fail('stale_ref', 'Observed node could not be resolved')
+    if (value.hidden) {
+      return {
+        cdpSessionId, backendNodeId: node.backendNodeId, ...(node.frameId ? { frameId: node.frameId } : {}), objectId: unplacedObject,
+        point: { x: 0, y: 0 }, bounds: { x: 0, y: 0, width: 0, height: 0 }, unplaced: true,
+        disabled: value.disabled, hidden: true, readOnly: value.readOnly, tag: value.tag, type: value.type, secret: false
+      }
+    }
   }
   // A requested point is already in viewport coordinates; scrolling would move the target out from under it.
   if (!requestedPoint) {

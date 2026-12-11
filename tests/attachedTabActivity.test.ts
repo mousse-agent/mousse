@@ -47,11 +47,18 @@ function req(method: BrowserWorkerRequest['method'], params: Record<string, unkn
   return { version: 1, id: 'id_' + randomUUID(), profileId, method, params }
 }
 
+/** A command that types into the page: text inserted at once, or the character of a key press. */
+function typesText(method: string, params?: Record<string, unknown>): boolean {
+  return method === 'Input.insertText' || (method === 'Input.dispatchKeyEvent' && params?.type === 'char')
+}
+
 function harness() {
   const clock = new FakeClock()
   const sleeps: number[] = []
-  const hooks: { onSleep?: () => void; intercept?: (method: string) => void; journal?: (entry: { phase: string }) => void; sent?: (uiTabId: string, method: string) => void; slowLoad?: boolean; blockSleep?: boolean } = {}
+  const hooks: { onSleep?: () => void; intercept?: (method: string, params?: Record<string, unknown>) => void; journal?: (entry: { phase: string }) => void; sent?: (uiTabId: string, method: string) => void; slowLoad?: boolean; blockSleep?: boolean } = {}
   const commands: string[] = []
+  /** The text each command that types sent to a page: an insert, or a key press's character. */
+  const typed: string[] = []
   /** The CDP commands each tab's debugger really received (after the transport's own checks). */
   const sent = new Map<string, string[]>()
   const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
@@ -109,7 +116,11 @@ function harness() {
       if (hooks.blockSleep) await new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(signal.reason), { once: true }))
       clock.advance(ms)
     },
-    interceptCommand: (method) => { commands.push(method); hooks.intercept?.(method) }
+    interceptCommand: (method, params) => {
+      commands.push(method)
+      if (typesText(method, params)) typed.push(String(params?.text ?? ''))
+      hooks.intercept?.(method, params)
+    }
   })
   const activity = (uiTabId: string) => backend.activityFor(uiTabId)
   const states = (uiTabId: string) => {
@@ -160,7 +171,7 @@ function harness() {
     registry.reassignThread(uiTabId, owner)
     backend.tabOwnerChanged(uiTabId, owner)
   }
-  return { clock, sleeps, hooks, commands, sent, registry, pairs, owners, add, move, window, backend, activity, states, open, observe, fill, click, tabsCall, listTabs }
+  return { clock, sleeps, hooks, commands, typed, sent, registry, pairs, owners, add, move, window, backend, activity, states, open, observe, fill, click, tabsCall, listTabs }
 }
 
 describe('who is using a tab', () => {
@@ -266,7 +277,7 @@ describe('an agent step in the person\'s tab', () => {
     await h.observe(session.id)
     expect(seen).toEqual([])
     let during: AttachedTabActivity | undefined
-    h.hooks.intercept = (method) => { if (method === 'Input.insertText') during = h.activity('uitab_a').state() }
+    h.hooks.intercept = (method, params) => { if (typesText(method, params)) during = h.activity('uitab_a').state() }
     const filled = await h.fill(session, 'Ada')
     expect(filled.ok, JSON.stringify(filled.error)).toBe(true)
     expect(during).toBe('agent-busy')
@@ -312,7 +323,7 @@ describe('an agent step in the person\'s tab', () => {
     expect(next.error).toMatchObject({ code: 'human_controlled', message: USER_CONFLICT_MESSAGE })
     expect(h.sleeps).toEqual([...CONFLICT_BACKOFF_MS])
     expect(page.nameValue).toBe('')
-    expect(h.commands).not.toContain('Input.insertText')
+    expect(h.typed).toEqual([])
     await h.backend.shutdown()
   })
 
@@ -352,7 +363,8 @@ describe('an agent step in the person\'s tab', () => {
     expect(filled.ok, JSON.stringify(filled.error)).toBe(true)
     expect((filled.result as BrowserActionResult).outcome).toBe('verified')
     expect(h.sleeps).toEqual([500, 1000, 2000])
-    expect(h.commands.filter((method) => method === 'Input.insertText')).toHaveLength(1)
+    // Typed once: each character once.
+    expect(h.typed.join('')).toBe('Ada')
     expect(page.nameValue).toBe('Ada')
     await h.backend.shutdown()
   })
@@ -361,11 +373,12 @@ describe('an agent step in the person\'s tab', () => {
     const h = harness()
     const page = h.add('uitab_a', threadId).page
     const session = await h.open()
-    h.hooks.intercept = (method) => { if (method === 'Input.insertText') h.activity('uitab_a').noteUserInput('window') }
+    h.hooks.intercept = (method, params) => { if (typesText(method, params)) h.activity('uitab_a').noteUserInput('window') }
     const filled = await h.fill(session, 'Ada')
     expect(filled.ok, JSON.stringify(filled.error)).toBe(true)
     expect(filled.result).toMatchObject({ outcome: 'unknown-effect', dispatched: true, takeover: 'unknown', code: 'human_controlled' })
-    expect(h.commands.filter((method) => method === 'Input.insertText')).toHaveLength(1)
+    // The typing stopped at the person's input, and was not started again.
+    expect(h.typed).toEqual(['A'])
     expect(h.sleeps).toEqual([])
     expect(page.nameValue).not.toBe('Ada')
     expect(h.activity('uitab_a').state()).toBe('user-active')
@@ -376,11 +389,11 @@ describe('an agent step in the person\'s tab', () => {
     const h = harness()
     h.add('uitab_a', threadId)
     const session = await h.open()
-    h.hooks.intercept = (method) => { if (method === 'Input.insertText') throw new Error('The page went away mid-step') }
+    h.hooks.intercept = (method, params) => { if (typesText(method, params)) throw new Error('The page went away mid-step') }
     h.hooks.journal = (entry) => { if (entry.phase === 'outcome') h.activity('uitab_a').noteUserInput('window') }
     const filled = await h.fill(session, 'Ada')
     expect(filled.ok).toBe(false)
-    expect(h.commands.filter((method) => method === 'Input.insertText')).toHaveLength(1)
+    expect(h.typed).toHaveLength(1)
     expect(h.sleeps).toEqual([])
     await h.backend.shutdown()
   })
@@ -581,13 +594,13 @@ describe('one step at a time, and only in the session\'s own tabs', () => {
     await new Promise((resolve) => setTimeout(resolve, 30))
     // While the URL loads, the fill has not run: nothing typed, no answer yet.
     expect(settled).toBe(false)
-    expect(h.sent.get('uitab_a')).not.toContain('Input.insertText')
+    expect(h.typed).toEqual([])
     release()
     expect((await reopening).ok).toBe(true)
     const filled = await filling
     // It ran after the new page came: its observation was of the old document.
     expect(filled.error?.code).toBe('stale_observation')
-    expect(h.sent.get('uitab_a')).not.toContain('Input.insertText')
+    expect(h.typed).toEqual([])
     await h.backend.shutdown()
   })
 

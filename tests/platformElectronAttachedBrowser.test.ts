@@ -249,8 +249,10 @@ describe('ElectronAttachedBrowserBackend fake-port races', () => {
     }))
     expect(filled.ok, JSON.stringify(filled.error)).toBe(true)
     expect(pair.page.nameValue).toBe('Ada')
-    expect(pair.debugger.insertedTextCount).toBe(1)
-    expect(pair.guest.keyboardFocusCalls).toBe(3)
+    // Typed a key at a time: each of its three characters once.
+    expect(pair.debugger.insertedTextCount).toBe(3)
+    // The guest's focus is made sure of before every key event: select-all's two, then down, character and up per letter.
+    expect(pair.guest.keyboardFocusCalls).toBe(2 + 3 * 'Ada'.length)
     expect(pair.guest.keyboardReleaseRestores).toEqual([true])
     expect(pair.debugger.focusEmulated).toBe(false)
     const after = (filled.result as BrowserActionResult).observation!
@@ -279,7 +281,9 @@ describe('ElectronAttachedBrowserBackend fake-port races', () => {
     const held = new Promise<void>((resolve) => { entered = resolve })
     const gate = new Promise<void>((resolve) => { release = resolve })
     const backend = new ElectronAttachedBrowserBackend({ registry, policy: createLoopbackAttachedPolicy(), journal: memoryJournal(),
-      interceptCommand: async (method) => { if (method === 'Input.insertText') { entered(); await gate } } })
+      interceptCommand: async (method, params) => {
+        if (method === 'Input.insertText' || (method === 'Input.dispatchKeyEvent' && params?.type === 'char')) { entered(); await gate }
+      } })
     const opened = await openSession(backend)
     const action = backend.call(req('act', {
       requestId: 'cancel-keyboard', sessionId: opened.session.id, tabId: opened.observation.tabId,

@@ -1251,6 +1251,8 @@ export class ManagedSession {
    * sent, so a person watching sees where the agent acts. Cancelling meanwhile sends nothing.
    */
   private async glideCursor(request: BrowserActionRequest, tab: TabState, target: ActionableTarget | { from: ActionableTarget; to: ActionableTarget } | undefined, signal: AbortSignal): Promise<void> {
+    // A hidden file input has no place on the page for the cursor to go.
+    if (target && !('from' in target) && target.unplaced) return
     const point = target ? ('from' in target ? target.from.point : target.point) : undefined
     const viewport = this.observations.get(request.observationId)?.viewport
     const cursor = agentCursorFor(request.action, point, { width: viewport?.cssWidth ?? 1280, height: viewport?.cssHeight ?? 720 }, this.clock().getTime(), tab.publicId)
@@ -2452,7 +2454,9 @@ export class ManagedSession {
     const signal = this.inFlight?.abort.signal
     // A form action on a label's words, which observations list beside the field they name, goes to that field.
     const control = FIELD_ACTIONS.has(request.action.type) ? await labelledControl(this.requireChrome().cdp, sessionId, stored.backendNodeId, signal) : undefined
-    return prepareActionableTarget(this.requireChrome().cdp, sessionId, control ? { ...stored, backendNodeId: control } : stored, signal)
+    // An upload goes to a file input that may be hidden (observations list those too): it is not refused for that.
+    return prepareActionableTarget(this.requireChrome().cdp, sessionId, control ? { ...stored, backendNodeId: control } : stored, signal,
+      request.action.type === 'upload' ? { fileInput: true } : undefined)
   }
 
   private requireObservationIdentity(request: BrowserActionRequest, tab: TabState): ReferenceIdentity {
