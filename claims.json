@@ -14,19 +14,6 @@
       "expiresAt": "2026-12-11T10:22:58.512Z"
     },
     {
-      "task": "bot-chat-inline-file-previews",
-      "session": "animatrix-k-70b40e",
-      "machine": "animatrix-k",
-      "branch": "bot-chat-inline-file-previews",
-      "paths": [
-        "src/renderer/components/bots/BotImages.tsx",
-        "src/renderer/components/bots/BotReplyMedia.tsx",
-        "src/renderer/components/bots/BotChatView.tsx"
-      ],
-      "claimedAt": "2026-12-11T11:17:11.561Z",
-      "expiresAt": "2026-12-11T13:17:11.561Z"
-    },
-    {
       "task": "browser-popups-open-as-tabs",
       "session": "animatrix-k-399a6c",
       "machine": "animatrix-k",
