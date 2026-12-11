@@ -2,18 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "appimage-restart-closes-inherited-files",
-      "session": "animatrix-k-110141",
-      "machine": "animatrix-k",
-      "branch": "master",
-      "paths": [
-        "src/main/updates/appImageInstall.ts",
-        "tests/updates/appImageInstall.test.ts"
-      ],
-      "claimedAt": "2026-12-11T08:22:58.512Z",
-      "expiresAt": "2026-12-11T10:22:58.512Z"
-    },
-    {
       "task": "extensions-accounts-google-sign-in",
       "session": "animatrix-k-0dcb4e",
       "machine": "animatrix-k",
@@ -39,20 +27,6 @@
       ],
       "claimedAt": "2026-12-11T05:16:39.860Z",
       "expiresAt": "2026-12-11T07:16:39.860Z"
-    },
-    {
-      "task": "read-aloud-phonon",
-      "session": "animatrix-k-2ad7b3",
-      "machine": "animatrix-k",
-      "branch": "read-aloud-phonon",
-      "paths": [
-        "src/shared/readAloud.ts",
-        "src/renderer/readAloud/phonon",
-        "src/renderer/readAloud/localEngine.ts",
-        "src/renderer/speechModels/modelComparison.ts"
-      ],
-      "claimedAt": "2026-12-10T18:51:55.844Z",
-      "expiresAt": "2026-12-10T20:51:55.844Z"
     }
   ]
 }
