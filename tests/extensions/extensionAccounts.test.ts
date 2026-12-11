@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
+import { connect } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -283,6 +284,29 @@ describe('accounts through the extensions.accounts methods', () => {
     await browserReturns(authUrl, { code: 'code-1' })
     await expect(finish(attemptId)).resolves.toMatchObject({ email: 'me@gmail.com' })
     expect(google.tokenRequests('authorization_code').map((form) => form.get('code'))).toEqual(['code-1'])
+  })
+
+  it('answers a request target it cannot read with 400 and keeps waiting (any local program can reach the port)', async () => {
+    const { attemptId, authUrl } = await start({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET })
+    const port = Number(new URL(new URL(authUrl).searchParams.get('redirect_uri')!).port)
+    const answer = await new Promise<string>((resolve, reject) => {
+      const socket = connect(port, '127.0.0.1', () => socket.write('GET http://[bad/ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'))
+      let data = ''
+      socket.on('data', (chunk) => { data += chunk })
+      socket.on('end', () => resolve(data))
+      socket.on('error', reject)
+    })
+    expect(answer.split('\r\n')[0]).toBe('HTTP/1.1 400 Bad Request')
+    await browserReturns(authUrl, { code: 'code-1' })
+    await expect(finish(attemptId)).resolves.toMatchObject({ email: 'me@gmail.com' })
+  })
+
+  it('an app password that replaces a signed-out Google account drops the Google status', async () => {
+    await signIn()
+    google.tokenAnswer = () => ({ status: 400, body: { error: 'invalid_grant' } })
+    expect(((await call('extensions.accounts.checkStatus', { extensionId: EXT, key: 'accounts' })) as ExtensionAccountsView).accounts[0]!.status).toBe('needs_sign_in')
+    const view: ExtensionAccountsView = await call('extensions.accounts.addAppPassword', { extensionId: EXT, key: 'accounts', email: 'me@gmail.com', appPassword: 'abcdefghijklmnop' })
+    expect(view.accounts).toEqual([{ email: 'me@gmail.com', method: 'app-password', isDefault: true, addedAt: expect.any(String) }])
   })
 
   it.each([
