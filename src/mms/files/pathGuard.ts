@@ -71,5 +71,7 @@ export const SKIP_DIR_NAMES = new Set([
   '.git',
   'dist',
   'out',
-  '.mousse-worktrees'
+  '.mousse-worktrees',
+  // A bot's drawn file previews (src/main/localFiles.ts), kept beside its files.
+  '.mousse-previews'
 ])

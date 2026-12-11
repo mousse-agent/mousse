@@ -1,6 +1,7 @@
 import type { AppletApi, AppletUiEvent } from '../shared/appletRuntime'
 import type { MeetingAudioChunk, MeetingDetail, MeetingRecord, MeetingSegment, MeetingSource } from '../mms/meetings/types'
 import type { GitSetup } from '../shared/gitSetup'
+import type { LocalFilePreview } from '../shared/filePreview'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import type { BreachKind, MemoryNotice, MemoryStatus } from '../shared/diagnostics/memory'
 import type { WindowCacheSize } from '../shared/diagnostics/profiler'
@@ -967,7 +968,15 @@ const api = {
     /** Shows the file or folder selected in the computer's file manager. */
     showInFolder: (path: string): Promise<void> => invoke('localFiles:showInFolder', path),
     /** Saves a copy where the person picks; the path it was saved to, or null when they closed the dialog. */
-    saveCopy: (path: string): Promise<string | null> => invoke('localFiles:saveCopy', path)
+    saveCopy: (path: string): Promise<string | null> => invoke('localFiles:saveCopy', path),
+    /** The file's size and write time. */
+    stamp: (path: string): Promise<{ size: number; mtimeMs: number }> => invoke('localFiles:stamp', path),
+    /** The drawn preview a bot's files folder keeps for the file as it is now (a PDF's first page), or null. */
+    readPreview: (folder: string, path: string): Promise<LocalFilePreview | null> => invoke('localFiles:readPreview', folder, path),
+    /** Keeps a drawn preview of the file as it is now in the bot's files folder. */
+    writePreview: (folder: string, path: string, preview: LocalFilePreview): Promise<void> => invoke('localFiles:writePreview', folder, path, preview),
+    /** Saves picture bytes (a video's frame) where the person picks; the path, or null when they closed the dialog. */
+    savePicture: (bytes: Uint8Array, name: string): Promise<string | null> => invoke('localFiles:savePicture', bytes, name)
   },
   /**
    * Dragging a file out of the window into Finder, File Explorer or another app. Call from a `dragstart` handler that

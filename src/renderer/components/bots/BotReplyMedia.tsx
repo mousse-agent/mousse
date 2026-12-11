@@ -1,22 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { BotFileMenu } from './botFileMenu'
 import { ChevronLeft, ChevronRight, Download, FolderOpen, Image as ImageIcon } from '../../lib/icons'
 import { asPictureInfo, pictureBox, type PictureInfo } from '../../../shared/pictureInfo'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { useNearViewport } from '../../lib/nearViewport'
-import { FloatingPortal } from '../../lib/floatingLayer'
 import { useImageGallery } from '../../chat/components/agent-elements/image-gallery'
 import type { LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
 import { botFileImageUrl, useFileImage } from './BotImages'
-import { fileActions, reason, useBotFiles } from './BotFiles'
+import { fileActions, useBotFiles } from './BotFiles'
 import type { ReplyImage } from './botReplyImages'
-import { copyImage } from '../../lib/copyImage'
 import { pictureFailureLine } from '../../lib/pictureLoad'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import { remoteBotOriginalUrl, remoteBotPictureUrl, retryRemotePicture, useRemoteBotPicture, useRemoteCopyFailure } from './remoteBotPictures'
 import { useHeldShape, type PictureShape } from './heldShape'
 import { PictureRetry } from './PictureRetry'
-// The app's shared row menu, which the picture's right-click menu is.
-import '../integrations/rowMenu.css'
 
 /**
  * A bot's pictures as a messenger shows them: above the reply's words, one at a good size, several side by side in a
@@ -57,41 +54,10 @@ export function BotPictureActions({ image }: { image: LightboxImage }) {
 /** Where the menu opens, and for which picture. */
 type MenuAt = { image: ReplyImage; url?: string; x: number; y: number }
 
-/** The right-click menu on a picture: the app's row menu, at the pointer. */
+/** The right-click menu on a picture: the chat's one file menu (`BotFileMenu`), at the pointer. */
 function PictureMenu({ at, onOpen, onClose }: { at: MenuAt; onOpen(): void; onClose(): void }) {
-  const host = useBotFiles()
-  const panel = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    panel.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
-    const away = (event: PointerEvent) => { if (!panel.current?.contains(event.target as Node)) onClose() }
-    const keys = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); onClose(); return }
-      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-      const items = [...(panel.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])]
-      const at = items.indexOf(document.activeElement as HTMLButtonElement)
-      items[(at + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus()
-      event.preventDefault()
-    }
-    document.addEventListener('pointerdown', away, true)
-    document.addEventListener('keydown', keys, true)
-    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', keys, true) }
-  }, [onClose])
-  const path = at.image.path
-  const url = at.url
-  const pick = (action: () => void) => () => { onClose(); action() }
-  // A little off the pointer, and kept 8px inside the window: the menu is about 180 by 150.
-  const left = Math.max(8, Math.min(at.x + 4, window.innerWidth - 188 - 8))
-  const top = Math.max(8, Math.min(at.y + 4, window.innerHeight - 158 - 8))
-  return <FloatingPortal>
-    <div ref={panel} className="row-menu bot-picture-menu" role="menu" aria-label={`Actions for ${at.image.name}`} style={{ position: 'fixed', left, top, zIndex: 60 }}>
-      <button type="button" role="menuitem" className="row-menu-item" onClick={pick(onOpen)}>Open</button>
-      {path && <>
-        <button type="button" role="menuitem" className="row-menu-item" onClick={pick(() => fileActions.saveAs(path, host?.failed))}>Save as…</button>
-        <button type="button" role="menuitem" className="row-menu-item" onClick={pick(() => fileActions.showInFolder(path, host?.failed))}>Show in folder</button>
-      </>}
-      {url && <button type="button" role="menuitem" className="row-menu-item" onClick={pick(() => { void copyImage(url).catch((error) => host?.failed?.(reason(error))) })}>Copy image</button>}
-    </div>
-  </FloatingPortal>
+  const image = at.image
+  return <BotFileMenu at={at} target={{ kind: 'image', name: image.name, ...(image.path ? { path: image.path } : {}), ...(image.url || !image.remote ? {} : { remote: image.remote }), ...(at.url ? { imageUrl: at.url } : {}), onOpen }} onClose={onClose} />
 }
 
 /** The most a picture alone takes; in a carousel, its height and the width it may take. */

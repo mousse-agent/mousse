@@ -14,7 +14,7 @@ vi.mock('../../src/renderer/stores/botsStore', async (importOriginal) => ({
   readRemoteFile: remote.read
 }))
 
-import { BotOtherFiles } from '../../src/renderer/components/bots/BotImages'
+import { BotFilePreviews as BotOtherFiles } from '../../src/renderer/components/bots/BotFilePreviews'
 import { BotFilesProvider } from '../../src/renderer/components/bots/BotFiles'
 import { resetRemoteBotFiles } from '../../src/renderer/stores/remoteBotFiles'
 

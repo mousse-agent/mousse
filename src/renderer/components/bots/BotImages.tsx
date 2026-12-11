@@ -1,18 +1,17 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { Image as ImageIcon, Paperclip } from '../../lib/icons'
+import { Image as ImageIcon } from '../../lib/icons'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { useImageGallery } from '../../chat/components/agent-elements/image-gallery'
 import { ImageLightbox, type LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
 import { routeLink } from '../../utils/chatLinks'
 import { botImageSource, fileNameOf, isImageAttachment } from './imageSources'
 import { fileImages, listeners, loadFileImage, type FileImage } from './fileImageCache'
-import { reason, useBotFiles } from './botFilesHost'
+import { useBotFiles } from './botFilesHost'
 import { botWebOriginalUrl, pictureRequestWidth, remoteBotOriginalUrl, remoteBotPictureRef, retryRemotePicture, useRemoteBotPicture, useRemoteCopyFailure } from './remoteBotPictures'
 import { PictureRetry } from './PictureRetry'
 import { pictureFailureLine, webPictureFailureLine } from '../../lib/pictureLoad'
 import { useWebPicture, webPictureLink } from '../../lib/webPictures'
-import { readBotWebPicture, readRemoteFile } from '../../stores/botsStore'
-import { remoteFileToOpen } from '../../stores/remoteBotFiles'
+import { readBotWebPicture } from '../../stores/botsStore'
 import { webImageAddress } from '../../../shared/replyImages'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import { PictureNotShown, WebPictureNotShown } from '../../chat/components/agent-elements/picture-not-shown'
@@ -204,27 +203,6 @@ export function BotImageFiles({ files, pictures }: { files: BotFiles; pictures?:
       ? <RemoteCopyThumb key={`${index}:${file.name}`} remote={file.remote} name={file.name} />
       : <FileThumb key={`${index}:${file.path || file.name}`} path={file.path} name={file.name} info={asPictureInfo(pictures?.[file.remote ?? file.path])} />))}
   </div>
-}
-
-/**
- * A message's other files, as name pills. A click opens the file in the chat's Files pane: a file of this computer as it
- * is, one in the files folder of a bot of another computer from its copy here, read from there first.
- */
-export function BotOtherFiles({ files, messageId }: { files: BotFiles; messageId?: string }) {
-  const host = useBotFiles()
-  const others = files.filter((file) => !isImageAttachment(file))
-  if (!others.length) return null
-  const open = (file: BotFiles[number]) => {
-    if (!host) return
-    if (file.remote) {
-      void remoteFileToOpen(host.botId, file.remote, readRemoteFile, messageId, (path) => window.mousse.localFiles.open(path)).then((copy) => host.open(copy), (error: unknown) => host.failed?.(reason(error)))
-      return
-    }
-    host.open(file.path)
-  }
-  return <div className="bot-you-files">{others.map((file, index) => (host && (file.remote || file.path)
-    ? <button type="button" key={`${index}:${file.name}`} className="bot-file-pill" title={file.remote ?? file.path} aria-label={`Open ${file.name}`} onClick={() => open(file)}><Paperclip size={12} aria-hidden />{file.name}</button>
-    : <span key={`${index}:${file.name}`} className="bot-file-pill" title={file.path || undefined}><Paperclip size={12} aria-hidden />{file.name}</span>))}</div>
 }
 
 /**

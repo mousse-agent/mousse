@@ -22,6 +22,7 @@ import { parseQualifiedId, qualifyId, unqualifyId } from '../../../shared/thread
 import { useAppStore } from '../../stores/appStore'
 import { botIdHere, useSelfNode } from '../../lib/computers'
 import { openBotMessage } from '../../lib/botMessageLink'
+import { botFileKind } from './botFileKinds'
 
 /**
  * Files a bot names in its chat: each path is a chip with the file's name (its full path on hover). A click opens it
@@ -328,6 +329,30 @@ function VideoPreview({ path }: { path: string }) {
   />
 }
 
+/** A sound, played from the file in byte ranges, with the player's own controls. */
+function AudioPreview({ path }: { path: string }) {
+  const [open, setOpen] = useState<VideoOpen>({ state: 'loading' })
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    const fs = window.mousse.fs
+    let live = true
+    let url: string | undefined
+    const at = fileLocation(path)
+    fs.openMediaUrl(at.path, undefined, null, at.root).then((media) => {
+      if (!live) { void fs.releaseMediaUrl(media.url).catch(() => undefined); return }
+      url = media.url
+      setOpen({ state: 'ready', url: media.url })
+    }, () => { if (live) setOpen({ state: 'failed' }) })
+    return () => {
+      live = false
+      if (url) void fs.releaseMediaUrl(url).catch(() => undefined)
+    }
+  }, [path])
+  if (open.state === 'failed' || failed) return <p className="bot-file-state">This sound can't be played here.</p>
+  if (open.state === 'loading') return <p className="bot-file-state">Opening…</p>
+  return <audio className="bot-file-audio-player" src={open.url} controls preload="metadata" aria-label={pathName(path)} onError={() => setFailed(true)} />
+}
+
 function TextPreview({ path }: { path: string }) {
   const read = useFileText(path, true)
   if (read.state === 'loading') return <p className="bot-file-state">Opening…</p>
@@ -356,6 +381,7 @@ export function BotFilePane({ botId, path, onClose }: { botId: string; path: str
       {IMAGE_FILE.test(path) ? <ImagePreview path={path} />
         : isDocument ? <DocumentPreview key={path} path={path} kind={kind} />
         : isVideo ? <VideoPreview key={path} path={path} />
+        : botFileKind(path) === 'audio' ? <AudioPreview key={path} path={path} />
         : <TextPreview key={path} path={path} />}
     </div>
   </aside>

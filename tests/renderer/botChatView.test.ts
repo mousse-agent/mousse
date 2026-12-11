@@ -747,7 +747,7 @@ describe('the transcript', () => {
       await click(button('Close fullscreen (Esc)', preview))
     })
 
-    it('a right-click offers Open, Save as…, Show in folder and Copy image, each on that picture', async () => {
+    it('a right-click offers Open, Save as…, Show in folder, Copy path and Copy image, each on that picture', async () => {
       install()
       const copied = drawing()
       fake.chats.inbox = [message(1, { id: 'b1', text: `![a](${picture('a.png')}) ![b](${picture('b.png')})` })]
@@ -757,7 +757,7 @@ describe('the transcript', () => {
       const menuItems = () => [...document.querySelectorAll<HTMLButtonElement>('.bot-picture-menu [role="menuitem"]')]
       for (const label of ['Save as…', 'Show in folder', 'Copy image']) {
         await contextMenu(second)
-        expect(menuItems().map((item) => item.textContent)).toEqual(['Open', 'Save as…', 'Show in folder', 'Copy image'])
+        expect(menuItems().map((item) => item.textContent)).toEqual(['Open', 'Save as…', 'Show in folder', 'Copy path', 'Copy image'])
         // The tools beside the bubble (reactions, Read aloud, Copy, Reply) step aside while the menu is open.
         expect(article('b1').classList.contains('is-menu-open')).toBe(true)
         await click(menuItems().find((item) => item.textContent === label))
@@ -2146,10 +2146,9 @@ describe('the composer', () => {
     expect(vi.mocked(fake.events.attachmentPath!).mock.calls.map(([file]) => file)).toEqual([picked, dropped, expect.objectContaining({ type: 'image/png' })])
     expect(composer().querySelector('.composer-attachments')).toBeNull()
     const sent = transcript().querySelector('.bot-you')!
-    expect([...sent.querySelectorAll('.bot-file-pill')].map((pill) => pill.getAttribute('title'))).toEqual([
-      '/home/me/.mousse/bots/files/inbox/attachments/2026-11-08/march.pdf',
-      '/home/me/.mousse/bots/files/inbox/attachments/2026-11-08/sheet.csv'
-    ])
+    // The PDF as its card, the sheet as its chip.
+    expect([...sent.querySelectorAll('.bot-file-pdf-open')].map((card) => card.getAttribute('title'))).toEqual(['/home/me/.mousse/bots/files/inbox/attachments/2026-11-08/march.pdf'])
+    expect([...sent.querySelectorAll('.bot-file-pill')].map((pill) => pill.getAttribute('title'))).toEqual(['/home/me/.mousse/bots/files/inbox/attachments/2026-11-08/sheet.csv'])
     // The pasted screenshot shows as a picture, named on hover.
     expect([...sent.querySelectorAll('.bot-images .bot-image')].map((tile) => tile.getAttribute('title'))).toEqual(['image-1.png'])
   })

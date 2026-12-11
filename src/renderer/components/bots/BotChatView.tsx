@@ -29,7 +29,9 @@ import { BotAppletPane, BotMessageApplets, type BotOpenApplet } from './BotApple
 import { shownApplets } from '../../../shared/bots/personal/remoteApplets'
 import { BotPictureActions, BotReplyMedia } from './BotReplyMedia'
 import { BotReactionBadge, BotReactionBar } from './BotReactions'
-import { replyImages } from './botReplyImages'
+import { messageFiles, replyImages } from './botReplyImages'
+import { firstPreviews, previewFiles } from './botFileKinds'
+import { BotFilePreviews, BotSameFilesContext, type BotSameFiles } from './BotFilePreviews'
 import { botWebOriginalUrl, remoteBotOriginalUrl, remoteBotPictureRef, remoteBotPictureUrl } from './remoteBotPictures'
 import { webPictureUrl } from '../../lib/webPictures'
 import { BotEmojiButton } from './BotEmoji'
@@ -84,7 +86,7 @@ import { formatDurationLong, formatWorkedFor } from '../../utils/responseTimelin
 import { WithSentQuotes } from '../QuotePill'
 import { ImageGalleryProvider } from '../../chat/components/agent-elements/image-gallery'
 import type { LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
-import { BotImageFiles, BotOtherFiles, botFileImageUrl, botWebPictureId, useFailedFileImages } from './BotImages'
+import { BotImageFiles, botFileImageUrl, botWebPictureId, useFailedFileImages } from './BotImages'
 import { botChatImages } from './imageSources'
 import type { RevealNavigation } from '../../chat/components/agent-elements/find/reveal'
 import { useBotChatFind } from './useBotChatFind'
@@ -252,6 +254,27 @@ async function showMessage(botId: string, id: string): Promise<void> {
   await jumpToMessage(lane, element)
 }
 
+/** How long the preview "Same file as above" leads to stays lit. Matches `bot-file-shown` in bots.css. */
+const FILE_SHOWN_MS = 1900
+
+/**
+ * Takes the reader to the first preview of a file (`key`) in the message `id` ("Same file as above"): the message is
+ * shown as a quote's is, and the preview itself is lit.
+ */
+async function showFile(botId: string, id: string, key: string): Promise<void> {
+  const element = await drawMessage(botId, id)
+  const lane = element?.closest<HTMLElement>('.chat-transcript')
+  if (!element || !lane) return
+  const preview = [...element.querySelectorAll<HTMLElement>('[data-file-preview]')].find((item) => item.dataset.filePreview === key)
+  if (preview) {
+    preview.classList.remove('is-shown-file')
+    void preview.offsetWidth
+    preview.classList.add('is-shown-file')
+    window.setTimeout(() => preview.classList.remove('is-shown-file'), FILE_SHOWN_MS)
+  }
+  await jumpToMessage(lane, element)
+}
+
 /** Whose message a quote is, in its label: the owner's or the bot's. */
 const quoteOwner = (quote: BotChatQuote, botName: string) => (quote.author === 'owner' ? 'your message' : `${botName}'s message`)
 /** A quote's one line: the message's first line, "Files" for files alone, or that it was removed. */
@@ -369,7 +392,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botNa
           </BotMessageFold>
           {marks?.reaction && <span className="bot-reaction" role="img" aria-label={`${botName} reacted ${marks.reaction}`} title={`${botName} reacted`}>{marks.reaction}</span>}
         </div>}
-        {!!message.attachments?.length && <BotOtherFiles files={message.attachments} messageId={message.id} />}
+        {!!message.attachments?.length && <BotFilePreviews files={previewFiles([], message.attachments)} messageId={message.id} />}
         {!message.text && (time || pending) && <BubbleTime message={message} pending={pending} />}
       </div>
     </div>
@@ -513,6 +536,8 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
   // A picture that can't be read is no picture: it shows as its file's chip only (in the words, or under them).
   const failed = useFailedFileImages(media.images.flatMap((image) => (image.path ? [image.path] : [])))
   const shownImages = failed.size ? media.images.filter((image) => !image.path || !failed.has(image.path)) : media.images
+  // Its videos, sounds, PDFs and other files, each once: the ones its words show first, then the ones it attached.
+  const shownFiles = useMemo(() => previewFiles(media.files, message.attachments), [media.files, message.attachments])
   const lostChips = failed.size ? media.images.filter((image) => image.path && failed.has(image.path) && !image.chip) : []
   const pictures = shownImages.length > 0
   // The steps behind one quiet line: "Worked for 32s" when it is known how long it took, else "Steps", never dropped.
@@ -553,7 +578,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       {cards && <BotCards cards={cards} botId={bot.id} messageId={row.id} seq={row.seq} at={row.at} remote={remote} />}
       {lostChips.length > 0 && <p className="bot-picture-chips">{lostChips.map((image) => <BotPathChip key={image.key} path={image.path!} />)}</p>}
       {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>{fileAskTitle ? <strong>{fileAskTitle}</strong> : <>Wants to <strong>{openAsk.title}</strong></>}</span></p>}
-      {!!message.attachments?.length && <BotOtherFiles files={message.attachments} messageId={message.id} />}
+      {shownFiles.length > 0 && <BotFilePreviews files={shownFiles} messageId={message.id} />}
       {/* A bot of another computer's action acts there (`act`); while that computer is away there is nothing to act on. */}
       {message.error && <BotErrorLine error={errorActionShown(bot, message.error.action) ? message.error : { ...message.error, action: undefined }} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
       {stepsOpen && <BotSteps botId={bot.id} chips={steps} commands={commands} />}
@@ -1650,7 +1675,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const [voiceState, setVoiceState] = useState<VoiceSessionState | null>(null)
   const faceState: BotFaceState = voiceFaceState(voiceState) ?? botFaceState(bot, happy)
 
-  return <SecretSharesContext.Provider value={secretShares}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote} computer={bot.lives?.name} filesFolder={filesFolder}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
+  // Where each video, sound and PDF first shows among the loaded messages: a later message showing it again links there.
+  const firstFiles = useMemo(() => firstPreviews(messages.map((message) => ({ id: message.id, files: messageFiles(message, remote, bot.id) }))), [messages, remote, bot.id])
+  const sameFiles = useMemo((): BotSameFiles => ({ first: firstFiles, show: (id, key) => { void showFile(bot.id, id, key) } }), [firstFiles, bot.id])
+
+  return <SecretSharesContext.Provider value={secretShares}><BotSameFilesContext.Provider value={sameFiles}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote} computer={bot.lives?.name} filesFolder={filesFolder}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
     {/* The chat pane: the conversation, and an applet beside it. The side panel docks outside it. */}
     <div className="bot-chat-pane">
     {/* The bot's colour tints the quotes of its messages. */}
@@ -1844,5 +1873,5 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     {/* A bot of another computer: its browser, and its Agent settings at Full; its files folder stays on its computer, and a file it handed over opens from its copy here. */}
     <BotSidePanel bot={bot} state={side} browser={browser} folder={filesFolder} file={file} opened={fileOpened} onFile={setFile} {...(remote ? { views: canSetup ? REMOTE_SIDE_VIEWS : REMOTE_WATCH_VIEWS } : {})} />
     {memoryOpen && <BotMemoryDialog bot={bot} {...(memoryOpen.focus ? { focus: memoryOpen.focus } : {})} />}
-  </ImageGalleryProvider></BotFilesProvider></SecretSharesContext.Provider>
+  </ImageGalleryProvider></BotFilesProvider></BotSameFilesContext.Provider></SecretSharesContext.Provider>
 }

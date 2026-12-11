@@ -1,6 +1,8 @@
-import { copyFile, stat } from 'node:fs/promises'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { dialog, shell, type BrowserWindow } from 'electron'
+import type { LocalFilePreview } from '../shared/filePreview'
 
 /**
  * A file or folder of this computer that the window names by its path (a bot's file chip or picture): shown selected
@@ -67,5 +69,87 @@ export async function saveFileCopy(path: unknown, window: BrowserWindow | null, 
   if (picked.canceled || !picked.filePath) return null
   // Saving over the file itself leaves it as it is.
   if (resolve(picked.filePath) !== resolve(source)) await copyFile(source, picked.filePath)
+  return picked.filePath
+}
+
+/** A file's size and write time, for a preview that is read again only when the file changed. */
+export async function localFileStamp(path: unknown): Promise<{ size: number; mtimeMs: number }> {
+  const file = await assertLocalFile(path)
+  const info = await stat(file)
+  return { size: info.size, mtimeMs: info.mtimeMs }
+}
+
+/**
+ * A drawn preview of a file (a PDF's first page, a video's first frame), kept in the bot's files folder so a chat opened
+ * again shows it without drawing it again. Only a bot's own files folder (`…/bots/files/<bot>`) keeps them, in a hidden
+ * `.mousse-previews` folder there (the file lists skip it), each under a name made from the file's path, size and write
+ * time: a changed file is drawn again, and its old preview is never shown for it.
+ */
+export type FilePreview = LocalFilePreview
+
+/** The folder that keeps a bot's previews, by its files folder. */
+export const PREVIEWS_FOLDER = '.mousse-previews'
+const BOT_FILES_FOLDER = /[\\/]bots[\\/]files[\\/][^\\/]+[\\/]?$/
+/** The most one kept preview may take. */
+const MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+
+async function previewFile(folder: unknown, path: unknown): Promise<string> {
+  if (typeof folder !== 'string' || !isAbsolute(folder) || folder.includes('\0') || !BOT_FILES_FOLDER.test(folder)) throw new Error('Not a bot files folder.')
+  const info = await stat(folder).catch(() => null)
+  if (!info?.isDirectory()) throw new Error('Not a bot files folder.')
+  const file = await assertLocalFile(path)
+  const { size, mtimeMs } = await stat(file)
+  const key = createHash('sha256').update(`${resolve(file)}\n${size}\n${mtimeMs}`).digest('hex').slice(0, 40)
+  return join(folder, PREVIEWS_FOLDER, `${key}.json`)
+}
+
+/** The preview kept for the file at `path` as it is now, or null when none is kept (or it is unreadable). */
+export async function readFilePreview(folder: unknown, path: unknown): Promise<FilePreview | null> {
+  const kept = await previewFile(folder, path)
+  const text = await readFile(kept, 'utf8').catch(() => null)
+  if (text === null) return null
+  try {
+    const value = JSON.parse(text) as Partial<Record<keyof FilePreview, unknown>>
+    if (typeof value.data !== 'string' || typeof value.width !== 'number' || typeof value.height !== 'number') return null
+    if (value.mimeType !== 'image/jpeg' && value.mimeType !== 'image/png') return null
+    return {
+      ...(typeof value.pages === 'number' ? { pages: value.pages } : {}),
+      width: value.width, height: value.height, mimeType: value.mimeType,
+      data: new Uint8Array(Buffer.from(value.data, 'base64'))
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Keeps a preview of the file at `path` as it is now. A preview that is not a small JPEG or PNG is refused. */
+export async function writeFilePreview(folder: unknown, path: unknown, preview: unknown): Promise<void> {
+  const kept = await previewFile(folder, path)
+  const value = preview as Partial<FilePreview> | null
+  const data = value?.data
+  if (!(data instanceof Uint8Array) || data.byteLength === 0 || data.byteLength > MAX_PREVIEW_BYTES) throw new Error('Not a preview.')
+  const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+  const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8
+  const png = bytes.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  if (!(value?.mimeType === 'image/jpeg' ? jpeg : value?.mimeType === 'image/png' ? png : false)) throw new Error('Not a preview.')
+  const width = Number(value?.width)
+  const height = Number(value?.height)
+  if (!(width > 0 && height > 0)) throw new Error('Not a preview.')
+  const pages = typeof value?.pages === 'number' && Number.isInteger(value.pages) && value.pages > 0 ? value.pages : undefined
+  await mkdir(dirname(kept), { recursive: true })
+  await writeFile(kept, JSON.stringify({ ...(pages ? { pages } : {}), width, height, mimeType: value!.mimeType, data: bytes.toString('base64') }))
+}
+
+/**
+ * Saves picture bytes (a video's frame) where the person picks, starting in `folder` with `name`. The path it was saved
+ * to, or null when the dialog was closed.
+ */
+export async function savePictureBytes(bytes: unknown, name: unknown, window: BrowserWindow | null, folder: string): Promise<string | null> {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) throw new Error('Nothing to save.')
+  const safe = typeof name === 'string' ? basename(name).replace(/[\0<>:"/\\|?*]/g, '').trim() : ''
+  const options: Electron.SaveDialogOptions = { defaultPath: join(folder, safe || 'frame.png'), filters: [{ name: 'PNG picture', extensions: ['png'] }] }
+  const picked = window ? await dialog.showSaveDialog(window, options) : await dialog.showSaveDialog(options)
+  if (picked.canceled || !picked.filePath) return null
+  await writeFile(picked.filePath, bytes)
   return picked.filePath
 }
