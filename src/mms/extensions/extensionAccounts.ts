@@ -235,7 +235,8 @@ export class ExtensionAccounts {
         method: account.method,
         isDefault: account.email === secret.default,
         addedAt: account.addedAt,
-        ...(statuses[account.email] ? { status: statuses[account.email] } : {})
+        // A status is Google's answer about a Google sign-in: an account now on an app password has none.
+        ...(account.method === 'google' && statuses[account.email] ? { status: statuses[account.email] } : {})
       }))
     }
   }
@@ -473,7 +474,14 @@ async function listenForCallback(state: string, signal: AbortSignal): Promise<{ 
     else settle.reject(outcome.error)
   }
   const server: Server = createServer((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    let url: URL
+    try {
+      url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    } catch {
+      // Any local program can reach this port: a request target `new URL` can't read gets 400, never a thrown error.
+      res.writeHead(400).end()
+      return
+    }
     if (req.method !== 'GET' || url.pathname !== '/') {
       res.writeHead(404).end()
       return
