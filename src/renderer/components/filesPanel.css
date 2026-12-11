@@ -322,14 +322,6 @@ div.files-video-preview {
   overflow: hidden;
   padding: 16px;
 }
-.files-video-preview video {
-  min-width: 0;
-  min-height: 0;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  outline: none;
-}
 
 /* Reading options for a rendered Markdown file: label left, one control right, per row. */
 .files-reading-menu {

@@ -10,6 +10,7 @@ import { classifyLink, routeLink } from '../../utils/chatLinks'
 import { isBinaryContent, isDocumentView, viewKindForPath, type DocumentViewKind } from '../../utils/fileEditor'
 import { fileLocation, isAbsolutePath } from '../../utils/filesBrowse'
 import { DocumentViewer } from '../documents/DocumentViewer'
+import { VideoPlayer } from '../media/VideoPlayer'
 import { parseMousseFileLink } from '../../../shared/chatReferences'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { BotMarkdownImage, BotPicturesContext, BotWebPictureContext, useFileImage, type BotWebPictureSource } from './BotImages'
@@ -296,9 +297,9 @@ function DocumentPreview({ path, kind }: { path: string; kind: DocumentViewKind 
 type VideoOpen = { state: 'loading' } | { state: 'failed' } | { state: 'ready'; url: string }
 
 /**
- * A video, played from the file in byte ranges (the Files panel's stream), with the player's own play, seek, volume
- * and full screen. Its stream is released when the pane closes or opens another file. One that can't be played says
- * so and offers its folder, to open it in another app.
+ * A video, played from the file in byte ranges (the Files panel's stream) in the side panels' player (`VideoPlayer`).
+ * Its stream is released when the pane closes or opens another file. One that can't be played says why and offers its
+ * folder, to open it in another app.
  */
 function VideoPreview({ path }: { path: string }) {
   const host = useContext(BotFilesContext)
@@ -320,12 +321,11 @@ function VideoPreview({ path }: { path: string }) {
       if (url) release(url)
     }
   }, [path])
-  if (open.state === 'loading') return <p className="bot-file-state">Opening…</p>
-  if (open.state === 'failed') return <div className="bot-file-video-failed">
-    <p className="bot-file-state" role="status">This video can't be played here.</p>
-    <button type="button" className="settings-btn" onClick={() => fileActions.showInFolder(path, host?.failed)}>Show in folder</button>
-  </div>
-  return <video className="bot-file-video" aria-label={pathName(path)} src={open.url} controls playsInline preload="metadata" onError={() => setOpen({ state: 'failed' })} />
+  return <VideoPlayer
+    url={open.state === 'ready' ? open.url : open.state === 'failed' ? null : undefined}
+    label={pathName(path)}
+    actions={<button type="button" className="settings-btn" onClick={() => fileActions.showInFolder(path, host?.failed)}>Show in folder</button>}
+  />
 }
 
 function TextPreview({ path }: { path: string }) {

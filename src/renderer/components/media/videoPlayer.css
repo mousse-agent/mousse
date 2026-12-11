@@ -1,0 +1,47 @@
+/* The side panels' video player (VideoPlayer.tsx). The frame takes the slot's width and the picture's shape, never
+   more than the slot's height, and never less than room for the player's controls. The video fills the frame. */
+.video-player {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8, 8px);
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+}
+.video-player-frame {
+  position: relative;
+  flex: 0 1 auto;
+  width: 100%;
+  min-height: 180px;
+  max-height: 100%;
+  aspect-ratio: var(--video-aspect, 16 / 9);
+  border-radius: 10px;
+  overflow: hidden;
+  background: black;
+}
+.video-player-frame video {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  outline: none;
+}
+.video-player-loader {
+  position: absolute;
+  inset: 0;
+}
+.video-player-note,
+.video-player-failed > p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.video-player-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-8, 8px);
+}
