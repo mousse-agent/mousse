@@ -1,7 +1,8 @@
 import { join } from 'node:path'
 import type { Session } from 'electron'
 import { passkeysNeedHonestReport } from '../../shared/browser/passkeyCapabilities'
-import { browserCompatibleUserAgent } from './browserPolicy'
+import { chromeClientHintHeaders, reducedChromeUserAgent, withClientHints } from '../../shared/browser/chromeIdentity'
+import { addRequestHeaderRewrite } from './requestHeaders'
 
 const BROWSER_GUEST_PRELOAD_ID = 'mousse-browser-guest'
 
@@ -32,19 +33,36 @@ export function registerBrowserGuestPreload(
   target.registerPreloadScript({ id: BROWSER_GUEST_PRELOAD_ID, type: 'frame', filePath })
 }
 
+/** The sessions whose requests already carry the client hints. */
+const sessionsWithClientHints = new WeakSet<object>()
+
+export interface BrowserGuestSessionOptions {
+  /** The browser preload's file (`browserGuestPreloadPath()`). */
+  filePath?: string
+  /** Node's `process.platform`. */
+  platform?: string
+  /** The Chromium version Electron runs (`process.versions.chrome`). */
+  chromeVersion?: string
+}
+
 /**
- * Readies an in-app browser session (a profile's, a remote computer's, the fallback one) before its first page: the
- * User-Agent without `Electron/...` or the app's own product, so sign-in pages treat it as Chrome, and the browser
- * preload. Safe to call again on the same session.
+ * Readies an in-app browser session (a profile's, a bot's, a remote computer's, the fallback one) before its first page:
+ * Chrome's reduced User-Agent with no `Electron/...` or app product, set on the session so the pages, their frames
+ * and their dedicated, shared and service workers all report it; the low-entropy client hints added to the requests
+ * Electron sends without them (see `withClientHints`); and the browser preload. Safe to call again on the same session.
  */
 export function prepareBrowserGuestSession(
-  target: Pick<Session, 'getUserAgent' | 'setUserAgent' | 'getPreloadScripts' | 'registerPreloadScript'>,
-  appName: string,
-  filePath = browserGuestPreloadPath(),
-  platform: string = process.platform
+  target: Pick<Session, 'getUserAgent' | 'setUserAgent' | 'getPreloadScripts' | 'registerPreloadScript' | 'webRequest'>,
+  options: BrowserGuestSessionOptions = {}
 ): void {
-  const current = target.getUserAgent()
-  const compatible = browserCompatibleUserAgent(current, appName)
-  if (compatible !== current) target.setUserAgent(compatible)
-  registerBrowserGuestPreload(target, filePath, platform)
+  const platform = options.platform ?? process.platform
+  const chromeVersion = options.chromeVersion ?? process.versions.chrome
+  const userAgent = reducedChromeUserAgent(chromeVersion, platform)
+  if (userAgent && target.getUserAgent() !== userAgent) target.setUserAgent(userAgent)
+  const hints = chromeClientHintHeaders(chromeVersion, platform)
+  if (hints && !sessionsWithClientHints.has(target)) {
+    sessionsWithClientHints.add(target)
+    addRequestHeaderRewrite(target, (details, headers) => withClientHints(details.url, headers, hints))
+  }
+  registerBrowserGuestPreload(target, options.filePath ?? browserGuestPreloadPath(), platform)
 }

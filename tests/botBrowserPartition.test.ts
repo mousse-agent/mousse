@@ -62,12 +62,14 @@ describe('a bot\'s browser partition name', () => {
   })
 
   it('gets the Chrome User-Agent and the browser preload like every other in-app session', () => {
-    let ua = 'Mozilla/5.0 Chrome/140.0.0.0 Mousse/1.0.0 Electron/38.0.0 Safari/537.36'
+    let ua = 'Mozilla/5.0 Chrome/140.0.7339.5 Mousse/1.0.0 Electron/38.0.0 Safari/537.36'
     const scripts: Array<{ id: string }> = []
     const botSession = { getUserAgent: () => ua, setUserAgent: (next: string) => { ua = next }, getPreloadScripts: () => scripts,
-      registerPreloadScript: (script: { id: string }) => { scripts.push(script); return script.id } }
-    prepareBrowserGuestSession(botSession as never, 'Mousse', '/app/out/preload/browserGuest.cjs', 'linux')
-    expect(ua).toBe('Mozilla/5.0 Chrome/140.0.0.0 Safari/537.36')
+      registerPreloadScript: (script: { id: string }) => { scripts.push(script); return script.id },
+      webRequest: { onBeforeSendHeaders: vi.fn() } }
+    prepareBrowserGuestSession(botSession as never, { filePath: '/app/out/preload/browserGuest.cjs', platform: 'linux', chromeVersion: '140.0.7339.5' })
+    expect(ua).toBe('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36')
+    expect(botSession.webRequest.onBeforeSendHeaders).toHaveBeenCalledTimes(1)
     expect(scripts).toHaveLength(1)
     markBotSession(botSession as never, HOME)
     expect(botHomeThreadOfGuest({ session: botSession } as never)).toBe(HOME)

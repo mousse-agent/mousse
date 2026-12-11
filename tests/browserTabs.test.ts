@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import { qualifyId } from '../src/shared/threadRef'
 import {
-  browserCompatibleUserAgent,
   isAllowedBrowserPopupUrl
 } from '../src/main/browser/browserPolicy'
 
@@ -129,13 +128,6 @@ describe("a thread's browser tabs when the thread leaves", () => {
 })
 
 describe('embedded browser authentication policy', () => {
-  it('uses a Chromium-compatible user agent without Electron branding', () => {
-    const userAgent = browserCompatibleUserAgent(
-      'Mozilla/5.0 Chrome/142.0.0.0 Safari/537.36 Electron/43.2.0 Mousse/0.1.0'
-    )
-    expect(userAgent).toBe('Mozilla/5.0 Chrome/142.0.0.0 Safari/537.36')
-  })
-
   it('allows web auth popups but rejects privileged protocols', () => {
     expect(isAllowedBrowserPopupUrl('about:blank')).toBe(true)
     expect(isAllowedBrowserPopupUrl('https://accounts.google.com/signin')).toBe(true)
