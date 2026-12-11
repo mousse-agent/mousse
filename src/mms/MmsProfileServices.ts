@@ -150,6 +150,7 @@ import { ExtensionCatalogService } from './extensions/ExtensionCatalogService'
 import { ExtensionInstallerService } from './extensions/ExtensionInstallerService'
 import { ExtensionIntegrationBridge } from './extensions/ExtensionIntegrationBridge'
 import { ExtensionSecrets } from './extensions/extensionSecrets'
+import { ExtensionAccounts } from './extensions/extensionAccounts'
 import type { ExtensionDomainServices } from './extensions/registerMethods'
 import { ExtensionMediaLeaseStore } from './extensions/ExtensionMediaLeaseStore'
 import { ExtensionPanelError, ExtensionPanelSessionService, type ExtensionMcpSessionMeta, type ExtensionPanelDispatch, type ExtensionPanelOwner, type ExtensionPanelToolInfo } from './extensions/ExtensionPanelSessionService'
@@ -3545,7 +3546,14 @@ export class MmsProfileServices {
       (error: unknown) => console.warn('extensions could not be loaded', error instanceof Error ? error.message : String(error))
     )
     this.extensionPanels = this.createExtensionPanels(homeDir, store, bridge, installer)
+    const accounts = new ExtensionAccounts({
+      secrets,
+      getRecord: (extensionId) => store.getInstalled(extensionId),
+      // Running servers keep the old value until they restart: close them so the next call starts with the new one.
+      changed: (extensionId) => bridge.reconcile('settings', [extensionId])
+    })
     this.platform.onDispose(() => {
+      accounts.dispose()
       this.skillsRegistry.setExtensionSkillProvider(undefined)
       this.mcpRegistry.setExtensionServerProvider(undefined)
       this.mcpManager.setExtensionLaunchResolver(undefined)
@@ -3558,6 +3566,7 @@ export class MmsProfileServices {
       catalog,
       installer,
       secrets,
+      accounts,
       bridge,
       ready,
       changed: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),

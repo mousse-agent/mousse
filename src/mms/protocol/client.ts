@@ -76,6 +76,8 @@ export function requestTimeoutFor(method: string): number {
   // Files for a page of another computer's thread go up first (up to 18 MB over a slow link), then the token comes.
   if (method === 'browser.view.files') return MMS_PROTOCOL_ORCHESTRATOR_SEND_TIMEOUT_MS
   if (method === 'mcp.beginAuth' || method === 'mcp.authenticate') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
+  // Waits for the person to finish signing in to Google in their browser (the daemon gives up after five minutes).
+  if (method === 'extensions.accounts.finishGoogleSignIn') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
   // Fetches the pull request's head from the network and builds a worktree, or clones a repository.
   if (
     GIT_MUTATION_METHODS.has(method)

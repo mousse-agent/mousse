@@ -529,3 +529,49 @@
   align-items: center;
   gap: var(--space-4);
 }
+
+/* An `accounts` setting (ExtensionAccountsGroup): row actions sit in one line; the add dialog is three short steps. */
+.extension-account-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.extension-account-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  color: var(--text-secondary);
+  font-size: var(--settings-fs-small);
+}
+
+.extension-accounts-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.extension-accounts-step-title {
+  margin: 0;
+  font-size: var(--settings-fs-row);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.extension-accounts-guide {
+  margin: 0;
+  padding-left: var(--space-16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  font-size: var(--settings-fs-small);
+  color: var(--text-secondary);
+}
+
+.extension-accounts-add .provider-login-input.extension-accounts-json {
+  height: auto;
+  min-height: 88px;
+  padding: var(--space-8);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  resize: vertical;
+}
