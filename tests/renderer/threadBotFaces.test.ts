@@ -22,7 +22,7 @@ const launched = (threadId: string, status: NonNullable<BotSummary['threads']>[n
   ({ threadId, title: '', status, startedAt: '', updatedAt: '' })
 
 describe('which bots engage with a thread', () => {
-  it('counts the bot that started it, faded once its run ended, and ringed while it runs', () => {
+  it('counts the bot that started it, faded once its run ended, and full strength while it runs', () => {
     const alpha = bot('a', 'alpha', [launched('t1', 'done')])
     expect(threadBots({ id: 't1', startedByBot: { botId: 'a', name: 'alpha' } }, [alpha], undefined)).toEqual([{ key: 'a', name: 'alpha', look, working: false }])
     const running = bot('a', 'alpha', [launched('t1', 'running')])
@@ -103,5 +103,15 @@ describe('the faces on a row', () => {
     const faces = [...host.querySelectorAll('.thread-bot-face')]
     expect(faces).toHaveLength(4)
     expect(faces[3]!.textContent).toBe('+2')
+  })
+})
+
+describe('thread row bot face style', () => {
+  it('shows the whole head with its ears: no circle crop, no backdrop, no coloured ring', async () => {
+    const { readFileSync } = await import('node:fs')
+    const css = readFileSync('src/renderer/styles/threads-sidebar.css', 'utf8')
+    const rules = [...css.matchAll(/\.thread-bot-face[^{]*\{[^}]*\}/g)].map((m) => m[0]).filter((r) => !r.startsWith('.thread-bot-faces'))
+    expect(rules.length).toBeGreaterThan(0)
+    for (const rule of rules) expect(rule).not.toMatch(/border-radius|overflow:\s*hidden|mask|box-shadow|--success|background/)
   })
 })

@@ -31,8 +31,8 @@ export function useThreadBots(thread: BotFacesThread, threadId: string): ThreadB
 }
 
 /**
- * Small overlapping faces of the bots engaging with a thread, on a sidebar row's computer line: a working bot is ringed
- * in green, one that took part earlier is faded. Three at most, then "+N". Nothing without bots.
+ * Small overlapping faces of the bots engaging with a thread, on a sidebar row's computer line: a working bot at
+ * full strength, one that took part earlier faded; each face whole (ears included), never cropped to a circle. Three at most, then "+N". Nothing without bots.
  */
 export function ThreadBotFacesView({ bots }: { bots: readonly ThreadBot[] }) {
   if (bots.length === 0) return null
