@@ -13507,7 +13507,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(this.host.chatCallLimits ?? {}),
       mcpReadOnly: (tool) => {
         // The tool as it is listed now, never as the turn was offered it: a hint the server dropped since is no hint.
-        const listed = this.host.mcp?.offered(new Set([`${tool.server}::${tool.tool}`]))[0]
+        // Read as this bot sees its servers, so a tool of an extension connected to it is found too.
+        const listed = this.host.mcp?.offered(new Set([`${tool.server}::${tool.tool}`]), row.botId).find(t => t.server === tool.server && t.tool === tool.tool)
         if (listed?.readOnlyHint !== true) return false
         // Only a level the owner's answer stored: a tool held to asks first is never taken as one that only reads.
         const grant = this.store.activeGrant(row.botId)

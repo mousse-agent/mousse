@@ -471,6 +471,20 @@ describe('a bot\'s extension connection end to end', () => {
     expect(f.store.get('SELECT status FROM bot_actions')).toMatchObject({ status: 'done' })
   })
 
+  it('a chat turn counts a connected extension\'s read-only tool as one that only reads', async () => {
+    const readOnly = servers.map((server) => ({ ...server, failing: false, starting: false, tools: server.tools.map((entry) => ({ ...entry, readOnlyHint: true })) }))
+    const quickMcp = new BotMcp({ catalog: { ensure: async () => undefined, listed: () => true, servers: () => readOnly, listing }, manager: { callTool: async () => ({ content: [] }) as never }, enabled: () => true })
+    quickMcp.setExtensionConnectionChecker((botId, extensionId) => f.store.botExtensionConnected(botId, extensionId))
+    f.host.mcp = quickMcp
+    const a = await connectedBot('Ava', [EXT])
+    await f.bots.service.chatSend({ botId: a, text: 'What did I render?', clientRequestId: 'owner' })
+    const chat = f.store.laneActivations(a, 'chat', ['running'])[0]!
+    const turn = await start(f, chat.id)
+    const render = turn.prepared.authority.mcpTools!.find((entry) => entry.name === 'Render__make')!
+    expect(turn.prepared.authority.quickCalls!.mcpReadOnly(render)).toBe(true)
+    await finish(f, turn.payload)
+  })
+
   it('a held call binds to an extension\'s tool only for a bot connected to that extension', async () => {
     const configured = servers.map((server) => ({ ...server, failing: false, starting: false, identity: 'identity', configDigest: `config-${server.installationId}` }))
     const bound = new BotMcp({ catalog: { ensure: async () => undefined, listed: () => true, servers: () => configured, listing }, manager: { callTool: async () => ({ content: [] }) as never }, enabled: () => true })
