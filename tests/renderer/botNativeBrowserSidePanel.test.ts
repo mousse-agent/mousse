@@ -178,6 +178,23 @@ describe('a bot of this computer, its browser in its side panel', () => {
     expect(useBrowserDock.getState().claim).toBeNull()
   })
 
+  it('with a started thread\'s browser beside it, the last tab closed stays closed: the empty browser offers a new one, and switching back opens none', async () => {
+    titled('Mail')
+    act(() => root.render(createElement(Harness, { bot: loki })))
+    await settle()
+    await vi.waitFor(() => expect(names()).toEqual(['Mail', 'GitHub App setup']))
+    await act(async () => button('Close Mail')!.click())
+    expect(homeTabs()).toHaveLength(0)
+    expect(names()).toEqual(['Browser', 'GitHub App setup'])
+    await act(async () => side.show('files'))
+    await act(async () => side.show('browser'))
+    await settle()
+    expect(homeTabs()).toHaveLength(0)
+    // The browser itself offers a new tab, in the bot's partition.
+    await act(async () => host.querySelector<HTMLButtonElement>('.browser-panel .browser-empty-action')!.click())
+    expect(homeTabs()).toEqual([expect.objectContaining({ bot: true })])
+  })
+
   it('Browser → Agent settings → Browser, and closing and reopening the panel, release and claim the dock without remaking a page', async () => {
     titled('Mail')
     act(() => root.render(createElement(Harness, { bot: quiet })))

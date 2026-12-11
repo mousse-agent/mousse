@@ -470,6 +470,9 @@ function BrowserView({ bot, view, native, fullScreen, tabs, shown, threadView }:
   </>
 }
 
+/** Bots' home threads whose last in-app tab the owner closed: showing Browser again opens none until they open one. */
+const lastTabClosed = new Set<string>()
+
 /**
  * A bot of this computer browses in in-app tabs: the one Browser panel is laid over this view with that bot's tabs
  * (`BrowserDockSlot`), the pages themselves (typing, menus, file pickers, passkeys). Shown with no tab yet, it opens one
@@ -478,7 +481,8 @@ function BrowserView({ bot, view, native, fullScreen, tabs, shown, threadView }:
 function BotNativeBrowserSlot({ bot, homeThreadId, fullScreen }: { bot: BotSummary; homeThreadId: string; fullScreen: WatchedBrowserFullScreen }) {
   useEffect(() => {
     const store = useAppStore.getState()
-    if (botBrowserTabs(store.browserTabs, homeThreadId).length === 0) store.addBrowserTab(homeThreadId, { bot: true })
+    if (lastTabClosed.has(homeThreadId) || botBrowserTabs(store.browserTabs, homeThreadId).length > 0) return
+    store.addBrowserTab(homeThreadId, { bot: true })
   }, [homeThreadId])
   return <BrowserDockSlot className="bot-native-browser-slot" botBrowser={{ botId: bot.id, homeThreadId }} fullScreen={fullScreen} />
 }
@@ -612,7 +616,11 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   const pickView = (entry: BotSideView) => {
     const hadBrowser = entry === 'browser' && state.tabs.some((tab) => tab.view === 'browser')
     state.pick(entry)
-    if (entry === 'browser' && native) setChosen(OWN_BROWSER)
+    // Picking Browser asks for the bot's own browser: it opens a tab again, though the owner closed the last one.
+    if (entry === 'browser' && native) {
+      lastTabClosed.delete(bot.homeThreadId!)
+      setChosen(OWN_BROWSER)
+    }
     if (!hadBrowser || blocked) return
     setChosen(OWN_BROWSER)
     // Shown the first time, the bot's own browser opens a tab when it has none (`BotNativeBrowserSlot`).
@@ -654,8 +662,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
           close: () => {
             const store = useAppStore.getState()
             store.closeBrowserTab(page.id)
+            if (botBrowserTabs(useAppStore.getState().browserTabs, bot.homeThreadId!).length > 0) return
+            lastTabClosed.add(bot.homeThreadId!)
             // The last page closed: with no thread's browser beside it, the Browser tab goes too.
-            if (tabs.length === 0 && botBrowserTabs(useAppStore.getState().browserTabs, bot.homeThreadId!).length === 0) state.closeTab(tab.id)
+            if (tabs.length === 0) state.closeTab(tab.id)
           }
         }
       })
