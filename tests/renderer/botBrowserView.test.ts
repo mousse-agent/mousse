@@ -542,8 +542,11 @@ describe('a bot of this computer, in its in-app tabs', () => {
   }
   const slot = () => host.querySelector('.bot-side[data-view=browser] .browser-dock-slot')
 
-  it('Expand shows its own tabs inside its side panel, not pictures; with none yet, a new tab in its partition', async () => {
+  it('Expand shows its own tabs inside its side panel, not pictures: the tab its run opened, in its partition', async () => {
     await openNative()
+    // Working with no tab yet, it has nothing to preview; the tab the window opens for its run shows.
+    expect(button('Expand Noobesh\'s browser')).toBeUndefined()
+    await act(async () => { runTab('Statements') })
     await click(button('Expand Noobesh\'s browser'))
     await settle()
     expect(host.querySelector('.watched-browser-pane')).toBeNull()
@@ -598,7 +601,7 @@ describe('a bot of this computer, in its in-app tabs', () => {
     })
     expect(stripNames()).toEqual(['Files', 'Filters'])
     expect(current()).toBe('Files')
-    await click([...host.querySelectorAll<HTMLButtonElement>('.bot-side-tabs .main-view-tab-select')].find((entry) => entry.textContent === 'Filters'))
+    await click([...host.querySelectorAll<HTMLButtonElement>('.bot-side-tabs .main-view-tab-select')].find((entry) => entry.querySelector('.main-view-tab-label')?.textContent === 'Filters'))
     await settle()
     expect(current()).toBe('Filters')
     expect(slot()).not.toBeNull()

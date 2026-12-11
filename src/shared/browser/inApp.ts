@@ -28,6 +28,13 @@ export type InAppBrowserTabCommand =
   | { kind: 'open'; openerLocalTabId: string; url: string; activate: boolean }
   | { kind: 'close'; localTabId: string }
 
+/** A JPEG picture of an in-app tab, scaled down (`captureTab`). */
+export interface InAppBrowserThumbnail {
+  data: string
+  width: number
+  height: number
+}
+
 export interface InAppBrowserApi {
   /** `agentOpened`: the window opened the tab because an agent asked for one (agents may close only such tabs). */
   registerTab(input: { localTabId: string; webContentsId: number; threadId?: string; openRequestId?: string; agentOpened?: boolean }): Promise<{ uiTabId: string }>
@@ -37,6 +44,13 @@ export interface InAppBrowserApi {
   reportActivity(activity: InAppBrowserActivity): Promise<void>
   /** The thread a tab belongs to changed (`null`: kept in every thread). */
   setTabOwner(input: { localTabId: string; threadId: string | null }): Promise<void>
+  /**
+   * A bot's tab: whether it shows no page yet (`blank`), and whether its owner took it back from the bot (`kept`), so the
+   * bot's runs choose among its tabs and leave a taken-back one alone.
+   */
+  setBotTab?(input: { localTabId: string; blank?: boolean; kept?: boolean }): Promise<void>
+  /** A small still picture of a bot's tab (the chat's preview of it); none while its page is not painted. */
+  captureTab?(localTabId: string): Promise<InAppBrowserThumbnail | null>
   onState(listener: (state: InAppBrowserState) => void): () => void
   onCursor(listener: (event: InAppBrowserCursor) => void): () => void
   onTabCommand(listener: (command: InAppBrowserTabCommand) => void): () => void

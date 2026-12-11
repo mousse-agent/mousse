@@ -35,3 +35,40 @@ export function botTabRequestAnswer(tabs: readonly BrowserTabState[], homeThread
   const own = botBrowserTabs(tabs, homeThreadId).length
   return own > (registeredTabs ?? 0) && waitedMs < BOT_TAB_REGISTER_WAIT_MS ? 'wait' : 'open'
 }
+
+/** A tab that shows no page yet. */
+export function isBlankBrowserTab(tab: Pick<BrowserTabState, 'url'>): boolean {
+  return !tab.url || tab.url === 'about:blank'
+}
+
+/** Who a bot's tab is shown as being with: the bot once it drives it or was handed it, else its owner ("You"). */
+export function botTabHolder(tab: Pick<BrowserTabState, 'botHolder'>): 'bot' | 'user' {
+  return tab.botHolder === 'bot' ? 'bot' : 'user'
+}
+
+/** The words on a bot's tab saying who has it. */
+export function botTabHolderLabel(tab: Pick<BrowserTabState, 'botHolder'>, botName: string): string {
+  return botTabHolder(tab) === 'bot' ? botName : 'You'
+}
+
+/**
+ * What the window tells main of a bot's tab, for the bot's runs to choose among its tabs (`BotTabs.tabFor`): whether it
+ * shows no page yet, and whether its owner took it back (the bot leaves it alone).
+ */
+export function botTabFacts(tab: Pick<BrowserTabState, 'url' | 'botHolder'>): { blank: boolean; kept: boolean } {
+  return { blank: isBlankBrowserTab(tab), kept: tab.botHolder === 'user' }
+}
+
+/**
+ * The bot's tab the chat's preview shows, from the same tab list as its side panel: the tab in front when it shows a
+ * page, else the newest tab that does; while a run of the bot works in its browser (`working`), the tab in front even
+ * blank. None (no preview) when every tab is blank and nothing runs.
+ */
+export function botPreviewTab(tabs: readonly BrowserTabState[], homeThreadId: string, activeId: string | undefined, working: boolean): BrowserTabState | undefined {
+  const own = botBrowserTabs(tabs, homeThreadId)
+  const front = own.find((tab) => tab.id === activeId)
+  if (front && !isBlankBrowserTab(front)) return front
+  const page = [...own].reverse().find((tab) => !isBlankBrowserTab(tab))
+  if (page) return page
+  return working ? front ?? own[0] : undefined
+}

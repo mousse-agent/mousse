@@ -725,7 +725,7 @@ export interface AppState {
   setChatMode: (mode: ChatMode) => void
   activateProfile: (profileId: string) => void
   /** `local`: this computer's tab in a thread of another computer (`BrowserTabState.local`). */
-  addBrowserTab: (ownerThreadId: string | null, options?: { local?: boolean; bot?: boolean }) => string
+  addBrowserTab: (ownerThreadId: string | null, options?: { local?: boolean; bot?: boolean; botHolder?: 'bot' }) => string
   /** Create a default tab only when none are visible for this thread (incl. pinned). Idempotent. */
   ensureBrowserTab: (ownerThreadId: string | null) => string
   /**
@@ -1894,7 +1894,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
         deviceToolbarOpen: false,
         devicePreset: 'responsive',
         ...(options?.local ? { local: true as const } : {}),
-        ...(options?.bot && ownerThreadId ? { bot: true as const } : {})
+        ...(options?.bot && ownerThreadId ? { bot: true as const, ...(options.botHolder ? { botHolder: options.botHolder } : {}) } : {})
       }],
       browserActiveTabByThread: { ...s.browserActiveTabByThread, [key]: id }
     }))
@@ -1958,7 +1958,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
         deviceToolbarOpen: false,
         devicePreset: 'responsive',
         ...(opener.local ? { local: true as const } : {}),
-        ...(opener.bot ? { bot: true as const } : {}),
+        // A page the bot drives opened it: the bot has it too.
+        ...(opener.bot ? { bot: true as const, ...(opener.botHolder === 'bot' ? { botHolder: 'bot' as const } : {}) } : {}),
         openerTabId: openerId
       }
       const browserTabs = [...s.browserTabs.slice(0, insert), tab, ...s.browserTabs.slice(insert)]

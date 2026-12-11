@@ -54,6 +54,20 @@ interface LiveAttachment {
   selectedThreadId?: string
   /** The selection was a free tab a run borrowed (`selectedTarget`), not one the window chose for the thread. */
   borrowed?: boolean
+  /** A bot's tab, as its window says (`setBotTab`): it shows no page yet, or its owner took it back from the bot. */
+  blank?: boolean
+  kept?: boolean
+}
+
+/** One of a bot's in-app tabs, as its runs choose among them (`BotTabs.tabFor`). */
+export interface BotTabState {
+  uiTabId: string
+  /** The tab in front of the bot's tab list in the window (the one its owner looks at, or last looked at). */
+  front: boolean
+  /** It shows no page (a new tab). */
+  blank: boolean
+  /** Its owner took it back: the bot's runs leave it alone until it is shared with the bot again. */
+  kept: boolean
 }
 
 interface PendingGuestClosure {
@@ -137,6 +151,8 @@ export class MmsBrowserService {
   private readonly byUiTab = new Map<string, string>()
   private readonly byConnection = new Map<string, Set<string>>()
   private readonly selectedByThread = new Map<string, string>()
+  /** The tab in front of each bot's tab list in the window, by its home thread (`selectAttachment`). */
+  private readonly botFront = new Map<string, string>()
   private readonly unproven = new Map<string, PendingGuestClosure>()
   private readonly managed: LazyManagedBrowserBackend
   private disposed = false
@@ -285,6 +301,40 @@ export class MmsBrowserService {
   /** The bot's in-app tabs registered now (in its own partition, bound to its home thread), oldest first. */
   botTabs(homeThreadId: string): string[] {
     return [...this.live.values()].filter((tab) => tab.botHomeThreadId === homeThreadId).map((tab) => tab.uiTabId)
+  }
+
+  /** The bot's in-app tabs registered now, oldest first, with what its window said of each (`setBotTab`). */
+  botTabStates(homeThreadId: string): BotTabState[] {
+    const front = this.botFront.get(homeThreadId)
+    return [...this.live.values()].filter((tab) => tab.botHomeThreadId === homeThreadId)
+      .map((tab) => ({ uiTabId: tab.uiTabId, front: tab.uiTabId === front, blank: tab.blank === true, kept: tab.kept === true }))
+  }
+
+  /**
+   * The window says what a bot's tab shows (`blank`: no page yet) and who has it (`kept`: its owner took it back from the
+   * bot, so the bot's runs leave it alone). Taking it back ends the bot's sessions on it, as when it closes: the bot's
+   * next `browser_open` uses another tab. A tab that is not a bot's is refused.
+   */
+  setBotTab(params: { uiTabId: string; blank?: boolean; kept?: boolean }, owner: BrowserAttachmentOwner): { ok: true } {
+    this.assertActive()
+    const uiTabId = requireIdentifier(params.uiTabId, 'uiTabId')
+    const live = this.liveByUiTab(uiTabId)
+    if (!live) return { ok: true }
+    if (live.connectionId !== owner.connectionId || live.profileId !== owner.profileId || live.profileEpoch !== owner.profileEpoch) {
+      throw new BrowserAutomationError({ code: 'policy_denied', message: 'This in-app tab is registered to another GUI connection' })
+    }
+    if (live.botHomeThreadId === undefined) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Only a bot\'s tab is shared with it' })
+    const next: LiveAttachment = { ...live }
+    if (params.blank !== undefined) next.blank = params.blank
+    if (params.kept !== undefined) next.kept = params.kept
+    this.live.set(next.registrationId, next)
+    if (next.kept && !live.kept) {
+      for (const sessionId of this.attached.sessionsOnUiTab(uiTabId)) {
+        this.sessions.markEnded(sessionId)
+        this.attached.forgetSession(sessionId)
+      }
+    }
+    return { ok: true }
   }
 
   /**
@@ -632,6 +682,8 @@ export class MmsBrowserService {
     const selected: LiveAttachment = { ...chosen, selectedThreadId: threadId }
     this.live.set(selected.registrationId, selected)
     this.selectedByThread.set(threadId, uiTabId)
+    // A bot's tab the window shows in front of its list: the one the bot's next run uses first (`BotTabs.tabFor`).
+    if (live.botHomeThreadId === threadId) this.botFront.set(threadId, uiTabId)
     return { backend: 'electron-attached', uiTabId }
   }
 

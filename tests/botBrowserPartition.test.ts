@@ -152,6 +152,26 @@ describe('main keeps a bot\'s tab in its home thread', () => {
     await w.host.shutdown()
   })
 
+  it('a tab its owner takes back leaves the bot: its session loses it, the bot cannot open it, and the daemon hears it', async () => {
+    const w = await window()
+    const tab = await w.tab('local_bot', HOME, true)
+    const opened = await w.invoke(tab.uiTabId, 'session.open', { uiTabId: tab.uiTabId, threadId: HOME })
+    const sessionId = (opened.result as { session: BrowserSessionRecord }).session.id
+    await w.host.setBotTab(w.owner as never, 'local_bot', { blank: false, kept: true })
+    expect(w.requests).toContainEqual(['browser.attachments.botTab', { uiTabId: tab.uiTabId, blank: false, kept: true }])
+    expect((await w.invoke(tab.uiTabId, 'tabs.list', { sessionId })).error?.code).toBe('policy_denied')
+    expect((await w.invoke(tab.uiTabId, 'session.open', { uiTabId: tab.uiTabId, threadId: HOME })).error?.code).toBe('policy_denied')
+    // Shared with the bot again, it may open it.
+    await w.host.setBotTab(w.owner as never, 'local_bot', { kept: false })
+    expect((await w.invoke(tab.uiTabId, 'session.open', { uiTabId: tab.uiTabId, threadId: HOME })).error).toBeUndefined()
+    // A tab of the owner's is no bot's to share: nothing is said.
+    await w.tab('local_owner', OTHER)
+    const said = w.requests.length
+    await w.host.setBotTab(w.owner as never, 'local_owner', { kept: true })
+    expect(w.requests).toHaveLength(said)
+    await w.host.shutdown()
+  })
+
   it('refuses keeping it in every thread or moving it to another thread', async () => {
     const w = await window()
     await w.tab('local_bot', HOME, true)
@@ -352,8 +372,30 @@ describe('the daemon\'s side of a bot\'s in-app tabs', () => {
       for (const registration of registered) browser.unregisterAttachment(registration, owner)
       await browser.dispose(); await artifacts.dispose()
     }
-    return { root, clock, browser, register, dispose }
+    return { root, clock, browser, owner, register, dispose }
   }
+
+  it('knows which of a bot\'s tabs is in front, which shows no page and which its owner took back', async () => {
+    const s = service()
+    s.register('bot_a', HOME, HOME)
+    s.register('bot_b', HOME, HOME)
+    s.register('owner_tab', OTHER)
+    expect(s.browser.botTabStates(HOME)).toEqual([
+      { uiTabId: 'bot_a', front: false, blank: false, kept: false },
+      { uiTabId: 'bot_b', front: false, blank: false, kept: false }
+    ])
+    s.browser.selectAttachment({ uiTabId: 'bot_b', threadId: HOME }, s.owner)
+    s.browser.setBotTab({ uiTabId: 'bot_a', blank: true }, s.owner)
+    s.browser.setBotTab({ uiTabId: 'bot_b', kept: true }, s.owner)
+    expect(s.browser.botTabStates(HOME)).toEqual([
+      { uiTabId: 'bot_a', front: false, blank: true, kept: false },
+      { uiTabId: 'bot_b', front: true, blank: false, kept: true }
+    ])
+    // Only a bot's tab is shared with it; another connection never says.
+    expect(() => s.browser.setBotTab({ uiTabId: 'owner_tab', kept: true }, s.owner)).toThrow(/bot/)
+    expect(() => s.browser.setBotTab({ uiTabId: 'bot_a', kept: true }, { ...s.owner, connectionId: 'conn_2' })).toThrow(/another GUI connection/)
+    await s.dispose()
+  })
 
   it('knows a window is on screen only while it keeps asking for tab requests', async () => {
     const s = service()

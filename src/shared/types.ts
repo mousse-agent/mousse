@@ -2840,6 +2840,12 @@ export interface BrowserTabState {
    * (`botBrowserPartition`), where the sign-ins made for the bot live, never the profile's own.
    */
   bot?: true
+  /**
+   * Who has a bot's tab (`bot` set). `bot`: the bot drives it (it opened it, used it, or its owner shared it with the
+   * bot). `user`: its owner took it back, and the bot's runs leave it alone until it is shared again. Unset: the owner
+   * opened it and the bot has not used it; asked to browse, the bot may use it, as every tab of their shared list.
+   */
+  botHolder?: 'bot' | 'user'
   /** The tab whose page opened this one as a new tab (`target=_blank`, `window.open(url)`): closing this one shows it. */
   openerTabId?: string
 }

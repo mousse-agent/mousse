@@ -10,7 +10,7 @@ import { REMOTE_VIEW_CONNECTION_PREFIX } from '../../../shared/browser/threadVie
 import type { WatchedBrowserHoldRequest, WatchedBrowserPageSize, WatchedBrowserTabRequest, WatchedBrowserView } from '../../../shared/browser/watched'
 import type { ExecutionContext, ExecutionPolicySnapshot } from '../../../shared/execution/types'
 import { BrowserAutomationError } from '../../browser/automation/BrowserSessionManager'
-import type { MmsBrowserService } from '../../browser/MmsBrowserService'
+import type { BotTabState, MmsBrowserService } from '../../browser/MmsBrowserService'
 import { ExecutionPolicyService } from '../../execution/ExecutionPolicyService'
 import { snapshotBrowserExecutionBinding } from '../../orchestrator/browser/binding'
 import { browserToolCapability } from '../../orchestrator/browser/tools'
@@ -22,9 +22,12 @@ import { keepToolImages } from '../chat/toolImages'
  *
  * - While a Mousse window of the profile is on screen (`MmsBrowserService.windowPresent`), a bot's run works in the
  *   bot's own in-app tabs: tabs of its home thread in its own partition (`botBrowserPartition`), where the sign-ins its
- *   owner made for it live. Main and the service keep those tabs to that thread, and that thread to those tabs. A run
- *   with no tab of its own asks the window for one; a second run at the same time (its chat and its work) gets a tab
- *   of its own, so neither drives or closes the other's. When a run ends, the tab opened for it closes.
+ *   owner made for it live. Main and the service keep those tabs to that thread, and that thread to those tabs. The
+ *   owner and the bot share that one tab list: a run uses the tab in front of it, else an open page no other run has,
+ *   else a blank tab, and only then asks the window for a new one (`tabFor`). A second run at the same time (its chat
+ *   and its work) gets a tab of its own, so neither drives the other's. A tab the owner took back is left alone. When
+ *   a run ends its sessions close and every tab stays open, for the owner to look at or close; a bot never closes a
+ *   tab its owner opened.
  * - With no window (the app quit, closed to the tray, or a computer with no screen), a run falls back to a browser
  *   without a window on its home thread (`ThreadBrowsers`): a fresh one each time, signed out, kept nowhere. It is told
  *   so, and its owner's view says so; signing in for it waits for the desktop app.
@@ -39,7 +42,7 @@ export const BOT_HEADLESS_NOTE = 'Background browser: not signed in; sign-ins li
 export const BOT_SIGN_IN_NEEDS_APP = 'Open Mousse on this computer to sign in for this bot: its sign-ins live in the desktop app\'s browser.'
 
 /** The browser surface `BotTabs` uses. */
-export type BotTabsBrowser = Pick<MmsBrowserService, 'dispatch' | 'sessions' | 'artifacts' | 'views' | 'windowPresent' | 'botTabs' | 'waitForBotTab' | 'queueBotPurge' | 'workspaceDataDir'>
+export type BotTabsBrowser = Pick<MmsBrowserService, 'dispatch' | 'sessions' | 'artifacts' | 'views' | 'windowPresent' | 'botTabs' | 'botTabStates' | 'waitForBotTab' | 'queueBotPurge' | 'workspaceDataDir'>
 
 export interface BotTabsOptions {
   profileId: string
@@ -71,12 +74,11 @@ export interface BotBrowserViewer {
 /** One activation's browser: the in-app tab chosen for it, and the sessions it opened. */
 interface RunBrowser {
   runId: string
-  /** The bot tab this run drives (`waitForBotTab`), and whether it was opened for it (it closes when the run ends). */
+  /** The bot tab this run drives (`tabFor`). */
   uiTabId?: string
-  openedForRun?: boolean
   /** Tabs main refused this run (another run drives them): it asks for another. */
   refused: Set<string>
-  /** Its sessions, and the first tab of each (closed with it when the tab was opened for the run). */
+  /** Its sessions, and the first tab of each. */
   sessions: Map<string, { headless: boolean; tabId?: string }>
   ended: boolean
 }
@@ -87,11 +89,21 @@ interface BotState {
   runs: Map<string, RunBrowser>
   /** Activations that used the browser, oldest first (bounded). */
   used: string[]
+  /** The tabs the window opened for the bot's runs (the rest its owner opened): only these may the owner's Close let go. */
+  opened: Set<string>
 }
 
 const MAX_USED = 50
 /** The managed browser profile bots had before they used the in-app browser (`botbrowser_<botId>`). */
 const LEGACY_WORKSPACE_PREFIX = 'botbrowser_'
+/**
+ * Which of the bot's free tabs a run uses (`BotTabs.tabFor`): the one in front of its list, else an open page, else a
+ * blank tab, oldest first; undefined when none is free.
+ */
+export function pickBotTab(free: readonly Pick<BotTabState, 'uiTabId' | 'front' | 'blank'>[]): string | undefined {
+  return (free.find((tab) => tab.front) ?? free.find((tab) => !tab.blank) ?? free[0])?.uiTabId
+}
+
 /** The line in the bot's chat when the view that held its browser went away. */
 export const HOLD_EXPIRED_NOTICE = 'I have my browser back: the window you took it over in went away.'
 
@@ -173,7 +185,7 @@ export class BotTabs implements BotBrowserHost {
     return { binding, runtime }
   }
 
-  /** The activation ended (or waits for its owner): its sessions close, and the tab opened for it. */
+  /** The activation ended (or waits for its owner): its sessions close; its tabs stay open. */
   activationEnded(input: { botId: string; activationId: string; waitingForOwner?: boolean }): void {
     const state = this.bots.get(input.botId)
     const run = state?.runs.get(input.activationId)
@@ -185,14 +197,18 @@ export class BotTabs implements BotBrowserHost {
     void this.closeRun(state, run).catch(() => undefined)
   }
 
-  private async closeRun(state: BotState, run: RunBrowser): Promise<void> {
+  /**
+   * The run lets go of its browser: its sessions close, and its tabs stay open across turns (the next run finds them),
+   * for its owner to close. `closeOpened` (the owner's Close): the tabs the window opened for the bot's runs close too;
+   * a tab the owner opened never does.
+   */
+  private async closeRun(state: BotState, run: RunBrowser, closeOpened = false): Promise<void> {
     const browser = this.options.browser()
     if (!browser) return
     const context = this.runContext(state, run)
     for (const [sessionId, session] of run.sessions) {
-      // Only the tab opened for this run closes with its session, even as its only tab: a tab its owner opened, or
-      // another run's, stays.
-      await browser.sessions.close(context, sessionId, { closeTab: !session.headless && run.openedForRun === true }).catch(() => undefined)
+      const closeTab = closeOpened && !session.headless && run.uiTabId !== undefined && state.opened.has(run.uiTabId)
+      await browser.sessions.close(context, sessionId, { closeTab }).catch(() => undefined)
     }
     run.sessions.clear()
   }
@@ -271,29 +287,34 @@ export class BotTabs implements BotBrowserHost {
     return output.observation ? { ...output, observation: { ...output.observation, warnings: [...(output.observation.warnings ?? []), BOT_HEADLESS_NOTE] } } : output
   }
 
-  /** The run's bot tab while it is still registered. */
+  /** The run's bot tab while it is still registered and its owner has not taken it back. */
   private liveRunTab(state: BotState, run: RunBrowser): string | undefined {
-    const tabs = this.options.browser()?.botTabs(state.homeThreadId) ?? []
-    return run.uiTabId && tabs.includes(run.uiTabId) ? run.uiTabId : undefined
+    const tabs = this.options.browser()?.botTabStates(state.homeThreadId) ?? []
+    return run.uiTabId && tabs.some((tab) => tab.uiTabId === run.uiTabId && !tab.kept) ? run.uiTabId : undefined
   }
 
   /**
-   * The bot tab a run opens its browser in: the one it had, else one no other live run of the bot has, else a new one the
-   * window opens for it (then it closes when the run ends).
+   * The bot tab a run opens its browser in, from the one tab list the bot shares with its owner: the one it had; else the
+   * tab in front of the list (the one its owner looks at); else an open page; else a blank tab; only then a new one the
+   * window opens for it. Never a tab another live run of the bot drives, one main refused it, or one its owner took back.
    */
   private async tabFor(state: BotState, run: RunBrowser, signal: AbortSignal): Promise<string> {
-    const kept = this.liveRunTab(state, run)
-    if (kept) return kept
+    const had = this.liveRunTab(state, run)
+    if (had) return had
     const browser = this.service()
     const taken = () => new Set([...state.runs.values()].filter((other) => other !== run && !other.ended && other.uiTabId).map((other) => other.uiTabId!))
-    const free = () => browser.botTabs(state.homeThreadId).find((uiTabId) => !taken().has(uiTabId) && !run.refused.has(uiTabId))
+    const free = () => {
+      const held = taken()
+      return pickBotTab(browser.botTabStates(state.homeThreadId).filter((tab) => !tab.kept && !held.has(tab.uiTabId) && !run.refused.has(tab.uiTabId)))
+    }
     const existing = free()
     if (existing) {
       run.uiTabId = existing
-      run.openedForRun = false
       return existing
     }
     const before = new Set(browser.botTabs(state.homeThreadId))
+    // A tab gone from the window is no longer the bot's to remember.
+    for (const uiTabId of state.opened) if (!before.has(uiTabId)) state.opened.delete(uiTabId)
     // Claimed the moment it is picked: another run waiting at the same time never takes it too.
     const uiTabId = await browser.waitForBotTab(state.homeThreadId, run.runId, () => {
       const found = free()
@@ -301,7 +322,7 @@ export class BotTabs implements BotBrowserHost {
       return found
     }, signal)
     run.uiTabId = uiTabId
-    run.openedForRun = !before.has(uiTabId)
+    if (!before.has(uiTabId)) state.opened.add(uiTabId)
     return uiTabId
   }
 
@@ -428,10 +449,10 @@ export class BotTabs implements BotBrowserHost {
     return { browser: this.botView(state, answer.browser), ...(answer.hold ? { hold: answer.hold } : {}) }
   }
 
-  /** The bot's runs let go of their browsers. */
+  /** The owner closes the bot's browser: its runs let go of it, and the tabs opened for them close (never the owner's). */
   async close(botId: string): Promise<BotBrowserView> {
     const state = this.stateFor(botId)
-    for (const run of state.runs.values()) await this.closeRun(state, run).catch(() => undefined)
+    for (const run of state.runs.values()) await this.closeRun(state, run, true).catch(() => undefined)
     return this.view(botId)
   }
 
@@ -490,7 +511,7 @@ export class BotTabs implements BotBrowserHost {
   private state(botId: string, homeThreadId: string): BotState {
     const known = this.bots.get(botId)
     if (known && known.homeThreadId === homeThreadId) return known
-    const state: BotState = { botId, homeThreadId, runs: new Map(), used: [] }
+    const state: BotState = { botId, homeThreadId, runs: new Map(), used: [], opened: new Set() }
     this.bots.set(botId, state)
     return state
   }

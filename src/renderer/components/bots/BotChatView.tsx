@@ -9,7 +9,7 @@ import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/person
 import { plainCards } from '../../../shared/bots/personal/cards'
 import { MAX_BOT_CHAT_TEXT, MAX_REMOTE_BOT_CHAT_BYTES } from '../../../shared/bots/personal/methods'
 import { useAppStore } from '../../stores/appStore'
-import { botBrowserTabs } from '../../lib/botNativeBrowser'
+import { botBrowserTabs, botHasNativeBrowser, botPreviewTab } from '../../lib/botNativeBrowser'
 import { botFaceState, botsClient, useBotsStore } from '../../stores/botsStore'
 import { errorText } from '../../services/personalBotsClient'
 import { BotChatGrantButton, BotChatGrantNotice, useChatGrant } from './BotChatGrant'
@@ -1326,11 +1326,16 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // The docked preview and side panel share the bot's browser.
   // A bot of another computer's too: watched from here at Use, taken over at Full (`botSetupBlock`).
   const browser = useBotBrowser(bot.id)
-  // The preview shows while the bot's browser is open, as a thread's does: work that opens a page for the owner and
-  // ends leaves the browser open for them, and the preview with it, until it closes or they dismiss it.
-  const browserShown = Boolean(browser?.open) && !unreachable
-  // Its pages: the in-app tabs of a bot of this computer, else the pages its browser lists.
   const homeThreadId = bot.homeThreadId
+  // A bot of this computer shares one tab list with its owner (its in-app tabs, as its side panel shows them): the
+  // preview shows while one of them has a page, or while a run of the bot works in its browser. Any other bot's (another
+  // computer's, or one working in its browser without a window) shows while its browser is open, as a thread's does.
+  const profileId = useAppStore((s) => s.profileId)
+  const native = botHasNativeBrowser(bot, browser, profileId)
+  const browserWorking = Boolean(browser?.open)
+  const previewTab = useAppStore((s) => (native && homeThreadId ? botPreviewTab(s.browserTabs, homeThreadId, s.browserActiveTabByThread[homeThreadId], browserWorking)?.id : undefined))
+  const browserShown = (native ? previewTab !== undefined : browserWorking) && !unreachable
+  // Its pages: the in-app tabs of a bot of this computer, else the pages its browser lists.
   const nativePages = useAppStore((s) => (homeThreadId ? botBrowserTabs(s.browserTabs, homeThreadId).map((tab) => tab.id).join('\n') : ''))
   const browserPages = useMemo(() => [...(nativePages ? nativePages.split('\n') : []), ...(browser?.tabs ?? []).map((page) => page.id)], [nativePages, browser?.tabs])
   // The side panel docked beside the chat pane: the browser, the bot's files, Agent settings (BotSidePanel.tsx). The

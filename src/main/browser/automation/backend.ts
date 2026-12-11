@@ -176,6 +176,11 @@ export class ElectronAttachedBrowserBackend {
     }
   }
 
+  /** The person took a bot's tab back: every session loses it, as when it closes. */
+  tabTakenBack(uiTabId: string): void {
+    for (const session of this.sessions.values()) session.dropTab(uiTabId)
+  }
+
   disconnectOwnerNativeId(nativeId: number): void {
     const dropped = this.config.registry.revokeOwnerNativeId(nativeId)
     for (const record of dropped) {

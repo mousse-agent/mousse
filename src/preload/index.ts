@@ -1009,6 +1009,8 @@ const api = {
     resumeAgent: (localTabId) => invoke('browser:resume-agent', localTabId),
     reportActivity: (activity) => invoke('browser:user-activity', activity),
     setTabOwner: (input) => invoke('browser:tab-owner', input),
+    setBotTab: (input) => invoke('browser:bot-tab', input),
+    captureTab: (localTabId) => invoke('browser:capture-tab', localTabId),
     onState: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, state: InAppBrowserState) => listener(state)
       ipcRenderer.on('browser:automation-state', handler)

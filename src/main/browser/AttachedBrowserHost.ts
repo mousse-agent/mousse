@@ -16,10 +16,14 @@ import type { AttachedWindowTabs } from './automation/backend'
 import { attachedUploadPort } from './automation/uploads'
 import { TabActivity, type ActivityClock } from './automation/tabActivity'
 import type { AttachedControlState } from '../../shared/browser/attached'
-import type { InAppBrowserActivity, InAppBrowserCursor, InAppBrowserTabCommand } from '../../shared/browser/inApp'
+import type { InAppBrowserActivity, InAppBrowserCursor, InAppBrowserTabCommand, InAppBrowserThumbnail } from '../../shared/browser/inApp'
+
+/** How wide the chat's preview picture of a bot's tab is, at most (`captureTab`). */
+const THUMBNAIL_WIDTH = 480
 import type {
   BrowserAttachmentAcknowledgeClosedParams,
   BrowserAttachmentOwnerParams,
+  BrowserAttachmentBotTabParams,
   BrowserAttachmentRegisterParams,
   BrowserAttachmentRegisterResult,
   BrowserAttachmentUnregisterParams
@@ -45,6 +49,8 @@ interface Registration {
   readonly botHomeThreadId?: string
   /** The window opened the tab because an agent asked for it (`browser_tabs` new, or its first tab): agents may close it. */
   agentOpened: boolean
+  /** A bot's tab its owner took back from the bot (`setBotTab`). */
+  kept?: boolean
   /** Who is using the tab: the person's input in it and around it, and the agent's steps. */
   readonly activity: TabActivity
   readonly stopActivity: Array<() => void>
@@ -289,6 +295,8 @@ export class AttachedBrowserHost {
       if (record.botHomeThreadId && record.botHomeThreadId !== request.params.threadId) return denied('Browser tab belongs to a bot')
       // A bot's thread drives only tabs in its own session, never a tab of the owner's.
       if (!record.botHomeThreadId && isBotHome(host, request.params.threadId)) return denied('A bot uses only its own browser tabs')
+      // A tab its owner took back from the bot is theirs until they share it again.
+      if (record.kept) return denied('Its owner took this tab back; use another tab')
     } else if (host.sessions.get(String(request.params.sessionId)) !== record) return denied('Browser session belongs to another tab')
     // A daemon-admitted session can claim a registered tab of its thread, or one kept in every thread that no session
     // drives (as its first tab or any other). Native ownership stays here, and a refused open gives the tab back.
@@ -361,6 +369,51 @@ export class AttachedBrowserHost {
     } satisfies BrowserAttachmentOwnerParams)
     record.pending.add(operation)
     void operation.catch(() => { /* A tab that closed meanwhile has nothing left to move. */ }).finally(() => record.pending.delete(operation))
+  }
+
+  /**
+   * What a bot's tab shows (`blank`) and whether its owner took it back from the bot (`kept`), for the bot's runs to
+   * choose a tab (`browser.attachments.botTab`). Taken back, the bot's sessions lose it here at once, as when it closes.
+   */
+  setBotTab(sender: WebContents, localTabId: string, input: { blank?: boolean; kept?: boolean }): Promise<void> {
+    const host = this.windows.get(sender.id), record = host?.records.get(identifier(localTabId))
+    if (!host || !record || record.stopping || !record.botHomeThreadId) return Promise.resolve()
+    if (input.blank !== undefined && typeof input.blank !== 'boolean') invalid('Invalid blank')
+    if (input.kept !== undefined && typeof input.kept !== 'boolean') invalid('Invalid kept')
+    if (input.kept && !record.kept) {
+      host.backend.tabTakenBack(record.uiTabId)
+      for (const [sessionId, held] of [...host.sessions]) if (held === record) host.sessions.delete(sessionId)
+    }
+    if (input.kept !== undefined) record.kept = input.kept
+    if (!record.artifactRoot || sender.isDestroyed() || !sameBinding(this.connection.binding(sender.id), record.binding)) return Promise.resolve()
+    const operation = this.connection.request(sender, 'browser.attachments.botTab', {
+      uiTabId: record.uiTabId, ...(input.blank === undefined ? {} : { blank: input.blank }), ...(input.kept === undefined ? {} : { kept: input.kept })
+    } satisfies BrowserAttachmentBotTabParams).then(() => undefined)
+    record.pending.add(operation)
+    void operation.catch(() => { /* A tab that closed meanwhile has nothing to say. */ }).finally(() => record.pending.delete(operation))
+    return operation
+  }
+
+  /**
+   * A small still picture of one of the window's bot tabs, for the chat's preview of it. None while the page is not
+   * painted (its window off screen, or nothing drawn yet): the preview then shows the page's name alone.
+   */
+  async captureTab(sender: WebContents, localTabId: string): Promise<InAppBrowserThumbnail | null> {
+    const record = this.windows.get(sender.id)?.records.get(identifier(localTabId))
+    if (!record || record.stopping || !record.botHomeThreadId || record.guest.isDestroyed()) return null
+    try {
+      const image = await Promise.race([
+        record.guest.capturePage(),
+        new Promise<null>((resolve) => { const timer = setTimeout(() => resolve(null), 2_000); timer.unref?.() })
+      ])
+      if (!image || image.isEmpty()) return null
+      const size = image.getSize()
+      const scaled = size.width > THUMBNAIL_WIDTH ? image.resize({ width: THUMBNAIL_WIDTH, quality: 'good' }) : image
+      const { width, height } = scaled.getSize()
+      return { data: scaled.toJPEG(70).toString('base64'), width, height }
+    } catch {
+      return null
+    }
   }
 
   /** **Resume agent**: the person hands a tab back to the agent that asked them to step in. Taking over needs no call. */
@@ -484,13 +537,14 @@ export class AttachedBrowserHost {
         const own = ownOnly || botHomeIn(records, threadId)
         return [...records.values()]
           .filter((record) => live(record) && (record.ownerThreadId === threadId || (!own && record.ownerThreadId === null)))
-          .filter((record) => !record.botHomeThreadId || record.botHomeThreadId === threadId)
+          .filter((record) => !record.botHomeThreadId || (record.botHomeThreadId === threadId && !record.kept))
           .map((record) => record.uiTabId)
       },
       claim: (uiTabId, threadId, ownOnly) => {
         const record = byUiTab(uiTabId)
         if (!record) invalid('Browser tab is unavailable')
         if (record.botHomeThreadId && record.botHomeThreadId !== threadId) invalid('Browser tab belongs to a bot')
+        if (record.kept) invalid('Its owner took this tab back')
         if (!record.botHomeThreadId && botHomeIn(records, threadId)) invalid('A bot uses only its own browser tabs')
         if (record.ownerThreadId !== null && record.ownerThreadId !== threadId) invalid('Browser tab belongs to another thread')
         if (ownOnly && record.ownerThreadId !== threadId) invalid('This run uses only its thread\'s own tabs')

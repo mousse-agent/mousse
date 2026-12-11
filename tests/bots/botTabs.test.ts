@@ -1,7 +1,9 @@
 /**
  * A bot's browser on the in-app browser (`BotTabs`): its run drives the bot's own in-app tab while a window is on screen,
- * falls back to a signed-out browser without a window when none is, two runs at once each get a tab of their own and
- * close only theirs, deleting the bot erases its sign-ins, and the owner's views elsewhere are the home thread's views.
+ * choosing from the tab list it shares with its owner (the tab in front, an open page, a blank tab, then a new one),
+ * falls back to a signed-out browser without a window when none is, two runs at once each get a tab of their own, a
+ * run's end leaves every tab open and the bot never closes its owner's, deleting the bot erases its sign-ins, and the
+ * owner's views elsewhere are the home thread's views.
  */
 import { describe, expect, it, vi } from 'vitest'
 import { BrowserAutomationError } from '../../src/mms/browser/automation/BrowserSessionManager'
@@ -12,8 +14,12 @@ const PROFILE = '22222222-2222-4222-8222-222222222222'
 const HOME = '33333333-3333-4333-8333-333333333333'
 const BOT = 'bot_1'
 
-function fixture(options: { window?: boolean; tabs?: string[]; refuse?: string[]; windowOpens?: 'at-once' | 'by-hand' | 'never' } = {}) {
+type TabFacts = { front?: boolean; blank?: boolean; kept?: boolean }
+
+function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<string, TabFacts>; refuse?: string[]; windowOpens?: 'at-once' | 'by-hand' | 'never' } = {}) {
   const tabs = [...(options.tabs ?? [])]
+  // What the window said of each tab (`MmsBrowserService.botTabStates`): in front, blank, taken back by the owner.
+  const facts: Record<string, TabFacts> = { ...(options.facts ?? {}) }
   let window = options.window ?? true
   let serial = 0
   const opened: Array<{ target: BrowserToolContext['target']; runId?: string }> = []
@@ -35,6 +41,7 @@ function fixture(options: { window?: boolean; tabs?: string[]; refuse?: string[]
   const browser = {
     windowPresent: () => window,
     botTabs: (home: string) => (home === HOME ? [...tabs] : []),
+    botTabStates: (home: string) => (home === HOME ? tabs.map((uiTabId) => ({ uiTabId, front: facts[uiTabId]?.front === true, blank: facts[uiTabId]?.blank === true, kept: facts[uiTabId]?.kept === true })) : []),
     waitForBotTab: vi.fn(async (_home: string, key: string, pick: () => string | undefined) => {
       requested.push(key)
       if (options.windowOpens === 'never') throw new BrowserAutomationError({ code: 'setup_required', message: 'The in-app browser did not connect in time.' })
@@ -75,7 +82,11 @@ function fixture(options: { window?: boolean; tabs?: string[]; refuse?: string[]
     const context: BrowserToolContext = { execution: turn.binding.execution, policy: turn.binding.policy }
     return { open: (url = 'https://example.com') => turn.runtime.dispatch(context, 'browser_open', { url }) }
   }
-  return { bots, browser, views, run, opened, openTab: (uiTabId: string) => { tabs.push(uiTabId) }, closedTabs, closedSessions, removedDirs, requested, purged, setWindow: (on: boolean) => { window = on }, deleteBot: () => { deleted = true } }
+  const setFacts = (uiTabId: string, next: TabFacts) => {
+    if (next.front) for (const known of Object.values(facts)) known.front = false
+    facts[uiTabId] = { ...facts[uiTabId], ...next }
+  }
+  return { bots, browser, views, run, opened, setFacts, openTab: (uiTabId: string) => { tabs.push(uiTabId) }, closedTabs, closedSessions, removedDirs, requested, purged, setWindow: (on: boolean) => { window = on }, deleteBot: () => { deleted = true } }
 }
 
 describe('a bot run while a Mousse window is on screen', () => {
@@ -95,7 +106,7 @@ describe('a bot run while a Mousse window is on screen', () => {
 })
 
 describe('two runs of one bot at once (its chat and its work)', () => {
-  it('each drives a tab of its own, and each run\'s end closes only the tab opened for it', async () => {
+  it('each drives a tab of its own, and each run\'s end closes only its own sessions, leaving every tab open', async () => {
     const f = fixture({ window: true, tabs: ['tab_owner'] })
     const chat = f.run('act_chat', 'run_chat')
     const work = f.run('act_work', 'run_work')
@@ -107,15 +118,14 @@ describe('two runs of one bot at once (its chat and its work)', () => {
     ])
     f.bots.activationEnded({ botId: BOT, activationId: 'act_work' })
     await vi.waitFor(() => expect(f.closedSessions).toEqual([{ sessionId: 'session_2', runId: 'run_work' }]))
-    // The work's own tab closed, through its own session; the chat's tab and session are untouched.
-    expect(f.closedTabs).toEqual([{ sessionId: 'session_2', runId: 'run_work' }])
+    // The work's tab stays open for the owner and the next run; the chat's tab and session are untouched.
+    expect(f.closedTabs).toEqual([])
     f.bots.activationEnded({ botId: BOT, activationId: 'act_chat' })
     await vi.waitFor(() => expect(f.closedSessions).toContainEqual({ sessionId: 'session_1', runId: 'run_chat' }))
-    // The chat used its owner's tab: it stays open.
-    expect(f.closedTabs).toHaveLength(1)
+    expect(f.closedTabs).toEqual([])
   })
 
-  it('two runs waiting for a tab at once each take a different one, and each closes only its own', async () => {
+  it('two runs waiting for a tab at once each take a different one', async () => {
     const f = fixture({ window: true, tabs: [], windowOpens: 'by-hand' })
     const chat = f.run('act_chat', 'run_chat').open()
     const work = f.run('act_work', 'run_work').open()
@@ -127,17 +137,18 @@ describe('two runs of one bot at once (its chat and its work)', () => {
     const byRun = Object.fromEntries(f.opened.map((open) => [open.runId, open.target]))
     expect(new Set([byRun.run_chat, byRun.run_work].map((target) => (target as { uiTabId: string }).uiTabId))).toEqual(new Set(['tab_a', 'tab_b']))
     f.bots.activationEnded({ botId: BOT, activationId: 'act_work' })
-    await vi.waitFor(() => expect(f.closedTabs).toHaveLength(1))
-    expect(f.closedTabs[0]!.runId).toBe('run_work')
     await vi.waitFor(() => expect(f.closedSessions.map((closed) => closed.runId)).toEqual(['run_work']))
+    expect(f.closedTabs).toEqual([])
   })
 
-  it('the same activation on a new run closes what its old run opened', async () => {
+  it('the same activation on a new run closes its old run\'s sessions, and the new run goes on in the same tab', async () => {
     const f = fixture({ window: true, tabs: [] })
     await f.run('act_1', 'run_old').open()
     await f.run('act_1', 'run_new').open()
     await vi.waitFor(() => expect(f.closedSessions).toEqual([{ sessionId: 'session_1', runId: 'run_old' }]))
-    expect(f.closedTabs).toEqual([{ sessionId: 'session_1', runId: 'run_old' }])
+    expect(f.closedTabs).toEqual([])
+    expect(f.opened.map((open) => (open.target as { uiTabId: string }).uiTabId)).toEqual(['tab_new_1', 'tab_new_1'])
+    expect(f.requested).toEqual(['run_old'])
   })
 
   it('gets a fresh tab when the window says another run already drives the one it chose', async () => {
@@ -153,6 +164,60 @@ describe('two runs of one bot at once (its chat and its work)', () => {
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(f.closedTabs).toEqual([])
     expect(f.closedSessions).toEqual([])
+  })
+})
+
+describe('the tab list a bot shares with its owner', () => {
+  // Which tab a run opens its browser in. Inputs: which tab is in front, which are blank, which the owner took back, and
+  // which another live run of the bot drives (`busy`: the chat's run already holds it).
+  it.each<[string, { tabs: string[]; facts?: Record<string, TabFacts>; busy?: string }, string]>([
+    ['the tab in front, though older pages are open', { tabs: ['tab_page', 'tab_front'], facts: { tab_front: { front: true } } }, 'tab_front'],
+    ['the tab in front, even blank', { tabs: ['tab_page', 'tab_front'], facts: { tab_front: { front: true, blank: true } } }, 'tab_front'],
+    ['an open page before a blank tab', { tabs: ['tab_blank', 'tab_page'], facts: { tab_blank: { blank: true } } }, 'tab_page'],
+    ['a blank tab before a new one', { tabs: ['tab_blank'], facts: { tab_blank: { blank: true } } }, 'tab_blank'],
+    ['not the tab in front another run drives: the next open page', { tabs: ['tab_front', 'tab_blank', 'tab_page'], facts: { tab_front: { front: true }, tab_blank: { blank: true } }, busy: 'tab_front' }, 'tab_page'],
+    ['not a tab its owner took back, though in front', { tabs: ['tab_kept', 'tab_page'], facts: { tab_kept: { front: true, kept: true } } }, 'tab_page'],
+    ['a new tab when its owner took back every tab', { tabs: ['tab_kept'], facts: { tab_kept: { front: true, kept: true } } }, 'tab_new_2']
+  ])('%s', async (_name, input, expected) => {
+    const f = fixture({ window: true, tabs: input.tabs, ...(input.facts ? { facts: input.facts } : {}) })
+    if (input.busy) {
+      // The chat's run holds the busy tab: it was the only free one when it opened.
+      await f.run('act_chat', 'run_chat').open()
+      expect(f.opened[0]!.target).toEqual({ backend: 'electron-attached', uiTabId: input.busy })
+    }
+    await f.run('act_work', 'run_work').open()
+    expect(f.opened.at(-1)).toEqual({ target: { backend: 'electron-attached', uiTabId: expected }, runId: 'run_work' })
+    expect(f.requested).toEqual(expected.startsWith('tab_new') ? ['run_work'] : [])
+  })
+
+  it('the tab a turn opened stays open after it, and the next turn uses it again without asking for another', async () => {
+    const f = fixture({ window: true, tabs: [] })
+    await f.run('act_1', 'run_1').open()
+    f.bots.activationEnded({ botId: BOT, activationId: 'act_1' })
+    await vi.waitFor(() => expect(f.closedSessions).toEqual([{ sessionId: 'session_1', runId: 'run_1' }]))
+    expect(f.closedTabs).toEqual([])
+    await f.run('act_2', 'run_2').open()
+    expect(f.opened.map((open) => (open.target as { uiTabId: string }).uiTabId)).toEqual(['tab_new_1', 'tab_new_1'])
+    expect(f.requested).toEqual(['run_1'])
+  })
+
+  it('a run whose tab its owner takes back uses another on its next open', async () => {
+    const f = fixture({ window: true, tabs: ['tab_shared', 'tab_other'], facts: { tab_shared: { front: true } } })
+    const run = f.run('act_1', 'run_1')
+    await run.open()
+    f.setFacts('tab_shared', { kept: true })
+    await run.open('https://example.com/next')
+    expect(f.opened.map((open) => (open.target as { uiTabId: string }).uiTabId)).toEqual(['tab_shared', 'tab_other'])
+  })
+
+  it('the owner\'s Close lets go of the bot\'s browser: a tab opened for the bot closes, never one the owner opened', async () => {
+    const f = fixture({ window: true, tabs: ['tab_owner'] })
+    await f.run('act_chat', 'run_chat').open()
+    await f.run('act_work', 'run_work').open()
+    await f.bots.close(BOT)
+    expect(f.closedSessions.map((closed) => closed.runId).sort()).toEqual(['run_chat', 'run_work'])
+    // Only the work's tab, which the window opened for it; the chat ran in its owner's tab.
+    expect(f.closedTabs).toEqual([{ sessionId: 'session_2', runId: 'run_work' }])
   })
 })
 

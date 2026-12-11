@@ -41,6 +41,7 @@ function fakeService(mediaType = 'image/png'): BotTabsBrowser {
   return {
     windowPresent: () => false,
     botTabs: () => [],
+    botTabStates: () => [],
     dispatch: async (context: BrowserToolContext, name: string) => {
       if (name === 'browser_open') {
         record = { id: 'sess_1', profileId, threadId: 'home', persistent: false, backend: 'managed-chromium', browserVersion: '1', generation: 1, lifecycle: 'agent-controlled', controlLeaseId: 'lease_1', createdAt: '', updatedAt: '' }
