@@ -81,7 +81,7 @@ describe('a long prompt', () => {
     act(() => button.click())
     expect(text.classList.contains('is-folded')).toBe(true)
     // The whole text stays in the bubble, folded or not.
-    expect(text.textContent).toBe('line\n'.repeat(40))
+    expect(text.textContent).toBe('line\n'.repeat(40).trimEnd())
   })
 
   it('stays whole when folding would hide too little', () => {
@@ -104,7 +104,9 @@ describe('a long prompt', () => {
     show(`${'line\n'.repeat(60)}needle at the end`)
     const text = host.querySelector('.chat-user-text')!
     expect(text.classList.contains('is-folded')).toBe(true)
-    const node = text.firstChild as Text
+    const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT)
+    let node = walker.nextNode() as Text
+    while (!node.data.includes('needle')) node = walker.nextNode() as Text
     const range = document.createRange()
     range.setStart(node, node.data.indexOf('needle'))
     range.setEnd(node, node.data.indexOf('needle') + 'needle'.length)

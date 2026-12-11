@@ -31,6 +31,7 @@ import { CachedBlock, cachedSplit, MarkdownSetupContext } from "./markdown-cache
 import { countRender } from "./render-counts";
 import { addCodeWrapToggles } from "./code-block-wrap";
 import { createIncrementalNormalizer, createIncrementalSplitter } from "./streaming-markdown";
+import { guardCasualMarkdown, markSentChips, rawAsText, SENT_CHIP_TAG, SentChipElement } from "./person-markdown";
 
 function fixNumberedListBreaks(text: string): string {
   return text.replace(/^(\d+)[.)]\s*\n+\s*/gm, "$1. ");
@@ -302,6 +303,11 @@ export type MarkdownProps = {
    * the module's life: a new one each render would make Streamdown draw every block again.
    */
   components?: Partial<Components>;
+  /**
+   * A person wrote the text (a prompt, a steer, a message to a bot), not an agent: raw HTML shows as typed, a line
+   * typed casually stays as typed (`guardCasualMarkdown`), and each attachment bracket can be its chip (`markSentChips`).
+   */
+  person?: boolean;
 };
 
 /** Splits text into blocks as Streamdown does, counting the blocks it splits (see render-counts). */
@@ -456,6 +462,8 @@ function renderMarkdownLink({ href, children, ...props }: ComponentProps<"a">, t
 // on ANY parent re-render (e.g. prompt-marker updates after an
 // expand/collapse resize). Stable identity keeps unrelated re-renders cheap.
 const markdownComponents: Components = {
+  // An attachment's bracket in a person's text (`markSentChips`): its chip, or the bracket as written.
+  ...({ [SENT_CHIP_TAG]: ({ node: _node, ...props }: Record<string, unknown>) => <SentChipElement {...props} /> } as Components),
   // Sizes, spacing and colours live in agent-ui.css (`.an-markdown .an-md-*`), so the rhythm of a
   // reply is set in one place and a caller's text size cannot change it.
   h1: ({ children, ...props }) => (
@@ -756,6 +764,9 @@ function wrapWordsIn(node: Root | Element): void {
 const wrapWords = () => wrapWordsIn;
 const threadPluginsWithWords = [...threadPlugins, wrapWords];
 const imageRulePluginsWithWords = [...imageRulePlugins, wrapWords];
+// A person's text: its raw HTML is text, never parsed.
+const personPlugins = [rawAsText, markFileLinks, defaultRehypePlugins.sanitize!, defaultRehypePlugins.harden!, markSentChips];
+const personImageRulePlugins = [rawAsText, markImages, markFileLinks, defaultRehypePlugins.sanitize!, defaultRehypePlugins.harden!, markSentChips];
 
 function unmarkImageSource(src: unknown): string | undefined {
   if (typeof src !== "string" || !src.startsWith(IMAGE_MARK)) return undefined;
@@ -820,9 +831,10 @@ function setupFor(images: MarkdownImages | undefined, override: Partial<Componen
  */
 const LEADING_BLANK_LINES = /^(?:[ \t]*\r?\n)+/;
 
-export const Markdown = memo(function Markdown({ content: written, className, streaming = false, revealWords = false, images, components }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ content: written, className, streaming = false, revealWords = false, images, components, person = false }: MarkdownProps) {
   countRender("Markdown");
-  const content = written.replace(LEADING_BLANK_LINES, "");
+  const trimmed = written.replace(LEADING_BLANK_LINES, "");
+  const content = person ? guardCasualMarkdown(trimmed) : trimmed;
   const renderMath = useRenderMath();
   const math = renderMath && mayContainMath(content);
   const ruled = setupFor(images, components);
@@ -859,10 +871,10 @@ export const Markdown = memo(function Markdown({ content: written, className, st
       data-streaming={streaming || undefined}
       data-reveal-words={words || undefined}
     >
-      <MarkdownSetupContext.Provider value={`${ruled ? `${ruled.setup}:` : ""}${math ? "math" : "plain"}${words ? ":words" : ""}`}>
+      <MarkdownSetupContext.Provider value={`${ruled ? `${ruled.setup}:` : ""}${math ? "math" : "plain"}${words ? ":words" : ""}${person ? ":person" : ""}`}>
       <Streamdown
         components={ruled ? ruled[math ? "math" : "plain"] : math ? markdownMathComponents : markdownComponents}
-        rehypePlugins={words ? images ? imageRulePluginsWithWords : threadPluginsWithWords : images ? imageRulePlugins : threadPlugins}
+        rehypePlugins={person ? images ? personImageRulePlugins : personPlugins : words ? images ? imageRulePluginsWithWords : threadPluginsWithWords : images ? imageRulePlugins : threadPlugins}
         plugins={math ? markdownMathPlugins : markdownPlugins}
         BlockComponent={CachedBlock}
         parseMarkdownIntoBlocksFn={

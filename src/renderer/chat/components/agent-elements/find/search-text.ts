@@ -6,6 +6,7 @@ import { remarkMousseMath } from "../../../../markdown/math/remark-mousse-math";
 import { hideUnclosedMathFence, mayContainMath } from "../../../../markdown/math/math-detect";
 import { normalizeCodeFenceLanguages, normalizeMarkdown } from "../markdown";
 import { linkLabel } from "../link-label";
+import { guardCasualMarkdown } from "../person-markdown";
 
 /**
  * The text of a Markdown reply as the reader sees it, in the blocks the page
@@ -37,6 +38,8 @@ function isDrawnFence(node: MarkdownNode, math: boolean): boolean {
 class BlockWriter {
   readonly blocks: string[] = [];
   private current = "";
+  /** A person's text: its raw HTML shows as written, so it is read as text. */
+  constructor(readonly htmlAsText = false) {}
 
   text(value: string): void {
     // A soft line break reads as a space in prose, on the page and here. Each
@@ -78,6 +81,8 @@ function writeInline(node: MarkdownNode, out: BlockWriter): void {
     case "image":
     case "imageReference":
     case "html":
+      if (out.htmlAsText) out.text(node.value ?? "");
+      return;
     case "footnoteReference":
     case "math":
     case "inlineMath":
@@ -101,8 +106,12 @@ function writeBlock(node: MarkdownNode, out: BlockWriter, math: boolean): void {
       if (!isDrawnFence(node, math)) out.verbatim(node.value ?? "");
       out.flush();
       return;
-    case "thematicBreak":
     case "html":
+      out.flush();
+      if (out.htmlAsText) out.text(node.value ?? "");
+      out.flush();
+      return;
+    case "thematicBreak":
     case "definition":
     case "footnoteDefinition":
     case "math":
@@ -122,14 +131,16 @@ function writeBlock(node: MarkdownNode, out: BlockWriter, math: boolean): void {
  * `math` says whether the page parses math (the Render math setting is not
  * off); a reply without math syntax is parsed the plain way either way.
  */
-export function markdownToSearchBlocks(markdown: string, options: { math?: boolean } = {}): string[] {
+export function markdownToSearchBlocks(written: string, options: { math?: boolean; person?: boolean } = {}): string[] {
+  // A person's text is drawn with its casual lines kept as typed (`Markdown` with `person`).
+  const markdown = options.person ? guardCasualMarkdown(written) : written;
   const math = Boolean(options.math) && mayContainMath(markdown);
   const prepared = normalizeCodeFenceLanguages(
     normalizeMarkdown(math ? hideUnclosedMathFence(markdown) : markdown),
     math,
   );
   const tree = (math ? mathParser : plainParser).parse(prepared) as Nodes;
-  const out = new BlockWriter();
+  const out = new BlockWriter(options.person);
   writeBlock(tree as MarkdownNode, out, math);
   return out.blocks;
 }

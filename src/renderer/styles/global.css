@@ -737,21 +737,18 @@ html.platform-darwin .overlay-titlebar {
   font-size: 14px;
   line-height: 1.625;
 }
+/* A prompt's words are Markdown drawn as a reply's (user-message.tsx), in the bubble's own text colour. */
+.chat-user-bubble .chat-user-markdown {
+  --an-foreground: var(--an-user-message-text);
+}
+.chat-user-bubble.is-agent .chat-user-markdown {
+  --an-foreground: var(--text-primary);
+}
 /* A long prompt shows its first 176px, fading out, until "Show full message" is pressed. */
 .chat-user-text.is-folded {
   max-height: 176px;
   overflow: hidden;
   mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);
-}
-/* A link in a prompt: the accent colour, underlined on hover; a GitHub one leads with the GitHub mark. */
-.chat-user-link {
-  color: var(--an-md-link, var(--an-primary-color));
-  text-decoration: none;
-  text-underline-offset: 2px;
-}
-.chat-user-link:hover,
-.chat-user-link:focus-visible {
-  text-decoration: underline;
 }
 /* The monochrome site mark before a web link, in every chat surface (link-label-view.tsx). */
 .chat-link-mark {

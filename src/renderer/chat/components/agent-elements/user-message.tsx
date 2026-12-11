@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useContext, useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useContext, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { UIMessage } from "ai";
 import { useRevealFoldOnFind, useTallEnoughToFold } from "./message-fold";
 import { cn } from "./utils/cn";
@@ -13,17 +13,14 @@ import { useImageGallery } from "./image-gallery";
 import { userMessageImages, userMessageImageTiles } from "./image-sources";
 import { imageDragItem, startDragOut } from "../../../lib/fileDragOut";
 import { ChatReferencePill, REFERENCE_ICONS, openChatReference, referenceTitle } from "../../../components/ReferencePill";
-import { findSentChips, sentChipName, type SentChipSpan } from "../../../../shared/inlineAttachments";
+import { sentChipName, type SentChip } from "../../../../shared/inlineAttachments";
 import { parseChatReference, type ChatReference } from "../../../../shared/chatReferences";
-import { openFileInPanel, openLinkedThread, routeLink } from "../../../utils/chatLinks";
+import { openFileInPanel, openLinkedThread } from "../../../utils/chatLinks";
 import { viewKindForPath } from "../../../utils/fileEditor";
-import { parseThreadLink, threadLink } from "../../../../shared/threadLink";
+import { threadLink } from "../../../../shared/threadLink";
 import { parseQualifiedId } from "../../../../shared/threadRef";
-import { LinkLabel, threadLinkLabel } from "./link-label-view";
-import { ThreadChip } from "../../../components/ThreadChip";
-import { BotTag } from "../../../components/bots/BotTag";
-import { parseBotLink } from "../../../../shared/botLink";
-import { promptSegments } from "./prompt-links";
+import { Markdown } from "./markdown";
+import { SentChipContext, type SentChipFound } from "./person-markdown";
 import { WithSentQuotes } from "../../../components/QuotePill";
 import { Bot, File as FileIcon, IconPhoto } from "../../../lib/icons";
 import { useAppStore } from "../../../stores/appStore";
@@ -242,7 +239,7 @@ function SenderHeader({ origin, sender }: { origin: AgentOrigin; sender: Message
 
 /** What a chip in the sent text points at: its icon, the tooltip (where it is), and what a click opens. */
 type SentChipTarget = { icon: "image" | "file" | ChatReference["kind"]; title: string; open?: () => void };
-type SentChipResolver = (chip: SentChipSpan) => SentChipTarget | null;
+type SentChipResolver = (chip: SentChip) => SentChipTarget | null;
 
 /**
  * The message's own attachments for the chips in its text (`shared/inlineAttachments.ts`): an image by its place among
@@ -290,55 +287,19 @@ function SentAttachmentChip({ name, target }: { name: string; target: SentChipTa
   );
 }
 
-/** `text` with each bracket that names one of the message's attachments drawn as its chip. */
-function withSentChips(text: string, resolve: SentChipResolver | undefined, key: string): React.ReactNode {
-  const chips = resolve ? findSentChips(text) : [];
-  if (!chips.length) return text;
-  const nodes: React.ReactNode[] = [];
-  let from = 0;
-  for (const chip of chips) {
-    const target = resolve!(chip);
-    if (!target) continue;
-    nodes.push(text.slice(from, chip.index));
-    nodes.push(<SentAttachmentChip key={`${key}-${chip.index}`} name={chip.name} target={target} />);
-    from = chip.index + chip.length;
-  }
-  if (from === 0) return text;
-  nodes.push(text.slice(from));
-  return <>{nodes}</>;
-}
-
 /**
- * The prompt's text with its links drawn as links, the way a reply draws them (see prompt-links, link-label): a thread's
- * link as the thread's chip, in place; an attachment's bracket as its chip.
+ * The prompt's text, drawn as Markdown the way a reply is (`Markdown` with `person`): a thread's link as the thread's
+ * chip, a tagged bot as its tag, an attachment's bracket as its chip.
  */
-function PromptText({ text, chips }: { text: string; chips?: SentChipResolver }) {
-  const segments = promptSegments(text);
-  if (segments.length === 1 && segments[0]!.kind === "text") return <>{withSentChips(text, chips, "t")}</>;
+function PromptText({ text, chips }: { text: string; chips: SentChipResolver }) {
+  const render = useCallback((chip: SentChipFound) => {
+    const target = chips(chip);
+    return target ? <SentAttachmentChip name={chip.name} target={target} /> : null;
+  }, [chips]);
   return (
-    <>
-      {segments.map((segment, i) => {
-        if (segment.kind === "text") return <Fragment key={i}>{withSentChips(segment.text, chips, String(i))}</Fragment>;
-        const threadId = parseThreadLink(segment.href);
-        if (threadId) return <ThreadChip key={i} threadId={threadId} label={threadLinkLabel(segment.href, segment.text)} />;
-        const botId = parseBotLink(segment.href);
-        if (botId) return <BotTag key={i} botId={botId}>{segment.text}</BotTag>;
-        return (
-          <a
-            key={i}
-            href={segment.href}
-            title={segment.href}
-            className="chat-user-link"
-            onClick={(event) => {
-              event.preventDefault();
-              routeLink(segment.href);
-            }}
-          >
-            <LinkLabel href={segment.href}>{segment.text}</LinkLabel>
-          </a>
-        );
-      })}
-    </>
+    <SentChipContext.Provider value={render}>
+      <Markdown content={text} person className="chat-user-markdown" />
+    </SentChipContext.Provider>
   );
 }
 
@@ -354,7 +315,7 @@ export const UserMessage = memo(function UserMessage({
   const threadId = useAppStore((state) => transcriptThreadId ?? state.activeThreadId);
   const gallery = useImageGallery();
   const [expanded, setExpanded] = useState(false);
-  const textRef = useRef<HTMLParagraphElement>(null);
+  const textRef = useRef<HTMLDivElement>(null);
   const textParts = message.parts?.filter(isTextPart) ?? [];
   const text = textParts.map((p) => p.text).join("");
   const agent = agentOriginOfMessage(message);
@@ -526,15 +487,15 @@ export const UserMessage = memo(function UserMessage({
         </div>
       )}
       {text && (
-        <p
+        <div
           ref={textRef}
-          className={cn("chat-user-text whitespace-pre-wrap wrap-break-word", folded && "is-folded")}
+          className={cn("chat-user-text wrap-break-word", folded && "is-folded")}
           data-find-text
           data-message-id={message.id}
           data-part-index="0"
         >
           <WithSentQuotes text={text} render={(part) => <PromptText text={part} chips={chipResolver} />} onShowQuote={showQuoteOf} />
-        </p>
+        </div>
       )}
       {text && foldable && (
         <button
