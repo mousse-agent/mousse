@@ -178,7 +178,7 @@ function actionSchema(vision: boolean, capabilities: BrowserBackendCapabilities)
 }
 
 /** How `browser_act` uploads a file, in its description. */
-export const BROWSER_UPLOAD_GUIDE = 'To attach files to a file input, act with type upload on the input[type=file] and files: the full path of each file, such as /Users/sam/Documents/cv.pdf (no ~ or variables). Only files you may read: a bot\'s files folder or a folder its owner allowed; a thread\'s project folder.'
+export const BROWSER_UPLOAD_GUIDE = 'To attach files to a file input, act with type upload on the input[type=file] (or on the button that opens the page\'s file chooser) and files: the full path of each file, such as /Users/sam/Documents/cv.pdf (no ~ or variables). Only files you may read: a bot\'s files folder or a folder its owner allowed; a thread\'s project folder.'
 
 export function getBrowserToolDefinitions(options: { vision: boolean; backend?: 'managed-chromium' | 'electron-attached'; screenshots?: boolean } = { vision: false }): Tool[] {
   const capabilities = browserBackendCapabilities(options.backend ?? 'managed-chromium', options.vision, options.screenshots === undefined ? undefined : { screenshots: options.screenshots })

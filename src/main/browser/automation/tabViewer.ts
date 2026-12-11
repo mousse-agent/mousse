@@ -111,6 +111,8 @@ export class AttachedTabViewer {
   private viewport?: { width: number; height: number }
   /** Whether Chromium confirmed it sends the page's file picker to the view. */
   private chooserIntercepted = false
+  /** Set as soon as a person's view asks for the tab's chooser, before Chromium confirms it (`choosersHeld`). */
+  private choosersWanted = false
   /** Counts the tab's resizes: a press on a picture from before one is refused (`HumanInputDriver`). */
   private sizeSeq = 0
   /** The waiting `next` of each watch: its stop ends it, even before it reached the captures. */
@@ -305,11 +307,18 @@ export class AttachedTabViewer {
    * only while a person holds it from a view does the page's picker go there.
    */
   async interceptChooser(enabled: boolean): Promise<void> {
+    this.choosersWanted = enabled
     if (this.chooserIntercepted === enabled) return
     // Recorded once Chromium confirms it: a switch that failed throws, and is tried again next time.
     await this.human.interceptChooser([this.host.key], enabled, { strict: true })
     this.chooserIntercepted = enabled
   }
+
+  /**
+   * A person holds the tab's file chooser through their view (or is taking it): an agent step that ends meanwhile
+   * leaves the interception on for them.
+   */
+  choosersHeld(): boolean { return this.choosersWanted || this.chooserIntercepted }
 
   /** The person left: what they held down is let go of, and the window's own picker comes back. */
   async released(): Promise<void> {

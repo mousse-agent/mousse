@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Choosers</title>
+<style>body { font: 16px sans-serif; padding: 24px } button { display: block; margin: 12px 0; padding: 8px 16px }</style>
+</head>
+<body>
+  <h1>Send a report</h1>
+  <label>Attachment <input type="file" id="visible"></label>
+  <input type="file" id="hidden" style="display:none">
+  <input type="file" id="pdf" accept=".pdf" style="display:none">
+  <button id="upload">Upload</button>
+  <button id="upload-pdf">Upload PDF</button>
+  <p>Chosen: <span id="chosen">none</span></p>
+  <p>Events: <span id="events"></span></p>
+  <script>
+    const log = (text) => { document.getElementById('events').textContent += text + ';' }
+    for (const id of ['visible', 'hidden', 'pdf']) {
+      const input = document.getElementById(id)
+      input.addEventListener('cancel', () => log('cancel:' + id))
+      input.addEventListener('change', () => {
+        log('change:' + id)
+        document.getElementById('chosen').textContent = [...input.files].map((file) => file.name).join(', ') || 'none'
+      })
+    }
+    // A button that opens a hidden input's chooser, and one whose input takes PDFs only.
+    document.getElementById('upload').addEventListener('click', () => document.getElementById('hidden').click())
+    document.getElementById('upload-pdf').addEventListener('click', () => document.getElementById('pdf').click())
+  </script>
+</body>
+</html>
