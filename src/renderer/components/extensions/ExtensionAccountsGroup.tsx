@@ -71,7 +71,7 @@ export function ExtensionAccountsGroup({ extensionId, extensionName, setting }: 
     {error && <p className="settings-status-bad extension-group-line" role="alert">{error}</p>}
     {adding && <AddAccountDialog extensionId={extensionId} extensionName={extensionName} settingKey={key} spec={setting.accounts}
       onClose={() => setAdding(false)}
-      onAdded={(email) => { setAdding(false); setNotice(`Signed in as ${email}`) }} />}
+      onAdded={(notice) => { setAdding(false); setNotice(notice) }} />}
   </SettingsGroup>
 }
 
@@ -112,7 +112,8 @@ function AddAccountDialog({ extensionId, extensionName, settingKey, spec, onClos
   settingKey: string
   spec: ExtensionAccountsSpec
   onClose: () => void
-  onAdded: (email: string) => void
+  /** What the group says once the account is added. */
+  onAdded: (notice: string) => void
 }) {
   const signInWithGoogle = useExtensionsStore((s) => s.signInWithGoogle)
   const cancelGoogleSignIn = useExtensionsStore((s) => s.cancelGoogleSignIn)
@@ -150,7 +151,7 @@ function AddAccountDialog({ extensionId, extensionName, settingKey, spec, onClos
     try {
       const signedIn = await signInWithGoogle({ extensionId, key: settingKey, ...keyInput }, openExternalUrl)
       setKeyJson(''); setClientSecret('')
-      onAdded(signedIn)
+      onAdded(`Signed in as ${signedIn}`)
     } catch (cause) {
       if (!cancelled.current) setError(extensionErrorText(cause))
       setWaiting(false)
@@ -169,7 +170,7 @@ function AddAccountDialog({ extensionId, extensionName, settingKey, spec, onClos
     try {
       await addAppPassword({ extensionId, key: settingKey, email, appPassword })
       setAppPassword('')
-      onAdded(normalizeAccountEmail(email) ?? email)
+      onAdded(`Added ${normalizeAccountEmail(email) ?? email}`)
     } catch (cause) {
       setError(extensionErrorText(cause))
       setSaving(false)
@@ -189,9 +190,7 @@ function AddAccountDialog({ extensionId, extensionName, settingKey, spec, onClos
   return <Modal open title={`Connect ${extensionName}`} onClose={close} keepOnBackdrop={waiting}
     footer={method === 'app-password'
       ? <button type="button" className="settings-btn primary" data-action="save-app-password" disabled={saving || !appEmail || !appPasswordOk} onClick={() => void saveAppPassword()}>Save</button>
-      : waiting
-        ? <button type="button" className="settings-btn" data-action="cancel-sign-in" onClick={cancelSignIn}>Cancel</button>
-        : <button type="button" className="settings-btn primary" data-action="sign-in-google" disabled={!keyCheck.ok} onClick={() => void signIn()}>Sign in with Google</button>}>
+      : undefined}>
     {method === 'google' && spec.google
       ? <div className="provider-login-body extension-accounts-add">
         <section className="extension-accounts-step" aria-labelledby={`${ids}-step1`}>
@@ -228,11 +227,16 @@ function AddAccountDialog({ extensionId, extensionName, settingKey, spec, onClos
           {keyProblem && <p className="settings-status-bad provider-login-hint" role="alert">{keyProblem}</p>}
         </section>
         <section className="extension-accounts-step" aria-labelledby={`${ids}-step3`}>
-          <h3 id={`${ids}-step3`} className="extension-accounts-step-title">3. Sign in with Google</h3>
-          {waiting && <div className="provider-login-loading" role="status">
-            <Loader2 size={16} className="icon-spin" aria-hidden="true" />
-            <span>Waiting for you to finish in the browser…</span>
-          </div>}
+          <h3 id={`${ids}-step3`} className="extension-accounts-step-title">3. Sign in</h3>
+          {waiting
+            ? <div className="provider-login-actions">
+              <div className="provider-login-loading" role="status">
+                <Loader2 size={16} className="icon-spin" aria-hidden="true" />
+                <span>Waiting for you to finish in the browser…</span>
+              </div>
+              <button type="button" className="settings-btn" data-action="cancel-sign-in" onClick={cancelSignIn}>Cancel</button>
+            </div>
+            : <button type="button" className="settings-btn primary" data-action="sign-in-google" disabled={!keyCheck.ok} onClick={() => void signIn()}>Sign in with Google</button>}
         </section>
         {error && <p className="settings-status-bad provider-login-hint" role="alert">{error}</p>}
         {spec.appPassword && !waiting && <button type="button" className="provider-login-linkbutton" data-action="use-app-password" onClick={() => { setError(null); setMethod('app-password') }}>Use an app password instead</button>}
