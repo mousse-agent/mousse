@@ -46,11 +46,11 @@ const start = () => {
   const stdio = Array.from({ length: Math.max(...fds) + 1 }, (_, fd) => (fds.has(fd) ? 0 : 'ignore'))
   launch(stdio, () => launch('ignore'))
 }
-const deadline = Date.now() + 60000
+const deadline = performance.now() + 60000
 const wait = () => {
   let alive = true
   try { process.kill(pid, 0) } catch (error) { alive = error.code !== 'ESRCH' }
-  if (!alive || Date.now() >= deadline) start()
+  if (!alive || performance.now() >= deadline) start()
   else setTimeout(wait, 100)
 }
 wait()
