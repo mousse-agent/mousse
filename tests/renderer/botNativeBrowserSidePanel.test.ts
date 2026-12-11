@@ -30,6 +30,8 @@ let root: Root
 let host: HTMLElement
 let threadViews: Record<string, ThreadBrowserView>
 let botView: BotBrowserView
+/** Holds every answer about started threads' browsers until it settles (their state still on its way). */
+let threadGate: Promise<void> | undefined
 const threadInitial = useThreadBrowserStore.getInitialState()
 const botInitial = useBotBrowserStore.getInitialState()
 const realRect = HTMLElement.prototype.getBoundingClientRect
@@ -58,7 +60,9 @@ beforeEach(() => {
     personalBots: { onBrowserFrame: () => () => {} },
     inAppBrowser: { registerTab: vi.fn(async () => ({ uiTabId: 'ui' })), onState: () => () => {}, onTabCommand: () => () => {} }
   }
+  threadGate = undefined
   setThreadBrowserTransport((async (method: string, params: Record<string, unknown>) => {
+    await threadGate
     if (method === 'browser.view.unwatch') return { ok: true }
     return { browser: threadViews[params.threadId as string] }
   }) as never)
@@ -219,6 +223,45 @@ describe('a bot of this computer, its browser in its side panel', () => {
     expect(host.querySelector('.browser-panel')).toBe(panel)
     expect(host.querySelector('webview')).toBe(webview)
     expect(webview!.isConnected).toBe(true)
+  })
+
+  it('leaves full screen when its last tab closes from elsewhere', async () => {
+    const mail = titled('Mail')
+    act(() => root.render(createElement(Harness, { bot: quiet })))
+    await settle()
+    await act(async () => button('Full screen')!.click())
+    expect(host.querySelector('.bot-side-slide.is-fullscreen')).not.toBeNull()
+    await act(async () => useAppStore.getState().closeBrowserTab(mail))
+    expect(host.querySelector('.bot-side-slide.is-fullscreen')).toBeNull()
+  })
+
+  it('keeps the Browser tab when its last tab closes while a started thread\'s browser is still being looked up', async () => {
+    let release!: () => void
+    threadGate = new Promise((resolve) => { release = resolve })
+    titled('Mail')
+    act(() => root.render(createElement(Harness, { bot: loki })))
+    await settle()
+    expect(names()).toEqual(['Mail'])
+    await act(async () => button('Close Mail')!.click())
+    expect(homeTabs()).toHaveLength(0)
+    expect(names()).toEqual(['Browser'])
+    await act(async () => release())
+    await vi.waitFor(() => expect(names()).toEqual(['Browser', 'GitHub App setup']))
+    // The closed tab is not opened again.
+    expect(homeTabs()).toHaveLength(0)
+  })
+
+  it('Expand from the chat shows the bot\'s own browser, though a started thread\'s was chosen last', async () => {
+    titled('Mail')
+    act(() => root.render(createElement(Harness, { bot: loki })))
+    await settle()
+    await vi.waitFor(() => expect(names()).toEqual(['Mail', 'GitHub App setup']))
+    choose('GitHub App setup')
+    await act(async () => side.show('settings'))
+    await act(async () => useBotBrowserStore.getState().openPane('loki'))
+    await settle()
+    expect(current()).toEqual(['Mail'])
+    expect(slot()).not.toBeNull()
   })
 
   it('goes full screen from the browser\'s own toolbar', async () => {

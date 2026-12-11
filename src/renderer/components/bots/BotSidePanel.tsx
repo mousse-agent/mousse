@@ -86,6 +86,8 @@ export interface BotSidePanelState {
   active: number
   /** The view of the tab in front; null while it is the picker. */
   view: BotSideView | null
+  /** Counts each time the bot's own browser was asked for from elsewhere (the chat preview's Expand). */
+  ownBrowserAsked?: number
   /** Brings `view` to the front: its tab, else the picker in front becomes it, else a new tab. Opens the panel. */
   show(view: BotSideView): void
   /** The picker in front chose `view`: as `show`, and a picker whose view has a tab already gives way to it. */
@@ -148,6 +150,9 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
   const aboutOpen = useBotsStore((s) => s.aboutOpen)
   const paneOpen = useBotBrowserStore((s) => s.pane === botId)
   const nextId = useRef(1)
+  const wasPane = useRef(paneOpen)
+  // How many times the bot's browser was asked for from elsewhere (the chat preview's Expand): it shows the bot's own.
+  const [ownBrowserAsked, setOwnBrowserAsked] = useState(0)
   const [side, setSide] = useState<SideState>(() => {
     const view: BotSideView | null = aboutOpen ? 'settings' : paneOpen ? 'browser' : null
     if (view === null) return opening(botId, nextId)
@@ -165,6 +170,8 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     const browser = useBotBrowserStore.getState()
     if (view === 'browser' && browser.pane !== botId) browser.openPane(botId)
     if (view !== 'browser' && browser.pane === botId) browser.closePane()
+    // The panel's own change: the effect below follows only changes made elsewhere.
+    wasPane.current = view === 'browser'
   }, [botId])
 
   const show = useCallback((view: BotSideView) => {
@@ -307,16 +314,18 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     if (aboutOpen && !was) show('settings')
     else if (!aboutOpen && was && state.open && activeView(state) === 'settings') closeTab(state.active)
   }, [aboutOpen, show, closeTab])
-  const wasPane = useRef(paneOpen)
   useEffect(() => {
     const was = wasPane.current
     wasPane.current = paneOpen
     const state = current.current
-    if (paneOpen && !was) show('browser')
+    if (paneOpen && !was) {
+      setOwnBrowserAsked((count) => count + 1)
+      show('browser')
+    }
     else if (!paneOpen && was && state.open && activeView(state) === 'browser') closeTab(state.active)
   }, [paneOpen, show, closeTab])
 
-  return { open: side.open, tabs: side.tabs, active: side.active, view: activeView(side), show, pick, select, closeTab, addPicker, openTerminal, close, toggle }
+  return { open: side.open, tabs: side.tabs, active: side.active, view: activeView(side), ownBrowserAsked, show, pick, select, closeTab, addPicker, openTerminal, close, toggle }
 }
 
 /** Text an extension panel offered, added to the bot's composer as an applet's is. */
@@ -534,6 +543,7 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   const browserFront = open && view === 'browser'
   const [chosen, setChosen] = useState<string | null>(null)
   useEffect(() => { setChosen(null) }, [bot.id])
+  useEffect(() => { if (state.ownBrowserAsked) setChosen(OWN_BROWSER) }, [state.ownBrowserAsked])
   const tabIds = useThreadBrowserStore((s) => botBrowserThreadTabs(bot.threads, s.views).map((thread) => thread.threadId).join('\n'))
   const tabs = useMemo(() => {
     const ids = new Set(tabIds ? tabIds.split('\n') : [])
@@ -562,7 +572,8 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
 
   // Full screen holds while a browser is the view in front of an open panel; anything else leaves it.
   const [full, setFull] = useState(false)
-  const fullScreen = full && browserFront && (shownThread ? Boolean(threadView) : Boolean(browser) || native)
+  // The bot's in-app browser with no tab left (its last closed elsewhere) has no toolbar to leave full screen from.
+  const fullScreen = full && browserFront && (shownThread ? Boolean(threadView) : native ? nativeTabs.length > 0 : Boolean(browser))
   useEffect(() => { if (full && !fullScreen) setFull(false) }, [full, fullScreen])
 
   // The way a switch moves: from the side of the tab picked.
@@ -665,7 +676,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
             if (botBrowserTabs(useAppStore.getState().browserTabs, bot.homeThreadId!).length > 0) return
             lastTabClosed.add(bot.homeThreadId!)
             // The last page closed: with no thread's browser beside it, the Browser tab goes too.
-            if (tabs.length === 0) state.closeTab(tab.id)
+            // A started thread's browser still being looked up may yet need the tab.
+            const views = useThreadBrowserStore.getState().views
+            const pending = !bot.lives && (bot.threads ?? []).some((thread) => views[thread.threadId] === undefined)
+            if (tabs.length === 0 && !pending) state.closeTab(tab.id)
           }
         }
       })
