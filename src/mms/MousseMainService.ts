@@ -525,6 +525,14 @@ export class MousseMainService extends MmsProfileServices {
         if (artifact.ref.mediaType !== 'image/png') throw new BrowserAutomationError({ code: 'invalid_action', message: 'Browser screenshot must be PNG' })
         return { data: Buffer.from(artifact.bytes).toString('base64'), mimeType: 'image/png' }
       },
+      screenshotPath: (context, sessionId, artifactId) => {
+        if (context.execution.profileId !== services.profileId) return undefined
+        try {
+          const owner = services.platform.browser.sessions.trustedSessionScope({ profileId: services.profileId, threadId: context.execution.threadId, sessionId })
+          if (owner.runId !== context.execution.runId) return undefined
+          return services.platform.browser.artifacts.savedPath({ profileId: services.profileId, threadId: owner.threadId, runId: owner.runId, sessionId }, artifactId)
+        } catch { return undefined }
+      },
       requestAccess: (context, signal) => services.platform.browser.requestAccess(context, signal),
       resolveTarget: (context) => {
         if (context.profileId !== services.profileId) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'Browser context belongs to another profile' })

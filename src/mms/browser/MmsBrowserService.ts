@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { botBrowserPartition, botPartitionHomeThread } from '../../shared/browser/botTabs'
 import type { ExecutionContext } from '../../shared/execution/types'
-import type { BrowserTabRequests } from '../../shared/browser/tabRequests'
+import { BROWSER_WINDOW_PRESENCE_TTL_MS, type BrowserTabRequests } from '../../shared/browser/tabRequests'
 import type { BrowserAutomationTool, BrowserToolContext, BrowserToolResult } from '../../shared/browser/automation'
 import {
   MAX_BROWSER_ATTACHMENTS_PER_CONNECTION,
@@ -142,8 +142,10 @@ export class MmsBrowserService {
   private disposed = false
   /** Tabs agents wait for, by key: a thread's id, or a bot run's own key (`waitForBotTab`). */
   private readonly tabRequests = new Map<string, { requestId: string; threadId: string; bot?: true; waiters: number }>()
-  /** When a window on screen last asked for tab requests (`windowPresent`). */
+  /** When a window on screen last asked for tab requests (`windowPresent`): what an app without presence beats says. */
   private windowSeenAt: number | undefined
+  /** When each window's main process last said the window is alive (`windowPresence`), by its connection. */
+  private readonly windowsAlive = new Map<string, number>()
   /** Deleted bots' partitions the window's main process has yet to erase (read from disk on first use). */
   private botPurges: string[] | undefined
 
@@ -251,14 +253,33 @@ export class MmsBrowserService {
     if (input.visible) this.windowSeenAt = this.clock()
     const purges = this.pendingBotPurges()
     return {
-      tabRequests: [...this.tabRequests.values()].map((request) => ({ requestId: request.requestId, threadId: request.threadId, ...(request.bot ? { bot: true as const } : {}) })),
+      tabRequests: [...this.tabRequests.values()].map((request) => ({ requestId: request.requestId, threadId: request.threadId,
+        ...(request.bot ? { bot: true as const, registeredTabs: this.botTabs(request.threadId).length } : {}) })),
       ...(purges.length ? { botPurges: [...purges] } : {})
     }
   }
 
-  /** Whether a window of this profile is on screen now, so an in-app tab can open and be used (`browser.tabRequests`). */
+  /**
+   * A window's main process says the window is alive (`browser.windowPresence`), shown or not; `present: false` says it
+   * is going. Its connection closing says so too (`revokeConnection`).
+   */
+  windowPresence(connectionId: string, present: boolean): void {
+    if (present) this.windowsAlive.set(connectionId, this.clock())
+    else this.windowsAlive.delete(connectionId)
+  }
+
+  /**
+   * Whether a window of this profile is alive now, so an in-app tab can open and be used: a real window exists, whether
+   * it is shown, hidden, minimized or covered, and its main process said so lately (`windowPresence`). A window of an
+   * app without those reports counts while it asks for tab requests on screen (`browser.tabRequests`).
+   */
   windowPresent(): boolean {
-    return this.windowSeenAt !== undefined && this.clock() - this.windowSeenAt < BROWSER_WINDOW_SEEN_MS
+    const now = this.clock()
+    for (const [connectionId, seenAt] of this.windowsAlive) {
+      if (now - seenAt < BROWSER_WINDOW_PRESENCE_TTL_MS) return true
+      this.windowsAlive.delete(connectionId)
+    }
+    return this.windowSeenAt !== undefined && now - this.windowSeenAt < BROWSER_WINDOW_SEEN_MS
   }
 
   /** The bot's in-app tabs registered now (in its own partition, bound to its home thread), oldest first. */
@@ -652,6 +673,7 @@ export class MmsBrowserService {
 
   /** Connection close/rebind: revoke dispatch and selection. Guest-close proof stays with unregister/ack. */
   revokeConnection(connectionId: string): void {
+    this.windowsAlive.delete(connectionId)
     const owned = [...(this.byConnection.get(connectionId) ?? [])]
     for (const registrationId of owned) {
       const live = this.live.get(registrationId)

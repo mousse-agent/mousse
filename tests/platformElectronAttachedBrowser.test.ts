@@ -850,6 +850,10 @@ describe('hidden Electron live webview fixture', () => {
     const evidence = JSON.parse(readFileSync(evidencePath, 'utf8')) as {
       passed?: boolean
       error?: string
+      hostMarkAfterReload?: string
+      guestMarkAfterReload?: string
+      hostMarkAfterBack?: string
+      urlAfterBack?: string
       liveName?: string
       liveResult?: string
       formStillAda?: string
@@ -869,6 +873,11 @@ describe('hidden Electron live webview fixture', () => {
     }
     expect(evidence.passed, evidence.error ?? JSON.stringify(evidence)).toBe(true)
     expect(code).toBe(0)
+    // The agent's reload reloaded its page and left the window around it (and every other tab) alone.
+    expect(evidence.hostMarkAfterReload).toBe('kept')
+    expect(evidence.guestMarkAfterReload).toBe('reloaded')
+    expect(evidence.hostMarkAfterBack).toBe('kept')
+    expect(evidence.urlAfterBack).toMatch(/\/page\.html$/)
     expect(evidence.liveName).toBe('Ada')
     expect(evidence.liveResult).toContain('saved:Ada')
     expect(evidence.formStillAda).toBe('Ada')
