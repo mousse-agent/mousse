@@ -109,6 +109,18 @@
       ],
       "claimedAt": "2026-12-10T18:51:55.844Z",
       "expiresAt": "2026-12-10T20:51:55.844Z"
+    },
+    {
+      "task": "read-aloud-quiet-retries",
+      "session": "animatrix-k-487ffa",
+      "machine": "animatrix-k",
+      "branch": "read-aloud-quiet-retries",
+      "paths": [
+        "src/renderer/speech/remoteSpeechClient.ts",
+        "src/renderer/readAloud/readAloudStore.ts"
+      ],
+      "claimedAt": "2026-12-11T13:12:03.158Z",
+      "expiresAt": "2026-12-11T15:12:03.158Z"
     }
   ]
 }
