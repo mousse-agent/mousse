@@ -197,7 +197,8 @@ interface Host {
   store: BotStore
   enabled(): boolean
   name(botId: string): string
-  refresh(tool?: BotMcpTool): Promise<boolean | void>
+  /** `botId`: the bot the held call is for, so its connected extensions' servers are read too. */
+  refresh(tool?: BotMcpTool, botId?: string): Promise<boolean | void>
   park(row: BotActivationRow): void
   origin(row: BotActivationRow): 'owner' | 'unattended' | undefined
   schema(tool: BotMcpTool): unknown
@@ -561,7 +562,7 @@ export class BotActions {
   private async answerOnce(input: { actionId: string; digest: string; answer: 'send' | 'not_now'; from?: { limit: PermissionMode; node?: string } }): Promise<{ status: string }> {
     if (input.answer === 'send') {
       const held = this.get(input.actionId)
-      if (held?.status === 'open' && held.args_digest === input.digest && await this.host.refresh(JSON.parse(held.target_json)) === false) {
+      if (held?.status === 'open' && held.args_digest === input.digest && await this.host.refresh(JSON.parse(held.target_json), held.bot_id) === false) {
         const service = JSON.parse(held.card_json ?? '{}').serverName ?? 'The service'
         throw new BotActionChanged(botActionRefusalText('bot_action_unreachable', { serverName: service }), 'bot_action_unreachable')
       }

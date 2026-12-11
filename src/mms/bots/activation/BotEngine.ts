@@ -1015,8 +1015,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
   private createActions(): BotActions { return new BotActions({
     store: this.host.store,
-    refresh: async tool => {
-      if (tool && this.host.mcp?.refresh) return this.host.mcp.refresh(tool.server, tool.tool)
+    refresh: async (tool, botId) => {
+      if (tool && this.host.mcp?.refresh) return this.host.mcp.refresh(tool.server, tool.tool, botId)
       await this.host.mcp?.warm()
     },
     park: (row) => { if (!this.park(row, 'approval')) throw new Error('work ended') },
@@ -1060,12 +1060,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     binding: (row, tool) => {
       const pair = this.actionPair(row, tool)
       if (!pair) return undefined
-      const server = this.host.mcp?.binding?.(tool)
+      // The bot's id: an extension server's tool binds only for a bot connected to that extension.
+      const server = this.host.mcp?.binding?.(tool, row.botId)
       if (!server) return undefined
       const limit = this.deviceOf(row)?.limit ?? null
       const schedule = row.trigger.kind === 'schedule' ? this.host.schedules?.get(row.botId, row.trigger.scheduleId) : undefined
       if (row.trigger.kind === 'schedule' && (!schedule || schedule.paused)) return undefined
-      return { ...server, pairLevel: this.actionLevel(tool, pair.level, Object.hasOwn(tool, 'readOnlyHint')), deviceLimit: limit, ...(schedule ? { scheduleRevision: schedule.revision } : {}) }
+      return { ...server, pairLevel: this.actionLevel(tool, pair.level, Object.hasOwn(tool, 'readOnlyHint'), row.botId), deviceLimit: limit, ...(schedule ? { scheduleRevision: schedule.revision } : {}) }
     },
     obsolete: action => {
       const row = this.store.activation(action.activation_id)
@@ -1074,15 +1075,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const tool = JSON.parse(action.target_json) as BotMcpTool
       const pair = row && this.actionPair(row, tool)
       if (!pair) return true
-      const where = this.host.mcp?.where?.(tool.server)
+      const where = this.host.mcp?.where?.(tool.server, action.bot_id)
       if (!where) return false // A cold catalogue is not evidence of removal.
       if (where.state !== 'on') return true
       const config = this.host.mcp?.configurationDigest?.(tool.server)
       if (config && config !== held.configDigest) return true
       if (where.server.failing || where.server.starting) return false
       if (!where.server.tools.some(t => t.tool === tool.tool)) return true
-      if (held.pairLevel !== this.actionLevel(tool, pair.level)) return true
-      const binding = this.host.mcp?.binding?.(tool)
+      if (held.pairLevel !== this.actionLevel(tool, pair.level, false, action.bot_id)) return true
+      const binding = this.host.mcp?.binding?.(tool, action.bot_id)
       return Boolean(binding && (binding.configDigest !== held.configDigest || binding.schemaDigest !== held.schemaDigest))
     },
     // A held action's card carries the screenshots the work took for it, so its owner sees them before approving.
@@ -1091,7 +1092,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     settled: (row) => { this.pruneSelfCountedHolds(row.id); const action = this.actions.forWork(row.id); if (action?.card_json !== null) this.chat.republish(action!.message_id); this.changed({ botId: row.botId }); this.pumpLater(row.botId) },
     execute: async (row, target, args, action) => {
       const mcp = this.host.mcp
-      const tool = mcp?.offered(new Set([`${target.server}::${target.tool}`]))[0]
+      const tool = mcp?.offered(new Set([`${target.server}::${target.tool}`]), row.botId).find(t => t.server === target.server && t.tool === target.tool)
       if (!mcp?.call || !tool) throw new BotActionChanged('This tool changed. Nothing was sent.')
       // A chat turn's call runs under a real timer: nobody's turn waits on it, so nothing else would end it.
       const stop = new AbortController()
@@ -1101,6 +1102,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return callForBot({ mcp: mcp as BotMcp, bot: {
         activationId: row.id, mcpTools: [tool], workspace: null, time: { signal, deadline: () => Number.MAX_SAFE_INTEGER },
         check: () => this.actionPair(row, target) ? { ok: true } : { ok: false, wall: { kind: 'revoked' } },
+        // An extension's tool is sent only while its extension is still connected to the bot, read right before sending.
+        extensionLive: extensionId => this.store.botExtensionConnected(row.botId, extensionId),
         // Sent now: counted once, unless the runtime that held it counted it already (`holdMcp`).
         callRuns: () => { if (!this.selfCountedHold(row.id, action.call_key, false)) this.countToolCall(row.id) }
       }, name: tool.name, args, signal, heldAction: true, botId: row.botId, sanitizeResult: (result) => removeHiddenArguments(result, args, mcp.inputSchema?.(target)), assertDispatchActive: () => {
@@ -1118,7 +1121,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     serverName: (server, tool) => this.host.mcp?.offered(new Set([`${server}::${tool}`]))[0]?.serverName ?? 'the service',
     binding: (botId, server, tool) => {
       if (!this.store.activeGrant(botId) || this.permissionOff(botId, { mcp: { serverId: server, tool } })) return undefined
-      return this.host.mcp?.binding?.({ server, tool } as BotMcpTool)
+      return this.host.mcp?.binding?.({ server, tool } as BotMcpTool, botId)
     }
   }) }
   readonly service: BotChatService
@@ -4486,11 +4489,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!botAsksFirst(this.host.settings?.get())) return false
     const grant = this.store.activeGrant(botId)
     const pair = grant && this.heldPair(botId, grant.manifest, tool.server, tool.tool)
-    return Boolean(pair && this.actionLevel(tool, pair.level, true) === 'asks_first')
+    return Boolean(pair && this.actionLevel(tool, pair.level, true, botId) === 'asks_first')
   }
 
-  private actionLevel(tool: { server: string; tool: string; serverName?: string; readOnlyHint?: boolean }, storedLevel?: string, offered = false): 'asks_first' | 'allowed' {
-    const server = findServer(this.host.mcp?.servers() ?? [], tool.server)
+  /** `botId`: whose servers to look in, so a tool of an extension connected to that bot is found by its listing too. */
+  private actionLevel(tool: { server: string; tool: string; serverName?: string; readOnlyHint?: boolean }, storedLevel?: string, offered = false, botId?: string): 'asks_first' | 'allowed' {
+    const server = findServer(this.host.mcp?.servers(botId) ?? [], tool.server)
     const listed = server?.tools.find(t => t.tool === tool.tool)
     if (!listed) return 'asks_first'
     const classification = { tool: tool.tool, serverName: [tool.serverName ?? server?.name ?? '', server?.installationId ?? installationOf(tool.server)], storedLevel }
