@@ -172,12 +172,20 @@ describe('registerSpeechRemoteMethods', () => {
     ])
   })
 
-  /** A window like the real server's: it takes 8 events at a time, each written a moment later, and refuses more. */
-  function busyWindow(slots = 8) {
+  /**
+   * A window like the real server's: it takes 8 events at a time, each written a moment later, and refuses more.
+   * `taken` slots start in use by other features (a bot's browser view) and free up after `freeAfterMs`.
+   */
+  function busyWindow(slots = 8, taken = 0, freeAfterMs = 0) {
     const received: unknown[] = []
-    let pending = 0
+    let pending = taken
+    let refused = 0
+    if (taken > 0) setTimeout(() => { pending -= taken }, freeAfterMs)
     const emitConnectionEvent = (_type: string, data: unknown): Promise<void> => {
-      if (pending >= slots) return Promise.reject(new DomainRpcError('resource_limit', 'Too many pending display frames'))
+      if (pending >= slots) {
+        refused++
+        return Promise.reject(new DomainRpcError('resource_limit', 'Too many pending display frames'))
+      }
       pending++
       return new Promise((resolve) =>
         setTimeout(() => {
@@ -187,7 +195,7 @@ describe('registerSpeechRemoteMethods', () => {
         }, 1)
       )
     }
-    return { received, emitConnectionEvent }
+    return { received, emitConnectionEvent, refused: () => refused }
   }
 
   function speakingPeer(parts: number, answer: () => unknown, onDone?: (received: number) => void) {
@@ -216,6 +224,22 @@ describe('registerSpeechRemoteMethods', () => {
     })
     expect(answer).toEqual({ ok: true, clips: 1 })
     expect(window.received.map((part) => (part as { part: number }).part)).toEqual(Array.from({ length: 30 }, (_, index) => index))
+  })
+
+  it("waits for the window's slots when other features hold them all, then sends every part", async () => {
+    // A bot's browser view holds all 8 slots for 60 ms.
+    const window = busyWindow(8, 8, 60)
+    const registry = new DomainHandlerRegistry()
+    registerSpeechRemoteMethods(registry, () => speakingPeer(12, () => ({ ok: true, clips: 1 }))(window))
+    const answer = await registry.dispatch(makeContext({ emitConnectionEvent: window.emitConnectionEvent }), 'speech.remote.call', {
+      node: newId('node'),
+      method: 'speech.speak',
+      params: { text: 'A long sentence.' },
+      requestId: 'sr_full_1'
+    })
+    expect(answer).toEqual({ ok: true, clips: 1 })
+    expect(window.refused()).toBeGreaterThan(0)
+    expect(window.received).toHaveLength(12)
   })
 
   it('fails a read aloud call whose audio could not reach the window, instead of answering ok', async () => {

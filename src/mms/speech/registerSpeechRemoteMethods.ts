@@ -212,9 +212,15 @@ export function registerSpeechRemoteMethods(
         const emit = connection.emitConnectionEvent
         // Read aloud's audio comes only as progress: every part must reach the window.
         const lossless = speechMethod === PHONE_SPEECH_METHODS.speak
+        // Stops sending what is still queued once the call ends, whichever way it ends.
+        const forwarding = new AbortController()
         const progress =
           requestId && emit
-            ? createProgressForwarder((data) => emit(SPEECH_REMOTE_PROGRESS_EVENT, { requestId, node, data }, signal), signal, lossless)
+            ? createProgressForwarder(
+                (data) => emit(SPEECH_REMOTE_PROGRESS_EVENT, { requestId, node, data }, signal),
+                AbortSignal.any([signal, forwarding.signal]),
+                lossless
+              )
             : null
 
         try {
@@ -233,6 +239,7 @@ export function registerSpeechRemoteMethods(
         } catch (error) {
           throw translateNetError(error, computer, speechMethod) ?? error
         } finally {
+          forwarding.abort()
           if (key && activeCalls.get(key)?.rpcId === rpcId) activeCalls.delete(key)
         }
       }
