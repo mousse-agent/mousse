@@ -92,6 +92,13 @@ describe('a prompt written in Markdown', () => {
     expect(bubble.textContent).toContain('<img src=x onerror="alert(1)">')
   })
 
+  it('shows an HTML block right under text as text, with no backslash added', () => {
+    const bubble = show(prompt('text\n<div>\n1.\n</div>'))
+    expect(bubble.querySelector('div.an-md-p, ol')).toBeNull()
+    expect(bubble.textContent).not.toContain('\\')
+    expect(bubble.textContent).toMatch(/<div>\s*1\.\s*<\/div>/)
+  })
+
   it('leaves casual lines as typed: a lone list marker, a dash line under text', () => {
     const bubble = show(prompt('Things to try\n1.\n*\n-\na line\n---\ndone\n\ntitle\n==='))
     expect(bubble.querySelector('ol, ul, li, h1, h2, hr')).toBeNull()
@@ -124,6 +131,8 @@ describe('the casual-text guard', () => {
 
   it('leaves a raw HTML block as typed, where an escape would show', () => {
     expect(guardCasualMarkdown('<div>\n1.\n---\n</div>\n\n1.')).toBe('<div>\n1.\n---\n</div>\n\n1\\.')
+    // A block tag starts a block even right under text.
+    expect(guardCasualMarkdown('text\n<div>\n1.\n</div>')).toBe('text\n<div>\n1.\n</div>')
     // HTML inside a paragraph is not a block: the line under it is still guarded.
     expect(guardCasualMarkdown('text\n<b>hi</b>\n---')).toBe('text\n<b>hi</b>\n\\---')
   })
