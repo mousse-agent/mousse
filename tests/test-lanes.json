@@ -156,6 +156,7 @@
     "tests/botBrowserInput.test.ts",
     "tests/browser-passkeys-electron.test.ts",
     "tests/browser-window-open-electron.test.ts",
+    "tests/browserReliability-electron.test.ts",
     "tests/chatBrowserSnapshots.test.ts",
     "tests/chatUndoFullShell.test.ts",
     "tests/errorElectronBridge.test.ts",

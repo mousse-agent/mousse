@@ -9,7 +9,8 @@ import { expect, it } from 'vitest'
 /**
  * A page of the in-app browser opening new windows, in real Chromium: a sized sign-in popup opens as a window over the
  * app, in the page's session, posts back to its opener and closes itself; a `target=_blank` link and a plain
- * `window.open(url)` each open an in-app tab, shown, and never a window; the page itself stays where it was.
+ * `window.open(url)` each open an in-app tab, shown, and never a window; the page itself stays where it was. A page
+ * with no tab to open beside loads the address in its own tab instead.
  */
 it('opens a sign-in popup as a window that keeps its opener, and a page\'s new tabs as in-app tabs', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-window-open-'))
@@ -42,6 +43,8 @@ it('opens a sign-in popup as a window that keeps its opener, and a page\'s new t
     expect(evidence.openerSeesClosed).toBe(true)
     expect(evidence.openWindows).toBe(0)
     expect(evidence.guestUrl).toBe(`${evidence.origin}/`)
+    // With no tab to open beside, the address loads in the page's own tab: no new tab, no window.
+    expect(evidence.sameTab).toEqual({ url: `${evidence.origin}/plain`, tabsAfter: 2, windowsAfter: 1 })
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
     rmSync(directory, { recursive: true, force: true })
