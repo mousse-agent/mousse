@@ -1171,7 +1171,10 @@ export class ManagedSession {
         // While the agent's step runs, a file chooser its input opens is the step's (`watchAgentChoosers`).
         choosers = await watchAgentChoosers(this.requireChrome().cdp, {
           sessionIds: [...new Set([tab.cdpSessionId, actionSessionId])],
-          upload: request.action.type === 'upload' && !!target && !('from' in target) && !isFileInputTarget(target),
+          // An upload on a button: only the targeted frame's chooser takes the files.
+          upload: request.action.type === 'upload' && target && !('from' in target) && !isFileInputTarget(target)
+            ? { sessionId: target.cdpSessionId, ...(target.frameId ? { frameId: target.frameId } : {}) }
+            : undefined,
           // A person who took the browser meanwhile answers the chooser in their view: their interception stays.
           keep: () => this.controlOwner === 'human'
         })

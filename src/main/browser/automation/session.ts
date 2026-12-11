@@ -1155,7 +1155,10 @@ export class AttachedPageSession {
           // While the agent's step runs, a file chooser its input opens never shows the system's dialog (`watchAgentChoosers`).
           choosers = await watchAgentChoosers(cdp, {
             sessionIds: [...new Set([ATTACHED_CDP_SESSION, actionSessionId])],
-            upload: request.action.type === 'upload' && !!target && !('from' in target) && !isFileInputTarget(target),
+            // An upload on a button: only the targeted frame's chooser takes the files.
+          upload: request.action.type === 'upload' && target && !('from' in target) && !isFileInputTarget(target)
+            ? { sessionId: target.cdpSessionId, ...(target.frameId ? { frameId: target.frameId } : {}) }
+            : undefined,
             // A person who holds the tab from a view answers its chooser there: their interception stays.
             keep: () => tab.viewer?.choosersHeld() === true
           })

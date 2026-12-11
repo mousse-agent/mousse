@@ -31,10 +31,12 @@ export interface AgentChooserOptions {
   /** The sessions the step's page and frames speak on; a chooser from any other session is not this step's. */
   sessionIds: readonly string[]
   /**
-   * The step is an upload that may click to open a chooser: choosers stay open for `take` to fill. Otherwise
-   * Chromium closes each at once (`cancel`), so nothing waits on an answer that never comes.
+   * The step is an upload that may click to open a chooser: the element it targets, by its session and frame. Only a
+   * chooser from that frame stays open for `take` to fill; any other closes as on a click (a page around a frame
+   * whose button the step clicks may open its own, and must not get the file). Without it Chromium closes every
+   * chooser at once (`cancel`), so nothing waits on an answer that never comes.
    */
-  upload: boolean
+  upload?: { sessionId: string; frameId?: string }
   /** A person holds the tab's file chooser (their view answers it): the watch ends without turning it off. */
   keep?: () => boolean
   timeoutMs?: number
@@ -46,17 +48,27 @@ export interface AgentChooserOptions {
  * own click on the page would not open the dialog either.
  */
 export async function watchAgentChoosers(cdp: CdpTransport, options: AgentChooserOptions): Promise<AgentChooserWatch> {
-  const sessions = new Set(options.sessionIds.map((id) => id ?? ''))
+  const upload = options.upload
+  const sessions = new Set([...options.sessionIds, ...(upload ? [upload.sessionId] : [])].map((id) => id ?? ''))
+  /** A chooser of the upload's own frame: its session, and its frame when both are known. */
+  const uploads = (sessionId: string, frameId: unknown) =>
+    !!upload && sessionId === upload.sessionId && (!upload.frameId || typeof frameId !== 'string' || frameId === upload.frameId)
   const waiting: OpenedChooser[] = []
   const takers = new Set<(chooser: OpenedChooser | undefined) => void>()
   let opened = 0
   let stopped = false
   const listener: CdpEventListener = (params, sessionId) => {
     if (stopped || !sessions.has(sessionId ?? '')) return
-    const event = params as { backendNodeId?: unknown; mode?: unknown } | undefined
+    const event = params as { backendNodeId?: unknown; mode?: unknown; frameId?: unknown } | undefined
     opened += 1
-    if (typeof event?.backendNodeId !== 'number') return
-    const chooser: OpenedChooser = { backendNodeId: event.backendNodeId, mode: event.mode === 'selectMultiple' ? 'selectMultiple' : 'selectSingle', sessionId: sessionId ?? '' }
+    if (!upload || typeof event?.backendNodeId !== 'number') return
+    const session = sessionId ?? ''
+    if (!uploads(session, event.frameId)) {
+      // Another frame's chooser in the upload's own session (other sessions close theirs at once): it closes too.
+      if (session === upload.sessionId) cancelChooser(cdp, session, event.backendNodeId, timeoutMs)
+      return
+    }
+    const chooser: OpenedChooser = { backendNodeId: event.backendNodeId, mode: event.mode === 'selectMultiple' ? 'selectMultiple' : 'selectSingle', sessionId: session }
     const taker = takers.values().next().value
     if (taker) taker(chooser)
     else waiting.push(chooser)
@@ -78,7 +90,7 @@ export async function watchAgentChoosers(cdp: CdpTransport, options: AgentChoose
   try {
     for (const sessionId of sessions) {
       turnedOn.push(sessionId)
-      await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true, ...(options.upload ? {} : { cancel: true }) }, { sessionId, timeoutMs })
+      await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true, ...(upload?.sessionId === sessionId ? {} : { cancel: true }) }, { sessionId, timeoutMs })
     }
   } catch (error) {
     await stop()
@@ -104,6 +116,21 @@ export async function watchAgentChoosers(cdp: CdpTransport, options: AgentChoose
     },
     stop
   }
+}
+
+/**
+ * Closes a chooser left open for an upload that is not the upload's: its input hears `cancel`, as on a chooser
+ * Chromium closes, and keeps the files it had. Best effort: a page that moved on has nothing to close.
+ */
+function cancelChooser(cdp: CdpTransport, sessionId: string, backendNodeId: number, timeoutMs: number): void {
+  void (async () => {
+    const node = await cdp.send<{ object?: { objectId?: string } }>('DOM.resolveNode', { backendNodeId }, { sessionId, timeoutMs })
+    if (!node.object?.objectId) return
+    await cdp.send('Runtime.callFunctionOn', {
+      objectId: node.object.objectId,
+      functionDeclaration: 'function() { this.dispatchEvent(new Event(\'cancel\', { bubbles: true })) }'
+    }, { sessionId, timeoutMs })
+  })().catch(() => undefined)
 }
 
 /** A step's message, with the guidance added when the step opened a file chooser it could not answer (any but an upload). */
