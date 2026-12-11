@@ -23,7 +23,9 @@ import type { BrowserObservation, BrowserSessionRecord, BrowserWorkerRequest, Br
  * - pictures of the hidden tab: an agent's screenshot and the chat's thumbnail, with the colours at known points;
  * - typing non-ASCII text, newlines and long text, and a click;
  * - a second run on the tab: refused while the first drives it, then the same tab once it closed;
- * - the debugger detached under the session, a cross-site navigation, and a renderer crash with a reload: the next steps;
+ * - the debugger detached under the session: the next steps, in the same session (it attached the debugger again);
+ * - a cross-site navigation, and a renderer crash with a reload: the same session's next steps (Electron keeps the
+ *   debugger across both, which `crossSiteDetached` and `crashDetached` record);
  * - the person taking the tab back: the session driving it ends.
  */
 const evidencePath = process.env.MOUSSE_ATTACHED_EVIDENCE
@@ -257,8 +259,12 @@ async function main(): Promise<void> {
   }
   if (!sessionB) throw new Error('second run did not open: ' + afterFirst.error?.message)
 
-  // 6. The debugger detached under the session (DevTools, another tool): the next steps attach it again.
+  // 6. The debugger detached under the session (the session's own detach after a timed-out command, or after a failed
+  // focus restore): the next steps attach it again. Every step below runs in the run's one session, sessionB: none
+  // opens a new session, so a step that works after a detach shows that session attached its debugger again.
   const reattach: Record<string, unknown> = {}
+  let detaches = 0
+  guest.debugger.on('detach', () => { detaches += 1 })
   guest.debugger.detach()
   reattach.detachedWas = !guest.debugger.isAttached()
   const afterDetach = await observe(sessionB)
@@ -270,44 +276,53 @@ async function main(): Promise<void> {
   }
   reattach.attachedAgain = guest.debugger.isAttached()
 
-  // A cross-site navigation (a new renderer process for the tab), then a step there.
-  const crossSite = await open('run_2', `${otherSite}/reliability.html`)
-  reattach.crossSiteOpen = failure(crossSite)
-  // The run's session, or the one the open made in its place (a session that ended gives the tab up).
-  const sessionC = crossSite.ok ? (crossSite.result as { session: BrowserSessionRecord }).session : sessionB
-  reattach.sameSession = sessionC.id === sessionB.id
-  const atOtherSite = await observe(sessionC)
+  // A cross-site navigation (a new renderer process for the tab) by the session's own step, then a step there.
+  const beforeNavigation = detaches
+  const here = await observe(sessionB)
+  const navigated = here.ok
+    ? await act(sessionB, here.result as BrowserObservation, { type: 'navigate', url: `${otherSite}/reliability.html` })
+    : here
+  reattach.crossSiteOpen = failure(navigated)
+  // Whether the navigation took the debugger away (Electron keeps it across a renderer swap): the step after it shows
+  // the run's session goes on, and a re-attach only if it did.
+  reattach.crossSiteDetached = detaches > beforeNavigation
+  const atOtherSite = await observe(sessionB)
+  reattach.crossSiteSameSession = atOtherSite.ok
   if (atOtherSite.ok) {
     const read = atOtherSite.result as BrowserObservation
-    const filled = await act(sessionC, read, { type: 'fill', target: { kind: 'ref', ref: refOf(read, 'Title') }, text: 'other site' })
+    const filled = await act(sessionB, read, { type: 'fill', target: { kind: 'ref', ref: refOf(read, 'Title') }, text: 'other site' })
     reattach.crossSite = { error: failure(filled), url: guest.getURL(), value: await page<string>('document.getElementById("title").value') }
   } else {
     reattach.crossSite = { error: failure(atOtherSite), url: guest.getURL(), value: '' }
   }
 
-  // The renderer crashes, and the tab is reloaded: the session goes on in it.
+  // The renderer crashes, and the tab is reloaded: the same session takes its next step. Whether the crash took the
+  // debugger away is recorded (Electron keeps it): only then would the step show a re-attach.
+  const beforeCrash = detaches
   const gone = new Promise<string>((resolve) => guest.once('render-process-gone', (_event, details) => resolve(details.reason)))
   guest.forcefullyCrashRenderer()
   reattach.crashReason = await gone
   const reloaded = new Promise<void>((resolve) => guest.once('did-finish-load', () => resolve()))
   guest.reload()
   await reloaded
-  const afterCrash = await observe(sessionC)
+  reattach.crashDetached = detaches > beforeCrash
+  const afterCrash = await observe(sessionB)
   reattach.crashObserve = failure(afterCrash)
+  reattach.crashSameSession = afterCrash.ok
   if (afterCrash.ok) {
     const read = afterCrash.result as BrowserObservation
-    const filled = await act(sessionC, read, { type: 'fill', target: { kind: 'ref', ref: refOf(read, 'Title') }, text: 'after crash' })
+    const filled = await act(sessionB, read, { type: 'fill', target: { kind: 'ref', ref: refOf(read, 'Title') }, text: 'after crash' })
     reattach.crashFill = { error: failure(filled), value: await page<string>('document.getElementById("title").value') }
   }
   evidence.reattach = reattach
 
   // 7. The person takes the tab back: the session driving it ends at once.
   backend.tabTakenBack(uiTabId)
-  const takenBack = await observe(sessionC)
+  const takenBack = await observe(sessionB)
   evidence.takenBack = failure(takenBack)
 
   writeFileSync(evidencePath!, JSON.stringify(evidence, null, 2))
-  await backend.call(request('session.close', { sessionId: sessionC.id }))
+  await backend.call(request('session.close', { sessionId: sessionB.id }))
   await backend.shutdown({ timeoutMs: 5_000 })
   host.destroy()
   await site.close()

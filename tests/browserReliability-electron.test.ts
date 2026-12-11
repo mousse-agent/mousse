@@ -7,8 +7,9 @@
  * - a hidden tab still paints: an agent's screenshot and the chat's thumbnail show the page's colours, not a blank;
  * - typing non-ASCII text, newlines and long text lands exactly, and a click hits its button;
  * - a second run is refused the tab while the first drives it, and gets the same tab once the first closed;
- * - the debugger detached under the session, a cross-site navigation, and a renderer crash then reload: the next
- *   steps work;
+ * - the debugger detached under the session: the same session attaches it again and its next steps work;
+ * - a cross-site navigation, and a renderer crash then reload: the same session's next steps work (Electron keeps the
+ *   debugger across both, so these do not show a re-attach);
  * - a tab the person takes back ends the session that drove it.
  *
  * The rest of the overhaul's behaviour has its own files: loaded tabs and their limit (`renderer/loadedBrowserTabs`),
@@ -49,11 +50,14 @@ interface Evidence {
     observe: Failure | null
     fill?: { error: Failure | null; value: string }
     attachedAgain: boolean
-    sameSession: boolean
     crossSiteOpen: Failure | null
+    crossSiteDetached: boolean
+    crossSiteSameSession: boolean
     crossSite?: { error: Failure | null; url: string; value: string }
     crashReason: string
+    crashDetached: boolean
     crashObserve: Failure | null
+    crashSameSession: boolean
     crashFill?: { error: Failure | null; value: string }
   }
   takenBack?: Failure | null
@@ -188,13 +192,14 @@ describe('the debugger going away under a session', () => {
     expect(reattach.observe).toBeNull()
     expect(reattach.fill).toEqual({ error: null, value: 'after detach' })
     expect(reattach.attachedAgain).toBe(true)
-    // The run's own session went on: it was not ended and replaced.
-    expect(reattach.sameSession).toBe(true)
   })
 
   it('goes on after a cross-site navigation', () => {
     const reattach = evidence.reattach!
     expect(reattach.crossSiteOpen).toBeNull()
+    // The run's own session takes its next step there: it was not ended and replaced. Electron keeps the debugger across
+    // the renderer swap (`crossSiteDetached` is false), so this shows the session goes on, not that it attached again.
+    expect(reattach.crossSiteSameSession).toBe(true)
     expect(reattach.crossSite?.error).toBeNull()
     expect(reattach.crossSite?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/reliability\.html$/)
     expect(reattach.crossSite?.value).toBe('other site')
@@ -203,7 +208,10 @@ describe('the debugger going away under a session', () => {
   it('goes on after the renderer crashed and the tab reloaded', () => {
     const reattach = evidence.reattach!
     expect(reattach.crashReason).toMatch(/crashed|killed/)
+    // The run's own session takes its next step (not a new session). Electron keeps the debugger across the crash
+    // (`crashDetached` is false), so this shows the session goes on, not that it attached again.
     expect(reattach.crashObserve).toBeNull()
+    expect(reattach.crashSameSession).toBe(true)
     expect(reattach.crashFill).toEqual({ error: null, value: 'after crash' })
   })
 })
