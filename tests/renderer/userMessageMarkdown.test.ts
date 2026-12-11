@@ -99,6 +99,12 @@ describe('a prompt written in Markdown', () => {
     expect(bubble.textContent).toMatch(/<div>\s*1\.\s*<\/div>/)
   })
 
+  it('shows a script block with blank lines in it as text, with no backslash added', () => {
+    const bubble = show(prompt('<script>\n\n1.\n</script>'))
+    expect(bubble.querySelector('script, ol')).toBeNull()
+    expect(bubble.textContent).not.toContain('\\')
+  })
+
   it('leaves casual lines as typed: a lone list marker, a dash line under text', () => {
     const bubble = show(prompt('Things to try\n1.\n*\n-\na line\n---\ndone\n\ntitle\n==='))
     expect(bubble.querySelector('ol, ul, li, h1, h2, hr')).toBeNull()
@@ -131,6 +137,9 @@ describe('the casual-text guard', () => {
 
   it('leaves a raw HTML block as typed, where an escape would show', () => {
     expect(guardCasualMarkdown('<div>\n1.\n---\n</div>\n\n1.')).toBe('<div>\n1.\n---\n</div>\n\n1\\.')
+    // A script, pre or comment runs to its closing marker, past blank lines.
+    expect(guardCasualMarkdown('<script>\n\n1.\n</script>\n\n1.')).toBe('<script>\n\n1.\n</script>\n\n1\\.')
+    expect(guardCasualMarkdown('<!-- a\n\n1.\n-->\n*')).toBe('<!-- a\n\n1.\n-->\n\\*')
     // A block tag starts a block even right under text.
     expect(guardCasualMarkdown('text\n<div>\n1.\n</div>')).toBe('text\n<div>\n1.\n</div>')
     // HTML inside a paragraph is not a block: the line under it is still guarded.

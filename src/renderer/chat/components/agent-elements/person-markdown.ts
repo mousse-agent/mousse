@@ -21,16 +21,32 @@ const HTML_START = /^ {0,3}<[A-Za-z!?/]/;
 /** Raw HTML that starts a block even right under a line of text: CommonMark's block tags, comments and the like. */
 const HTML_INTERRUPTS = /^ {0,3}(?:<!--|<\?|<![A-Za-z]|<!\[CDATA\[|<\/?(?:script|pre|style|textarea|address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\s/>]|$))/i;
 
+const BLANK_LINE = /^\s*$/;
+
+/** What ends a raw HTML block that starts on `line` (CommonMark's HTML block kinds 1 to 7). */
+function htmlBlockEnd(line: string): RegExp {
+  const start = line.trimStart();
+  if (/^<(?:script|pre|style|textarea)(?=[\s>]|$)/i.test(start)) return /<\/(?:script|pre|style|textarea)>/i;
+  if (start.startsWith("<!--")) return /-->/;
+  if (start.startsWith("<?")) return /\?>/;
+  if (start.startsWith("<![CDATA[")) return /\]\]>/;
+  if (/^<![A-Za-z]/.test(start)) return />/;
+  return BLANK_LINE;
+}
+
 export function guardCasualMarkdown(text: string): string {
   if (!/^ {0,3}(?:\d{1,9}[.)]|[*+=-])/m.test(text)) return text;
   const lines = text.split("\n");
   let fence: string | null = null;
-  let html = false;
+  // In a raw HTML block: what ends it (a blank line, or the closing marker of a script, comment and the like).
+  let html: RegExp | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!.replace(/\r$/, "");
-    if (html || (!fence && HTML_START.test(line) && (i === 0 || !lines[i - 1]!.trim() || HTML_INTERRUPTS.test(line)))) {
-      html = line.trim() !== "";
-      if (html) continue;
+    if (!html && !fence && HTML_START.test(line) && (i === 0 || !lines[i - 1]!.trim() || HTML_INTERRUPTS.test(line))) html = htmlBlockEnd(line);
+    if (html) {
+      const blankEnds = html === BLANK_LINE;
+      if (html.test(line)) html = null;
+      if (!blankEnds || html) continue;
     }
     const open = FENCE.exec(line);
     if (fence) {
