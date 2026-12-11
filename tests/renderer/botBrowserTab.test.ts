@@ -85,7 +85,10 @@ describe('a bot\'s in-app tab', () => {
     useAppStore.getState().addBrowserTab(HOME, { bot: true })
     access = { tabRequests: [], botPurges: [botBrowserPartition(profileId, HOME)!] }
     act(() => root.render(createElement(BrowserPanelDock)))
-    await vi.waitFor(async () => { await settle(); expect(purge).toHaveBeenCalled() })
-    expect(useAppStore.getState().browserTabs).toEqual([])
+    await vi.waitFor(async () => { await settle(); expect(useAppStore.getState().browserTabs).toEqual([]) })
+    // A closed tab keeps its page for a moment: its data is erased only once that page is gone.
+    expect(purge).not.toHaveBeenCalled()
+    await vi.waitFor(async () => { await settle(); expect(purge).toHaveBeenCalled() }, { timeout: 4_000 })
+    expect(document.querySelector('webview')).toBeNull()
   })
 })
