@@ -2,15 +2,17 @@
   "version": 1,
   "claims": [
     {
-      "task": "perf/lazy-net-schemas",
-      "session": "animatrix-k-6d1d74",
+      "task": "fix-bot-held-extension-tools",
+      "session": "animatrix-k-d733b9",
       "machine": "animatrix-k",
-      "branch": "perf/lazy-net-schemas",
+      "branch": "fix-bot-held-extension-tools",
       "paths": [
-        "src/shared/net/schemas.ts"
+        "src/mms/bots/mcp/BotMcp.ts",
+        "src/mms/bots/actions/BotActions.ts",
+        "src/mms/bots/activation/BotEngine.ts"
       ],
-      "claimedAt": "2026-12-10T00:08:15.907Z",
-      "expiresAt": "2026-12-10T02:08:15.907Z"
+      "claimedAt": "2026-12-11T05:16:39.860Z",
+      "expiresAt": "2026-12-11T07:16:39.860Z"
     },
     {
       "task": "read-aloud-phonon",
@@ -25,18 +27,6 @@
       ],
       "claimedAt": "2026-12-10T18:51:55.844Z",
       "expiresAt": "2026-12-10T20:51:55.844Z"
-    },
-    {
-      "task": "wallpaper-store-full-drops-new-unused",
-      "session": "animatrix-k-73da3c",
-      "machine": "animatrix-k",
-      "branch": "wallpaper-store-full-drops-new-unused",
-      "paths": [
-        "src/mms/appearance/WallpaperStore.ts",
-        "tests/wallpaperStore.test.ts"
-      ],
-      "claimedAt": "2026-12-09T22:57:10.365Z",
-      "expiresAt": "2026-12-10T00:57:10.365Z"
     }
   ]
 }
