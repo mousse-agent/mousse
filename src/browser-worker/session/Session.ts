@@ -43,7 +43,8 @@ import { framesInside, placeAttachedFrame, type FrameBounds, type FrameTreeEntry
 import { MAX_WAIT_MS, SCREENCAST_MAX_HEIGHT, ViewerCaptures, type ViewerTabInfo } from '../observation/screencast'
 import { labelledControl, prepareActionableTarget, readControlValue, TRUSTED_HIT, type ActionableTarget } from '../action/actionability'
 import { frameStepAt, pointInFrame } from '../action/framePoint'
-import { dispatchAction, dispatchHumanInput, navigateHistory, navigateTab, navigationPace, readOpenedPageSigns, readPageSigns, readSelectedText, type DispatchedHumanInput, type NavigationOptions } from '../action/dispatch'
+import { watchAgentChoosers, withChooserGuidance, type AgentChooserWatch } from '../action/fileChooser'
+import { dispatchAction, dispatchHumanInput, isFileInputTarget, navigateHistory, navigateTab, navigationPace, readOpenedPageSigns, readPageSigns, readSelectedText, type DispatchedHumanInput, type NavigationOptions } from '../action/dispatch'
 import { BROWSER_PROBLEM_CODES, browserNoteForPerson, browserProblemMessage, classifyOpenedPage, hostOf, type BrowserNavigation, type BrowserProblem } from '../../shared/browser/navigation'
 import { ScopedActionJournal } from '../action/journal'
 import { HumanInputDriver, pageDialogOf, pictureSpot } from './humanInput'
@@ -1132,6 +1133,7 @@ export class ManagedSession {
       generation: this.generation, phase: 'intent', actionType: request.action.type, dispatched: false
     })
     let dispatched = false
+    let choosers: AgentChooserWatch | undefined
     try {
       if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
       const target = await this.resolveActionTarget(request, tab)
@@ -1164,7 +1166,17 @@ export class ManagedSession {
       if (request.action.type === 'navigate') navigation = await this.navigateTabOf(tab, request.action.url, { signal: abort.signal, ceilingMs })
       else if (request.action.type === 'reload' || request.action.type === 'back' || request.action.type === 'forward')
         navigation = await this.navigateHistoryOf(tab, request.action.type, { signal: abort.signal, ceilingMs })
-      else await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal)
+      else if (humanLease) await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal)
+      else {
+        // While the agent's step runs, a file chooser its input opens is the step's (`watchAgentChoosers`).
+        choosers = await watchAgentChoosers(this.requireChrome().cdp, {
+          sessionIds: [...new Set([tab.cdpSessionId, actionSessionId])],
+          upload: request.action.type === 'upload' && !!target && !('from' in target) && !isFileInputTarget(target),
+          // A person who took the browser meanwhile answers the chooser in their view: their interception stays.
+          keep: () => this.controlOwner === 'human'
+        })
+        await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal, choosers)
+      }
       effect = 'applied'
       const downloads = await this.publishCompletedDownloads(request.timeoutMs, abort.signal)
       if (navigation && !sameDocument) this.refs.invalidateTab(tab.publicId)
@@ -1183,7 +1195,7 @@ export class ManagedSession {
       if (request.expected && !this.matchWait(observation, request.expected, expectedNode)) {
         const result: BrowserActionResult = {
           requestId: request.requestId, outcome: 'unverified', dispatched: true, observation, artifactIds: [],
-          code: 'timeout', message: 'Expected state was not observed', ...(navigation ? { navigation } : {})
+          code: 'timeout', message: withChooserGuidance('Expected state was not observed', request.action, choosers), ...(navigation ? { navigation } : {})
         }
         this.journal.append({
           at: nowIso(this.clock), profileId: this.profileId, sessionId: this.id, requestId: request.requestId,
@@ -1193,11 +1205,13 @@ export class ManagedSession {
       }
       // A page that opened but is nothing but a check or a wall (or that the site refused): the action failed, the tab shows it.
       const failedPage = navigation?.state === 'failed' && navigation.problem ? navigation.problem : undefined
+      const guidance = failedPage ? undefined : withChooserGuidance(undefined, request.action, choosers)
       const result: BrowserActionResult = {
         requestId: request.requestId, outcome: failedPage ? 'failed' : 'verified', dispatched: true, observation,
         artifactIds: [...(observation.screenshot ? [observation.screenshot.artifactId] : []), ...downloads.map((item) => item.artifactId)],
         ...(downloads.length ? { artifacts: downloads } : {}),
         ...(failedPage ? { code: BROWSER_PROBLEM_CODES[failedPage.kind], message: browserProblemMessage(failedPage) } : {}),
+        ...(guidance ? { message: guidance } : {}),
         ...(navigation ? { navigation } : {})
       }
       this.journal.append({
@@ -1227,6 +1241,8 @@ export class ManagedSession {
       }
       throw error
     } finally {
+      // Success, failure, a Stop or a takeover alike: interception ends with the step.
+      await choosers?.stop()
       signal?.removeEventListener('abort', onAbort)
       if (this.inFlight?.requestId === request.requestId) this.inFlight = null
     }

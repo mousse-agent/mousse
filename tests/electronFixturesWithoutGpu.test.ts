@@ -7,7 +7,9 @@ import { NO_GPU_SWITCHES, runWithoutGpu } from './fixtures/electronWithoutGpu.mj
 /** Every Electron app the tests start. A new one goes here, as a file under tests/fixtures, never as a string in a test. */
 const ENTRY_POINTS = [
   'tests/fixtures/agent-platform/editor-cross-feature/electron-main.ts',
+  'tests/fixtures/agent-platform/electron-attached-browser/electron-chooser-main.ts',
   'tests/fixtures/agent-platform/electron-attached-browser/electron-main.ts',
+  'tests/fixtures/agent-platform/electron-attached-browser/electron-reading-main.ts',
   'tests/fixtures/agent-platform/electron-attached-browser/electron-viewer-main.ts',
   'tests/fixtures/agent-platform/main-browser-e2e/electron-main.ts',
   'tests/fixtures/agent-platform/main-browser-e2e/launch.mjs',
@@ -79,7 +81,9 @@ const COMPUTED_LAUNCHES: Record<string, { starts: string; how: string }> = {
   'tests/gitFoundationFullShell.test.ts:29': { starts: 'tests/fixtures/git-foundation-full-shell-driver.mjs', how: 'fullShellElectronArgs(resolve(the driver)) adds only display flags' },
   'tests/platformBrowserPackaging.test.ts:42': { starts: 'tests/fixtures/browser-host-probe/main.ts', how: 'esbuild bundle of tests/fixtures/browser-host-probe/main.ts (line 37) in a temporary folder' },
   'tests/platformEditorCrossFeature.test.ts:38': { starts: 'tests/fixtures/agent-platform/editor-cross-feature/electron-main.ts', how: 'esbuild bundle of tests/fixtures/agent-platform/editor-cross-feature/electron-main.ts (line 31) in node_modules/.cache' },
-  'tests/platformElectronAttachedBrowser.test.ts:836': { starts: 'tests/fixtures/agent-platform/electron-attached-browser/electron-main.ts', how: 'esbuild bundle of fixtureDir/electron-main.ts in a temporary folder' },
+  'tests/attachedFileChooser-electron.test.ts:73': { starts: 'tests/fixtures/agent-platform/electron-attached-browser/electron-chooser-main.ts', how: 'esbuild bundle of fixtureDir/electron-chooser-main.ts (line 58) in a temporary folder' },
+  'tests/attachedPageReading-electron.test.ts:81': { starts: 'tests/fixtures/agent-platform/electron-attached-browser/electron-reading-main.ts', how: 'esbuild bundle of fixtureDir/electron-reading-main.ts (line 66) in a temporary folder' },
+  'tests/platformElectronAttachedBrowser.test.ts:840': { starts: 'tests/fixtures/agent-platform/electron-attached-browser/electron-main.ts', how: 'esbuild bundle of fixtureDir/electron-main.ts in a temporary folder' },
   'tests/platformElectronAttachedViewer.test.ts:41': { starts: 'tests/fixtures/agent-platform/electron-attached-browser/electron-viewer-main.ts', how: 'esbuild bundle of fixtureDir/electron-viewer-main.ts (line 31) in a temporary folder' },
   'tests/platformMainBrowserE2E.test.ts:277': { starts: 'tests/fixtures/agent-platform/main-browser-e2e/launch.mjs', how: 'script = resolve(the launcher); it loads the bundle of main-browser-e2e/electron-main.ts' },
   'tests/platformScheduledBrowserE2E.test.ts:137': { starts: 'tests/fixtures/agent-platform/scheduled-browser-e2e/electron-gui.ts', how: 'esbuild bundle of tests/fixtures/agent-platform/scheduled-browser-e2e/electron-gui.ts (line 128) in node_modules/.cache' },

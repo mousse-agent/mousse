@@ -17,6 +17,7 @@ import { browserNavigationUrl } from '../../shared/browser/validation'
 import type { ActionableTarget } from './actionability'
 import { readControlValue } from './actionability'
 import { sleep } from '../util'
+import { CHOOSER_WAIT_MS, type AgentChooserWatch } from './fileChooser'
 
 function mouseButton(button?: 'left' | 'right' | 'middle'): 'left' | 'right' | 'middle' {
   return button ?? 'left'
@@ -106,7 +107,8 @@ export async function dispatchAction(
   cdpSessionId: string,
   action: BrowserAction,
   target: ActionableTarget | { from: ActionableTarget; to: ActionableTarget } | undefined,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  chooser?: AgentChooserWatch
 ): Promise<void> {
   switch (action.type) {
     case 'navigate':
@@ -231,37 +233,70 @@ export async function dispatchAction(
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1 }, { sessionId, signal })
       return
     }
-    case 'upload':
+    case 'upload': {
       if (!target || 'from' in target) fail('invalid_action', 'Upload requires a target')
-      if (target.tag !== 'INPUT' || target.type !== 'file') fail('not_actionable', 'Upload target must be an input[type=file]')
       const resolved = action.resolvedArtifacts
       if (!resolved || resolved.length !== action.files.length) fail('artifact_denied', 'Upload requires an MMS-staged artifact grant')
-      const inputState = await cdp.send<{ result: { value?: { accept?: string; multiple?: boolean } } }>('Runtime.callFunctionOn', {
-        objectId: target.objectId,
-        functionDeclaration: `function() {
-          return { accept: String(this.accept || ''), multiple: !!this.multiple };
-        }`,
-        returnByValue: true
-      }, { sessionId: cdpSessionId, signal })
-      const accept = inputState.result?.value?.accept?.trim() ?? ''
-      if (resolved.length > 1 && !inputState.result?.value?.multiple) fail('not_actionable', 'Upload target does not accept multiple files')
-      if (accept) {
-        const rules = accept.split(',').map((rule) => rule.trim().toLowerCase()).filter(Boolean)
-        for (const item of resolved) {
-          const name = item.displayName.toLowerCase()
-          const mediaType = (item.mediaType ?? '').toLowerCase()
-          const accepted = rules.some((rule) => rule === '*/*' || (rule.endsWith('/*') && mediaType.startsWith(rule.slice(0, -1))) || (rule.startsWith('.') && name.endsWith(rule)) || rule === mediaType)
-          if (!accepted) fail('not_actionable', `Upload artifact ${item.displayName} does not match the input accept filter`)
-        }
+      if (isFileInputTarget(target)) {
+        await fillFileInput(cdp, cdpSessionId, target.objectId, target.backendNodeId, resolved, signal)
+        return
       }
-      await cdp.send('DOM.setFileInputFiles', { files: resolved.map((item) => item.path), backendNodeId: target.backendNodeId }, { sessionId: cdpSessionId, signal })
+      // A button that opens the page's file chooser: it is clicked, and the chooser it opens takes the files.
+      if (!chooser) fail('not_actionable', 'Upload target must be an input[type=file]')
+      if (target.disabled) fail('not_actionable', 'Target is disabled')
+      await mouseClick(cdp, pointerSession(target, cdpSessionId), target.point.x, target.point.y, 'left', 1, signal)
+      const opened = await chooser.take(CHOOSER_WAIT_MS, signal)
+      if (signal?.aborted) fail('cancelled', 'Upload cancelled')
+      if (!opened) fail('not_actionable', 'Clicking the upload target opened no file chooser: target the input[type=file] or the button that opens the chooser')
+      const node = await cdp.send<{ object?: { objectId?: string } }>('DOM.resolveNode', { backendNodeId: opened.backendNodeId }, { sessionId: opened.sessionId, signal })
+      if (!node.object?.objectId) fail('not_actionable', 'The file chooser\'s input is gone')
+      await fillFileInput(cdp, opened.sessionId, node.object.objectId, opened.backendNodeId, resolved, signal)
       return
+    }
     case 'dialog':
       await cdp.send('Page.handleJavaScriptDialog', { accept: action.accept, ...(action.promptText === undefined ? {} : { promptText: action.promptText }) }, { sessionId: cdpSessionId, signal })
       return
     default:
       fail('unsupported', 'Unsupported action')
   }
+}
+
+/** An upload's target that takes its files directly: an `<input type=file>`. */
+export function isFileInputTarget(target: Pick<ActionableTarget, 'tag' | 'type'>): boolean {
+  return target.tag === 'INPUT' && target.type === 'file'
+}
+
+/**
+ * Gives a file input the staged copies: only as many as it takes (`multiple`) and only of the kinds it accepts
+ * (`accept`), else nothing is set.
+ */
+async function fillFileInput(
+  cdp: CdpTransport,
+  cdpSessionId: string,
+  objectId: string,
+  backendNodeId: number,
+  resolved: NonNullable<Extract<BrowserAction, { type: 'upload' }>['resolvedArtifacts']>,
+  signal?: AbortSignal
+): Promise<void> {
+  const inputState = await cdp.send<{ result: { value?: { accept?: string; multiple?: boolean } } }>('Runtime.callFunctionOn', {
+    objectId,
+    functionDeclaration: `function() {
+      return { accept: String(this.accept || ''), multiple: !!this.multiple };
+    }`,
+    returnByValue: true
+  }, { sessionId: cdpSessionId, signal })
+  const accept = inputState.result?.value?.accept?.trim() ?? ''
+  if (resolved.length > 1 && !inputState.result?.value?.multiple) fail('not_actionable', 'Upload target does not accept multiple files')
+  if (accept) {
+    const rules = accept.split(',').map((rule) => rule.trim().toLowerCase()).filter(Boolean)
+    for (const item of resolved) {
+      const name = item.displayName.toLowerCase()
+      const mediaType = (item.mediaType ?? '').toLowerCase()
+      const accepted = rules.some((rule) => rule === '*/*' || (rule.endsWith('/*') && mediaType.startsWith(rule.slice(0, -1))) || (rule.startsWith('.') && name.endsWith(rule)) || rule === mediaType)
+      if (!accepted) fail('not_actionable', `Upload artifact ${item.displayName} does not match the input accept filter`)
+    }
+  }
+  await cdp.send('DOM.setFileInputFiles', { files: resolved.map((item) => item.path), backendNodeId }, { sessionId: cdpSessionId, signal })
 }
 
 /** What `SELECT_OPTIONS` did: the values no option matched (nothing is changed then), with the options there are. */

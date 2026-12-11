@@ -23,7 +23,8 @@ import { CdpDisconnectedError } from '../../../browser-worker/cdp/connection'
 import type { CdpCommandOptions, CdpTransport } from '../../../browser-worker/cdp/transport'
 import { BrowserWorkerError, fail, isBrowserWorkerError } from '../../../browser-worker/errors'
 import { prepareActionableTarget, readControlValue, type ActionableTarget } from '../../../browser-worker/action/actionability'
-import { dispatchAction, waitForLoad } from '../../../browser-worker/action/dispatch'
+import { dispatchAction, isFileInputTarget, waitForLoad } from '../../../browser-worker/action/dispatch'
+import { watchAgentChoosers, withChooserGuidance, type AgentChooserWatch } from '../../../browser-worker/action/fileChooser'
 import { parseBotBrowserPartition } from '../../../shared/browser/botTabs'
 import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, readViewportScroll, type ObservationCandidate, type ObservationMatch, type ViewportScroll } from '../../../browser-worker/observation/collect'
 import { NO_PROGRESS_MESSAGE, RepeatedActionTracker, sameDocumentUrl, unknownEffectCode } from '../../../browser-worker/session/progress'
@@ -1081,6 +1082,7 @@ export class AttachedPageSession {
     // A hash change keeps its document: nothing loads, and its refs stay.
     const sameDocument = request.action.type === 'navigate' && this.sameDocumentAs(tab, browserNavigationUrl(request.action.url))
     let endNavigation: (() => void) | undefined
+    let choosers: AgentChooserWatch | undefined
     try {
       await this.journal.append({
         at: nowIso(this.clock),
@@ -1147,7 +1149,18 @@ export class AttachedPageSession {
         // A reload goes through the page itself: the debugger's reload would reload the whole window, and every tab in it.
         const page = tab.guest.guest
         if (request.action.type === 'reload' && page.reload) page.reload()
-        else await dispatchAction(input, actionSessionId, request.action, target, abort.signal)
+        // A person's own step through their view: their chooser goes to that view, as they hold the tab.
+        else if (humanLease) await dispatchAction(input, actionSessionId, request.action, target, abort.signal)
+        else {
+          // While the agent's step runs, a file chooser its input opens never shows the system's dialog (`watchAgentChoosers`).
+          choosers = await watchAgentChoosers(cdp, {
+            sessionIds: [...new Set([ATTACHED_CDP_SESSION, actionSessionId])],
+            upload: request.action.type === 'upload' && !!target && !('from' in target) && !isFileInputTarget(target),
+            // A person who holds the tab from a view answers its chooser there: their interception stays.
+            keep: () => tab.viewer?.choosersHeld() === true
+          })
+          await dispatchAction(input, actionSessionId, request.action, target, abort.signal, choosers)
+        }
       } finally {
         try {
           // A bot's tab keeps its emulated focus for the whole turn (`holdForTurn`).
@@ -1179,7 +1192,7 @@ export class AttachedPageSession {
       if (request.expected && !(await this.matchWait(observation, request.expected, tab, expectedNode))) {
         const result: BrowserActionResult = {
           requestId: request.requestId, outcome: 'unverified', dispatched: true, observation, artifactIds: [],
-          code: 'timeout', message: 'Expected state was not observed'
+          code: 'timeout', message: withChooserGuidance('Expected state was not observed', request.action, choosers)
         }
         await this.journal.append({
           at: nowIso(this.clock), profileId: this.profileId, sessionId: this.id, requestId: request.requestId,
@@ -1187,9 +1200,11 @@ export class AttachedPageSession {
         })
         return result
       }
+      const guidance = withChooserGuidance(undefined, request.action, choosers)
       const result: BrowserActionResult = {
         requestId: request.requestId, outcome: 'verified', dispatched: true, observation,
-        artifactIds: observation.screenshot ? [observation.screenshot.artifactId] : []
+        artifactIds: observation.screenshot ? [observation.screenshot.artifactId] : [],
+        ...(guidance ? { message: guidance } : {})
       }
       await this.journal.append({
         at: nowIso(this.clock), profileId: this.profileId, sessionId: this.id, requestId: request.requestId,
@@ -1224,6 +1239,8 @@ export class AttachedPageSession {
       }
       throw error
     } finally {
+      // Success, failure, a Stop or a takeover alike: the window's own file chooser comes back.
+      await choosers?.stop()
       endNavigation?.()
       signal?.removeEventListener('abort', onAbort)
       fence?.removeEventListener('abort', onFence)
