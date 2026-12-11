@@ -604,6 +604,22 @@ describe('a bot of this computer, in its in-app tabs', () => {
     expect(slot()).not.toBeNull()
   })
 
+  it('its browser coming into use never takes the place of a picker the owner just added beside other tabs', async () => {
+    browser = { open: false, control: 'bot', activations: [] }
+    await openNative()
+    await click(button('Show side panel'))
+    await click([...host.querySelectorAll<HTMLElement>('.bot-side li button, .bot-side li [role=button]')].find((entry) => entry.textContent?.includes('Files')))
+    await click(button('New tab'))
+    expect(current()).toBe('New tab')
+    browser = { open: true, control: 'bot', activations: ['work1'], activationId: 'work1' }
+    await act(async () => {
+      runTab('Filters')
+      useBotBrowserStore.setState((state) => ({ views: { ...state.views, noobesh: browser } }))
+    })
+    expect(stripNames()).toEqual(['Files', 'New tab', 'Filters'])
+    expect(current()).toBe('New tab')
+  })
+
   it('a bot that started threads shows its own browser inside its side panel too', async () => {
     const started = { threadId: 'thread_started', title: 'Report', status: 'idle' as const, startedAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }
     await openNative({ threads: [started] })

@@ -329,15 +329,15 @@ export function useBotSidePanel(botId: string, browserInUse = false): BotSidePan
     else if (!paneOpen && was && state.open && activeView(state) === 'browser') closeTab(state.active)
   }, [paneOpen, show, closeTab])
 
-  // The bot's browser comes into use (or is in use when its chat opens): the strip gets a Browser tab, once. The picker
-  // in front becomes it, so the panel opens on the browser; another view in front stays there. A Browser tab the owner
-  // closes stays closed until the browser is used again.
+  // The bot's browser comes into use (or is in use when its chat opens): the strip gets a Browser tab, once. A panel with
+  // only the picker opens on the browser; a panel with other tabs keeps the one in front, the picker the owner just
+  // added too. A Browser tab the owner closes stays closed until the browser is used again.
   useEffect(() => {
     if (!browserInUse) return
     const state = current.current
     if (state.tabs.some((tab) => tab.view === 'browser')) return
-    if (activeView(state) === null && state.tabs.some((tab) => tab.id === state.active))
-      return apply({ ...state, tabs: state.tabs.map((tab) => (tab.id === state.active ? { ...tab, view: 'browser' } : tab)) })
+    if (state.tabs.length === 1 && activeView(state) === null)
+      return apply({ ...state, tabs: [{ ...state.tabs[0]!, view: 'browser' }] })
     apply({ ...state, tabs: [...state.tabs, { id: nextId.current++, view: 'browser' }] })
   }, [botId, browserInUse, apply])
 
