@@ -7,7 +7,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MainViewPanel } from '../../src/renderer/components/MainViewPanel'
+import { BrowserPanelDock } from '../../src/renderer/components/BrowserDock'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { botBrowserPartition } from '../../src/shared/browser/botTabs'
 import type { BrowserTabRequests } from '../../src/shared/browser/tabRequests'
@@ -62,7 +62,7 @@ const partitions = () => [...host.querySelectorAll('webview')].map((webview) => 
 describe('a bot\'s in-app tab', () => {
   it('opens in the bot\'s own partition when its run asks, though the Browser panel was never opened', async () => {
     access = { tabRequests: [{ requestId: 'request_1', threadId: HOME, bot: true }] }
-    act(() => root.render(createElement(MainViewPanel)))
+    act(() => root.render(createElement(BrowserPanelDock)))
     await vi.waitFor(async () => {
       await settle()
       expect(useAppStore.getState().browserTabs).toEqual([expect.objectContaining({ ownerThreadId: HOME, bot: true })])
@@ -74,7 +74,7 @@ describe('a bot\'s in-app tab', () => {
 
   it('a tab the bot opens itself (browser_tabs new) is in its partition too; a thread\'s tab is not', async () => {
     useAppStore.getState().addBrowserTab('thread_x')
-    act(() => root.render(createElement(MainViewPanel)))
+    act(() => root.render(createElement(BrowserPanelDock)))
     await settle()
     act(() => tabCommand({ kind: 'open', requestId: 'open_1', threadId: HOME, activate: false, bot: true }))
     await settle()
@@ -84,7 +84,7 @@ describe('a bot\'s in-app tab', () => {
   it('a deleted bot\'s tabs close, then its data is erased', async () => {
     useAppStore.getState().addBrowserTab(HOME, { bot: true })
     access = { tabRequests: [], botPurges: [botBrowserPartition(profileId, HOME)!] }
-    act(() => root.render(createElement(MainViewPanel)))
+    act(() => root.render(createElement(BrowserPanelDock)))
     await vi.waitFor(async () => { await settle(); expect(purge).toHaveBeenCalled() })
     expect(useAppStore.getState().browserTabs).toEqual([])
   })

@@ -68,7 +68,8 @@ html[data-theme]:not([data-theme='light']) .app :is(.sidebar, .chat-workspace) :
 
 /* The edge light: a 1px ring painted over the pane's content, shaped by the pane's corners. */
 html[data-theme] .app :is(.sidebar, .chat-workspace)::after,
-html[data-theme] .app .main-area > :not(.header)::after {
+html[data-theme] .app .main-area > :not(.header)::after,
+html[data-theme] .app .browser-dock-host::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -160,6 +161,11 @@ html[data-theme] .app .main-area > .header {
 
 html[data-theme] .app .main-area > :not(.header) {
   position: relative;
+}
+
+/* The Browser panel laid over its place (BrowserDock.tsx) is the same card, in the Projects panel and a bot's. */
+html[data-theme] .app .main-area > :not(.header),
+html[data-theme] .app .browser-dock-host {
   border-radius: var(--pane-radius);
   overflow: clip;
   --pane-backdrop: var(--pane-surface);
@@ -169,6 +175,7 @@ html[data-theme] .app .main-area > :not(.header) {
 
 /* Interior panel toolbars and sidebars sit directly on the card's --pane-surface rather than painting
  * separate --surface-strong slabs or accent-tinted borders against the rounded corners. */
+html[data-theme] .app .browser-dock-host :is(.browser-toolbar, .browser-device-toolbar, .browser-notice),
 html[data-theme] .app .main-area > :not(.header) :is(
   .panel-toolbar,
   .browser-tabs,
@@ -181,10 +188,12 @@ html[data-theme] .app .main-area > :not(.header) :is(
   background: transparent;
 }
 
+html[data-theme] .app .browser-dock-host .browser-toolbar,
 html[data-theme] .app .main-area > :not(.header) :is(.panel-toolbar, .browser-tabs, .browser-toolbar) {
   border-bottom: 1px solid var(--ui-line);
 }
 
+html[data-theme] .app .browser-dock-host :is(.browser-device-toolbar, .browser-notice),
 html[data-theme] .app .main-area > :not(.header) :is(.browser-device-toolbar, .browser-notice) {
   border-top-color: var(--ui-line);
 }

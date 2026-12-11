@@ -63,7 +63,6 @@ import { BotSidePanel, botFilesFolder, useBotSidePanel, type BotSideView } from 
 import { botSetupBlock } from './botSetup'
 import { BotMemoryDialog } from './BotMemoryDialog'
 import { BotBrowserPreview } from './BotBrowser'
-import { closeBotBrowserPanel } from '../../lib/botNativeBrowser'
 import { useBotBrowser } from '../../stores/botBrowserStore'
 import { ChatComposer, type AttachedFile, type VoiceMessage } from '../ChatComposer'
 import type { TaggableBot } from '../../lib/composerBotChips'
@@ -1293,8 +1292,6 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const browser = useBotBrowser(bot.id)
   // The side panel docked beside the chat pane: the browser, the bot's files, Agent settings (BotSidePanel.tsx).
   const side = useBotSidePanel(bot.id)
-  // The Browser panel shows this bot's own tabs only while its chat is on screen (`openBotBrowserPanel`).
-  useEffect(() => () => closeBotBrowserPanel(bot.id), [bot.id])
   // A bot of another computer has no files folder here.
   const filesFolder = useMemo(() => (remote ? null : botFilesFolder(messages, bot.id)), [messages, bot.id, remote])
   // A file a chip opened, in the side panel's Files view, and how many times one was opened: opened again, it is read

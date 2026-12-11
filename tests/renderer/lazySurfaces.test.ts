@@ -80,6 +80,9 @@ function pendingBridge(): unknown {
 
 const { default: App } = await import('../../src/renderer/App')
 const { MainViewPanel } = await import('../../src/renderer/components/MainViewPanel')
+const { BrowserPanelDock } = await import('../../src/renderer/components/BrowserDock')
+/** The panel area and the one Browser panel beside it, as App.tsx lays them out. */
+const panelArea = () => createElement('div', null, createElement(MainViewPanel), createElement(BrowserPanelDock))
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const surfaces = await import('../../src/renderer/lib/lazySurfaces')
@@ -140,7 +143,7 @@ describe('split-out surfaces', () => {
   })
 
   it('the panel area draws its surfaces once loaded, and mounts files, terminal and browser only when needed', async () => {
-    act(() => root.render(createElement(MainViewPanel)))
+    act(() => root.render(panelArea()))
     await settle()
     expect(shown('changes')).not.toBeNull()
     for (const kept of ['files', 'terminal', 'browser']) expect(shown(kept)).toBeNull()
@@ -171,7 +174,7 @@ describe('split-out surfaces', () => {
   it('mounts the browser at once when it has tabs to keep, even hidden', async () => {
     useAppStore.setState({ mainAreaOpen: false })
     useAppStore.getState().addBrowserTab('thread_b')
-    act(() => root.render(createElement(MainViewPanel)))
+    act(() => root.render(panelArea()))
     await settle()
     expect(shown('browser')).not.toBeNull()
     expect(shown('terminal')).toBeNull()
@@ -179,7 +182,7 @@ describe('split-out surfaces', () => {
   })
 
   it('the idle warm-up mounts the kept panels after the first paint', async () => {
-    act(() => root.render(createElement(MainViewPanel)))
+    act(() => root.render(panelArea()))
     await settle()
     expect(shown('files')).toBeNull()
     surfaces.preloadSplitSurfaces()

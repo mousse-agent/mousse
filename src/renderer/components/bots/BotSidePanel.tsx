@@ -21,7 +21,8 @@ import { PanelPicker, PanelPickerRow } from '../OpenSurfaceMenu'
 import { BotAboutPanel } from './BotAboutPanel'
 import { BotBrowserPane } from './BotBrowser'
 import { botSetupBlock } from './botSetup'
-import { botHasNativeBrowser, openBotBrowserPanel } from '../../lib/botNativeBrowser'
+import { botBrowserTabs, botHasNativeBrowser } from '../../lib/botNativeBrowser'
+import { BrowserDockSlot } from '../BrowserDock'
 import { ThreadBrowserPane } from '../browser/ThreadBrowserView'
 import { BotFilePane, fileActions, useBotFiles } from './BotFiles'
 import type { WatchedBrowserFullScreen } from '../browser/WatchedBrowserPane'
@@ -439,27 +440,22 @@ export function botBrowserPages(view: BotBrowserView | undefined, blocked: strin
   return view.tabs ?? []
 }
 
-function BrowserView({ bot, view, fullScreen, tabs, shown, threadView, leave }: {
+function BrowserView({ bot, view, native, fullScreen, tabs, shown, threadView }: {
   bot: BotSummary
   view: BotBrowserView | undefined
+  /** A bot of this computer: its own browser is its in-app tabs (`botHasNativeBrowser`), once its state has arrived. */
+  native: boolean
   fullScreen: WatchedBrowserFullScreen
   tabs: readonly BotLaunchedThread[]
   shown: string | null
   threadView: ThreadBrowserView | undefined
-  /** Closes this view's tab: the bot's own browser shows in the Browser panel, with nothing else to show here. */
-  leave(): void
 }) {
   const busy = useBotBrowserStore((state) => state.busy)
   // A bot of another computer opens its browser from here only with Full bot access there, while it is reached.
   const blocked = botSetupBlock(bot)
   const thread = shown === null ? undefined : tabs.find((tab) => tab.threadId === shown)
-  const profileId = useAppStore((state) => state.profileId)
-  // Only once its state has arrived: a bot working in its browser without a window is still watched here.
-  const native = !thread && view !== undefined && botHasNativeBrowser(bot, view, profileId)
-  // The tab gives its room only to a bot that started no thread: a started thread's browser may still be on its way.
-  const startedNone = (bot.threads ?? []).length === 0
   let pane: ReactNode
-  if (native) pane = <NativeBotBrowserNote bot={bot} leave={startedNone ? leave : undefined} />
+  if (native && !thread) pane = <BotNativeBrowserSlot bot={bot} homeThreadId={bot.homeThreadId!} fullScreen={fullScreen} />
   else if (thread && threadView) pane = <ThreadBrowserPane threadId={thread.threadId} view={threadView} label={`${thread.title}: the agent's browser`} fullScreen={fullScreen} />
   else if (view) pane = <BotBrowserPane bot={bot} view={view} fullScreen={fullScreen} />
   else pane = <div className="bot-side-empty">
@@ -475,21 +471,16 @@ function BrowserView({ bot, view, fullScreen, tabs, shown, threadView, leave }: 
 }
 
 /**
- * A bot of this computer browses in in-app tabs, which the Browser panel beside the chat shows (the pages themselves:
- * typing, menus, file pickers, passkeys). Showing this view opens that panel; the note stays to open it again.
+ * A bot of this computer browses in in-app tabs: the one Browser panel is laid over this view with that bot's tabs
+ * (`BrowserDockSlot`), the pages themselves (typing, menus, file pickers, passkeys). Shown with no tab yet, it opens one
+ * in the bot's partition, ready to sign in to a site; the owner closing the last tab leaves it closed.
  */
-function NativeBotBrowserNote({ bot, leave }: { bot: BotSummary; leave: (() => void) | undefined }) {
-  const shownThere = useAppStore((state) => state.botBrowserPanel?.botId === bot.id)
+function BotNativeBrowserSlot({ bot, homeThreadId, fullScreen }: { bot: BotSummary; homeThreadId: string; fullScreen: WatchedBrowserFullScreen }) {
   useEffect(() => {
-    openBotBrowserPanel(bot)
-    // With no started thread's browser beside it, the tab gives its room to the panel.
-    leave?.()
-  }, [bot.id]) // eslint-disable-line react-hooks/exhaustive-deps
-  return <div className="bot-side-empty">
-    <Globe size={20} strokeWidth={1.6} aria-hidden />
-    <p>{shownThere ? `${bot.name}'s browser is open in the panel beside this chat.` : `${bot.name}'s browser opens in the panel beside this chat.`}</p>
-    {!shownThere && <button type="button" className="settings-btn" onClick={() => openBotBrowserPanel(bot)}>Show browser</button>}
-  </div>
+    const store = useAppStore.getState()
+    if (botBrowserTabs(store.browserTabs, homeThreadId).length === 0) store.addBrowserTab(homeThreadId, { bot: true })
+  }, [homeThreadId])
+  return <BrowserDockSlot className="bot-native-browser-slot" botBrowser={{ botId: bot.id, homeThreadId }} fullScreen={fullScreen} />
 }
 
 /**
@@ -546,8 +537,14 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   }, [tabIds, bot.threads])
   const shownThread = shownBrowserTab(chosen, tabs, Boolean(browser))
   const blocked = botSetupBlock(bot)
-  // A bot of this computer: its pages are tabs of the Browser panel, not of this strip.
-  const pages = botHasNativeBrowser(bot, browser, profileId) ? [] : botBrowserPages(browser, blocked)
+  // A bot of this computer browses in in-app tabs of its home thread, each a tab of this strip; only once its state has
+  // arrived, as a bot working in its browser without a window (`background`) is still watched as pictures.
+  const native = browser !== undefined && botHasNativeBrowser(bot, browser, profileId)
+  const allBrowserTabs = useAppStore((s) => s.browserTabs)
+  const nativeActiveId = useAppStore((s) => (bot.homeThreadId ? s.browserActiveTabByThread[bot.homeThreadId] : undefined))
+  const nativeTabs = native ? botBrowserTabs(allBrowserTabs, bot.homeThreadId!) : []
+  const activeNativeTab = nativeTabs.find((tab) => tab.id === nativeActiveId) ?? nativeTabs[0]
+  const pages = native ? [] : botBrowserPages(browser, blocked)
   const shownPage = pages.find((page) => page.id === browser?.tabId)?.id ?? pages[0]?.id
   const threadView = useThreadBrowserStore((s) => (shownThread ? s.views[shownThread] : undefined))
 
@@ -561,7 +558,7 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
 
   // Full screen holds while a browser is the view in front of an open panel; anything else leaves it.
   const [full, setFull] = useState(false)
-  const fullScreen = full && browserFront && (shownThread ? Boolean(threadView) : Boolean(browser))
+  const fullScreen = full && browserFront && (shownThread ? Boolean(threadView) : Boolean(browser) || native)
   useEffect(() => { if (full && !fullScreen) setFull(false) }, [full, fullScreen])
 
   // The way a switch moves: from the side of the tab picked.
@@ -615,12 +612,11 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   const pickView = (entry: BotSideView) => {
     const hadBrowser = entry === 'browser' && state.tabs.some((tab) => tab.view === 'browser')
     state.pick(entry)
+    if (entry === 'browser' && native) setChosen(OWN_BROWSER)
     if (!hadBrowser || blocked) return
     setChosen(OWN_BROWSER)
-    if (botHasNativeBrowser(bot, browser, profileId)) {
-      useAppStore.getState().addBrowserTab(bot.homeThreadId!, { bot: true })
-      openBotBrowserPanel(bot)
-    }
+    // Shown the first time, the bot's own browser opens a tab when it has none (`BotNativeBrowserSlot`).
+    if (native) useAppStore.getState().addBrowserTab(bot.homeThreadId!, { bot: true })
     else if (pages.length) void browsers().tab(bot.id, { op: 'new' })
     else void browsers().open(bot.id, undefined)
   }
@@ -644,7 +640,26 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
       const label = tab.view === 'terminal' ? botTerminalTabLabel(computerName(tab.terminal)) : entry?.label ?? 'New tab'
       return [{ key: `panel:${tab.id}`, label, icon: entry?.icon ?? Plus, selected: front, select: () => state.select(tab.id), close: () => state.closeTab(tab.id) }]
     }
-    const own: StripItem[] = pages.length
+    const own: StripItem[] = nativeTabs.length
+      ? nativeTabs.map((page, index) => {
+        const label = browserTabLabel(page, index, nativeTabs.length)
+        return {
+          key: `tab:${page.id}`, label, title: page.url && page.url !== 'about:blank' ? `${label}\n${page.url}` : label, icon: Globe, browser: true,
+          selected: front && shownThread === null && page.id === activeNativeTab?.id,
+          select: () => {
+            state.select(tab.id)
+            setChosen(OWN_BROWSER)
+            useAppStore.getState().setActiveBrowserTab(bot.homeThreadId!, page.id)
+          },
+          close: () => {
+            const store = useAppStore.getState()
+            store.closeBrowserTab(page.id)
+            // The last page closed: with no thread's browser beside it, the Browser tab goes too.
+            if (tabs.length === 0 && botBrowserTabs(useAppStore.getState().browserTabs, bot.homeThreadId!).length === 0) state.closeTab(tab.id)
+          }
+        }
+      })
+      : pages.length
       ? pages.map((page, index) => {
         const label = browserTabLabel(page, index, pages.length)
         return {
@@ -691,8 +706,8 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   else if (view !== null && views && !views.includes(view)) body = null
   else if (view === 'settings') body = <BotAboutPanel bot={bot} inPanel />
   // The browser is watched only while the panel is open: sliding out, it asks for no more pictures.
-  else if (view === 'browser') body = open ? <BrowserView bot={bot} view={browser} fullScreen={{ on: fullScreen, toggle: () => setFull(!fullScreen) }}
-    tabs={tabs} shown={shownThread} threadView={threadView} leave={() => state.closeTab(state.active)} /> : null
+  else if (view === 'browser') body = open ? <BrowserView bot={bot} view={browser} native={native} fullScreen={{ on: fullScreen, toggle: () => setFull(!fullScreen) }}
+    tabs={tabs} shown={shownThread} threadView={threadView} /> : null
   else if (view === 'terminal') {
     const terminal = state.tabs.find((tab) => tab.id === state.active)?.terminal
     body = terminal ? <BotTerminalView terminalId={terminal} onOpenElsewhere={state.openTerminal} /> : null
