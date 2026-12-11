@@ -7,7 +7,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { BrowserAutomationError } from '../../src/mms/browser/automation/BrowserSessionManager'
-import { HOLD_EXPIRED_NOTICE, BOT_HEADLESS_NOTE, BOT_SIGN_IN_NEEDS_APP, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
+import { BOT_SESSION_GONE, HOLD_EXPIRED_NOTICE, BOT_HEADLESS_NOTE, BOT_SIGN_IN_NEEDS_APP, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
 import type { BrowserAutomationTool, BrowserToolContext, BrowserToolResult } from '../../src/shared/browser/automation'
 
 const PROFILE = '22222222-2222-4222-8222-222222222222'
@@ -80,7 +80,10 @@ function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<st
   const run = (activationId: string, runId: string) => {
     const turn = bots.turn({ botId: BOT, activationId, lane: 'work', homeThreadId: HOME, runId, signal: new AbortController().signal })!
     const context: BrowserToolContext = { execution: turn.binding.execution, policy: turn.binding.policy }
-    return { open: (url = 'https://example.com') => turn.runtime.dispatch(context, 'browser_open', { url }) }
+    return {
+      open: (url = 'https://example.com') => turn.runtime.dispatch(context, 'browser_open', { url }),
+      call: (name: BrowserAutomationTool, args: Record<string, unknown>) => turn.runtime.dispatch(context, name, args)
+    }
   }
   const setFacts = (uiTabId: string, next: TabFacts) => {
     if (next.front) for (const known of Object.values(facts)) known.front = false
@@ -399,5 +402,26 @@ describe('a bot run through the profile\'s real browser service', () => {
       await service.dispose(); await artifacts.dispose()
       removeBrowserCommandTempRoot(root)
     }
+  })
+})
+
+describe('a session of an earlier turn', () => {
+  it.each([
+    ['ended with its turn', { ok: false, error: { code: 'session_closed', message: 'Browser session is unavailable' } }],
+    ['never known', { ok: false, error: { code: 'invalid_action', message: 'Browser session identity is invalid' } }]
+  ] as const)('%s: the bot is told each turn starts with none, and how to pick its tab up again', async (_name, refusal) => {
+    const f = fixture({ window: true, tabs: ['tab_owner'], facts: { tab_owner: { front: true } } })
+    vi.mocked(f.browser.dispatch).mockImplementationOnce(async () => refusal as BrowserToolResult)
+    const error = await f.run('act_2', 'run_2').call('browser_observe', { sessionId: 'session_1' }).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(BrowserAutomationError)
+    expect((error as BrowserAutomationError).code).toBe('session_closed')
+    expect((error as BrowserAutomationError).message).toBe(BOT_SESSION_GONE)
+    expect(BOT_SESSION_GONE).toContain('browser_open with no url')
+  })
+
+  it('any other refusal reaches the bot as it was', async () => {
+    const f = fixture({ window: true, tabs: [] })
+    vi.mocked(f.browser.dispatch).mockImplementationOnce(async () => ({ ok: false, error: { code: 'stale_ref', message: 'Unknown element' } }) as BrowserToolResult)
+    await expect(f.run('act_1', 'run_1').call('browser_act', { sessionId: 'session_1' })).rejects.toMatchObject({ code: 'stale_ref', message: 'Unknown element' })
   })
 })

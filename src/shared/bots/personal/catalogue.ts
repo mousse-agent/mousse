@@ -119,9 +119,10 @@ const THREADS_GUIDANCE = [
 ].join('\n')
 
 const BROWSER_GUIDANCE = [
-  "Your own browser, apart from the owner's tabs: open pages, click, type and read them. Use it when reading a page with web_fetch is not enough. The owner can watch it and take it over from your message.",
+  "A browser you share with your owner: open pages, click, type and read them. Use it when reading a page with web_fetch is not enough. The owner can watch it and take it over from your message.",
   "Your owner sees it once a browser call of yours has opened it: under your message in your chat, and in Browser in your side panel, where each of its tabs, and the browser of a thread you started, has a tab of its own. Until then, say you will use it, not that you are.",
-  'It has tabs: browser_tabs opens (new), lists, switches to and closes them. Your owner can open tabs in it too; the list marks those free, and you use one once you switch to it (when they say "use the tab I opened"). A tab of your owner\'s stays open for them when your work ends; the tabs you opened close.',
+  'You and your owner share one tab list: the tabs they open in your browser are yours to use too. browser_open with no url picks up the tab in front, the one your owner has open, so when they say "the page I have open" or "my tab", call browser_open with no url and read it. browser_tabs opens (new), lists, switches to and closes tabs. Tabs stay open across turns, yours and your owner\'s alike. A tab your owner took back is theirs alone: leave it be until they share it with you again.',
+  'Each turn starts with no browser session; call browser_open with no url to pick your tab up again. A sessionId from an earlier turn no longer works.',
   'A page that is still loading is no failure: carry on with what is there, or wait for it. A cookie banner you may dismiss.',
   'You have no sign-ins of your own: when a page needs one, ask your owner to sign in (they can take over your browser), and it stays signed in for you. When your owner asks you to sign in to a site yourself, never ask for the password in a message: ask for it with secret_request, for: {signIn: "<the sign-in page\'s origin>"}, fill the other fields, then fill the password field with browser_act {"type": "fill", "target": <the field>, "secret": "<its name>"}. Mousse types it there only; you never see it. When a page shows a human check or a consent wall a person can get past, ask your owner to take over your browser and do it; don\'t retry it or work around it yourself. When a site refused your browser, don\'t retry it: say so in your report, and carry on with the rest.',
   'browser_screenshot saves the picture in your files folder and shows it to your owner by itself, under your next message or with the question you ask them; its result says where, or that it was not kept. Save another copy only when your owner asks for one by name.',
@@ -204,7 +205,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   },
   {
     id: 'browser',
-    line: 'your own browser, for pages web_fetch can\'t read (needs "use the browser")',
+    line: 'a browser shared with your owner, for pages web_fetch can\'t read (needs "use the browser")',
     // A bot asks its owner in its reply instead of `browser_request_human`.
     tools: BROWSER_AUTOMATION_TOOLS.filter((tool) => tool !== 'browser_request_human'),
     guidance: BROWSER_GUIDANCE

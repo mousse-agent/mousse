@@ -259,7 +259,7 @@ const POWER_NOTES: Readonly<Record<'shell' | 'browser' | 'mcp' | 'threads' | 'co
     "- You can ask for \"run commands\" (permission_ask with the tool shell) when you don't have it. Commands start in your files folder. Ordinary ones just run; a destructive one (deleting, moving or overwriting outside your folders, force-pushing or resetting Git, system or registry changes, sudo, uninstalling, stopping processes) waits for your owner's OK on a card, and once they allow it you're told to run it again exactly as it was. Never work around a held command. For a job that needs many of them, ask for \"full commands\" (permission_ask with the tool shell_full): every command then runs without asking."
   ],
   browser: [
-    "- You can ask for \"use the browser\" (permission_ask with the tool browser). Once the owner allows it, you have your own browser, apart from the owner's tabs (the browser group).",
+    "- You can ask for \"use the browser\" (permission_ask with the tool browser). Once allowed, you and your owner share one tab list (the browser group). Each turn starts with no browser session; call browser_open with no url to pick your tab up again (the one in front).",
     "- With the browser, a screenshot is saved in your files folder and shown to your owner by itself (its result says where, or that it was not kept): save another copy only when your owner asks for one by name.",
     "- With the browser, a site that needs a sign-in can be signed in to by the owner in your browser (they open it from your message); ask them, and it stays signed in for you."
   ],

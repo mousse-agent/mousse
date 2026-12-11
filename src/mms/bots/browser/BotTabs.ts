@@ -38,6 +38,11 @@ import { keepToolImages } from '../chat/toolImages'
 
 /** What a run, and its owner's view, are told of the browser without a window. */
 export const BOT_HEADLESS_NOTE = 'Background browser: not signed in; sign-ins live in the desktop app and aren\'t kept here.'
+/**
+ * What a bot hears when it uses a browser session of an earlier turn: sessions end with their turn, its tabs stay open,
+ * and `browser_open` with no url picks its tab up again (the one in front, `tabFor`).
+ */
+export const BOT_SESSION_GONE = 'That browser session ended with your earlier turn: each turn starts with no browser session. Your tabs are still open: call browser_open with no url to pick your tab up again.'
 /** The answer to signing in for a bot while no window is open. */
 export const BOT_SIGN_IN_NEEDS_APP = 'Open Mousse on this computer to sign in for this bot: its sign-ins live in the desktop app\'s browser.'
 
@@ -116,6 +121,13 @@ function viewConnection(connectionId: string | undefined): string | undefined {
 function unwrap(result: BrowserToolResult): BrowserToolOutput {
   if (!result.ok) throw new BrowserAutomationError(result.error)
   return result.value
+}
+
+/** A session that is gone (ended with an earlier turn, or never known): the bot is told how to pick its tab up again. */
+function sessionGone(error: unknown): unknown {
+  if (!(error instanceof BrowserAutomationError)) return error
+  const unknown = error.code === 'session_closed' || (error.code === 'invalid_action' && /session identity/i.test(error.message))
+  return unknown ? new BrowserAutomationError({ code: 'session_closed', message: BOT_SESSION_GONE }) : error
 }
 
 export class BotTabs implements BotBrowserHost {
@@ -245,7 +257,11 @@ export class BotTabs implements BotBrowserHost {
     this.markUsed(state, activationId)
     if (name !== 'browser_open') {
       const context: BrowserToolContext = { ...original, signal, target: { backend: 'managed-chromium' } }
-      return unwrap(await browser.dispatch(context, name, params))
+      try {
+        return unwrap(await browser.dispatch(context, name, params))
+      } catch (error) {
+        throw sessionGone(error)
+      }
     }
     // Opening: in a bot tab of the window when one is on screen, else in a browser without a window.
     let inApp = browser.windowPresent() || this.liveRunTab(state, run) !== undefined
