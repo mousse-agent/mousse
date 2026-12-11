@@ -438,6 +438,8 @@ export async function speakOnRemoteComputer(
       const queue: AssembledAudioClip[] = []
       let done = false
       let streamError: unknown = null
+      let received = 0
+      let sent = 0
       let wake: (() => void) | null = null
       const notify = (): void => {
         const fn = wake
@@ -470,6 +472,7 @@ export async function speakOnRemoteComputer(
             const part = data as Partial<PhoneSpeechAudioPart> | null
             if (part?.type !== 'audio' || typeof part.data !== 'string') return
             for (const clip of assembler.push(part as PhoneSpeechAudioPart)) {
+              received += 1
               queue.push(clip)
               notify()
             }
@@ -477,10 +480,11 @@ export async function speakOnRemoteComputer(
         }
       )
         .then((answer) => {
-          unwrapSpeechAnswer<{ ok: true; clips: number }>(
+          const ok = unwrapSpeechAnswer<{ ok: true; clips: number }>(
             answer,
             'Read aloud failed on the remote computer.'
           )
+          if (typeof ok.clips === 'number') sent = ok.clips
         })
         .catch((error: unknown) => {
           streamError = error
@@ -506,6 +510,8 @@ export async function speakOnRemoteComputer(
       if (options.signal.aborted) return
       await rpcPromise
       if (streamError) throw streamError
+      // A missing part holds back its clip and every one after it: say so rather than stop quietly.
+      if (received < sent) throw new Error('Part of the audio did not arrive, so reading stopped early.')
     }
   } finally {
     void context.close().catch(() => undefined)

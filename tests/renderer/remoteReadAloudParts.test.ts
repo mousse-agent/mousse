@@ -1,0 +1,121 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PhoneSpeechAudioPart, SpeechRemoteProgressEvent } from '../../src/shared/speechRelay'
+import { PauseGate, type SpeakOptions } from '../../src/renderer/readAloud/playback'
+import { speakOnRemoteComputer } from '../../src/renderer/speech/remoteSpeechClient'
+import { bytesToBase64 } from '../../src/renderer/speechRelay/audioEncoding'
+
+const NODE = 'node_pc'
+let progress: ((event: SpeechRemoteProgressEvent) => void) | null = null
+const request = vi.fn()
+/** Byte length of each clip, in the order the speakers got them. */
+let played: number[] = []
+
+/** The audio parts the other computer sends for clips of these byte lengths, cut into `partBytes` pieces. */
+function partsFor(clipBytes: number[], partBytes: number): PhoneSpeechAudioPart[] {
+  const parts: PhoneSpeechAudioPart[] = []
+  clipBytes.forEach((bytes, clip) => {
+    const count = Math.ceil(bytes / partBytes)
+    for (let part = 0; part < count; part++) {
+      const size = Math.min(partBytes, bytes - part * partBytes)
+      parts.push({ type: 'audio', clip, part, last: part === count - 1, mimeType: 'audio/wav', rate: 1, data: bytesToBase64(new Uint8Array(size)) })
+    }
+  })
+  return parts
+}
+
+function options(signal = new AbortController().signal): SpeakOptions {
+  return { signal, onPlaying: vi.fn(), voice: undefined, speed: () => 1, pause: new PauseGate(), onLevels: vi.fn() }
+}
+
+beforeEach(() => {
+  played = []
+  ;(window as unknown as { mousse: unknown }).mousse = {
+    platformRequest: { request },
+    speech: {
+      onRemoteProgress: (cb: (event: SpeechRemoteProgressEvent) => void) => {
+        progress = cb
+        return () => { progress = null }
+      }
+    }
+  }
+  ;(globalThis as unknown as { AudioContext: unknown }).AudioContext = class {
+    destination = {}
+    createAnalyser() {
+      return { fftSize: 0, smoothingTimeConstant: 0, frequencyBinCount: 4, connect: vi.fn(), getByteTimeDomainData: vi.fn() }
+    }
+    createMediaElementSource() {
+      return { connect: vi.fn() }
+    }
+    close = vi.fn(async () => undefined)
+  }
+  let lastBlob = 0
+  vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+    lastBlob = (blob as Blob).size
+    return 'blob:clip'
+  })
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+  ;(globalThis as unknown as { Audio: unknown }).Audio = class {
+    preservesPitch = true
+    playbackRate = 1
+    onended: (() => void) | null = null
+    onerror: (() => void) | null = null
+    private readonly bytes = lastBlob
+    pause = vi.fn()
+    removeAttribute = vi.fn()
+    load = vi.fn()
+    play() {
+      played.push(this.bytes)
+      setTimeout(() => this.onended?.(), 0)
+      return Promise.resolve()
+    }
+  }
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  request.mockReset()
+})
+
+/** Answers `speech.speak` by sending `parts` as progress, then `{ ok: true, clips }`. */
+function serve(parts: PhoneSpeechAudioPart[], clips: number): void {
+  request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+    if (method !== 'speech.remote.call') return { ok: true }
+    for (const data of parts) progress?.({ requestId: String(params.requestId), node: NODE, data })
+    return { ok: true, clips }
+  })
+}
+
+describe('read aloud on another computer', () => {
+  it('plays every clip of a reply, in order, when long clips come in many parts', async () => {
+    // The reply that stopped after "out of your inbox": three segments, the last one long.
+    const clips = [120_000, 115_000, 290_000]
+    serve(partsFor(clips, 30 * 1024), clips.length)
+    await speakOnRemoteComputer(
+      NODE,
+      `I'm setting up a Gmail filter that keeps the Mousse CI emails out of your inbox and marks them as read. They'll go under a "Mousse CI" label, so nothing gets deleted.`,
+      options()
+    )
+    expect(request).toHaveBeenCalledWith('speech.remote.call', expect.objectContaining({ method: 'speech.speak', params: { text: expect.stringContaining('nothing gets deleted.') } }))
+    expect(played).toEqual(clips)
+  })
+
+  it('fails with a message, rather than ending quietly, when a part of a clip never arrives', async () => {
+    const clips = [60_000, 60_000, 290_000]
+    const parts = partsFor(clips, 30 * 1024)
+    // One part of the long last clip is lost on the way.
+    serve(parts.filter((part) => !(part.clip === 2 && part.part === 8)), clips.length)
+    await expect(speakOnRemoteComputer(NODE, 'One. Two. Three.', options())).rejects.toThrow('Part of the audio did not arrive')
+    expect(played).toEqual([60_000, 60_000])
+  })
+
+  it('ends without an error when stopped', async () => {
+    const controller = new AbortController()
+    request.mockImplementation(async (_method: string, params: Record<string, unknown>) => {
+      for (const data of partsFor([60_000], 30 * 1024)) progress?.({ requestId: String(params.requestId), node: NODE, data })
+      controller.abort()
+      return { ok: true, clips: 3 }
+    })
+    await expect(speakOnRemoteComputer(NODE, 'One. Two. Three.', options(controller.signal))).resolves.toBeUndefined()
+  })
+})

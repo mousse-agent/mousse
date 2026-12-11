@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
+import { DomainHandlerRegistry, DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import {
   registerSpeechRemoteMethods,
@@ -170,6 +170,115 @@ describe('registerSpeechRemoteMethods', () => {
         }
       }
     ])
+  })
+
+  /**
+   * A window like the real server's: it takes 8 events at a time, each written a moment later, and refuses more.
+   * `taken` slots start in use by other features (a bot's browser view) and free up after `freeAfterMs`.
+   */
+  function busyWindow(slots = 8, taken = 0, freeAfterMs = 0) {
+    const received: unknown[] = []
+    let pending = taken
+    let refused = 0
+    if (taken > 0) setTimeout(() => { pending -= taken }, freeAfterMs)
+    const emitConnectionEvent = (_type: string, data: unknown): Promise<void> => {
+      if (pending >= slots) {
+        refused++
+        return Promise.reject(new DomainRpcError('resource_limit', 'Too many pending display frames'))
+      }
+      pending++
+      return new Promise((resolve) =>
+        setTimeout(() => {
+          pending--
+          received.push((data as { data: unknown }).data)
+          resolve()
+        }, 1)
+      )
+    }
+    return { received, emitConnectionEvent, refused: () => refused }
+  }
+
+  function speakingPeer(parts: number, answer: () => unknown, onDone?: (received: number) => void) {
+    return (window: { received: unknown[] }): SpeechRemotePeersPort => {
+      const client = makeClient({
+        rpc: vi.fn(async (_method: string, _params: unknown, opts: { onProgress?: (d: unknown) => void }) => {
+          // The other computer's parts arrive together, as a burst off the network.
+          for (let part = 0; part < parts; part++) opts.onProgress?.({ type: 'audio', clip: 0, part, last: part === parts - 1 })
+          onDone?.(window.received.length)
+          return answer()
+        })
+      })
+      return { client: () => client, name: () => 'PC', cutOff: () => undefined }
+    }
+  }
+
+  it('sends every read aloud part to the window, in order, before the answer, though the window takes only 8 at once', async () => {
+    const window = busyWindow()
+    const registry = new DomainHandlerRegistry()
+    registerSpeechRemoteMethods(registry, () => speakingPeer(30, () => ({ ok: true, clips: 1 }))(window))
+    const answer = await registry.dispatch(makeContext({ emitConnectionEvent: window.emitConnectionEvent }), 'speech.remote.call', {
+      node: newId('node'),
+      method: 'speech.speak',
+      params: { text: 'A long sentence.' },
+      requestId: 'sr_burst_1'
+    })
+    expect(answer).toEqual({ ok: true, clips: 1 })
+    expect(window.received.map((part) => (part as { part: number }).part)).toEqual(Array.from({ length: 30 }, (_, index) => index))
+  })
+
+  it("waits for the window's slots when other features hold them all, then sends every part", async () => {
+    // A bot's browser view holds all 8 slots for 60 ms.
+    const window = busyWindow(8, 8, 60)
+    const registry = new DomainHandlerRegistry()
+    registerSpeechRemoteMethods(registry, () => speakingPeer(12, () => ({ ok: true, clips: 1 }))(window))
+    const answer = await registry.dispatch(makeContext({ emitConnectionEvent: window.emitConnectionEvent }), 'speech.remote.call', {
+      node: newId('node'),
+      method: 'speech.speak',
+      params: { text: 'A long sentence.' },
+      requestId: 'sr_full_1'
+    })
+    expect(answer).toEqual({ ok: true, clips: 1 })
+    expect(window.refused()).toBeGreaterThan(0)
+    expect(window.received).toHaveLength(12)
+  })
+
+  it('fails a read aloud call whose audio could not reach the window, instead of answering ok', async () => {
+    const registry = new DomainHandlerRegistry()
+    registerSpeechRemoteMethods(registry, () => speakingPeer(3, () => ({ ok: true, clips: 1 }))({ received: [] }))
+    const emitConnectionEvent = vi.fn(async () => {
+      throw new DomainRpcError('connection_closed', 'Display profile binding changed')
+    })
+    await expect(
+      registry.dispatch(makeContext({ emitConnectionEvent }), 'speech.remote.call', {
+        node: newId('node'),
+        method: 'speech.speak',
+        params: { text: 'Hello.' },
+        requestId: 'sr_lost_1'
+      })
+    ).rejects.toMatchObject({ code: 'failed' })
+    // After the first loss the rest are not sent: the reading cannot go on without that part.
+    expect(emitConnectionEvent).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps only the newest waiting download status, and never fails the download for a lost one', async () => {
+    const window = busyWindow(1)
+    const statuses = Array.from({ length: 20 }, (_, index) => ({ type: 'status', state: { status: 'downloading', receivedBytes: index, totalBytes: 20 } }))
+    const client = makeClient({
+      rpc: vi.fn(async (_method: string, _params: unknown, opts: { onProgress?: (d: unknown) => void }) => {
+        for (const status of statuses) opts.onProgress?.(status)
+        return { ok: true, state: { status: 'downloaded' } }
+      })
+    })
+    const registry = new DomainHandlerRegistry()
+    registerSpeechRemoteMethods(registry, () => ({ client: () => client, name: () => 'PC', cutOff: () => undefined }))
+    const answer = await registry.dispatch(makeContext({ emitConnectionEvent: window.emitConnectionEvent }), 'speech.remote.call', {
+      node: newId('node'),
+      method: 'speech.download',
+      params: { kind: 'readAloud', modelId: 'kokoro-82m' },
+      requestId: 'sr_dl_2'
+    })
+    expect(answer).toEqual({ ok: true, state: { status: 'downloaded' } })
+    expect(window.received).toEqual([statuses[19]])
   })
 
   it('cancels an active remote speech call via speech.remote.cancel and on connection close', async () => {
