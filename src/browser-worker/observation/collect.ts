@@ -308,7 +308,8 @@ export interface ObservationMatch { role?: string; name?: string; text?: string 
 function matches(match: ObservationMatch, role: string, name: string, text: string): boolean {
   if (match.role && role.toLowerCase() !== match.role.toLowerCase()) return false
   if (match.name && !name.toLowerCase().includes(match.name.toLowerCase())) return false
-  if (match.text && !text.toLowerCase().includes(match.text.toLowerCase()) && !name.toLowerCase().includes(match.text.toLowerCase())) return false
+  // Text may run from an element's name into its text ("Total $5": name "Total", text "$5").
+  if (match.text && !`${name} ${text}`.toLowerCase().includes(match.text.toLowerCase())) return false
   return true
 }
 

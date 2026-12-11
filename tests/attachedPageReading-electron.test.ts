@@ -25,6 +25,7 @@ interface Evidence {
   error?: string
   fullTruncated?: boolean
   find?: Step & { names: string[] }
+  findAcross?: Step & { names: string[] }
   waitText?: Step
   rowCheckbox?: Brief | null
   rowStar?: Brief | null
@@ -100,6 +101,11 @@ describe('an agent reads a dense page whole', () => {
     expect(evidence.find?.error).toBeNull()
     expect(evidence.find?.names.join(' ')).toContain('quarterly report')
     expect(evidence.waitText?.error).toBeNull()
+  })
+
+  it('finds text that runs from an element\'s name into its value', () => {
+    expect(evidence.findAcross?.error).toBeNull()
+    expect(evidence.findAcross?.names.join(' | ')).toContain('Total $5')
   })
 
   it('names unnamed controls by their row, and says what checkboxes, selects and file inputs hold', () => {

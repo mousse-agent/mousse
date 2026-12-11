@@ -144,6 +144,10 @@ async function main(): Promise<void> {
   const found = await backend.call(request('find', { sessionId: session.id, tabId: full.tabId, text: 'quarterly report' }))
   const foundElements = found.ok ? (found.result as { elements: BrowserElement[] }).elements : []
   evidence.find = { error: failure(found), names: foundElements.map((element) => element.name ?? element.text ?? '') }
+  // Text that runs from a field's name into its value.
+  const total = await backend.call(request('find', { sessionId: session.id, tabId: full.tabId, text: 'Total $5' }))
+  const totalElements = ((total as { result?: { elements?: BrowserElement[] } }).result?.elements ?? [])
+  evidence.findAcross = { error: failure(total), names: totalElements.map((element) => `${element.name ?? ''} ${element.text ?? ''}`) }
   const waited = await backend.call(request('wait', { sessionId: session.id, condition: { type: 'text', text: 'quarterly report' }, timeoutMs: 1_500 }))
   evidence.waitText = { error: failure(waited) }
 
