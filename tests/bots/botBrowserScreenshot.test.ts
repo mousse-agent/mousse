@@ -13,7 +13,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
 import { MAX_IMAGES_PER_MESSAGE, resetToolImages, takeToolImages } from '../../src/mms/bots/chat/toolImages'
 import { dispatchBrowserTool } from '../../src/mms/orchestrator/browser/dispatch'
+import { BrowserArtifactService } from '../../src/mms/browser/BrowserArtifactService'
 import type { BrowserSessionRecord } from '../../src/shared/browser/types'
+import type { BrowserToolContext } from '../../src/shared/browser/automation'
 
 const profileId = '44444444-4444-4444-8444-444444444444'
 const BOT = 'bot-shotshotshot'
@@ -28,32 +30,33 @@ afterEach(() => {
 
 /**
  * A browser service with no Mousse window on screen (the bot's run falls back to a browser without one) and one managed
- * session whose screenshot is `PNG`.
+ * session whose screenshot is `PNG`. The screenshot is saved in the real artifact store under the scope of the call that
+ * took it (its run included), as the session manager saves it, so reading it back checks the same ownership as the app.
  */
 function fakeService(): BotTabsBrowser {
   let record: BrowserSessionRecord | undefined
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-shot-store-')))
+  folders.push(root)
+  const artifacts = new BrowserArtifactService({ profileId, profileRoot: root, workerArtifactRoot: join(root, 'browser', 'worker-artifacts') })
   return {
     windowPresent: () => false,
     botTabs: () => [],
-    dispatch: async (_context: unknown, name: string) => {
+    dispatch: async (context: BrowserToolContext, name: string) => {
       if (name === 'browser_open') {
         record = { id: 'sess_1', profileId, threadId: 'home', persistent: false, backend: 'managed-chromium', browserVersion: '1', generation: 1, lifecycle: 'agent-controlled', controlLeaseId: 'lease_1', createdAt: '', updatedAt: '' }
         return { ok: true, value: { session: record, observation: { tabId: 'tab_1', sessionId: 'sess_1' } } }
       }
       if (name === 'browser_screenshot') {
-        return { ok: true, value: { observation: { tabId: 'tab_1', sessionId: 'sess_1', screenshot: { artifactId: 'art_1', pixelWidth: 1, pixelHeight: 1, cssToImageScaleX: 1, cssToImageScaleY: 1 } } } }
+        const { execution } = context
+        const ref = await artifacts.put({ profileId, threadId: execution.threadId, runId: execution.runId, sessionId: 'sess_1' }, { bytes: PNG, mediaType: 'image/png', displayName: 'browser-observation.png' }, 1024 * 1024)
+        return { ok: true, value: { observation: { tabId: 'tab_1', sessionId: 'sess_1', screenshot: { artifactId: ref.id, pixelWidth: 1, pixelHeight: 1, cssToImageScaleX: 1, cssToImageScaleY: 1 } } } }
       }
       return { ok: true, value: { observation: { tabId: 'tab_1', sessionId: 'sess_1' } } }
     },
     sessions: {
       trustedSessionScope: () => { if (!record) throw new Error('none'); return { threadId: 'home', record } }
     },
-    artifacts: {
-      read: async (_scope: unknown, artifactId: string) => {
-        expect(artifactId).toBe('art_1')
-        return { ref: { mediaType: 'image/png' }, bytes: new Uint8Array(PNG) }
-      }
-    },
+    artifacts,
   } as unknown as BotTabsBrowser
 }
 
@@ -109,7 +112,9 @@ describe("a bot's browser screenshot", () => {
     // The bot is told where, on one line after the tool's own output; without a files folder the output is unchanged.
     const lines = kept.text.split('\n')
     expect(lines.at(-1)).toContain(saved[0]!.path)
-    expect(lines.slice(0, -1).join('\n')).toBe(plain.text)
+    // Each screenshot is its own artifact: the outputs match apart from its id.
+    const sameShot = (text: string) => text.replace(/"artifactId":"[^"]+"/g, '"artifactId":"<id>"')
+    expect(sameShot(lines.slice(0, -1).join('\n'))).toBe(sameShot(plain.text))
     expect(takeToolImages('act-plain')).toEqual([])
   })
 

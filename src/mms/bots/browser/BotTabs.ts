@@ -306,7 +306,8 @@ export class BotTabs implements BotBrowserHost {
   private async readScreenshot(state: BotState, run: RunBrowser, context: BrowserToolContext, sessionId: string, artifactId: string, owner: { activationId: string; filesFolder?: string }): Promise<{ data: string; mimeType: 'image/png'; note?: string }> {
     if (!context.vision) throw new BrowserAutomationError({ code: 'policy_denied', message: 'Screenshots need a model that can see images' })
     if (!run.sessions.has(sessionId)) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'That screenshot is not from your browser' })
-    const artifact = await this.service().artifacts.read({ profileId: this.options.profileId, threadId: state.homeThreadId, sessionId }, artifactId, Math.min(context.policy.maxArtifactBytes, 16 * 1024 * 1024))
+    // Saved under the run that took it (the session manager files it by the call's run), so read back under that run.
+    const artifact = await this.service().artifacts.read({ profileId: this.options.profileId, threadId: state.homeThreadId, runId: run.runId, sessionId }, artifactId, Math.min(context.policy.maxArtifactBytes, 16 * 1024 * 1024))
     if (artifact.ref.mediaType !== 'image/png') throw new BrowserAutomationError({ code: 'invalid_action', message: 'Browser screenshot must be PNG' })
     const data = Buffer.from(artifact.bytes).toString('base64')
     const kept = owner.filesFolder ? keepToolImages({ activationId: owner.activationId, filesFolder: owner.filesFolder, source: 'browser-screenshot', images: [{ data }] }) : undefined
