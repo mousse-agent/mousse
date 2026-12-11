@@ -1683,8 +1683,11 @@ export class AttachedPageSession {
   private handleDisconnect(tab: SessionTab, transport: ElectronDebuggerTransport): void {
     if (this.closed || tab.transport !== transport) return
     this.releaseTurnHold(tab)
-    if (tab === this.anchor) { this.markDisconnected('debugger'); return }
-    // Another tab's debugger went away: the session attaches it again when it next uses that tab.
+    // The first tab itself is gone: the session ends (the registry dropping the tab says the same).
+    if (tab === this.anchor && tab.guest.guest.isDestroyed()) { this.markDisconnected('debugger'); return }
+    // Only the debugger went away (detached under the session: DevTools, a renderer swap or crash, a timed-out command),
+    // and the tab is still there: the session attaches it again when it next uses that tab. What was read of it before
+    // may be another renderer's, so its refs go; a step running in it stops.
     if (this.inFlight?.tab === tab) this.fenceInFlight('cancelled')
     this.dropViewer(tab)
     tab.stopNav?.()

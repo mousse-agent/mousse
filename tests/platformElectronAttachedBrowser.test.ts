@@ -596,6 +596,48 @@ describe('attached session fencing and parity with the managed browser', () => {
     await backend.shutdown()
   })
 
+  it('attaches its debugger again after it was detached under it, while the tab lives, and the next action works', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    const pair = registerPair(registry)
+    const backend = attachedBackend(registry)
+    const opened = await openSession(backend)
+    // Detached under the session (DevTools closing, a renderer swap): the tab is still there.
+    pair.debugger.detach()
+    expect(pair.debugger.attached).toBe(false)
+    const observed = await backend.call(req('observe', { sessionId: opened.session.id }))
+    expect(observed.ok, JSON.stringify(observed.error)).toBe(true)
+    expect(pair.debugger.attached).toBe(true)
+    const observation = observed.result as BrowserObservation
+    const filled = await backend.call(actReq(opened, observation, { type: 'fill', target: { kind: 'ref', ref: observation.elements.find((el) => el.name === 'Name')!.ref }, text: 'Ada' }))
+    expect(filled.ok, JSON.stringify(filled.error)).toBe(true)
+    expect(pair.page.nameValue).toBe('Ada')
+    // Detached again, then the next call is an action on the page read before: the debugger comes back, and the old
+    // reading is refused as stale (its elements may be another renderer's), never as a dead session.
+    pair.debugger.detach()
+    const after = (filled.result as BrowserActionResult).observation!
+    const old = await backend.call(actReq(opened, after, { type: 'click', target: { kind: 'ref', ref: after.elements.find((el) => el.name === 'Save')!.ref } }))
+    expect(old.error?.code).toMatch(/^stale_/)
+    const again = await backend.call(req('observe', { sessionId: opened.session.id }))
+    expect(again.ok, JSON.stringify(again.error)).toBe(true)
+    const fresh = again.result as BrowserObservation
+    const clicked = await backend.call(actReq(opened, fresh, { type: 'click', target: { kind: 'ref', ref: fresh.elements.find((el) => el.name === 'Save')!.ref } }))
+    expect(clicked.ok, JSON.stringify(clicked.error)).toBe(true)
+    expect(pair.page.result).toContain('saved:Ada')
+    await backend.shutdown()
+  })
+
+  it('ends the session when its tab itself is gone, not only its debugger', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    const pair = registerPair(registry)
+    const backend = attachedBackend(registry)
+    const opened = await openSession(backend)
+    pair.guest.destroy()
+    const observed = await backend.call(req('observe', { sessionId: opened.session.id }))
+    expect(observed.ok).toBe(false)
+    expect(observed.error?.code).toMatch(/session_closed|worker_disconnected/)
+    await backend.shutdown()
+  })
+
   it('runs distinct navigations and hash routes without no_progress, finishes a hash route at once, and still stops repeated no-ops', async () => {
     const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
     registerPair(registry).debugger.replayLoad = true
