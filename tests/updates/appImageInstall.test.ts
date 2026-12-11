@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { build } from 'esbuild'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { appImageDestination, installAppImage, startAfterExit } from '../../src/main/updates/appImageInstall'
 
@@ -66,7 +68,8 @@ describe('startAfterExit', () => {
   it('starts the new file with the same arguments only after the old process is gone', async () => {
     const marker = join(root, 'started')
     const program = join(root, 'apps', 'fake.AppImage')
-    writeFileSync(program, `#!/bin/sh\nprintf '%s|' "$@" > "${marker}"\nprintf '%s' "$APPIMAGE" >> "${marker}"\n`, { mode: 0o755 })
+    // The new copy starts as the app: neither the old AppImage nor the helper's Node mode is passed on.
+    writeFileSync(program, `#!/bin/sh\nprintf '%s|' "$@" > "${marker}"\nprintf '%s' "$APPIMAGE$ELECTRON_RUN_AS_NODE" >> "${marker}"\n`, { mode: 0o755 })
     const { spawn } = await import('node:child_process')
     const old = spawn('sleep', ['0.6'])
 
@@ -91,5 +94,72 @@ describe('startAfterExit', () => {
     await new Promise((resolve) => old.on('exit', resolve))
     for (let i = 0; i < 40 && !existsSync(marker); i += 1) await new Promise((resolve) => setTimeout(resolve, 50))
     expect(readFileSync(marker, 'utf8')).toBe('/usr/bin:/bin')
+  })
+})
+
+// The AppImage runtime that mounted the old copy unmounts and exits only once its keep-alive pipe has no reader left:
+// its writes to the pipe then fail. Every copy holds the reading end, and hands it on to programs it starts.
+describe.skipIf(process.platform !== 'linux')('startAfterExit and the old copy\'s mount', () => {
+  const sleepUntil = async (done: () => boolean): Promise<void> => {
+    for (let i = 0; i < 60 && !done(); i += 1) await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  const pipeHasReader = (writer: number): boolean => {
+    try {
+      writeSync(writer, 'x')
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EPIPE') return false
+      throw error
+    }
+  }
+
+  it.each([
+    // The control: a program the old copy starts directly, as the shell helper this replaces did, holds them.
+    { name: 'a program started directly keeps the old mount alive (control)', start: 'direct', handedOn: true },
+    { name: 'the new copy gets none of the old copy\'s files, so the old runtime can exit', start: 'startAfterExit', handedOn: false }
+  ])('$name', async ({ start, handedOn }) => {
+    const bundle = join(root, 'appImageInstall.cjs')
+    await build({ entryPoints: [resolve('src/main/updates/appImageInstall.ts')], bundle: true, platform: 'node', format: 'cjs', outfile: bundle, logLevel: 'silent' })
+    const keepAlive = join(root, 'keep-alive')
+    execFileSync('mkfifo', [keepAlive])
+    const reader = openSync(keepAlive, constants.O_RDONLY | constants.O_NONBLOCK)
+    const writer = openSync(keepAlive, constants.O_WRONLY | constants.O_NONBLOCK)
+    const mountFile = join(root, 'app.asar')
+    writeFileSync(mountFile, 'asar')
+    const opened = openSync(mountFile, 'r')
+    const marker = join(root, 'new-copy')
+    const program = join(root, 'apps', 'fake.AppImage')
+    writeFileSync(program, `#!/bin/sh\n{ echo $$; ls -l /proc/$$/fd; } > "${marker}.part"\nmv "${marker}.part" "${marker}"\nexec sleep 5\n`, { mode: 0o755 })
+    // The old copy, holding what its runtime gave it: the keep-alive pipe and a file inside the mount. Node makes the
+    // files it inherits up to 15 private to itself (an Electron window does not), so these sit above a gap, as a
+    // window's own files inside the mount do.
+    const oldCopy = spawn(process.execPath, ['-e', `
+      const { spawn } = require('node:child_process')
+      const { startAfterExit } = require(${JSON.stringify(bundle)})
+      const [start, program] = process.argv.slice(1)
+      if (start === 'startAfterExit') startAfterExit(process.pid, program, [], process.env)
+      else spawn(program, [], { detached: true, stdio: 'ignore' }).unref()
+      setTimeout(() => {}, 300)
+    `, '--', start, program], { stdio: [...Array<'ignore'>(20).fill('ignore'), reader, opened] })
+    closeSync(reader)
+    closeSync(opened)
+    let newCopy = 0
+    try {
+      await new Promise((resolve) => oldCopy.on('exit', resolve))
+      await sleepUntil(() => existsSync(marker))
+      const files = readFileSync(marker, 'utf8')
+      newCopy = Number(files.split('\n')[0])
+      expect(files.includes(keepAlive)).toBe(handedOn)
+      expect(files.includes(mountFile)).toBe(handedOn)
+      if (!handedOn) await sleepUntil(() => !pipeHasReader(writer))
+      expect(pipeHasReader(writer)).toBe(handedOn)
+    } finally {
+      try {
+        if (newCopy > 0) process.kill(newCopy, 'SIGKILL')
+      } catch {
+        // Already gone.
+      }
+      closeSync(writer)
+    }
   })
 })
