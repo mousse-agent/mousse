@@ -67,6 +67,20 @@
       "expiresAt": "2026-12-11T07:16:39.860Z"
     },
     {
+      "task": "fix-bot-screenshot-readback-and-tab-drop",
+      "session": "animatrix-k-43e6ab",
+      "machine": "animatrix-k",
+      "branch": "fix-bot-screenshot-readback-and-tab-drop",
+      "paths": [
+        "src/mms/bots/browser/BotTabs.ts",
+        "src/renderer/lib/loadedBrowserTabs.ts",
+        "src/renderer/components/BrowserPanel.tsx",
+        "src/main/browser/AttachedBrowserHost.ts"
+      ],
+      "claimedAt": "2026-12-11T12:59:05.050Z",
+      "expiresAt": "2026-12-11T14:59:05.050Z"
+    },
+    {
       "task": "fix-remote-read-aloud-dropped-parts",
       "session": "animatrix-k-e50331",
       "machine": "animatrix-k",
