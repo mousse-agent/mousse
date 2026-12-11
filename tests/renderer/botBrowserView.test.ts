@@ -300,6 +300,21 @@ describe('the bot browser preview', () => {
     expect(status()?.getAttribute('aria-label')).toBe('Live')
   })
 
+  it('shows a browser whose page is not known yet: it watches, and the first picture names the page', async () => {
+    // A bot's in-app tab, as the service tells it before anything watched it: open, with no page and no picture.
+    browser = { open: true, control: 'bot', activations: ['work1'], activationId: 'work1' }
+    fake.bots = [noobesh]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot(noobesh.id))
+    await act(async () => {})
+    expect(watches()).toEqual([expect.objectContaining({ botId: 'noobesh', width: 480, fps: 5 })])
+    await push({ tab: { url: 'https://mail.example.com/filters', title: 'Filters' }, frame: { ...FRAME, data: '/9j/MAIL' } })
+    expect(host.querySelector('.browser-preview figcaption')?.textContent).toContain('Filters')
+    expect(host.querySelector('.browser-preview .watched-browser-frame img')?.getAttribute('src')).toBe('data:image/jpeg;base64,/9j/MAIL')
+    expect(status()?.getAttribute('aria-label')).toBe('Live')
+  })
+
   it('shows nothing when the bot never used the browser', async () => {
     browser = { open: false, control: 'bot', activations: [] }
     fake.chats.noobesh = [message(1, { text: 'Hi.', activationId: 'act0' })]
@@ -542,6 +557,51 @@ describe('a bot of this computer, in its in-app tabs', () => {
     await act(async () => root.render(createElement('div', { className: 'app-workspace' }, createElement(BrowserPanelDock))))
     expect(useBrowserDock.getState().claim).toBeNull()
     expect(useAppStore.getState().browserTabs).toHaveLength(1)
+  })
+
+  const stripNames = () => [...host.querySelectorAll('.bot-side-tabs .main-view-tab-label')].map((label) => label.textContent)
+  const current = () => host.querySelector('.bot-side-tabs [aria-current="page"] .main-view-tab-label')?.textContent
+  /** The tab the window opened for the bot's run, on the page it loaded. */
+  const runTab = (title: string) => {
+    const store = useAppStore.getState()
+    const id = store.addBrowserTab(HOME, { bot: true })
+    store.updateBrowserTab(id, { url: 'https://mail.example.com/filters', title })
+    return id
+  }
+
+  it('while it uses its browser, opening its side panel shows that tab', async () => {
+    await openNative()
+    await act(async () => { runTab('Filters') })
+    await click(button('Show side panel'))
+    await settle()
+    expect(stripNames()).toEqual(['Filters'])
+    expect(current()).toBe('Filters')
+    expect(slot()).not.toBeNull()
+    expect(useBrowserDock.getState().claim?.botBrowser).toEqual({ botId: 'noobesh', homeThreadId: HOME })
+    // The side panel shows the browser now: the preview gives way to it.
+    expect(host.querySelector('.browser-preview:not([hidden]) [role=img]')).toBeNull()
+  })
+
+  it('its browser coming into use joins the strip beside what the panel shows, and the owner can switch to it', async () => {
+    browser = { open: false, control: 'bot', activations: [] }
+    await openNative()
+    await click(button('Show side panel'))
+    expect(stripNames()).toEqual([])
+    expect(host.querySelector('.bot-side')?.textContent).toContain('Browser')
+    await click([...host.querySelectorAll<HTMLElement>('.bot-side li button, .bot-side li [role=button]')].find((entry) => entry.textContent?.includes('Files')))
+    expect(current()).toBe('Files')
+    // A run of the bot opens its browser: the window opened its tab, and the service says the browser is open.
+    browser = { open: true, control: 'bot', activations: ['work1'], activationId: 'work1' }
+    await act(async () => {
+      runTab('Filters')
+      useBotBrowserStore.setState((state) => ({ views: { ...state.views, noobesh: browser } }))
+    })
+    expect(stripNames()).toEqual(['Files', 'Filters'])
+    expect(current()).toBe('Files')
+    await click([...host.querySelectorAll<HTMLButtonElement>('.bot-side-tabs .main-view-tab-select')].find((entry) => entry.textContent === 'Filters'))
+    await settle()
+    expect(current()).toBe('Filters')
+    expect(slot()).not.toBeNull()
   })
 
   it('a bot that started threads shows its own browser inside its side panel too', async () => {

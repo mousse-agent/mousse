@@ -146,7 +146,11 @@ function reconcilePanelTabs(state: SideState, sessions: readonly string[], nextI
   return { ...state, tabs, active }
 }
 
-export function useBotSidePanel(botId: string): BotSidePanelState {
+/**
+ * `browserInUse`: the bot's browser is open (a run of it opened a page, or left one open). Its strip then lists the
+ * browser, so the owner sees it and can switch to it whatever they opened the panel on.
+ */
+export function useBotSidePanel(botId: string, browserInUse = false): BotSidePanelState {
   const aboutOpen = useBotsStore((s) => s.aboutOpen)
   const paneOpen = useBotBrowserStore((s) => s.pane === botId)
   const nextId = useRef(1)
@@ -324,6 +328,18 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     }
     else if (!paneOpen && was && state.open && activeView(state) === 'browser') closeTab(state.active)
   }, [paneOpen, show, closeTab])
+
+  // The bot's browser comes into use (or is in use when its chat opens): the strip gets a Browser tab, once. The picker
+  // in front becomes it, so the panel opens on the browser; another view in front stays there. A Browser tab the owner
+  // closes stays closed until the browser is used again.
+  useEffect(() => {
+    if (!browserInUse) return
+    const state = current.current
+    if (state.tabs.some((tab) => tab.view === 'browser')) return
+    if (activeView(state) === null && state.tabs.some((tab) => tab.id === state.active))
+      return apply({ ...state, tabs: state.tabs.map((tab) => (tab.id === state.active ? { ...tab, view: 'browser' } : tab)) })
+    apply({ ...state, tabs: [...state.tabs, { id: nextId.current++, view: 'browser' }] })
+  }, [botId, browserInUse, apply])
 
   return { open: side.open, tabs: side.tabs, active: side.active, view: activeView(side), ownBrowserAsked, show, pick, select, closeTab, addPicker, openTerminal, close, toggle }
 }

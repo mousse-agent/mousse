@@ -45,7 +45,9 @@ export function BotBrowserPreview({ bot, anchor }: {
   // The side panel's Browser view is open (a bot of this computer shows its in-app tabs there, any other its pictures).
   const paneOpen = useBotBrowserStore((state) => state.pane === bot.id)
   const [dismissed, setDismissed] = useState(() => dismissedBrowsers.has(bot.id))
-  const eligible = page && view?.open && !view.setup && !paneOpen
+  // A tab not known yet still shows: a bot's in-app tab is known by its pictures, which come only once it is watched.
+  // A known tab that shows no web page (a blank one) does not.
+  const eligible = view?.open && !view.setup && !paneOpen && (view.tab === undefined || page !== undefined)
   // Watch the composer so pictures can recover without an empty preview on screen.
   useBotBrowserWatch(bot.id, anchor, eligible && !dismissed ? BOT_BROWSER_PREVIEW_WATCH : undefined)
   const stream = useBotBrowserStream(bot.id)

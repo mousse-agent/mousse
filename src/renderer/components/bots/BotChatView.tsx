@@ -1290,8 +1290,12 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // The docked preview and side panel share the bot's browser.
   // A bot of another computer's too: watched from here at Use, taken over at Full (`botSetupBlock`).
   const browser = useBotBrowser(bot.id)
-  // The side panel docked beside the chat pane: the browser, the bot's files, Agent settings (BotSidePanel.tsx).
-  const side = useBotSidePanel(bot.id)
+  // The preview shows while the bot's browser is open, as a thread's does: work that opens a page for the owner and
+  // ends leaves the browser open for them, and the preview with it, until it closes or they dismiss it.
+  const browserShown = Boolean(browser?.open) && !unreachable
+  // The side panel docked beside the chat pane: the browser, the bot's files, Agent settings (BotSidePanel.tsx). The
+  // bot's browser in use is one of its tabs.
+  const side = useBotSidePanel(bot.id, browserShown)
   // A bot of another computer has no files folder here.
   const filesFolder = useMemo(() => (remote ? null : botFilesFolder(messages, bot.id)), [messages, bot.id, remote])
   // A file a chip opened, in the side panel's Files view, and how many times one was opened: opened again, it is read
@@ -1314,9 +1318,6 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     setFileOpened((count) => count + 1)
     showSide('files')
   }, fileFailed), [fileFailed, showSide])
-  // The preview shows while the bot's browser is open, as a thread's does: work that opens a page for the owner and
-  // ends leaves the browser open for them, and the preview with it, until it closes or they dismiss it.
-  const browserShown = Boolean(browser?.open) && !unreachable
   const composerArea = useRef<HTMLDivElement>(null)
   // A bot of another computer: whether this chat is allowed for bots here ("Allow for this chat"), as this computer says.
   const chatGrant = useChatGrant(bot.id, remote, !unreachable)
