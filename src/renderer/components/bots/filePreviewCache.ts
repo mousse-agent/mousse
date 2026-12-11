@@ -134,7 +134,17 @@ export async function drawPdfPreview(path: string): Promise<LocalFilePreview> {
 /** The longest a video's first frame is waited for. */
 const FRAME_WAIT_MS = 15_000
 
-/** A video's first frame, from a thumbnail stream of the file that is let go once drawn. */
+/** How often, and how far apart, an empty first draw of a video frame is tried again (about two seconds in all). */
+const FRAME_TRIES = 20
+const FRAME_RETRY_MS = 100
+
+/** Whether nothing was drawn: a few spread-out pixels are all fully transparent (a frame always has alpha). */
+function drawnEmpty(context: CanvasRenderingContext2D, width: number, height: number): boolean {
+  const points: Array<[number, number]> = [[0.5, 0.5], [0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]
+  return points.every(([x, y]) => context.getImageData(Math.floor(width * x), Math.floor(height * y), 1, 1).data[3] === 0)
+}
+
+/** A video's opening frame (half a second in at most), from a thumbnail stream of the file that is let go once drawn. */
 export async function drawVideoPreview(path: string): Promise<LocalFilePreview> {
   const fs = window.mousse.fs
   const at = fileLocation(path)
@@ -152,12 +162,27 @@ export async function drawVideoPreview(path: string): Promise<LocalFilePreview> 
       video.onerror = () => { window.clearTimeout(timer); reject(new Error("This video can't be played here.")) }
       video.src = media.url
     })
+    // A frame is only sure to be painted once a seek lands: drawn on `loadeddata` alone it can come out black.
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error("This video's first frame didn't load.")), FRAME_WAIT_MS)
+      video.onseeked = () => { window.clearTimeout(timer); resolve() }
+      video.currentTime = Number.isFinite(video.duration) && video.duration > 0 ? Math.min(0.5, video.duration / 10) : 0.001
+    })
     if (!video.videoWidth || !video.videoHeight) throw new Error('This video has no picture.')
     const scale = Math.min(1, drawnWidth() / video.videoWidth)
     const canvas = document.createElement('canvas')
     canvas.width = Math.max(1, Math.round(video.videoWidth * scale))
     canvas.height = Math.max(1, Math.round(video.videoHeight * scale))
-    canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+    const context = canvas.getContext('2d', { willReadFrequently: true })
+    if (!context) throw new Error("This preview can't be drawn.")
+    // The decoded frame can reach the element a little after `seeked`; until then it draws as nothing (fully
+    // transparent), so draw again for a short while rather than keep an empty poster.
+    for (let tries = 0; ; tries += 1) {
+      context.drawImage(video, 0, 0, canvas.width, canvas.height)
+      if (!drawnEmpty(context, canvas.width, canvas.height) || tries >= FRAME_TRIES) break
+      await new Promise((resolve) => window.setTimeout(resolve, FRAME_RETRY_MS))
+    }
+    if (drawnEmpty(context, canvas.width, canvas.height)) throw new Error("This video's first frame didn't load.")
     return { width: canvas.width, height: canvas.height, mimeType: 'image/jpeg', data: await jpegOf(canvas) }
   } finally {
     video.removeAttribute('src')
