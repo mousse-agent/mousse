@@ -97,18 +97,6 @@
       "expiresAt": "2026-12-11T14:59:05.050Z"
     },
     {
-      "task": "fix-remote-read-aloud-dropped-parts",
-      "session": "animatrix-k-e50331",
-      "machine": "animatrix-k",
-      "branch": "fix-remote-read-aloud-dropped-parts",
-      "paths": [
-        "src/mms/speech/registerSpeechRemoteMethods.ts",
-        "src/renderer/speech/remoteSpeechClient.ts"
-      ],
-      "claimedAt": "2026-12-11T12:46:37.100Z",
-      "expiresAt": "2026-12-11T14:46:37.100Z"
-    },
-    {
       "task": "read-aloud-phonon",
       "session": "animatrix-k-2ad7b3",
       "machine": "animatrix-k",
