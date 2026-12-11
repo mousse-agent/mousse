@@ -12080,7 +12080,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     try {
       const read = typeof value === 'string' ? JSON.parse(value) as Partial<ThreadSent> : undefined
       return read && typeof read.threadId === 'string' && typeof read.at === 'string'
-        ? { messageId, threadId: read.threadId, at: read.at, replies: Array.isArray(read.replies) ? read.replies.filter((id): id is string => typeof id === 'string') : [] }
+        ? { messageId, threadId: read.threadId, at: read.at, replies: Array.isArray(read.replies) ? read.replies.filter((id): id is string => typeof id === 'string') : [], ...(read.accepted === true ? { accepted: true as const } : {}) }
         : undefined
     } catch {
       return undefined
@@ -12808,9 +12808,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const messageId = requestedMessageId(`thread:${threadId}`, input.requestKey)
     // Kept before it goes, so an answer that comes back over this computer's link finds it (`receiveThreadReply`); a
     // message that did not go gets no answer there to take.
-    // A retry of one with no answers yet starts its window again, so a first send that did not go keeps no old deadline.
-    if (!this.threadSent(node, botId, messageId)?.replies.length) this.threadSent(node, botId, messageId, { messageId, threadId, at: new Date(this.now()).toISOString(), replies: [] })
+    // A retry of one that computer never took starts its window again, so a first send that did not go keeps no old
+    // deadline; one it took keeps its window and its count.
+    const before = this.threadSent(node, botId, messageId)
+    if (!before?.accepted) this.threadSent(node, botId, messageId, { messageId, threadId, at: new Date(this.now()).toISOString(), replies: before?.replies ?? [] })
     const sent = await port.threadMessage(node, botId, { threadId, title: input.title, message: input.message, messageId, ...(input.from?.length ? { from: input.from } : {}) })
+    const kept = this.threadSent(node, botId, messageId)
+    if (kept && !kept.accepted) this.threadSent(node, botId, messageId, { ...kept, accepted: true })
     return { bot: botAddressName({ name: bot.name, computer: bot.computer }), replayed: sent.replayed === true }
   }
 
@@ -17041,7 +17045,7 @@ interface ReplyRight { messageId: string; node: string; botId: string; name: str
 /** A message from a thread of another computer (`threadId` there) that this bot may answer through this computer's outbox. */
 interface ThreadReplyRight { messageId: string; node: string; threadId: string; title: string; at: string }
 /** A message a thread here sent a bot of another computer (`threadMessageElsewhere`): the answers it may take back (`thread_reply`). */
-interface ThreadSent { messageId: string; threadId: string; at: string; replies: string[] }
+interface ThreadSent { messageId: string; threadId: string; at: string; replies: string[]; accepted?: true }
 /** A message this bot keeps waiting for another computer to pull (`botOutbox.ts`), in `bot_memory_state`. */
 interface OutboxEntry {
   id: string

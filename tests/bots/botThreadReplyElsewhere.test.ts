@@ -173,6 +173,17 @@ describe('an answer to a thread of a computer that this one does not reach', () 
     expect(pc.replies.map((reply) => reply.text)).toEqual(['Here they are.'])
   })
 
+  it('a message that went keeps its window when it is sent again: an answer pulled after 24 hours from it is refused', async () => {
+    const turn = await threadAsks('thread_send:plus:kept')
+    answer(turn.activation.id, 'Here they are.')
+    pc.f.clock.now += DAY - 60_000
+    // The thread's retry of the same message (its reply lost): the same message there, and no new window here.
+    expect(await pc.f.bots.tools.jobs!.messageElsewhere!(mac.node, mouskey, THREAD, { message: 'Send me your notes on the 7 Plus topics.', title: 'Plus architecture and scalability', requestKey: 'thread_send:plus:kept' })).toMatchObject({ replayed: true })
+    pc.f.clock.now += 120_000
+    await outbox.pass()
+    expect(pc.replies).toEqual([])
+  })
+
   it('the bots switch does not hold it: the owner\'s own thread asked', async () => {
     mac.closed.add(mouskey)
     pc.closed.add(mouskey)
