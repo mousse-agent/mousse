@@ -26,7 +26,7 @@ import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import { browserTabsOpenedThisSession, useAppStore } from '../stores/appStore'
 import { MousseLogoOutline } from './MousseLogoOutline'
 import { KeepMounted, KeepMountedStack } from './KeepMounted'
-import { NO_LOADED_BROWSER_TABS, nextLoadedBrowserTabs, type LoadedBrowserTabs } from '../lib/loadedBrowserTabs'
+import { BROWSER_TAB_UNLOAD_GRACE_MS, NO_LOADED_BROWSER_TABS, nextLoadedBrowserTabs, nextRenderedBrowserTabs, type LoadedBrowserTabs, type RenderedBrowserTab } from '../lib/loadedBrowserTabs'
 import {
   BrowserActivityIndicator,
   BrowserDeviceToolbar,
@@ -255,6 +255,8 @@ interface BrowserWebviewProps {
   active: boolean
   /** An agent session drives this tab, or a person holds it from a view elsewhere: its page keeps drawing while hidden, for the agent's screenshots and that view's pictures. */
   agentBound: boolean
+  /** Bound (`agentBound`) and out of sight: parked behind the app, nearly transparent, so Chromium keeps painting it. */
+  parked: boolean
   /** One of the agent's steps is changing the page now: a shield takes the person's first touch and stops it. */
   agentBusy: boolean
   /** Where the agent acts in this tab: drawn over the page, never in it. */
@@ -266,7 +268,7 @@ interface BrowserWebviewProps {
   onMedia: (id: string, playing: boolean) => void
 }
 
-function BrowserWebview({ tab, profileId, active, agentBound, agentBusy, agentCursor, onReady, onState, onNavState, onMedia }: BrowserWebviewProps) {
+function BrowserWebview({ tab, profileId, active, agentBound, parked, agentBusy, agentCursor, onReady, onState, onNavState, onMedia }: BrowserWebviewProps) {
   const ref = useRef<HTMLWebViewElement>(null)
   // src is the mount URL. Observed URLs (including redirects) must never be
   // written back to src: doing so starts a second, competing guest navigation.
@@ -398,7 +400,7 @@ function BrowserWebview({ tab, profileId, active, agentBound, agentBusy, agentCu
   const takeOver = () => reportBrowserActivity({ localTabId: tab.id, kind: 'input' })
   return (
     <KeepMounted active={active} preserveLayout
-      className={`browser-viewport${active ? ' active' : ''}${blank || failed ? ' browser-viewport-blank' : ''}`}
+      className={`browser-viewport${active ? ' active' : ''}${parked ? ' browser-viewport-parked' : ''}${blank || failed ? ' browser-viewport-blank' : ''}`}
       style={tab.deviceToolbarOpen && preset?.width ? { width: preset.width } : undefined}
     >
       {blank && <BrowserStartPage />}
@@ -439,7 +441,10 @@ export function purgeDeletedBots(profileId: string, partitions: readonly string[
   purging = true
   const store = useAppStore.getState()
   for (const tab of store.browserTabs) if (tab.bot && partitions.includes(browserTabPartition(profileId, tab))) store.closeBrowserTab(tab.id)
-  void Promise.resolve(window.mousse?.browser?.purgeDeletedBots?.()).catch(() => undefined).finally(() => { purging = false })
+  // A closed tab's page stays for its grace (`BROWSER_TAB_UNLOAD_GRACE_MS`): the data is erased once it is gone.
+  setTimeout(() => {
+    void Promise.resolve(window.mousse?.browser?.purgeDeletedBots?.()).catch(() => undefined).finally(() => { purging = false })
+  }, BROWSER_TAB_UNLOAD_GRACE_MS + 250)
 }
 
 /** Makes an agent's tab its thread's current tab, and opens the browser when that thread is on screen (once a session). */
@@ -786,10 +791,23 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
     if (held.length) setWokenBotTabs((previous) => new Set([...previous].filter((id) => !held.includes(id))))
   }, [controlByTab, tabs, wokenBotTabs])
   const tabIds = useMemo(() => tabs.map((tab) => tab.id), [tabs])
+  // Bots' tabs stay loaded however they are left (the panel closed, the window reloaded): a bot finds its page there.
+  const botTabIds = useMemo(() => new Set(tabs.filter((tab) => tab.bot).map((tab) => tab.id)), [tabs])
   loadedTabs.current = nextLoadedBrowserTabs(loadedTabs.current, {
-    tabIds, activeTabId: activeTab?.id, shown: active, openedThisSession: browserTabsOpenedThisSession, busy: busyTabs
+    tabIds, activeTabId: activeTab?.id, shown: active, openedThisSession: browserTabsOpenedThisSession, busy: busyTabs, pinned: botTabIds
   })
   const loaded = loadedTabs.current.loaded
+  // A tab that unloads or closes keeps its page for a moment, so one back at once (a remount) is never loaded anew.
+  const renderedTabs = useRef<RenderedBrowserTab<BrowserTabState>[]>([])
+  const [, redrawAfterGrace] = useState(0)
+  const rendering = nextRenderedBrowserTabs(renderedTabs.current, tabs.filter((tab) => loaded.has(tab.id)), Date.now())
+  renderedTabs.current = rendering.rendered
+  const graceEnds = rendering.nextExpiry
+  useEffect(() => {
+    if (graceEnds === undefined) return
+    const timer = setTimeout(() => redrawAfterGrace((count) => count + 1), Math.max(0, graceEnds - Date.now()) + 16)
+    return () => clearTimeout(timer)
+  }, [graceEnds])
 
   const navigate = () => {
     const webview = getActiveWebview()
@@ -985,7 +1003,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       )}
       {/* Loaded guests stay mounted across threads, so going back to a recent tab neither reloads it nor loses its page. */}
       <KeepMounted active={hasVisibleTabs} preserveLayout className="browser-content">
-        {tabs.filter((tab) => loaded.has(tab.id)).map((tab) => (
+        {rendering.rendered.map(({ tab }) => (
           <BrowserWebview
             // A page's session is fixed once it loads: a tab that moves to another computer's session loads anew there.
             key={`${browserTabPartition(profileId, tab)}:${tab.id}`}
@@ -993,6 +1011,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
             profileId={profileId}
             active={tab.id === activeTab?.id}
             agentBound={controlByTab[tab.id]?.owner === 'agent' || controlByTab[tab.id]?.owner === 'human'}
+            parked={(controlByTab[tab.id]?.owner === 'agent' || controlByTab[tab.id]?.owner === 'human') && !(active && tab.id === activeTab?.id)}
             agentBusy={controlByTab[tab.id]?.owner !== 'disconnected' && controlByTab[tab.id]?.activity === 'agent-busy'}
             agentCursor={cursorByTab[tab.id]}
             onReady={registerWebview}
