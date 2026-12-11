@@ -26,17 +26,21 @@ describe("the main process's word that a window is alive", () => {
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
 
-  it('beats from the window while it lives, hidden or not, and stops when it closes', async () => {
+  it('beats from the window while it lives, hidden or not, and says it is gone as it closes', async () => {
     const window = fakeWindow()
     const { service, calls } = fakeService()
     startBrowserWindowPresence(window as unknown as BrowserWindow, () => service, 1_000)
     await vi.advanceTimersByTimeAsync(3_000)
     expect(calls).toHaveLength(4)
     expect(calls[0]).toEqual({ method: BROWSER_WINDOW_PRESENCE_METHOD, params: { profileId: 'p1', present: true }, sender: 7 })
+    // Closing says the window is gone at once, then nothing more.
+    window.emit('close')
+    expect(calls).toHaveLength(5)
+    expect(calls[4]).toEqual({ method: BROWSER_WINDOW_PRESENCE_METHOD, params: { profileId: 'p1', present: false }, sender: 7 })
     window.emit('closed')
     window.destroyed = true
     await vi.advanceTimersByTimeAsync(5_000)
-    expect(calls).toHaveLength(4)
+    expect(calls).toHaveLength(5)
   })
 
   it('says nothing for a window not bound to a profile yet, and keeps beating through a failed beat', async () => {
