@@ -170,7 +170,7 @@ function VideoInline({ file }: { file: BotShownFile }) {
     {playing && (failed || url === null)
       ? <p className="bot-file-video-failed" role="status">This video can't be played here.</p>
       : playing && url
-      ? <video ref={player} src={url} poster={frame} controls autoPlay playsInline preload="metadata" aria-label={file.name} onError={() => setFailed(true)} />
+      ? <video ref={player} src={url} poster={frame} crossOrigin="anonymous" controls autoPlay playsInline preload="metadata" aria-label={file.name} onError={() => setFailed(true)} />
       : <button type="button" className="bot-file-video-poster" aria-label={`Play ${file.name}`} aria-busy={playing || undefined} onClick={() => setPlaying(true)}>
         {frame && <img src={frame} alt="" draggable={false} />}
         <span className="bot-file-video-play" aria-hidden><Play size={18} /></span>

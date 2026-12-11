@@ -141,6 +141,8 @@ export async function drawVideoPreview(path: string): Promise<LocalFilePreview> 
   const media = await fs.openMediaUrl(at.path, undefined, null, at.root, false, true)
   const video = document.createElement('video')
   try {
+    // Read back from a canvas: the stream allows it (`Access-Control-Allow-Origin`), as it must be asked for.
+    video.crossOrigin = 'anonymous'
     video.muted = true
     video.preload = 'auto'
     video.playsInline = true
