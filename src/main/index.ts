@@ -52,6 +52,7 @@ import { BrowserViewManager } from './browser/BrowserViewManager'
 import { AttachedBrowserHost } from './browser/AttachedBrowserHost'
 import { startBrowserWindowPresence } from './browser/windowPresence'
 import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browser/browserGuestPreload'
+import { reducedChromeUserAgent } from '../shared/browser/chromeIdentity'
 import { drainBotPartitionPurges, markBotSession } from './browser/botPartitions'
 import {
   isAllowedBrowserPopupUrl,
@@ -190,6 +191,10 @@ function startGuiApp(): void {
   // extension panel schemes (`mousse-ext://` package files, `mousse-ext-media://` leased media), served only in panel
   // slot partitions.
   protocol.registerSchemesAsPrivileged([MOUSSE_MEDIA_SCHEME_PRIVILEGES, ...EXTENSION_SCHEME_PRIVILEGES])
+  // Every session reports Chrome's reduced User-Agent unless it sets its own: no `Electron/...` or app product, which
+  // sign-in pages reject. The in-app browser's sessions also set it themselves (prepareBrowserGuestSession).
+  const chromeUserAgent = reducedChromeUserAgent(process.versions.chrome, process.platform)
+  if (chromeUserAgent) app.userAgentFallback = chromeUserAgent
   const windows = new WindowRoles()
   let mainWindow: BrowserWindow | null = null
   let mainWindowLoad: Promise<void> | null = null
@@ -563,7 +568,7 @@ function startGuiApp(): void {
       const guestSession = session.fromPartition(webPreferences.partition)
       // Every browser session (a profile's, another computer's) gets the Chrome-like User-Agent and the app's preload
       // for browser pages, which tells pages which passkey sign-ins can work here.
-      prepareBrowserGuestSession(guestSession, app.name)
+      prepareBrowserGuestSession(guestSession)
       // A bot's own session: its tabs are bound to the bot's home thread from this, never from the page.
       if (chosen.botHomeThreadId) markBotSession(guestSession, chosen.botHomeThreadId)
       params.useragent = guestSession.getUserAgent()
@@ -882,7 +887,7 @@ function startGuiApp(): void {
     .then(async () => {
       setupApplicationMenu()
       applyAppIcon()
-      prepareBrowserGuestSession(session.fromPartition(MOUSSE_BROWSER_PARTITION), app.name)
+      prepareBrowserGuestSession(session.fromPartition(MOUSSE_BROWSER_PARTITION))
       // Folders of deleted bots' browser sessions go before any page can open in them.
       await drainBotPartitionPurges(app.getPath('userData')).catch(() => [])
       return bootstrap()

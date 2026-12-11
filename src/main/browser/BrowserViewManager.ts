@@ -1,4 +1,4 @@
-import { app, session, WebContentsView, type BrowserWindow } from 'electron'
+import { session, WebContentsView, type BrowserWindow } from 'electron'
 import { WINDOW_RESIZE_BORDER } from '../../shared/windowResize'
 import type { BrowserBounds, BrowserState } from '../../shared/types'
 import { isAllowedBrowserPopupUrl, profileBrowserPartition } from './browserPolicy'
@@ -83,7 +83,7 @@ export class BrowserViewManager {
 
     if (!this.view) {
       const partition = profileBrowserPartition(this.profileId)
-      prepareBrowserGuestSession(session.fromPartition(partition), app.name)
+      prepareBrowserGuestSession(session.fromPartition(partition))
       this.view = new WebContentsView({
         webPreferences: {
           partition,
