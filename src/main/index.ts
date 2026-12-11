@@ -54,10 +54,8 @@ import { startBrowserWindowPresence } from './browser/windowPresence'
 import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browser/browserGuestPreload'
 import { reducedChromeUserAgent } from '../shared/browser/chromeIdentity'
 import { drainBotPartitionPurges, markBotSession } from './browser/botPartitions'
-import {
-  isAllowedBrowserPopupUrl,
-  MOUSSE_BROWSER_PARTITION
-} from './browser/browserPolicy'
+import { MOUSSE_BROWSER_PARTITION } from './browser/browserPolicy'
+import { routeWindowOpens } from './browser/windowOpen'
 import { answerProxyLogin, RemoteBrowserSessions, type BrowserProxyAccess } from './browser/remoteBrowserSessions'
 import { guestPartition } from '../shared/browser/remoteTabs'
 import { applyAppIcon, getAppIconPath } from './appIcon'
@@ -93,34 +91,6 @@ import type { MousseSettings } from '../shared/settings'
 import type { PillAction, PillPosition, PillSettings } from '../shared/pill'
 import { WindowRoles } from './windows/windowRoles'
 import { attachPairLinks, pairLinkFrom, PAIR_LINK_IPC } from './pairLink'
-
-function configureBrowserPopupPolicy(contents: WebContents, parent: BrowserWindow): void {
-  contents.setWindowOpenHandler(({ url }) => {
-    if (!isAllowedBrowserPopupUrl(url)) return { action: 'deny' }
-
-    // Let Chromium create the requested window itself. This preserves form POST bodies,
-    // referrers, opener state, and the shared persistent session used by OAuth flows.
-    return {
-      action: 'allow',
-      overrideBrowserWindowOptions: {
-        parent,
-        autoHideMenuBar: true,
-        webPreferences: {
-          session: contents.session,
-          nodeIntegration: false,
-          contextIsolation: true,
-          sandbox: true,
-          ...BROWSER_GUEST_FRAMES
-        }
-      }
-    }
-  })
-
-  contents.on('did-create-window', (child) => {
-    child.removeMenu()
-    configureBrowserPopupPolicy(child.webContents, parent)
-  })
-}
 
 /** User args for dual-mode CLI (`Mousse.exe --cli …` or dev `electron . --cli …`). */
 function electronCliArgv(): string[] {
@@ -576,7 +546,10 @@ function startGuiApp(): void {
     browserOwner.webContents.on('did-attach-webview', (_event, guest) => {
       if (adoptExtensionPanelWebview(browserOwner.webContents, guest)) return
       if (adoptAppletWebview(browserOwner.webContents, guest)) return
-      configureBrowserPopupPolicy(guest, browserOwner)
+      routeWindowOpens(guest, {
+        parent: () => (browserOwner.isDestroyed() ? null : browserOwner),
+        openTab: (opener, url, activate) => attachedBrowserHost?.openPageTab(opener, { url, activate }) ?? false
+      })
       // A remote tab whose proxy stopped answering asks for it again, and loads the page once it has it.
       const guestPartition = remoteBrowsers.partitionOf(guest.session)
       if (guestPartition)

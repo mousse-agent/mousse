@@ -150,6 +150,20 @@ export class AttachedBrowserHost {
     })
   }
 
+  /**
+   * A page of a registered tab asked for a new tab (`classifyWindowOpen`): the window opens `url` in a tab next to
+   * that tab, in its thread or bot (and so the bot's partition). False when the page has no registered tab.
+   */
+  openPageTab(opener: WebContents, input: { url: string; activate: boolean }): boolean {
+    const sender = opener.hostWebContents
+    const host = sender ? this.windows.get(sender.id) : undefined
+    if (!sender || sender.isDestroyed() || !host || host.stopping) return false
+    const record = [...host.records.values()].find((candidate) => candidate.guest === opener && !candidate.stopping)
+    if (!record) return false
+    sender.send('browser:tab-command', { kind: 'open', openerLocalTabId: record.localTabId, url: input.url, activate: input.activate } satisfies InAppBrowserTabCommand)
+    return true
+  }
+
   async registerTab(sender: WebContents, input: { localTabId: string; webContentsId: number; threadId?: string; openRequestId?: string; agentOpened?: boolean }): Promise<{ uiTabId: string }> {
     const localTabId = identifier(input.localTabId)
     const openRequestId = input.openRequestId === undefined ? undefined : identifier(input.openRequestId)

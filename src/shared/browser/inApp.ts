@@ -17,10 +17,15 @@ export type InAppBrowserActivity =
   | { localTabId: string; kind: 'input' }
   | { localTabId: string; kind: 'pin' | 'unpin'; pin: 'address' | 'picker' }
 
-/** What main asks the window to do with its tabs for an agent (`browser_tabs`). */
+/** What main asks the window to do with its tabs: for an agent (`browser_tabs`), or for a page that opened a new tab. */
 export type InAppBrowserTabCommand =
   /** `bot`: the thread is a bot's home thread; the tab opens in that bot's own partition (`botBrowserPartition`). */
   | { kind: 'open'; requestId: string; threadId: string; activate: boolean; bot?: true }
+  /**
+   * A page of tab `openerLocalTabId` opened `url` as a new tab (`target=_blank`, `window.open(url)`): a tab next to it,
+   * in its thread and session. `activate`: shown in its place; else it opens behind it.
+   */
+  | { kind: 'open'; openerLocalTabId: string; url: string; activate: boolean }
   | { kind: 'close'; localTabId: string }
 
 export interface InAppBrowserApi {

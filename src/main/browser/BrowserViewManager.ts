@@ -1,7 +1,8 @@
 import { session, WebContentsView, type BrowserWindow } from 'electron'
 import { WINDOW_RESIZE_BORDER } from '../../shared/windowResize'
 import type { BrowserBounds, BrowserState } from '../../shared/types'
-import { isAllowedBrowserPopupUrl, profileBrowserPartition } from './browserPolicy'
+import { profileBrowserPartition } from './browserPolicy'
+import { routeWindowOpens } from './windowOpen'
 import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browserGuestPreload'
 import { markWebContentsRole } from '../diagnostics/webContentsRoles'
 
@@ -97,23 +98,8 @@ export class BrowserViewManager {
       const wc = this.view.webContents
       const view = this.view
       markWebContentsRole(wc, 'browser', () => view.getBounds(), () => view.getVisible())
-      wc.setWindowOpenHandler(({ url }) => {
-        if (!isAllowedBrowserPopupUrl(url)) return { action: 'deny' }
-        return {
-          action: 'allow',
-          overrideBrowserWindowOptions: {
-            parent: win,
-            autoHideMenuBar: true,
-            webPreferences: {
-              session: wc.session,
-              nodeIntegration: false,
-              contextIsolation: true,
-              sandbox: true,
-              ...BROWSER_GUEST_FRAMES
-            }
-          }
-        }
-      })
+      // One page and no tabs: a popup opens over the window, and a new tab's address loads in this page.
+      routeWindowOpens(wc, { parent: () => (win.isDestroyed() ? null : win), openTab: () => false })
 
       const emit = () => this.sendState?.(this.getState())
       wc.on('did-start-loading', emit)
