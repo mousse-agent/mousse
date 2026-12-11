@@ -1,5 +1,6 @@
 import { botMessageKeyOfRow } from '../../../shared/bots/personal/botMessages'
 import { THREAD_MESSAGE_KEY_PREFIX } from '../../../shared/bots/personal/jobs'
+import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 import type { BotActivationRow, BotStore } from '../store/BotStore'
 
 /**
@@ -55,7 +56,8 @@ export const CHAT_REPLY_WAIT_MS = 5_000
 
 /**
  * Whether a chat row is another chat turn's to answer, as chat turn `readerId` reads its pack. The row's turn is its
- * `activationId`, or for another bot's message (whose chat row carries none, `botMessageRowId`) the turn it started. That
+ * `activationId`, or for another bot's message (whose chat row carries none, `botMessageRowId`) the turn it started, and
+ * for a thread's message (`threadMessageTurnOfRow`, whose row carries none either) the turn it started. That
  * turn answers it while it is queued or running, and when it ended done while its reply still waits for its final
  * message (`CHAT_REPLY_WAIT_MS`), unless `readerId` took it in itself (a notice its batch merged). One parked on a wall
  * or a question shows as before, so its question stays in view. The owner's side and the notices' side run side by side
@@ -63,8 +65,9 @@ export const CHAT_REPLY_WAIT_MS = 5_000
  * unanswered and acts on it too, and the other way round.
  */
 export function chatRowAnsweredElsewhere(store: Pick<BotStore, 'activation' | 'activationByKey' | 'dispatch' | 'lastMainDispatch' | 'message' | 'now'>, readerId: string, row: { activationId?: string | null; sourceKey: string }): boolean {
-  const key = row.activationId ? undefined : botMessageKeyOfRow(row.sourceKey.startsWith('bm:') ? row.sourceKey.slice(3) : '')
-  const id = row.activationId ?? (key ? store.activationByKey(key)?.id : undefined)
+  const rowId = row.sourceKey.startsWith('bm:') ? row.sourceKey.slice(3) : ''
+  const key = row.activationId ? undefined : botMessageKeyOfRow(rowId)
+  const id = row.activationId ?? (key ? store.activationByKey(key)?.id : threadMessageTurnOfRow(rowId))
   if (!id || id === readerId) return false
   const turn = store.activation(id)
   if (!turn || turn.lane !== 'chat' || !stillAnswering(store, turn)) return false
@@ -77,4 +80,17 @@ function stillAnswering(store: Pick<BotStore, 'lastMainDispatch' | 'message' | '
   // Its reply (`bm_<id>_d<n>`) may post after it ended, once the executor's final message comes.
   const main = store.lastMainDispatch(turn.id)
   return main !== undefined && !store.message(`bm_${turn.id}_d${main.n}`) && Date.parse(store.now()) - Date.parse(turn.endedAt) < CHAT_REPLY_WAIT_MS
+}
+
+/** The prefix of a thread's message's chat row (`BotEngine.threadMessage`): `bm_wake_threadmsg_<thread>_<activation>`. */
+const THREAD_MESSAGE_ROW_PREFIX = `${WAKE_LINE_PREFIX}threadmsg_`
+
+/**
+ * The turn a thread's message's chat row started, from the row's id (the row itself carries no turn). An activation id
+ * is `act_<uuid>`, so it is what follows the last `_act_`. Undefined: not such a row.
+ */
+export function threadMessageTurnOfRow(rowId: string): string | undefined {
+  if (!rowId.startsWith(THREAD_MESSAGE_ROW_PREFIX)) return undefined
+  const cut = rowId.lastIndexOf('_act_')
+  return cut >= THREAD_MESSAGE_ROW_PREFIX.length ? rowId.slice(cut + 1) : undefined
 }

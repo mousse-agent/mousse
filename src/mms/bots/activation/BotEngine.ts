@@ -527,6 +527,12 @@ export interface BotEngineHost {
    * one reach, and a message sent to the bot's own computer. Absent, or undefined now: only this computer's bots.
    */
   otherComputersBots?(): OtherComputersBotsPort | undefined
+  /**
+   * A bot of another computer answered thread `threadId` here (`thread_reply`, after `receiveThreadReply` checked it):
+   * the thread gets it as a note that asks for attention, so an idle thread gets a turn for it. `id` keys it: the same
+   * answer again adds nothing. False when the thread is gone. Absent: such answers are refused.
+   */
+  threadReply?(input: { threadId: string; id: string; from: { name: string; computer?: string }; text: string }): boolean
   /** Another device's name, as Settings, Devices names it (an offer names the computer it is for). Absent: none known. */
   deviceName?(node: string): string | undefined
   /**
@@ -11862,7 +11868,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private outboxEntryOf(value: string): OutboxEntry | undefined {
     try {
       const read = JSON.parse(value) as Partial<OutboxEntry>
-      if (typeof read.id !== 'string' || (read.kind !== 'reply' && read.kind !== 'tag') || typeof read.text !== 'string' || typeof read.at !== 'string') return undefined
+      if (typeof read.id !== 'string' || (read.kind !== 'reply' && read.kind !== 'tag' && read.kind !== 'thread_reply') || typeof read.text !== 'string' || typeof read.at !== 'string') return undefined
       const state = read.state === 'delivered' || read.state === 'refused' || read.state === 'expired' ? read.state : 'waiting'
       return {
         id: read.id, kind: read.kind, toName: typeof read.toName === 'string' ? read.toName : '', text: read.text, at: read.at, state,
@@ -11870,6 +11876,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         ...(typeof read.node === 'string' ? { node: read.node } : {}),
         ...(typeof read.to === 'string' ? { to: read.to } : {}),
         ...(typeof read.replyTo === 'string' ? { replyTo: read.replyTo } : {}),
+        ...(typeof read.thread === 'string' ? { thread: read.thread } : {}),
         ...(typeof read.seq === 'number' ? { seq: read.seq } : {}),
         ...(read.waitsFor && typeof read.waitsFor.node === 'string' && typeof read.waitsFor.botId === 'string' && typeof read.waitsFor.name === 'string' ? { waitsFor: { node: read.waitsFor.node, botId: read.waitsFor.botId, name: read.waitsFor.name } } : {}),
         ...(typeof read.messageId === 'string' ? { messageId: read.messageId } : {}),
@@ -11901,7 +11908,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** Whether computer `node` may pull `entry`: a reply only the computer it waits for; a tag any that did not decline it. */
   private outboxFor_(entry: OutboxEntry, node: string): boolean {
-    return entry.kind === 'reply' ? entry.node === node : !entry.declined.includes(node)
+    return entry.kind === 'tag' ? !entry.declined.includes(node) : entry.node === node
+  }
+
+  /**
+   * Whether `entry` is offered now as bot `botId`'s switch stands (`channelOpen`, read once by the caller): a reply to a
+   * thread always, every other kind only while the switch is on.
+   */
+  private outboxOffered(entry: OutboxEntry, open: boolean): boolean {
+    return entry.kind === 'thread_reply' || open
   }
 
   /**
@@ -11976,11 +11991,125 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /** Keeps a thread reply right for bot `botId`, dropping its rights past the reply window. */
+  private threadReplyRight(botId: string, right: ThreadReplyRight): void {
+    this.store.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'thread-reply-right:*' AND COALESCE(json_extract(value, '$.at'), '') < ?", botId, new Date(this.now() - REPLY_WINDOW_MS).toISOString())
+    this.store.run('INSERT OR IGNORE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `${THREAD_REPLY_RIGHT_KEY}${right.messageId}`, JSON.stringify(right))
+  }
+
+  /** Bot `botId`'s rights to answer thread `threadId` of computer `node`, within the reply window, newest first. */
+  private threadReplyRights(botId: string, node: string, threadId: string): ThreadReplyRight[] {
+    const since = this.now() - REPLY_WINDOW_MS
+    const rows = this.store.all("SELECT value FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'thread-reply-right:*'", botId) as Array<{ value: unknown }>
+    return rows.flatMap((row): ThreadReplyRight[] => {
+      try {
+        const read = JSON.parse(String(row.value)) as Partial<ThreadReplyRight>
+        if (typeof read.messageId !== 'string' || read.node !== node || read.threadId !== threadId || typeof read.at !== 'string') return []
+        return Date.parse(read.at) >= since ? [{ messageId: read.messageId, node, threadId, title: typeof read.title === 'string' ? read.title : '', at: read.at }] : []
+      } catch {
+        return []
+      }
+    }).sort((a, b) => b.at.localeCompare(a.at))
+  }
+
+  /** How many answers to the thread's message `messageId` bot `botId` sent or keeps waiting (refused ones aside). */
+  private threadRepliesTo(botId: string, messageId: string): number {
+    return this.outboxEntries(botId).filter((entry) => entry.kind === 'thread_reply' && entry.replyTo === messageId && entry.state !== 'refused').length
+  }
+
+  /**
+   * Turn `from` of bot `botId` answers thread `threadId` (qualified: a thread of another computer) that this computer
+   * can't send to (it is paired one way: that computer uses this one, never the other way round; or that computer's
+   * person lets this computer's agents change only the threads they started there). Allowed only for a
+   * thread that messaged the bot (`threadMessage` from that computer's link) within `REPLY_WINDOW_MS`, at most
+   * `MAX_REPLIES_PER_MESSAGE` answers per message, text only, never from a webhook's chain. The answer waits in this
+   * bot's outbox; that computer pulls it over the link it already reads the bot through, checks it against its own
+   * record of the message, and gives it to the thread. Undefined: no such right (the caller says why it can't reach
+   * the thread). Throws, in words for the bot: too long, the same words within the hour, no answers left, or a full
+   * outbox. `requestKey`: a retry under it is the same answer (`replayed`).
+   */
+  replyToThreadElsewhere(botId: string, from: string, threadId: string, input: { message: string; requestKey: string; computer?: string }): { queued: true; replayed: boolean; left: number; until: string } | undefined {
+    const ref = parseQualifiedId(threadId)
+    if (!ref) return undefined
+    const row = this.store.activation(from)
+    if (!row || row.botId !== botId || this.webhookRooted(row)) return undefined
+    const id = uuidFrom(`thread-reply:${botId}:${input.requestKey}`)
+    const before = this.outboxEntry(botId, id)
+    const rights = this.threadReplyRights(botId, ref.node, ref.id)
+    const left = (right: ThreadReplyRight) => MAX_REPLIES_PER_MESSAGE - this.threadRepliesTo(botId, right.messageId)
+    if (before) {
+      // The same key with another thread or other words is another answer: refused, never told it went.
+      if (before.kind !== 'thread_reply' || before.node !== ref.node || before.thread !== ref.id || before.text !== input.message.trim())
+        throw new BotEngineError('client_request_id_conflict', 'That request id was already used for another answer. Nothing was sent: send it again as a new call.')
+      const right = rights.find((one) => one.messageId === before.replyTo)
+      return { queued: true, replayed: true, left: right ? Math.max(0, left(right)) : 0, until: right ? new Date(Date.parse(right.at) + REPLY_WINDOW_MS).toISOString() : before.at }
+    }
+    if (!rights.length) return undefined
+    // The newest message with answers left, else the newest, so the bot is told why nothing went.
+    const right = rights.find((one) => left(one) > 0) ?? rights[0]!
+    const where = input.computer ? ` on ${input.computer}` : ''
+    if (left(right) <= 0) throw new BotEngineError('invalid_params', `You already answered that thread's message ${MAX_REPLIES_PER_MESSAGE} times. Nothing was sent: the thread can write again, or tell your owner.`)
+    const message = input.message.trim()
+    if (outboxTextBytes(message) > MAX_OUTBOX_TEXT_BYTES) throw new BotEngineError('invalid_params', `An answer to a thread${where} that this computer can't reach is at most ${MAX_OUTBOX_TEXT_BYTES / 1024} KiB. Shorten it; nothing was sent.`)
+    this.expireOutbox(botId)
+    const entries = this.outboxEntries(botId)
+    const live = entries.filter((entry) => this.outboxLive(entry))
+    if (live.length >= MAX_OUTBOX_WAITING) throw new BotEngineError('queue_full', `${live.length} of your messages already wait for your owner's other computers to pick them up. Nothing was sent: tell your owner instead.`)
+    const repeatSince = this.now() - BOT_MESSAGE_REPEAT_WINDOW_MS
+    if (entries.some((entry) => entry.kind === 'thread_reply' && entry.state !== 'refused' && entry.node === ref.node && entry.thread === ref.id && entry.text === message && Date.parse(entry.at) >= repeatSince))
+      throw new BotEngineError('bot_message_loop', 'You already sent that thread this same answer within the hour. Nothing was sent: that would be a loop. Tell your owner where things stand instead.')
+    this.writeOutbox(botId, { id, kind: 'thread_reply', node: ref.node, thread: ref.id, replyTo: right.messageId, toName: right.title, text: message, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [] })
+    this.changed({ botId })
+    return { queued: true, replayed: false, left: left(right), until: new Date(Date.parse(right.at) + REPLY_WINDOW_MS).toISOString() }
+  }
+
+  /**
+   * Kept for a message thread `threadId` here sent bot `botId` of computer `node` (`threadMessageElsewhere`), so that
+   * bot's answers over this computer's link (`thread_reply`) are taken for that thread alone, within the reply window.
+   * Records past the window go as a new one is written. `sent`: writes it; otherwise reads it.
+   */
+  private threadSent(node: string, botId: string, messageId: string, sent?: ThreadSent): ThreadSent | undefined {
+    const owner = qualifyId(node, botId)
+    const key = `${THREAD_SENT_KEY}${messageId}`
+    if (sent) {
+      this.store.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'thread-sent:*' AND COALESCE(json_extract(value, '$.at'), '') < ?", owner, new Date(this.now() - REPLY_WINDOW_MS).toISOString())
+      this.store.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', owner, key, JSON.stringify(sent))
+      return sent
+    }
+    const value = this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', owner, key)?.value
+    try {
+      const read = typeof value === 'string' ? JSON.parse(value) as Partial<ThreadSent> : undefined
+      return read && typeof read.threadId === 'string' && typeof read.at === 'string'
+        ? { messageId, threadId: read.threadId, at: read.at, replies: Array.isArray(read.replies) ? read.replies.filter((id): id is string => typeof id === 'string') : [], ...(read.accepted === true ? { accepted: true as const } : {}) }
+        : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * A `thread_reply` pulled from bot `from` of computer `node`: delivered to the thread here only when that thread sent
+   * that bot the message it answers (`threadSent`), within the reply window, at most `MAX_REPLIES_PER_MESSAGE` per
+   * message. The same answer again is delivered once.
+   */
+  private receiveThreadReply(node: string, from: { botId: string; name: string }, item: BotOutboxItem): { state: BotOutboxOutcome } {
+    const sent = item.replyTo ? this.threadSent(node, from.botId, item.replyTo) : undefined
+    if (!sent || !item.thread || sent.threadId !== item.thread || !this.host.threadReply) return { state: 'refused' }
+    if (sent.replies.includes(item.id)) return { state: 'delivered' }
+    if (Date.parse(sent.at) + REPLY_WINDOW_MS <= this.now() || sent.replies.length >= MAX_REPLIES_PER_MESSAGE) return { state: 'refused' }
+    const computer = this.computerNameOf(node)
+    const delivered = this.host.threadReply({ threadId: sent.threadId, id: item.id, from: { name: from.name, ...(computer ? { computer } : {}) }, text: item.text })
+    if (!delivered) return { state: 'refused' }
+    // Counted once delivered: the thread's note is keyed by the answer's id, so a pull again never shows it twice.
+    this.threadSent(node, from.botId, item.replyTo!, { ...sent, replies: [...sent.replies, item.id] })
+    return { state: 'delivered' }
+  }
+
   /** How many messages bot `botId` keeps waiting for computer `node` (its bots feed tells that computer). */
   outboxWaiting(botId: string, node: string): number {
     try {
-      if (!this.channelOpen(botId)) return 0
-      return this.outboxEntries(botId).filter((entry) => this.outboxLive(entry) && this.outboxFor_(entry, node)).length
+      const open = this.channelOpen(botId)
+      return this.outboxEntries(botId).filter((entry) => this.outboxOffered(entry, open) && this.outboxLive(entry) && this.outboxFor_(entry, node)).length
     } catch {
       return 0
     }
@@ -11988,19 +12117,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * `bots.botMessage.outbox`: the messages bot `botId` keeps waiting for computer `node` (as the link authenticated it),
-   * oldest first, as many as fit one answer (`more`: pull again). None while the bot's switch is off.
+   * oldest first, as many as fit one answer (`more`: pull again). While the bot's switch is off, only its replies to
+   * threads (`thread_reply`).
    */
   outboxFor(botId: string, node: string): { items: BotOutboxItem[]; more?: true } {
     const registry = this.store.registry(botId)
     if (!registry || registry.deletedAt) throw new BotEngineError('bot_not_found', 'That bot is gone.')
-    if (!this.channelOpen(botId)) return { items: [] }
+    const open = this.channelOpen(botId)
     this.expireOutbox(botId)
     const name = this.botName(botId) ?? 'Your bot'
-    const waiting = this.outboxEntries(botId).filter((entry) => this.outboxLive(entry) && this.outboxFor_(entry, node))
+    const waiting = this.outboxEntries(botId).filter((entry) => this.outboxOffered(entry, open) && this.outboxLive(entry) && this.outboxFor_(entry, node))
     const items: BotOutboxItem[] = []
     let bytes = 0
     for (const entry of waiting) {
-      const item: BotOutboxItem = { id: entry.id, kind: entry.kind, from: { botId, name }, text: entry.text, at: entry.at, ...(entry.kind === 'reply' ? { replyTo: entry.replyTo!, to: entry.to! } : entry.toName ? { toName: entry.toName } : {}) }
+      const item: BotOutboxItem = {
+        id: entry.id, kind: entry.kind, from: { botId, name }, text: entry.text, at: entry.at,
+        ...(entry.kind === 'reply' ? { replyTo: entry.replyTo!, to: entry.to! } : entry.kind === 'thread_reply' ? { replyTo: entry.replyTo!, thread: entry.thread! } : entry.toName ? { toName: entry.toName } : {})
+      }
       const size = Buffer.byteLength(JSON.stringify(item), 'utf8')
       if (items.length && bytes + size > 48 * 1024) return { items, more: true }
       items.push(item)
@@ -12065,6 +12198,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async receiveOutboxItem(input: { node: string; from: { botId: string; name: string }; item: BotOutboxItem }): Promise<{ state: BotOutboxOutcome; name?: string }> {
     const { node, item } = input
+    if (item.kind === 'thread_reply') return this.receiveThreadReply(node, input.from, item)
     const senderId = qualifyId(node, input.from.botId)
     const computer = this.computerNameOf(node)
     const fromName = input.from.name
@@ -12619,13 +12753,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const device = input.device ?? fromDevice
       const job = device ? undefined : this.store.latestJobOn(botId, threadId)
       const fromThread = { threadId, title: jobLine(input.title, 200) }
-      const messageInput = threadMessageInput({ threadId, title: input.title, message: input.message, ...(input.tagged ? { tagged: true as const } : {}) })
+      const elsewhere = input.device?.node !== undefined && parseQualifiedId(threadId)?.node === input.device.node
+      const messageInput = threadMessageInput({ threadId, title: input.title, message: input.message, ...(input.tagged ? { tagged: true as const } : {}), ...(elsewhere ? { elsewhere: true as const } : {}) })
       const error = this.queueChatInTx(botId, key, messageInput, activationId, device ?? (job ? this.jobDevice(job) : undefined), {
         fromThread, threadMessageNodes: [...threadMessageNodes].sort()
       })
       // Kept under the same id prefix for the flood guard. Its own work's message is a notice, out of the owner's sight
       // (`outOfSightRow`); a tagged thread's shows.
       if (!error) this.chat.post({ id: `${rowPrefix}${activationId}`, botId, author: 'bot', kind: input.tagged ? 'text' : 'notice', text: input.message.trim(), external: true, quiet: true, lane: 'chat' })
+      // A thread of another computer, which that computer's link sent (`device.node`): the bot may answer it over that
+      // link even when this computer can't reach that computer's threads (`replyToThreadElsewhere`).
+      const there = elsewhere ? parseQualifiedId(threadId) : undefined
+      if (!error && there) this.threadReplyRight(botId, { messageId: input.requestKey, node: there.node, threadId: there.id, title: jobLine(input.title, 200), at: new Date(this.now()).toISOString() })
       return error
     })
     if (refused) throw new BotEngineError(refused.code, `${name} can't take messages now: ${refused.message} Nothing was sent: carry on, or ask the user with question_ask.`)
@@ -12666,7 +12805,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const port = this.host.otherComputersBots?.()
     const bot = port?.list().bots.find((row) => row.node === node && row.botId === botId)
     if (!port?.threadMessage || !bot) throw new OtherComputerBotRefusal('bot_not_shared', "That bot isn't shared with this computer, or its computer can't be reached from here. Nothing was sent.")
-    const sent = await port.threadMessage(node, botId, { threadId, title: input.title, message: input.message, messageId: requestedMessageId(`thread:${threadId}`, input.requestKey), ...(input.from?.length ? { from: input.from } : {}) })
+    const messageId = requestedMessageId(`thread:${threadId}`, input.requestKey)
+    // Kept before it goes, so an answer that comes back over this computer's link finds it (`receiveThreadReply`); a
+    // message that did not go gets no answer there to take.
+    // A retry of one that computer never took starts its window again, so a first send that did not go keeps no old
+    // deadline; one it took keeps its window and its count.
+    const before = this.threadSent(node, botId, messageId)
+    if (!before?.accepted) this.threadSent(node, botId, messageId, { messageId, threadId, at: new Date(this.now()).toISOString(), replies: before?.replies ?? [] })
+    const sent = await port.threadMessage(node, botId, { threadId, title: input.title, message: input.message, messageId, ...(input.from?.length ? { from: input.from } : {}) })
+    const kept = this.threadSent(node, botId, messageId)
+    if (kept && !kept.accepted) this.threadSent(node, botId, messageId, { ...kept, accepted: true })
     return { bot: botAddressName({ name: bot.name, computer: bot.computer }), replayed: sent.replayed === true }
   }
 
@@ -13301,7 +13449,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return job ? { jobId: job.id } : undefined
       },
       message: (botId, threadId, input) => this.threadMessage(botId, threadId, input),
-      messageElsewhere: (node, botId, threadId, input) => this.threadMessageElsewhere(node, botId, threadId, input)
+      messageElsewhere: (node, botId, threadId, input) => this.threadMessageElsewhere(node, botId, threadId, input),
+      replyElsewhere: (botId, from, threadId, input) => this.replyToThreadElsewhere(botId, from, threadId, input)
     },
     wakes: {
       add: (botId, from, input) => this.addWake(botId, from, input),
@@ -15808,7 +15957,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // Cancelled or forgotten since the pass read it: nothing happens.
       if (this.store.reminder(wake.id)?.status !== 'waiting') return undefined
       // A wake or watcher set in a turn held to another device starts a turn held to it too.
-      if (!paused) refused = this.queueChatInTx(wake.botId, `wake:${wake.id}`, input, activationId, wake.device)
+      // A watcher's wake keeps the webhook ancestry of the turn that started its command (`webhookRooted`).
+      const starter = wake.event?.kind === 'watcher' && wake.event.startedBy ? this.store.activation(wake.event.startedBy) : undefined
+      const webhookRooted = starter !== undefined && starter.botId === wake.botId && this.webhookRooted(starter)
+      if (!paused) refused = this.queueChatInTx(wake.botId, `wake:${wake.id}`, input, activationId, wake.device, webhookRooted ? { webhookRooted: true } : undefined)
       // Nothing shows in the chat: the wake-up is the bot's to act on, and only what it says reaches the owner.
       if (!paused && !refused) {
         this.store.settleReminder(wake.id, 'delivered', { activationId })
@@ -16890,14 +17042,19 @@ const RELAY_SENT_KEPT_MS = 30 * 24 * HOUR_MS
 interface RelaySent { node: string; to: string; turn?: string; chain: number; state: 'sending' | 'accepted' | 'failed'; at: string; reply?: { replies: string[] } }
 /** A message from a bot of another computer that this bot may answer through this computer's outbox (`botOutbox.ts`). */
 interface ReplyRight { messageId: string; node: string; botId: string; name: string; at: string }
+/** A message from a thread of another computer (`threadId` there) that this bot may answer through this computer's outbox. */
+interface ThreadReplyRight { messageId: string; node: string; threadId: string; title: string; at: string }
+/** A message a thread here sent a bot of another computer (`threadMessageElsewhere`): the answers it may take back (`thread_reply`). */
+interface ThreadSent { messageId: string; threadId: string; at: string; replies: string[]; accepted?: true }
 /** A message this bot keeps waiting for another computer to pull (`botOutbox.ts`), in `bot_memory_state`. */
 interface OutboxEntry {
   id: string
-  kind: 'reply' | 'tag'
-  /** `reply`: the computer it waits for, the bot there, and the message it answers. */
+  kind: 'reply' | 'tag' | 'thread_reply'
+  /** `reply`: the computer it waits for, the bot there, and the message it answers. `thread_reply`: the computer, the thread there (`thread`) and the message it answers. */
   node?: string
   to?: string
   replyTo?: string
+  thread?: string
   /** Who it is for, as the sending bot named it (a tag the owner wrote: empty). */
   toName: string
   text: string
@@ -16925,6 +17082,8 @@ function reachKnownOf(value: unknown): ReachKnown | undefined {
 }
 const OUTBOX_KEY = 'bot-outbox:'
 const REPLY_RIGHT_KEY = 'reply-right:'
+const THREAD_REPLY_RIGHT_KEY = 'thread-reply-right:'
+const THREAD_SENT_KEY = 'thread-sent:'
 const REACH_KNOWN_KEY = 'reach-known:'
 const REACH_REFUSED_KEY = 'reach-refused:'
 function reachKnownAt(value: unknown): string | undefined {

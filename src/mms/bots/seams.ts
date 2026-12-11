@@ -290,6 +290,13 @@ export interface BotToolHost {
      * computers whose person wrote that turn; that computer checks each as it checks this one. Absent: none here.
      */
     messageElsewhere?(node: string, botId: string, threadId: string, input: { message: string; title: string; requestKey: string; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }>
+    /**
+     * Turn `from` of bot `botId` answers thread `threadId` of another computer that this computer can't reach (paired
+     * one way), over the link that thread's message came in on (`BotEngine.replyToThreadElsewhere`): only a thread that
+     * messaged the bot within 24 hours, a few answers per message, text only. Undefined: no such right. Throws, in words
+     * for the bot, when it can't be kept.
+     */
+    replyElsewhere?(botId: string, from: string, threadId: string, input: { message: string; requestKey: string; computer?: string }): { queued: true; replayed: boolean; left: number; until: string } | undefined
   }
   /**
    * Background commands (`watch_start`, `watch_list`, `watch_stop`): a command that runs beside the bot and wakes it in its

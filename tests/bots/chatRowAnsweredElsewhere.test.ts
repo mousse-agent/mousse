@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CHAT_REPLY_WAIT_MS, chatRowAnsweredElsewhere } from '../../src/mms/bots/activation/unattended'
+import { CHAT_REPLY_WAIT_MS, chatRowAnsweredElsewhere, threadMessageTurnOfRow } from '../../src/mms/bots/activation/unattended'
 import { botMessageKey, botMessageKeyOfRow, botMessageRowId } from '../../src/shared/bots/personal/botMessages'
 import type { BotActivationRow, BotDispatchRow, BotMessageRow } from '../../src/mms/bots/store/BotStore'
 
@@ -55,5 +55,14 @@ describe('chatRowAnsweredElsewhere', () => {
   it("reads a bot message's turn key back from its chat row's id", () => {
     expect(botMessageKeyOfRow(botMessageRowId('nod_32q:bot-a813', 'aee4b01e-4dfa-426c-9317-e5915c94122f'))).toBe(botMessageKey('nod_32q:bot-a813', 'aee4b01e-4dfa-426c-9317-e5915c94122f'))
     expect(botMessageKeyOfRow('bm_act_1_d1')).toBeUndefined()
+  })
+})
+
+describe('threadMessageTurnOfRow', () => {
+  it("reads a thread's message's turn back from its chat row's id, whatever the thread id holds", () => {
+    expect(threadMessageTurnOfRow('bm_wake_threadmsg_nod_3fwee5dnyz7w136kvbf3ra43aj:35ba8355-552e-4efd-b3ae-a03012c40fb4_act_3bc0741d-0b2b-420e-8ec6-66d044845872')).toBe('act_3bc0741d-0b2b-420e-8ec6-66d044845872')
+    expect(threadMessageTurnOfRow('bm_wake_threadmsg_thread_act_1_act_2')).toBe('act_2')
+    expect(threadMessageTurnOfRow('bm_wake_rem_1')).toBeUndefined()
+    expect(threadMessageTurnOfRow('bm_act_1_d1')).toBeUndefined()
   })
 })

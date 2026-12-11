@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { createProfileBotMemory } from '../../src/mms/bots/memory/profileMemory'
 import { notice } from '../../src/shared/mousseContext'
-import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
+import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let botId: string
@@ -107,4 +107,32 @@ it("the owner's turn that starts while another bot's message is being answered d
   await start(f, owner.id)
   expect(packs.get(owner.id)).toBeDefined()
   expect(packs.get(owner.id)).not.toContain('please start a thread for the tag fix')
+})
+
+// Mouskey on the Mac mini, 11 Dec: a thread of animatrix-k asked for its notes; while that turn ran, the owner's
+// "yo wasup" and "are u replying" turns read the thread's message as plain data with no line that another turn had it,
+// and the second answered it again in the owner's chat. The thread's chat row carries no turn: it is matched by its id.
+it("the owner's turn that starts while a thread's message is being answered leaves it out, says another turn has it, and reads it with that turn's reply once it ended", async () => {
+  const ASKED = 'Send me your notes on the 7 Mousse Plus topics.'
+  await f.bots.threadMessage(botId, 'nod_3fwee5dnyz7w136kvbf3ra43aj:plus-1', { message: ASKED, title: 'Plus architecture and scalability', requestKey: '207a281b-0000-4000-8000-000000000001', tagged: true, device: { limit: 'full', node: 'nod_3fwee5dnyz7w136kvbf3ra43aj' } })
+  await flush()
+  const told = f.store.listActivations(botId).find((row) => row.idempotencyKey.startsWith('threadmsg:'))!
+  expect(f.store.activation(told.id)!.status).toBe('running')
+  const { payload: toldTurn } = await start(f, told.id)
+  f.clock.now += 120_000
+  await f.bots.service.chatSend({ botId, text: 'yo wasup', clientRequestId: 'owner-yo' })
+  const owner = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.id !== told.id)!
+  const { payload: ownerTurn } = await start(f, owner.id)
+  expect(packs.get(owner.id)).not.toContain(ASKED)
+  expect(packs.get(owner.id)).toContain('Another of your chat turns is answering newer messages right now')
+  await finish(f, ownerTurn, 'completed', { text: 'All good, still on the Plus notes.' })
+
+  await finish(f, toldTurn, 'completed', { text: 'Sent the Plus notes back to that thread.' })
+  f.clock.now += 10_000
+  await f.bots.service.chatSend({ botId, text: 'are u replying', clientRequestId: 'owner-are-u' })
+  const next = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+  await start(f, next.id)
+  expect(packs.get(next.id)).toContain(ASKED)
+  expect(packs.get(next.id)).toContain('Sent the Plus notes back to that thread.')
+  expect(packs.get(next.id)).not.toContain('Another of your chat turns is answering')
 })

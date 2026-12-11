@@ -15,19 +15,23 @@ const isRecord = (value: unknown): value is Record<string, unknown> => !!value &
 
 /** One pulled message, checked for shape before anything here reads it. */
 function itemOf(value: unknown): BotOutboxItem | undefined {
-  if (!isRecord(value) || typeof value.id !== 'string' || (value.kind !== 'reply' && value.kind !== 'tag') || typeof value.text !== 'string' || typeof value.at !== 'string') return undefined
+  if (!isRecord(value) || typeof value.id !== 'string' || (value.kind !== 'reply' && value.kind !== 'tag' && value.kind !== 'thread_reply') || typeof value.text !== 'string' || typeof value.at !== 'string') return undefined
   const from = value.from
   if (!isRecord(from) || typeof from.botId !== 'string' || typeof from.name !== 'string') return undefined
   if (value.kind === 'reply' && (typeof value.replyTo !== 'string' || typeof value.to !== 'string')) return undefined
+  if (value.kind === 'thread_reply' && (typeof value.replyTo !== 'string' || typeof value.thread !== 'string')) return undefined
+  const base = { id: value.id, from: { botId: from.botId, name: from.name.slice(0, 120) }, text: value.text, at: value.at }
+  if (value.kind === 'thread_reply') return { ...base, kind: 'thread_reply', replyTo: value.replyTo as string, thread: value.thread as string }
   return {
-    id: value.id, kind: value.kind, from: { botId: from.botId, name: from.name.slice(0, 120) }, text: value.text, at: value.at,
+    ...base, kind: value.kind,
     ...(value.kind === 'reply' ? { replyTo: value.replyTo as string, to: value.to as string } : typeof value.toName === 'string' && value.toName.trim() ? { toName: value.toName.slice(0, 120) } : {})
   }
 }
 
 /**
  * Pulls the messages bots of the owner's other computers keep waiting for this one (`botOutbox.ts`): replies to bots
- * here that are not shared with that computer, and the owner's tags of bots by name. Each computer's bots feed says how
+ * here that are not shared with that computer, the owner's tags of bots by name, and answers to threads here that
+ * messaged a bot there which can't reach this computer's threads. Each computer's bots feed says how
  * many wait for this one per bot (`BotFeedRow.outbox`); whenever a feed changes, and every few minutes while some
  * still wait, those bots are pulled (`bots.botMessage.outbox`) over the link this computer already reads them through,
  * each message is handed to the bots here (`receive`, which checks it against this computer's own records), and what

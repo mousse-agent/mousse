@@ -197,7 +197,7 @@ export interface BotContextPackOptions {
 }
 
 /** The line a chat pack carries when it leaves out rows another chat turn still answers (`answeredElsewhere`). */
-export const IN_FLIGHT_ROWS_LINE = 'Another of your chat turns is answering newer messages right now (your owner\'s, or a notice). They are left out here and reach you once it ends. Do not answer them or act on them in this turn.'
+export const IN_FLIGHT_ROWS_LINE = 'Another of your chat turns is answering newer messages right now (your owner\'s, or a notice such as a thread\'s message). They are left out here and reach you once it ends. Do not answer them or act on them in this turn; if your owner asks about them, say you are already on it.'
 
 /** Most reactions one chat pack lists: the oldest not yet told, so the rest are the next turn's. */
 export const BOT_PACK_REACTIONS = 10

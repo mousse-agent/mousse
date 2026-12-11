@@ -1901,6 +1901,39 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * `thread_send` to a thread this thread launched on another computer: a message marked as this agent's, keyed by the
    * request id (a retry reaches the first send there, never a second run). Unconfirmed is `uncertain`, never sent or failed.
    */
+  /**
+   * A personal bot's answer to thread `threadId` of a computer this one can't reach or change threads on, kept on this
+   * computer for that computer to pull over the link the thread's message came in on (`BotEngine.replyToThreadElsewhere`).
+   * Undefined when the bot has no such right: the caller's refusal stands. Text only: notify, ask and queue don't apply.
+   */
+  const replyBack = (threadId: string, args: Record<string, unknown>, ctx: ToolCallContext, computer: string | undefined): ToolOutcome | undefined => {
+    const deps = bots?.()
+    const activation = deps?.host.activationOf(ctx.caller.threadId)
+    if (!deps?.host.jobs?.replyElsewhere || !activation || typeof args.content !== 'string') return undefined
+    let kept: ReturnType<NonNullable<NonNullable<BotAppToolDeps['host']['jobs']>['replyElsewhere']>>
+    try {
+      kept = deps.host.jobs.replyElsewhere(activation.botId, activation.activationId, threadId, {
+        message: args.content, requestKey: `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`, ...(computer ? { computer } : {})
+      })
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      throw new McpToolError('mousse_conflict', error instanceof Error ? error.message : String(error), { conflict: typeof code === 'string' ? code : 'not_sent' })
+    }
+    if (!kept) return undefined
+    const bot = botThreadCall(bots, ctx)
+    if (bot && !kept.replayed) botChip(bot, 'thread_send', threadId, undefined, args.content)
+    const where = computer ?? 'That computer'
+    return json({
+      threadId, ...(computer ? { computer } : {}), status: 'queued', delivery: 'queued' satisfies SendDelivery, replayed: kept.replayed, answersLeft: kept.left, until: kept.until,
+      note: `This computer can't send to that thread directly, so your answer waits here and goes back over the link that thread's message came in on: ${where} picks it up within a few minutes while it is online, and the thread reads it as your answer. Nothing more to do; don't ask your owner to change Devices settings for it.${notifyArg(args) ? ' notify was skipped: an answer sent this way is not followed.' : ''}`
+    })
+  }
+  /**
+   * The refusals of a bot's message to a thread of another computer after which it answers over that thread's link
+   * (`replyBack`): this computer never calls that one (paired one way), or that computer's person lets this computer's
+   * agents change only the threads they started there. Each sent nothing.
+   */
+  const REPLY_BACK_CODES: ReadonlySet<string> = new Set(['computer_not_used', 'outside_agent_reach'])
   const sendOnComputer = (threadId: string, args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> => onComputer(async () => {
     if (typeof args.content !== 'string' || !args.content.trim()) throw new Error('thread_send requires content')
     const notify = notifyArg(args)
@@ -1908,7 +1941,16 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (notify && !ctx.turn.bot && !host.watchSettle) return notAvailable('thread_send with notify')
     if (args.content.length > ROUTED_AGENT_BODY_MAX)
       throw new Error(`A message to another computer is at most ${ROUTED_AGENT_BODY_MAX.toLocaleString('en-US')} characters; this one has ${args.content.length.toLocaleString('en-US')}. Nothing was sent.`)
-    const target = remoteTarget(threadId, ctx, 'thread_send')
+    let target: RemoteTarget
+    try {
+      target = remoteTarget(threadId, ctx, 'thread_send')
+    } catch (error) {
+      // A bot answering a thread of a computer paired one way (it uses this one, never the other way round): over the
+      // link that thread's message came in on, when it messaged the bot (`replyElsewhere`).
+      const back = ctx.turn.bot && error instanceof RemoteThreadRefusal && REPLY_BACK_CODES.has(error.code) ? replyBack(threadId, args, ctx, error.computer) : undefined
+      if (back) return back
+      throw error
+    }
     const actor = actorOf(ctx)
     const saved = reserveOwnerAsk(ctx, args, 'send', threadId, { content: args.content })
     const requestKey = saved?.launch.key ?? `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
@@ -1931,6 +1973,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     try {
       sent = await host.remoteThreads!.send(target, saved?.launch.payload ?? { content: args.content }, { clientRequestId: requestKey, actor, ...(notify && !ctx.turn.bot ? { notify: true } : {}) })
     } catch (error) {
+      // That computer took nothing from this one's agents for this thread (its person lets them change only the threads
+      // they started there): a bot answers a thread there that messaged it over that thread's link instead.
+      const back = ctx.turn.bot && !saved && error instanceof RemoteThreadRefusal && REPLY_BACK_CODES.has(error.code) ? replyBack(threadId, args, ctx, error.computer) : undefined
+      if (back) return back
       // Not known to have had no effect there: the ask's attempt stays to be checked, never started again in its place.
       if (saved) saved.policy.settle(saved.botId, saved.activationId, saved.launch, { uncertain: true })
       throw sendConflict(error) ?? error

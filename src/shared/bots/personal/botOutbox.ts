@@ -9,15 +9,20 @@ import { notice, quoted } from '../../mousseContext'
  * it (`bots.botMessage.outboxOutcome`). So a bot's Devices list stays the only way in: the computer that owns the
  * receiving bot fetches, and the sender's computer learns nothing of it but its name when a tag reaches it.
  *
- * Two kinds, text only (no files, tool calls, threads or memory):
+ * Three kinds, text only (no files, tool calls, threads or memory):
  * - `reply`: an answer to a message the other bot sent first (`replyChannel`), up to `MAX_REPLIES_PER_MESSAGE` per
  *   message within `REPLY_WINDOW_MS` of it.
  * - `tag`: the owner wrote `@Name` in this bot's chat for a bot this computer can't list. The owner's message waits; a
  *   computer with a bot of that name takes it. In the turn that message started, this bot may message that name too.
  *   A bot alone never starts one.
+ * - `thread_reply`: an answer to a message a thread of the other computer sent this bot (`bots.threadMessage.send`),
+ *   when this computer can't reach that computer's threads (it is paired one way: that computer uses this one, never
+ *   the other way round). The same limits as `reply`: up to `MAX_REPLIES_PER_MESSAGE` per message within
+ *   `REPLY_WINDOW_MS` of it, and only to the thread that sent it, which that computer checks against its own record.
  *
- * Each bot's "Messages from other computers' bots" switch (`offers.json`, About → Devices) turns all of it off for that
- * bot, on either side. Browser-safe.
+ * Each bot's "Messages from other computers' bots" switch (`offers.json`, About → Devices) turns `reply` and `tag` off
+ * for that bot, on either side. It does not hold `thread_reply`: that answers the owner's own thread, which chose to
+ * message the bot. Browser-safe.
  */
 
 /** The read another computer pulls a bot's waiting messages with: those for it alone. */
@@ -41,7 +46,7 @@ export const MAX_OUTBOX_WAITING = 50
 /** One waiting message as the computer that pulls it reads it. */
 export interface BotOutboxItem {
   id: string
-  kind: 'reply' | 'tag'
+  kind: 'reply' | 'tag' | 'thread_reply'
   /** The sending bot on its own computer. */
   from: { botId: string; name: string }
   text: string
@@ -50,6 +55,8 @@ export interface BotOutboxItem {
   /** `reply`: the message it answers, and the bot there that sent that message (its id on the pulling computer). */
   replyTo?: string
   to?: string
+  /** `thread_reply`: the thread that sent the message it answers (`replyTo`), by its id on the pulling computer. */
+  thread?: string
   /**
    * `tag` the sending bot wrote (in the turn its owner's tag started): the name it addressed. Absent for the owner's own
    * tagged message, whose `@Name` the pulling computer reads in the text.

@@ -144,6 +144,21 @@ describe('a watcher ends and wakes the bot once', () => {
     expect(f.bots.ownerTurn(wakeTurn(watcherId)!.id)).toEqual({ limit: 'ask' })
   })
 
+  // A webhook request's chain stays one through a command it started: the wake its end starts is webhook-rooted too,
+  // so it does no more than the turn that started it could (work, saved asks, answers to threads of other computers).
+  it("one started in a turn of a webhook request's chain wakes a turn of that chain", async () => {
+    const pidFile = join(dir, `hook-${Math.random().toString(16).slice(2)}.pid`)
+    const turn = await chat('Watch the build', 'hook-watch')
+    f.store.run("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.webhookRooted', json('true')) WHERE id = ?", turn.activation.id)
+    const { watcherId } = f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: OPEN_SANDBOX, command: command('exit', pidFile), brief: 'Tell them how the build went.', title: 'Nightly build' })
+    await finish(f, turn.payload, 'completed', { text: "I'll tell you when the build is done." })
+    await until(() => f.store.reminder(watcherId)?.fired !== null)
+    await f.bots.deliverDueReminders()
+    const wake = wakeTurn(watcherId)!
+    expect(wake.trigger).toMatchObject({ kind: 'manual', webhookRooted: true })
+    expect(f.bots.webhookRooted(wake)).toBe(true)
+  })
+
   it('when its command exits: its wake reads the output as data', async () => {
     const { watcherId, turn } = await watch('exit')
     const reply = chatOf(f, botId).filter((message) => message.activationId === turn.activation.id && message.author === 'bot').at(-1)!
