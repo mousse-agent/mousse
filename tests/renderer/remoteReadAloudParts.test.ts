@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PhoneSpeechAudioPart, SpeechRemoteProgressEvent } from '../../src/shared/speechRelay'
 import { PauseGate, type SpeakOptions } from '../../src/renderer/readAloud/playback'
-import { speakOnRemoteComputer } from '../../src/renderer/speech/remoteSpeechClient'
+import { speakOnRemoteComputer, splitRemoteSpeechParts } from '../../src/renderer/speech/remoteSpeechClient'
 import { bytesToBase64 } from '../../src/renderer/speechRelay/audioEncoding'
 
 const NODE = 'node_pc'
@@ -100,13 +100,104 @@ describe('read aloud on another computer', () => {
     expect(played).toEqual(clips)
   })
 
-  it('fails with a message, rather than ending quietly, when a part of a clip never arrives', async () => {
+  it('tries a part again when a piece of it is lost, and plays each clip once', async () => {
     const clips = [60_000, 60_000, 290_000]
     const parts = partsFor(clips, 30 * 1024)
-    // One part of the long last clip is lost on the way.
-    serve(parts.filter((part) => !(part.clip === 2 && part.part === 8)), clips.length)
-    await expect(speakOnRemoteComputer(NODE, 'One. Two. Three.', options())).rejects.toThrow('Part of the audio did not arrive')
-    expect(played).toEqual([60_000, 60_000])
+    let tries = 0
+    request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'speech.remote.call') return { ok: true }
+      tries += 1
+      // The first try loses one piece of the long last clip on the way.
+      const sent = tries === 1 ? parts.filter((part) => !(part.clip === 2 && part.part === 8)) : parts
+      for (const data of sent) progress?.({ requestId: String(params.requestId), node: NODE, data })
+      return { ok: true, clips: clips.length }
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await expect(speakOnRemoteComputer(NODE, 'One. Two. Three.', options(), [0, 0])).resolves.toBeUndefined()
+    expect(tries).toBe(2)
+    expect(played).toEqual(clips)
+    expect(warn).toHaveBeenCalled()
+  })
+
+  it('skips a part that keeps failing and reads the rest, in order', async () => {
+    const text = ['First paragraph.', 'Second paragraph.', 'Third paragraph.'].map((p) => p.padEnd(900, ' x')).join('\n\n')
+    const calls: string[] = []
+    request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'speech.remote.call') return { ok: true }
+      const said = String((params.params as { text: string }).text)
+      calls.push(said.slice(0, 5))
+      if (said.startsWith('Second')) throw new Error('Speech computer is offline.')
+      const bytes = said.startsWith('First') ? 1_000 : 3_000
+      for (const data of partsFor([bytes], 30 * 1024)) progress?.({ requestId: String(params.requestId), node: NODE, data })
+      return { ok: true, clips: 1 }
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await expect(speakOnRemoteComputer(NODE, text, options(), [0, 0])).resolves.toBeUndefined()
+    expect(played).toEqual([1_000, 3_000])
+    // One try for the first and third parts, three for the second.
+    expect(calls).toEqual(['First', 'Secon', 'Secon', 'Secon', 'Third'])
+  })
+
+  it('fetches the next part while the current one plays', async () => {
+    const text = ['First paragraph.', 'Second paragraph.'].map((p) => p.padEnd(900, ' x')).join('\n\n')
+    const events: string[] = []
+    request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'speech.remote.call') return { ok: true }
+      const said = String((params.params as { text: string }).text)
+      events.push(`fetch ${said.slice(0, 5)}`)
+      for (const data of partsFor([said.startsWith('First') ? 1_000 : 2_000], 30 * 1024)) progress?.({ requestId: String(params.requestId), node: NODE, data })
+      return { ok: true, clips: 1 }
+    })
+    type FakeAudio = { bytes: number; onended: (() => void) | null }
+    const audio = (globalThis as unknown as { Audio: { prototype: { play: () => Promise<void> } } }).Audio.prototype
+    vi.spyOn(audio, 'play').mockImplementation(function (this: FakeAudio) {
+      played.push(this.bytes)
+      // Each clip plays for a while, long enough for a fetch to start before it ends.
+      setTimeout(() => {
+        events.push(`end ${this.bytes}`)
+        this.onended?.()
+      }, 20)
+      return Promise.resolve()
+    })
+    await speakOnRemoteComputer(NODE, text, options())
+    expect(events.indexOf('fetch Secon')).toBeGreaterThan(-1)
+    expect(events.indexOf('fetch Secon')).toBeLessThan(events.indexOf('end 1000'))
+    expect(played).toEqual([1_000, 2_000])
+  })
+
+  it('does not start, after a few tries, when the first part cannot be read', async () => {
+    let tries = 0
+    request.mockImplementation(async () => {
+      tries += 1
+      throw new Error('Speech computer is offline.')
+    })
+    const opts = options()
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await expect(speakOnRemoteComputer(NODE, 'One. Two.', opts, [0, 0, 0])).rejects.toThrow('offline')
+    expect(tries).toBe(4)
+    expect(played).toEqual([])
+    expect(opts.onPlaying).not.toHaveBeenCalled()
+  })
+
+  it('does not try again when the other computer has no voice chosen', async () => {
+    let tries = 0
+    request.mockImplementation(async () => {
+      tries += 1
+      return { ok: false, code: 'no_model', error: 'Choose a voice first.' }
+    })
+    await expect(speakOnRemoteComputer(NODE, 'One.', options(), [0, 0, 0])).rejects.toThrow('Choose a voice first.')
+    expect(tries).toBe(1)
+  })
+
+  it('cuts a reply into paragraph parts and keeps a code block whole', () => {
+    const short = 'word '.repeat(100).trim()
+    const long = 'word '.repeat(240).trim()
+    // Larger than one part, with a blank line inside: still read as one part.
+    const code = `\`\`\`\n${'c '.repeat(400)}\n\n${'d '.repeat(400)}\n\`\`\``
+    const markdown = [short, short, long, code, long].join('\n\n')
+    const parts = splitRemoteSpeechParts(markdown, 1500)
+    expect(parts).toEqual([`${short}\n\n${short}`, long, code, long])
+    expect(parts.join('\n\n')).toBe(markdown)
   })
 
   it('ends without an error when stopped', async () => {
