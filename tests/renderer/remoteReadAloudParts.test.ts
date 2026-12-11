@@ -113,7 +113,7 @@ describe('read aloud on another computer', () => {
       return { ok: true, clips: clips.length }
     })
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    await expect(speakOnRemoteComputer(NODE, 'One. Two. Three.', options(), [0, 0])).resolves.toBeUndefined()
+    await expect(speakOnRemoteComputer(NODE, 'One. Two. Three.', options(), { retryDelays: [0, 0] })).resolves.toBeUndefined()
     expect(tries).toBe(2)
     expect(played).toEqual(clips)
     expect(warn).toHaveBeenCalled()
@@ -132,20 +132,21 @@ describe('read aloud on another computer', () => {
       return { ok: true, clips: 1 }
     })
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    await expect(speakOnRemoteComputer(NODE, text, options(), [0, 0])).resolves.toBeUndefined()
+    await expect(speakOnRemoteComputer(NODE, text, options(), { retryDelays: [0, 0] })).resolves.toBeUndefined()
     expect(played).toEqual([1_000, 3_000])
     // One try for the first and third parts, three for the second.
     expect(calls).toEqual(['First', 'Secon', 'Secon', 'Secon', 'Third'])
   })
 
-  it('fetches the next part while the current one plays', async () => {
-    const text = ['First paragraph.', 'Second paragraph.'].map((p) => p.padEnd(900, ' x')).join('\n\n')
+  it('fetches only the part after the one playing, while it plays', async () => {
+    const text = ['First paragraph.', 'Second paragraph.', 'Third paragraph.'].map((p) => p.padEnd(900, ' x')).join('\n\n')
+    const sizes: Record<string, number> = { First: 1_000, Secon: 2_000, Third: 3_000 }
     const events: string[] = []
     request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
       if (method !== 'speech.remote.call') return { ok: true }
-      const said = String((params.params as { text: string }).text)
-      events.push(`fetch ${said.slice(0, 5)}`)
-      for (const data of partsFor([said.startsWith('First') ? 1_000 : 2_000], 30 * 1024)) progress?.({ requestId: String(params.requestId), node: NODE, data })
+      const said = String((params.params as { text: string }).text).slice(0, 5)
+      events.push(`fetch ${said}`)
+      for (const data of partsFor([sizes[said]!], 30 * 1024)) progress?.({ requestId: String(params.requestId), node: NODE, data })
       return { ok: true, clips: 1 }
     })
     type FakeAudio = { bytes: number; onended: (() => void) | null }
@@ -160,9 +161,43 @@ describe('read aloud on another computer', () => {
       return Promise.resolve()
     })
     await speakOnRemoteComputer(NODE, text, options())
-    expect(events.indexOf('fetch Secon')).toBeGreaterThan(-1)
-    expect(events.indexOf('fetch Secon')).toBeLessThan(events.indexOf('end 1000'))
-    expect(played).toEqual([1_000, 2_000])
+    expect(events).toEqual(['fetch First', 'fetch Secon', 'end 1000', 'fetch Third', 'end 2000', 'end 3000'])
+    expect(played).toEqual([1_000, 2_000, 3_000])
+  })
+
+  it('fetches nothing more once a reading that could not start has ended', async () => {
+    const text = ['First paragraph.', 'Second paragraph.', 'Third paragraph.'].map((p) => p.padEnd(900, ' x')).join('\n\n')
+    const calls: string[] = []
+    request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'speech.remote.call') return { ok: true }
+      calls.push(String((params.params as { text: string }).text).slice(0, 5))
+      throw new Error('Speech computer is offline.')
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await expect(speakOnRemoteComputer(NODE, text, options(), { retryDelays: [0] })).rejects.toThrow('offline')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(calls).toEqual(['First', 'First'])
+  })
+
+  it('skips a failing first part, without ending, once an earlier call of the reading has played', async () => {
+    const text = ['First paragraph.', 'Second paragraph.'].map((p) => p.padEnd(900, ' x')).join('\n\n')
+    request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'speech.remote.call') return { ok: true }
+      if (String((params.params as { text: string }).text).startsWith('First')) throw new Error('Speech computer is offline.')
+      for (const data of partsFor([2_000], 30 * 1024)) progress?.({ requestId: String(params.requestId), node: NODE, data })
+      return { ok: true, clips: 1 }
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await expect(speakOnRemoteComputer(NODE, text, options(), { retryDelays: [0], alreadyPlaying: true })).resolves.toBeUndefined()
+    expect(played).toEqual([2_000])
+  })
+
+  it('does not start when no clip can be played', async () => {
+    serve(partsFor([1_000, 1_000], 30 * 1024), 2)
+    const audio = (globalThis as unknown as { Audio: { prototype: { play: () => Promise<void> } } }).Audio.prototype
+    vi.spyOn(audio, 'play').mockRejectedValue(new Error('play() was blocked'))
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await expect(speakOnRemoteComputer(NODE, 'One. Two.', options())).rejects.toThrow('blocked')
   })
 
   it('does not start, after a few tries, when the first part cannot be read', async () => {
@@ -173,7 +208,7 @@ describe('read aloud on another computer', () => {
     })
     const opts = options()
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    await expect(speakOnRemoteComputer(NODE, 'One. Two.', opts, [0, 0, 0])).rejects.toThrow('offline')
+    await expect(speakOnRemoteComputer(NODE, 'One. Two.', opts, { retryDelays: [0, 0, 0] })).rejects.toThrow('offline')
     expect(tries).toBe(4)
     expect(played).toEqual([])
     expect(opts.onPlaying).not.toHaveBeenCalled()
@@ -185,7 +220,7 @@ describe('read aloud on another computer', () => {
       tries += 1
       return { ok: false, code: 'no_model', error: 'Choose a voice first.' }
     })
-    await expect(speakOnRemoteComputer(NODE, 'One.', options(), [0, 0, 0])).rejects.toThrow('Choose a voice first.')
+    await expect(speakOnRemoteComputer(NODE, 'One.', options(), { retryDelays: [0, 0, 0] })).rejects.toThrow('Choose a voice first.')
     expect(tries).toBe(1)
   })
 
