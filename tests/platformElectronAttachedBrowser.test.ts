@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import electron from 'electron'
 import { build } from 'esbuild'
 import type { BrowserActionResult, BrowserObservation, BrowserSessionRecord, BrowserWorkerRequest } from '../src/shared/browser/types'
@@ -601,7 +601,8 @@ describe('attached session fencing and parity with the managed browser', () => {
     const pair = registerPair(registry)
     const backend = attachedBackend(registry)
     const opened = await openSession(backend)
-    // Detached under the session (DevTools closing, a renderer swap): the tab is still there.
+    // Detached under the session (the session's own detach after a timed-out command, or after a failed focus restore):
+    // the tab is still there.
     pair.debugger.detach()
     expect(pair.debugger.attached).toBe(false)
     const observed = await backend.call(req('observe', { sessionId: opened.session.id }))
@@ -626,11 +627,38 @@ describe('attached session fencing and parity with the managed browser', () => {
     await backend.shutdown()
   })
 
+  it('ends the session after three failed tries in a row to attach its debugger again, and later calls fail at once', async () => {
+    const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
+    const pair = registerPair(registry)
+    const backend = attachedBackend(registry)
+    const opened = await openSession(backend)
+    // A hung renderer: the debugger attaches, but the page never takes the commands that make it usable.
+    const send = pair.debugger.sendCommand.bind(pair.debugger)
+    let enables = 0
+    vi.spyOn(pair.debugger, 'sendCommand').mockImplementation(async (method, params, sessionId) => {
+      if (method === 'Page.enable') { enables += 1; throw new Error('Page.enable failed: renderer not responding') }
+      return send(method, params, sessionId)
+    })
+    pair.debugger.detach()
+    const codes: Array<string | undefined> = []
+    for (let call = 0; call < 3; call++) codes.push((await backend.call(req('observe', { sessionId: opened.session.id }))).error?.code)
+    expect(enables).toBe(3)
+    expect(codes[0]).not.toBe('worker_disconnected')
+    expect(codes[2]).toBe('worker_disconnected')
+    const later = await backend.call(req('observe', { sessionId: opened.session.id }))
+    expect(later.error?.code).toMatch(/session_closed|worker_disconnected/)
+    expect(enables).toBe(3)
+    await backend.shutdown()
+  })
+
   it('ends the session when its tab itself is gone, not only its debugger', async () => {
     const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
     const pair = registerPair(registry)
     const backend = attachedBackend(registry)
     const opened = await openSession(backend)
+    // What ends the session is the registry path, not the debugger's detach: the guest's destroyed event drops its record
+    // (`registry.ts`, `onDestroyed` → `drop`), the backend's `onRevoked` listener calls the session's `dropTab`, and
+    // `dropTab` of the session's first tab marks it disconnected.
     pair.guest.destroy()
     const observed = await backend.call(req('observe', { sessionId: opened.session.id }))
     expect(observed.ok).toBe(false)
