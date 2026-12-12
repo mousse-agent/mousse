@@ -108,6 +108,23 @@ interface DraggedSidebarItem {
   feed?: boolean
 }
 
+/**
+ * The threads of each Projects tree group, in list order, from one pass over the list: a group with none has no entry.
+ * Reading one group's threads is then a lookup, not a pass over every thread for each project.
+ */
+export function threadsByListGroup<T extends Pick<Thread, 'projectId'>>(threads: readonly T[], groupOfThread: (projectId: string | undefined) => string): Map<string, T[]> {
+  const byGroup = new Map<string, T[]>()
+  for (const thread of threads) {
+    const groupId = groupOfThread(thread.projectId)
+    const held = byGroup.get(groupId)
+    if (held) held.push(thread)
+    else byGroup.set(groupId, [thread])
+  }
+  return byGroup
+}
+
+const NO_GROUP_THREADS: never[] = []
+
 function reorderProjectOf(thread: Pick<Thread, 'projectId'>, group: ProjectGroup | undefined): string | undefined {
   // The daemon stores order separately inside each local checkout. A cross-device group still interleaves
   // remote rows with its local rows when it has only one local checkout.
@@ -1231,7 +1248,13 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     const groupId = groupIdOf(projectId)
     return groupId && groupById.has(groupId) ? groupId : OTHER_THREADS_ID
   }
-  const otherThreads = treeThreads.filter((thread) => listGroupOf(thread.projectId) === OTHER_THREADS_ID)
+  const treeThreadsByGroup = useMemo(
+    () => threadsByListGroup(treeThreads, listGroupOf),
+    // listGroupOf reads groupOf and groupById, which are listed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [treeThreads, groupOf, groupById]
+  )
+  const otherThreads = treeThreadsByGroup.get(OTHER_THREADS_ID) ?? NO_GROUP_THREADS
   // The group in focus: the open thread's (a draft's project too), whose header stays bright while the other
   // groups dim (threads-sidebar.css). None for a Chats thread or with nothing open, and then nothing dims.
   const focusedThread = listedThreads.find((thread) => thread.id === (openSubagentParentId ?? activeThreadId))
@@ -1376,7 +1399,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
   // The Projects tree's rows in order, as the keyboard walks them: each group (the projects, then "No project"
   // when it has threads), and the shown threads of an open one.
-  const projectThreadsOf = (groupId: string) => treeThreads.filter((thread) => listGroupOf(thread.projectId) === groupId)
+  const projectThreadsOf = (groupId: string) => treeThreadsByGroup.get(groupId) ?? NO_GROUP_THREADS
   // The filter leaves out the projects unticked in its menu and, while it narrows to some threads, the projects with none
   // of them; those it keeps show open.
   const treeNarrowed = filter.show === 'bots' || filter.botId !== null || filter.projectId !== null || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0
