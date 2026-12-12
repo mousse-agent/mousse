@@ -751,6 +751,8 @@ const WORK_STARTED_CHIPS: ReadonlySet<string> = new Set(['started', 'will start'
 const REMINDER_RETRY_MS = 60_000
 /** `bot_memory_state` key: the current pause's id, so the paused hint shows once per pause (`pausedHintInTx`). */
 const PAUSED_HINT_KEY = 'paused-hint'
+/** The end of a turn the owner's Pause stopped while it ran (`pauseBot`): its start is taken again on Resume. */
+const OWNER_PAUSED = 'owner_paused'
 /** How long a work question's default waits, at a time, for a chat turn the owner's own message started to end. */
 const DEFAULT_OWNER_TURN_WAIT_MS = 60_000
 /** A reminder said later than this (Mousse was off) says what time it was for. */
@@ -2851,12 +2853,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** Stops an activation: a waiting one ends now, a running one once its run has stopped. */
-  async stop(activationId: string): Promise<BotActivationSummary> {
+  async stop(activationId: string, endReason: 'stopped' | typeof OWNER_PAUSED = 'stopped'): Promise<BotActivationSummary> {
     const row = this.store.activation(activationId)
     if (!row) throw new BotEngineError('activation_not_found', 'No activation with that id.')
     if (ENDED_ACTIVATION_STATUSES.has(row.status)) return this.activationSummary(row)
     this.store.db.transaction(() => {
-      this.store.moveActivation(activationId, [row.status], 'cancelled', { endReason: 'stopped' })
+      this.store.moveActivation(activationId, [row.status], 'cancelled', { endReason })
       this.store.closeEscalations(activationId, 'cancelled')
     })
     this.clearInternetCheck(activationId)
@@ -13147,6 +13149,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
     // A paused bot runs nothing in the background either.
     this.stopWatchersOf(botId, 'held_paused')
+    // What runs now stops as the owner's Stop stops it: its row ends at once, so its calls from here on are refused
+    // (`bot_activation_not_running`) and its reply is not posted; what it had written stays as its draft. A chat
+    // turn's start (the owner's message, a wake) is taken again on Resume (`pausedTurnsToRetry`). Work stops for good.
+    // One waiting at a wall or for its owner holds no run and does nothing until answered, so it stays.
+    for (const row of this.store.activationsIn(botId, ['running'])) {
+      void this.stop(row.id, OWNER_PAUSED).catch((error: unknown) => console.warn('a paused bot\'s turn could not be stopped', { activationId: row.id, error: error instanceof Error ? error.message : String(error) }))
+    }
     this.changed({ botId })
   }
 
@@ -13158,18 +13167,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // The owner's last message a usage limit left unanswered is answered now: a new chat turn takes it, and either
     // replies or meets the limit again and says so. A chat turn ends at a limit, so without this Resume did nothing.
     const retry = this.chatToRetry(botId)
+    const paused = this.pausedTurnsToRetry(botId)
     this.store.db.transaction(() => {
       this.store.setPaused(botId, null)
       this.store.setError(botId, null)
       this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, PAUSED_HINT_KEY)
       if (limited.length) this.updateModelStateInTx(botId, (state) => ({ ...state, limits: {} }))
-      if (retry && !this.store.activationByKey(retry.key)) {
+      for (const each of [...(retry ? [retry] : []), ...paused]) {
+        if (this.store.activationByKey(each.key)) continue
         const id = newActivationId()
         // The retry keeps what started the original, whatever its key reads as. A message from the owner's own bot keeps
         // its stored start (`botmsg`): its trust is read again on every read (`ownerBotTrusted`), never written down.
-        const stored = retry.row.trigger.kind === 'manual' && retry.row.trigger.ownerBot && retry.row.provenance === 'owner_message' ? 'botmsg' : retry.row.provenance
-        this.insertQueued(botId, id, retry.key, retry.row.trigger, 'chat', retry.admitted, stored)
-        this.store.moveOwnerRows(botId, retry.row.id, id)
+        const stored = each.row.trigger.kind === 'manual' && each.row.trigger.ownerBot && each.row.provenance === 'owner_message' ? 'botmsg' : each.row.provenance
+        this.insertQueued(botId, id, each.key, each.row.trigger, 'chat', each.admitted, stored)
+        this.store.moveOwnerRows(botId, each.row.id, id)
       }
     })
     for (const instanceId of new Set(limited)) {
@@ -13199,6 +13210,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (this.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).length) return undefined
     const row = this.store.newestActivation(botId, 'chat')
     if (!row || row.status !== 'failed' || row.endReason !== 'usage_limit' || row.trigger.kind !== 'manual') return undefined
+    return this.chatRetryOf(botId, row)
+  }
+
+  /**
+   * The chat turns the owner's Pause stopped while they ran (`OWNER_PAUSED`) and that were not taken again yet: each is
+   * started again on Resume, after the one a usage limit ended, as that one is (`chatRetryOf`).
+   */
+  private pausedTurnsToRetry(botId: string): { row: BotActivationRow; key: string; admitted: ReturnType<BotEngine['admissible']> }[] {
+    return this.store.activationsIn(botId, ['cancelled'])
+      .filter((row) => row.lane === 'chat' && row.endReason === OWNER_PAUSED && row.trigger.kind === 'manual')
+      .flatMap((row) => this.chatRetryOf(botId, row) ?? [])
+  }
+
+  private chatRetryOf(botId: string, row: BotActivationRow): { row: BotActivationRow; key: string; admitted: ReturnType<BotEngine['admissible']> } | undefined {
     const owner = ['chat:', 'answer:'].find((start) => row.idempotencyKey.startsWith(start))
     // Another bot's message that handed this bot a saved ask by the owner's tap keeps its key behind the `resume:`, so
     // the retry is that handoff again (`handoffOfKey`, checked again then against the ask's current assignment).
@@ -14410,6 +14435,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return !!row && row.botId === botId && memoryLaneOf(row) === 'chat'
   }
 
+  /**
+   * The owner's message behind turn `from`: the one a chat turn answers, the one a work run reports to, or the one a
+   * wake (or its retry after a usage limit) was set from. None for a turn no message of theirs started.
+   */
+  private reminderSourceOf(from: string): string | undefined {
+    const own = this.ownerMessageOf(from)
+    if (own) return own
+    const row = this.store.activation(from)
+    if (!row) return undefined
+    if (row.trigger.kind === 'work') return row.trigger.replyTo
+    const wake = row.idempotencyKey.startsWith(`${RESUME_KEY_PREFIX}wake:`) ? row.idempotencyKey.slice(RESUME_KEY_PREFIX.length + 5)
+      : row.idempotencyKey.startsWith('wake:') ? row.idempotencyKey.slice(5) : undefined
+    return wake ? this.store.reminder(wake)?.replyTo ?? undefined : undefined
+  }
+
   /** `remind`: a one-off reminder of this bot, said (or its work started) at `dueAt`. */
   addReminder(botId: string, from: string, input: { dueAt: string; text: string; work?: { title: string; brief: string } }): { reminderId: string; dueAt: string; already?: true } {
     this.entry(botId)
@@ -14427,11 +14467,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (work && rights && (!rights.workStart || this.webhookRooted(setting!))) throw new BotEngineError('invalid_params', 'This run hands out no work, so its reminder carries no work: set it without work, and say in your report what should happen then.')
     if (work && setting && unattendedChatTurn(setting))
       throw new BotEngineError('invalid_params', 'This turn can continue only its assigned work. Set a wake for that work.')
-    const replyTo = this.ownerMessageOf(from) ?? null
+    // The owner's message it was asked for, through the work or wake that carries that ask on (as a watcher's is).
+    const replyTo = this.reminderSourceOf(from) ?? null
     const dueAt = new Date(Math.max(due, this.now())).toISOString()
-    // The same reminder set again (a second call in the turn, a retried turn, a later turn that sets what the first one
-    // already did) is the one already waiting: it is said once.
+    // The same reminder set again for the same ask (a second call in the turn, a retried turn, the work or wake that
+    // carries the ask on setting what the chat turn already did) is the one already waiting: it is said once, however it
+    // is worded. Two asks of the owner are two reminders, even with the same words a few minutes apart. Only a call
+    // traced to no ask of theirs is matched against every reminder waiting.
     const same = this.store.waitingReminders(botId).find((row) => !row.wake && !row.workId && !row.snoozedFrom &&
+      (!replyTo || row.replyTo === replyTo) &&
       (row.work?.brief ?? null) === (work?.brief ?? null) && sameReminder(row, { dueAt, text }))
     if (same) return { reminderId: same.id, dueAt: same.dueAt, already: true }
     const reminderId = `rem_${randomUUID()}`

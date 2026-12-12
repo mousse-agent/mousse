@@ -2,7 +2,8 @@
  * The owner's Pause holds everything a bot would start, in one place (the engine's pump): their messages, wakes,
  * reminders' work, schedules, webhook deliveries and question defaults wait as queued activations and start once each on
  * Resume. A reminder the owner asked for is still said, word for word with no turn; one the bot set for itself waits.
- * A reminder set twice is said once.
+ * A reminder set twice for the same ask is said once; two asks are two reminders. Pause during a reply stops it as Stop
+ * does, and the owner's message is answered on Resume.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PAUSED_HINT_TEXT } from '../../src/shared/bots/personal/state'
@@ -40,6 +41,33 @@ describe('owner messages while paused', () => {
     await f.bots.service.resume(botId)
     await flush()
     expect(f.store.laneActivations(botId, 'chat', ['running'])).toHaveLength(1)
+  })
+})
+
+describe('Pause during a reply', () => {
+  it('stops the reply at once: nothing more is said or done while paused, and the message is answered on Resume', async () => {
+    await f.bots.service.chatSend({ botId, text: 'what is on today?', clientRequestId: 'm1' })
+    const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const { payload } = await start(f, turn.id)
+    f.bots.service.pause(botId)
+    expect(f.store.activation(turn.id)).toMatchObject({ status: 'cancelled', endReason: 'owner_paused' })
+    // The reply's run ends after the Pause: it binds to nothing more, and its text is not posted.
+    expect(f.bots.prepare(payload)).toMatchObject({ code: 'bot_activation_not_running' })
+    await finish(f, payload, 'completed', { text: 'You have three meetings.' })
+    await flush()
+    expect(chatOf(f, botId).some((message) => message.text === 'You have three meetings.')).toBe(false)
+    expect(running()).toEqual([])
+    expect(f.bots.service.get(botId).summary.chat).toBeUndefined()
+    await f.bots.service.resume(botId)
+    await flush()
+    const again = f.store.laneActivations(botId, 'chat', ['running'])
+    expect(again).toHaveLength(1)
+    expect(again[0]!.id).not.toBe(turn.id)
+    expect(f.bots.ownerMessageOf(again[0]!.id)).toBeDefined()
+    // Resuming again takes nothing twice.
+    await f.bots.service.resume(botId)
+    await flush()
+    expect(f.store.laneActivations(botId, 'chat', ['running', 'queued'])).toHaveLength(1)
   })
 })
 
@@ -151,6 +179,43 @@ describe('a reminder set twice', () => {
     await f.bots.deliverDueReminders()
     const cards = chatOf(f, botId).filter((message) => message.id.startsWith('bm_rem_'))
     expect(cards.map((message) => message.id).sort()).toEqual([`bm_${first.reminderId}`, `bm_${other.reminderId}`].sort())
+  })
+
+  it('two asks with the same words ten minutes apart are two reminders, each said', async () => {
+    const due = f.clock.now + 60 * 60_000
+    const one = await ownerTurn('remind me at 4 to stretch', 'm1')
+    const first = f.bots.addReminder(botId, one.turn.id, { dueAt: new Date(due).toISOString(), text: 'Stretch' })
+    await one.done()
+    f.clock.now += 10 * 60_000
+    const two = await ownerTurn('remind me at 4:10 to stretch', 'm2')
+    const second = f.bots.addReminder(botId, two.turn.id, { dueAt: new Date(due + 10 * 60_000).toISOString(), text: 'Stretch' })
+    await two.done()
+    expect(second.already).toBeUndefined()
+    expect(second.reminderId).not.toBe(first.reminderId)
+    f.clock.now = due + 15 * 60_000
+    await f.bots.deliverDueReminders()
+    expect(chatOf(f, botId).filter((message) => message.id.startsWith('bm_rem_'))).toHaveLength(2)
+  })
+
+  it('set by the chat turn and again by the work that carries the ask on, as "Reminder from you", is one card', async () => {
+    const { turn, done } = await ownerTurn('remind me at 3 to call the bank, and check their hours', 'm1')
+    const ask = f.bots.ownerMessageOf(turn.id)!
+    const due = f.clock.now + 60 * 60_000
+    const first = f.bots.addReminder(botId, turn.id, { dueAt: new Date(due).toISOString(), text: 'Call the bank' })
+    f.bots.addReminder(botId, turn.id, { dueAt: new Date(f.clock.now + 60_000).toISOString(), text: 'Hours', work: { title: 'Bank hours', brief: 'Check the bank hours.' } })
+    await done()
+    f.clock.now += 2 * 60_000
+    await f.bots.deliverDueReminders()
+    await flush()
+    const work = f.store.laneActivations(botId, 'run', ['running', 'queued'])[0]!
+    expect(work.trigger).toMatchObject({ kind: 'work', replyTo: ask })
+    const again = f.bots.addReminder(botId, work.id, { dueAt: new Date(due + 3 * 60_000).toISOString(), text: 'Reminder from you: call the bank' })
+    expect(again).toMatchObject({ reminderId: first.reminderId, already: true })
+    f.clock.now = due + 1_000
+    await f.bots.deliverDueReminders()
+    const cards = chatOf(f, botId).filter((message) => message.id.startsWith('bm_rem_') && /bank/i.test(message.text))
+    expect(cards).toHaveLength(1)
+    expect(cards[0]).toMatchObject({ text: 'Call the bank', replyTo: { id: ask } })
   })
 
   it('matches the same reminder, not a different one or a different time', () => {
