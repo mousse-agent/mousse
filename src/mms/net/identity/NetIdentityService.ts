@@ -158,6 +158,7 @@ export class NetIdentityService implements IdentityService {
   /** Verified delegations of checked rosters; see delegations. */
   private readonly rosterRows = new WeakMap<Roster, readonly Delegation[]>()
   private readonly newestRows = new WeakMap<Roster, NewestRows>()
+  private readonly keyEncodings = new WeakMap<Delegation, string>()
   /** Per shared snapshot, each user's history index; a new snapshot starts empty. */
   private readonly historyIndexes = new WeakMap<IdentityState, Map<string, HistoryIndex>>()
   /**
@@ -1718,39 +1719,48 @@ export class NetIdentityService implements IdentityService {
       throw new NetError('bad_delegation', 'Invalid revocation evidence.')
     return roster
   }
+  /**
+   * A roster may not bring back a key epoch older than history holds for a subject (when it advances), nor name
+   * other keys for an epoch history already holds. History is read once into maps, so this costs one pass over
+   * its delegations rather than one per incoming delegation.
+   */
   private keyContinuity(user: UserState, incoming: Roster, advancing = true): void {
-    const historical = user.history.flatMap((entry) =>
-      this.delegations(this.rosterView(entry, user.root))
-    )
+    const known = new Map<string, number>(),
+      encodings = new Map<string, Set<string>>()
+    for (const entry of user.history)
+      for (const row of this.delegations(this.rosterView(entry, user.root))) {
+        known.set(row.subject, Math.max(known.get(row.subject) ?? 0, row.keyEpoch))
+        const key = row.subject + ':' + row.keyEpoch,
+          held = encodings.get(key)
+        if (held) held.add(this.keyEncoding(row))
+        else encodings.set(key, new Set([this.keyEncoding(row)]))
+      }
     const incomingDelegations = this.delegations(incoming)
     if (advancing) {
-      const subjects = new Set(incomingDelegations.map((row) => row.subject))
-      for (const subject of subjects) {
-        const known = Math.max(
-          0,
-          ...historical.filter((row) => row.subject === subject).map((row) => row.keyEpoch)
-        )
-        const offered = Math.max(
-          ...incomingDelegations.filter((row) => row.subject === subject).map((row) => row.keyEpoch)
-        )
-        if (offered < known)
+      const offered = new Map<string, number>()
+      for (const row of incomingDelegations)
+        offered.set(row.subject, Math.max(offered.get(row.subject) ?? 0, row.keyEpoch))
+      for (const [subject, epoch] of offered)
+        if (epoch < (known.get(subject) ?? 0))
           throw new NetError(
             'bad_delegation',
             'A newer roster cannot restore an obsolete key epoch.'
           )
-      }
     }
     for (const next of incomingDelegations) {
-      for (const prior of historical) {
-        if (
-          prior.subject === next.subject &&
-          prior.keyEpoch === next.keyEpoch &&
-          Buffer.from(canonicalJson(prior.keys)).toString() !==
-            Buffer.from(canonicalJson(next.keys)).toString()
-        )
-          throw new NetError('bad_delegation', 'An existing key epoch cannot change public keys.')
-      }
+      const prior = encodings.get(next.subject + ':' + next.keyEpoch)
+      // Any held encoding other than this one is a change of public keys.
+      if (prior && (prior.size > 1 || !prior.has(this.keyEncoding(next))))
+        throw new NetError('bad_delegation', 'An existing key epoch cannot change public keys.')
     }
+  }
+  /** The canonical text of a delegation's public keys, kept with a frozen (shared) delegation. */
+  private keyEncoding(row: Delegation): string {
+    const kept = this.keyEncodings.get(row)
+    if (kept !== undefined) return kept
+    const encoding = Buffer.from(canonicalJson(row.keys)).toString()
+    if (Object.isFrozen(row)) this.keyEncodings.set(row, encoding)
+    return encoding
   }
   private representableRoster(roster: Roster, signed: Signed): void {
     const caps = [...SESSION_CAPABILITIES],
