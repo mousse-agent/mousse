@@ -37,7 +37,7 @@ import {
   deepFreeze,
   signedDocument,
   verifiedDocument,
-  verifyBytes,
+  verifyBytesOnce,
   verifyDocument
 } from './crypto'
 import { validateSignedDocument } from '../../../shared/net/schemas'
@@ -110,6 +110,18 @@ interface IdentityState {
   transfer?: TransferJournal
   users: Record<string, UserState>
 }
+/** What one user's accepted rosters delegate, read from one shared snapshot; see historyIndex. */
+interface HistoryIndex {
+  /** Every delegation of every roster in the user's history, by subject, in history order. */
+  subjects: Map<string, { row: Delegation; index: number }[]>
+  /** Bot subjects any roster in the user's history names. */
+  bots: Set<string>
+}
+/** The newest delegation per subject of one roster, by key epoch and then issue time; see newest. */
+interface NewestRows {
+  any: Map<string, Delegation>
+  node: Map<string, NodeDelegation>
+}
 export interface NetIdentityServiceOptions {
   database: DatabaseSync
   keys: KeyStore
@@ -145,6 +157,9 @@ export class NetIdentityService implements IdentityService {
   private readonly viewed = new WeakMap<Signed, { root: string; roster: Roster }>()
   /** Verified delegations of checked rosters; see delegations. */
   private readonly rosterRows = new WeakMap<Roster, readonly Delegation[]>()
+  private readonly newestRows = new WeakMap<Roster, NewestRows>()
+  /** Per shared snapshot, each user's history index; a new snapshot starts empty. */
+  private readonly historyIndexes = new WeakMap<IdentityState, Map<string, HistoryIndex>>()
   /**
    * Last parsed state, deeply frozen and shared by every read, with the exact stored text it came from and what
    * proves that text is still stored; see load. `revision` changes only when the stored text does.
@@ -469,15 +484,7 @@ export class NetIdentityService implements IdentityService {
     const state = this.load()
     const botOwners = author.bot
       ? Object.entries(state.users)
-          .filter(([, user]) =>
-            user.history.some((signed) =>
-              this.rosterView(signed, user.root).bots.some(
-                (bot) =>
-                  verifyDocument<BotDelegation>(bot, user.root, 'botDelegation').subject ===
-                  author.bot
-              )
-            )
-          )
+          .filter(([id, user]) => this.historyIndex(state, id, user).bots.has(author.bot!))
           .map(([id]) => id as UserId)
       : []
     if (botOwners.length > 1)
@@ -489,16 +496,16 @@ export class NetIdentityService implements IdentityService {
     if (purpose === 'newWork' && user.state === 'conflict') throw new NetError('roster_conflict')
     const current = this.rosterView(user.current, user.root)
     const subject = author.bot ?? author.node
-    const all = user.history
-      .flatMap((entry) => this.delegations(this.rosterView(entry, user.root)))
-      .filter(
-        (entry) =>
-          entry.subject === subject &&
-          entry.keyEpoch === author.keyEpoch &&
-          entry.issuedAt <= at &&
-          at < entry.expiresAt
+    // The newest-issued history delegation of this key epoch whose window holds `at`; the first one on a tie.
+    let delegated: Delegation | undefined
+    for (const { row } of this.historyIndex(state, userId, user).subjects.get(subject) ?? [])
+      if (
+        row.keyEpoch === author.keyEpoch &&
+        row.issuedAt <= at &&
+        at < row.expiresAt &&
+        (!delegated || row.issuedAt > delegated.issuedAt)
       )
-    const delegated = all.sort((a, b) => b.issuedAt - a.issuedAt)[0]
+        delegated = row
     if (
       !delegated ||
       delegated.owner !== userId ||
@@ -507,10 +514,7 @@ export class NetIdentityService implements IdentityService {
       throw new NetError('bad_delegation')
     if (delegated.kind === 'node' && delegated.subject !== author.node)
       throw new NetError('bad_delegation')
-    const currentEntries = this.delegations(current).filter((entry) => entry.subject === subject)
-    const latest = currentEntries.sort(
-      (a, b) => b.keyEpoch - a.keyEpoch || b.issuedAt - a.issuedAt
-    )[0]
+    const latest = this.newest(current).any.get(subject)
     const latestEpoch = latest?.keyEpoch ?? 0,
       now = this.clock.now()
     const live =
@@ -525,12 +529,7 @@ export class NetIdentityService implements IdentityService {
     const verifyOnly = author.keyEpoch !== latestEpoch || !live || revoked
     if (purpose === 'newWork') {
       if (delegated.kind === 'bot') {
-        const nodes = this.delegations(current).filter(
-          (entry): entry is NodeDelegation => entry.kind === 'node' && entry.subject === author.node
-        )
-        const placement = nodes.sort(
-          (a, b) => b.keyEpoch - a.keyEpoch || b.issuedAt - a.issuedAt
-        )[0]
+        const placement = this.newest(current).node.get(author.node)
         const nodeEpoch = placement?.keyEpoch ?? 0
         if ((user.revocations[author.node]?.throughKeyEpoch ?? 0) >= nodeEpoch)
           throw new NetError('revoked', 'Bot placement node is revoked.')
@@ -541,7 +540,7 @@ export class NetIdentityService implements IdentityService {
       if (verifyOnly)
         throw new NetError('bad_delegation', 'Old, expired or displaced author is verify-only.')
     }
-    verifyBytes(bytes, signature, delegated.keys.sign)
+    verifyBytesOnce(bytes, signature, delegated.keys.sign)
     const authorized = purpose === 'newWork' ? live! : delegated
     return authorized.kind === 'node'
       ? {
@@ -579,43 +578,41 @@ export class NetIdentityService implements IdentityService {
     for (const owner of owners) {
       const user = state.users[owner]
       if (!user) continue
-      for (const signed of user.history) {
-        const roster = this.rosterView(signed, user.root)
-        const matches = this.delegations(roster).some(
-          (row) =>
+      // Rows are in history order, so the first match names the earliest roster that delegated the author.
+      const match = this.historyIndex(state, owner, user)
+        .subjects.get(subject)
+        ?.find(
+          ({ row }) =>
             row.owner === owner &&
-            row.subject === subject &&
             row.keyEpoch === author.keyEpoch &&
             row.issuedAt <= at &&
             at < row.expiresAt &&
             (author.bot ? row.kind === 'bot' && row.hostNode === author.node : row.kind === 'node')
         )
-        if (!matches) continue
-        if (foundOwner && foundOwner !== owner)
-          throw new NetError('conflict', 'Historical bot evidence has conflicting pinned owners.')
-        foundOwner = owner
-        found ??= signed
-        break
-      }
+      if (!match) continue
+      if (foundOwner && foundOwner !== owner)
+        throw new NetError('conflict', 'Historical bot evidence has conflicting pinned owners.')
+      foundOwner = owner
+      found ??= user.history[match.index]
     }
     return found ? structuredClone(found) : undefined
   }
   historicalNodeEpoch(user: UserId, node: NodeId, at: number): number | undefined {
     if (!Number.isSafeInteger(at) || at < 0 || !isId('node', node))
       throw new NetError('bad_request')
-    const entry = this.load().users[user]
+    const state = this.load(),
+      entry = state.users[user]
+    if (!entry) return undefined
     let epoch: number | undefined
-    for (const signed of entry?.history ?? [])
-      for (const row of this.delegations(this.rosterView(signed, entry!.root)))
-        if (
-          row.kind === 'node' &&
-          row.owner === user &&
-          row.subject === node &&
-          row.issuedAt <= at &&
-          at < row.expiresAt &&
-          row.keyEpoch > (epoch ?? 0)
-        )
-          epoch = row.keyEpoch
+    for (const { row } of this.historyIndex(state, user, entry).subjects.get(node) ?? [])
+      if (
+        row.kind === 'node' &&
+        row.owner === user &&
+        row.issuedAt <= at &&
+        at < row.expiresAt &&
+        row.keyEpoch > (epoch ?? 0)
+      )
+        epoch = row.keyEpoch
     return epoch
   }
 
@@ -794,9 +791,50 @@ export class NetIdentityService implements IdentityService {
     return this.setNodeCaps(self.node, [...held.caps, 'settings'])
   }
   private latestNode(roster: Roster, node: NodeId): NodeDelegation | undefined {
-    return this.delegations(roster)
-      .filter((row): row is NodeDelegation => row.kind === 'node' && row.subject === node)
-      .sort((a, b) => b.keyEpoch - a.keyEpoch || b.issuedAt - a.issuedAt)[0]
+    return this.newest(roster).node.get(node)
+  }
+  /**
+   * The newest delegation per subject: highest key epoch, then latest issue; the first listed on a full tie.
+   * Kept with a checked (frozen) roster.
+   */
+  private newest(roster: Roster): NewestRows {
+    const kept = this.newestRows.get(roster)
+    if (kept) return kept
+    const rows: NewestRows = { any: new Map(), node: new Map() }
+    const newer = (row: Delegation, held: Delegation | undefined): boolean =>
+      !held ||
+      row.keyEpoch > held.keyEpoch ||
+      (row.keyEpoch === held.keyEpoch && row.issuedAt > held.issuedAt)
+    for (const row of this.delegations(roster)) {
+      if (newer(row, rows.any.get(row.subject))) rows.any.set(row.subject, row)
+      if (row.kind === 'node' && newer(row, rows.node.get(row.subject))) rows.node.set(row.subject, row)
+    }
+    if (Object.isFrozen(roster)) this.newestRows.set(roster, rows)
+    return rows
+  }
+  /**
+   * Every delegation in one user's history, by subject, built once per shared snapshot: a record check looks up
+   * its author instead of re-reading every roster the user ever had.
+   */
+  private historyIndex(state: IdentityState, id: string, user: UserState): HistoryIndex {
+    const frozen = Object.isFrozen(state)
+    let users = frozen ? this.historyIndexes.get(state) : undefined
+    const kept = users?.get(id)
+    if (kept) return kept
+    const built: HistoryIndex = { subjects: new Map(), bots: new Set() }
+    user.history.forEach((signed, index) => {
+      for (const row of this.delegations(this.rosterView(signed, user.root))) {
+        const rows = built.subjects.get(row.subject)
+        if (rows) rows.push({ row, index })
+        else built.subjects.set(row.subject, [{ row, index }])
+        if (row.kind === 'bot') built.bots.add(row.subject)
+      }
+    })
+    if (frozen) {
+      if (!users) this.historyIndexes.set(state, (users = new Map()))
+      users.set(id, built)
+    }
+    return built
   }
   revoke(subject: NodeId | BotId): Signed {
     // Revocation prunes the delegation; revoking again (another admin device, a retried
