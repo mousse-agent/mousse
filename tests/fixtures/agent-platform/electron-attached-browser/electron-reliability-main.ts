@@ -116,12 +116,13 @@ async function main(): Promise<void> {
     browserVersion: process.versions.chrome
   })
   // Hidden for the whole run: the tab is out of sight, as a bot's is behind the app.
+  // Offscreen rendering keeps a compositor surface active on Linux Xvfb where a never-shown window has none.
   const host = new BrowserWindow({
     show: false,
     focusable: false,
     width: 1280,
     height: 720,
-    webPreferences: { webviewTag: true, contextIsolation: true, nodeIntegration: false, sandbox: true }
+    webPreferences: { offscreen: true, webviewTag: true, contextIsolation: true, nodeIntegration: false, sandbox: true }
   })
   host.webContents.on('will-attach-webview', (_event, webPreferences) => {
     delete webPreferences.preload
