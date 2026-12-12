@@ -177,6 +177,7 @@ const PROJECT: Phrase = phrase('Changed a project', 'changed a project', 'change
 // Its own words: a new folder also trusts that repository's Git settings, so the owner can find it in the log.
 const PROJECT_FOLDER: Phrase = phrase('Changed a project’s folder', 'changed a project’s folder', 'changed projects’ folders {n} times')
 const TRUST_GIT: Phrase = phrase("Trusted a repository’s Git settings", "trusted a repository’s Git settings", "trusted repositories’ Git settings {n} times")
+const TRUST_FOLDER: Phrase = phrase('Trusted a project’s folder for Git', 'trusted a project’s folder for Git', 'trusted projects’ folders for Git {n} times')
 const PROJECT_OPEN: Phrase = phrase('Opened a folder as a project', 'opened a folder as a project', 'opened {n} folders as projects')
 const CLONE: Phrase = phrase('Cloned a repository as a project', 'cloned a repository as a project', 'cloned {n} repositories as projects')
 const SOURCE_CONTROL: Phrase = phrase('Connected GitHub', 'connected GitHub', 'connected GitHub {n} times')
@@ -231,6 +232,7 @@ const PHRASES: Record<string, Phrase> = {
   'orchestrator.abort': STOP,
   'orchestrator.retry': RETRY,
   'orchestrator.retrySetup': TURN,
+  'orchestrator.trustSetupFolder': TRUST_FOLDER,
   'orchestrator.answerQuestions': ANSWER,
   'orchestrator.dismissQuestions': DISMISS,
   'queue.enqueue': QUEUED,

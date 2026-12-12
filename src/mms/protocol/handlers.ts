@@ -2258,7 +2258,7 @@ function scheduledJobOptionsDeps(ctx: HandlerContext): ScheduledJobOptionsDeps {
  */
 const FOLDER_METHOD_PREFIXES = ['git.', 'files.', 'workspace.', 'review.', 'actions.', 'pullRequests.', 'publish.', 'skills.']
 const FOLDER_METHODS = new Set([
-  'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup',
+  'projects.open', 'projects.identity', 'projects.trustGitSettings', 'projects.icon', 'projects.setIcon', 'projects.setPath', 'orchestrator.send', 'orchestrator.retry', 'orchestrator.retrySetup', 'orchestrator.trustSetupFolder',
   'thread.fork', 'thread.mergeBack', 'threads.delete', 'agents.spawn', 'tasks.create',
   'pty.create', 'editor.folder', 'github.cloneRepository', 'github.createRepository', 'mcp.getConfigSources',
   'mcp.listServers', 'mcp.writeCursorConfig', 'storage.cleanup.plan', 'storage.cleanup.run'
@@ -3812,6 +3812,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       showWrittenThread(ctx, threadId)
       const response = await ctx.mms.orchestrator.retrySetup(threadId, turnSenderOf(ctx))
       return { ok: true, queued: response.queued === true }
+    }
+    case 'orchestrator.trustSetupFolder': {
+      // Trust this folder, on a thread whose worktree Git refused because another account owns the project's folder.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
+      return await ctx.mms.orchestrator.trustSetupFolder(threadId, gitUserAction(ctx, 'Trust this folder'))
     }
     case 'orchestrator.retry': {
       const p = isObject(params) ? params : {}
