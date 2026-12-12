@@ -16,6 +16,9 @@ import { discoverOwnershipFacts } from '../lifecycle/ownershipDiscovery'
 import type { OwnershipFacts } from '../lifecycle/ResourceInventory'
 import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 
+/** Resolves on a later turn of the event loop, after whatever is waiting to run. */
+const nextTurn = (): Promise<void> => new Promise((resume) => setImmediate(resume))
+
 /** A thread whose expired receipts are released after the batch has swept. */
 interface PendingRelease { task: TaskLifecycleRecord; worktreePath: string; expired: number; preserved: { expired?: number; reason?: string } }
 
@@ -83,6 +86,8 @@ export class UndoRetentionSweeper {
     /** Threads with expired receipts to release once the batch has swept (`releaseReceipts`). */
     const receipts: PendingRelease[] = []
     for (let i = 0; i < batch && !this.abort.signal.aborted; i++) {
+      // Each thread's synchronous reads and Git calls get a turn of their own, so the batch never holds the main thread.
+      if (i > 0) await nextTurn()
       const task = tasks[this.cursor++ % tasks.length]!
       let lease
       // Kept files have their own outcome: a failure there never holds back the receipt release, nor is hidden by one.
@@ -135,7 +140,8 @@ export class UndoRetentionSweeper {
     if (!pending.length || this.abort.signal.aborted) return
     let discovery: OwnershipFacts | undefined
     try { discovery = await discoverOwnershipFacts(this.store) } catch { discovery = undefined }
-    for (const { task, worktreePath, expired, preserved } of pending) {
+    for (const [index, { task, worktreePath, expired, preserved }] of pending.entries()) {
+      if (index > 0) await nextTurn()
       if (this.abort.signal.aborted) return
       let lease
       const service = new ReceiptRefReleaseService(this.store, task.taskId)
@@ -148,7 +154,9 @@ export class UndoRetentionSweeper {
           continue
         }
         await waitForFolderAccess([task.location, worktreePath], { whenNotAnswering: 'fail', signal: this.abort.signal })
-        const released = await service.release(worktreePath, { signal: this.abort.signal, heldThreadLease: lease, ...(discovery ? { discovery } : {}) })
+        // A release that had to discover again hands its newer facts on, so the next thread does not discover once more
+        // from the older ones.
+        const released = await service.release(worktreePath, { signal: this.abort.signal, heldThreadLease: lease, ...(discovery ? { discovery } : {}), onDiscovery: (fresh) => { discovery = fresh } })
         const reasons = [...released.retained.map((item) => item.reason), ...(preserved.reason ? [preserved.reason] : [])]
         this.outcomes.set(task.taskId, { at: new Date().toISOString(), expired, releasedRefs: released.releasedRefs.length, oldestPendingReleaseAgeMs: released.oldestPendingReleaseAgeMs, ...(preserved.expired !== undefined ? { expiredPreservedRefs: preserved.expired } : {}), ...(reasons.length ? { reason: reasons.join('; ') } : {}) })
       } catch (error) {
