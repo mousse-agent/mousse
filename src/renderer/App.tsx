@@ -505,6 +505,8 @@ export default function App() {
       // window that opens on the Chats tab keeps showing Chats.
       window.mousse.threads.onSelected(applyIfCurrent(({ id }) => switchToThread(id, { keepWorkspace: true }))),
       window.mousse.threads.onActivity(applyIfCurrent(setThreadActivity)),
+      // One thread's change, keyed: the other threads' entries are not sent, compared or copied.
+      window.mousse.threads.onActivityDelta?.(applyIfCurrent(({ threadId, state }) => useAppStore.getState().setThreadActivityEntry(threadId, state))) ?? (() => undefined),
       // Keep the default provider current; subagent rows of threads on the default draw its logo.
       window.mousse.settings.onChanged(applyIfCurrent((settings) => {
         liveSettingsReceived = true
