@@ -12,14 +12,18 @@ function words(text: string): Set<string> {
   return new Set(text.toLowerCase().normalize('NFKC').split(/[^\p{L}\p{N}]+/u).filter((word) => word && !FRAMING.has(word)))
 }
 
-export function sameReminder(a: { dueAt: string; text: string }, b: { dueAt: string; text: string }): boolean {
+/**
+ * `fuller`: the two were set for the same ask of the owner's, so one that says all the other does and more is the same
+ * reminder worded fuller ("Call the bank", "Reminder from you: call the bank before they close").
+ */
+export function sameReminder(a: { dueAt: string; text: string }, b: { dueAt: string; text: string }, options: { fuller?: boolean } = {}): boolean {
   if (Math.abs(Date.parse(a.dueAt) - Date.parse(b.dueAt)) > SAME_REMINDER_WITHIN_MS) return false
   const left = words(a.text)
   const right = words(b.text)
   if (!left.size || !right.size) return a.text.trim().toLowerCase() === b.text.trim().toLowerCase()
   let shared = 0
   for (const word of left) if (right.has(word)) shared++
-  // Most of their words are the same. One that adds to the other ("Take medicine", "Take medicine and call the
-  // doctor") is another reminder.
-  return shared / (left.size + right.size - shared) >= 0.6
+  // Most of their words are the same. Unless they were set for the same ask, one that adds to the other ("Take
+  // medicine", "Take medicine and call the doctor") is another reminder.
+  return (options.fuller === true && shared === Math.min(left.size, right.size)) || shared / (left.size + right.size - shared) >= 0.6
 }

@@ -2926,6 +2926,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   private holding(botId: string, lane: BotLane, side?: ChatSide): BotActivationRow[] {
     const rows = [...this.store.laneActivations(botId, lane, [...ACTIVE_HOLDING]), ...this.finishingApprovals().filter(row => row.botId === botId && row.lane === lane)]
+    // A chat turn the owner's Pause cut off keeps its slot once the bot is resumed, so it goes on before what waited.
+    if (lane === 'chat' && !this.pauseHolds(botId))
+      rows.push(...this.store.laneActivations(botId, 'chat', ['paused']).filter((row) => row.endReason === OWNER_PAUSED))
     return lane === 'chat' && side ? rows.filter((row) => chatSideOf(row) === side) : rows
   }
 
@@ -2984,6 +2987,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const started: Promise<void>[] = []
     // The owner's Pause holds every chat turn: what came in meanwhile waits in the queue, and Resume pumps it.
     if (this.store.registry(botId)?.error?.code !== 'bot_journal_failed' && !this.pauseHolds(botId)) {
+      // What a Pause cut off goes on before anything that came in behind it, whenever its run has ended: after Resume,
+      // or after a restart that came between (`continuePausedTurns`). Until then it keeps its side's slot (`holding`).
+      await this.continuePausedTurns(botId)
       this.requeueChatNotes(botId)
       this.prepareWorkReplies(botId)
       for (const side of ['owner', 'notices'] as const) {
@@ -11102,6 +11108,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (main && main.endedAt === null && run && TERMINAL_RUN_STATUSES.has(run.status))
           this.store.run('UPDATE bot_dispatches SET ended_at = ?, outcome = ? WHERE activation_id = ? AND n = ? AND ended_at IS NULL', this.store.now(), run.status, row.id, main.n)
       }
+      // One a Pause cut off whose bot was resumed before Mousse stopped goes on now, where it was.
+      if (row.status === 'paused' && row.endReason === OWNER_PAUSED && !this.pauseHolds(row.botId) && this.pausedTurnSettled(row))
+        await this.continueWith(row.id, ['paused'], { resumed: true })
       return
     }
     // Row 3: an open escalation keeps the activation waiting, whatever its run's state; never continued here.
@@ -13185,6 +13194,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const row of this.store.activationsIn(botId, ['running'])) {
       if (!this.store.moveActivation(row.id, ['running'], 'paused', { endReason: OWNER_PAUSED })) continue
       this.live.get(row.id)?.controller.abort(new BotWallAbort('bot_paused'))
+      const main = this.store.lastMainDispatch(row.id)
+      if (main) this.stopConsults(row, main.n)
       const runs = this.host.runs()
       for (const dispatch of this.store.dispatches(row.id)) {
         const run = dispatch.runId ? runs?.getRun(dispatch.runId) : undefined
@@ -13227,10 +13238,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     try { this.host.schedulesChanged?.() } catch { /* the next tick reads it */ }
     // A row that can't run is not paused: it clears when its pick can run again, which is checked now too.
     await this.recheckStuck(botId).catch(() => {})
-    // What the Pause cut off goes on first, in its own slot, before anything that waited behind it.
-    await this.continuePausedTurns(botId)
-    await this.pump(botId)
     await this.continueAnsweredWalls(botId)
+    await this.answerWallWithHeldMessage(botId)
+    await this.pump(botId)
     // Reminders the bot set for itself that fell due while it was paused are said now, once each.
     for (const id of [...this.reminderRetryAt.keys()]) if (this.store.reminder(id)?.botId === botId) this.reminderRetryAt.delete(id)
     await this.deliverDueReminders().catch((error: unknown) => console.warn('bot reminders could not be delivered after Resume', { botId, error: error instanceof Error ? error.message : String(error) }))
@@ -13270,6 +13280,24 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const main = this.store.lastMainDispatch(row.id)
     const run = main?.runId ? this.host.runs()?.getRun(main.runId) : undefined
     return !main || main.endedAt !== null || !run || TERMINAL_RUN_STATUSES.has(run.status)
+  }
+
+  /**
+   * The owner wrote while the bot was paused and its chat waited at a wall: on Resume their first message held meanwhile
+   * answers the wall, as it would have had the bot not been paused (`continueChatWith`), and joins that turn.
+   */
+  private async answerWallWithHeldMessage(botId: string): Promise<void> {
+    const walls = this.openChatWalls(botId)
+    if (!walls.length) return
+    const held = this.store.laneActivations(botId, 'chat', ['queued']).find((row) => ownerChatTurn(row) && !unattendedChatTurn(row) && row.trigger.kind === 'manual')
+    if (!held || held.trigger.kind !== 'manual') return
+    const wallTurn = walls[0]!.activationId
+    if (!(await this.continueChatWith(botId, held.trigger.input, held.trigger.owner))) return
+    this.store.db.transaction(() => {
+      if (!this.store.moveActivation(held.id, ['queued'], 'cancelled', { endReason: 'merged' })) return
+      this.store.moveOwnerRows(botId, held.id, wallTurn)
+    })
+    this.changed({ botId, activationId: wallTurn })
   }
 
   /** Chat turns whose wall the owner answered while the bot was paused go on now, with those answers. */
@@ -13316,7 +13344,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async stopChat(botId: string): Promise<void> {
     this.entry(botId)
-    for (const row of this.store.laneActivations(botId, 'chat', ['running', 'waiting_grant', 'queued']).filter((each) => chatSideOf(each) === 'owner')) {
+    // A reply the owner's Pause cut off can be stopped too: it then never goes on at Resume.
+    for (const row of this.store.laneActivations(botId, 'chat', ['running', 'waiting_grant', 'queued', 'paused']).filter((each) => chatSideOf(each) === 'owner' && (each.status !== 'paused' || each.endReason === OWNER_PAUSED))) {
       await this.stop(row.id)
       const after = this.store.activation(row.id)
       if (after?.status === 'cancelled' && after.endReason === 'stopped') this.noteChatTurnEnd(after, 'stopped')
@@ -14539,7 +14568,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const ownerSet = this.timerOwnerSet(botId, from)
     const same = this.store.waitingReminders(botId).find((row) => !row.wake && !row.workId && !row.snoozedFrom &&
       (!replyTo || row.replyTo === replyTo) &&
-      (row.work?.brief ?? null) === (work?.brief ?? null) && sameReminder(row, { dueAt, text }))
+      (row.work?.brief ?? null) === (work?.brief ?? null) && sameReminder(row, { dueAt, text }, { fuller: replyTo !== null }))
     if (same) {
       // The owner asks for one the bot had set for itself: it is theirs now, and said even while the bot is paused.
       if (ownerSet && same.ownerSet === false) this.store.run('UPDATE bot_reminders SET owner_set = 1 WHERE id = ?', same.id)

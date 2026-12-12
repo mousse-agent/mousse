@@ -244,13 +244,14 @@ describe('what assumed one live run, with two pieces live', () => {
     expect(summaryOf().work!.map((line) => line.title)).toEqual(['A', 'C'])
   })
 
-  it('delete ends every live piece; pause lets live pieces finish and holds what would start', async () => {
+  it('delete ends every live piece; pause cuts live pieces off and keeps them, and holds what would start', async () => {
     // The fixture's runs never end by themselves: the delete gives up waiting for them at once.
     f.host.quiesceTimeoutMs = 50
     const { work } = await handOff(['A', 'B'], 'm1')
     await Promise.all(work.map((item) => start(f, item.workId)))
     f.bots.pauseBot(botId)
-    expect(runningWork()).toHaveLength(2)
+    expect(runningWork()).toHaveLength(0)
+    expect(work.map((item) => f.store.activation(item.workId))).toMatchObject([{ status: 'paused', endReason: 'owner_paused' }, { status: 'paused', endReason: 'owner_paused' }])
     const held = f.bots.runScheduledOccurrence({ botId, scheduleId: 's', prompt: 'x', occurrenceAt: new Date(f.clock.now).toISOString() })
     if (held.kind !== 'started') throw new Error(held.kind)
     expect(f.store.activation(held.activationId)!.status).toBe('queued')

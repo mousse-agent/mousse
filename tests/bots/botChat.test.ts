@@ -150,6 +150,23 @@ describe('bots.chat.send', () => {
     expect(f.store.activation(activation.id)?.status).toBe('running')
   })
 
+  it('a message held by a Pause while the chat waited at a wall answers that wall on Resume, as Not now', async () => {
+    await send('Start a thread for my notes', 'm1')
+    const activation = chatActivation()
+    const { payload, prepared } = await start(f, activation.id)
+    prepared.authority.check(threadCall)
+    await finish(f, payload, 'interrupted', { text: '', outcome: { interruptedBy: 'bot_wall' } })
+    const askId = chatOf(f, botId).at(-1)!.ask!.askId
+    f.bots.service.pause(botId)
+    await send('Never mind, just say hi', 'm2')
+    await f.bots.service.resume(botId)
+    await flush()
+    expect(f.store.escalation(askId)?.status).toBe('denied')
+    expect(f.store.dispatch(activation.id, 2)?.prompt.text).toMatch(/Never mind, just say hi$/)
+    expect(f.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).map((row) => row.id)).toEqual([activation.id])
+    expect(chatOf(f, botId).find((message) => message.text === 'Never mind, just say hi')?.activationId).toBe(activation.id)
+  })
+
   it('a message saved just before Mousse stops is still answered: its activation is queued with it', async () => {
     const continueChatWith = f.bots.continueChatWith.bind(f.bots)
     f.bots.continueChatWith = async () => { throw new Error('Mousse stopped') }

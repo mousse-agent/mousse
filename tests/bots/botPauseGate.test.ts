@@ -104,6 +104,36 @@ describe('Pause during a reply or work', () => {
     expect(chatOf(f, botId).some((message) => message.id === `bm_${turn.id}_stop_unknown_calls`)).toBe(true)
   })
 
+  it('resumed while its run is still ending, it goes on first, before a message sent during the Pause', async () => {
+    await f.bots.service.chatSend({ botId, text: 'what is on today?', clientRequestId: 'm1' })
+    const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const { payload } = await start(f, turn.id)
+    f.bots.service.pause(botId)
+    await f.bots.service.chatSend({ botId, text: 'and tomorrow?', clientRequestId: 'm2' })
+    await f.bots.service.resume(botId)
+    await flush()
+    // Its run has not ended: nothing starts in its place.
+    expect(running()).toEqual([])
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
+    await flush()
+    expect(f.store.activation(turn.id)?.status).toBe('running')
+    expect(f.store.dispatch(turn.id, 2)).toMatchObject({ kind: 'continue' })
+    expect(f.store.activationByKey('chat:m2')?.status).toBe('queued')
+  })
+
+  it('a stopped cut-off reply never goes on', async () => {
+    await f.bots.service.chatSend({ botId, text: 'hi', clientRequestId: 'm1' })
+    const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const { payload } = await start(f, turn.id)
+    f.bots.service.pause(botId)
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
+    await f.bots.stopChat(botId)
+    await f.bots.service.resume(botId)
+    await flush()
+    expect(f.store.activation(turn.id)).toMatchObject({ status: 'cancelled', endReason: 'stopped' })
+    expect(f.store.dispatch(turn.id, 2)).toBeUndefined()
+  })
+
   it("the owner's Stop still ends a reply for good", async () => {
     await f.bots.service.chatSend({ botId, text: 'hi', clientRequestId: 'm1' })
     const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
@@ -132,6 +162,20 @@ describe('a paused bot after Mousse restarts', () => {
     expect(f.store.activation(turn.id)).toMatchObject({ status: 'paused', endReason: 'owner_paused' })
     expect(running()).toEqual([])
     await f.bots.service.resume(botId)
+    await flush()
+    expect(f.store.activation(turn.id)?.status).toBe('running')
+    expect(f.store.dispatch(turn.id, 2)).toMatchObject({ kind: 'continue' })
+  })
+  it('resumed, then restarted before its run ended, it goes on at startup', async () => {
+    await f.bots.service.chatSend({ botId, text: 'what is on today?', clientRequestId: 'm1' })
+    const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const { payload } = await start(f, turn.id)
+    f.bots.service.pause(botId)
+    await f.bots.service.resume(botId)
+    f.runs.markTerminal(payload.runId, 'interrupted')
+    f.bots.close()
+    f.bots = new BotEngine(f.host)
+    await f.bots.reconcileOnStartup()
     await flush()
     expect(f.store.activation(turn.id)?.status).toBe('running')
     expect(f.store.dispatch(turn.id, 2)).toMatchObject({ kind: 'continue' })
@@ -246,6 +290,14 @@ describe('a reminder set twice', () => {
     await f.bots.deliverDueReminders()
     const cards = chatOf(f, botId).filter((message) => message.id.startsWith('bm_rem_'))
     expect(cards.map((message) => message.id).sort()).toEqual([`bm_${first.reminderId}`, `bm_${other.reminderId}`].sort())
+  })
+
+  it('set twice for the same ask, once worded fuller, is one reminder', async () => {
+    const { turn } = await ownerTurn('remind me at 3 to call the bank', 'm1')
+    const due = f.clock.now + 60 * 60_000
+    const first = f.bots.addReminder(botId, turn.id, { dueAt: new Date(due).toISOString(), text: 'Call the bank' })
+    const again = f.bots.addReminder(botId, turn.id, { dueAt: new Date(due).toISOString(), text: 'Reminder from you: call the bank before they close' })
+    expect(again).toMatchObject({ reminderId: first.reminderId, already: true })
   })
 
   it('two asks with the same words ten minutes apart are two reminders, each said', async () => {
