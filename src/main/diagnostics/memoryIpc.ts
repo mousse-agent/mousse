@@ -14,7 +14,7 @@ import { app, BrowserWindow, clipboard, ipcMain, screen, shell, webContents } fr
 import { toMb, type AppHints, type AppProcessMemory, type BreachKind, type MemoryIssue } from '../../shared/diagnostics/memory'
 import type { WindowCounters } from '../../shared/diagnostics/profiler'
 import { readFootprintsMb } from '../../mms/diagnostics/processMemory'
-import { appHints, appProcessRows, browserProcessesByHost, sendAppReport, windowCacheSizeOf, type ContentsLike, type WindowGeometry, type WindowReport } from './appProcesses'
+import { appHints, appProcessRows, browserProcessesByHost, readGpuFeatureStatus, sendAppReport, windowCacheSizeOf, type ContentsLike, type WindowGeometry, type WindowReport } from './appProcesses'
 import { openMemoryIssue } from './memoryReport'
 import { markedViews, webContentsRole } from './webContentsRoles'
 
@@ -118,7 +118,8 @@ export async function readAppMemory(acrylic: boolean, now = Date.now()): Promise
     FRESH_MS,
     footprints
   )
-  const hints = appHints({ windows: windowGeometry(), acrylic, contents, reports: windowReports.values(), now, freshMs: FRESH_MS, ...(footprintMs !== undefined ? { footprintMs } : {}) })
+  const gpuFeatureStatus = readGpuFeatureStatus(app)
+  const hints = appHints({ windows: windowGeometry(), acrylic, contents, reports: windowReports.values(), now, freshMs: FRESH_MS, ...(footprintMs !== undefined ? { footprintMs } : {}), ...(gpuFeatureStatus ? { gpuFeatureStatus } : {}) })
   return { processes, hints }
 }
 

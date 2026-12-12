@@ -55,7 +55,18 @@ export interface AppProcessMemory extends ProcessMemory {
 /** The app process fields a service from before them refuses as unknown. */
 export const NEWER_APP_PROCESS_FIELDS = ['blinkUsed', 'blinkTotal', 'resourcesMb'] as const
 /** The hint fields a service from before them refuses as unknown. */
-export const NEWER_APP_HINT_FIELDS = ['footprintMs'] as const
+export const NEWER_APP_HINT_FIELDS = ['footprintMs', 'gpu'] as const
+
+/** GPU acceleration and crash state read from Chromium's feature status table. */
+export interface AppGpuHints {
+  hardwareAccelerated: boolean
+  softwareFallback: boolean
+  compositing: string
+  rasterization: string
+  webgl: string
+  crashes: number
+  lastCrashAt: number | null
+}
 
 /** Cheap hints at what the GPU process holds. Reading them does no GPU work. */
 export interface AppHints {
@@ -73,6 +84,8 @@ export interface AppHints {
   imagesMb?: number
   /** How long reading the processes' footprints took (macOS), ms. */
   footprintMs?: number
+  /** Whether Chromium still composites on the GPU, or fell back to software after crashes. */
+  gpu?: AppGpuHints
 }
 
 /** Counts read in the service. `null` when a count could not be read this time. */
