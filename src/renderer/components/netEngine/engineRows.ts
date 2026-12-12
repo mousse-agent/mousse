@@ -509,7 +509,12 @@ export interface DeviceRoute {
   address?: string
   /** The whole address, for the tooltip when it was shortened. */
   full?: string
-  state: 'in use' | 'available' | 'failed'
+  /**
+   * `not reachable`: a same-network route while the computer is connected some other way. The helper keeps trying
+   * the same network in the background and moves to it once it answers as that computer (its key checked), so one
+   * that is not in use did not answer. Nothing is shown as available on the same network from discovery alone.
+   */
+  state: 'in use' | 'available' | 'not reachable' | 'failed'
   /** Why it failed, or a note on it, in plain words: shown on the row. */
   why?: string
   /** Why it failed, for the tooltip. */
@@ -586,18 +591,39 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       })
   }
 
+  // The same network is available only while it is the route in use: a same-network path that answers as this
+  // computer takes over from any other at once, so while connected another way it did not answer. Without a route
+  // in use (offline, or a helper that does not name it) nothing was checked, and the failures below say why.
+  if (device.online && device.route)
+    for (const route of routes)
+      if (route.cls === 'lan' && route.state === 'available')
+        Object.assign(route, {
+          state: 'not reachable',
+          ...(device.dialledThere ? { why: `${device.name} connected to this computer, so it isn't checked from here` } : {})
+        })
+
   // On a relay this computer dialled: why its own routes and Direct QUIC did not take over (`path.direct`).
   if (device.route === 'relay' && device.online && !device.dialledThere)
     for (const miss of device.directMisses ?? []) {
       const why = directMissWords(miss, device.name)
-      const state = miss.why === 'slower' ? 'available' : 'failed'
+      const slower = miss.why === 'slower'
       if (miss.kind === 'quic') {
-        routes.push({ key: 'quic', cls: 'quic', state, why, ...(miss.reason ? { reason: miss.reason } : {}) })
+        routes.push({
+          key: 'quic',
+          cls: 'quic',
+          state: slower ? 'available' : 'failed',
+          why,
+          ...(miss.reason ? { reason: miss.reason } : {})
+        })
         continue
       }
-      for (const route of routes)
-        if (route.state === 'available' && route.cls !== 'relay' && route.cls !== 'ssh' && route.cls !== 'quic')
-          Object.assign(route, { state, why, ...(miss.reason ? { reason: miss.reason } : {}) })
+      for (const route of routes) {
+        if (route.state === 'in use' || route.state === 'failed') continue
+        if (route.cls === 'relay' || route.cls === 'ssh' || route.cls === 'quic') continue
+        // A slower path that answered was not the same network: that one would have taken over.
+        if (slower && route.cls === 'lan') continue
+        Object.assign(route, { state: slower ? 'available' : 'failed', why, ...(miss.reason ? { reason: miss.reason } : {}) })
+      }
     }
 
   // Failures the row knows about.
@@ -613,6 +639,6 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     if (device.sshParked && route.cls === 'ssh') Object.assign(route, { state: 'failed', reason })
     else if (unreachable) Object.assign(route, { state: 'failed', reason })
   }
-  const order = { 'in use': 0, available: 1, failed: 2 }
+  const order = { 'in use': 0, available: 1, 'not reachable': 2, failed: 3 }
   return routes.sort((a, b) => order[a.state] - order[b.state])
 }
