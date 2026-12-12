@@ -13,11 +13,13 @@ import {
   BOT_FILE_PICTURES_VERSION,
   BOT_LARGE_FILE_VERSION,
   BOT_LARGE_SEND_VERSION,
+  BOT_SHOWN_FILE_VERSION,
   BOT_STAGE_PART_BYTES,
   REMOTE_BOT_FILE_BYTES,
   REMOTE_BOT_LARGE_FILE_BYTES,
   cleanBotFolderListing,
   isBotStageId,
+  isShownFileRef,
   isSvgName,
   type BotFolderListing
 } from '../../../shared/bots/personal/remoteFiles'
@@ -719,6 +721,18 @@ export class BotRouter implements BotRouterPort {
     return { result: qualifyBotResult(node, raw, this.here()) }
   }
 
+  /**
+   * Whether `node` hands over a picture a message shows outside the bot's files folder (`bots.chat.file` version 4);
+   * undefined when that can't be asked now.
+   */
+  private async takesShownPictures(node: NodeId): Promise<boolean | undefined> {
+    try {
+      return ((await this.options.client.botVersions(node))?.['bots.chat.file'] ?? 1) >= BOT_SHOWN_FILE_VERSION
+    } catch {
+      return undefined
+    }
+  }
+
   /** The version `node` says it takes `method` at (`net.info`); 0 when it does not say or can't be asked. */
   private async sendVersion(node: NodeId, method: string): Promise<number> {
     try {
@@ -1278,6 +1292,12 @@ export class BotRouter implements BotRouterPort {
     try {
       return await this.options.files.fetch(node, ref.id, path, ctx.connection.lifetime, hash, width, messageId)
     } catch (error) {
+      // A picture a message shows outside the bot's files folder, from a computer that reads only that folder: it says
+      // the file is not there. An update there shows it here.
+      if (isShownFileRef(path) && (await this.takesShownPictures(node)) === false) {
+        const computer = this.computer(node)
+        throw new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to show this picture here.`, { node: computer.node, name: computer.name })
+      }
       // Too large for a computer that reads at most 25 MiB to another device: an update there opens it here.
       if (error instanceof DomainRpcError && error.code === 'too_large' && (await this.sendVersion(node, 'bots.chat.file')) < BOT_LARGE_FILE_VERSION) {
         const computer = this.computer(node)
