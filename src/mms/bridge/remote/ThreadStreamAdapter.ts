@@ -230,6 +230,13 @@ const IDLE_MS = 10 * 60 * 1000,
   TXN_RECORDS = Math.floor(STORE_TXN_MAX_ROWS / 4),
   TXN_BYTES = STORE_TXN_MAX_BYTES / 2
 const PRIVATE_DELTA_SET: readonly string[] = PRIVATE_DELTA_TYPES
+/** Runs `steps` to the end without stopping, and returns what they return. */
+function runSteps<T>(steps: Generator<void, T, void>): T {
+  for (;;) {
+    const step = steps.next()
+    if (step.done) return step.value
+  }
+}
 /**
  * The bytes a record body takes on the wire, or undefined when it has more nodes than one record may carry
  * (`MAX_JSON_NODES`). Callers treat that like a body that is too large, never as a failed stream.
@@ -951,6 +958,17 @@ export class ThreadStreamAdapter {
     items: Iterable<{ type: string; body: unknown }>,
     afterLastBatchInTxn?: () => void
   ): StoredRecord[] {
+    return runSteps(this.appendSteps(thread, items, afterLastBatchInTxn))
+  }
+  /**
+   * `appendRecords` one transaction at a time: it stops after each transaction but the last, so a caller may let the
+   * event loop run before the next (`refreshSteps`). Nothing is stored between the stops but what it stores itself.
+   */
+  private *appendSteps(
+    thread: ActiveThread,
+    items: Iterable<{ type: string; body: unknown }>,
+    afterLastBatchInTxn?: () => void
+  ): Generator<void, StoredRecord[], void> {
     if (this.options.db.database.isTransaction)
       throw new NetError('forbidden', 'Display records cannot escape an enclosing transaction.')
     const identity = this.options.identity,
@@ -993,20 +1011,22 @@ export class ThreadStreamAdapter {
     const records: StoredRecord[] = []
     let batch: Array<ReturnType<typeof seal>> = [],
       batchBytes = 0
-    const flush = (final = false): void => {
-      if (batch.length)
-        records.push(...this.storeSealed(thread, batch, final ? afterLastBatchInTxn : undefined))
-      batch = []
-      batchBytes = 0
-    }
     for (const { type, body } of items) {
       const sealed = seal(type, body),
         size = sealed.bytes.byteLength + sealed.sig.byteLength
-      if (batch.length >= TXN_RECORDS || (batch.length && batchBytes + size > TXN_BYTES)) flush()
+      if (batch.length >= TXN_RECORDS || (batch.length && batchBytes + size > TXN_BYTES)) {
+        records.push(...this.storeSealed(thread, batch))
+        batch = []
+        batchBytes = 0
+        yield
+        // Resumed later: still never inside a caller's transaction.
+        if (this.options.db.database.isTransaction)
+          throw new NetError('forbidden', 'Display records cannot escape an enclosing transaction.')
+      }
       batch.push(sealed)
       batchBytes += size
     }
-    flush(true)
+    if (batch.length) records.push(...this.storeSealed(thread, batch, afterLastBatchInTxn))
     return records
   }
   /** Stores signed records in one transaction, then keeps them in the ring and publishes them. */
