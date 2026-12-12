@@ -1,7 +1,7 @@
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
 import type { Nodes, Root } from 'mdast'
-import { localImagePath, webImageAddress } from '../../shared/replyImages'
+import { isImageFile, localImagePath, webImageAddress } from '../../shared/replyImages'
 
 /**
  * Whether a reply shows a picture, from the web or by a file's path, read the way the chat draws it: the same Markdown
@@ -106,4 +106,12 @@ export function replyFileImage(text: string, src: string): string | null {
   const path = localImagePath(src)
   if (!path) return null
   return sourcesOf(text).some((image) => localImagePath(image) === path) ? path : null
+}
+
+/**
+ * Whether `text` shows the picture file at `path` (a full path, as `localImagePath` reads a source), outside code and
+ * read as the chat draws it. `path` is compared as it is, never decoded again: a window names the path it drew.
+ */
+export function replyShowsFile(text: string, path: string): boolean {
+  return isImageFile(path) && sourcesOf(text).some((image) => localImagePath(image) === path)
 }

@@ -16,6 +16,7 @@ import { MAX_REMOTE_BOT_CHAT_BYTES } from '../../src/shared/bots/personal/method
 import { MESSAGE_TOO_LONG } from '../../src/renderer/lib/composerFilePaths'
 import { pictureFailure, pictureFailureLine } from '../../src/renderer/lib/pictureLoad'
 import { setReplyPreviews } from '../../src/renderer/lib/replyPreviewSetting'
+import { shownFileRef } from '../../src/shared/bots/personal/remoteFiles'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -1555,19 +1556,25 @@ describe('a picture a bot of another computer names in its words by its full pat
     }
   })
 
-  it('says one outside the bot’s files folder is not in it, and asks that computer for nothing', async () => {
-    await open(maker(), reply('C:\\Users\\them\\Desktop\\panel.png'))
+  it('shows one its reply shows outside its files folder (a worktree’s screenshot), read from that computer through the message, never from that path here', async () => {
+    // As a bot on Windows writes it: a drive path with forward slashes.
+    const shot = 'C:/Users/them/.mousse-wt/4bd6c2ca/thread-ef5a55/.mousse-dev/qa/shots/guided.png'
+    await open(maker(), reply(shot))
     await settle()
-    expect(blocked('Not in the bot’s folder')).not.toBeNull()
-    expect(fake.calls.some(([name]) => name === 'remoteFile')).toBe(false)
-    expect(readAsset).not.toHaveBeenCalled()
+    expect(fake.calls.filter(([name]) => name === 'remoteFile')).toEqual([['remoteFile', BOT, shownFileRef('m1', shot), undefined, 420]])
+    expect(readAsset.mock.calls).toEqual([['guided.png', undefined, null, '/home/me/.mousse/bots/remote-files']])
+    expect(picture()?.getAttribute('alt')).toBe('System instructions')
+    expect(blocked('Not in the bot’s folder')).toBeNull()
   })
 
-  it('says one in another bot’s files folder is not in this bot’s, and asks for nothing', async () => {
-    await open(maker(), reply('C:\\Users\\them\\.mousse\\profiles\\p1\\bots\\files\\bot-other\\panel.png'))
+  it('says one the owner’s words name outside the bot’s files folder is not in it, and asks that computer for nothing', async () => {
+    const desktop = 'C:\\Users\\them\\Desktop\\panel.png'
+    const otherBot = 'C:\\Users\\them\\.mousse\\profiles\\p1\\bots\\files\\bot-other\\panel.png'
+    await open(maker(), [message(1, { author: 'owner', text: `The mocks:\n\n![System instructions](${desktop})\n![System instructions](${otherBot})` })])
     await settle()
-    expect(blocked('Not in the bot’s folder')).not.toBeNull()
+    expect(host.querySelectorAll('[aria-label="System instructions (can\'t be shown: Not in the bot’s folder)"]')).toHaveLength(2)
     expect(fake.calls.some(([name]) => name === 'remoteFile')).toBe(false)
+    expect(readAsset).not.toHaveBeenCalled()
   })
 })
 

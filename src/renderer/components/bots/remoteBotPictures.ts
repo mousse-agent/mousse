@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, botFileRef } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, botFileRef, shownFileRef } from '../../../shared/bots/personal/remoteFiles'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import type { PictureFailure, PictureLoad } from '../../lib/pictureLoad'
 import { originalUrl, pictureUrl, usePicture } from '../../lib/remotePictures'
@@ -8,14 +8,20 @@ import { webPictureKey } from '../../lib/webPictures'
 import { remoteBotPicture, remoteBotPictureKey, remoteCopyFailure, remoteCopyFailuresVersion, retryRemoteCopy, subscribeRemoteCopyFailures } from '../../stores/remoteBotFiles'
 
 /**
- * Pictures a bot of another computer names in its words by a full path there: one in its files folder shows from that
- * computer (`bots.remote.file`, which reads it there with `bots.chat.file`, inside that folder only and as far as this
- * device may use the bot); each is one state (`pictureLoad.ts`), with why it can't be shown when it can't.
+ * Pictures a bot of another computer names in its words by a full path there: one in its files folder, or one anywhere
+ * that its own posted message shows, shows from that computer (`bots.remote.file`, which reads it there with
+ * `bots.chat.file`, inside that folder or as the picture that message shows, and as far as this device may use the
+ * bot); each is one state (`pictureLoad.ts`), with why it can't be shown when it can't.
  */
 
-/** The picture's place in the files folder of `botId` (a qualified id), or undefined for a path anywhere else. */
-export function remoteBotPictureRef(botId: string, path: string): string | undefined {
-  return botFileRef(path, parseQualifiedId(botId)?.id ?? botId)
+/**
+ * Where a picture a bot of another computer names by its full path there is read from: its place in the files folder of
+ * `botId` (a qualified id), or, for a path anywhere else that the bot's message `messageId` shows (a screenshot in a
+ * worktree, say), the place that names it through that message (`shownFileRef`; the bot's computer checks the message
+ * shows it). Undefined for a path elsewhere with no message of the bot's to name it.
+ */
+export function remoteBotPictureRef(botId: string, path: string, messageId?: string): string | undefined {
+  return botFileRef(path, parseQualifiedId(botId)?.id ?? botId) ?? (messageId ? shownFileRef(messageId, path) : undefined)
 }
 
 /**

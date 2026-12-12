@@ -24,7 +24,7 @@ import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NetError, newId, type NodeId } from '../../../src/shared/net'
 import { parseQualifiedId, qualifyId } from '../../../src/shared/threadRef'
-import { botFileRef } from '../../../src/shared/bots/personal/remoteFiles'
+import { BOT_SHOWN_FILE_VERSION, botFileRef, shownFileRef } from '../../../src/shared/bots/personal/remoteFiles'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../src/shared/bots/personal/methods'
 import { BOT_SPOKEN_SEND_VERSION } from '../../../src/shared/bots/personal/methodTable'
 import { localImagePath, markdownImages } from '../../../src/shared/replyImages'
@@ -557,6 +557,49 @@ describe('a window’s calls about a bot of another computer', () => {
       expect(pictureFailure(refusal)).toBe('missing')
     } finally {
       await reachAgain()
+    }
+  }, 60_000)
+
+  it('shows a picture the bot’s words show by its full path outside its files folder (a worktree’s screenshot), read through the message; never one the owner’s words name or the message does not show', async () => {
+    // The screenshot as a bot names it on Windows: a drive path with forward slashes, in a worktree, not its files folder.
+    const shots = join(owner.home, 'wt', 'thread-ef5a55', '.mousse-dev', 'qa', 'shots')
+    mkdirSync(shots, { recursive: true })
+    const made = png(70 * 1024, 6)
+    writeFileSync(join(shots, 'guided.png'), made)
+    writeFileSync(join(shots, 'other.png'), png(1024, 7))
+    const shot = join(shots, 'guided.png').replaceAll('\\', '/')
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: `The onboarding:\n\n![New Mousse onboarding](${shot})` })
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'owner', kind: 'text', text: `Mine: ![Mine](${shot})` })
+    const page = await viewer.dispatch('bots.chat.list', { botId: q })
+    const idOf = (start: string): string => page.messages.find((row: { text: string }) => row.text.startsWith(start)).id
+    const words = page.messages.find((row: { text: string }) => row.text.startsWith('The onboarding:')).text as string
+    // The window names it as it reads the words: the path there, through the message that shows it.
+    const path = localImagePath(markdownImages(words)[0]!.src)!
+    expect(botFileRef(path, parseQualifiedId(q)!.id)).toBeUndefined()
+    const ref = shownFileRef(idOf('The onboarding:'), path)!
+
+    const before = fabric.crossed.length
+    const copy = await viewer.dispatch('bots.remote.file', { botId: q, path: ref })
+    expect(readFileSync(copy.path).equals(made)).toBe(true)
+    expect(copy.path.startsWith(viewer.home)).toBe(true)
+    expect(sent(before).every((method) => method === 'bots.chat.file')).toBe(true)
+
+    // The owner's words name the same file: never handed over. Nor a file beside it the message does not show.
+    expect(pictureFailure(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: shownFileRef(idOf('Mine:'), path)! })))).toBe('missing')
+    expect(pictureFailure(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: shownFileRef(idOf('The onboarding:'), path.replace('guided.png', 'other.png'))! })))).toBe('missing')
+
+    // A computer from before such pictures reads only its files folder, so it finds none there: it needs an update, not
+    // "File not found".
+    const client = viewer.mms.bridge.router.client
+    const offered = (Object.getPrototypeOf(client) as RoutedClient).botVersions
+    const older = vi.spyOn(client, 'botVersions').mockImplementation(async (...args) => {
+      const versions = await offered.apply(client, args)
+      return versions && { ...versions, 'bots.chat.file': BOT_SHOWN_FILE_VERSION - 1 }
+    })
+    try {
+      expect(pictureFailure(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: shownFileRef(idOf('The onboarding:'), path.replace('guided.png', 'gone.png'))! })))).toBe('update_there')
+    } finally {
+      older.mockRestore()
     }
   }, 60_000)
 

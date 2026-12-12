@@ -8,7 +8,7 @@ import {
   type BOT_BROWSER_FILES_METHOD,
   type BotsBrowserMethod
 } from './browser'
-import { BOT_LARGE_FILE_VERSION, BOT_LARGE_SEND_VERSION } from './remoteFiles'
+import { BOT_LARGE_SEND_VERSION, BOT_SHOWN_FILE_VERSION } from './remoteFiles'
 
 /**
  * Who on this computer may call a local method, when not every client of the profile may: `window`, only the app's own
@@ -254,8 +254,9 @@ export const BOT_METHODS = {
   'bots.chat.attachment': { level: 'use', remote: reads(['botId', 'messageId', 'index'], ['offset']) },
   // A file of the bot's files folder, in pages (never SVG); this computer's app reads the file itself. Version 2: a
   // picture drawn as wide as the box that shows it (`width`), and its first page saying what it is (`describe`).
-  // Version 3: a file up to 50 MiB (`BOT_LARGE_FILE_VERSION`); before, 25 MiB.
-  'bots.chat.file': { level: 'use', remote: reads(['botId', 'path'], ['offset', 'width', 'describe'], BOT_LARGE_FILE_VERSION) },
+  // Version 3: a file up to 50 MiB (`BOT_LARGE_FILE_VERSION`); before, 25 MiB. Version 4: also a picture a message of
+  // the bot shows by its full path outside that folder, named through the message (`BOT_SHOWN_FILE_VERSION`).
+  'bots.chat.file': { level: 'use', remote: reads(['botId', 'path'], ['offset', 'width', 'describe'], BOT_SHOWN_FILE_VERSION) },
   // One folder of the bot's files folder (`path`, '' or absent for the folder itself), for the side panel's Files of
   // another computer: names, kinds and sizes only, of exactly the files `bots.chat.file` reads. At Use, as that is.
   'bots.files.list': { level: 'use', remote: reads(['botId'], ['path']) },

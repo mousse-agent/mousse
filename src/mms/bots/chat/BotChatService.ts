@@ -56,7 +56,7 @@ import { WebPictureError } from '../../net-public/publicImageFetch'
 import type { WebPictures } from '../../webPictures/WebPictures'
 import { pictureInfos, pictureThumbs, type PictureInfos } from '../../pictures/PictureInfos'
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
-import { describedInOrder, localPictureFiles, withMessagePictures, type PictureFiles } from './messagePictures'
+import { describedInOrder, localPictureFiles, shownInOwnWords, withMessagePictures, type PictureFiles } from './messagePictures'
 import { turnTimingBegin, turnTimingBotMark, turnTimingForget } from '../../diagnostics/turnTiming'
 import { SECFORM_LINE_PREFIX, type SecretShareView } from '../../../shared/secform'
 import { SecretRequestError } from '../../secrets/SecretRequests'
@@ -1516,6 +1516,18 @@ export class BotChatService {
     const piece = await pictures.readPiece(kept, offset, length)
     shownBy()
     return { mime: piece.mimeType, size: piece.size, offset, dataB64: piece.data.toString('base64'), ...(info ? { info } : {}) }
+  }
+
+  /**
+   * `bots.chat.file` for a picture a message of the bot shows by its full path outside its files folder
+   * (`shownFileRef`): refused unless message `messageId` is one of this bot's own replies or reports and its words show
+   * that very path as a picture (`shownInOwnWords`). Never the owner's words, nor another bot's message posted here,
+   * nor a path a device names of its own. The caller reads the file only after this, and asks again once it has.
+   */
+  checkShownPicture(botId: string, messageId: string, path: string): void {
+    this.engine.definitionOf(botId)
+    const row = this.store.message(messageId)
+    if (!row || row.botId !== botId || !shownInOwnWords(row, path)) throw new BotEngineError('image_not_found', 'That message shows no such picture.')
   }
 
   /**

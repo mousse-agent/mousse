@@ -209,8 +209,8 @@ export function BotImageFiles({ files, pictures }: { files: BotFiles; pictures?:
  * An image in a message's text. A `data:` image (PNG, JPEG, GIF, WebP) or an image file of this computer shows as a
  * thumbnail; a picture from the web in a bot's message shows the same way, fetched by the bot's computer (`WebThumb`);
  * one in the owner's words, and an `http:` one, show as a link that opens in the browser; anything else is left out. A
- * bot of another computer names files there, never here: one in its files folder is read from there, any other shows
- * its name and that it is not in the bot's folder.
+ * bot of another computer names files there, never here: one in its files folder, or one its posted message shows, is
+ * read from there; any other shows its name and that it is not in the bot's folder.
  */
 export function BotMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const host = useBotFiles()
@@ -225,7 +225,8 @@ export function BotMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   }
   if (source.kind === 'file' && host?.remote) {
     const name = alt?.trim() || fileNameOf(source.path)
-    const ref = remoteBotPictureRef(host.botId, source.path)
+    // A posted message of the bot names its pictures anywhere on its computer; other words only those in its folder.
+    const ref = remoteBotPictureRef(host.botId, source.path, web && web !== 'pending' ? web.messageId : undefined)
     if (!ref) return <PictureNotShown label={name} title={source.path} why={pictureFailureLine('outside', host.computer ?? UNKNOWN_COMPUTER_NAME)} />
     return <RemoteThumb botId={host.botId} remote={ref} name={name} computer={host.computer ?? UNKNOWN_COMPUTER_NAME} info={infoOf(ref)} />
   }

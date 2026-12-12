@@ -28,6 +28,12 @@ export const REMOTE_BOT_FILE_PAGE_BYTES = 40 * 1024
  * drawn that wide, and `describe` has its first page say what it is. A computer that reports version 1 refuses both.
  */
 export const BOT_FILE_PICTURES_VERSION = 2
+/**
+ * `bots.chat.file` version 4: also a picture a message of the bot shows by its full path anywhere on its computer (a
+ * screenshot in a worktree, say), named by that message (`shownFileRef`). A computer that reports less reads only its
+ * files folder.
+ */
+export const BOT_SHOWN_FILE_VERSION = 4
 export const BOT_FILE_MIN_WIDTH = 64
 export const BOT_FILE_MAX_WIDTH = 4096
 /** One part of `bots.stage`: 32 KiB, under 44 KiB as base64, so a part and its keys fit one bot call (48 KiB). */
@@ -85,6 +91,61 @@ export function botFileRef(path: string, botId: string): string | undefined {
   if (!found || found[1] !== botId) return undefined
   const ref = slashed.slice(found.index + found[0].length)
   return isBotFileRef(ref) ? ref : undefined
+}
+
+/**
+ * The first part of every place `shownFileRef` names. It is no folder: the bot's computer reads such a place only as the
+ * picture the named message shows (`bots.chat.file` version 4), never as a file in its files folder.
+ */
+const SHOWN_PLACE = '.mousse-shown'
+const SHOWN_MESSAGE_ID = /^[A-Za-z0-9_-]{1,200}$/
+
+/** `text` as UTF-8 in base64url, without padding: letters, digits, `-` and `_` only, so it is one plain part of a place. */
+function toBase64Url(text: string): string {
+  let binary = ''
+  for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte)
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+}
+
+function fromBase64Url(value: string): string | undefined {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) return undefined
+  try {
+    const binary = atob(value.replaceAll('-', '+').replaceAll('_', '/'))
+    return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)))
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * A picture message `messageId` of a bot shows by its full path `path` on the bot's computer, outside the bot's files
+ * folder (a screenshot in a worktree, say), as another device names it to `bots.chat.file`:
+ * `.mousse-shown/<messageId>/<path in base64url>/<file name>`. The bot's computer reads it only when that message is
+ * one of the bot's own and its words show that very path as a picture, and only a picture. Undefined when the place
+ * would be too long or not plain (`isBotFileRef`).
+ */
+export function shownFileRef(messageId: string, path: string): string | undefined {
+  if (!SHOWN_MESSAGE_ID.test(messageId) || !path) return undefined
+  const name = path.split(/[\\/]/).at(-1) ?? ''
+  const ref = `${SHOWN_PLACE}/${messageId}/${toBase64Url(path)}/${name}`
+  return isBotFileRef(ref) ? ref : undefined
+}
+
+/** Whether `ref` names a picture a message shows (`shownFileRef`), well formed or not: never a file of the folder. */
+export function isShownFileRef(ref: string): boolean {
+  return ref.startsWith(`${SHOWN_PLACE}/`)
+}
+
+/** The message and path a `shownFileRef` place names; undefined for any other place, or one not written by it. */
+export function parseShownFileRef(ref: string): { messageId: string; path: string } | undefined {
+  if (!isShownFileRef(ref)) return undefined
+  const parts = ref.split('/')
+  if (parts.length !== 4) return undefined
+  const messageId = parts[1]!
+  const path = fromBase64Url(parts[2]!)
+  // Only the one spelling `shownFileRef` writes: the same message, path and name.
+  if (!path || shownFileRef(messageId, path) !== ref) return undefined
+  return { messageId, path }
 }
 
 /**

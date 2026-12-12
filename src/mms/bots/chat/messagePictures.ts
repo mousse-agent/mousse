@@ -1,7 +1,9 @@
+import { isAbsolute } from 'node:path'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { MAX_MESSAGE_PICTURES, type PictureInfo } from '../../../shared/pictureInfo'
 import { isImageFile, localImagePath, markdownImages, webImageAddress } from '../../../shared/replyImages'
 import type { PictureInfos } from '../../pictures/PictureInfos'
+import { replyShowsFile } from '../../webPictures/replyWebImage'
 
 /**
  * The pictures a bot chat's message shows, described for the window that draws it (`BotChatMessage.pictures`): each
@@ -20,10 +22,29 @@ export const MESSAGE_PICTURES_WAIT_MS = 150
  * same checks as their bytes (`devicePictureFiles`).
  */
 export interface PictureFiles {
-  /** The file at `path` described, or undefined when it is no picture or is not this window's to know of. */
-  file(path: string): Promise<PictureInfo | undefined>
+  /**
+   * The file at `path` described, or undefined when it is no picture or is not this window's to know of. `message`: the
+   * message that names it, which may show it to another device (`shownInOwnWords`).
+   */
+  file(path: string, message?: ShowingMessage): Promise<PictureInfo | undefined>
   /** The file at `path` as last described, at once and without a hash; undefined when it was not. */
   known(path: string): PictureInfo | undefined
+}
+
+/** What of a message says which pictures its words show. */
+export type ShowingMessage = Pick<BotChatMessage, 'id' | 'author' | 'kind' | 'text'>
+
+/** Whether `message` is the bot's own words (a reply or a report): the only words whose pictures another device reads. */
+export const isOwnWords = (message: Pick<BotChatMessage, 'author' | 'kind'>): boolean =>
+  message.author === 'bot' && (message.kind === 'text' || message.kind === 'run_report')
+
+/**
+ * Whether the bot's own words in `message` show the picture file at `path`, a full path on this computer, read as the
+ * chat draws them (`replyShowsFile`). Such a picture is handed to a device that uses the bot wherever it is
+ * (`bots.chat.file` version 4, `shownFileRef`): the bot chose to show it. Never one the owner's words name.
+ */
+export function shownInOwnWords(message: ShowingMessage, path: string): boolean {
+  return isOwnWords(message) && typeof message.text === 'string' && isAbsolute(path) && replyShowsFile(message.text, path)
 }
 
 /** Any file a message names, as this computer reads it: for this computer's own window. */
@@ -42,7 +63,7 @@ export function shownPictures(message: Pick<BotChatMessage, 'author' | 'kind' | 
   const web = new Set<string>()
   // A message from an older or partial source may lack either: it shows no picture then.
   for (const file of Array.isArray(message.attachments) ? message.attachments : []) if (typeof file?.path === 'string' && file.path && isImageFile(file.path)) files.add(file.path)
-  const ownWords = message.author === 'bot' && (message.kind === 'text' || message.kind === 'run_report')
+  const ownWords = isOwnWords(message)
   for (const { src } of typeof message.text === 'string' ? markdownImages(message.text) : []) {
     const path = localImagePath(src)
     if (path) files.add(path)
@@ -63,9 +84,9 @@ export async function withMessagePictures(messages: BotChatMessage[], port: Mess
   const wanted = messages.map(shownPictures)
   if (wanted.every((shown) => !shown.files.length && !shown.web.length)) return messages
   const described = new Map<string, PictureInfo>()
-  const work = Promise.all(wanted.flatMap((shown) => [
+  const work = Promise.all(wanted.flatMap((shown, index) => [
     ...shown.files.map(async (path) => {
-      const info = await port.files.file(path)
+      const info = await port.files.file(path, messages[index])
       if (info) described.set(path, info)
     }),
     ...shown.web.map(async (address) => {
