@@ -346,6 +346,8 @@ export interface NetEngineDevice {
   transport?: NetEngineTransport
   /** The connection in use was dialled by the other computer; this computer's calls ride it too. */
   dialledThere?: boolean
+  /** The exact address this computer dialled for the connection in use, when the helper names it (`conn.up.route.address`). */
+  routeAddress?: string
   /** The connection's last measured round trip, in ms (helper feature `direct-status`). */
   rttMs?: number
   /**
@@ -550,8 +552,12 @@ export interface NetEngineDirectMiss {
   /** With `slower`: the direct path's and the relay's round trips. */
   directMs?: number
   relayMs?: number
-  /** With `slower`: the class of the route that answered (`tailnet`, `public`, …); helpers that do not say leave it out. */
+  /**
+   * The route that came up (`slower`, `silent`): its class (`lan`, `tailnet`, `public`, …) and exact address. A search
+   * where nothing came up names none: it is about no one route.
+   */
   routeClass?: string
+  routeAddress?: string
   /** The relayed helper connection it was about. */
   conn?: number
   /** When it was heard, ms since the epoch. */

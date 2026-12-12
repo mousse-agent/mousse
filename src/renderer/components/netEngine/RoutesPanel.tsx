@@ -4,7 +4,7 @@ import type { PlatformRequestMethod } from '../../../shared/platform'
 import { parseRoute, routeText } from '../../../shared/netEngine/routes'
 import { RowMenu } from '../integrations/RowMenu'
 import { SettingsRow } from '../settings/SettingsRow'
-import { classOf, deviceRoutes, ROUTE_KIND } from './engineRows'
+import { classOf, deviceDirectNote, deviceRoutes, ROUTE_KIND } from './engineRows'
 import { SshAddSteps } from './SshAddSteps'
 
 type Adding = 'tailnet' | 'ssh' | 'address'
@@ -32,6 +32,8 @@ export function RoutesPanel({
   const [adding, setAdding] = useState<Adding>()
   const [text, setText] = useState('')
   const routes = deviceRoutes(device)
+  // A direct search where nothing came up: about none of the rows, said once.
+  const directNote = deviceDirectNote(device)
   // Tailscale addresses it offered (they wait for Use), to pick from.
   const tailnetOffered = (device.offered ?? []).filter((route) => classOf(route) === 'tailnet')
 
@@ -46,6 +48,18 @@ export function RoutesPanel({
 
   return (
     <div className="engine-routes" role="group" aria-label={`Routes to ${device.name}`}>
+      {directNote && (
+        <SettingsRow
+          indent
+          data-route-note="direct"
+          title="Direct"
+          description={
+            <span className="engine-row-line" title={directNote.reason}>
+              {directNote.why}
+            </span>
+          }
+        />
+      )}
       {routes.map((route) => (
         <SettingsRow
           key={route.key}

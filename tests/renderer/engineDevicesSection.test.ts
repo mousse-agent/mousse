@@ -1553,7 +1553,10 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(routeRows()[0]).toMatch(/^Direct QUIC\s*In use · QUIC · under 1 ms$/)
   })
 
-  it('says on each route why a relayed computer is not on a direct path, with the details as tooltips', async () => {
+  const directNote = (): string | undefined =>
+    host.querySelector<HTMLElement>('[aria-label="Routes to Studio"] [data-route-note]')?.textContent?.replace(/\s+/g, ' ').trim()
+
+  it('says once for the device why a search where nothing came up did not leave the relay, and pins no route', async () => {
     daemon({
       devices: [
         device({
@@ -1562,6 +1565,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
           via: 'relay.example.net:443',
           transport: 'relay',
           relay: { allowed: [DESTINATION] },
+          approvedAddresses: ['tcp://100.101.7.9:47100'],
           directMisses: [
             { kind: 'quic', why: 'no_answer', reason: 'no direct path: Deadline', at: 2 },
             { kind: 'direct', why: 'timeout', reason: 'timed out: TCP connect', at: 1 }
@@ -1572,42 +1576,75 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     await mount()
     const rows = routeRows()
     expect(rows[0]).toMatch(/^Relay\s*relay\.example\.net:443 · In use · TCP\/WebSocket via relay$/)
-    expect(rows).toContainEqual(
-      expect.stringMatching(/^Same network\s*Looked for automatically · Couldn't reach directly: no answer in time$/)
-    )
+    // An empty or failed search is about no one route: the same network and the listed address stay unconfirmed.
+    expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
+    expect(rows).toContainEqual(expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Available$/))
+    expect(directNote()).toMatch(/^Direct\s*Couldn't reach directly: no answer in time$/)
+    expect(host.querySelector<HTMLElement>('[data-route-note] [title]')?.title).toBe('timed out: TCP connect')
+    // The punch is about the one QUIC path.
     expect(rows).toContainEqual(
       expect.stringMatching(/^Direct QUIC\s*Couldn't reach directly: no UDP reply \(UDP may be blocked\)$/)
     )
     const tip = [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [title]')].find((item) =>
-      item.textContent?.startsWith("Couldn't reach directly: no answer")
+      item.textContent?.startsWith("Couldn't reach directly: no UDP")
     )
-    expect(tip?.title).toBe('timed out: TCP connect')
+    expect(tip?.title).toBe('no direct path: Deadline')
   })
 
-  it('keeps a slower direct path available, saying it is slower than the relay', async () => {
+  it('pins a slower result on the exact address that answered, not on others of its class', async () => {
     daemon({
       devices: [
         device({
           node: 'n1',
           route: 'relay',
           transport: 'relay',
-          approvedAddresses: ['tcp://100.101.7.9:47100', 'tcp://203.0.113.7:47100'],
+          approvedAddresses: ['tcp://100.101.7.9:47100', 'tcp://100.101.7.10:47100', 'tcp://203.0.113.7:47100'],
+          directMisses: [
+            {
+              kind: 'direct',
+              why: 'slower',
+              directMs: 180,
+              relayMs: 40,
+              routeClass: 'tailnet',
+              routeAddress: 'tcp://100.101.7.10:47100',
+              at: 1
+            }
+          ]
+        })
+      ]
+    })
+    await mount()
+    const rows = routeRows()
+    expect(rows).toContainEqual(
+      expect.stringMatching(
+        /^Tailscale\s*100\.101\.7\.10:47100 · Available · Reachable, but slower than the relay \(180 ms vs 40 ms\)$/
+      )
+    )
+    expect(rows).toContainEqual(expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Available$/))
+    expect(rows).toContainEqual(expect.stringMatching(/^Internet\s*203\.0\.113\.7:47100 · Available$/))
+    expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
+    expect(directNote()).toBeUndefined()
+  })
+
+  it('stays neutral on a result whose route it cannot pin, saying it once for the device', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          route: 'relay',
+          transport: 'relay',
+          approvedAddresses: ['tcp://100.101.7.9:47100', 'tcp://100.101.7.10:47100'],
+          // An older helper names the class only: two rows share it.
           directMisses: [{ kind: 'direct', why: 'slower', directMs: 180, relayMs: 40, routeClass: 'tailnet', at: 1 }]
         })
       ]
     })
     await mount()
-    expect(routeRows()).toContainEqual(
-      expect.stringMatching(
-        /^Tailscale\s*100\.101\.7\.9:47100 · Available · Reachable, but slower than the relay \(180 ms vs 40 ms\)$/
-      )
-    )
-    // Only the route that answered is slower; the others and the same network were not confirmed by it.
-    expect(routeRows()).toContainEqual(expect.stringMatching(/^Internet\s*203\.0\.113\.7:47100 · Available$/))
-    expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
+    expect(routeRows().filter((row) => row.includes('slower'))).toEqual([])
+    expect(directNote()).toMatch(/^Direct\s*Reachable, but slower than the relay \(180 ms vs 40 ms\)$/)
   })
 
-  it('marks only the route that came up but stayed silent, and a busy QUIC try as not confirmed', async () => {
+  it('tells a path that came up but stayed silent from a punch with no reply, and a busy QUIC try is not a failure', async () => {
     daemon({
       devices: [
         device({
@@ -1617,18 +1654,84 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
           approvedAddresses: ['tcp://100.101.7.9:47100', 'tcp://203.0.113.7:47100'],
           directMisses: [
             { kind: 'quic', why: 'busy', at: 2 },
-            { kind: 'direct', why: 'no_answer', routeClass: 'tailnet', at: 1 }
+            { kind: 'direct', why: 'silent', routeClass: 'tailnet', routeAddress: 'tcp://100.101.7.9:47100', at: 1 }
           ]
         })
       ]
     })
     await mount()
     const rows = routeRows()
-    expect(rows).toContainEqual(
-      expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Couldn't reach directly: it connected but didn't answer$/)
-    )
+    expect(rows).toContainEqual(expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Connected, but it didn't answer pings$/))
     expect(rows).toContainEqual(expect.stringMatching(/^Internet\s*203\.0\.113\.7:47100 · Available$/))
     expect(rows).toContainEqual(expect.stringMatching(/^Direct QUIC\s*Not confirmed · Studio was busy; trying again later$/))
+    expect(rows.join('\n')).not.toContain('UDP')
+  })
+
+  it('says a Direct QUIC path that came up but stayed silent, not that UDP got no reply', async () => {
+    daemon({
+      devices: [
+        device({ node: 'n1', route: 'relay', transport: 'relay', directMisses: [{ kind: 'quic', why: 'silent', at: 1 }] })
+      ]
+    })
+    await mount()
+    expect(routeRows()).toContainEqual(expect.stringMatching(/^Direct QUIC\s*Direct QUIC connected but didn't answer pings$/))
+  })
+
+  it('marks the exact same-network address in use, and a row of its own when it cannot tell which', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          direction: 'out',
+          route: 'lan',
+          transport: 'tcp',
+          routeAddress: 'tcp://192.168.1.21:47100',
+          addresses: ['tcp://192.168.1.20:47100', 'tcp://192.168.1.21:47100']
+        })
+      ]
+    })
+    await mount()
+    let rows = routeRows()
+    expect(rows[0]).toMatch(/^Same network\s*192\.168\.1\.21:47100 · In use · TCP$/)
+    expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*192\.168\.1\.20:47100 · Not confirmed$/))
+    act(() => root.unmount())
+    root = createRoot(host)
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          direction: 'out',
+          route: 'tailnet',
+          transport: 'tcp',
+          addresses: ['tcp://100.101.7.9:47100', 'tcp://100.101.7.10:47100']
+        })
+      ]
+    })
+    await mount()
+    rows = routeRows()
+    expect(rows[0]).toMatch(/^Tailscale\s*In use · TCP$/)
+    expect(rows.filter((row) => row.includes('In use'))).toHaveLength(1)
+  })
+
+  it('shows the transport of a connection only the other computer made', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          state: 'connecting',
+          online: false,
+          route: 'lan',
+          transport: 'tcp',
+          rttMs: 3,
+          dialledThere: true,
+          addresses: ['tcp://192.168.1.20:47100']
+        })
+      ]
+    })
+    await mount()
+    const rows = routeRows()
+    expect(rows[0]).toMatch(/^Same network\s*In use · TCP · 3 ms · connected from Studio$/)
+    expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*192\.168\.1\.20:47100 · /))
   })
 
   it('shows the same network as not confirmed, never available, while the computer is still connecting', async () => {

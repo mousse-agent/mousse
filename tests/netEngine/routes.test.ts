@@ -236,6 +236,16 @@ describe('a connection over a relay (Phase 3 own relays, Phase 4 the paid relay)
     expect(label(route)).toBe(line)
   })
 
+  it('keeps the exact address a dialled route names, and drops one that is not text or too long', () => {
+    expect(readRoute({ kind: 'tcp', class: 'lan', address: 'tcp://192.168.1.21:47100' })).toEqual({
+      kind: 'tcp',
+      class: 'lan',
+      address: 'tcp://192.168.1.21:47100'
+    })
+    expect(readRoute({ kind: 'tcp', class: 'lan', address: 7 })).toEqual({ kind: 'tcp', class: 'lan' })
+    expect(readRoute({ kind: 'tcp', class: 'lan', address: 'x'.repeat(513) })).toEqual({ kind: 'tcp', class: 'lan' })
+  })
+
   it('refuses a relay route of a class that is not a relay class', () => {
     expect(readRoute({ kind: 'relay', class: 'lan', destination: 'relay://r1.plus.example:443' })).toBeUndefined()
   })

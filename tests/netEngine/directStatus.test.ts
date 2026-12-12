@@ -3,7 +3,7 @@
  * `path.direct` and `conn.up`, and when it measures a connection's round trip again.
  */
 import { describe, expect, it, vi } from 'vitest'
-import { DirectStatus, RTT_FRESH_MS } from '../../src/mms/netEngine/directStatus'
+import { DirectStatus, MISS_FRESH_MS, RTT_FRESH_MS } from '../../src/mms/netEngine/directStatus'
 
 const HOST = 'AB'.repeat(32)
 
@@ -41,15 +41,16 @@ describe('DirectStatus', () => {
       why: 'slower',
       direct_ms: 180.4,
       relay_ms: 40,
-      route: { kind: 'tcp', class: 'tailnet' }
+      route: { kind: 'tcp', class: 'tailnet', address: 'tcp://100.101.7.9:47100' }
     })
-    expect(status.missesOf(HOST.toLowerCase())).toEqual([
+    expect(status.missesOf(HOST.toLowerCase(), 3)).toEqual([
       {
         kind: 'direct',
         why: 'slower',
         directMs: 180,
         relayMs: 40,
         routeClass: 'tailnet',
+        routeAddress: 'tcp://100.101.7.9:47100',
         conn: 3,
         at: 1_020
       },
@@ -63,7 +64,7 @@ describe('DirectStatus', () => {
       conn: 4,
       route: { kind: 'relay', class: 'relay' }
     })
-    expect(status.missesOf(HOST)).toHaveLength(2)
+    expect(status.missesOf(HOST, 3)).toHaveLength(2)
     // Its own inbound connections neither.
     status.heard({
       ev: 'conn.up',
@@ -72,7 +73,7 @@ describe('DirectStatus', () => {
       conn: 5,
       route: { kind: 'tcp', class: 'lan' }
     })
-    expect(status.missesOf(HOST)).toHaveLength(2)
+    expect(status.missesOf(HOST, 3)).toHaveLength(2)
     status.heard({
       ev: 'conn.up',
       identity: HOST,
@@ -80,7 +81,7 @@ describe('DirectStatus', () => {
       conn: 6,
       route: { kind: 'tcp', class: 'lan' }
     })
-    expect(status.missesOf(HOST)).toEqual([])
+    expect(status.missesOf(HOST, 3)).toEqual([])
   })
 
   it('forgets what was said about a relayed connection once it closes', () => {
@@ -88,9 +89,39 @@ describe('DirectStatus', () => {
     status.heard({ ev: 'path.direct', identity: HOST, conn: 3, kind: 'direct', why: 'timeout' })
     status.heard({ ev: 'path.direct', identity: HOST, conn: 4, kind: 'quic', why: 'no_answer' })
     status.closed(3)
-    expect(status.missesOf(HOST)).toEqual([{ kind: 'quic', why: 'no_answer', conn: 4, at: 1_000 }])
+    expect(status.missesOf(HOST, 3)).toEqual([])
+    expect(status.missesOf(HOST, 4)).toEqual([
+      { kind: 'quic', why: 'no_answer', conn: 4, at: 1_000 }
+    ])
     status.closed(4)
-    expect(status.missesOf(HOST)).toEqual([])
+    expect(status.missesOf(HOST, 4)).toEqual([])
+  })
+
+  it('shows only what was said about the relayed connection in use, not a late result about an earlier one', () => {
+    const { status } = tracker()
+    // The relay reconnected as conn 8; a try on the old conn 3 reports late.
+    status.heard({ ev: 'path.direct', identity: HOST, conn: 3, kind: 'direct', why: 'timeout' })
+    expect(status.missesOf(HOST, 8)).toEqual([])
+    status.heard({ ev: 'path.direct', identity: HOST, conn: 8, kind: 'quic', why: 'no_answer' })
+    expect(status.missesOf(HOST, 8)).toEqual([
+      { kind: 'quic', why: 'no_answer', conn: 8, at: 1_000 }
+    ])
+  })
+
+  it('forgets every result when the network changes, though the relay stays up', () => {
+    const { status } = tracker()
+    status.heard({ ev: 'path.direct', identity: HOST, conn: 3, kind: 'direct', why: 'timeout' })
+    status.heard({ ev: 'net.changed' })
+    expect(status.missesOf(HOST, 3)).toEqual([])
+  })
+
+  it('stops showing a result once it is older than MISS_FRESH_MS', () => {
+    const { status, tick } = tracker()
+    status.heard({ ev: 'path.direct', identity: HOST, conn: 3, kind: 'direct', why: 'timeout' })
+    tick(MISS_FRESH_MS - 1)
+    expect(status.missesOf(HOST, 3)).toHaveLength(1)
+    tick(1)
+    expect(status.missesOf(HOST, 3)).toEqual([])
   })
 
   it('ignores a path.direct it cannot read', () => {
@@ -98,7 +129,7 @@ describe('DirectStatus', () => {
     status.heard({ ev: 'path.direct', identity: HOST, kind: 'carrier-pigeon', why: 'timeout' })
     status.heard({ ev: 'path.direct', identity: HOST, kind: 'quic' })
     status.heard({ ev: 'path.direct', kind: 'quic', why: 'no_path' })
-    expect(status.missesOf(HOST)).toEqual([])
+    expect(status.missesOf(HOST, 3)).toEqual([])
   })
 
   it('measures a round trip once, then again only when it is stale, and says when it changed', async () => {
@@ -128,7 +159,7 @@ describe('DirectStatus', () => {
     expect(measure).toHaveBeenCalledTimes(2)
     status.heard({ ev: 'path.direct', identity: HOST, kind: 'direct', why: 'timeout' })
     status.clear()
-    expect(status.missesOf(HOST)).toEqual([])
+    expect(status.missesOf(HOST, 3)).toEqual([])
   })
 
   it('shows no round trip when the connection did not answer', async () => {

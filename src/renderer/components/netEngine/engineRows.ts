@@ -354,7 +354,7 @@ export const msText = (ms: number): string => (ms < 1 ? 'under 1 ms' : `${Math.r
 
 /** The connection in use as a short label: how it carries its bytes and its round trip ("QUIC · 4 ms"). */
 export function engineLink(device: NetEngineDevice): string | undefined {
-  if (!device.transport || !device.online) return undefined
+  if (!device.transport) return undefined
   const words = TRANSPORT_WORDS[device.transport]
   return device.rttMs === undefined ? words : `${words} · ${msText(device.rttMs)}`
 }
@@ -380,9 +380,34 @@ const MISS_WORDS: Readonly<Record<string, string>> = Object.freeze({
   busy: 'it was busy'
 })
 
+const sameAddress = (a: string, b: string): boolean => a === b || routeText(a) === routeText(b)
+
+/** The row a direct result is about: the one of the exact address that came up, else none. */
+function pinnedRoute(routes: DeviceRoute[], miss: NetEngineDirectMiss): DeviceRoute | undefined {
+  const address = miss.routeAddress
+  if (miss.kind !== 'direct' || !address) return undefined
+  return (
+    routes.find((route) => route.key !== 'local' && sameAddress(route.key, address)) ??
+    // A same-network address it found itself is the automatic row; a slower one never is (that one takes over).
+    (miss.routeClass === 'lan' && miss.why !== 'slower' ? routes.find((route) => route.key === 'local') : undefined)
+  )
+}
+
+/**
+ * Why a relayed computer this computer dialled is not on a direct path, once for the device: the newest result of
+ * its own routes that no row shows (a search where nothing came up, or an address it has no row for).
+ */
+export function deviceDirectNote(device: NetEngineDevice): { why: string; reason?: string } | undefined {
+  if (device.route !== 'relay' || !device.online || device.dialledThere) return undefined
+  const routes = deviceRoutes(device)
+  const miss = (device.directMisses ?? []).find((item) => item.kind === 'direct' && !pinnedRoute(routes, item))
+  return miss ? { why: directMissWords(miss, device.name), ...(miss.reason ? { reason: miss.reason } : {}) } : undefined
+}
+
 /** Why a relayed connection did not move to a direct path, in plain words. */
 export function directMissWords(miss: NetEngineDirectMiss, name: string): string {
-  if (miss.why === 'no_answer' && miss.kind === 'direct') return "Couldn't reach directly: it connected but didn't answer"
+  if (miss.why === 'silent')
+    return miss.kind === 'quic' ? "Direct QUIC connected but didn't answer pings" : "Connected, but it didn't answer pings"
   if (miss.why === 'busy') return `${name} was busy; trying again later`
   switch (miss.why) {
     case 'slower':
@@ -572,23 +597,42 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       remove: { method: 'netEngine.relay.disallow', params: { node: device.node, destination } }
     })
 
-  // The route in use: the engine names its class (and a relay's host), not the address.
-  if (device.route && device.online) {
-    const used =
-      device.route === 'relay'
-        ? (routes.find((route) => route.cls === 'relay' && (!device.via || relayText(route.key) === device.via)) ??
-          routes.find((route) => route.cls === 'relay'))
-        : (routes.find((route) => route.cls === device.route && route.key !== 'local') ??
-          routes.find((route) => route.cls === device.route))
+  // The route in use. The other computer's own dial (an inbound connection, or this computer's client riding it)
+  // came over none of this computer's routes: it gets a row of its own. This computer's dial is pinned on the row of
+  // its exact address when the helper names it; without one, on the only row of its class; else a row of its own.
+  if (device.route && (device.online || device.dialledThere)) {
     const link = engineLink(device)
     const by = device.dialledThere ? `connected from ${device.name}` : undefined
     const note = [link, by].filter(Boolean).join(' · ') || undefined
-    if (used) Object.assign(used, { state: 'in use', ...(note ? { link: note } : {}) })
+    const address = device.routeAddress
+    let used: DeviceRoute | undefined
+    if (device.dialledThere) used = undefined
+    else if (device.route === 'relay')
+      used =
+        routes.find((route) => route.cls === 'relay' && (!device.via || relayText(route.key) === device.via)) ??
+        (routes.filter((route) => route.cls === 'relay').length === 1
+          ? routes.find((route) => route.cls === 'relay')
+          : undefined)
+    else if (address)
+      used =
+        routes.find((route) => route.key !== 'local' && sameAddress(route.key, address)) ??
+        // A same-network address it found itself is the automatic row.
+        (device.route === 'lan' ? routes.find((route) => route.key === 'local') : undefined)
+    else {
+      const ofClass = routes.filter((route) => route.cls === device.route)
+      used = ofClass.length === 1 ? ofClass[0] : undefined
+    }
+    if (used)
+      Object.assign(used, {
+        state: 'in use',
+        ...(used.key === 'local' && address ? shown(routeText(address)) : {}),
+        ...(note ? { link: note } : {})
+      })
     else
       routes.unshift({
         key: `in-use-${device.route}`,
         cls: device.route,
-        ...(device.via ? shown(device.via) : {}),
+        ...(device.via ? shown(device.via) : address ? shown(routeText(address)) : {}),
         state: 'in use',
         ...(note ? { link: note } : {})
       })
@@ -603,32 +647,21 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
         ...(device.dialledThere ? { why: `${device.name} connected to this computer, so it isn't checked from here` } : {})
       })
 
-  // On a relay this computer dialled: why its own routes and Direct QUIC did not take over (`path.direct`).
+  // On a relay this computer dialled: why Direct QUIC and its own routes did not take over (`path.direct`). A result
+  // is pinned on a row only when it is about that exact route: the QUIC path, or the address that came up. A search
+  // where nothing came up is about no one route, and shows once for the device (`deviceDirectNote`).
   if (device.route === 'relay' && device.online && !device.dialledThere)
     for (const miss of device.directMisses ?? []) {
       const why = directMissWords(miss, device.name)
-      const slower = miss.why === 'slower'
       // Busy is not an answer either way: the next try comes later.
-      const state = slower ? 'available' : miss.why === 'busy' ? 'not confirmed' : 'failed'
+      const state = miss.why === 'slower' ? 'available' : miss.why === 'busy' ? 'not confirmed' : 'failed'
+      const reason = miss.reason ? { reason: miss.reason } : {}
       if (miss.kind === 'quic') {
-        routes.push({
-          key: 'quic',
-          cls: 'quic',
-          state,
-          why,
-          ...(miss.reason ? { reason: miss.reason } : {})
-        })
+        if (!routes.some((route) => route.key === 'quic')) routes.push({ key: 'quic', cls: 'quic', state, why, ...reason })
         continue
       }
-      for (const route of routes) {
-        if (route.state === 'in use' || route.state === 'failed') continue
-        if (route.cls === 'relay' || route.cls === 'ssh' || route.cls === 'quic') continue
-        // A path that came up names its route: the miss is about that route alone. A slower one is never the same
-        // network (that one takes over at once); a try where nothing came up is about every route it tried.
-        if (slower && (route.cls === 'lan' || route.cls !== miss.routeClass)) continue
-        if (miss.routeClass && route.cls !== miss.routeClass) continue
-        Object.assign(route, { state, why, ...(miss.reason ? { reason: miss.reason } : {}) })
-      }
+      const route = pinnedRoute(routes, miss)
+      if (route && route.state !== 'in use') Object.assign(route, { state, why, ...reason })
     }
 
   // Failures the row knows about.

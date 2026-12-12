@@ -5,12 +5,15 @@ import type { EngineRoute } from './session/transport'
 export const RTT_FRESH_MS = 30_000
 /** The longest a `conn.rtt` may take: three pings within the helper's wake ping wait each. */
 export const RTT_REQUEST_MS = 10_000
+/** How long a direct try's result is shown without a newer one: the helper tries again well within it. */
+export const MISS_FRESH_MS = 10 * 60_000
 
 /**
  * What the helper said about leaving a relay, and how quick each connection in use is (helper feature
  * `direct-status`). A host this computer reaches through a relay is tried on its own routes and over Direct QUIC in
  * the background; each try that does not move it raises `path.direct`, kept here per host and kind until a direct
- * path comes up. Round trips (`conn.rtt`) are measured when a status is built and the last one is older than
+ * path comes up, the relayed connection it was about closes, the network changes (`net.changed`), or it is older
+ * than `MISS_FRESH_MS`. Only the results about the relayed connection in use are shown. Round trips (`conn.rtt`) are measured when a status is built and the last one is older than
  * `RTT_FRESH_MS`, one at a time per connection.
  */
 export class DirectStatus {
@@ -29,6 +32,8 @@ export class DirectStatus {
 
   /** A helper event: `path.direct` is kept; a `conn.up` on a path that is not relayed ends the host's misses. */
   heard(event: Record<string, unknown>): void {
+    // What earlier tries found says nothing about the network now.
+    if (event.ev === 'net.changed') return void this.misses.clear()
     const identity = typeof event.identity === 'string' ? event.identity.toLowerCase() : undefined
     if (!identity) return
     if (event.ev === 'path.direct') {
@@ -45,10 +50,15 @@ export class DirectStatus {
     }
   }
 
-  /** Why the host `identity`, on a relay now, is not on a direct path, newest first. */
-  missesOf(identity: string): NetEngineDirectMiss[] {
+  /** Why the host `identity`, on the relayed connection `conn` now, is not on a direct path, newest first. */
+  missesOf(identity: string, conn: number): NetEngineDirectMiss[] {
     const kinds = this.misses.get(identity.toLowerCase())
-    return kinds ? [...kinds.values()].sort((a, b) => b.at - a.at) : []
+    const now = this.now()
+    return kinds
+      ? [...kinds.values()]
+          .filter((miss) => miss.conn === conn && now - miss.at < MISS_FRESH_MS)
+          .sort((a, b) => b.at - a.at)
+      : []
   }
 
   /** The last round trip of helper connection `conn`, measuring it again when stale. */
@@ -106,9 +116,13 @@ function readMiss(event: Record<string, unknown>, at: number): NetEngineDirectMi
       : undefined
   const directMs = ms(event.direct_ms)
   const relayMs = ms(event.relay_ms)
-  const route = event.route as { class?: unknown } | undefined
+  const route = event.route as { class?: unknown; address?: unknown } | undefined
   const routeClass =
     route && typeof route.class === 'string' && route.class ? route.class.slice(0, 32) : undefined
+  const routeAddress =
+    route && typeof route.address === 'string' && route.address && route.address.length <= 512
+      ? route.address
+      : undefined
   const conn =
     typeof event.conn === 'number' && Number.isInteger(event.conn) ? event.conn : undefined
   return {
@@ -120,6 +134,7 @@ function readMiss(event: Record<string, unknown>, at: number): NetEngineDirectMi
     ...(directMs !== undefined ? { directMs } : {}),
     ...(relayMs !== undefined ? { relayMs } : {}),
     ...(routeClass ? { routeClass } : {}),
+    ...(routeAddress ? { routeAddress } : {}),
     ...(conn !== undefined ? { conn } : {}),
     at
   }

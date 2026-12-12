@@ -1976,7 +1976,10 @@ export class NetEngineService implements EngineDirectoryPort {
         const conn = inUse ? Number(inUse.id) : Number.NaN
         const rttMs =
           Number.isSafeInteger(conn) && this.helper?.has('direct-status') ? this.direct.rtt(conn) : undefined
-        const directMisses = route === 'relay' && !dialledThere ? this.direct.missesOf(row.endpoint) : []
+        // Only what was said about the relayed connection in use: a result about an earlier one is not about now.
+        const directMisses =
+          route === 'relay' && !dialledThere && Number.isSafeInteger(conn) ? this.direct.missesOf(row.endpoint, conn) : []
+        const routeAddress = connectedOn && 'address' in connectedOn ? connectedOn.address : undefined
         const via = connectedOn?.kind === 'relay' && connectedOn.destination ? relayText(connectedOn.destination) : undefined
         const relay = this.relayView
           ? deviceRelay(this.relayView, row.endpoint, now, this.dismissed(), engineLimits().relayOffersShown)
@@ -2029,6 +2032,7 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(via ? { via } : {}),
           ...(transport ? { transport } : {}),
           ...(transport && dialledThere ? { dialledThere } : {}),
+          ...(routeAddress && !dialledThere ? { routeAddress } : {}),
           ...(rttMs !== undefined ? { rttMs } : {}),
           ...(directMisses.length ? { directMisses } : {}),
           ...(row.offered?.length ? { offered: row.offered } : {}),
@@ -2872,7 +2876,7 @@ export class NetEngineService implements EngineDirectoryPort {
       this.direct.heard(event)
       if (event.ev === 'conn.down' && typeof event.conn === 'number') this.direct.closed(event.conn)
       // A relayed host's new reason shows on its row.
-      if (event.ev === 'path.direct') this.changed()
+      if (event.ev === 'path.direct' || event.ev === 'net.changed') this.changed()
     })
     helper.onPaused(() => this.changed())
     helper.channel.onClose(() => {
