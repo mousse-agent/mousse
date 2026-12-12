@@ -8,7 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OnboardingHost, useOnboarding } from '../../src/renderer/components/onboarding/Onboarding'
 import { forgetOwnerNameClaims } from '../../src/renderer/lib/ownerAddress'
-import { applySnapshot, useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
+import { applyOperationEvent, applySnapshot, stopPendingSignIns, useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useMousseIdStore } from '../../src/renderer/stores/mousseIdStore'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
@@ -142,6 +142,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  stopPendingSignIns()
   useMousseIdStore.getState().cancelSignIn()
   act(() => root.unmount())
   host.remove()
@@ -293,6 +294,57 @@ describe('when first-run setup opens', () => {
 })
 
 describe('Set up Mousse', () => {
+  it('opens the browser prompt for the sign-in started from setup and closes it on completion', async () => {
+    const account = { driver: 'codex', instanceId: 'codex', displayName: 'Codex' } as const
+    entries = [snapshot({ ...account, auth: { state: 'signed_out', canSignIn: true } })]
+    const operation = { operationId: 'op-codex', instanceId: 'codex', kind: 'sign_in' } as const
+    const url = 'https://auth.example/sign-in'
+    const openLoginUrl = vi.fn()
+    window.mousse.providers.openLoginUrl = openLoginUrl
+    window.mousse.providers.instances.signIn = vi.fn(async () => operation)
+    await mount()
+    await start('guided')
+    await click('Next')
+    await click('Sign in')
+    expect(window.mousse.providers.instances.signIn).toHaveBeenCalledWith('codex')
+    act(() => applyOperationEvent({
+      ...operation, phase: 'prompt',
+      prompt: { type: 'auth_url', promptId: 'first', url, usesCallbackServer: true }
+    }))
+    expect(openLoginUrl).toHaveBeenCalledWith(url)
+    expect(page()?.querySelector('[role="dialog"]')?.textContent).toContain('Sign in to Codex')
+    act(() => {
+      applyOperationEvent({ ...operation, phase: 'completed' })
+      applySnapshot(snapshot(account))
+    })
+    expect(page()?.querySelector('[role="dialog"]')).toBeNull()
+    await click('Next')
+    expect(button('Start chatting')?.disabled).toBe(false)
+  })
+
+  it('keeps the installing app visible throughout a guided install', async () => {
+    entries = [snapshot({ install: { state: 'not_installed', canInstall: true } })]
+    window.mousse.providers.instances.install = async () => {
+      applySnapshot(snapshot({ install: { state: 'installing', operationId: 'op-install' } }))
+      return { instanceId: 'claude', operationId: 'op-install', kind: 'install' }
+    }
+    await mount()
+    await start('guided')
+    await click('Next')
+    await click('Install')
+    expect(rowOf('Claude Code')?.textContent).toContain('Installing')
+    expect(page()?.textContent).not.toContain('No AI apps')
+  })
+
+  it('can finish later on the last page without starting a chat when an AI is ready', async () => {
+    await mount({ threads: [] })
+    await signIn()
+    await start('expert')
+    await click('Finish later')
+    expect(page()).toBeNull()
+    expect(created).not.toHaveBeenCalled()
+  })
+
   it('offers account sign-in before terminal commands and lets someone finish later', async () => {
     entries = [
       snapshot({ auth: { state: 'signed_out', canSignIn: false }, nextStep: { action: 'sign_in', label: 'Sign in', command: 'claude auth login' } }),
@@ -465,7 +517,7 @@ describe('Set up Mousse', () => {
     expect(button('Start chatting')?.disabled).toBe(!ai)
     expect(document.body.querySelector('.onb-needs')?.textContent).toBe(needs)
     expect([...document.body.querySelectorAll('.onb-needs button')].map((link) => link.textContent)).toEqual(links)
-    expect(!!button('Finish later')).toBe(!ai)
+    expect(!!button('Finish later')).toBe(!(ai && project))
   })
 
   it('goes back from the last page to the page that sets what is missing', async () => {
