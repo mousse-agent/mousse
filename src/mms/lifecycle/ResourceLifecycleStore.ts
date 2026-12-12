@@ -435,7 +435,9 @@ export class ResourceLifecycleStore {
   list(): TaskLifecycleRecord[] {
     this.assertCompatibleCached()
     const reading = this.listReadingScope.getStore()
-    if (reading?.open && reading.texts) return [...reading.texts.values()].map((text) => JSON.parse(text) as TaskLifecycleRecord)
+    // A pass that keeps a read log lists the folder itself: a reading taken before the pass could hide a record another
+    // process added before the folder was noted.
+    if (reading?.open && reading.texts && !activePassScope?.reads) return [...reading.texts.values()].map((text) => JSON.parse(text) as TaskLifecycleRecord)
     const path = join(this.root, 'tasks')
     // Noted first in a pass that keeps a read log (`LifecycleReadLog`): a record added, replaced or removed changes the folder.
     noteLifecycleRead(path)
