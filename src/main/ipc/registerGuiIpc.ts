@@ -129,6 +129,7 @@ import { surfaceToWindowBackground } from '../../shared/accentPalette'
 import { appearanceSurfaceBase } from '../../shared/themeSurfaces'
 import { showCopyMenu, writePngToClipboard } from '../contextMenu'
 import { setPageKeyboard } from '../zoomShortcuts'
+import { fileFullScreenFor } from '../fileFullScreen'
 import { pickExecutable } from './pickExecutable'
 import { discardKeptFile, keepAttachedFile, stageBotAttachment, stageThreadAttachment } from './botAttachments'
 import { chooseBrowserViewFiles, readFileUpTo, type BrowserViewFilesDeps } from './browserViewFiles'
@@ -5058,6 +5059,7 @@ export function registerGuiIpc(
   })
   registerHandler('clipboard:writeImage', (_e, png: unknown) => { writePngToClipboard(png) })
   registerHandler('zoom:pageKeyboard', (event, on: unknown) => { setPageKeyboard(event.sender.id, on === true) })
+  registerHandler('window:fileFullScreen', (event, on: unknown) => fileFullScreenFor(event.sender.id)?.set(on === true))
 
   return { syncDaemonTurnSnapshot }
 }

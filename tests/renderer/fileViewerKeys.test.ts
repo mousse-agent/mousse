@@ -176,3 +176,79 @@ describe('a menu opened over a file shown full screen', () => {
     document.body.replaceChildren()
   })
 })
+
+describe('text selected on a PDF page', () => {
+  it('is selected again once the page\'s text layer is drawn anew', async () => {
+    const { selectAgain, selectionIn } = await import('../../src/renderer/components/documents/textSelection')
+    const layer = (words: string[]) => {
+      const host = document.createElement('div')
+      for (const word of words) { const span = document.createElement('span'); span.textContent = word; host.append(span) }
+      document.body.append(host)
+      return host
+    }
+    const before = layer(['The quick ', 'brown fox ', 'jumps'])
+    const range = document.createRange()
+    range.setStart(before.childNodes[0]!.firstChild!, 4)
+    range.setEnd(before.childNodes[1]!.firstChild!, 5)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    const kept = selectionIn(before)
+    expect(kept).toEqual({ start: 4, end: 15 })
+    before.remove()
+    // The same text in new spans, as a text layer drawn at another size.
+    const after = layer(['The quick ', 'brown fox ', 'jumps'])
+    selectAgain(after, kept!)
+    expect(window.getSelection()!.toString()).toBe('quick brown')
+    // A selection outside the layer is not its own.
+    const elsewhere = document.createElement('p')
+    elsewhere.textContent = 'elsewhere'
+    document.body.append(elsewhere)
+    window.getSelection()!.selectAllChildren(elsewhere)
+    expect(selectionIn(after)).toBeNull()
+    document.body.replaceChildren()
+  })
+})
+
+describe('a kept PDF selection', () => {
+  it('is not put back over a newer selection the reader made while the page redrew', async () => {
+    const { restoreSelection } = await import('../../src/renderer/components/documents/textSelection')
+    const page = document.createElement('div')
+    page.innerHTML = '<span>The quick </span><span>brown fox</span>'
+    const other = document.createElement('p')
+    other.textContent = 'a newer choice'
+    document.body.append(page, other)
+    // The reader selected other text meanwhile: it stays.
+    window.getSelection()!.selectAllChildren(other)
+    expect(restoreSelection(page, { start: 4, end: 9 })).toBe(false)
+    expect(window.getSelection()!.toString()).toBe('a newer choice')
+    // Nothing selected since (the redraw dropped the old selection): the kept text is selected again.
+    window.getSelection()!.removeAllRanges()
+    expect(restoreSelection(page, { start: 4, end: 9 })).toBe(true)
+    expect(window.getSelection()!.toString()).toBe('quick')
+    document.body.replaceChildren()
+  })
+})
+
+describe('a PDF selection across Find\'s marks', () => {
+  it('stays on the same text when the marks replace the text it spans', async () => {
+    const { keepSelectionAround } = await import('../../src/renderer/components/documents/textSelection')
+    const page = document.createElement('div')
+    page.innerHTML = '<span>The quick </span><span>fox jumps</span>'
+    document.body.append(page)
+    const range = document.createRange()
+    range.setStart(page.childNodes[0]!.firstChild!, 4)
+    range.setEnd(page.childNodes[1]!.firstChild!, 3)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    expect(window.getSelection()!.toString()).toBe('quick fox')
+    // Find marks "quick": the first span's text is replaced by new nodes, as `applyHighlights` does.
+    keepSelectionAround(page, () => {
+      const span = page.childNodes[0] as HTMLElement
+      const mark = document.createElement('mark')
+      mark.textContent = 'quick'
+      span.replaceChildren(document.createTextNode('The '), mark, document.createTextNode(' '))
+    })
+    expect(window.getSelection()!.toString()).toBe('quick fox')
+    document.body.replaceChildren()
+  })
+})

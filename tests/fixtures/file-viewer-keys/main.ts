@@ -1,9 +1,10 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, screen } from 'electron'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 import { createServer } from 'node:http'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { attachZoomShortcuts, setPageKeyboard } from '../../../src/main/zoomShortcuts'
+import { attachFileFullScreen, fileFullScreenFor } from '../../../src/main/fileFullScreen'
 
 /**
  * Real key presses in a real window, through the app's own zoom keys (`attachZoomShortcuts`, which acts before the
@@ -16,11 +17,18 @@ runWithoutGpu({ app, BrowserWindow })
 app.on('window-all-closed', () => {})
 setTimeout(() => app.exit(1), 50000).unref()
 const delay = (ms: number) => new Promise(done => setTimeout(done, ms))
+/**
+ * Drawn without any display (Linux, `--ozone-platform=headless`): a real window, smaller than the screen, whose bounds
+ * full screen changes, and nothing reaches a desktop. Elsewhere the window is drawn off screen and never changes size.
+ */
+const DISPLAYLESS = process.platform === 'linux' && process.argv.includes('--ozone-platform=headless')
+const SMALL = { x: 100, y: 80, width: 900, height: 640 }
 
 async function main() {
   await app.whenReady()
   app.dock?.hide()
   ipcMain.handle('zoom:pageKeyboard', (event, on: unknown) => { setPageKeyboard(event.sender.id, on === true) })
+  ipcMain.handle('window:fileFullScreen', (event, on: unknown) => fileFullScreenFor(event.sender.id)?.set(on === true))
   const server = createServer((request, response) => {
     const assets: Record<string, string> = { '/entry.js': 'entry.js', '/entry.css': 'entry.css' }
     const asset = assets[request.url ?? '']
@@ -28,9 +36,14 @@ async function main() {
     response.end(asset ? readFileSync(join(directory, asset)) : '<!doctype html><html data-theme="dark"><meta charset="utf-8"><link rel="stylesheet" href="/entry.css"><style>body{margin:0}</style><div id="root"></div><script src="/entry.js"></script></html>')
   })
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
-  const window = new BrowserWindow({ show: false, width: 900, height: 640, useContentSize: true, webPreferences: { offscreen: true, backgroundThrottling: false, contextIsolation: true, nodeIntegration: false, sandbox: false, preload: join(directory, 'preload.cjs') } })
+  const window = new BrowserWindow({
+    ...(DISPLAYLESS ? { show: true, frame: false, ...SMALL, fullscreenable: false } : { show: false, width: SMALL.width, height: SMALL.height, useContentSize: true }),
+    webPreferences: { offscreen: !DISPLAYLESS, backgroundThrottling: false, contextIsolation: true, nodeIntegration: false, sandbox: false, preload: join(directory, 'preload.cjs') }
+  })
   const contents = window.webContents
   attachZoomShortcuts(contents)
+  attachFileFullScreen(window, { displayBounds: (bounds) => screen.getDisplayMatching(bounds).bounds, settleMs: 400 })
+  const bounds = () => window.getBounds()
   const execute = <T,>(code: string): Promise<T> => contents.executeJavaScript(code)
   const settle = () => delay(150)
   /** A key as the window gets it from the keyboard, before the page. */
@@ -41,7 +54,8 @@ async function main() {
     await settle()
   }
   const command: Array<'control' | 'meta'> = [process.platform === 'darwin' ? 'meta' : 'control']
-  const state = () => execute<Record<string, unknown>>('qa.state()')
+  const state = async () => ({ ...(await execute<Record<string, unknown>>('qa.state()')), bounds: bounds() })
+  const fullScreenSettle = () => delay(700)
   try {
     await contents.loadURL(`http://127.0.0.1:${(server.address() as { port: number }).port}`)
     for (let index = 0; index < 150 && !(await execute<boolean>('Boolean(window.qa) && qa.ready()')); index++) await delay(20)
@@ -81,11 +95,25 @@ async function main() {
     await settle()
     evidence.wheel = { level: contents.getZoomLevel(), zoom: await execute('qa.zoom()') }
 
-    // F: full screen, the same picture at the same zoom, over the whole window.
+    // Panned toward the picture's corner where it is docked, full screen and back: the same part in the middle.
+    await execute('qa.focus(".image-viewer")')
+    await settle()
+    await execute('qa.pan(1400, 900)')
+    await settle()
+    evidence.dockedMiddle = await execute('qa.middle()')
+    await press('f')
+    await fullScreenSettle()
+    evidence.dockedFullMiddle = await execute('qa.middle()')
+    await press('Escape')
+    await fullScreenSettle()
+    evidence.dockedBackMiddle = await execute('qa.middle()')
+
+    // F: full screen, the same picture at the same zoom, over the whole display.
     await execute('qa.focus(".image-viewer")')
     await settle()
     evidence.before = await state()
     await press('f')
+    await fullScreenSettle()
     evidence.full = await state()
     await press('=', command)
     evidence.fullIn = { level: contents.getZoomLevel(), ...(await state()) }
@@ -100,10 +128,23 @@ async function main() {
     evidence.typed = await state()
     // Escape: back where it was, at the zoom it had, the keyboard still in the place.
     await press('Escape')
+    await fullScreenSettle()
     evidence.back = await state()
     evidence.pannedBack = await execute('qa.middle()')
     await press('f')
     evidence.typedAgain = await state()
+
+    // Escape in the sandboxed preview, which keeps its keys from the page: full screen still ends, and the window too.
+    await execute('qa.focus(".image-viewer")')
+    await settle()
+    await press('f')
+    await fullScreenSettle()
+    await execute('qa.focus("#frame")')
+    await settle()
+    evidence.inFrame = await state()
+    await press('Escape')
+    await fullScreenSettle()
+    evidence.frameEscape = await state()
 
     // Out of the place again: the window's zoom keys are the window's.
     await execute('qa.focus("#outside")')
@@ -112,6 +153,9 @@ async function main() {
     evidence.outsideAgain = contents.getZoomLevel()
     await press('0', command)
     evidence.errors = await execute('qa.errors()')
+    evidence.displayless = DISPLAYLESS
+    evidence.small = SMALL
+    evidence.display = screen.getDisplayMatching(SMALL).bounds
     writeFileSync(join(directory, 'evidence.json'), JSON.stringify(evidence))
   } finally {
     window.destroy()

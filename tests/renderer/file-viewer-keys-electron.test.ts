@@ -13,7 +13,9 @@ import electron from 'electron'
 import { expect, it } from 'vitest'
 
 type Zoomed = { level: number; zoom: string }
-type State = { fullScreen: boolean; width: number; height: number; focusInside: boolean; focused: string; zoom: string; field: string; window: { width: number; height: number } }
+type Bounds = { x: number; y: number; width: number; height: number }
+type State = { fullScreen: boolean; width: number; height: number; focusInside: boolean; focused: string; zoom: string; field: string; window: { width: number; height: number }; frameFocused: boolean; bounds: Bounds }
+type Middle = { across: number; down: number }
 
 it('zooms the file, not the app, while the keyboard is in its place, and takes the place full screen and back', async () => {
   const root = realpathSync(tmpdir())
@@ -70,7 +72,29 @@ it('zooms the file, not the app, while the keyboard is in its place, and takes t
     expect(full.across, all).toBeGreaterThan(0.6)
     expect(Math.abs(back.across - full.across), all).toBeLessThan(0.02)
     expect(Math.abs(back.down - full.down), all).toBeLessThan(0.02)
+    // Panned in the docked view, full screen and back: the same part of the picture is in the middle.
+    const docked = evidence.dockedMiddle as Middle
+    const dockedBack = evidence.dockedBackMiddle as Middle
+    expect(docked.across, all).toBeGreaterThan(0.6)
+    expect(Math.abs(dockedBack.across - docked.across), all).toBeLessThan(0.02)
+    expect(Math.abs(dockedBack.down - docked.down), all).toBeLessThan(0.02)
     expect(state('typedAgain'), all).toMatchObject({ fullScreen: false, field: 'ff' })
+
+    // Escape with the keyboard in the sandboxed preview, which never passes its keys to the page, still ends it.
+    expect(state('inFrame'), all).toMatchObject({ fullScreen: true, frameFocused: true })
+    expect(state('frameEscape').fullScreen, all).toBe(false)
+
+    // Drawn without a display, the window itself is real: full screen fills the display, from a smaller window, and
+    // the window gets its own bounds back after, by the exit key and by Escape in the preview alike.
+    if (evidence.displayless) {
+      const display = evidence.display as Bounds
+      const small = evidence.small as Bounds
+      expect(state('before').bounds, all).toEqual(small)
+      expect(state('full').bounds, all).toEqual(display)
+      expect(state('full').window, all).toEqual({ width: display.width, height: display.height })
+      expect(state('back').bounds, all).toEqual(small)
+      expect(state('frameEscape').bounds, all).toEqual(small)
+    }
 
     // Out of the place, the window's zoom keys are its own again.
     expect(evidence.outsideAgain, all).toBeGreaterThan(0)

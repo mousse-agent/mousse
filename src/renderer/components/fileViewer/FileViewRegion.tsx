@@ -10,8 +10,9 @@ import './fileViewer.css'
  * Where a file is shown (the Files panel's open file, a bot's Files pane, a file of another computer's thread) and the
  * viewer showing it. The place can go full screen: the same elements, lifted over the whole window (the top layer, so
  * no panel around it clips it), so the file, its page, zoom, scroll and focus are the ones it had, and stay so when it
- * comes back. Full screen never changes the window itself: a window that is full screen stays so, one that is not stays
- * so. F turns it on and off, Escape and the exit button leave it.
+ * comes back. The window itself fills the display meanwhile (`window.fileFullScreen` in the preload), and comes back to its
+ * own bounds and state after; a window already full screen is left so. F turns it on and off, Escape and the exit
+ * button leave it.
  *
  * A viewer that zooms (a PDF, a picture, a document) gives its zoom here (`useViewerZoom`): Control (Command on a Mac)
  * with + or =, - and 0, and Control with the wheel or a pinch, zoom the file instead of the app while the keyboard is
@@ -72,8 +73,11 @@ function attachZoomInput(scope: HTMLElement, current: () => ViewerZoom | null): 
   }
   scope.addEventListener('keydown', keyDown)
   scope.addEventListener('wheel', wheel, { passive: false })
+  // Focus that left without a focusout (the focused field removed): the next focus anywhere puts it right.
+  const elsewhere = (event: FocusEvent) => { if (!(event.target instanceof Node && scope.contains(event.target))) holdZoomKeys(holder, false) }
   scope.addEventListener('focusin', hold)
   scope.addEventListener('focusout', focusOut)
+  document.addEventListener('focusin', elsewhere)
   hold()
   return {
     refresh: hold,
@@ -82,6 +86,7 @@ function attachZoomInput(scope: HTMLElement, current: () => ViewerZoom | null): 
       scope.removeEventListener('wheel', wheel)
       scope.removeEventListener('focusin', hold)
       scope.removeEventListener('focusout', focusOut)
+      document.removeEventListener('focusin', elsewhere)
       holdZoomKeys(holder, false)
     }
   }
@@ -162,7 +167,15 @@ export function useFileViewRegion(canFullScreen = true): FileViewRegion {
     const unregister = registerDialog(element)
     setTopLayerHost(element)
     if (!element.contains(document.activeElement)) element.focus({ preventScroll: true })
+    // The window fills the display meanwhile, and is as it was after (an older app's bridge: the window stays).
+    const bridge = typeof window !== 'undefined' ? window.mousse?.window : undefined
+    try { void bridge?.fileFullScreen?.(true)?.catch(() => undefined) } catch { /* In the window only. */ }
+    // Ended outside the page: the system's own full screen control, or Escape in a sandboxed frame.
+    let stopListening: (() => void) | undefined
+    try { stopListening = bridge?.onFileFullScreenExit?.(() => setFullScreen(false)) } catch { /* Nothing to hear. */ }
     return () => {
+      stopListening?.()
+      try { void bridge?.fileFullScreen?.(false)?.catch(() => undefined) } catch { /* In the window only. */ }
       unregister()
       if (topLayerHost() === element) setTopLayerHost(null)
       try { element.hidePopover() } catch { /* Not shown. */ }

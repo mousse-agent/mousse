@@ -27,6 +27,8 @@ function Place({ src }: { src: string }) {
     <div style={{ display: 'flex', gap: 6 }}>
       <input id="inside" aria-label="Name" />
       <FullScreenButton region={region} className="full" />
+      {/* An HTML preview as the Files panel shows one: sandboxed, no scripts, its keys its own. */}
+      <iframe id="frame" sandbox="" title="Preview" srcDoc="<input aria-label='Field in the preview'>" style={{ width: 60, height: 24 }} />
     </div>
     <region.Provider><ImageViewer src={src} alt="chart" /></region.Provider>
   </div>
@@ -57,7 +59,8 @@ const place = () => document.querySelector<HTMLElement>('.place')!
       focused: document.activeElement?.id || document.activeElement?.className || '',
       zoom: document.querySelector('.file-zoom-value')!.textContent,
       field: document.querySelector<HTMLInputElement>('#inside')!.value,
-      window: { width: innerWidth, height: innerHeight }
+      window: { width: innerWidth, height: innerHeight },
+      frameFocused: document.activeElement?.id === 'frame'
     }
   },
   /** The point of the picture in the middle of its view, as shares of its width and height. */
