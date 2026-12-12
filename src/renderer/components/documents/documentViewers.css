@@ -10,7 +10,7 @@
   min-height: 0;
   width: 100%;
   height: 100%;
-  background: var(--terminal-bg, var(--bg-primary));
+  background: var(--editor-bg, var(--terminal-bg, var(--bg-primary)));
   color: var(--text-primary);
 }
 

@@ -756,7 +756,7 @@ export class BotChatService {
     return { bot: this.summaryOf(botId) }
   }
 
-  /** `bots.personal.pause`: its schedules stop; chat still works. */
+  /** `bots.personal.pause`: the bot starts nothing until Resume; what comes in meanwhile waits (`BotEngine.pauseBot`). */
   pause(botId: string): { bot: BotSummary } {
     this.engine.pauseBot(botId)
     return { bot: this.summaryOf(botId) }

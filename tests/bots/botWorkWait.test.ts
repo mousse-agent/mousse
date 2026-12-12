@@ -228,7 +228,7 @@ it.each(['immediate wait', 'event already happened', 'turn still running', 'perm
   expect(f.store.dispatches(workId)).toHaveLength(2)
 })
 
-it('Pause preserves a wait and treats its due work like an answered question', async () => {
+it('Pause preserves a wait; its due work goes on once, on Resume', async () => {
   const { workId, turn } = await work()
   const set = await wait(workId)
   await finish(f, turn.payload, 'completed', { text: '' })
@@ -239,8 +239,12 @@ it('Pause preserves a wait and treats its due work like an answered question', a
   await f.bots.deliverDueReminders()
   await flush()
   expect(f.store.reminder(set.wakeId)?.status).toBe('delivered')
-  expect(f.store.dispatches(workId)).toHaveLength(2)
+  // Ready, but held by the pause.
+  expect(f.store.dispatches(workId)).toHaveLength(1)
   expect(f.store.registry(botId)?.pausedReason).toBe('owner')
+  await f.bots.resumeBot(botId)
+  await flush()
+  expect(f.store.dispatches(workId)).toHaveLength(2)
 })
 it.each(['plain', 'note'] as const)('always explains a completed wait alongside %s', async extra => {
   const { workId, turn, chat } = await work()

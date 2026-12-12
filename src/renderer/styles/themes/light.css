@@ -22,17 +22,28 @@ html[data-theme='light'] {
   --glass-bg: var(--surface-light-base);
   --glass-bg-strong: var(--surface-light-strong);
   --glass-bg-soft: var(--surface-light-soft);
+  /* The terminal keeps its own dark palette. Documents and Monaco use dark ink on paper. */
   --terminal-bg: #2a2038;
-  --floating-surface: var(--surface-light-strong);
+  --editor-bg: var(--surface-elevated);
+  --vscode-editorLineNumber-foreground: #596175;
+  --vscode-editor-selectionBackground: #cddffa;
+  --vscode-editor-inactiveSelectionBackground: #e2e7f0;
+  --vscode-editorCursor-foreground: var(--mousse-deep);
+  --vscode-editorIndentGuide-background1: #e1e4eb;
+  --vscode-editorIndentGuide-activeBackground1: #929bad;
+  --accent: oklch(from var(--mousse-soft) min(l, 0.45) min(c, 0.15) h);
+  --gradient-accent: linear-gradient(135deg, var(--accent-hover), var(--accent));
+  --accent-hover: oklch(from var(--mousse-soft) min(l, 0.38) min(c, 0.15) h);
+  --floating-surface: var(--surface-elevated);
   --bg-primary: var(--glass-bg);
   --bg-secondary: var(--glass-bg-strong);
   --bg-tertiary: var(--glass-bg-soft);
-  --border: rgba(var(--accent-deep-dark-rgb), 0.1);
+  --border: rgba(35, 41, 62, 0.16);
   --app-window-bg: var(--surface-light-base);
-  --text-primary: #1a1a1a;
+  --text-primary: #202330;
   /* 4.5:1 or better on every light surface (page, sidebar, palette, white
      raised groups, selected rows) for every accent; tests/lightTextContrast. */
-  --text-secondary: rgba(0, 0, 0, 0.68);
+  --text-secondary: #3d4456;
   --gradient-surface: linear-gradient(180deg, var(--surface-light-strong) 0%, var(--surface-light-base) 100%);
   --gradient-glow: radial-gradient(ellipse at 20% 0%, rgba(var(--accent-deep-rgb), 0.08) 0%, transparent 55%);
 }
@@ -57,14 +68,24 @@ html[data-theme='light'] {
     --glass-bg-strong: var(--surface-light-strong);
     --glass-bg-soft: var(--surface-light-soft);
     --terminal-bg: #2a2038;
-    --floating-surface: var(--surface-light-strong);
+    --editor-bg: var(--surface-elevated);
+    --vscode-editorLineNumber-foreground: #596175;
+    --vscode-editor-selectionBackground: #cddffa;
+    --vscode-editor-inactiveSelectionBackground: #e2e7f0;
+    --vscode-editorCursor-foreground: var(--mousse-deep);
+    --vscode-editorIndentGuide-background1: #e1e4eb;
+    --vscode-editorIndentGuide-activeBackground1: #929bad;
+    --accent: oklch(from var(--mousse-soft) min(l, 0.45) min(c, 0.15) h);
+    --gradient-accent: linear-gradient(135deg, var(--accent-hover), var(--accent));
+    --accent-hover: oklch(from var(--mousse-soft) min(l, 0.38) min(c, 0.15) h);
+    --floating-surface: var(--surface-elevated);
     --bg-primary: var(--glass-bg);
     --bg-secondary: var(--glass-bg-strong);
     --bg-tertiary: var(--glass-bg-soft);
-    --border: rgba(var(--accent-deep-dark-rgb), 0.1);
+    --border: rgba(35, 41, 62, 0.16);
     --app-window-bg: var(--surface-light-base);
-    --text-primary: #1a1a1a;
-    --text-secondary: rgba(0, 0, 0, 0.68);
+    --text-primary: #202330;
+    --text-secondary: #3d4456;
     --gradient-surface: linear-gradient(180deg, var(--surface-light-strong) 0%, var(--surface-light-base) 100%);
     --gradient-glow: radial-gradient(ellipse at 20% 0%, rgba(var(--accent-deep-rgb), 0.08) 0%, transparent 55%);
   }
@@ -111,5 +132,28 @@ html[data-theme='light'] textarea {
   html[data-theme='system'] textarea {
     background: rgba(255, 255, 255, 0.7);
     color: var(--text-primary);
+  }
+}
+
+/* The bundled Atom One Dark sheet supplies syntax colours even on a light Markdown surface. */
+html[data-theme='light'] :is(.chat-markdown, .tool-call-response) pre .hljs {
+  color: var(--text-primary);
+  & span { color: inherit; }
+  & :is(.hljs-comment, .hljs-quote) { color: var(--text-secondary); }
+  & :is(.hljs-keyword, .hljs-doctag, .hljs-name, .hljs-deletion) { color: var(--danger); }
+  & :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: var(--success); }
+  & :is(.hljs-variable, .hljs-number, .hljs-attr, .hljs-literal) { color: var(--status-running); }
+  & :is(.hljs-title, .hljs-type, .hljs-built_in) { color: var(--accent); }
+}
+
+@media (prefers-color-scheme: light) {
+  html[data-theme='system'] :is(.chat-markdown, .tool-call-response) pre .hljs {
+    color: var(--text-primary);
+    & span { color: inherit; }
+    & :is(.hljs-comment, .hljs-quote) { color: var(--text-secondary); }
+    & :is(.hljs-keyword, .hljs-doctag, .hljs-name, .hljs-deletion) { color: var(--danger); }
+    & :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: var(--success); }
+    & :is(.hljs-variable, .hljs-number, .hljs-attr, .hljs-literal) { color: var(--status-running); }
+    & :is(.hljs-title, .hljs-type, .hljs-built_in) { color: var(--accent); }
   }
 }

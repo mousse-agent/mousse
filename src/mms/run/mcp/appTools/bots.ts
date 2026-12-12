@@ -1189,7 +1189,9 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
             text,
             ...(brief ? { work: { title: typeof work?.title === 'string' ? work.title : '', brief } } : {})
           })
-          const result = { ...added, label: reminderLabel(new Date(added.dueAt)) }
+          // The same reminder was set already: the one waiting is kept, and is said once.
+          const { already, ...set } = added
+          const result = { ...set, label: reminderLabel(new Date(added.dueAt)), ...(already ? { note: 'You already have this reminder, so nothing new was set. It is said once.' } : {}) }
           call.deps.activity?.onAppResult(call.activity, 'remind', result)
           return json(result)
         } catch (failure) {

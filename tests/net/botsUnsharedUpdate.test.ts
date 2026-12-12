@@ -110,6 +110,19 @@ describe('updating from a build with "Share bots with other devices"', () => {
     expect(bots(again, devices.policy)).toBe('off')
   }, 60_000)
 
+  it('off: a phone of the account with no saved level gets its row at the phone default, Full access', async () => {
+    const { path, devices } = await computer(false)
+    // The authority (this computer) recorded the listed device as a phone.
+    const raw = new DatabaseSync(join(path, 'net', 'net.db'))
+    raw.prepare("INSERT INTO net_enrollment_kinds(invite,node,kind) VALUES('phone-invite',?,'phone')").run(devices.listed)
+    raw.close()
+    const updated = service(path)
+    const row = (node: NodeId) =>
+      updated.runtime().db.database.prepare('SELECT bots, max_permission_mode FROM net_node_policy WHERE node=?').get(node)
+    expect(row(devices.listed)).toMatchObject({ bots: 'off', max_permission_mode: 'full' })
+    expect(row(devices.connection)).toMatchObject({ bots: 'off', max_permission_mode: 'accept_edits' })
+  }, 60_000)
+
   it('off, with a list that cannot be read: the devices known otherwise now, the listed ones at a later start', async () => {
     const { path, devices } = await computer(false)
     const unreadable = vi.spyOn(NetIdentityService.prototype, 'pinnedRootKey').mockImplementation(() => {

@@ -1,10 +1,11 @@
 /**
  * Bot Phase 1 §5.3.3: pause, resume and the failure streak. A run that ends done resets the streak; chat failures never
- * count. Pause stops schedules only: the chat still works. Resume clears the pause, the streak and
- * the stuck error.
+ * count. Pause holds everything the bot would start (the owner's messages, schedules) until Resume, which starts what
+ * waited, once each, and clears the pause, the streak and the stuck error.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { botFixture, chatOf, createBot, flush, runDispatch, type BotFixture } from './botFixture'
+import { PAUSED_HINT_TEXT } from '../../src/shared/bots/personal/state'
 
 let f: BotFixture
 let botId: string
@@ -82,28 +83,46 @@ describe('the failure streak', () => {
 })
 
 describe('pause and resume', () => {
-  it('pause skips schedules while the chat still works; resume clears it', async () => {
+  it('pause holds the schedule and the owner\'s message, with one hint; resume runs each once', async () => {
     await f.bots.reconcileOnStartup()
     const { scheduleId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 10 }, prompt: 'Check the news' }, 'owner')
     await f.tickSchedules(new Date(f.clock.now))
     const next = Date.parse(f.book.list(botId)[0]!.nextAt!)
     f.bots.service.pause(botId)
     expect(f.store.registry(botId)!.pausedReason).toBe('owner')
+    // The occurrence that falls due is kept, queued and held; the next ones while paused don't pile up behind it.
     f.clock.now = next + 1_000
     const { inserted } = await f.tickSchedules(new Date(f.clock.now))
-    expect(inserted).toEqual([])
-    expect(f.book.list(botId)).toMatchObject([{ scheduleId, skip: { reason: 'paused' } }])
+    expect(inserted).toHaveLength(1)
+    const held = inserted[0]!
+    expect(f.store.activation(held)).toMatchObject({ status: 'queued', trigger: { scheduleId } })
+    f.clock.now = Date.parse(f.book.list(botId)[0]!.nextAt!) + 1_000
+    expect((await f.tickSchedules(new Date(f.clock.now))).inserted).toEqual([])
+    expect(f.book.list(botId)).toMatchObject([{ scheduleId, skip: { reason: 'previous_run_still_queued' } }])
     expect(f.bots.service.get(botId).summary).toMatchObject({ state: 'paused', stateText: 'Paused' })
-    // Chat still works while paused.
+    // The owner's messages wait too: no turn, no typing, and one quiet line however many they send.
     await f.bots.service.chatSend({ botId, text: 'Anything new?', clientRequestId: 'm1' })
-    const chatting = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-    await runDispatch(f, chatting.id, 1, { text: 'Nothing yet.' })
-    expect(chatOf(f, botId).at(-1)).toMatchObject({ author: 'bot', text: 'Nothing yet.' })
-    // Resume: the next occurrence runs again.
+    await f.bots.service.chatSend({ botId, text: 'yo', clientRequestId: 'm2' })
+    await flush()
+    expect(f.store.laneActivations(botId, 'chat', ['running'])).toEqual([])
+    expect(f.store.laneActivations(botId, 'chat', ['queued']).length).toBeGreaterThan(0)
+    expect(f.bots.service.get(botId).summary.chat).toBeUndefined()
+    const hints = () => chatOf(f, botId).filter((message) => message.text === PAUSED_HINT_TEXT)
+    expect(hints()).toHaveLength(1)
+    expect(f.store.activation(held)!.status).toBe('queued')
+    // Resume: the held run and the owner's turn start, once each.
     const { bot } = await f.bots.service.resume(botId)
     expect(bot.state).not.toBe('paused')
-    f.clock.now = Date.parse(f.book.list(botId)[0]!.nextAt!) + 1_000
-    expect((await f.tickSchedules(new Date(f.clock.now))).inserted).toHaveLength(1)
+    await flush()
+    expect(f.store.activation(held)!.status).toBe('running')
+    const chatting = f.store.laneActivations(botId, 'chat', ['running'])
+    expect(chatting).toHaveLength(1)
+    await runDispatch(f, chatting[0]!.id, 1, { text: 'Nothing yet.' })
+    expect(chatOf(f, botId).at(-1)).toMatchObject({ author: 'bot', text: 'Nothing yet.' })
+    // A later pause says its hint again, once.
+    f.bots.service.pause(botId)
+    await f.bots.service.chatSend({ botId, text: 'still there?', clientRequestId: 'm3' })
+    expect(hints()).toHaveLength(2)
   })
 
   it('resume clears a failures pause, the streak and the stuck error', async () => {
@@ -135,7 +154,8 @@ describe('pauses that stay (review round 2)', () => {
     f.problem = { problem: 'all_limited', until: new Date(f.clock.now + 60 * 60_000).toISOString(), instanceId: 'claude:main' }
     const activation = await f.bots.activate({ botId, input: 'Check the news', clientRequestId: 'u1' })
     await flush()
-    expect(f.store.activation(activation.id)).toMatchObject({ status: 'failed', endReason: 'usage_limit' })
+    // The owner's pause holds the run, so it never meets the limit while paused.
+    expect(f.store.activation(activation.id)).toMatchObject({ status: 'queued' })
     expect(f.store.registry(botId)).toMatchObject({ pausedReason: 'owner', pausedUntil: null, error: null })
     f.clock.now += 2 * 60 * 60_000
     await f.tickSchedules(new Date(f.clock.now))

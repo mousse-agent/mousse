@@ -1,5 +1,6 @@
 import Editor from '@monaco-editor/react'
 import { MarkdownDocumentEditor } from '../editors/MarkdownDocumentEditor'
+import { useDiffThemeType } from '../../lib/diffTheme'
 import { useMonacoCodeFont } from '../../lib/monacoCodeFont'
 
 export function WorkflowSourceEditor({
@@ -16,6 +17,7 @@ export function WorkflowSourceEditor({
   onSave?: () => void
 }) {
   const codeFont = useMonacoCodeFont()
+  const editorTheme = useDiffThemeType() === 'light' ? 'vs' : 'vs-dark'
   return (
     <div className="wf-source" data-source-editor="">
       <label className="wf-hidden" htmlFor="workflow-source-text">
@@ -34,7 +36,7 @@ export function WorkflowSourceEditor({
         height="100%"
         defaultLanguage="json"
         value={value}
-        theme="vs-dark"
+        theme={editorTheme}
         options={{
           readOnly: Boolean(readOnly),
           minimap: { enabled: false },

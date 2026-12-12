@@ -5,7 +5,7 @@ import { botFixture, chatOf, createBot, finish, flush, start } from '../botFixtu
 
 // A bot that follows up shows no line at all (botWakes.test.ts); one that can't says the wake as a line, and keeps its
 // outside words as data.
-it.each(['paused', 'refused'] as const)('journals a real thread wake title as data when %s', async (state) => {
+it.each(['usage-limited', 'refused'] as const)('journals a real thread wake title as data when %s', async (state) => {
   const f = botFixture()
   try {
     const memory = new BotMemoryStore({ db: f.store.db })
@@ -21,7 +21,8 @@ it.each(['paused', 'refused'] as const)('journals a real thread wake title as da
     const { payload } = await start(f, turn.id)
     const wake = await f.bots.tools.wakes!.add(botId, turn.id, { brief: 'Tell me it finished', event: { kind: 'thread', threadId: 'deploy' } })
     await finish(f, payload, 'completed', { text: 'Will do' })
-    if (state === 'paused') f.bots.pauseBot(botId)
+    // At a usage limit the wake is said as a line; the owner's Pause holds it instead (botPauseGate.test.ts).
+    if (state === 'usage-limited') f.store.setPaused(botId, 'usage_limit', new Date(f.clock.now + 60 * 60_000).toISOString())
     if (state === 'refused') f.host.threads.threadState = () => 'trashed'
     done = true
     f.bots.threadRunEnded('deploy')
@@ -56,7 +57,7 @@ it.each(['paused', 'refused'] as const)('journals a real thread wake title as da
   } finally { f.close() }
 })
 
-it("keeps a paused bot's failed command line unchanged and external", async () => {
+it("keeps a usage-limited bot's failed command line unchanged and external", async () => {
   const f = botFixture()
   try {
     const memory = new BotMemoryStore({ db: f.store.db })
@@ -67,7 +68,7 @@ it("keeps a paused bot's failed command line unchanged and external", async () =
     const id = 'failed-command'
     f.store.insertReminder({ id, botId, dueAt: f.store.now(), text: 'Report the build', work: null, replyTo: null, createdAt: f.store.now(), wake: true, event: { kind: 'watcher', title: 'Build', command: 'build', minutes: 1 } })
     f.store.fireWake(id, { kind: 'watcher', title: 'Build', how: 'failed', message: 'quartz failure', tail: '' }, f.store.now())
-    f.bots.pauseBot(botId)
+    f.store.setPaused(botId, 'usage_limit', new Date(f.clock.now + 60 * 60_000).toISOString())
     await f.bots.deliverDueReminders()
     const chat = chatOf(f, botId).find((m) => m.id === `bm_${id}`)!
     expect(chat.text).toContain('Following up · "Build" could not run: quartz failure')

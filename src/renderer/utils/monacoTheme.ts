@@ -14,6 +14,15 @@ export function applyEditorTheme(monaco: Monaco): void {
   const light = isLightTheme()
   const isBlack = document.documentElement.dataset.theme === 'blacksphere-plus'
   const rules: { token: string; foreground?: string; fontStyle?: string }[] = []
+  // Keep syntax legible on both the page and the selected range. User themes supply their own palette.
+  const builtinLight = light && !document.documentElement.hasAttribute('data-user-theme')
+  if (builtinLight) {
+    rules.push({ token: 'comment', foreground: '525E72' })
+    rules.push({ token: 'keyword', foreground: '653599' })
+    rules.push({ token: 'string', foreground: '126035' })
+    rules.push({ token: 'number', foreground: '874108' })
+    rules.push({ token: 'type', foreground: '15539A' })
+  }
   if (isBlack) {
     rules.push({ token: 'comment', foreground: '6D6D6D', fontStyle: 'italic' })
     rules.push({ token: 'keyword', foreground: '83D6C5' })
@@ -32,6 +41,11 @@ export function applyEditorTheme(monaco: Monaco): void {
     inherit: true,
     rules,
     colors: {
+      ...(builtinLight ? {
+        'editorBracketHighlight.foreground1': '#254fa8',
+        'editorBracketHighlight.foreground2': '#774010',
+        'editorBracketHighlight.foreground3': '#136032'
+      } : {}),
       'editor.background': vc('editor-background', color('--terminal-bg', light ? '#ffffff' : '#141414')),
       'editor.foreground': vc('editor-foreground', color('--text-primary', light ? '#242424' : '#d6d6dd')),
       'editorCursor.foreground': vc('editorCursor-foreground', color('--accent', '#7c6ee6')),

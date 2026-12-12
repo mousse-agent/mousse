@@ -303,7 +303,7 @@ button.background-work-open:focus-visible {
   padding: 3px 3px 3px 9px;
   border: 1px solid var(--ui-line);
   border-radius: 8px;
-  background: var(--terminal-bg);
+  background: var(--editor-bg, var(--terminal-bg));
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11.5px;
   font-variant-ligatures: none;

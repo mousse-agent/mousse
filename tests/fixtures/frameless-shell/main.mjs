@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, nativeTheme } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
@@ -107,7 +107,41 @@ app.whenReady().then(async () => {
     }
   }
 
+  // Paint the computed fills in order, including translucent text and selection layers.
+  nativeTheme.themeSource = 'light'
+  const fileContrast = await win.webContents.executeJavaScript(`(() => {
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+    function paint(color) {
+      ctx.fillStyle = color
+      ctx.fillRect(0, 0, 1, 1)
+      const [r, g, b] = Array.from(ctx.getImageData(0, 0, 1, 1).data, v => {
+        const c = v / 255
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+      })
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    }
+    const ratios = {}
+    for (const theme of ['light', 'system']) {
+      document.documentElement.dataset.theme = theme
+      for (const selector of [
+        '.file-tree-row', '.file-tree-empty', '.files-monaco-editor', '#code', '#gutter',
+        '.files-text-preview p', '.hljs', '.hljs-keyword', '.hljs-string'
+      ]) {
+        const node = document.querySelector(selector)
+        const layers = []
+        for (let el = node; el; el = el.parentElement) layers.unshift(getComputedStyle(el).backgroundColor)
+        paint('white')
+        const bg = layers.map(paint).at(-1)
+        const fg = paint(getComputedStyle(node).color)
+        ratios[theme + ' ' + selector] = bg / fg
+      }
+    }
+    return ratios
+  })()`)
+  nativeTheme.themeSource = 'system'
+
   const evidence = {
+    fileContrast,
     userTheme: await measure(`
       document.documentElement.setAttribute('data-theme', 'blacksphere-plus')
       document.documentElement.setAttribute('data-user-theme', 'emerald')
