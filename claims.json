@@ -2,31 +2,18 @@
   "version": 1,
   "claims": [
     {
-      "task": "extensions-accounts-google-sign-in",
-      "session": "animatrix-k-0dcb4e",
-      "machine": "animatrix-k",
-      "branch": "extensions-accounts-google-sign-in",
+      "task": "direct-route-transport",
+      "session": "Avarnics-Mac-mini.local-b8200f",
+      "machine": "Avarnics-Mac-mini.local",
+      "branch": "direct-route-transport",
       "paths": [
-        "src/shared/extensions",
-        "src/mms/extensions",
-        "src/renderer/components/extensions/ExtensionDetailView.tsx",
-        "src/renderer/stores/extensionsStore.ts"
+        "src/mms/netEngine",
+        "src/renderer/components/netEngine",
+        "src/shared/netEngine/local.ts",
+        "native/net-helper/ENGINE_COMMIT"
       ],
-      "claimedAt": "2026-12-11T05:21:25.792Z",
-      "expiresAt": "2026-12-11T07:21:25.792Z"
-    },
-    {
-      "task": "fix-bot-held-extension-tools",
-      "session": "animatrix-k-d733b9",
-      "machine": "animatrix-k",
-      "branch": "fix-bot-held-extension-tools",
-      "paths": [
-        "src/mms/bots/mcp/BotMcp.ts",
-        "src/mms/bots/actions/BotActions.ts",
-        "src/mms/bots/activation/BotEngine.ts"
-      ],
-      "claimedAt": "2026-12-11T05:16:39.860Z",
-      "expiresAt": "2026-12-11T07:16:39.860Z"
+      "claimedAt": "2026-12-12T13:14:10.334Z",
+      "expiresAt": "2026-12-12T19:14:10.334Z"
     }
   ]
 }
