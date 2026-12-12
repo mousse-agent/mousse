@@ -1,17 +1,14 @@
 // @vitest-environment jsdom
 /**
- * First-run setup: a fresh profile opens Set up Mousse over the window, one page per step: welcome,
- * connect an AI, pick a project, and Mousse ID for this computer and a phone (two separate actions).
- * Back and Next move between the pages. The last page's Start chatting, once an AI and a project are
- * set, opens a new thread in the picked project and never shows setup again for that profile; Skip
- * setup closes it at any time.
+ * First-run setup on a fresh profile. Exercise each route through the real host with a device
+ * bridge, including changing routes, going back, skipping and opening a first thread.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OnboardingHost, useOnboarding } from '../../src/renderer/components/onboarding/Onboarding'
 import { forgetOwnerNameClaims } from '../../src/renderer/lib/ownerAddress'
-import { applySnapshot, useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
+import { applyOperationEvent, applySnapshot, stopPendingSignIns, useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useMousseIdStore } from '../../src/renderer/stores/mousseIdStore'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
@@ -36,7 +33,7 @@ vi.mock('../../src/renderer/components/ui/Toast', async (importOriginal) => {
 
 const PROFILE = 'profile-1'
 const site: Project = { id: 'p-site', name: 'website', path: '/home/me/website', createdAt: '2026-11-23T10:00:00.000Z', order: 0 }
-const draft = { id: 't-draft', name: 'New Chat', projectId: null }
+const draft = { id: 't-draft', name: 'New Chat' }
 const started = { id: 't-old', name: 'Fix the build', projectId: null, startedAt: '2026-11-20T10:00:00.000Z' }
 
 /** Signed in, networking on, keys protected, and this computer owns the devices list: it can make a phone code. */
@@ -65,9 +62,15 @@ const click = async (name: string) => {
 }
 const headings = () => [...document.body.querySelectorAll('.onb-title')].map((item) => item.textContent)
 const title = () => headings()[0]
+const level = (value: string) => document.querySelector<HTMLInputElement>(`input[type="radio"][value="${value}"]`)!
+const start = async (experience = 'intermediate') => {
+  await act(async () => level(experience).click())
+  await click('Get started')
+}
 /** Get started, then Next, until the page with this title shows. */
 const toPage = async (name: string) => {
-  for (let hop = 0; hop < 5 && title() !== name; hop += 1) await click(button('Get started') ? 'Get started' : 'Next')
+  if (button('Get started')) await start()
+  for (let hop = 0; hop < 5 && title() !== name; hop += 1) await click('Next')
   expect(title()).toBe(name)
 }
 const signIn = async () => {
@@ -96,7 +99,7 @@ function bridge(options: { openFolder?: Project | null } = {}) {
         created(...args)
         return { id: 't-new', name: 'New Chat', projectId: args[1] }
       },
-      select: async () => {}
+      select: vi.fn(async () => {})
     },
     platformRequest: {
       request: async (method: string) => {
@@ -139,12 +142,13 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  stopPendingSignIns()
   useMousseIdStore.getState().cancelSignIn()
   act(() => root.unmount())
   host.remove()
 })
 
-describe('What should bots call you?', () => {
+describe('What should Mousse call you?', () => {
   let record: Record<string, unknown>
   let saved: Array<[string, unknown]>
   /** The next name save fails to be written. */
@@ -176,7 +180,7 @@ describe('What should bots call you?', () => {
       return { claimed, settings: { profile: { ownerAddress: record } } }
     }
   }
-  const field = () => document.body.querySelector<HTMLInputElement>('input[aria-label="What should bots call you?"]')
+  const field = () => document.body.querySelector<HTMLInputElement>('input[aria-label="What should Mousse call you?"]')
   async function type(value: string) {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     await act(async () => { setter.call(field()!, value); field()!.dispatchEvent(new Event('input', { bubbles: true })) })
@@ -185,24 +189,24 @@ describe('What should bots call you?', () => {
   it('Welcome asks once, optional; Get started saves a typed name and Back still shows it', async () => {
     owner({ name: null, invitation: null })
     await mount()
-    expect(rowOf('What should bots call you?')?.textContent).toContain('Optional. Change it later in Settings.')
+    expect(rowOf('What should Mousse call you?')?.textContent).toContain('Optional. Change it later in Settings.')
     expect(field()?.placeholder).toBe('Your name')
     expect(saved).toEqual([['ownerAddress.shown', { surface: 'setup' }]])
     await type('  Sam ')
-    await click('Get started')
+    await start()
     expect(title()).toBe('Connect an AI')
     expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Sam', setup: true }])
     await click('Back')
     expect(field()?.value).toBe('  Sam ')
     // Going on again with the same name sends nothing more.
-    await click('Get started')
+    await start()
     expect(saved.filter(([method]) => method === 'ownerAddress.set')).toHaveLength(1)
   })
 
   it('an empty field is a skip, and Skip setup keeps a name typed on Welcome', async () => {
     owner({ name: null, invitation: null })
     await mount()
-    await click('Get started')
+    await start()
     expect(saved).toEqual([['ownerAddress.shown', { surface: 'setup' }]])
     await click('Back')
     await type('Ana')
@@ -215,10 +219,10 @@ describe('What should bots call you?', () => {
     owner({ name: null, invitation: null })
     await mount()
     await type('Sam')
-    await click('Get started')
+    await start()
     await click('Back')
     await type('Samuel')
-    await click('Get started')
+    await start()
     expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Samuel', setup: true, replaces: 'Sam' }])
     expect(record.name).toBe('Samuel')
     expect(toasts).toEqual([])
@@ -228,15 +232,15 @@ describe('What should bots call you?', () => {
     owner({ name: null, invitation: null })
     await mount()
     await type('Sam')
-    await click('Get started')
+    await start()
     await click('Back')
     await type('Samuel')
     failNext = true
-    await click('Get started')
+    await start()
     expect(retries).toHaveLength(1)
     await click('Back')
     await type('Samantha')
-    await click('Get started')
+    await start()
     expect(record.name).toBe('Samantha')
     // The older toast's Retry, clicked last: it still replaces only Sam, so Samantha stays.
     await act(async () => retries[0]!())
@@ -251,7 +255,7 @@ describe('What should bots call you?', () => {
     await type('Sam')
     // Settings in another window saves Alex before this window hears of it.
     record = { ...record, name: 'Alex' }
-    await click('Get started')
+    await start()
     expect(record.name).toBe('Alex')
     expect(toasts).toEqual(['Not saved: bots already use another name. Change it in Settings.'])
   })
@@ -290,20 +294,229 @@ describe('when first-run setup opens', () => {
 })
 
 describe('Set up Mousse', () => {
+  it('opens the browser prompt for the sign-in started from setup and closes it on completion', async () => {
+    const account = { driver: 'codex', instanceId: 'codex', displayName: 'Codex' } as const
+    entries = [snapshot({ ...account, auth: { state: 'signed_out', canSignIn: true } })]
+    const operation = { operationId: 'op-codex', instanceId: 'codex', kind: 'sign_in' } as const
+    const url = 'https://auth.example/sign-in'
+    const openLoginUrl = vi.fn()
+    window.mousse.providers.openLoginUrl = openLoginUrl
+    window.mousse.providers.instances.signIn = vi.fn(async () => operation)
+    await mount()
+    await start('guided')
+    await click('Next')
+    await click('Sign in')
+    expect(window.mousse.providers.instances.signIn).toHaveBeenCalledWith('codex')
+    act(() => applyOperationEvent({
+      ...operation, phase: 'prompt',
+      prompt: { type: 'auth_url', promptId: 'first', url, usesCallbackServer: true }
+    }))
+    expect(openLoginUrl).toHaveBeenCalledWith(url)
+    expect(page()?.querySelector('[role="dialog"]')?.textContent).toContain('Sign in to Codex')
+    act(() => {
+      applyOperationEvent({ ...operation, phase: 'completed' })
+      applySnapshot(snapshot(account))
+    })
+    expect(page()?.querySelector('[role="dialog"]')).toBeNull()
+    await click('Next')
+    expect(button('Start chatting')?.disabled).toBe(false)
+  })
+
+  it('keeps the installing app visible throughout a guided install', async () => {
+    entries = [snapshot({ install: { state: 'not_installed', canInstall: true } })]
+    window.mousse.providers.instances.install = async () => {
+      applySnapshot(snapshot({ install: { state: 'installing', operationId: 'op-install' } }))
+      return { instanceId: 'claude', operationId: 'op-install', kind: 'install' }
+    }
+    await mount()
+    await start('guided')
+    await click('Next')
+    await click('Install')
+    expect(rowOf('Claude Code')?.textContent).toContain('Installing')
+    expect(page()?.textContent).not.toContain('No AI apps')
+  })
+
+  it('can finish later on the last page without starting a chat when an AI is ready', async () => {
+    await mount({ threads: [] })
+    await signIn()
+    await start('expert')
+    await click('Finish later')
+    expect(page()).toBeNull()
+    expect(created).not.toHaveBeenCalled()
+  })
+
+  it('offers account sign-in before terminal commands and lets someone finish later', async () => {
+    entries = [
+      snapshot({ auth: { state: 'signed_out', canSignIn: false }, nextStep: { action: 'sign_in', label: 'Sign in', command: 'claude auth login' } }),
+      snapshot({ driver: 'codex', instanceId: 'codex', displayName: 'Codex', install: { state: 'not_installed', canInstall: true } })
+    ]
+    await mount()
+    await start('guided')
+    await click('Next')
+    expect(rowOf('Codex')?.textContent).toContain('ChatGPT')
+    expect(button('Install')).not.toBeNull()
+    expect(rowOf('Claude Code')).toBeNull()
+    await click('More options')
+    expect(rowOf('Claude Code')?.textContent).toContain('terminal')
+    await click('Finish later')
+    expect(page()).toBeNull()
+    expect(created).not.toHaveBeenCalled()
+  })
+
+  it('recovers from a failed account check without leaving setup', async () => {
+    const read = vi.spyOn(window.mousse.providers, 'snapshots').mockRejectedValueOnce(new Error('offline'))
+    await mount()
+    await start('expert')
+    expect(button('Start chatting')?.disabled).toBe(true)
+    await click('Try again')
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(rowOf('Claude Code')).not.toBeNull()
+    expect(button('Try again')).toBeNull()
+  })
+
+  it('lets a newcomer pause on the bot’s role, the request and the finished draft without creating a chat', async () => {
+    await mount()
+    await start('guided')
+    const video = page()!.querySelector('video')!
+    expect(video.getAttribute('src')).toMatch(/mira\.webm/)
+    const pause = vi.spyOn(video, 'pause').mockImplementation(() => {})
+    const chapter = (label: string) => page()!.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+    for (const [label, from, until] of [
+      ['Create a bot', 2, 4.5],
+      ['Give Mira a role', 6.72, 10],
+      ['Choose an AI', 10, 12.5],
+      ['Review access', 12.52, 15],
+      ['Send the notes', 17.68, 20],
+      ['Check the draft', 21.04, 27]
+    ] as const) {
+      await act(async () => chapter(label).click())
+      expect(video.currentTime).toBeGreaterThanOrEqual(from)
+      expect(video.currentTime).toBeLessThan(until)
+      expect(chapter(label).getAttribute('aria-current')).toBe('step')
+      const detail = document.getElementById(chapter(label).getAttribute('aria-describedby')!)!
+      expect(page()?.querySelector('.onb-caption')?.textContent).toBe(detail.textContent)
+    }
+    expect(pause).toHaveBeenCalledTimes(6)
+    await act(async () => {
+      video.currentTime = 0
+      video.dispatchEvent(new Event('timeupdate'))
+    })
+    expect(chapter('Create a bot').getAttribute('aria-current')).toBe('step')
+    expect(created).not.toHaveBeenCalled()
+  })
+
+  it('pauses for the transcript and returns to the video on a chapter jump', async () => {
+    await mount()
+    await start('guided')
+    const video = page()!.querySelector('video')!
+    const pause = vi.spyOn(video, 'pause').mockImplementation(() => {})
+    await click('Transcript')
+    expect(pause).toHaveBeenCalled()
+    expect(button('Transcript')?.getAttribute('aria-expanded')).toBe('true')
+    expect(video.hidden).toBe(true)
+    expect(page()?.textContent).toContain('Include names and deadlines.')
+    expect(page()?.textContent).toContain('Ravi to propose a 10% travel cut on Friday. No vote yet.')
+    expect(page()?.textContent).toContain('We haven’t approved the cut yet.')
+    await act(async () => page()!.querySelector<HTMLButtonElement>('button[aria-label="Check the draft"]')!.click())
+    expect(button('Transcript')?.getAttribute('aria-expanded')).toBe('false')
+    expect(video.hidden).toBe(false)
+    expect(video.currentTime).toBeGreaterThan(21)
+  })
+
+  it('keeps the steps and transcript readable and setup usable if the demo cannot play', async () => {
+    await mount()
+    await start('guided')
+    await act(async () => { page()!.querySelector('video')!.dispatchEvent(new Event('error')) })
+    expect(page()?.textContent).toContain('The video couldn’t play')
+    expect(page()?.textContent).toContain('Give Mira a role')
+    expect(page()?.textContent).toContain('Flag anything we haven’t agreed on.')
+    expect(page()?.textContent).toContain('No vote yet.')
+    expect(page()?.textContent).toContain('We haven’t approved the cut yet.')
+    await click('Next')
+    expect(rowOf('Claude Code')).not.toBeNull()
+    expect(created).not.toHaveBeenCalled()
+  })
+
+  it('keeps the walkthrough still with reduced motion and lets the user continue without playing it', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    try {
+      await mount()
+      await start('guided')
+      expect(page()?.querySelector('video')?.autoplay).toBe(false)
+      await click('Next')
+      expect(page()?.querySelector('video')).toBeNull()
+      expect(rowOf('Claude Code')).not.toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps advanced setup out of the guided path and lets a new user chat without a folder', async () => {
+    await mount({ threads: [] })
+    await start('guided')
+    await click('Next')
+    expect(button('Add key')).toBeNull()
+    expect(rowOf('Claude Code')?.textContent).toContain('Continue with Claude')
+    expect(page()?.textContent).toContain('Settings → Providers')
+    await click('More options')
+    expect(button('Add key')).not.toBeNull()
+    await click('Next')
+    expect(button('Clone')).toBeNull()
+    expect(button('Start chatting')?.disabled).toBe(true)
+    await click('connect an AI')
+    await signIn()
+    await click('Next')
+    await click('Start chatting')
+    expect(page()).toBeNull()
+    expect(created).toHaveBeenCalledWith()
+  })
+
+  it('asks about experience before starting, and Back lets someone switch paths', async () => {
+    await mount()
+    expect(button('Get started')?.disabled).toBe(true)
+    expect(document.querySelectorAll('input[type="radio"]')).toHaveLength(3)
+    await start('guided')
+    expect(page()?.querySelector('video')).not.toBeNull()
+    expect(button('Choose folder')).toBeNull()
+    await click('Back')
+    expect(level('guided').checked).toBe(true)
+    await start('expert')
+    expect(button('Choose folder')).not.toBeNull()
+    expect(button('Add key')).not.toBeNull()
+    expect(button('Next')).toBeNull()
+    expect(button('Start chatting')?.disabled).toBe(true)
+    expect(document.querySelector('.onb-steps')?.textContent).toBe('Step 2 of 2')
+    await click('Choose folder')
+    await click('Back')
+    await start()
+    expect(title()).toBe('Connect an AI')
+    await click('Next')
+    expect(rowOf('website')).not.toBeNull()
+  })
+
+  it('lets an expert with an AI start a chat without adding a project or setting up a phone', async () => {
+    await mount({ threads: [] })
+    await signIn()
+    await start('expert')
+    await click('Start chatting')
+    expect(page()).toBeNull()
+    expect(created).toHaveBeenCalledWith()
+  })
+
   it('opens on Welcome with the README image, and Get started moves on to Connect an AI', async () => {
     await mount()
     expect(headings()).toEqual(['Welcome to Mousse'])
     expect(document.body.querySelector('.onb-art img')?.getAttribute('src')).toContain('welcome')
-    await click('Get started')
+    await start()
     expect(headings()).toEqual(['Connect an AI'])
     expect(rowOf('Claude Code')?.textContent).toContain('Not signed in')
   })
 
   it('goes through the pages in order with Next and back with Back, each with its own picture', async () => {
     const pages = [
-      { title: 'Welcome to Mousse', art: 'welcome', step: 'Step 1 of 4' },
+      { title: 'Welcome to Mousse', art: 'welcome', step: undefined },
       { title: 'Connect an AI', art: 'connect', step: 'Step 2 of 4' },
-      { title: 'Pick a project', art: 'project', step: 'Step 3 of 4' },
+      { title: 'Pick a project (optional)', art: 'project', step: 'Step 3 of 4' },
       { title: 'Use Mousse on your phone', art: 'phone', step: 'Step 4 of 4' }
     ]
     const where = () => ({
@@ -314,7 +527,7 @@ describe('Set up Mousse', () => {
     await mount()
     expect(button('Back')).toBeNull()
     for (const [position, expected] of pages.entries()) {
-      if (position === 1) await click('Get started')
+      if (position === 1) await start()
       if (position > 1) await click('Next')
       expect(where()).toEqual(expected)
     }
@@ -328,18 +541,18 @@ describe('Set up Mousse', () => {
 
   it('puts keyboard focus on the title of the page that opens', async () => {
     await mount()
-    await click('Get started')
+    await start()
     expect(document.activeElement?.textContent).toBe('Connect an AI')
     await click('Back')
     expect(document.activeElement?.textContent).toBe('Welcome to Mousse')
   })
 
   it.each([
-    { ai: false, project: false, needs: 'To start chatting, connect an AI and pick a project first.', links: ['connect an AI', 'pick a project'] },
-    { ai: true, project: false, needs: 'To start chatting, pick a project first.', links: ['pick a project'] },
+    { ai: false, project: false, needs: 'To start chatting, connect an AI first.', links: ['connect an AI'] },
+    { ai: true, project: false, needs: undefined, links: [] },
     { ai: false, project: true, needs: 'To start chatting, connect an AI first.', links: ['connect an AI'] },
     { ai: true, project: true, needs: undefined, links: [] }
-  ])('on the last page with an AI $ai and a project $project, Start chatting waits for both and says what is missing', async ({ ai, project, needs, links }) => {
+  ])('with an AI $ai and a project $project, Start chatting requires only an AI', async ({ ai, project, needs, links }) => {
     await mount()
     await toPage('Connect an AI')
     if (ai) {
@@ -350,23 +563,19 @@ describe('Set up Mousse', () => {
       expect(rowOf('Claude Code')?.querySelector('button[aria-label="Show email"]')).not.toBeNull()
     }
     if (project) {
-      await toPage('Pick a project')
+      await toPage('Pick a project (optional)')
       await click('Choose folder')
       expect(rowOf('website')?.textContent).toContain('~/website')
     }
     await toPage('Use Mousse on your phone')
-    expect(button('Start chatting')?.disabled).toBe(!(ai && project))
+    expect(button('Start chatting')?.disabled).toBe(!ai)
     expect(document.body.querySelector('.onb-needs')?.textContent).toBe(needs)
     expect([...document.body.querySelectorAll('.onb-needs button')].map((link) => link.textContent)).toEqual(links)
-    // Ready to finish, Skip setup would only repeat Start chatting.
-    expect(!!button('Skip setup')).toBe(!(ai && project))
+    expect(!!button('Finish later')).toBe(!(ai && project))
   })
 
   it('goes back from the last page to the page that sets what is missing', async () => {
     await mount()
-    await toPage('Use Mousse on your phone')
-    await click('pick a project')
-    expect(title()).toBe('Pick a project')
     await toPage('Use Mousse on your phone')
     await click('connect an AI')
     expect(title()).toBe('Connect an AI')
@@ -383,7 +592,7 @@ describe('Set up Mousse', () => {
   it('opens a new thread in the picked project on Start chatting, and does not open again', async () => {
     await mount()
     await signIn()
-    await toPage('Pick a project')
+    await toPage('Pick a project (optional)')
     await click('Choose folder')
     await toPage('Use Mousse on your phone')
     await click('Start chatting')
@@ -409,7 +618,7 @@ describe('Set up Mousse', () => {
   it('picks the project New project adds from Clone', async () => {
     await mount()
     await signIn()
-    await toPage('Pick a project')
+    await toPage('Pick a project (optional)')
     await click('Clone')
     expect(useAppStore.getState().newProjectOpen).toBe(true)
     act(() => {
@@ -426,13 +635,17 @@ describe('Set up Mousse', () => {
     useMousseIdStore.setState({ plusLegacy: false })
     await mount()
     await signIn()
-    await toPage('Pick a project')
+    await toPage('Pick a project (optional)')
     expect(button('Next')).toBeNull()
-    // The missing step is this page: named, not linked.
-    expect(document.body.querySelector('.onb-needs')?.textContent).toBe('To start chatting, pick a project first.')
-    expect(document.body.querySelector('.onb-needs button')).toBeNull()
-    await click('Choose folder')
     expect(button('Start chatting')?.disabled).toBe(false)
+    await click('Choose folder')
+    expect(rowOf('website')).not.toBeNull()
+    await click('Clear')
+    expect(rowOf('website')).toBeNull()
+    expect(button('Start chatting')?.disabled).toBe(false)
+    await click('Start chatting')
+    expect(window.mousse.threads.select).toHaveBeenCalledWith('t-draft')
+    expect(created).not.toHaveBeenCalled()
   })
 })
 
@@ -445,7 +658,7 @@ describe('Your phone', () => {
   it('signs this computer in from its own row, with the code to check', async () => {
     await toPhone()
     expect(rowOf('This computer')?.textContent).toContain('Not signed in to Mousse ID')
-    expect(button('Let a device in')?.disabled).toBe(false)
+    expect(button('Pair phone')?.disabled).toBe(false)
     // Claude Code's row has a Sign in too: this one is This computer's.
     await act(async () => { rowOf('This computer')?.querySelector('button')?.click() })
     await settle()
@@ -458,7 +671,7 @@ describe('Your phone', () => {
     await toPhone()
     expect(rowOf('This computer')?.textContent).toContain('Signed in · me@example.com')
     const navigation = await import('../../src/renderer/lib/settingsNavigation')
-    await click('Let a device in')
+    await click('Pair phone')
     expect(navigation.takePendingSettingsSection()).toBe('connections')
     expect(navigation.takePendingSettingsAnchor()).toBe('let-device-in')
     expect(requests).not.toContain('net.plus.enrollment.offer')
@@ -468,6 +681,6 @@ describe('Your phone', () => {
     plus = signedIn
     net = { ...owningNet, self: { isAuthority: false } }
     await toPhone()
-    expect(button('Let a device in')?.disabled).toBe(false)
+    expect(button('Pair phone')?.disabled).toBe(false)
   })
 })
