@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { ChatSummary } from '../../../shared/chats'
 import type { BotChip, BotSummary } from '../../../shared/bots/personal/chat'
 import { checkoutIconPath } from '../../../shared/projectCheckoutLink'
@@ -39,10 +40,17 @@ const RECONCILE_MS = 15_000
  * since each publish is a whole snapshot, sent to and stored by every reader.
  */
 function withoutTimes(snapshot: ListsSnapshot): string {
-  return JSON.stringify({
+  return digestOf(JSON.stringify({
     ...snapshot,
     threads: snapshot.threads.map(({ updatedAt: _updatedAt, ...rest }) => rest)
-  })
+  }))
+}
+/**
+ * What a watcher keeps of the lists it last sent: a digest, not the JSON. The JSON of a computer's lists runs to
+ * megabytes, and a watcher kept two copies of it (with and without times) for as long as it watched.
+ */
+function digestOf(text: string): string {
+  return createHash('sha256').update(text).digest('base64')
 }
 const PREVIEW_CHARS = 280
 const ERROR_CHARS = 280
@@ -512,7 +520,7 @@ export class MmsListsSource {
     this.chatsStale = true
     this.botsStale = true
     const first = this.snapshot()
-    let last = JSON.stringify(first)
+    let last = digestOf(JSON.stringify(first))
     let lastShape = withoutTimes(first)
     let pending: unknown
     /** A change of times alone, waiting for its interval. */
@@ -522,7 +530,7 @@ export class MmsListsSource {
       if (stopped) return
       try {
         const snapshot = this.snapshot(),
-          next = JSON.stringify(snapshot)
+          next = digestOf(JSON.stringify(snapshot))
         if (next === last) return
         const shape = withoutTimes(snapshot)
         if (shape === lastShape && !timesDue) {
