@@ -57,11 +57,12 @@ export function configureLinuxGraphics(
   return true
 }
 
-/** True for an X11 Chromium in a Wayland session: both displays are set and Wayland was not chosen. */
+/** True for an X11 Chromium in a Wayland session. Chromium reads only `--ozone-platform=<name>`, and the
+ * last one wins; the GUI always has one by now, as configureLinuxWindowing relaunches without it. */
 function runsOnXwayland(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[]): boolean {
   if (platform !== 'linux' || !env.DISPLAY || !env.WAYLAND_DISPLAY) return false
-  return !(argv.includes('--ozone-platform=wayland') ||
-    (argv.includes('--ozone-platform') && argv[argv.indexOf('--ozone-platform') + 1] === 'wayland'))
+  const ozone = argv.filter(arg => arg.startsWith('--ozone-platform=')).at(-1)
+  return ozone === '--ozone-platform=x11'
 }
 
 /** Xwayland may advertise GLX_OML_sync_control but fail its timing queries.

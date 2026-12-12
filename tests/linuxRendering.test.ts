@@ -81,18 +81,20 @@ describe('Xwayland timing workaround', () => {
     const app = { commandLine: { getSwitchValue: (key: string) => values.get(key) ?? '', appendSwitch } }
     expect(configureLinuxVsync(app, 'linux', env, ['--ozone-platform=x11'])).toBe(true)
     expect(appendSwitch).toHaveBeenCalledWith('enable-angle-features', 'existingFeature,disableSyncControlSupport')
-    configureLinuxVsync(app, 'linux', env, [])
+    configureLinuxVsync(app, 'linux', env, ['--ozone-platform=x11'])
     expect(appendSwitch).toHaveBeenCalledOnce()
   })
   it('preserves other platforms, native Wayland, and an explicit feature opt-out', () => {
     const appendSwitch = vi.fn()
     const app = { commandLine: { getSwitchValue: () => '', appendSwitch } }
-    for (const platform of ['darwin', 'win32'] as const) expect(configureLinuxVsync(app, platform, env, [])).toBe(false)
-    expect(configureLinuxVsync(app, 'linux', { DISPLAY: ':0' }, [])).toBe(false)
+    const x11 = ['--ozone-platform=x11']
+    for (const platform of ['darwin', 'win32'] as const) expect(configureLinuxVsync(app, platform, env, x11)).toBe(false)
+    expect(configureLinuxVsync(app, 'linux', { DISPLAY: ':0' }, x11)).toBe(false)
     expect(configureLinuxVsync(app, 'linux', env, ['--ozone-platform=wayland'])).toBe(false)
-    expect(configureLinuxVsync(app, 'linux', env, ['--ozone-platform', 'wayland'])).toBe(false)
+    expect(configureLinuxVsync(app, 'linux', env, ['--ozone-platform=x11', '--ozone-platform=wayland'])).toBe(false)
+    expect(configureLinuxVsync(app, 'linux', env, ['--ozone-platform=headless'])).toBe(false)
     app.commandLine.getSwitchValue = () => 'disableSyncControlSupport'
-    expect(configureLinuxVsync(app, 'linux', env, [])).toBe(false)
+    expect(configureLinuxVsync(app, 'linux', env, x11)).toBe(false)
     expect(appendSwitch).not.toHaveBeenCalled()
   })
 })
@@ -104,7 +106,7 @@ describe('Xwayland GPU process environment', () => {
     return { getSwitchValue: (key: string) => values.get(key) ?? '', appendSwitch: vi.fn((key: string, value?: string) => values.set(key, value ?? '')) }
   }
   it('starts the GPU process without WAYLAND_DISPLAY on Xwayland', () => {
-    for (const argv of [['--ozone-platform=x11'], ['--ozone-platform', 'x11'], []]) {
+    for (const argv of [['--ozone-platform=x11'], ['--ozone-platform=wayland', '--ozone-platform=x11']]) {
       const app = { commandLine: commandLine() }
       expect(configureLinuxGpuEnvironment(app, 'linux', env, argv, () => true)).toBe(true)
       expect(app.commandLine.appendSwitch).toHaveBeenCalledWith('gpu-launcher', GPU_LAUNCHER_WITHOUT_WAYLAND)
@@ -116,13 +118,14 @@ describe('Xwayland GPU process environment', () => {
   it('leaves native Wayland, plain X11, other platforms, an existing launcher and a missing env alone', () => {
     const app = { commandLine: commandLine() }
     expect(configureLinuxGpuEnvironment(app, 'linux', env, ['--ozone-platform=wayland'], () => true)).toBe(false)
-    expect(configureLinuxGpuEnvironment(app, 'linux', env, ['--ozone-platform', 'wayland'], () => true)).toBe(false)
-    expect(configureLinuxGpuEnvironment(app, 'linux', { DISPLAY: ':0' }, [], () => true)).toBe(false)
-    for (const platform of ['darwin', 'win32'] as const) expect(configureLinuxGpuEnvironment(app, platform, env, [], () => true)).toBe(false)
-    expect(configureLinuxGpuEnvironment(app, 'linux', env, [], () => false)).toBe(false)
+    expect(configureLinuxGpuEnvironment(app, 'linux', env, ['--ozone-platform=headless'], () => true)).toBe(false)
+    const x11 = ['--ozone-platform=x11']
+    expect(configureLinuxGpuEnvironment(app, 'linux', { DISPLAY: ':0' }, x11, () => true)).toBe(false)
+    for (const platform of ['darwin', 'win32'] as const) expect(configureLinuxGpuEnvironment(app, platform, env, x11, () => true)).toBe(false)
+    expect(configureLinuxGpuEnvironment(app, 'linux', env, x11, () => false)).toBe(false)
     expect(app.commandLine.appendSwitch).not.toHaveBeenCalled()
     const debugging = { commandLine: commandLine('xterm -e gdb --args') }
-    expect(configureLinuxGpuEnvironment(debugging, 'linux', env, [], () => true)).toBe(false)
+    expect(configureLinuxGpuEnvironment(debugging, 'linux', env, ['--ozone-platform=x11'], () => true)).toBe(false)
     expect(debugging.commandLine.appendSwitch).not.toHaveBeenCalled()
   })
 })
