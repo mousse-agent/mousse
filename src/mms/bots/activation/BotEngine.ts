@@ -2989,7 +2989,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (this.store.registry(botId)?.error?.code !== 'bot_journal_failed' && !this.pauseHolds(botId)) {
       // What a Pause cut off goes on before anything that came in behind it, whenever its run has ended: after Resume,
       // or after a restart that came between (`continuePausedTurns`). Until then it keeps its side's slot (`holding`).
-      await this.continuePausedTurns(botId)
+      if (this.store.activationsIn(botId, ['paused']).some((row) => row.endReason === OWNER_PAUSED)) await this.continuePausedTurns(botId)
       this.requeueChatNotes(botId)
       this.prepareWorkReplies(botId)
       for (const side of ['owner', 'notices'] as const) {
