@@ -5,7 +5,7 @@ import type { LifecycleResource, ResourceInventorySnapshot, TaskLifecycleRecord 
 import { ProfileManager } from '../profiles/ProfileManager'
 import { createInstallationPaths } from '../profiles/paths'
 import { collectingReads, createInventoryStorePass, finalReads, inventorySteps, OWNER_SCAN_LIMIT, OwnershipFacts, readOwnershipFacts, type InventoryStorePass, type OwnershipNeed, type OwnershipReads } from './ResourceInventory'
-import { assertLifecyclePath, ResourceLifecycleStore } from './ResourceLifecycleStore'
+import { assertLifecyclePath, LifecyclePassScope, ResourceLifecycleStore, withLifecyclePassScope } from './ResourceLifecycleStore'
 import { canonicalPathAsync, comparablePath, pathsOverlap, registeredWorktreesAsync } from './canonicalPath'
 import { repositoryKeyOf } from '../git/RepositoryIdentity'
 
@@ -224,17 +224,21 @@ type Steps<T> = Generator<void, T, void>
 /** How long a yielding pass works before it lets the event loop run. */
 export const OWNERSHIP_PASS_SLICE_MS = 20
 
-function runSteps<T>(steps: Steps<T>): T {
+/**
+ * Each pass runs in a scope of its own (`LifecyclePassScope`), fresh for every pass: the folders its link checks already
+ * passed are not checked again within it.
+ */
+function runSteps<T>(steps: Steps<T>, scope = new LifecyclePassScope()): T {
   for (;;) {
-    const step = steps.next()
+    const step = withLifecyclePassScope(scope, () => steps.next())
     if (step.done) return step.value
   }
 }
 
-async function runYielding<T>(steps: Steps<T>): Promise<T> {
+async function runYielding<T>(steps: Steps<T>, scope = new LifecyclePassScope()): Promise<T> {
   let since = performance.now()
   for (;;) {
-    const step = steps.next()
+    const step = withLifecyclePassScope(scope, () => steps.next())
     if (step.done) return step.value
     if (performance.now() - since < OWNERSHIP_PASS_SLICE_MS) continue
     await new Promise<void>((resume) => setImmediate(resume))

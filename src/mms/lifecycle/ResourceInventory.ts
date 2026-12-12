@@ -5,7 +5,7 @@ import { access, lstat, readdir, readFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { LifecycleResource, ResourceInventorySnapshot, ResourceSource, RetentionClaimKind, TaskLifecycleRecord } from '../../shared/resourceLifecycle'
-import { assertLifecyclePath, assertLifecyclePathAsync, ResourceLifecycleStore, validateResourceInventory } from './ResourceLifecycleStore'
+import { assertLifecyclePath, assertLifecyclePathAsync, currentLifecyclePassScope, LifecyclePassScope, ResourceLifecycleStore, validateResourceInventory, withLifecyclePassScope } from './ResourceLifecycleStore'
 import { canonicalJson, sha256Hex } from '../../shared/agents/hashes'
 import { lifecycleReadAsync, WorktreeRetirementService, type WorktreeReconstructionManifest } from './WorktreeRetirementService'
 import { standardLinkedWorktreeAsync, trustedCheckoutsAsync, verifyPinsAsync, worktreeGitVersion, type StandardWorktree } from './worktreeFacts'
@@ -478,13 +478,18 @@ export function createInventoryStorePass(tasks: readonly TaskLifecycleRecord[]):
   return { tasks, taskById, childrenByParent, sharedFiles: new Map() }
 }
 
-/** The synchronous pass over the records, answering checkouts from `reads`: {@link inventorySteps} run in one go. */
+/**
+ * The synchronous pass over the records, answering checkouts from `reads`: {@link inventorySteps} run in one go, in the
+ * pass already running or in a fresh one (`LifecyclePassScope`).
+ */
 export function inventoryFrom(store: ResourceLifecycleStore, record: TaskLifecycleRecord, options: ResourceInventoryOptions, reads: OwnershipReads, pass?: InventoryStorePass): ResourceInventorySnapshot {
   const steps = inventorySteps(store, record, options, reads, pass)
-  for (;;) {
-    const step = steps.next()
-    if (step.done) return step.value
-  }
+  return withLifecyclePassScope(currentLifecyclePassScope() ?? new LifecyclePassScope(), () => {
+    for (;;) {
+      const step = steps.next()
+      if (step.done) return step.value
+    }
+  })
 }
 
 /**

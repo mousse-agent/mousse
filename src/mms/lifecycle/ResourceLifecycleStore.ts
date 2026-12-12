@@ -54,14 +54,56 @@ function contains(root: string, path: string): boolean {
   const rel = relative(resolve(root), resolve(path))
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`))
 }
-/** No lifecycle authority or movable directory may be accessed through a link. */
+/**
+ * What one ownership pass shares while it runs (`withLifecyclePassScope`): the paths {@link assertLifecyclePath} already
+ * found free of links, so the records of a thousand threads do not `lstat` the same parent folders thousands of times.
+ * A scope belongs to one pass and is never reused, so nothing it remembers is older than the pass.
+ */
+export class LifecyclePassScope {
+  /** `${root}\0${path}`: `path` was there and neither it nor any folder up to `root` was a link. */
+  readonly verified = new Set<string>()
+  /** How many `lstat` calls the link checks of this pass made, for tests. */
+  linkChecks = 0
+}
+
+let activePassScope: LifecyclePassScope | undefined
+
+/** Runs `work`, which must not await, inside `scope`; the scope before it is put back after. */
+export function withLifecyclePassScope<T>(scope: LifecyclePassScope, work: () => T): T {
+  const previous = activePassScope
+  activePassScope = scope
+  try { return work() } finally { activePassScope = previous }
+}
+
+/** The pass running now (`withLifecyclePassScope`), if any. */
+export function currentLifecyclePassScope(): LifecyclePassScope | undefined {
+  return activePassScope
+}
+
+/**
+ * No lifecycle authority or movable directory may be accessed through a link. Inside a pass
+ * (`withLifecyclePassScope`), a folder already checked up to the same root is not checked again.
+ */
 export function assertLifecyclePath(root: string, path: string): void {
   if (!isAbsolute(path) || path.includes('\0') || !contains(root, path)) throw new ResourceLifecycleError('ambiguous', 'Lifecycle path escapes its owned root')
+  const scope = activePassScope
   const resolvedRoot = resolve(root)
   let current = resolve(path)
+  // The components that were there, from `path` up. Only those with nothing missing above them, up to the root or to a
+  // component already checked, are remembered: a missing one may still appear, as a link.
+  const found: string[] = []
   while (true) {
-    try { if (lstatSync(current).isSymbolicLink()) throw new ResourceLifecycleError('ambiguous', 'Lifecycle path is a link') }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    if (scope?.verified.has(`${resolvedRoot}\0${current}`)) break
+    let exists = false
+    try {
+      if (scope) scope.linkChecks++
+      if (lstatSync(current).isSymbolicLink()) throw new ResourceLifecycleError('ambiguous', 'Lifecycle path is a link')
+      exists = true
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    if (scope) {
+      if (exists) found.push(current)
+      else found.length = 0
+    }
     // Each component is checked with lstat; canonicalizing both paths here
     // repeats whole filesystem walks and cannot add authority after links are rejected.
     if (relative(resolvedRoot, current) === '') break
@@ -69,6 +111,7 @@ export function assertLifecyclePath(root: string, path: string): void {
     if (parent === current) throw new ResourceLifecycleError('ambiguous', 'Lifecycle root is not an ancestor')
     current = parent
   }
+  if (scope) for (const checked of found) scope.verified.add(`${resolvedRoot}\0${checked}`)
 }
 
 /** {@link assertLifecyclePath} without blocking: the same checks, each component read with an async `lstat`. */
