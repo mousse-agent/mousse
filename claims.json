@@ -16,17 +16,6 @@
       "expiresAt": "2026-12-12T19:14:10.334Z"
     },
     {
-      "task": "file-full-screen-fills-display",
-      "session": "animatrix-k-1b0a8f",
-      "machine": "animatrix-k",
-      "branch": "file-full-screen-fills-display",
-      "paths": [
-        "src/main/fileFullScreen.ts"
-      ],
-      "claimedAt": "2026-12-12T15:49:16.200Z",
-      "expiresAt": "2026-12-12T17:49:16.200Z"
-    },
-    {
       "task": "mousse/fix-antigravity-update-already-in-progress",
       "session": "Aeonix-1bdb69",
       "machine": "Aeonix",
