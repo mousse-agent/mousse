@@ -169,6 +169,8 @@ const NO_THREADS: never[] = []
 const NO_PROJECTS: never[] = []
 const NO_TAG_ROWS: ThreadTagRow[] = []
 
+const HAS_TEXT = /\S/
+
 /** How long typing rests before a draft the composer holds itself (`draftKey`) goes to its parent. */
 export const COMPOSER_DRAFT_FLUSH_MS = 250
 
@@ -492,6 +494,12 @@ export function ChatComposer({
     if (draft.value === value) return
     draft.value = value
     redrawDraft()
+    // The parent hears at once when the draft gains its first text or loses its last (a new chat on another computer
+    // is made then, the sidebar marks the draft); edits in between wait for typing to rest.
+    if (HAS_TEXT.test(value) !== HAS_TEXT.test(draft.prop)) {
+      flushDraftOf(draft)
+      return
+    }
     if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current)
     draftTimerRef.current = setTimeout(() => {
       draftTimerRef.current = null

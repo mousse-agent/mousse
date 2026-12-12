@@ -252,12 +252,20 @@ describe('UI responsiveness while background subagents run', () => {
   it('rapid typing redraws the composer alone and saves the draft only when the window closes', async () => {
     const useAppStore = await mountWorkspace()
     const setItem = vi.spyOn(Storage.prototype, 'setItem')
-    setItem.mockClear()
 
     const input = composer()
+    // The first letter reaches the store at once: the draft now has text.
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'a')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await settle(2)
+    expect(useAppStore.getState().composerDrafts['idle-thread']).toBe('a')
+    setItem.mockClear()
+
     const typeBurst = await measure(() => {
-      let text = ''
-      for (const ch of 'abcdefgh') {
+      let text = 'a'
+      for (const ch of 'bcdefgh') {
         text += ch
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, text)
         input.setSelectionRange(text.length, text.length)
@@ -273,7 +281,7 @@ describe('UI responsiveness while background subagents run', () => {
     expect(typeBurst.ChatComposer ?? 0).toBeGreaterThan(0)
     expect(typeBurst.OrchestratorChat ?? 0).toBe(0)
     expect(typeBurst.ThreadsSidebar ?? 0).toBe(0)
-    expect(useAppStore.getState().composerDrafts['idle-thread']).toBeUndefined()
+    expect(useAppStore.getState().composerDrafts['idle-thread']).toBe('a')
     const workspaceWrites = setItem.mock.calls.filter(([key]) => key === 'mousse-profile-prf_perf_ui-workspace')
     expect(workspaceWrites).toHaveLength(0)
 
