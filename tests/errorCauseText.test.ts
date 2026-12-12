@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { AppError, errorCauseText, errorDiagnostic } from '../src/shared/errors'
+import { AppError, errorCauseText, errorDiagnostic, normalizeAppError } from '../src/shared/errors'
+import { HOOK_EVENTS } from '../src/mms/git/repoPrograms'
 import { normalizeProviderError } from '../src/mms/orchestrator/providerErrors'
 
 describe('errorCauseText', () => {
@@ -20,6 +21,26 @@ describe('errorCauseText', () => {
     expect(errorCauseText(outer)).toBe('TypeError: terminated <- Error: ECONNRESET at api.x.ai')
     const long = new AppError({ code: 'x', message: 'x', errorInfo: { category: 'internal', retryable: false } }, new Error('y'.repeat(5_000)))
     expect(errorCauseText(long)!.length).toBeLessThanOrEqual(420)
+  })
+
+  it('keeps a failed git command\'s subcommand and what git said, past Mousse\'s own -c options', () => {
+    // As execFile rejects: "Command failed: <the whole command line>\n<stderr>". Mousse turns every hook off with a
+    // `-c` option each, which alone took the 400 characters a cause keeps (reference 33ffb1e9-…, 2026-12-10).
+    const options = ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', '-c', 'core.hooksPath=C:/Users/me/AppData/Local/Programs/Mousse/Mousse.exe/no-hooks',
+      ...HOOK_EVENTS.flatMap((event) => ['-c', `hook.${event}.enabled=false`])]
+    const git = new Error(`Command failed: C:\\Program Files\\Git\\cmd\\git.exe ${options.join(' ')} worktree add -b mousse/new-chat C:/wt/abc HEAD\nfatal: detected dubious ownership in repository at 'C:/Users/me/repo'`)
+    const failure = normalizeAppError(git, 'handler_error', 'orchestrator.send')
+    const text = errorCauseText(failure)!
+    expect(text).toContain('git.exe --no-optional-locks')
+    expect(text).toContain('worktree add -b mousse/new-chat')
+    expect(text).toContain('fatal: detected dubious ownership')
+    expect(text).toMatch(/\[\d+ -c options\]/)
+    expect(text).not.toContain('hook.')
+  })
+
+  it('leaves a single -c option as it is', () => {
+    const outer = new Error('top', { cause: new Error('Command failed: git -c core.quotepath=false status\nfatal: not a git repository') })
+    expect(errorCauseText(outer)).toBe('Error: Command failed: git -c core.quotepath=false status fatal: not a git repository')
   })
 
   it('redacts keys and tokens', () => {
