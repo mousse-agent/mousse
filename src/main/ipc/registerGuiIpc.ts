@@ -1917,6 +1917,16 @@ export function registerGuiIpc(
     return failed
   }
 
+  /**
+   * The transcript a catch-up last sent each window: its thread, the service that answered and the mark of its messages
+   * and queue (`transcriptMark`). A later catch-up whose service still holds that mark need not send it again.
+   */
+  const sentTranscripts = new Map<number, { threadId: string; instance?: string; mark: string }>()
+  /**
+   * Reasons after which the window may no longer hold what it was sent, or an older answer is not comparable: the
+   * replay lost events, the connection or the service was replaced, the renderer started again.
+   */
+  const WHOLE_TRANSCRIPT_REASONS = new Set(['gap', 'reconnected', 'renderer-replaced', 'gpu-replaced', 'service-reconnected', 'computer-retry'])
   const catchUpReasons = new Map<number, Set<string>>()
   /** Windows whose catch-up waits for their connection to be opened again, logged once each time. */
   const catchUpWaiting = new Set<number>()
@@ -1927,6 +1937,7 @@ export function registerGuiIpc(
     const win = windowBySender(senderId)
     if (!win) {
       computerWait.clear(senderId)
+      sentTranscripts.delete(senderId)
       return
     }
     const binding = guiMms.getWindowBindingForSender(senderId)
@@ -1973,18 +1984,41 @@ export function registerGuiIpc(
     target('orchestrator:openQuestionsChanged', {})
     let turnAfter: TurnState | undefined
     let messages: number | undefined
+    let transcriptKept = false
     let waitMs: number | undefined
     if (activeId && !threadWaits) {
       try {
         const instance = guiMms.instanceForSender?.(senderId)
-        const snap = await guiMms.snapshotThreadForSender(senderId, activeId)
-        // The window moved to another thread meanwhile; opening that one read it.
-        if (!win.isDestroyed() && presentation.getActiveThreadId() === activeId) {
-          const order = orderOfAnswer(snap, instance, activeId)
-          if (!answerApplies(profileId, 'turn', order, activeId)) kept.push('turn')
-          turnAfter = showThreadSnapshot(activeId, snap, { send: target, presentation, profileId, order })
-          messages = Array.isArray(snap.messages) ? snap.messages.length : undefined
-          if (turnBefore?.phase !== turnAfter.phase || turnBefore?.turnId !== turnAfter.turnId) changed.push('turn')
+        const sent = sentTranscripts.get(senderId)
+        // The window holds the transcript and queue the service still has: only the turn is read, without them.
+        const status = sent && sent.threadId === activeId && sent.instance === instance && !reasons.some((reason) => WHOLE_TRANSCRIPT_REASONS.has(reason))
+          ? await guiMms.turnStatusForSender(senderId, activeId, true)
+          : undefined
+        if (status && status.messagesMark !== undefined && status.messagesMark === sent?.mark) {
+          if (!win.isDestroyed() && presentation.getActiveThreadId() === activeId) {
+            const map = turnStateMapFor(profileId)
+            const held = map.get(activeId)
+            const applies = answerApplies(profileId, 'turn', status, activeId)
+            if (!applies) kept.push('turn')
+            turnAfter = held && !applies ? held : resnapshotTurnState(activeId, status, held)
+            map.set(activeId, turnAfter)
+            target('orchestrator:turn-state', turnAfter)
+            transcriptKept = true
+            if (turnBefore?.phase !== turnAfter.phase || turnBefore?.turnId !== turnAfter.turnId) changed.push('turn')
+          }
+        } else {
+          const snap = await guiMms.snapshotThreadForSender(senderId, activeId)
+          // The window moved to another thread meanwhile; opening that one read it.
+          if (!win.isDestroyed() && presentation.getActiveThreadId() === activeId) {
+            const order = orderOfAnswer(snap, instance, activeId)
+            if (!answerApplies(profileId, 'turn', order, activeId)) kept.push('turn')
+            turnAfter = showThreadSnapshot(activeId, snap, { send: target, presentation, profileId, order })
+            messages = Array.isArray(snap.messages) ? snap.messages.length : undefined
+            const mark = (snap as { messagesMark?: unknown }).messagesMark
+            if (typeof mark === 'string') sentTranscripts.set(senderId, { threadId: activeId, ...(instance ? { instance } : {}), mark })
+            else sentTranscripts.delete(senderId)
+            if (turnBefore?.phase !== turnAfter.phase || turnBefore?.turnId !== turnAfter.turnId) changed.push('turn')
+          }
         }
         computerWait.clear(senderId)
       } catch (error) {
@@ -2013,6 +2047,8 @@ export function registerGuiIpc(
       // The answer was older than an update already applied: the update stays.
       kept: kept.length ? kept : undefined,
       messages,
+      // The service still held the transcript and queue the window was last sent: they were not sent again.
+      transcript: transcriptKept ? 'current' : undefined,
       error: failed,
       // The thread's computer cannot be reached: the next read waits this long, or until that computer may be back.
       retryInMs: waitMs,
