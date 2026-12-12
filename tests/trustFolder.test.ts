@@ -95,7 +95,7 @@ describe('trusting a folder for Git', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  const folder = "C:/Users/NinjaRunner/My Projects/it's game"
+  const folder = windows ? "C:/Users/NinjaRunner/My Projects/it's game" : "/home/ninja/My Projects/it's game"
 
   it('adds the one folder, as Git named it, once', async () => {
     const action = userAction('button', 'Trust this folder')
