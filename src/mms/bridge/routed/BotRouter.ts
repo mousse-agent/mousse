@@ -292,6 +292,14 @@ export interface BotRouterOptions {
 /** The calls the bot's computer takes only from a person at a Mousse window (`BOT_PERSON_KEY`). */
 const PERSON_METHODS: ReadonlySet<string> = new Set(['bots.chainHold.answer', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke'])
 
+/** Why a bot's browser could not open on its computer (`browser_<reason>` from `RemoteBots`), in this window's words. */
+const BOT_BROWSER_REFUSALS = {
+  browser_no_window: ['setup_required', (computer: string) => `Open Mousse on ${computer} to use this bot's browser, then try again.`],
+  browser_tab_not_ready: ['setup_required', (computer: string) => `Mousse on ${computer} did not get this bot's browser tab ready in time. Keep its window open and try again.`],
+  browser_tab_in_use: ['human_controlled', (computer: string) => `Another run of this bot is using its browser on ${computer} now. Try again in a moment.`],
+  browser_tab_held: ['human_controlled', (computer: string) => `Someone has control of this bot's browser on ${computer}. Give it back from the view that holds it, then try again.`]
+} as const satisfies Record<string, readonly [string, (computer: string) => string]>
+
 export class BotRouter implements BotRouterPort {
   readonly attached: AttachedBots
   /** Files sent to bots, one at a time per computer: their own lane, apart from bot calls and thread reads. */
@@ -698,10 +706,10 @@ export class BotRouter implements BotRouterPort {
       // A browser hold that ended there: the window's own words for it, as for a bot of this computer.
       if (reason === 'hold_ended') throw new DomainRpcError('hold_ended', "You don't hold this browser now.")
       // A bot's browser that could not open there: why, in plain words, instead of a bare conflict.
-      if (method.startsWith('bots.browser.') && reason === 'browser_needs_app')
-        throw new DomainRpcError('setup_required', `Open Mousse on ${computer.name} to use this bot's browser, then try again.`)
-      if (method.startsWith('bots.browser.') && reason === 'browser_in_use')
-        throw new DomainRpcError('human_controlled', `This bot's browser is in use on ${computer.name} now. Try again in a moment.`)
+      if (method.startsWith('bots.browser.') && typeof reason === 'string' && Object.hasOwn(BOT_BROWSER_REFUSALS, reason)) {
+        const [code, words] = BOT_BROWSER_REFUSALS[reason as keyof typeof BOT_BROWSER_REFUSALS]
+        throw new DomainRpcError(code, words(computer.name))
+      }
       // Held bot messages already answered there: the same refusal as for a bot of this computer.
       if (reason === 'hold_settled') throw new DomainRpcError('hold_settled', 'These were already answered. The chat shows what waits now.')
       // Refused with no reason: a computer from before answers from other devices (it does not list the method) needs
