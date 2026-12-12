@@ -53,8 +53,76 @@ export type PaletteMode = 'all' | 'messages'
 // pages the person loaded. Sixteen whole transcripts pinned large tool payloads and markdown strings in the
 // renderer heap; eight newest pages keep the threads someone moves between ready without that.
 const MESSAGE_CACHE_MAX = 8
+/**
+ * The cache's rough size limit, by `estimateMessagesBytes`. Eight threads full of tool output can each hold megabytes;
+ * past this the oldest threads not on screen leave first.
+ */
+export const MESSAGE_CACHE_MAX_BYTES = 24 * 1024 * 1024
 const messageCache = new Map<string, ChatMessage[]>()
 const messageCacheOrder: string[] = []
+/** The thread on screen: its transcript is held by the store anyway, so the cache never evicts it. */
+let messageCacheOpenThreadId: string | null = null
+/** Size estimates by message object: messages are replaced, never changed, so each is measured once. */
+const messageBytes = new WeakMap<ChatMessage, number>()
+/** Size estimates by transcript array, for the same reason. */
+const transcriptBytes = new WeakMap<ChatMessage[], number>()
+
+/** A rough count of the bytes `value` holds: two per string character, eight per other leaf. Bounded in depth. */
+function estimateValueBytes(value: unknown, depth: number): number {
+  if (typeof value === 'string') return value.length * 2
+  if (value === null || typeof value !== 'object') return 8
+  if (depth > 6) return 64
+  let bytes = 16
+  if (Array.isArray(value)) {
+    for (const item of value) bytes += estimateValueBytes(item, depth + 1)
+    return bytes
+  }
+  for (const key of Object.keys(value)) {
+    bytes += key.length * 2 + estimateValueBytes((value as Record<string, unknown>)[key], depth + 1)
+  }
+  return bytes
+}
+
+function estimateMessageBytes(message: ChatMessage): number {
+  const known = messageBytes.get(message)
+  if (known !== undefined) return known
+  const bytes = estimateValueBytes(message, 0)
+  messageBytes.set(message, bytes)
+  return bytes
+}
+
+/** A rough count of the bytes a transcript holds (`estimateValueBytes`). */
+export function estimateMessagesBytes(messages: ChatMessage[]): number {
+  const known = transcriptBytes.get(messages)
+  if (known !== undefined) return known
+  let bytes = 0
+  for (const message of messages) bytes += estimateMessageBytes(message)
+  transcriptBytes.set(messages, bytes)
+  return bytes
+}
+
+function messageCacheBytes(): number {
+  let bytes = 0
+  for (const messages of messageCache.values()) bytes += estimateMessagesBytes(messages)
+  return bytes
+}
+
+/** Drops the oldest transcripts, never the one on screen, until the cache is within its count and size limits. */
+function trimMessageCache(): void {
+  let bytes = messageCacheBytes()
+  let index = 0
+  while (index < messageCacheOrder.length && (messageCacheOrder.length > MESSAGE_CACHE_MAX || bytes > MESSAGE_CACHE_MAX_BYTES)) {
+    const evict = messageCacheOrder[index]
+    if (evict === messageCacheOpenThreadId) {
+      index += 1
+      continue
+    }
+    messageCacheOrder.splice(index, 1)
+    const evicted = messageCache.get(evict)
+    if (evicted) bytes -= estimateMessagesBytes(evicted)
+    messageCache.delete(evict)
+  }
+}
 
 /**
  * Keeps a thread's transcript for its next visit. An empty one is not kept: a thread opened from it would show at once
@@ -72,10 +140,12 @@ function rememberMessages(threadId: string, messages: ChatMessage[]): void {
   }
   messageCache.set(threadId, messages)
   messageCacheOrder.push(threadId)
-  while (messageCacheOrder.length > MESSAGE_CACHE_MAX) {
-    const evict = messageCacheOrder.shift()
-    if (evict) messageCache.delete(evict)
-  }
+  trimMessageCache()
+}
+
+/** The transcript the cache keeps for `threadId`, as it keeps it. For tests. */
+export function peekCachedMessages(threadId: string): ChatMessage[] | undefined {
+  return messageCache.get(threadId)
 }
 
 function takeCachedMessages(threadId: string): ChatMessage[] | undefined {
@@ -139,6 +209,7 @@ function switchPatch(s: Pick<AppState, 'activeThreadId' | 'messages' | 'threads'
   if (leftWarm) warmTranscript = null
   if (s.activeThreadId && !leftWarm && (left.length > 0 || carried.size > 0)) rememberMessages(s.activeThreadId, left)
   const cached = id === null ? undefined : takeCachedMessages(id)
+  messageCacheOpenThreadId = id
   const early = openingEarly?.threadId === id ? openingEarly.messages : []
   openingEarly = null
   // Nothing cached: a thread that never started is known to be empty; any other one waits for its view.
@@ -1600,7 +1671,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     })
     return show
   },
-  setActiveThreadId: (activeThreadId) => set({ activeThreadId }),
+  setActiveThreadId: (activeThreadId) => {
+    messageCacheOpenThreadId = activeThreadId
+    set({ activeThreadId })
+  },
   switchToThread: (id, options) =>
     set((s) => {
       const workspace = options?.keepWorkspace ? {} : { sidebarMode: 'projects' as const }
@@ -1622,8 +1696,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       const warm = warmTranscript?.threadId === view.threadId ? warmTranscript.messages : null
       if (warm) warmTranscript = null
       const reconciled = reconcileMessageSnapshot(warm ? s.messages.filter((message) => !warm.has(message)) : s.messages, view.messages)
-      rememberMessages(view.threadId, reconciled)
       const messagesUnchanged = sameMessageSnapshot(s.messages, reconciled)
+      // The cache keeps the array the store shows, so an unchanged view never holds a second copy of the transcript.
+      const messages = messagesUnchanged ? s.messages : reconciled
+      rememberMessages(view.threadId, messages)
       const agents = view.agents && !samePlainData(view.agents, s.agents) ? view.agents : s.agents
       const tasks = view.tasks && !samePlainData(view.tasks, s.tasks) ? view.tasks : s.tasks
       // A view with older messages left out says so; one without them has the whole transcript.
@@ -1645,7 +1721,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       return {
         ...opened,
         ...(settled ? { openingCueThreadId: null, transcriptFailed: null } : {}),
-        messages: messagesUnchanged ? s.messages : reconciled,
+        messages,
         agents,
         tasks,
         earlierByThread,
@@ -1823,6 +1899,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     profileActivated = true
     messageCache.clear()
     messageCacheOrder.splice(0)
+    messageCacheOpenThreadId = null
     openingEarly = null
     if (keepsWarmView) {
       return {
