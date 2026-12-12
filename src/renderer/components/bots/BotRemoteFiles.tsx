@@ -73,36 +73,55 @@ function forgetBotsThatLeave(): void {
 /** The bot's computer refused the bot's files folder itself (not a folder in it): this computer no longer reaches it. */
 const REVOKED = new Set(['stream_unknown', 'bot_not_found', 'forbidden', 'not_found'])
 
+/** The latest read of each folder, by bot and place: only the latest writes what is kept of it, or says it is away. */
+const readSeq = new Map<string, number>()
+
 /**
  * Lists a folder of `botId`'s files folder through `read`. While the bot's computer is away, a folder read before shows
- * as it was (`away` is told so), so a link that drops and comes back does not empty the tree; any other refusal is the
- * folder's error, and what was read of it is let go. A refusal of the files folder itself (this computer taken off the
- * bot there, or the bot gone) lets go of every folder read of the bot, and `revoked` is told so its tree starts again.
+ * as it was (`stale` is told so for that folder), so a link that drops and comes back does not empty the tree; any other
+ * refusal is the folder's error, and what was read of it is let go. A refusal of the files folder itself (this computer
+ * taken off the bot there, or the bot gone) lets go of every folder read of the bot, and `revoked` is told so its tree
+ * starts again. Only the latest read of a folder keeps what it read or tells anything: an older one answering later never
+ * puts back what a newer one let go.
  */
-export function remoteFolderLister(botId: string, read: ReadBotFolder, away: (stale: boolean) => void, cut: (path: string, more: boolean) => void, revoked: () => void = () => {}) {
+export function remoteFolderLister(botId: string, read: ReadBotFolder, stale: (path: string, away: boolean) => void, cut: (path: string, more: boolean) => void, revoked: () => void = () => {}) {
   return async (path: string): Promise<FileEntry[]> => {
     const key = keyOf(botId, path)
+    const seq = (readSeq.get(key) ?? 0) + 1
+    readSeq.set(key, seq)
+    const latest = () => readSeq.get(key) === seq
     try {
       const listing = await read(botId, path)
       const entries = remoteFolderEntries(path, listing)
-      lastRead.set(key, entries)
-      away(false)
-      cut(path, listing.more === true)
+      if (latest()) {
+        lastRead.set(key, entries)
+        stale(path, false)
+        cut(path, listing.more === true)
+      }
       return entries
     } catch (error) {
       const before = lastRead.get(key)
       if (before && AWAY.has(codeOf(error))) {
-        away(true)
+        if (latest()) stale(path, true)
         return before
       }
-      lastRead.delete(key)
-      if (path === '' && REVOKED.has(codeOf(error))) {
-        away(false)
-        if (forgetBot(botId)) revoked()
+      if (latest()) {
+        lastRead.delete(key)
+        stale(path, false)
+        if (path === '' && REVOKED.has(codeOf(error)) && forgetBot(botId)) revoked()
       }
       throw error
     }
   }
+}
+
+/** `paths` with `path` in it (`on`) or not; the same set when nothing changes. */
+function withPath(paths: ReadonlySet<string>, path: string, on: boolean): ReadonlySet<string> {
+  if (paths.has(path) === on) return paths
+  const next = new Set(paths)
+  if (on) next.add(path)
+  else next.delete(path)
+  return next
 }
 
 /** Reads through the window's own computer, which asks the bot's (`bots.remote.files`). */
@@ -118,7 +137,7 @@ export function BotRemoteFiles({ bot, file, opened, onFile, read = readThroughCl
 }) {
   const host = useBotFiles()
   const [refresh, setRefresh] = useState(0)
-  const [stale, setStale] = useState(false)
+  const [staleFolders, setStaleFolders] = useState<ReadonlySet<string>>(() => new Set())
   const [cutFolders, setCutFolders] = useState<ReadonlySet<string>>(() => new Set())
   // Moves when the bot's folders were forgotten (`revoked`): the tree starts again with nothing read.
   const [generation, setGeneration] = useState(0)
@@ -129,17 +148,16 @@ export function BotRemoteFiles({ bot, file, opened, onFile, read = readThroughCl
     if (!tree) trees.set(bot.id, (tree = new FileTreeMemory()))
     return tree
   }, [bot.id, generation])
-  const cut = useCallback((path: string, more: boolean) => setCutFolders((before) => {
-    if (before.has(path) === more) return before
-    const next = new Set(before)
-    if (more) next.add(path)
-    else next.delete(path)
-    return next
-  }), [])
-  const revoked = useCallback(() => setGeneration((count) => count + 1), [])
-  const list = useMemo(() => remoteFolderLister(bot.id, read, setStale, cut, revoked), [bot.id, read, cut, revoked])
+  const cut = useCallback((path: string, more: boolean) => setCutFolders((before) => withPath(before, path, more)), [])
+  const stale = useCallback((path: string, away: boolean) => setStaleFolders((before) => withPath(before, path, away)), [])
+  const revoked = useCallback(() => {
+    setStaleFolders(new Set())
+    setCutFolders(new Set())
+    setGeneration((count) => count + 1)
+  }, [])
+  const list = useMemo(() => remoteFolderLister(bot.id, read, stale, cut, revoked), [bot.id, read, stale, cut, revoked])
   const openFile = useCallback((ref: string) => {
-    // Read again each time it is opened: the bot may have changed it since.
+    // Asked for each time it is opened: that computer checks the copy here against the file, which may have changed.
     void remoteFileToOpen(bot.id, ref, readRemoteFile, undefined, (path) => window.mousse.localFiles.open(path))
       .then((copy) => onFile(copy), (error: unknown) => host?.failed?.(reason(error)))
   }, [bot.id, host, onFile])
@@ -153,7 +171,7 @@ export function BotRemoteFiles({ bot, file, opened, onFile, read = readThroughCl
         <RefreshCw size={15} aria-hidden />
       </button>
     </div>
-    {stale && <p className="bot-side-files-note" role="status">{computer ?? 'Its computer'} is away. These are the files as they were.</p>}
+    {staleFolders.size > 0 && <p className="bot-side-files-note" role="status">{computer ?? 'Its computer'} is away. These are the files as they were.</p>}
     <FileTree filesRoot={`bot:${bot.id}`} threadId={null} selectedPath={null} refreshKey={refresh} memory={memory} listFolder={list} onSelectFile={openFile} />
     {cutFolders.size > 0 && <p className="bot-side-files-note">Some folders have more files than show here.</p>}
   </div>

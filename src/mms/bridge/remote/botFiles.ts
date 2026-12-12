@@ -349,8 +349,10 @@ const folderGone = (): never => {
  * One folder of a bot's files folder (`folder`) for another device: `ref` is its place there ('' for the folder itself).
  * Held as `openBotFile` holds a file: the place is plain (`isBotFolderRef`), and the folder it reaches after links are
  * followed must be the files folder or inside it. Each entry is named only when it is a plain file or folder inside too
- * (a link counts as what it leads to, and only when that is inside), with a name `isBotFileRef` takes, so every file
- * named here is one `bots.chat.file` can read. Folders first, then by name; at most `BOT_FOLDER_MAX_ENTRIES` and
+ * (a link counts as what it leads to, and only when that is inside), with a full place `isBotFileRef` takes; a file with
+ * other names (a hard link, which may be a file outside) is left out, as the reader refuses it. An SVG or a file over
+ * the read limit is named, and opening it says why it can't be shown. Folders first, then by name; at most
+ * `BOT_FOLDER_MAX_ENTRIES` and
  * `BOT_FOLDER_MAX_NAME_BYTES` of names, else `more`. A bot that has no files folder yet has an empty one.
  */
 export async function listBotFolder(folder: string, ref: string): Promise<BotFolderListing> {
@@ -379,7 +381,8 @@ export async function listBotFolder(folder: string, ref: string): Promise<BotFol
   }
   const entries: BotFolderEntry[] = []
   for (const item of names) {
-    if (!isBotFileRef(item.name) || item.name.includes('/')) continue
+    // Its full place must still be one a device can name (`MAX_BOT_FILE_PATH`), or it could not be opened.
+    if (!isBotFileRef(item.name) || item.name.includes('/') || !isBotFileRef(ref ? `${ref}/${item.name}` : item.name)) continue
     const path = join(dir, item.name)
     let kind: BotFolderEntry['kind'] | undefined
     let size: number | undefined
@@ -391,6 +394,9 @@ export async function listBotFolder(folder: string, ref: string): Promise<BotFol
       const info = await stat(path)
       if (info.isDirectory()) kind = 'directory'
       else if (info.isFile()) {
+        // A file with other names may be the same file as one outside the folder: the reader refuses it, and nothing of
+        // it (not even its size) is told.
+        if (info.nlink > 1) continue
         kind = 'file'
         size = info.size
       }

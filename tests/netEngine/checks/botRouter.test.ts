@@ -22,7 +22,7 @@ import { mkdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFile
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { newId, type NodeId } from '../../../src/shared/net'
+import { NetError, newId, type NodeId } from '../../../src/shared/net'
 import { parseQualifiedId, qualifyId } from '../../../src/shared/threadRef'
 import { botFileRef } from '../../../src/shared/bots/personal/remoteFiles'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../src/shared/bots/personal/methods'
@@ -942,6 +942,15 @@ describe('a window’s calls about a bot of another computer', () => {
       expect(sent(before)).toEqual([])
     } finally {
       older.mockRestore()
+    }
+
+    // Asking what that computer takes fails on the way: said as the call itself would be (away), so a window keeps what
+    // it read, never as an error of this computer's own.
+    const unreached = vi.spyOn(client, 'botVersions').mockRejectedValue(new NetError('peer_offline'))
+    try {
+      expect(await refused(viewer.dispatch('bots.remote.files', { botId: q, path: '' }))).toMatchObject({ code: 'computer_offline' })
+    } finally {
+      unreached.mockRestore()
     }
   }, 60_000)
 })

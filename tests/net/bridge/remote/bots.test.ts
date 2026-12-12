@@ -1254,6 +1254,17 @@ describe('files and About from another device', () => {
     ] })
     expect(await list('images')).toEqual({ entries: [{ name: '2026', kind: 'directory' }, { name: 'cat.png', kind: 'file', size: 100 }] })
     expect(await list('images/2026')).toEqual({ entries: [{ name: 'dog.png', kind: 'file', size: 50 }] })
+    // A file with another name (a hard link, which may be a file outside) is not named, not even its size.
+    const secret = join(dir, 'secret.txt')
+    writeFileSync(secret, 'outside')
+    linkSync(secret, join(folder, 'images', 'hard.txt'))
+    expect((await list('images')).entries.map((entry) => entry.name)).toEqual(['2026', 'cat.png'])
+    // A place a device could not name (over `MAX_BOT_FILE_PATH` in full) is not offered.
+    const deep = ['a', 'b', 'c', 'd'].map((letter) => letter.repeat(250))
+    mkdirSync(join(folder, ...deep), { recursive: true })
+    writeFileSync(join(folder, ...deep, 'short.md'), '')
+    writeFileSync(join(folder, ...deep, `${'x'.repeat(30)}.md`), '')
+    expect((await list(deep.join('/'))).entries.map((entry) => entry.name)).toEqual(['short.md'])
     // Each file named reads through `bots.chat.file`, by the same place.
     expect((await readFile('images/2026/dog.png')).data.length).toBe(50)
     const code = async (path: string, id = botId): Promise<string> => (await refused(() => call(methods, 'bots.files.list', { botId: id, path }))).code

@@ -44,7 +44,7 @@ import type { BotRouterPort } from '../../protocol/botRouterPort'
 import type { RemoteBotMessage } from '../remote/RemoteBots'
 import { AttachedBots, type AttachedBotEvent } from './attachedBots'
 import { qualifyBotResult, type BotIdsHere } from './botIds'
-import { computerOffline, computerOutdated, notAvailableRemotely, onlyThisComputer, routesForPerson, type ComputerRef } from './computerErrors'
+import { computerOffline, computerOutdated, notAvailableRemotely, onlyThisComputer, routesForPerson, translateNetError, type ComputerRef } from './computerErrors'
 import type { RemoteBotRegistry, RemoteBotRow } from './RemoteBotRegistry'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { RoutedClient } from './RoutedClient'
@@ -1306,7 +1306,14 @@ export class BotRouter implements BotRouterPort {
     if (!this.options.enabled()) throw computerOffline(this.computer(node))
     if (!this.options.registry.row(node, ref.id)) throw new DomainRpcError('bot_not_found', 'This bot is gone.', { botId })
     const computer = this.computer(node)
-    if ((await this.options.client.botVersions(node))?.[BOT_FOLDER_METHOD] === undefined)
+    let versions: Record<string, number> | undefined
+    try {
+      versions = await this.options.client.botVersions(node)
+    } catch (error) {
+      // Not reached on the way (offline, slow, cut off): said as the call itself would be, so a window keeps what it read.
+      throw translateNetError(error, computer, BOT_FOLDER_METHOD) ?? error
+    }
+    if (versions?.[BOT_FOLDER_METHOD] === undefined)
       throw new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to browse this bot’s files here.`, { node: computer.node, name: computer.name, method: BOT_FOLDER_METHOD })
     const signal = ctx.connection.lifetime
     const raw = await this.options.client.callBot(node, BOT_FOLDER_METHOD, { botId: ref.id, ...(path ? { path } : {}) }, { write: false, ...(signal ? { signal } : {}) })

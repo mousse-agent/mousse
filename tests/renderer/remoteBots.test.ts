@@ -35,7 +35,7 @@ const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { clearBotLiveReplies } = await import('../../src/renderer/stores/botLiveReplies')
 const { privateBotDraft } = await import('../../src/renderer/components/bots/privateBotDrafts')
-const { forgetRemoteFolders } = await import('../../src/renderer/components/bots/BotRemoteFiles')
+const { forgetRemoteFolders, remoteFolderLister } = await import('../../src/renderer/components/bots/BotRemoteFiles')
 
 let root: Root
 let host: HTMLElement
@@ -1079,6 +1079,50 @@ describe('what it keeps on its own computer, done from here', () => {
       expect(host.querySelector('aside.bot-side .bot-side-files')).not.toBeNull()
       expect(names()).toEqual([])
       expect(host.querySelector('aside.bot-side .file-tree-error')).not.toBeNull()
+    })
+
+    it('keeps only the latest read of a folder: an older read answering after a newer refusal puts nothing back', async () => {
+      const answers: Array<{ resolve(listing: { entries: Array<{ name: string; kind: 'file' }> }): void; reject(error: unknown): void }> = []
+      const read = vi.fn(() => new Promise<{ entries: Array<{ name: string; kind: 'file' }> }>((resolve, reject) => { answers.push({ resolve, reject }) }))
+      const stale = vi.fn()
+      const list = remoteFolderLister('n_laptop:b_race', read, stale, () => {})
+      // Read once, so the folder has something kept.
+      const first = list('reports')
+      answers[0]!.resolve({ entries: [{ name: 'old.md', kind: 'file' }] })
+      expect((await first).map((entry) => entry.name)).toEqual(['old.md'])
+      // Two reads overlap: the newer is refused (the folder is gone), then the older answers with what it saw before.
+      const older = list('reports')
+      const newer = list('reports')
+      answers[2]!.reject(Object.assign(new Error('gone'), { code: 'stream_unknown' }))
+      await expect(newer).rejects.toThrow('gone')
+      answers[1]!.resolve({ entries: [{ name: 'older.md', kind: 'file' }] })
+      await older
+      // Away now: nothing kept to show, so it says why instead of showing what the older read saw.
+      const away = list('reports')
+      answers[3]!.reject(Object.assign(new Error('Laptop is offline.'), { code: 'computer_offline' }))
+      await expect(away).rejects.toThrow('Laptop is offline.')
+      expect(stale).not.toHaveBeenCalledWith('reports', true)
+    })
+
+    it('says it is away while any folder it shows is from before, though another was read again', async () => {
+      await open(remote())
+      await click(button('Show side panel'))
+      await pick('Files')
+      await settle()
+      await click(treeRow('reports'))
+      await settle()
+      fake.remoteFolders['n_laptop:b_inbox\nreports'] = Object.assign(new Error('Laptop did not answer in time.'), { code: 'deadline_exceeded' })
+      // The files folder answers after the folder inside it gave up.
+      const reads = fake.client.remoteFolder
+      const answer = reads.getMockImplementation()!
+      reads.mockImplementation((botId: string, path: string) => (path === '' ? new Promise((resolve) => setTimeout(resolve, 20)).then(() => answer(botId, path)) : answer(botId, path)))
+      await click(button('Refresh files'))
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)) })
+      await settle()
+      reads.mockImplementation(answer)
+      // The files folder answered; the open folder inside it did not, and shows as it was.
+      expect(names()).toEqual(['reports', 'week.md', 'brief.pdf'])
+      expect(host.querySelector('aside.bot-side .bot-side-files-note')?.textContent).toBe('Laptop is away. These are the files as they were.')
     })
 
     it('keeps the folders it read while that computer is away, says so, and reads them again when it is back', async () => {
