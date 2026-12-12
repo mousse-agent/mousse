@@ -1251,9 +1251,15 @@ export function registerGuiIpc(
     notification.show()
   }
 
+  const sentActivityBySender = new Map<number, ThreadActivitySnapshot>()
+
   const setThreadActivity = (threadId: string, state: ThreadActivityState): void => {
     activityTrackerFor().setState(threadId, state)
-    broadcast('threads:activity', activityTrackerFor().getSnapshot())
+    const snap = activityTrackerFor().getSnapshot()
+    // Optimistic activity updates bypass per-sender delta routing; drop the cached snapshots so the next
+    // authoritative `activity.snapshot` from the service always reaches every window and reconciles stale entries.
+    sentActivityBySender.clear()
+    broadcast('threads:activity', snap)
     // A send marks its thread Working before the service says so: the window's quiet-turn watch starts from here.
     const senderId = guiMms.getCurrentSenderId()
     if (senderId !== null) noteShown(senderId)
@@ -1329,7 +1335,6 @@ export function registerGuiIpc(
     for (const key of keysA) if (a[key] !== b[key]) return false
     return true
   }
-  const sentActivityBySender = new Map<number, ThreadActivitySnapshot>()
 
   /** Update live state for a window session before bridging it. Returns true when already sent. */
   const routeWindowState = (
@@ -1741,7 +1746,9 @@ export function registerGuiIpc(
       // A question asked without waiting leaves the thread working: the person is told, and the agent carries on.
       if ((event.data as { wait?: unknown } | null)?.wait !== false) {
         tracker.setState(event.threadId, 'awaiting_input')
-        target('threads:activity', tracker.getSnapshot())
+        const snap = tracker.getSnapshot()
+        sentActivityBySender.set(senderId, { ...snap })
+        target('threads:activity', snap)
       }
       if (isMain && !replay && !supervisedWait(event.data)) notifyThread(
         event.threadId,
@@ -2173,7 +2180,11 @@ export function registerGuiIpc(
         if (answersGap) {
           try {
             await readStatuses(win, binding.profileId, true)
-            if (!win.isDestroyed()) win.webContents.send('threads:activity', tracker.getSnapshot())
+            if (!win.isDestroyed()) {
+              const snap = tracker.getSnapshot()
+              sentActivityBySender.set(senderId, { ...snap })
+              win.webContents.send('threads:activity', snap)
+            }
           } catch (error) {
             linkLog.write('check.failed', { window: senderId, reasons, read: 'activity', error: describeLinkError(error) })
           }
@@ -2196,7 +2207,11 @@ export function registerGuiIpc(
         // Every thread's status is small to read: after a gap the sidebar's marks are the service's again.
         try {
           await readStatuses(win, binding.profileId, false)
-          if (!win.isDestroyed()) win.webContents.send('threads:activity', tracker.getSnapshot())
+          if (!win.isDestroyed()) {
+            const snap = tracker.getSnapshot()
+            sentActivityBySender.set(senderId, { ...snap })
+            win.webContents.send('threads:activity', snap)
+          }
         } catch (error) {
           linkLog.write('check.failed', { window: senderId, reasons, read: 'activity', error: describeLinkError(error) })
         }

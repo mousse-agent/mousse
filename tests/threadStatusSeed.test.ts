@@ -167,4 +167,15 @@ describe('a window shows the status of every thread', () => {
     expect(received.filter((message) => message.channel === 'threads:activity')).toHaveLength(1)
     expect(lastActivitySent()).toEqual({ working: 'processing', third: 'completed' })
   })
+
+  it('does not suppress an authoritative snapshot that clears an optimistic activity state', async () => {
+    // Seed cached snapshot first.
+    windowEvent('activity.snapshot', { activity: {} })
+    received = []
+    // Simulate an optimistic mark (e.g. a send failed before the service accepted it), then another thread completes.
+    await invoke('orchestrator:sendMessage', { threadId: 't1', content: 'hi' }).catch(() => undefined)
+    windowEvent('activity', { state: 'completed', activity: { t2: 'completed' } }, 't2')
+    windowEvent('activity.snapshot', { activity: { t2: 'completed' } })
+    expect(lastActivitySent()).toEqual({ t2: 'completed' })
+  })
 })
