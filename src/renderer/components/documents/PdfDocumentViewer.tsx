@@ -5,7 +5,7 @@ import { useViewerZoom } from '../fileViewer/FileViewRegion'
 import { isMacPlatform, withShortcut } from '../fileViewer/viewerKeys'
 import { routeLink } from '../../utils/chatLinks'
 import { DelayedLoader } from '../ui/DelayedLoader'
-import { restoreSelection, selectAgain, selectionIn } from './textSelection'
+import { keepSelectionAround, restoreSelection, selectionIn } from './textSelection'
 import {
   DOC_PAGE_GAP,
   DOC_PAGE_PADDING_TOP,
@@ -309,9 +309,7 @@ function PdfPageView({
     const shouldScroll = activeMatchOnPage !== null && lastScrolledSeqRef.current !== activeMatchSeq
     if (shouldScroll) lastScrolledSeqRef.current = activeMatchSeq
     // Find's marks replace the page's text nodes: a selection on them is selected again on the new ones.
-    const selected = selectionIn(textHost)
-    applyHighlights(textHost, findQuery, activeMatchOnPage, shouldScroll)
-    if (selected && !selectionIn(textHost)) selectAgain(textHost, selected)
+    keepSelectionAround(textHost, () => applyHighlights(textHost, findQuery, activeMatchOnPage, shouldScroll))
   }, [findQuery, activeMatchOnPage, activeMatchSeq, textReadyVersion])
 
   return (

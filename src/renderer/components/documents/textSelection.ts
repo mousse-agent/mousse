@@ -49,3 +49,12 @@ export function restoreSelection(host: HTMLElement, kept: { start: number; end: 
   selectAgain(host, kept)
   return true
 }
+
+/** Runs a change to a text layer's nodes (Find's marks) and selects the same text again if the change moved it. */
+export function keepSelectionAround(host: HTMLElement, change: () => void): void {
+  const before = selectionIn(host)
+  change()
+  if (!before) return
+  const after = selectionIn(host)
+  if (after?.start !== before.start || after?.end !== before.end) selectAgain(host, before)
+}

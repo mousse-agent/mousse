@@ -228,3 +228,27 @@ describe('a kept PDF selection', () => {
     document.body.replaceChildren()
   })
 })
+
+describe('a PDF selection across Find\'s marks', () => {
+  it('stays on the same text when the marks replace the text it spans', async () => {
+    const { keepSelectionAround } = await import('../../src/renderer/components/documents/textSelection')
+    const page = document.createElement('div')
+    page.innerHTML = '<span>The quick </span><span>fox jumps</span>'
+    document.body.append(page)
+    const range = document.createRange()
+    range.setStart(page.childNodes[0]!.firstChild!, 4)
+    range.setEnd(page.childNodes[1]!.firstChild!, 3)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(range)
+    expect(window.getSelection()!.toString()).toBe('quick fox')
+    // Find marks "quick": the first span's text is replaced by new nodes, as `applyHighlights` does.
+    keepSelectionAround(page, () => {
+      const span = page.childNodes[0] as HTMLElement
+      const mark = document.createElement('mark')
+      mark.textContent = 'quick'
+      span.replaceChildren(document.createTextNode('The '), mark, document.createTextNode(' '))
+    })
+    expect(window.getSelection()!.toString()).toBe('quick fox')
+    document.body.replaceChildren()
+  })
+})
