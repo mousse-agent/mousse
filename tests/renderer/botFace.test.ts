@@ -31,6 +31,7 @@ import {
 import { applyFaceMode } from '../../src/renderer/components/bots/face/faceMode'
 import { SavedFaceFrames, type FaceFrameBackend, type FaceFrameCodec, type SavedFrameImage, type SavedFrameRecord } from '../../src/renderer/components/bots/face/faceFrameStore'
 import { setAnimationSpeed } from '../../src/renderer/lib/motion'
+import { liveWebGlContexts } from '../../src/renderer/lib/webglCount'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -1458,6 +1459,49 @@ describe('software WebGL', () => {
     expect(softwareWebGl(gl('llvmpipe (LLVM 17.0.6, 256 bits)'))).toBe(true)
     expect(softwareWebGl(gl('ANGLE (Intel, Mesa Intel(R) Graphics, OpenGL 4.6)'))).toBe(false)
     expect(softwareWebGl(gl(null))).toBe(false)
+  })
+})
+
+describe('WebGL context count', () => {
+  /** The real WebGL side over a scripted context whose shader links or does not. */
+  function webGlGpu(links: boolean): FaceGpu {
+    const context = new Proxy({} as Record<string | symbol, unknown>, {
+      get: (target, key) => {
+        if (key === 'getExtension') return () => null
+        if (key === 'getProgramParameter') return () => links
+        if (key === 'isContextLost') return () => false
+        if (typeof key === 'string' && /^[A-Z_]+$/.test(key)) return 1
+        return (target[key] ??= vi.fn(() => ({})))
+      }
+    })
+    const canvas = { width: 1, height: 1, getContext: () => context, addEventListener: () => {} }
+    return createWebGlGpu({ createElement: () => canvas } as unknown as Document)!
+  }
+
+  // Rows: how the renderer ends (its shader fails, or it works) × whether it is disposed afterwards.
+  it('stops counting a context once the renderer fails, and does not count it off twice when the renderer is disposed', () => {
+    const before = liveWebGlContexts()
+    const fake = fakeEnv()
+    const renderer = new FaceRenderer({ ...fake.env, createGpu: () => webGlGpu(false) })
+    expect(liveWebGlContexts()).toBe(before + 1)
+    renderer.register(document.createElement('canvas'), spec())
+    fake.tick()
+    expect(renderer.status()).toBe('failed')
+    expect(liveWebGlContexts()).toBe(before)
+    renderer.dispose()
+    expect(liveWebGlContexts()).toBe(before)
+  })
+
+  it('keeps counting a working context until the renderer is disposed', () => {
+    const before = liveWebGlContexts()
+    const fake = fakeEnv()
+    const renderer = new FaceRenderer({ ...fake.env, createGpu: () => webGlGpu(true) })
+    renderer.register(document.createElement('canvas'), spec())
+    fake.tick()
+    expect(renderer.status()).toBe('ready')
+    expect(liveWebGlContexts()).toBe(before + 1)
+    renderer.dispose()
+    expect(liveWebGlContexts()).toBe(before)
   })
 })
 
