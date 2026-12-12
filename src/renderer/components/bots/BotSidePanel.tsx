@@ -371,9 +371,11 @@ const MIN_WIDTH = 300
 /**
  * The chat keeps at least this much beside the panel, and never less than the threads sidebar's width (lib/panelSplit);
  * the panel takes the rest, as the app's side panel does (a browser there is used at nearly the window's width). Full
- * screen is for the whole pane. Keep in sync with `.bot-side-slide` in bots.css.
+ * screen is for the whole pane. Keep in sync with `--bot-chat-room` in bots.css.
  */
 const MIN_CHAT_WIDTH = 240
+/** The gutter right of the chat pane (`.bot-chat-pane` margin, bots.css). */
+const CHAT_GUTTER = 8
 
 function usePanelWidth(profileId: string) {
   const key = profileId ? profilePreferenceKey(profileId, WIDTH_KEY) : WIDTH_KEY
@@ -383,7 +385,10 @@ function usePanelWidth(profileId: string) {
   })
   const update = useCallback((next: number, rowWidth?: number) => {
     const chatMin = conversationMinWidth(useAppStore.getState().threadsSidebarWidth, window.innerWidth, MIN_CHAT_WIDTH)
-    const max = rowWidth ? Math.max(MIN_WIDTH, rowWidth - chatMin) : Infinity
+    const max = rowWidth ? rowWidth - chatMin - CHAT_GUTTER : Infinity
+    // No room for the panel's minimum beside the chat's: the panel already shows only what is left (bots.css), so the
+    // edge stays put and the saved width is kept for a wider window.
+    if (max < MIN_WIDTH) return
     const value = Math.round(Math.min(max, Math.max(MIN_WIDTH, next)))
     setWidth(value)
     window.localStorage.setItem(key, String(value))
