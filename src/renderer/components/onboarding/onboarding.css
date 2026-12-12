@@ -164,12 +164,24 @@
 }
 
 /* Keep the characters in the welcome illustration, below the baked-in headline. */
+.onb-welcome {
+  grid-template-rows: minmax(96px, 164px) auto auto;
+  max-height: 680px;
+}
+
 .onb-welcome .onb-art {
-  aspect-ratio: 4 / 1;
+  aspect-ratio: 3.8 / 1;
+  height: 100%;
+  align-self: center;
 }
 
 .onb-welcome .onb-art img {
-  object-position: center 92%;
+  object-position: center 83%;
+}
+
+@media (max-height: 680px) {
+  .onb-welcome { height: auto; grid-template-rows: auto auto; }
+  .onb-welcome .onb-art { display: none; }
 }
 
 /* A new page fades in and settles; the navigation below stays still. Backwards fill only: once it ends
