@@ -13295,10 +13295,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const wallTurn = walls[0]!.activationId
     // The message joins the walled turn before the wall is answered, so a restart in between finds it there
     // (`wallReplyOf`) and it is never answered twice; it goes back to its own turn if the wall could not take it.
+    const journal = Boolean(this.store.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_journal'"))
     const joined = this.store.db.transaction(() => {
-      if (!this.store.moveActivation(held.id, ['queued'], 'cancelled', { endReason: 'merged' })) return false
+      if (!this.store.moveActivation(held.id, ['queued'], 'cancelled', { endReason: 'merged' })) return undefined
+      // Only these rows go back if the wall can't take the message: the walled turn keeps its own request.
+      const moved = {
+        messages: this.store.all("SELECT id FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'owner'", botId, held.id).map((row) => String(row.id)),
+        journal: journal ? this.store.all("SELECT rowid AS id FROM bot_journal WHERE bot_id = ? AND activation_id = ? AND kind = 'owner_msg'", botId, held.id).map((row) => Number(row.id)) : []
+      }
       this.store.moveOwnerRows(botId, held.id, wallTurn)
-      return true
+      return moved
     })
     if (!joined) return
     let taken = false
@@ -13306,7 +13312,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       taken = await this.continueChatWith(botId, held.trigger.input, held.trigger.owner)
     } finally {
       if (!taken) this.store.db.transaction(() => {
-        if (this.store.moveActivation(held.id, ['cancelled'], 'queued', { endReason: null })) this.store.moveOwnerRows(botId, wallTurn, held.id)
+        if (!this.store.moveActivation(held.id, ['cancelled'], 'queued', { endReason: null })) return
+        this.store.run('UPDATE bot_activations SET ended_at = NULL WHERE id = ?', held.id)
+        for (const id of joined.messages) this.store.run('UPDATE bot_messages SET activation_id = ? WHERE id = ? AND activation_id = ?', held.id, id, wallTurn)
+        for (const id of joined.journal) this.store.run('UPDATE bot_journal SET activation_id = ? WHERE rowid = ? AND activation_id = ?', held.id, id, wallTurn)
       })
     }
     this.changed({ botId, activationId: wallTurn })
@@ -14585,7 +14594,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // The owner asks for one the bot had set for itself: it is theirs now, and said even while the bot is paused.
       if (ownerSet && same.ownerSet === false) this.store.run('UPDATE bot_reminders SET owner_set = 1 WHERE id = ?', same.id)
       // Worded fuller this time: the fuller words are said, so nothing the owner asked for is left out.
-      if (reminderWords(text) > reminderWords(same.text)) this.store.run('UPDATE bot_reminders SET text = ? WHERE id = ?', text, same.id)
+      if (replyTo && reminderWords(text) > reminderWords(same.text)) {
+        this.store.run('UPDATE bot_reminders SET text = ? WHERE id = ?', text, same.id)
+        this.changed({ botId })
+      }
       return { reminderId: same.id, dueAt: same.dueAt, already: true }
     }
     const reminderId = `rem_${randomUUID()}`

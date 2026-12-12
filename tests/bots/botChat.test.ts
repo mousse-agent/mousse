@@ -167,6 +167,26 @@ describe('bots.chat.send', () => {
     expect(chatOf(f, botId).find((message) => message.text === 'Never mind, just say hi')?.activationId).toBe(activation.id)
   })
 
+  it('a held message the wall could not take on Resume goes back to its own turn, and the walled turn keeps its request', async () => {
+    await send('Start a thread for my notes', 'm1')
+    const activation = chatActivation()
+    const { payload, prepared } = await start(f, activation.id)
+    prepared.authority.check(threadCall)
+    await finish(f, payload, 'interrupted', { text: '', outcome: { interruptedBy: 'bot_wall' } })
+    f.bots.service.pause(botId)
+    await send('Never mind, just say hi', 'm2')
+    const continueChatWith = f.bots.continueChatWith.bind(f.bots)
+    f.bots.continueChatWith = async () => false
+    await f.bots.service.resume(botId)
+    f.bots.continueChatWith = continueChatWith
+    await flush()
+    const held = f.store.activationByKey('chat:m2')!
+    expect(held.status).not.toBe('cancelled')
+    const owners = chatOf(f, botId).filter((message) => message.author === 'owner')
+    expect(owners.find((message) => message.text === 'Start a thread for my notes')?.activationId).toBe(activation.id)
+    expect(owners.find((message) => message.text === 'Never mind, just say hi')?.activationId).toBe(held.id)
+  })
+
   it('a message saved just before Mousse stops is still answered: its activation is queued with it', async () => {
     const continueChatWith = f.bots.continueChatWith.bind(f.bots)
     f.bots.continueChatWith = async () => { throw new Error('Mousse stopped') }
