@@ -72,6 +72,7 @@ import type { LoopbackClientTunnel, LoopbackTarget } from './loopback'
 import type { EngineConnection, EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper, deviceRoute } from './helper/connections'
+import { DirectStatus, RTT_REQUEST_MS, transportOf } from './directStatus'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
 import {
@@ -312,6 +313,16 @@ export class NetEngineService implements EngineDirectoryPort {
    * refused `relay.list`).
    */
   private relayView?: RelayView | null
+  /** Why relayed hosts stay relayed, and round trips (helper feature `direct-status`). */
+  private readonly direct = new DirectStatus({
+    measure: async (conn) => {
+      const helper = this.helper
+      if (!helper?.has('direct-status')) return undefined
+      const reply = await helper.request('conn.rtt', { conn }, RTT_REQUEST_MS)
+      return typeof reply.ms === 'number' && Number.isFinite(reply.ms) ? reply.ms : undefined
+    },
+    changed: () => this.changed()
+  })
   /**
    * The relay lists to read again (`relays`, `peers`, `grants`), gathered over `relayReadDebounceMs` so a burst of
    * events reads each list once. `relayReading` is the read running; what arrives meanwhile waits for the next.
@@ -1955,8 +1966,17 @@ export class NetEngineService implements EngineDirectoryPort {
         const unreachable = outDown && serving ? 'out' : inDown && online ? 'in' : undefined
         // The class of the route its connection came up on (§7 `conn.up.route`), this computer's dial first; a
         // relay connection names its relay, a Direct QUIC path reads as QUIC.
-        const connectedOn = started.sessions.route(node)
+        const inUse = started.sessions.inUse(node)
+        const connectedOn = inUse?.route
         const route = deviceRoute(connectedOn)
+        // How that connection carries its bytes, who dialled it, its round trip, and while it is relayed and this
+        // computer's own, why it has not moved to a direct path (helper feature `direct-status`).
+        const transport = transportOf(connectedOn)
+        const dialledThere = !!inUse && (inUse.direction === 'inbound' || !!inUse.reversed)
+        const conn = inUse ? Number(inUse.id) : Number.NaN
+        const rttMs =
+          Number.isSafeInteger(conn) && this.helper?.has('direct-status') ? this.direct.rtt(conn) : undefined
+        const directMisses = route === 'relay' && !dialledThere ? this.direct.missesOf(row.endpoint) : []
         const via = connectedOn?.kind === 'relay' && connectedOn.destination ? relayText(connectedOn.destination) : undefined
         const relay = this.relayView
           ? deviceRelay(this.relayView, row.endpoint, now, this.dismissed(), engineLimits().relayOffersShown)
@@ -2007,6 +2027,10 @@ export class NetEngineService implements EngineDirectoryPort {
             : {}),
           ...(route ? { route } : {}),
           ...(via ? { via } : {}),
+          ...(transport ? { transport } : {}),
+          ...(transport && dialledThere ? { dialledThere } : {}),
+          ...(rttMs !== undefined ? { rttMs } : {}),
+          ...(directMisses.length ? { directMisses } : {}),
           ...(row.offered?.length ? { offered: row.offered } : {}),
           ...(row.source ? { source: row.source } : {}),
           ...(started.pairing.linkUnfinished(node)
@@ -2843,11 +2867,19 @@ export class NetEngineService implements EngineDirectoryPort {
     helper.onEvent((event) => {
       if (this.helper === helper && refusalMayChange(event)) this.rereadRefusals()
     })
+    helper.onEvent((event) => {
+      if (this.helper !== helper) return
+      this.direct.heard(event)
+      if (event.ev === 'conn.down' && typeof event.conn === 'number') this.direct.closed(event.conn)
+      // A relayed host's new reason shows on its row.
+      if (event.ev === 'path.direct') this.changed()
+    })
     helper.onPaused(() => this.changed())
     helper.channel.onClose(() => {
       if (this.helper !== helper) return
       this.helper = undefined
       this.relayView = undefined
+      this.direct.clear()
       this.dropRefusals()
       started.pairing.helperGone()
       void this.cloudflare.useOrigin(undefined)

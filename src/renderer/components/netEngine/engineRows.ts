@@ -1,4 +1,4 @@
-import type { NetEngineDevice } from '../../../shared/netEngine/local'
+import type { NetEngineDevice, NetEngineDirectMiss, NetEngineTransport } from '../../../shared/netEngine/local'
 import type { RouteClass } from '../../../shared/netEngine/routes'
 import { parseRoute, relayText, routeClass, routeText } from '../../../shared/netEngine/routes'
 import { WAY_LABEL } from './ways'
@@ -340,6 +340,66 @@ export function engineWhere(device: NetEngineDevice): string {
   return device.route ? HOW[device.route] : HOW.lan
 }
 
+/** How a connection carries its bytes, in plain words. A relay is reached over a WebSocket on TCP. */
+export const TRANSPORT_WORDS: Readonly<Record<NetEngineTransport, string>> = Object.freeze({
+  tcp: 'TCP',
+  ws: 'WebSocket',
+  ssh: 'SSH tunnel',
+  relay: 'TCP/WebSocket via relay',
+  quic: 'QUIC'
+})
+
+/** A round trip as a row shows it. */
+export const msText = (ms: number): string => (ms < 1 ? 'under 1 ms' : `${Math.round(ms)} ms`)
+
+/** The connection in use as a short label: how it carries its bytes and its round trip ("QUIC · 4 ms"). */
+export function engineLink(device: NetEngineDevice): string | undefined {
+  if (!device.transport || !device.online) return undefined
+  const words = TRANSPORT_WORDS[device.transport]
+  return device.rttMs === undefined ? words : `${words} · ${msText(device.rttMs)}`
+}
+
+/** How a device is connected with the transport in use: "through relay 203.0.113.9:8443 · TCP/WebSocket via relay". */
+export function engineWhereWithLink(device: NetEngineDevice): string {
+  const link = engineLink(device)
+  return link ? `${engineWhere(device)} · ${link}` : engineWhere(device)
+}
+
+const MISS_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  timeout: 'no answer in time',
+  unreachable: "the address didn't answer",
+  connection_dropped: 'the connection dropped',
+  unresponsive: 'it stopped answering',
+  pin_mismatch: 'another device answered there',
+  peer_certificate: 'its identity was refused',
+  tls: 'the secure connection failed',
+  forbidden_address: "the address isn't allowed",
+  no_answer: 'no UDP reply (UDP may be blocked)',
+  no_path: 'no address to try',
+  refused: 'it said no',
+  busy: 'it was busy'
+})
+
+/** Why a relayed connection did not move to a direct path, in plain words. */
+export function directMissWords(miss: NetEngineDirectMiss, name: string): string {
+  switch (miss.why) {
+    case 'slower':
+      return miss.directMs !== undefined && miss.relayMs !== undefined
+        ? `Reachable, but slower than the relay (${msText(miss.directMs)} vs ${msText(miss.relayMs)})`
+        : 'Reachable, but slower than the relay'
+    case 'off':
+      return 'Direct QUIC is off on this computer'
+    case 'host_off':
+      return `Direct QUIC is off on ${name}`
+    case 'unsupported':
+      return `${name} needs a newer Mousse for direct QUIC`
+    default: {
+      const words = MISS_WORDS[miss.why]
+      return words ? `Couldn't reach directly: ${words}` : "Couldn't reach directly"
+    }
+  }
+}
+
 /**
  * The way a device's live connection runs, by the name the way picker gives it, for "Connects over <way>, already
  * in use." (as "Connects over Same Wi-Fi" reads when using a computer).
@@ -450,8 +510,12 @@ export interface DeviceRoute {
   /** The whole address, for the tooltip when it was shortened. */
   full?: string
   state: 'in use' | 'available' | 'failed'
+  /** Why it failed, or a note on it, in plain words: shown on the row. */
+  why?: string
   /** Why it failed, for the tooltip. */
   reason?: string
+  /** On the route in use: how it carries its bytes and its round trip ("QUIC · 4 ms"). */
+  link?: string
   /** How to remove it, where the owner added it. */
   remove?: { method: 'netEngine.address.remove' | 'netEngine.relay.disallow'; params: Record<string, string> }
 }
@@ -470,12 +534,12 @@ const shown = (text: string): { address: string; full?: string } =>
 export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
   const routes: DeviceRoute[] = []
   // This computer looks for it on the same network whenever it dials it, one way or both, added over SSH or not.
-  // A same-network address it has already is that route: one row, not a second "Found automatically".
+  // A same-network address it has already is that route: one row, not a second "Looked for automatically".
   const lanListed = [...(device.addresses ?? []), ...(device.approvedAddresses ?? [])].some(
     (address) => classOf(address) === 'lan'
   )
   if (device.direction !== 'in' && !lanListed)
-    routes.push({ key: 'local', cls: 'lan', address: 'Found automatically', state: 'available' })
+    routes.push({ key: 'local', cls: 'lan', address: 'Looked for automatically', state: 'available' })
   for (const address of device.addresses ?? []) {
     routes.push({
       key: address,
@@ -508,15 +572,33 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
           routes.find((route) => route.cls === 'relay'))
         : (routes.find((route) => route.cls === device.route && route.key !== 'local') ??
           routes.find((route) => route.cls === device.route))
-    if (used) used.state = 'in use'
+    const link = engineLink(device)
+    const by = device.dialledThere ? `connected from ${device.name}` : undefined
+    const note = [link, by].filter(Boolean).join(' · ') || undefined
+    if (used) Object.assign(used, { state: 'in use', ...(note ? { link: note } : {}) })
     else
       routes.unshift({
         key: `in-use-${device.route}`,
         cls: device.route,
         ...(device.via ? shown(device.via) : {}),
-        state: 'in use'
+        state: 'in use',
+        ...(note ? { link: note } : {})
       })
   }
+
+  // On a relay this computer dialled: why its own routes and Direct QUIC did not take over (`path.direct`).
+  if (device.route === 'relay' && device.online && !device.dialledThere)
+    for (const miss of device.directMisses ?? []) {
+      const why = directMissWords(miss, device.name)
+      const state = miss.why === 'slower' ? 'available' : 'failed'
+      if (miss.kind === 'quic') {
+        routes.push({ key: 'quic', cls: 'quic', state, why, ...(miss.reason ? { reason: miss.reason } : {}) })
+        continue
+      }
+      for (const route of routes)
+        if (route.state === 'available' && route.cls !== 'relay' && route.cls !== 'ssh' && route.cls !== 'quic')
+          Object.assign(route, { state, why, ...(miss.reason ? { reason: miss.reason } : {}) })
+    }
 
   // Failures the row knows about.
   const view = engineRow(device)

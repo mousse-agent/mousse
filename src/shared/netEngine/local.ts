@@ -339,6 +339,20 @@ export interface NetEngineDevice {
   route?: RouteClass | 'relay' | 'quic'
   /** While connected through a relay: the relay's `host:port`. */
   via?: string
+  /**
+   * How the connection in use carries its bytes (`conn.up.route.kind`): `tcp` (TLS over TCP), `ws` (a WebSocket
+   * tunnel), `ssh`, `relay` (a WebSocket over TCP to the relay) or `quic` (Direct QUIC over UDP).
+   */
+  transport?: NetEngineTransport
+  /** The connection in use was dialled by the other computer; this computer's calls ride it too. */
+  dialledThere?: boolean
+  /** The connection's last measured round trip, in ms (helper feature `direct-status`). */
+  rttMs?: number
+  /**
+   * While on a relay this computer dialled: why its last tries to move to a direct path did not, newest first, one
+   * per kind (helper feature `direct-status`).
+   */
+  directMisses?: NetEngineDirectMiss[]
   /** Routes it offered in pairback that need the owner's Use before they are dialled (§1.3 suggestions). */
   offered?: string[]
   /** Its SSH route as the owner typed it (`user@host` or an alias), when one was set up for it over SSH. */
@@ -516,9 +530,29 @@ export const ENGINE_FEATURES = [
   // The app's service owns every LAN-facing socket and mDNS; the helper listens on loopback only (`serve --front`).
   'front',
   // An in-person link pairs with its host's short device id confirmed (`join {arrival: "link", confirmed}`).
-  'confirmed-link'
+  'confirmed-link',
+  // Why a relayed path stays relayed (`path.direct`), and a connection's round trip (`conn.rtt {conn}` → `{ms}`).
+  'direct-status'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
+
+/** How a connection carries its bytes, by the kind of its route. */
+export type NetEngineTransport = 'tcp' | 'ws' | 'ssh' | 'relay' | 'quic'
+
+/** Why a relayed connection is still relayed (`path.direct`). */
+export interface NetEngineDirectMiss {
+  /** `direct`: the host's own routes (LAN, Tailscale, internet); `quic`: a punched Direct QUIC path. */
+  kind: 'direct' | 'quic'
+  /** The helper's short code: `slower`, `timeout`, `unreachable`, `pin_mismatch`, `no_answer`, `no_path`, … */
+  why: string
+  /** The helper's words, for a tooltip. */
+  reason?: string
+  /** With `slower`: the direct path's and the relay's round trips. */
+  directMs?: number
+  relayMs?: number
+  /** When it was heard, ms since the epoch. */
+  at: number
+}
 
 /** How another device connects to this computer, as an invitation picks it (`invite.create {way}`). */
 export const NET_ENGINE_WAYS = ['lan', 'tailnet', 'public', 'tunnel', 'relay'] as const

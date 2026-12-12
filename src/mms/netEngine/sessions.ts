@@ -160,11 +160,16 @@ export class EngineSessions {
    * other computer's open connection here. Undefined from a 1.0 helper or with nothing open.
    */
   route(node: NodeId): EngineRoute | undefined {
+    return this.inUse(node)?.route
+  }
+
+  /** The connection `route` names: this computer's open client's first, else the other computer's open one here. */
+  inUse(node: NodeId): EngineConnection | undefined {
     const client = this.ready.get(node)
-    if (client?.state() === 'open' && client.connection.route) return client.connection.route
+    if (client?.state() === 'open' && client.connection.route) return client.connection
     for (const host of this.hosts)
       if (host.connection.peer === node && host.connection.isOpen() && host.connection.route)
-        return host.connection.route
+        return host.connection
     return undefined
   }
 

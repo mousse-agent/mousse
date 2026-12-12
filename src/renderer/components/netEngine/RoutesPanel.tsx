@@ -12,7 +12,8 @@ type Adding = 'tailnet' | 'ssh' | 'address'
 const STATE_WORDS = { 'in use': 'In use', available: 'Available', failed: 'Failed' } as const
 
 /**
- * A device's routes in its open row: each with its kind, address and state, the one in use first. Add route gives
+ * A device's routes in its open row: each with its kind, address and state, the one in use first with how it carries
+ * its bytes and its round trip, and a route that did not take over from a relay with why, in plain words. Add route gives
  * it a fallback (Tailscale, SSH, or a port forward or tunnel); adding one allows it, and it is tried when the
  * route in use drops. A route the owner added can be removed from its menu.
  */
@@ -63,8 +64,10 @@ export function RoutesPanel({
                 className={route.state === 'failed' ? 'settings-status-warn' : route.state === 'in use' ? 'engine-route-live' : undefined}
                 title={route.reason}
               >
-                {STATE_WORDS[route.state]}
+                {route.state === 'failed' && route.why ? route.why : STATE_WORDS[route.state]}
               </span>
+              {route.state !== 'failed' && route.why && <span title={route.reason}>{` · ${route.why}`}</span>}
+              {route.link && <span>{` · ${route.link}`}</span>}
             </span>
           }
           control={
