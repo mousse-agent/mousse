@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, randomBytes } from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import type {
   BotDelegation,
   BotId,
@@ -34,6 +34,7 @@ import {
   BoundedResults,
   copyProtocolValue,
   decodeBase64,
+  deepFreeze,
   signedDocument,
   verifyBytes,
   verifyDocument
@@ -122,6 +123,12 @@ const digest = (bytes: Uint8Array): string => createHash('sha256').update(bytes)
 const signedHash = (document: Signed): string => digest(canonicalJson(document))
 const position = (a: Roster, b: Roster): number =>
   a.recoveryEpoch - b.recoveryEpoch || a.version - b.version
+/**
+ * Identity checkpoints written through each connection. SQLite's `data_version` reports commits made by other
+ * connections only, so writes through the same connection (another service on a shared profile database) are
+ * counted here. Only this service writes `net_identity_state` on a live profile database.
+ */
+const identityWrites = new WeakMap<DatabaseSync, number>()
 
 /** Durable, profile-scoped identity state using the shared profile net.db connection. */
 export class NetIdentityService implements IdentityService {
@@ -132,8 +139,20 @@ export class NetIdentityService implements IdentityService {
   private readonly listeners = new Set<(user: UserId) => void>()
   /** Exact roster inputs whose delegation checks passed; see rosterDocument. */
   private readonly checkedRosters = new BoundedResults<true>(64, 2 * 1024 * 1024)
-  /** Last parsed state and the exact stored text it came from; see load. */
-  private loaded?: { raw: string; state: IdentityState }
+  /**
+   * Last parsed state, deeply frozen and shared by every read, with the exact stored text it came from and what
+   * proves that text is still stored; see load. `revision` changes only when the stored text does.
+   */
+  private loaded?: {
+    raw: string
+    state: IdentityState
+    revision: number
+    writes: number
+    /** `PRAGMA data_version` when read outside a transaction; unset when that read cannot be trusted later. */
+    version?: number
+  }
+  private revisions = 0
+  private statements?: { state: StatementSync; version: StatementSync }
 
   constructor(options: NetIdentityServiceOptions) {
     this.database = options.database
@@ -996,7 +1015,11 @@ export class NetIdentityService implements IdentityService {
       const recovery = decodeBase64(transfer.recovery)
       if (digest(recovery) !== body.blobHash)
         throw new NetError('storage_corrupt', 'Persisted root handoff hash mismatch.')
-      return { offer: transfer.offer, successor: transfer.successor, recovery }
+      return {
+        offer: copyProtocolValue(transfer.offer),
+        successor: copyProtocolValue(transfer.successor),
+        recovery
+      }
     }
     const recovery = await this.keys.exportRecovery(passphrase)
     let exported!: AuthorityTransferExport
@@ -1072,7 +1095,7 @@ export class NetIdentityService implements IdentityService {
       ack = this.signAsNode(this.proof('authorityTransferAck', body, exported.offer))
       next.transfer = {
         phase: 'received',
-        source: user.current!,
+        source: copyProtocolValue(user.current!),
         successor: exported.successor,
         offer: exported.offer,
         ack
@@ -1798,31 +1821,61 @@ export class NetIdentityService implements IdentityService {
     this.changed(owner)
     return result
   }
+  /**
+   * The stored identity state, deeply frozen and shared: callers only read it, and `transaction` changes a copy.
+   * The stored row is read again only when it may have changed: inside a transaction (whose own writes and
+   * rollback `data_version` does not show), after a write through this connection, or after a commit through
+   * another one. A row that reads back unchanged keeps its parse and its revision.
+   */
   private load(): IdentityState {
-    const row = this.database
-      .prepare('SELECT value FROM net_identity_state WHERE singleton=1')
-      .get() as { value: string } | undefined
-    if (!row) return empty()
-    // The row is read every time, so a write from any connection is seen at once; only the parse is reused.
-    if (this.loaded?.raw === row.value) return copyProtocolValue(this.loaded.state)
-    try {
-      const value = parseProtocolJson(Buffer.from(row.value)) as IdentityState
-      if (
-        value.v !== 1 ||
-        !value.users ||
-        !['follower', 'authority', 'retired', 'transferring'].includes(value.writer)
-      )
-        throw new Error('Invalid state.')
-      if (value.self) this.ids(value.self)
-      this.loaded = { raw: row.value, state: copyProtocolValue(value) }
-      return value
-    } catch (cause) {
-      throw new NetError('storage_corrupt', 'Identity state failed integrity checks.', { cause })
+    const loaded = this.loaded,
+      statements = (this.statements ??= {
+        state: this.database.prepare('SELECT value FROM net_identity_state WHERE singleton=1'),
+        version: this.database.prepare('PRAGMA data_version')
+      }),
+      writes = identityWrites.get(this.database) ?? 0,
+      outside = !this.database.isTransaction
+    // Read before the row, so a commit between the two reads makes the next call look again.
+    const version = outside
+      ? Number((statements.version.get() as { data_version?: number | bigint } | undefined)?.data_version)
+      : undefined
+    if (loaded && outside && loaded.version === version && loaded.writes === writes)
+      return loaded.state
+    const row = statements.state.get() as { value: string } | undefined,
+      raw = row?.value ?? ''
+    if (loaded?.raw === raw) {
+      this.loaded = { ...loaded, writes, version }
+      return loaded.state
     }
+    let state: IdentityState
+    if (!row) state = empty()
+    else
+      try {
+        state = parseProtocolJson(Buffer.from(raw)) as IdentityState
+        if (
+          state.v !== 1 ||
+          !state.users ||
+          !['follower', 'authority', 'retired', 'transferring'].includes(state.writer)
+        )
+          throw new Error('Invalid state.')
+        if (state.self) this.ids(state.self)
+      } catch (cause) {
+        throw new NetError('storage_corrupt', 'Identity state failed integrity checks.', { cause })
+      }
+    this.loaded = { raw, state: deepFreeze(state), revision: ++this.revisions, writes, version }
+    return state
+  }
+  /**
+   * Changes whenever the stored identity state does, so a caller may keep anything it derived from this service
+   * (a resolved delegation, a checked author) for as long as the revision stays the same and the clock allows.
+   */
+  revision(): number {
+    this.load()
+    return this.loaded!.revision
   }
   private transaction(change: (state: IdentityState) => void): void {
     const work = (): void => {
-      const state = this.load()
+      const state = copyProtocolValue(this.load())
       change(state)
       const serialized = JSON.stringify(state)
       if (Buffer.byteLength(serialized) > 1024 * 1024)
@@ -1836,6 +1889,7 @@ export class NetIdentityService implements IdentityService {
           'INSERT INTO net_identity_state(singleton,value) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET value=excluded.value'
         )
         .run(serialized)
+      identityWrites.set(this.database, (identityWrites.get(this.database) ?? 0) + 1)
     }
     if (this.coordinator) {
       this.coordinator.transaction(work)
