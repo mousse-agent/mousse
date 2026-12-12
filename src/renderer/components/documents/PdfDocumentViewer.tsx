@@ -177,6 +177,8 @@ function PdfPageView({
   const [pageError, setPageError] = useState<string | null>(null)
   const [textReadyVersion, setTextReadyVersion] = useState(0)
   const lastScrolledSeqRef = useRef(-1)
+  /** The reader's selection on this page, kept until a redraw selects it again (one cancelled by a newer zoom keeps it). */
+  const pendingSelectionRef = useRef<{ start: number; end: number } | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -232,7 +234,7 @@ function PdfPageView({
         const textHost = textLayerRef.current
         if (textHost) {
           // Text the reader selected on this page is selected again in the new text layer.
-          const selected = selectionIn(textHost)
+          pendingSelectionRef.current = selectionIn(textHost) ?? pendingSelectionRef.current
           textHost.replaceChildren()
           textHost.style.setProperty('--total-scale-factor', String(viewport.scale))
           const textContent = await page.getTextContent()
@@ -240,6 +242,8 @@ function PdfPageView({
           textLayer = new TextLayer({ textContentSource: textContent, container: textHost, viewport })
           await textLayer.render()
           if (cancelled) return
+          const selected = pendingSelectionRef.current
+          pendingSelectionRef.current = null
           if (selected) selectAgain(textHost, selected)
           setTextReadyVersion((version) => version + 1)
         }
@@ -294,7 +298,10 @@ function PdfPageView({
     if (!textHost || textReadyVersion === 0) return
     const shouldScroll = activeMatchOnPage !== null && lastScrolledSeqRef.current !== activeMatchSeq
     if (shouldScroll) lastScrolledSeqRef.current = activeMatchSeq
+    // Find's marks replace the page's text nodes: a selection on them is selected again on the new ones.
+    const selected = selectionIn(textHost)
     applyHighlights(textHost, findQuery, activeMatchOnPage, shouldScroll)
+    if (selected && !selectionIn(textHost)) selectAgain(textHost, selected)
   }, [findQuery, activeMatchOnPage, activeMatchSeq, textReadyVersion])
 
   return (

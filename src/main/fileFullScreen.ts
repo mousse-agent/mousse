@@ -13,7 +13,7 @@ import type { BrowserWindow, Event as ElectronEvent, Input, Rectangle, WebConten
 
 export type FileFullScreenWindow = Pick<BrowserWindow,
   'isDestroyed' | 'isFullScreen' | 'setFullScreen' | 'isFullScreenable' | 'setFullScreenable' | 'isMaximized' | 'maximize' | 'unmaximize' |
-  'getBounds' | 'setBounds' | 'isFocused' | 'focus' | 'once' | 'on' | 'removeListener'> & {
+  'getBounds' | 'getNormalBounds' | 'setBounds' | 'isFocused' | 'focus' | 'once' | 'on' | 'removeListener'> & {
   webContents: Pick<WebContents, 'id' | 'on' | 'once' | 'send' | 'isDestroyed'> & { readonly focusedFrame?: unknown; readonly mainFrame?: unknown }
 }
 
@@ -23,6 +23,8 @@ type Mode = 'os' | 'bounds' | 'kept'
 interface Session {
   mode: Mode
   bounds: Rectangle
+  /** A maximized window's own size, for when it is not maximized. */
+  normalBounds: Rectangle
   maximized: boolean
   focused: boolean
   fullScreenable: boolean
@@ -75,15 +77,17 @@ export function attachFileFullScreen(win: FileFullScreenWindow, options: FileFul
 
   const restore = (from: Session) => {
     if (win.isDestroyed()) return
-    if (from.maximized) win.maximize()
-    else win.setBounds(from.bounds)
+    if (from.maximized) {
+      win.setBounds(from.normalBounds)
+      win.maximize()
+    } else win.setBounds(from.bounds)
     if (!from.fullScreenable) win.setFullScreenable(false)
     if (from.focused && !win.isFocused()) win.focus()
   }
 
   const enter = async () => {
     if (session || win.isDestroyed()) return
-    const base = { bounds: win.getBounds(), maximized: win.isMaximized(), focused: win.isFocused(), fullScreenable: win.isFullScreenable() }
+    const base = { bounds: win.getBounds(), normalBounds: win.getNormalBounds(), maximized: win.isMaximized(), focused: win.isFocused(), fullScreenable: win.isFullScreenable() }
     if (win.isFullScreen()) {
       session = { mode: 'kept', ...base }
       return
@@ -138,10 +142,11 @@ export function attachFileFullScreen(win: FileFullScreenWindow, options: FileFul
   // Full screen ended another way while a file was full screen: the page stops showing it so, and the window's
   // bounds and full screen setting are its own again.
   win.on('leave-full-screen', () => {
-    if (changing || !session || session.mode !== 'os') return
+    if (changing || !session || session.mode === 'bounds') return
     const from = session
     session = null
-    restore(from)
+    // A window that was full screen before the file was is left as the person just made it.
+    if (from.mode === 'os') restore(from)
     tellPageToStop()
   })
 

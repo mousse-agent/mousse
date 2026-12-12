@@ -13,7 +13,8 @@ function window(options: { full?: boolean; maximized?: boolean; systemFullScreen
   const events = new EventEmitter()
   const page = new EventEmitter()
   const mainFrame = { name: 'main' }
-  const state = { full: options.full ?? false, fullScreenable: false, maximized: options.maximized ?? false, focused: true, bounds: { x: 200, y: 120, width: 1000, height: 700 } }
+  const normal = { x: 200, y: 120, width: 1000, height: 700 }
+  const state = { full: options.full ?? false, fullScreenable: false, maximized: options.maximized ?? false, focused: true, bounds: options.maximized ? { ...DISPLAY } : { ...normal }, normal: { ...normal } }
   const sent: string[] = []
   const contents = Object.assign(page, {
     id: options.id ?? 1,
@@ -35,10 +36,11 @@ function window(options: { full?: boolean; maximized?: boolean; systemFullScreen
       setTimeout(() => events.emit(on ? 'enter-full-screen' : 'leave-full-screen'), 5)
     }),
     isMaximized: () => state.maximized,
-    maximize: vi.fn(() => { state.maximized = true }),
-    unmaximize: vi.fn(() => { state.maximized = false }),
+    maximize: vi.fn(() => { state.maximized = true; state.bounds = { ...DISPLAY } }),
+    unmaximize: vi.fn(() => { state.maximized = false; state.bounds = { ...state.normal } }),
     getBounds: () => ({ ...state.bounds }),
-    setBounds: vi.fn((bounds: typeof state.bounds) => { state.bounds = { ...bounds }; state.maximized = false }),
+    getNormalBounds: () => ({ ...(state.maximized ? state.normal : state.bounds) }),
+    setBounds: vi.fn((bounds: typeof state.bounds) => { state.bounds = { ...bounds }; state.normal = { ...bounds }; state.maximized = false }),
     isFocused: () => state.focused,
     focus: vi.fn(() => { state.focused = true })
   })
@@ -93,6 +95,27 @@ describe('a file full screen', () => {
     expect(state.fullScreenable).toBe(false)
     await controller.set(false)
     expect(state.bounds).toEqual({ x: 200, y: 120, width: 1000, height: 700 })
+  })
+
+  it('keeps a maximized window\'s own size where the system keeps the window as it is', async () => {
+    const { win, state, controller } = window({ maximized: true, systemFullScreen: false })
+    await controller.set(true)
+    expect(state.bounds).toEqual(DISPLAY)
+    await controller.set(false)
+    expect(state.maximized).toBe(true)
+    // Unmaximized later, it has the size it had before, not the display's.
+    win.unmaximize()
+    expect(state.bounds).toEqual({ x: 200, y: 120, width: 1000, height: 700 })
+  })
+
+  it('tells the page to stop when the person leaves a full screen the window had already, and leaves the window as they made it', async () => {
+    const { win, state, sent, controller } = window({ full: true })
+    await controller.set(true)
+    state.full = false
+    win.emit('leave-full-screen')
+    expect(sent).toEqual(['window:file-full-screen-exit'])
+    expect(controller.active).toBe(false)
+    expect(win.setBounds).not.toHaveBeenCalled()
   })
 
   it('tells the page to stop when the system ends full screen itself, and restores the window', async () => {

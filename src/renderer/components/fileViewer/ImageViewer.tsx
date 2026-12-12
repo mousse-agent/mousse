@@ -98,10 +98,12 @@ export function ImageViewer({ src, alt, onSize, compact = false }: {
     if (!node || !picture) return
     // A scroll the browser made as the view changed size (clamped to the new room) is not the reader's: the middle
     // they had is put back once the new size is known.
-    if (node.clientWidth !== measured.current.width || node.clientHeight !== measured.current.height) return
+    if (!afterZoom && (node.clientWidth !== measured.current.width || node.clientHeight !== measured.current.height)) return
     // The viewer's own placing, held short by the picture's edge in a larger view: the reader's middle stays the one
     // they chose, for when the view is smaller again.
     if (!afterZoom && placed.current && node.scrollLeft === placed.current.left && node.scrollTop === placed.current.top) return
+    // The reader moved it: a later return to the placed spot is theirs too.
+    placed.current = null
     const box = picture.getBoundingClientRect()
     const frame = node.getBoundingClientRect()
     if (box.width <= 0 || box.height <= 0) return
