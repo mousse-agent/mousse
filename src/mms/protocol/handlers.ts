@@ -1,3 +1,4 @@
+import { createHash, type Hash } from 'node:crypto'
 import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
 import { turnRunOf } from '../bridge/remote/turnRun'
 import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
@@ -256,41 +257,44 @@ export interface HandlerContext {
   emitEvent?: (type: string, data: unknown, threadId?: string) => void
 }
 
-/** Folds `text` into a 32-bit FNV-1a hash. */
-function hashText(hash: number, text: string): number {
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  // A separator, so "ab" + "c" and "a" + "bc" differ.
-  hash ^= 0x1f
-  return Math.imul(hash, 0x01000193)
+/** Folds `text` into a streaming SHA-256 hash with a separator so "ab"+"c" and "a"+"bc" differ. */
+function hashText(hash: Hash, text: string): void {
+  hash.update(text)
+  hash.update('\x1f')
 }
 
-/** Folds a message or queue field into a 32-bit FNV-1a hash without allocating serialized copies. */
-function hashField(hash: number, value: unknown, depth = 0): number {
+/** Folds a message or queue field into a streaming SHA-256 hash without allocating serialized copies. */
+function hashField(hash: Hash, value: unknown, depth = 0): void {
   if (typeof value === 'string') {
-    hash = hashText(hash, `s${value.length}`)
-    return hashText(hash, value)
+    hashText(hash, `s${value.length}`)
+    hashText(hash, value)
+    return
   }
-  if (typeof value !== 'object' || value === null) return hashText(hash, `p${String(value)}`)
-  if (depth >= 4) return hashText(hash, Array.isArray(value) ? `a${value.length}` : `o${Object.keys(value).length}`)
+  if (typeof value !== 'object' || value === null) {
+    hashText(hash, `p${String(value)}`)
+    return
+  }
+  if (depth >= 4) {
+    hashText(hash, Array.isArray(value) ? `a${value.length}` : `o${Object.keys(value).length}`)
+    return
+  }
   if (Array.isArray(value)) {
-    hash = hashText(hash, `a${value.length}`)
+    hashText(hash, `a${value.length}`)
     for (let index = 0; index < value.length; index += 1) {
-      hash = hashField(hash, value[index], depth + 1)
+      hashField(hash, value[index], depth + 1)
     }
-    return hashText(hash, ']')
+    hashText(hash, ']')
+    return
   }
   const record = value as Record<string, unknown>
   const keys = Object.keys(record)
-  hash = hashText(hash, `o${keys.length}`)
+  hashText(hash, `o${keys.length}`)
   for (let index = 0; index < keys.length; index += 1) {
     const key = keys[index]
-    hash = hashText(hash, key)
-    hash = hashField(hash, record[key], depth + 1)
+    hashText(hash, key)
+    hashField(hash, record[key], depth + 1)
   }
-  return hashText(hash, '}')
+  hashText(hash, '}')
 }
 
 /**
@@ -299,18 +303,18 @@ function hashField(hash: number, value: unknown, depth = 0): number {
  * holds the transcript and queue an answer carried need not read them again while the mark stays the same.
  */
 export function transcriptMark(messages: readonly ChatMessage[], queue: readonly object[] = []): string {
-  let hash = 0x811c9dc5
+  const hash = createHash('sha256')
   for (const rows of [messages, queue] as ReadonlyArray<readonly object[]>) {
     for (const row of rows) {
       for (const key of Object.keys(row)) {
-        hash = hashText(hash, key)
-        hash = hashField(hash, (row as unknown as Record<string, unknown>)[key])
+        hashText(hash, key)
+        hashField(hash, (row as unknown as Record<string, unknown>)[key])
       }
-      hash = hashText(hash, '|')
+      hashText(hash, '|')
     }
-    hash = hashText(hash, '#')
+    hashText(hash, '#')
   }
-  return `${messages.length}:${queue.length}:${(hash >>> 0).toString(36)}`
+  return `${messages.length}:${queue.length}:${hash.digest('base64url')}`
 }
 
 /** A map keyed by thread id, without private threads unless the caller is on this computer. */

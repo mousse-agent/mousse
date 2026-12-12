@@ -40,6 +40,12 @@ describe('transcriptMark', () => {
   it('stays the same for equal messages as new objects', () => {
     expect(transcriptMark(base.map((row) => ({ ...row })), queue.map((row) => ({ ...row })))).toBe(held)
   })
+
+  it('distinguishes queue edits that collided under 32-bit FNV-1a', () => {
+    const a = transcriptMark([], [{ id: 'q1', text: 'Check fixture bff4d63ecbe1' }])
+    const b = transcriptMark([], [{ id: 'q1', text: 'Check fixture 41c71869c366' }])
+    expect(a).not.toBe(b)
+  })
 })
 
 describe('thread.snapshot statusOnly', () => {
