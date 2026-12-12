@@ -12,6 +12,8 @@ import { PROMPT_HISTORY_VIEW } from '../../shared/promptHistory'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
 import { registerMemoryDiagnosticsIpc } from '../diagnostics/memoryIpc'
+import { readGpuFeatureStatus } from '../diagnostics/appProcesses'
+import { handleGpuProcessGone, refreshSoftwareRendering } from '../diagnostics/gpuHealth'
 import { AppError, type AppErrorShape, errorDiagnostic, knownAppError, normalizeAppError, serializeAppError } from '../../shared/errors'
 import { PENDING_CHANGES_ERROR_CODES } from '../../shared/workspace'
 import { registerLinuxWindowResizeIpc } from '../linuxWindowResizeIpc'
@@ -2281,6 +2283,18 @@ export function registerGuiIpc(
     lastVisibleCheck.set(senderId, now)
     requestCheck(senderId, reason)
   }
+  const applySoftwareRenderingToWindow = (win: BrowserWindow, software: boolean): void => {
+    if (win.isDestroyed()) return
+    const run = (win.webContents as { executeJavaScript?: (code: string) => Promise<unknown> } | undefined)?.executeJavaScript
+    if (typeof run !== 'function') return
+    const code = software
+      ? "document.documentElement.dataset.softwareRendering = 'true'"
+      : "delete document.documentElement.dataset.softwareRendering"
+    void Promise.resolve(run.call(win.webContents, code)).catch(() => { /* window navigated or closed */ })
+  }
+  const broadcastSoftwareRendering = (software: boolean): void => {
+    for (const win of BrowserWindow.getAllWindows()) applySoftwareRenderingToWindow(win, software)
+  }
   const watchedWindows = new WeakSet<BrowserWindow>()
   const watchWindow = (win: BrowserWindow): void => {
     if (watchedWindows.has(win) || typeof (win as { on?: unknown }).on !== 'function') return
@@ -2306,6 +2320,11 @@ export function registerGuiIpc(
       linkLog.write('renderer.gone', { window: senderId, reason: details?.reason, exitCode: details?.exitCode })
     })
     win.webContents.on('did-finish-load', () => {
+      refreshSoftwareRendering(
+        () => readGpuFeatureStatus(app),
+        (software) => applySoftwareRenderingToWindow(win, software),
+        true
+      )
       if (!rendererGone) return
       rendererGone = false
       // The new page reads its threads as it starts; this checks the shown turn once it has.
@@ -2323,10 +2342,22 @@ export function registerGuiIpc(
     })
   }
   for (const win of BrowserWindow.getAllWindows()) watchWindow(win)
+  refreshSoftwareRendering(() => readGpuFeatureStatus(app), broadcastSoftwareRendering, true)
   app.on('browser-window-created', (_event, win) => watchWindow(win))
   app.on('child-process-gone', (_event, details) => {
     if (details?.type !== 'GPU') return
-    linkLog.write('gpu.gone', { reason: details.reason, exitCode: details.exitCode })
+    const gpuHealth = handleGpuProcessGone(
+      details.reason,
+      details.exitCode,
+      () => readGpuFeatureStatus(app),
+      broadcastSoftwareRendering
+    )
+    linkLog.write('gpu.gone', {
+      reason: details.reason,
+      exitCode: details.exitCode,
+      crashes: gpuHealth.crashes,
+      softwareFallback: gpuHealth.softwareFallback
+    })
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) requestCheck(win.webContents.id, 'gpu-replaced')
     }
