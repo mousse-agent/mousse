@@ -168,7 +168,7 @@ vi.mock('../src/main/applicationMenu', () => ({ setupApplicationMenu: vi.fn() })
 vi.mock('../src/main/zoomShortcuts', () => ({ attachZoomShortcuts: vi.fn() }))
 vi.mock('../src/main/devgui/devGuiMain', () => ({ isDevGuiMainEnabled: () => false }))
 vi.mock('../src/main/devgui/devGuiPoller', () => ({ startDevGuiPoller: vi.fn() }))
-vi.mock('../src/main/linuxRendering', () => ({ configureLinuxGraphics: () => false, configureLinuxVsync: () => false, configureLinuxWindowing: () => false, linuxTransparencyOptions: () => ({}) }))
+vi.mock('../src/main/linuxRendering', () => ({ configureLinuxGpuEnvironment: () => false, configureLinuxGraphics: () => false, configureLinuxVsync: () => false, configureLinuxWindowing: () => false, linuxTransparencyOptions: () => ({}) }))
 
 /**
  * Imports the main process afresh and waits for its own service controller: startup awaits disk work before it builds

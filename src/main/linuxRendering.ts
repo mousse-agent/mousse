@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { addToSwitchList, type SwitchCommandLine } from '../shared/chromiumSwitches'
 
 interface LinuxAppLauncher { relaunch(options: { args: string[] }): void; exit(code: number): void }
@@ -52,5 +53,24 @@ export function configureLinuxVsync(
   const disabled = app.commandLine.getSwitchValue('disable-angle-features').split(',')
   if (disabled.includes(feature)) return false
   addToSwitchList(app.commandLine, 'enable-angle-features', feature)
+  return true
+}
+
+/** Starts only the GPU process without `WAYLAND_DISPLAY`; Mousse and everything it runs keep it. */
+export const GPU_LAUNCHER_WITHOUT_WAYLAND = '/usr/bin/env -u WAYLAND_DISPLAY'
+
+/** On Xwayland, ANGLE in Chromium 150 (Electron 43) opens some EGL displays, such as one a page's video
+ * needs, as Wayland displays because `WAYLAND_DISPLAY` is set, and hands Mesa the X11 display. Mesa then
+ * crashes the GPU process (SIGSEGV in `wl_proxy_create_wrapper`); after three crashes Chromium turns
+ * acceleration off for the session. A GPU process that cannot see the variable chooses X11. An existing
+ * `--gpu-launcher` is kept, and nothing changes where `/usr/bin/env` is missing. */
+export function configureLinuxGpuEnvironment(
+  app: { commandLine: SwitchCommandLine },
+  platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[] = process.argv,
+  fileExists: (path: string) => boolean = existsSync
+): boolean {
+  if (!runsOnXwayland(platform, env, argv)) return false
+  if (app.commandLine.getSwitchValue('gpu-launcher') || !fileExists('/usr/bin/env')) return false
+  app.commandLine.appendSwitch('gpu-launcher', GPU_LAUNCHER_WITHOUT_WAYLAND)
   return true
 }
