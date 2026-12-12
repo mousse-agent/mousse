@@ -54,6 +54,12 @@ html[data-theme] .app :is(.sidebar, .chat-workspace) {
   --an-user-message-bg: color-mix(in srgb, var(--text-primary) 8%, var(--pane-surface));
 }
 
+/* Beside the panel area the conversation keeps its minimum (`--conversation-min-width`, app.css), so the panel never
+   squeezes it thinner than the threads sidebar. The `min-width: 0` above stays for Chats and a full-width conversation. */
+html[data-theme] .app .sidebar:not(.sidebar-full) {
+  min-width: var(--conversation-min-width, 280px);
+}
+
 /* The composer stays a step above the pane (its fill is --ui-raised, which in dark themes is close to the pane), and the
    background-work island above it takes the same fill. */
 html[data-theme]:not([data-theme='light']) .app :is(.sidebar, .chat-workspace) :is([data-mousse='composer'], .bgi) {

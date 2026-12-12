@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useCallback, useState, startTransition, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { Suspense, lazy, useEffect, useRef, useCallback, useState, startTransition, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 
 import { useChatsStore } from './stores/chatsStore'
 import { followPushedList } from './lib/followPushedList'
@@ -43,7 +43,7 @@ import { watchDeletedShownThread } from './lib/leaveDeletedThread'
 
 import { openSurface } from './lib/surfaces'
 import { DEFAULT_THREADS_SIDEBAR_WIDTH, resizerKeyTarget } from './lib/resizerKeys'
-import { mainAreaStyle, mainAreaWidthAtPointer, mainAreaWidthBounds } from './lib/panelSplit'
+import { THREADS_SIDEBAR_MAX_SHARE, conversationMinWidth, mainAreaStyle, mainAreaWidthAtPointer, mainAreaWidthBounds } from './lib/panelSplit'
 import { selectThread } from './lib/threadActions'
 import { useShownBotThread } from './lib/botThread'
 import { isSessionClosing } from './lib/errorText'
@@ -74,7 +74,7 @@ const MIN_THREADS_SIDEBAR_WIDTH = 180
 const MAX_THREADS_SIDEBAR_WIDTH = 480
 
 const threadsSidebarMaxWidth = (): number =>
-  Math.max(MIN_THREADS_SIDEBAR_WIDTH, Math.min(MAX_THREADS_SIDEBAR_WIDTH, window.innerWidth * 0.4))
+  Math.max(MIN_THREADS_SIDEBAR_WIDTH, Math.min(MAX_THREADS_SIDEBAR_WIDTH, window.innerWidth * THREADS_SIDEBAR_MAX_SHARE))
 
 /**
  * The row the conversation shares with the panel area: their two widths, without the divider between
@@ -608,7 +608,8 @@ export default function App() {
     }
     if (kind === 'main') {
       const row = conversationRow(sidebarRef.current)
-      if (row) setMainAreaWidth(mainAreaWidthAtPointer(clientX, row))
+      const conversationMin = conversationMinWidth(useAppStore.getState().threadsSidebarWidth, window.innerWidth)
+      if (row) setMainAreaWidth(mainAreaWidthAtPointer(clientX, row, conversationMin))
     }
   }, [setMainAreaWidth, setThreadsSidebarWidth])
 
@@ -624,7 +625,7 @@ export default function App() {
     // Keys move the divider: Right widens the conversation, so it narrows the panel area.
     const row = conversationRow(sidebarRef.current)
     if (!row) return
-    const { min, max } = mainAreaWidthBounds(row)
+    const { min, max } = mainAreaWidthBounds(row, conversationMinWidth(threadsSidebarWidth, window.innerWidth))
     const conversation = resizerKeyTarget(event.key, row.width - row.mainWidth, row.width - max, row.width - min)
     if (conversation == null) return
     event.preventDefault()
@@ -714,7 +715,9 @@ export default function App() {
         {profileReady && extensionsOpen && <div className="extensions-rail-page">
           <Suspense fallback={null}><ExtensionsPage key={profileId} /></Suspense>
         </div>}
-        <div className="app-workspace" data-workspace-swap={workspaceSwap ?? undefined} data-inbox-thread={inboxThread || undefined} style={{ display: railPageOpen && !inboxThread ? 'none' : 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>
+        <div className="app-workspace" data-workspace-swap={workspaceSwap ?? undefined} data-inbox-thread={inboxThread || undefined} style={{ display: railPageOpen && !inboxThread ? 'none' : 'flex', flex: 1, minWidth: 0, minHeight: 0,
+          // The conversation is never narrower than the threads sidebar (--conversation-min-width, app.css; lib/panelSplit).
+          '--threads-sidebar-width': `${threadsSidebarWidth}px` } as CSSProperties}>
         {!workspaceShown && <WorkspaceLoading
           error={bootstrapError}
           onRetry={retryBootstrap}

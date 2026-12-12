@@ -353,13 +353,17 @@ html.platform-darwin .titlebar-left {
   color: var(--text-secondary);
 }
 
-/* The conversation takes what the panel area leaves, at least 280px; the panel area's minimum keeps it
-   within 60% of the workspace (lib/panelSplit.ts). */
+/* The conversation takes what the panel area leaves: at least 280px, and never narrower than the threads sidebar
+   (`--threads-sidebar-width`, set by App), capped like the sidebar at 40% of the window (lib/panelSplit.ts). */
+.app-workspace {
+  --conversation-min-width: max(280px, min(var(--threads-sidebar-width, 0px), 40vw));
+}
+
 .sidebar {
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
-  min-width: 280px;
+  min-width: var(--conversation-min-width, 280px);
   background: var(--vscode-sideBar-background, var(--gradient-surface));
 }
 
