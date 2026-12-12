@@ -147,7 +147,7 @@ afterEach(() => {
   host.remove()
 })
 
-describe('What should bots call you?', () => {
+describe('What should Mousse call you?', () => {
   let record: Record<string, unknown>
   let saved: Array<[string, unknown]>
   /** The next name save fails to be written. */
@@ -179,7 +179,7 @@ describe('What should bots call you?', () => {
       return { claimed, settings: { profile: { ownerAddress: record } } }
     }
   }
-  const field = () => document.body.querySelector<HTMLInputElement>('input[aria-label="What should bots call you?"]')
+  const field = () => document.body.querySelector<HTMLInputElement>('input[aria-label="What should Mousse call you?"]')
   async function type(value: string) {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     await act(async () => { setter.call(field()!, value); field()!.dispatchEvent(new Event('input', { bubbles: true })) })
@@ -188,7 +188,7 @@ describe('What should bots call you?', () => {
   it('Welcome asks once, optional; Get started saves a typed name and Back still shows it', async () => {
     owner({ name: null, invitation: null })
     await mount()
-    expect(rowOf('What should bots call you?')?.textContent).toContain('Optional. Change it later in Settings.')
+    expect(rowOf('What should Mousse call you?')?.textContent).toContain('Optional. Change it later in Settings.')
     expect(field()?.placeholder).toBe('Your name')
     expect(saved).toEqual([['ownerAddress.shown', { surface: 'setup' }]])
     await type('  Sam ')
@@ -293,12 +293,41 @@ describe('when first-run setup opens', () => {
 })
 
 describe('Set up Mousse', () => {
+  it('offers account sign-in before terminal commands and lets someone finish later', async () => {
+    entries = [
+      snapshot({ auth: { state: 'signed_out', canSignIn: false }, nextStep: { action: 'sign_in', label: 'Sign in', command: 'claude auth login' } }),
+      snapshot({ driver: 'codex', instanceId: 'codex', displayName: 'Codex', install: { state: 'not_installed', canInstall: true } })
+    ]
+    await mount()
+    await start('guided')
+    await click('Next')
+    expect(rowOf('Codex')?.textContent).toContain('ChatGPT')
+    expect(button('Install')).not.toBeNull()
+    expect(rowOf('Claude Code')).toBeNull()
+    await click('More options')
+    expect(rowOf('Claude Code')?.textContent).toContain('terminal')
+    await click('Finish later')
+    expect(page()).toBeNull()
+    expect(created).not.toHaveBeenCalled()
+  })
+
+  it('recovers from a failed account check without leaving setup', async () => {
+    const read = vi.spyOn(window.mousse.providers, 'snapshots').mockRejectedValueOnce(new Error('offline'))
+    await mount()
+    await start('expert')
+    expect(button('Start chatting')?.disabled).toBe(true)
+    await click('Try again')
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(rowOf('Claude Code')).not.toBeNull()
+    expect(button('Try again')).toBeNull()
+  })
+
   it('walks through a sample thread without starting one, and resets it on a new example or replay', async () => {
     await mount()
     await start('guided')
     const log = () => page()?.querySelector('[role="log"]')?.textContent
     expect(log()).toBe('')
-    await click('Try message')
+    await click('Send sample')
     expect(log()).toContain('Ravi')
     await click('Check the answer')
     expect(log()).toMatch(/proposal/i)
@@ -307,11 +336,11 @@ describe('Set up Mousse', () => {
     await click('Replay')
     expect(log()).toBe('')
     await click('Quotes')
-    await click('Try message')
+    await click('Send sample')
     expect(log()).toContain('11,900')
     await click('Contracts')
     expect(log()).toBe('')
-    await click('Try message')
+    await click('Send sample')
     expect(log()).toContain('60 days')
     expect(created).not.toHaveBeenCalled()
   })
@@ -321,7 +350,8 @@ describe('Set up Mousse', () => {
     await start('guided')
     await click('Next')
     expect(button('Add key')).toBeNull()
-    expect(button('Sign in')).not.toBeNull()
+    expect(rowOf('Claude Code')?.textContent).toContain('Continue with Claude')
+    expect(page()?.textContent).toContain('Settings → Providers')
     await click('More options')
     expect(button('Add key')).not.toBeNull()
     await click('Next')
@@ -380,7 +410,7 @@ describe('Set up Mousse', () => {
     const pages = [
       { title: 'Welcome to Mousse', art: 'welcome', step: undefined },
       { title: 'Connect an AI', art: 'connect', step: 'Step 2 of 4' },
-      { title: 'Pick a project', art: 'project', step: 'Step 3 of 4' },
+      { title: 'Pick a project (optional)', art: 'project', step: 'Step 3 of 4' },
       { title: 'Use Mousse on your phone', art: 'phone', step: 'Step 4 of 4' }
     ]
     const where = () => ({
@@ -427,7 +457,7 @@ describe('Set up Mousse', () => {
       expect(rowOf('Claude Code')?.querySelector('button[aria-label="Show email"]')).not.toBeNull()
     }
     if (project) {
-      await toPage('Pick a project')
+      await toPage('Pick a project (optional)')
       await click('Choose folder')
       expect(rowOf('website')?.textContent).toContain('~/website')
     }
@@ -435,7 +465,7 @@ describe('Set up Mousse', () => {
     expect(button('Start chatting')?.disabled).toBe(!ai)
     expect(document.body.querySelector('.onb-needs')?.textContent).toBe(needs)
     expect([...document.body.querySelectorAll('.onb-needs button')].map((link) => link.textContent)).toEqual(links)
-    expect(!!button('Skip setup')).toBe(!ai)
+    expect(!!button('Finish later')).toBe(!ai)
   })
 
   it('goes back from the last page to the page that sets what is missing', async () => {
@@ -456,7 +486,7 @@ describe('Set up Mousse', () => {
   it('opens a new thread in the picked project on Start chatting, and does not open again', async () => {
     await mount()
     await signIn()
-    await toPage('Pick a project')
+    await toPage('Pick a project (optional)')
     await click('Choose folder')
     await toPage('Use Mousse on your phone')
     await click('Start chatting')
@@ -482,7 +512,7 @@ describe('Set up Mousse', () => {
   it('picks the project New project adds from Clone', async () => {
     await mount()
     await signIn()
-    await toPage('Pick a project')
+    await toPage('Pick a project (optional)')
     await click('Clone')
     expect(useAppStore.getState().newProjectOpen).toBe(true)
     act(() => {
@@ -499,12 +529,12 @@ describe('Set up Mousse', () => {
     useMousseIdStore.setState({ plusLegacy: false })
     await mount()
     await signIn()
-    await toPage('Pick a project')
+    await toPage('Pick a project (optional)')
     expect(button('Next')).toBeNull()
     expect(button('Start chatting')?.disabled).toBe(false)
     await click('Choose folder')
     expect(rowOf('website')).not.toBeNull()
-    await click('No project')
+    await click('Clear')
     expect(rowOf('website')).toBeNull()
     expect(button('Start chatting')?.disabled).toBe(false)
     await click('Start chatting')
@@ -522,7 +552,7 @@ describe('Your phone', () => {
   it('signs this computer in from its own row, with the code to check', async () => {
     await toPhone()
     expect(rowOf('This computer')?.textContent).toContain('Not signed in to Mousse ID')
-    expect(button('Let a device in')?.disabled).toBe(false)
+    expect(button('Pair phone')?.disabled).toBe(false)
     // Claude Code's row has a Sign in too: this one is This computer's.
     await act(async () => { rowOf('This computer')?.querySelector('button')?.click() })
     await settle()
@@ -535,7 +565,7 @@ describe('Your phone', () => {
     await toPhone()
     expect(rowOf('This computer')?.textContent).toContain('Signed in · me@example.com')
     const navigation = await import('../../src/renderer/lib/settingsNavigation')
-    await click('Let a device in')
+    await click('Pair phone')
     expect(navigation.takePendingSettingsSection()).toBe('connections')
     expect(navigation.takePendingSettingsAnchor()).toBe('let-device-in')
     expect(requests).not.toContain('net.plus.enrollment.offer')
@@ -545,6 +575,6 @@ describe('Your phone', () => {
     plus = signedIn
     net = { ...owningNet, self: { isAuthority: false } }
     await toPhone()
-    expect(button('Let a device in')?.disabled).toBe(false)
+    expect(button('Pair phone')?.disabled).toBe(false)
   })
 })

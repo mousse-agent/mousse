@@ -22,7 +22,7 @@ import { claimOwnerNameField, saveSetupOwnerName, useOwnerAddress } from '../../
 import { mousseIdSignedIn, useMousseId, useMousseIdAvailable } from '../../stores/mousseIdStore'
 import { MousseLogoOutline } from '../MousseLogoOutline'
 import { CommandBox } from '../providers/parts'
-import { formatVersion, iconIdOf, isApiInstance } from '../providers/providerView'
+import { DRIVER_INFO, formatVersion, iconIdOf, isApiInstance } from '../providers/providerView'
 import { shortPath } from '../newThreadPickerLogic'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { HiddenEmail } from '../ui/HiddenEmail'
@@ -84,9 +84,9 @@ function finish(project: Project | undefined, startChat: boolean): void {
 }
 
 const experiences = [
-  { id: 'guided', label: 'I’m new to AI', detail: 'Walk me through a task, then help me set up.' },
-  { id: 'intermediate', label: 'I’ve used AI for chat', detail: 'Show me how to connect an account and work with files.' },
-  { id: 'expert', label: 'I already use AI agents', detail: 'Give me the setup options on one page.' }
+  { id: 'guided', label: 'I’m new to this', detail: 'Show me an example and help me get started.' },
+  { id: 'intermediate', label: 'I use AI for questions and drafts', detail: 'Show me how to connect an account and work with files.' },
+  { id: 'expert', label: 'I already use AI to work with files', detail: 'Show me the setup options on one page.' }
 ] as const
 type Experience = typeof experiences[number]['id']
 type Step = 'welcome' | 'example' | 'connect' | 'project' | 'phone' | 'quick'
@@ -207,7 +207,7 @@ function Onboarding() {
             {step !== 'welcome' && <StepDots count={steps.length} at={at} />}
             <div className="onb-footer-end">
               {!(last && anyReady) && (
-                <button type="button" className="settings-btn onb-btn onb-btn-quiet" onClick={skip}>Skip setup</button>
+                <button type="button" className="settings-btn onb-btn onb-btn-quiet" onClick={skip}>{step === 'welcome' ? 'Skip setup' : 'Finish later'}</button>
               )}
               {last ? (
                 <button
@@ -261,7 +261,7 @@ function WelcomeSection({ experience, onChoose, name }: {
   return (
     <section className="onb-section" aria-label="Welcome">
       <SectionHead title="Welcome to Mousse">
-        Tell an AI what you need done. It can turn meeting notes into a list of tasks, compare documents or draft a reply.
+        In Mousse, you can ask AI to turn meeting notes into a task list, compare quotes or draft a reply. Each task has its own chat.
       </SectionHead>
       <fieldset className="onb-levels">
         <legend>How have you used AI so far?</legend>
@@ -280,12 +280,12 @@ function WelcomeSection({ experience, onChoose, name }: {
       {name && (
         <SettingsGroup className="onb-group">
           <SettingsRow
-            title="What should bots call you?"
+            title="What should Mousse call you?"
             description="Optional. Change it later in Settings."
             control={
               <input
                 className="settings-input"
-                aria-label="What should bots call you?"
+                aria-label="What should Mousse call you?"
                 placeholder="Your name"
                 maxLength={OWNER_NAME_MAX}
                 spellCheck={false}
@@ -325,11 +325,11 @@ function ConnectSection({ providers, guided }: { providers: ProviderSnapshotsVie
   return (
     <section className="onb-section" aria-label="Connect an AI">
       <SectionHead title="Connect an AI">
-        {guided
-          ? snapshots?.some(ready)
-            ? 'Your AI is connected. You only need one, so you can go to the next step.'
-            : 'Choose a service you have an account with. If you see Install, do that first, then sign in.'
-          : 'Sign in to at least one. Mousse uses your own accounts.'}
+        {snapshots?.some(ready)
+          ? 'You’re connected. One account is enough.'
+          : guided
+            ? 'Sign in with an account you already use. Install adds the app Mousse needs to connect to that service.'
+            : 'Sign in with one of your accounts or add an API key.'}
       </SectionHead>
       <SettingsGroup className="onb-group">
         {!snapshots && loading && <SettingsRow title="Looking for AI apps on this computer…" control={<Spinner size={14} />} />}
@@ -337,16 +337,21 @@ function ConnectSection({ providers, guided }: { providers: ProviderSnapshotsVie
         {[...visible, ...apis].map((snapshot) => <AgentRow key={snapshot.instanceId} snapshot={snapshot} guided={guided} />)}
         {simple ? (
           <SettingsRow
-            title={snapshots && !visible.length && !apis.length ? 'No AI apps found for quick sign-in' : 'Use another connection method'}
+            title={snapshots && !visible.length && !apis.length ? 'No AI apps found for quick sign-in' : 'Other ways to connect'}
             control={<button type="button" className="settings-btn onb-btn" onClick={() => setShowMore(true)}>More options</button>}
           />
-        ) : <SettingsRow
-          leading={<span className="onb-lead-icon"><KeyRound size={16} /></span>}
-          title="Use an API key"
-          description={`From ${more > 0 ? `${named.join(', ')} and ${more} more` : named.join(', ')}`}
-          control={<button type="button" className="settings-btn onb-btn" onClick={openAddProvider}>Add key</button>}
-        />}
+        ) : (
+          <SettingsRow
+            leading={<span className="onb-lead-icon"><KeyRound size={16} /></span>}
+            title="Use an API key"
+            description={`From ${more > 0 ? `${named.join(', ')} and ${more} more` : named.join(', ')}`}
+            control={<button type="button" className="settings-btn onb-btn" onClick={openAddProvider}>Add key</button>}
+          />
+        )}
       </SettingsGroup>
+      {guided && !snapshots?.some(ready) && (
+        <p className="onb-needs">No account yet? Sign up on the service’s website, then connect it here or later in Settings → Providers.</p>
+      )}
     </section>
   )
 }
@@ -356,6 +361,7 @@ function AgentRow({ snapshot, guided }: { snapshot: InstanceSnapshot; guided: bo
   const [busy, setBusy] = useState(false)
   const version = formatVersion(snapshot.binary?.version)
   const step = status.nextStep
+  const signInLabel = guided ? DRIVER_INFO[snapshot.driver].signInLabel : undefined
   const title = (
     <span className="onb-agent-name">
       {snapshot.displayName}
@@ -374,13 +380,13 @@ function AgentRow({ snapshot, guided }: { snapshot: InstanceSnapshot; guided: bo
     const email = accountEmail(account)
     description = <span className="onb-ok"><Check size={13} strokeWidth={2.4} />{email ? <>Signed in · <HiddenEmail key={email} email={email} /></> : account ? `Signed in · ${account}` : 'Ready'}</span>
   } else if (step?.action === 'sign_in' && step.command && snapshot.auth.canSignIn !== true) {
-    description = 'Not signed in · run this in a terminal'
+    description = 'To sign in, paste this command into a terminal'
     control = <CommandBox command={step.command} label="Copy sign-in command" onCopy={() => watchPendingSignIn(snapshot.instanceId)} />
   } else if (step?.action === 'sign_in') {
-    description = 'Not signed in'
+    description = signInLabel ?? 'Not signed in'
     control = <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => run(() => window.mousse.providers.instances.signIn(snapshot.instanceId))}>{step.label}</button>
   } else if (step?.action === 'install') {
-    description = 'Not installed'
+    description = signInLabel ?? 'Not installed'
     control = <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => run(() => window.mousse.providers.instances.install(snapshot.instanceId))}>Install</button>
   } else if (status.headline === 'Installing' || status.headline === 'Checking status') {
     control = <Spinner size={14} />
@@ -421,11 +427,11 @@ function ProjectSection({ project, experience }: { project: Project | undefined;
     }
   }
   return (
-    <section className="onb-section" aria-label="Pick a project">
-      <SectionHead title={experience === 'intermediate' ? 'Pick a project' : 'Work with a folder (optional)'}>
+    <section className="onb-section" aria-label={experience === 'guided' ? 'Folder' : 'Project'}>
+      <SectionHead title={experience === 'guided' ? 'Work with a folder (optional)' : 'Pick a project (optional)'}>
         {experience === 'guided'
-          ? 'You can start with a message. If you want your AI to read or change files, choose a folder with just the files for this task.'
-          : 'A project is a folder your AI can work in. Leave it blank to chat without one.'}
+          ? 'You can chat without a folder. To let AI read or edit files, choose a folder with only the documents for this task.'
+          : 'A project is a folder your AI can work in. You can also chat without one.'}
       </SectionHead>
       <SettingsGroup className="onb-group">
         {project ? (
@@ -434,7 +440,7 @@ function ProjectSection({ project, experience }: { project: Project | undefined;
             title={project.name}
             description={<span className="onb-ok"><Check size={13} strokeWidth={2.4} />{shortPath(project.path)}</span>}
             control={<>
-              <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => useOnboarding.setState({ projectId: null })}>No project</button>
+              <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => useOnboarding.setState({ projectId: null })}>{experience === 'guided' ? 'Chat without folder' : 'Clear'}</button>
               <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => void runWithToast('open a folder', pick)}>Change</button>
             </>}
           />
@@ -449,8 +455,8 @@ function ProjectSection({ project, experience }: { project: Project | undefined;
             {experience !== 'guided' && (
               <SettingsRow
                 leading={<span className="onb-lead-icon"><GitFork size={16} /></span>}
-                title="Get one from GitHub"
-                description="Copy a GitHub project here from its link"
+                title="Clone from GitHub"
+                description="Download a project from its link"
                 control={<button type="button" className="settings-btn onb-btn" onClick={() => useAppStore.getState().setNewProjectOpen(true)}>Clone</button>}
               />
             )}
@@ -483,7 +489,7 @@ function PhoneSection() {
   return (
     <section className="onb-section" aria-label="Use Mousse on your phone">
       <SectionHead title="Use Mousse on your phone">
-        Optional. Check on your chats and reply from anywhere. Pair your phone to reach this computer.
+        Check chats and reply from your phone while Mousse runs on this computer. You can also pair it later in Settings → Devices.
       </SectionHead>
       <SettingsGroup className="onb-group">
         <SettingsRow
@@ -523,7 +529,7 @@ function PhoneSection() {
               className="settings-btn onb-btn"
               onClick={() => openSettingsSection('connections', 'let-device-in')}
             >
-              Let a device in
+              Pair phone
             </button>
           }
         />
