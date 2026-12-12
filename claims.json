@@ -69,20 +69,6 @@
       ],
       "claimedAt": "2026-12-12T14:46:43.311Z",
       "expiresAt": "2026-12-12T16:46:43.311Z"
-    },
-    {
-      "task": "phone-default-full-access",
-      "session": "Aeonix-428974",
-      "machine": "Aeonix",
-      "branch": "phone-default-full-access",
-      "paths": [
-        "src/mms/net/store/nodePolicy.ts",
-        "src/mms/netEngine/pairing.ts",
-        "src/mms/netEngine/NetEngineService.ts",
-        "src/mms/net/NetService.ts"
-      ],
-      "claimedAt": "2026-12-12T14:24:09.908Z",
-      "expiresAt": "2026-12-12T16:24:09.908Z"
     }
   ]
 }
