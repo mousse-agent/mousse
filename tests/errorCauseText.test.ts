@@ -52,6 +52,21 @@ describe('errorCauseText', () => {
     expect(long).toContain("fatal: detected dubious ownership in repository at 'C:/Users/me/repo'")
   })
 
+  it('never lets another hooks path take the subcommand with it', () => {
+    // `/dev/null` last among the options, then arguments that end in `no-hooks`.
+    const cause = new Error('Command failed: git -c core.fsmonitor=false -c core.hooksPath=/dev/null show refs/heads/no-hooks --\nfatal: bad revision')
+    expect(errorCauseText(new Error('top', { cause }))).toBe('Error: Command failed: git [2 -c options] show refs/heads/no-hooks -- fatal: bad revision')
+  })
+
+  it('redacts a token before the command line is cut, never leaving part of it', () => {
+    // The token starts at character 230 of the line, across the 240 the line keeps.
+    const token = `Ab3${'x9'.repeat(14)}Q`
+    const cause = new Error(`Command failed: git ${'x'.repeat(209)} ${token}\nfatal: boom`)
+    const text = errorCauseText(new Error('top', { cause }))!
+    expect(text).not.toContain(token.slice(0, 8))
+    expect(text).toContain('fatal: boom')
+  })
+
   it('never rewrites what the command printed, nor text that is not a failed command', () => {
     const stderr = "error: pathspec 'dir -c a=b -c c=d' did not match any file(s) known to git"
     expect(errorCauseText(new Error('top', { cause: new Error(`Command failed: git ls-files --error-unmatch dir -c a=b -c c=d\n${stderr}`) })))
