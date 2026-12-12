@@ -29,8 +29,13 @@ it('runs before its end, never after, leaves About and says once that it ended',
   expect(f.store.message(ended[0]!.id)?.tell).toBeNull()
 })
 
-it.each([undefined, 'usage_limit', 'owner'] as const)('says once without a run with pause %s', async (pause) => {
-  const entry = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' }, 'owner')
+it.each([
+  [undefined, 'owner', 1],
+  ['usage_limit', 'owner', 1],
+  ['owner', 'owner', 1],
+  ['owner', 'bot', 0]
+] as const)('says once without a run with pause %s for %s-created schedule', async (pause, by, expected) => {
+  const entry = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' }, by)
   expect(f.scheduler.getJob(entry.jobId)).toMatchObject({ prompt: 'Say exactly: Take your pills', bot: { say: 'Take your pills' } })
   expect(f.bots.listSchedules(botId)[0]!.label).toBe('Says “Take your pills” · every 60 minutes')
   await f.bots.reconcileOnStartup()
@@ -44,9 +49,9 @@ it.each([undefined, 'usage_limit', 'owner'] as const)('says once without a run w
   expect(f.packs).toHaveLength(packs)
   expect(f.oneShot.prompts).toHaveLength(oneShots)
   const lines = () => chatOf(f, botId).filter((row) => row.text === 'Take your pills')
-  expect(lines()).toHaveLength(pause === 'owner' ? 0 : 1)
-  f.bots.runScheduledOccurrence({ botId, scheduleId: entry.scheduleId, say: 'Take your pills', prompt: 'Say exactly: Take your pills', occurrenceAt: new Date(T0 + 60 * MIN).toISOString() })
-  expect(lines()).toHaveLength(pause === 'owner' ? 0 : 1)
+  expect(lines()).toHaveLength(expected)
+  f.bots.runScheduledOccurrence({ botId, scheduleId: entry.scheduleId, say: 'Take your pills', ownerAsked: by === 'owner', prompt: 'Say exactly: Take your pills', occurrenceAt: new Date(T0 + 60 * MIN).toISOString() })
+  expect(lines()).toHaveLength(expected)
 })
 
 it.each(['', 'a'.repeat(501), 'hello\u200bworld'])('refuses empty, long or hidden say text', (say) => {
