@@ -39,6 +39,7 @@ function computer() {
   const driving = new Map<string, { sessionId: string; runId: string }>()
   const sessions = new Map<string, { uiTabId: string; runId: string }>()
   const frameAsks: Array<{ sessionId: string }> = []
+  const taken = new Set<string>()
   let serial = 0
   const router = { dispatch: vi.fn(async (input: { request: { id: string; method: string; params: Record<string, unknown> } }) => {
     const { request } = input
@@ -50,12 +51,19 @@ function computer() {
       const runId = params.runId as string
       const held = driving.get(uiTabId)
       if (held && held.runId !== runId) return refuse('human_controlled', 'This browser tab is in use by another agent execution')
+      // Its own run opening it again while a person has control of it is refused too (`session.ts` reopen).
+      if (held && taken.has(uiTabId)) return refuse('human_controlled', 'You have control of this tab; resume the agent to continue')
       const sessionId = held?.sessionId ?? `session_${++serial}_${randomUUID().slice(0, 8)}`
       driving.set(uiTabId, { sessionId, runId })
       sessions.set(sessionId, { uiTabId, runId })
       return answer({
         session: { id: sessionId, profileId: PROFILE, threadId: params.threadId, runId, backend: 'electron-attached', persistent: false, browserVersion: 'fixture', generation: 1, lifecycle: 'agent-controlled', controlLeaseId: 'lease_1', createdAt: `2026-12-01T00:00:0${serial}Z`, updatedAt: '2026-12-01T00:00:00Z' }
       })
+    }
+    if (request.method === 'control.take' || request.method === 'control.release') {
+      const tab = sessions.get(params.sessionId as string)?.uiTabId
+      if (tab) request.method === 'control.take' ? taken.add(tab) : taken.delete(tab)
+      return answer({ ok: true })
     }
     if (request.method === 'session.close') {
       const session = sessions.get(params.sessionId as string)
@@ -165,6 +173,18 @@ describe('"Open it" from the owner\'s other computer', () => {
     const answer = await a.remote.open(OTHER, BOT, { viewId: 'view_b', platform: 'other' })
     expect(answer.hold).toBeDefined()
     expect([...a.driving.entries()]).toEqual([['bot_tab_1', { sessionId: expect.any(String), runId: `owner-${BOT}` }]])
+  })
+
+  it('opens again from the other computer while its own view still holds the tab', async () => {
+    const a = computer()
+    a.openTab('bot_tab_1')
+    ;(await a.run('act_1', 'run_1')).end()
+    await a.settled()
+    expect((await a.remote.open(OTHER, BOT, { viewId: 'view_b', platform: 'mac' })).hold).toBeDefined()
+    // Open it again (the side panel's button, or a second view): the tab it holds is not opened a second time.
+    const again = await a.remote.open(OTHER, BOT, { viewId: 'view_b', platform: 'mac' })
+    expect(again.browser.open).toBe(true)
+    expect(again.hold).toBeDefined()
   })
 
   it('with no tab, has the window open one for the bot and holds it', async () => {
