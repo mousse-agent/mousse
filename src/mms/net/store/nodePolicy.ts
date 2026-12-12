@@ -53,6 +53,12 @@ export const DEFAULT_AGENT_REACH: AgentReach = 'launched'
 
 /** A new computer starts at Auto-accept edits; the owner raises it to Full access per device. */
 export const DEFAULT_MAX_PERMISSION_MODE: PermissionMode = 'accept_edits'
+/**
+ * A new phone of the account starts at Full access: it is the owner's own, and Devices has no control to raise it.
+ * Only the account's authority's record makes a device a phone here (`SqliteNodePolicy`'s `kindOf`), never what the
+ * device says of itself, so no computer can widen its own limit by claiming to be a phone.
+ */
+export const DEFAULT_PHONE_MAX_PERMISSION_MODE: PermissionMode = 'full'
 /** Terminals from another device are off until the owner turns them on for that device. */
 export const DEFAULT_TERMINAL_ACCESS = false
 /** Editor connections from another device are off until the owner turns them on for that device. */
@@ -97,7 +103,9 @@ export class SqliteNodePolicy {
   private readonly blocked = new Set<string>()
   constructor(
     private readonly db: NetDatabase,
-    private readonly clock: Clock
+    private readonly clock: Clock,
+    /** What the account's authority recorded each device is, for the defaults of a device with no saved policy. */
+    private readonly kindOf?: (node: NodeId) => 'computer' | 'phone' | undefined
   ) {
     for (const row of this.db.database
       .prepare('SELECT node FROM net_node_policy WHERE blocked=1')
@@ -190,11 +198,19 @@ export class SqliteNodePolicy {
       }
     }
   }
+  /** A lookup that fails reads as not a phone: the narrower default. */
+  private isPhone(node: NodeId): boolean {
+    try {
+      return this.kindOf?.(node) === 'phone'
+    } catch {
+      return false
+    }
+  }
   private defaults(node: NodeId): NodePolicy {
     return {
       node,
       blocked: false,
-      maxPermissionMode: DEFAULT_MAX_PERMISSION_MODE,
+      maxPermissionMode: this.isPhone(node) ? DEFAULT_PHONE_MAX_PERMISSION_MODE : DEFAULT_MAX_PERMISSION_MODE,
       terminal: DEFAULT_TERMINAL_ACCESS,
       editor: DEFAULT_EDITOR_ACCESS,
       bots: DEFAULT_BOT_LEVEL,
