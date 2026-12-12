@@ -145,7 +145,11 @@ export function verifyDocument<T>(document: Signed, key: Base64Url, kind?: Signe
  * `verifyDocument` without the copy, for callers that only read the result: the value is the cache's own, deeply
  * frozen, so a caller that tries to change it fails at once instead of changing the next caller's answer.
  */
-export function verifiedDocument<T>(document: Signed, key: Base64Url, kind?: SignedDocumentKind): T {
+export function verifiedDocument<T>(
+  document: Signed,
+  key: Base64Url,
+  kind?: SignedDocumentKind
+): T {
   if (!validateSignedDocument('signed', document))
     throw new NetError('bad_request', 'Malformed signed wrapper.')
   const entry = JSON.stringify([kind ?? null, key, document.sig, document.payload])
@@ -176,7 +180,11 @@ export function deepFreeze<T>(value: T): T {
 const checkedSignatures = new BoundedResults<true>(8192, 8192 * 192)
 
 /** `verifyBytes`, answered from `checkedSignatures` when the same bytes, signature and key passed before. */
-export function verifyBytesOnce(bytes: Uint8Array, signature: Uint8Array, publicKey: Base64Url): void {
+export function verifyBytesOnce(
+  bytes: Uint8Array,
+  signature: Uint8Array,
+  publicKey: Base64Url
+): void {
   const entry =
     publicKey +
     '.' +
