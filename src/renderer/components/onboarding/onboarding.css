@@ -141,6 +141,10 @@
   color: var(--accent);
 }
 
+.onb-caption {
+  display: none;
+}
+
 .onb-player {
   display: flex;
   flex-direction: column;
@@ -185,7 +189,7 @@
   min-width: 0;
 }
 
-@media (max-height: 710px) {
+@media (max-height: 710px), (max-width: 960px) and (max-height: 740px) {
   .onb-example { row-gap: var(--space-12); }
   .onb-chapters { margin-top: var(--space-8); gap: 0; }
   .onb-chapters button { padding-block: var(--space-4); }
@@ -200,7 +204,16 @@
   .onb-chapters button:enabled { justify-content: center; padding: var(--space-4); font-size: 13px; }
   .onb-chapters button:enabled span span, .onb-chapters svg { display: none; }
   .onb-chapters button:disabled { grid-column: 1 / -1; }
-  .onb-player:not(:fullscreen) video { max-height: max(280px, 100vh - 336px); }
+  .onb-caption {
+    display: block;
+    align-content: center;
+    min-height: 2lh;
+    margin: var(--space-4) 0 0;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+  }
+  .onb-player:not(:fullscreen) video { max-height: max(260px, 100vh - 370px); }
 }
 
 .onb-levels {

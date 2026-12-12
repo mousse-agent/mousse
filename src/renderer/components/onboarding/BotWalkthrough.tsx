@@ -7,10 +7,10 @@ import { useMotionScale } from '../../lib/motion'
 const chapters = [
   { start: 0, still: 2.5, icon: MessageSquarePlus, title: 'Create a bot', detail: 'After setup, open Chats, choose New bot and pick a look.' },
   { start: 4.5, still: 7, icon: Pencil, title: 'Give Mira a role', detail: 'Tell Mira to draft a follow-up email from your notes and flag open questions.' },
-  { start: 10, still: 10.5, icon: Settings, title: 'Choose an AI', detail: 'You can choose the same AI for both Talk and Work.' },
+  { start: 10, still: 10.5, icon: Settings, title: 'Choose an AI', detail: 'Talk is for chatting. Work is for tasks. You can use the same AI for both.' },
   { start: 12.5, still: 13, icon: ShieldCheck, title: 'Review access', detail: 'If asked, check which files and sites Mira can use. Then choose Create bot.' },
   { start: 15, still: 18, icon: Send, title: 'Send the notes', detail: 'Paste your notes into the chat. Mira remembers what to do with them.' },
-  { start: 21, still: 22, icon: Mail, title: 'Check the draft', detail: 'Does the email make it clear that the 10% travel cut is still a proposal?' }
+  { start: 21, still: 22, icon: Mail, title: 'Check the draft', detail: 'Compare the email with your notes. The 10% travel cut is still a proposal.' }
 ]
 
 const clock = (seconds: number) => `0:${String(Math.floor(seconds)).padStart(2, '0')}`
@@ -24,6 +24,7 @@ export function BotWalkthrough() {
   const [playing, setPlaying] = useState(false)
   const [failed, setFailed] = useState(false)
   const motion = useMotionScale()
+  const current = chapters.reduce((active, chapter) => time >= chapter.start ? chapter : active)
   const replay = duration > 0 && time >= duration
   const Action = playing ? Pause : replay ? RotateCcw : Play
 
@@ -39,15 +40,15 @@ export function BotWalkthrough() {
     <section className="onb-demo" aria-label="Bot example">
       <div className="onb-guide">
         <h2 className="onb-title" tabIndex={-1}>Meet Mira</h2>
-        <p className="onb-lead">Mira is a bot, an AI assistant with a job you choose. Watch her turn meeting notes into an email.</p>
+        <p className="onb-lead">Mira is a bot—an AI assistant with a job you choose. Watch her turn meeting notes into an email.</p>
         <div className="onb-chapters" role="group" aria-label="Jump to a step">
-          {chapters.map((chapter, index) => (
+          {chapters.map((chapter) => (
             <button
               key={chapter.title}
               type="button"
               aria-label={chapter.title}
               aria-describedby={`onb-detail-${chapter.start}`}
-              aria-current={time >= chapter.start && time < (chapters[index + 1]?.start ?? Infinity) ? 'step' : undefined}
+              aria-current={current === chapter ? 'step' : undefined}
               disabled={failed}
               onClick={() => show(chapter.still)}
             >
@@ -56,6 +57,7 @@ export function BotWalkthrough() {
             </button>
           ))}
         </div>
+        {!failed && <p className="onb-caption" aria-hidden="true">{current.detail}</p>}
       </div>
       {failed ? (
         <p className="onb-lead" role="status">The video couldn’t play. You can read the steps here and continue when you’re ready.</p>

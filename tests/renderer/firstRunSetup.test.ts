@@ -393,6 +393,8 @@ describe('Set up Mousse', () => {
       expect(video.currentTime).toBeGreaterThanOrEqual(from)
       expect(video.currentTime).toBeLessThan(until)
       expect(chapter(label).getAttribute('aria-current')).toBe('step')
+      const detail = document.getElementById(chapter(label).getAttribute('aria-describedby')!)!
+      expect(page()?.querySelector('.onb-caption')?.textContent).toBe(detail.textContent)
     }
     expect(pause).toHaveBeenCalledTimes(6)
     await act(async () => {
