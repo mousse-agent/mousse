@@ -47,6 +47,17 @@
       "expiresAt": "2026-12-12T15:45:12.496Z"
     },
     {
+      "task": "fullscreen-file-viewer",
+      "session": "animatrix-k-121922",
+      "machine": "animatrix-k",
+      "branch": "mousse/fullscreen-file-viewer-zoom",
+      "paths": [
+        "src/renderer/components/fileViewer"
+      ],
+      "claimedAt": "2026-12-12T15:01:25.704Z",
+      "expiresAt": "2026-12-12T17:01:25.704Z"
+    },
+    {
       "task": "handler-error-reference-log",
       "session": "Aeonix-9d2ced",
       "machine": "Aeonix",
