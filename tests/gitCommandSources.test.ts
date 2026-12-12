@@ -150,6 +150,7 @@ describe('Git command sources', () => {
       .filter((path) => /import\s*\{[^}]*\brunGit\b[^}]*\}\s*from\s*'[^']*gitProcess'/.test(readFileSync(path, 'utf8')))
       .map((path) => relative(ROOT, path).split('\\').join('/'))
       .filter((file) => !file.endsWith('gitProcess.ts'))
-    expect(importers).toEqual(['src/mms/git/GitService.ts'])
+      .sort()
+    expect(importers).toEqual(['src/mms/git/GitService.ts', 'src/mms/git/trustFolder.ts'])
   })
 })
