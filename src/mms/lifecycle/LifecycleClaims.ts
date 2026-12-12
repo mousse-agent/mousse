@@ -236,14 +236,15 @@ function runSteps<T>(steps: Steps<T>, scope = new LifecyclePassScope()): T {
   }
 }
 
-async function runYielding<T>(steps: Steps<T>, scope = new LifecyclePassScope(), signal?: AbortSignal): Promise<T> {
+/** `checkpoint` runs each time the pass resumes; what it throws stops the pass. */
+async function runYielding<T>(steps: Steps<T>, scope = new LifecyclePassScope(), checkpoint?: () => void): Promise<T> {
   let since = performance.now()
   for (;;) {
     const step = withLifecyclePassScope(scope, () => steps.next())
     if (step.done) return step.value
     if (performance.now() - since < OWNERSHIP_PASS_SLICE_MS) continue
     await new Promise<void>((resume) => setImmediate(resume))
-    signal?.throwIfAborted()
+    checkpoint?.()
     since = performance.now()
   }
 }
@@ -312,11 +313,12 @@ export interface CapturedOwnershipVerdict {
  * noted before it is read (`LifecycleReadLog`). A change about to be made checks `reads` right before it starts, with
  * nothing awaited in between, and decides from `verdict` only while nothing changed since: the same answer the
  * synchronous pass would give then, without holding the main thread for the seconds that pass takes with a thousand
- * threads. `signal` stops the pass between steps.
+ * threads. `checkpoint` runs each time the pass resumes after letting the event loop run; what it throws (a deadline,
+ * a stop) ends the pass.
  */
-export async function captureOwnershipVerdict(current: ResourceLifecycleStore, task: TaskLifecycleRecord, facts: OwnershipFacts, signal?: AbortSignal): Promise<CapturedOwnershipVerdict> {
+export async function captureOwnershipVerdict(current: ResourceLifecycleStore, task: TaskLifecycleRecord, facts: OwnershipFacts, checkpoint?: () => void): Promise<CapturedOwnershipVerdict> {
   const reads = new LifecycleReadLog()
-  const verdict = await runYielding(verdictSteps(current, task, facts), new LifecyclePassScope(reads), signal)
+  const verdict = await runYielding(verdictSteps(current, task, facts), new LifecyclePassScope(reads), checkpoint)
   return { verdict, reads }
 }
 
