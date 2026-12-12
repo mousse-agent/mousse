@@ -1125,6 +1125,49 @@ describe('what it keeps on its own computer, done from here', () => {
       expect(host.querySelector('aside.bot-side .bot-side-files-note')?.textContent).toBe('Laptop is away. These are the files as they were.')
     })
 
+    it('says it is away as soon as its computer goes offline, without a read failing first; with nothing read, says nothing of files as they were', async () => {
+      await open(remote())
+      await click(button('Show side panel'))
+      await pick('Files')
+      await settle()
+      expect(host.querySelector('aside.bot-side .bot-side-files-note')).toBeNull()
+      await act(async () => { fake.bots = [local, away()]; await useBotsStore.getState().refresh() })
+      await settle()
+      expect(names()).toEqual(['reports', 'brief.pdf'])
+      expect(host.querySelector('aside.bot-side .bot-side-files-note')?.textContent).toBe('Laptop is away. These are the files as they were.')
+      // Nothing of the bot read in this window: no files "as they were".
+      forgetRemoteFolders()
+      fake.remoteFolders['n_laptop:b_inbox\n'] = Object.assign(new Error('Laptop is offline.'), { code: 'computer_offline' })
+      await click(button('Close side panel'))
+      await click(button('Show side panel'))
+      if (host.querySelector('aside.bot-side .surface-menu-row')) await pick('Files')
+      await click(button('Refresh files'))
+      await settle()
+      expect(names()).toEqual([])
+      expect(host.querySelector('aside.bot-side .bot-side-files-note')).toBeNull()
+    })
+
+    it('opens only the file picked last: one picked before it that answers later opens nothing', async () => {
+      await open(remote())
+      await click(button('Show side panel'))
+      await pick('Files')
+      await settle()
+      const copies = fake.client.remoteFile
+      const copy = copies.getMockImplementation()!
+      copies.mockImplementation((botId: string, path: string, ...rest: unknown[]) => (path === 'brief.pdf'
+        ? new Promise((resolve) => setTimeout(resolve, 30)).then(() => copy(botId, path, ...rest))
+        : copy(botId, path, ...rest)))
+      await click(treeRow('brief.pdf'))
+      await click(treeRow('reports'))
+      await settle()
+      await click(treeRow('week.md'))
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)) })
+      await settle()
+      expect(host.querySelector('aside.bot-side [aria-label="File week.md"]')).not.toBeNull()
+      expect(host.querySelector('aside.bot-side [aria-label="File brief.pdf"]')).toBeNull()
+      copies.mockImplementation(copy)
+    })
+
     it('keeps the folders it read while that computer is away, says so, and reads them again when it is back', async () => {
       await open(remote())
       await click(button('Show side panel'))

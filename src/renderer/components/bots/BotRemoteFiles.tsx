@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotFolderListing } from '../../../shared/bots/personal/remoteFiles'
@@ -42,6 +42,9 @@ export function forgetRemoteFolders(): void {
   lastRead.clear()
   trees.clear()
 }
+
+/** Whether this window keeps any folder read of `botId`. */
+const hasRead = (botId: string): boolean => [...lastRead.keys()].some((key) => key.startsWith(`${botId}\n`))
 
 /**
  * Forgets every folder read of `botId` and its tree; whether any folder had been read (a tree that read nothing yet has
@@ -156,13 +159,21 @@ export function BotRemoteFiles({ bot, file, opened, onFile, read = readThroughCl
     setGeneration((count) => count + 1)
   }, [])
   const list = useMemo(() => remoteFolderLister(bot.id, read, stale, cut, revoked), [bot.id, read, stale, cut, revoked])
+  // Only the latest file asked for opens: one asked for before it, or before the pane closed, answers into nothing.
+  const opening = useRef(0)
+  useEffect(() => () => { opening.current += 1 }, [])
   const openFile = useCallback((ref: string) => {
+    const asked = ++opening.current
     // Asked for each time it is opened: that computer checks the copy here against the file, which may have changed.
     void remoteFileToOpen(bot.id, ref, readRemoteFile, undefined, (path) => window.mousse.localFiles.open(path))
-      .then((copy) => onFile(copy), (error: unknown) => host?.failed?.(reason(error)))
+      .then((copy) => { if (opening.current === asked) onFile(copy) }, (error: unknown) => { if (opening.current === asked) host?.failed?.(reason(error)) })
   }, [bot.id, host, onFile])
+  const closeFile = useCallback(() => {
+    opening.current += 1
+    onFile(null)
+  }, [onFile])
 
-  if (file) return <BotFilePane key={`${opened}:${file}`} botId={bot.id} path={file} onClose={() => onFile(null)} />
+  if (file) return <BotFilePane key={`${opened}:${file}`} botId={bot.id} path={file} onClose={closeFile} />
   const computer = bot.lives?.name
   return <div className="bot-side-files">
     <div className="bot-side-files-head">
@@ -171,7 +182,7 @@ export function BotRemoteFiles({ bot, file, opened, onFile, read = readThroughCl
         <RefreshCw size={15} aria-hidden />
       </button>
     </div>
-    {staleFolders.size > 0 && <p className="bot-side-files-note" role="status">{computer ?? 'Its computer'} is away. These are the files as they were.</p>}
+    {(staleFolders.size > 0 || (bot.lives?.offline === true && hasRead(bot.id))) && <p className="bot-side-files-note" role="status">{computer ?? 'Its computer'} is away. These are the files as they were.</p>}
     <FileTree filesRoot={`bot:${bot.id}`} threadId={null} selectedPath={null} refreshKey={refresh} memory={memory} listFolder={list} onSelectFile={openFile} />
     {cutFolders.size > 0 && <p className="bot-side-files-note">Some folders have more files than show here.</p>}
   </div>
