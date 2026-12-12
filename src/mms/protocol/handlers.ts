@@ -267,15 +267,30 @@ function hashText(hash: number, text: string): number {
   return Math.imul(hash, 0x01000193)
 }
 
-/** A short, cheap stand-in for one field of a message: what changes when the field changes in practice. */
-function fieldMark(value: unknown): string {
-  if (typeof value === 'string') return `s${value.length}:${value.slice(-8)}`
-  if (typeof value !== 'object' || value === null) return String(value)
-  if (Array.isArray(value)) return `a${value.length}`
+/** Folds a message or queue field into a 32-bit FNV-1a hash without allocating serialized copies. */
+function hashField(hash: number, value: unknown, depth = 0): number {
+  if (typeof value === 'string') {
+    hash = hashText(hash, `s${value.length}`)
+    return hashText(hash, value)
+  }
+  if (typeof value !== 'object' || value === null) return hashText(hash, `p${String(value)}`)
+  if (depth >= 4) return hashText(hash, Array.isArray(value) ? `a${value.length}` : `o${Object.keys(value).length}`)
+  if (Array.isArray(value)) {
+    hash = hashText(hash, `a${value.length}`)
+    for (let index = 0; index < value.length; index += 1) {
+      hash = hashField(hash, value[index], depth + 1)
+    }
+    return hashText(hash, ']')
+  }
   const record = value as Record<string, unknown>
-  const content = typeof record.content === 'string' ? record.content.length : ''
-  const output = typeof record.output === 'string' ? record.output.length : ''
-  return `o${Object.keys(record).length}:${String(record.status ?? '')}:${content}:${output}`
+  const keys = Object.keys(record)
+  hash = hashText(hash, `o${keys.length}`)
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index]
+    hash = hashText(hash, key)
+    hash = hashField(hash, record[key], depth + 1)
+  }
+  return hashText(hash, '}')
 }
 
 /**
@@ -289,7 +304,7 @@ export function transcriptMark(messages: readonly ChatMessage[], queue: readonly
     for (const row of rows) {
       for (const key of Object.keys(row)) {
         hash = hashText(hash, key)
-        hash = hashText(hash, fieldMark((row as unknown as Record<string, unknown>)[key]))
+        hash = hashField(hash, (row as unknown as Record<string, unknown>)[key])
       }
       hash = hashText(hash, '|')
     }

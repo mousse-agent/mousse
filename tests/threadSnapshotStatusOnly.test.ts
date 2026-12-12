@@ -28,6 +28,8 @@ describe('transcriptMark', () => {
     ['a message was removed', () => transcriptMark([base[0]], queue)],
     ['a message was replaced by another id', () => transcriptMark([base[0], { ...base[1], id: 'a1b' }], queue)],
     ['a queued message was added', () => transcriptMark(base, [...queue, { id: 'q2', text: 'more' }])],
+    ['a queued message was edited to the same length', () => transcriptMark(base, [{ id: 'q1', text: 'and THAT' }])],
+    ['a message was edited to the same length in the middle', () => transcriptMark([message('u1', 'Fxx it', { role: 'user' }), base[1]], queue)],
     ['the queue was claimed', () => transcriptMark(base, [])]
   ]
 
