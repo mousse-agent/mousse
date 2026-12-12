@@ -66,6 +66,7 @@ function render(initial: Record<string, string> = {}) {
       onAttachedFilesChange: () => {},
       voiceMessages: [],
       onVoiceMessagesChange: () => {},
+      enabledSkills: [],
       onSend: () => { heard.push('send') }
     }
     return createElement(ChatComposer, props)
