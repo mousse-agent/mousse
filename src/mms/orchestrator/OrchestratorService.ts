@@ -13039,6 +13039,19 @@ export class OrchestratorService extends EventEmitter {
     return this.getMessageQueue(threadId)
   }
 
+  /**
+   * Read-only view of an already-loaded session's visible messages and pending queue, for cheap status hashing.
+   * Returns null when the session is not loaded; never hydrates runtimes or touches disk.
+   */
+  getLoadedTranscriptAndQueue(threadId: string): { messages: ChatMessage[]; queue: QueuedMessage[] } | null {
+    const session = this.loadedSession(threadId)
+    if (!session) return null
+    this.maskThreadSecrets(threadId, session.messages)
+    const messages = session.messages.filter((message) => !message.hidden)
+    const queue = this.withQueueWait(threadId, listPendingQueue(session.queue).filter((item) => !item.internal))
+    return { messages, queue }
+  }
+
   private emitQueueUpdated(threadId: string, items: QueuedMessage[]): void {
     // A message an agent watches may have moved in its queue (an edit, a steer, a hand-back, a removal).
     this.settleNotices?.touch(threadId)

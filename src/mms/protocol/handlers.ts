@@ -3301,7 +3301,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // else is built: no agents, tasks, terminals, questions, every thread's turns or messages. A service that does
       // not know it answers in full, which carries the same fields.
       if (asOptionalBoolean(p.statusOnly, 'statusOnly') === true) {
-        const loaded = ctx.mms.orchestrator.hasSession(threadId)
+        const loaded = ctx.mms.orchestrator.getLoadedTranscriptAndQueue(threadId)
         return {
           activity: ctx.mms.threadRuntimes.get(threadId)?.activity ?? 'idle',
           activeTurn: {
@@ -3312,7 +3312,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           turnState: ctx.mms.orchestrator.getTurnState(threadId),
           // Whether the service holds a turn state for the thread, which a full answer tells by its `turnSnapshot`.
           turnHeld: Object.prototype.hasOwnProperty.call(ctx.mms.orchestrator.getTurnSnapshot(), threadId),
-          ...(loaded ? { messagesMark: transcriptMark(ctx.mms.orchestrator.getMessages(threadId), ctx.mms.orchestrator.listQueue(threadId)) } : {}),
+          ...(loaded ? { messagesMark: transcriptMark(loaded.messages, loaded.queue) } : {}),
           revision: ctx.globalSequence()
         }
       }
