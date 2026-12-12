@@ -155,7 +155,7 @@ import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REACH_KNOWN_MS, REPLY_WINDOW_MS, hasUnknownTag, outboxTextBytes, taggedMessageInput, tagsName, type BotOutboxItem, type BotOutboxOutcome, type BotReachView, type BotReachableBot, type BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
-import { sameReminder } from '../reminderMatch'
+import { reminderWords, sameReminder } from '../reminderMatch'
 import { PAUSED_HINT_PREFIX, PAUSED_HINT_TEXT } from '../../../shared/bots/personal/state'
 import { MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeDeadline, wakeEventLabel, wakeFiredLabel, wakeInput, pendingWakeKey, SILENT_REPLY, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired, WATCHER_TAIL_CHARS, WATCH_REQUEST_HELD, WATCH_REQUEST_OTHER_COMMAND } from '../../../shared/bots/personal/wakes'
 import { commandMaxMinutes, normalizeGuardrailSettings, type GuardrailSettings, type LlmProviderOption } from '../../../shared/settings'
@@ -13189,8 +13189,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.stopWatchersOf(botId, 'held_paused')
     // What runs now is cut off and kept, never ended: its row waits (`paused`, `OWNER_PAUSED`), so its calls from here on
     // are refused and nothing it says is posted, and its run ends as a wall ends one. Its thread keeps what it did; on
-    // Resume it goes on there (`continuePausedTurns`), told of any call cut off whose effect is unknown. Jobs it handed
-    // off go on; their news waits. The owner's Stop is unchanged: it ends a turn for good.
+    // Resume it goes on there (`continuePausedTurns`), told of any call cut off whose effect is unknown. Its consults and
+    // subagents stop with it, as at a wall, and it asks again for what it still needs. Jobs it handed off (threads of the
+    // owner's) go on; their news waits. The owner's Stop is unchanged: it ends a turn for good.
     for (const row of this.store.activationsIn(botId, ['running'])) {
       if (!this.store.moveActivation(row.id, ['running'], 'paused', { endReason: OWNER_PAUSED })) continue
       this.live.get(row.id)?.controller.abort(new BotWallAbort('bot_paused'))
@@ -13292,11 +13293,22 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const held = this.store.laneActivations(botId, 'chat', ['queued']).find((row) => ownerChatTurn(row) && !unattendedChatTurn(row) && row.trigger.kind === 'manual')
     if (!held || held.trigger.kind !== 'manual') return
     const wallTurn = walls[0]!.activationId
-    if (!(await this.continueChatWith(botId, held.trigger.input, held.trigger.owner))) return
-    this.store.db.transaction(() => {
-      if (!this.store.moveActivation(held.id, ['queued'], 'cancelled', { endReason: 'merged' })) return
+    // The message joins the walled turn before the wall is answered, so a restart in between finds it there
+    // (`wallReplyOf`) and it is never answered twice; it goes back to its own turn if the wall could not take it.
+    const joined = this.store.db.transaction(() => {
+      if (!this.store.moveActivation(held.id, ['queued'], 'cancelled', { endReason: 'merged' })) return false
       this.store.moveOwnerRows(botId, held.id, wallTurn)
+      return true
     })
+    if (!joined) return
+    let taken = false
+    try {
+      taken = await this.continueChatWith(botId, held.trigger.input, held.trigger.owner)
+    } finally {
+      if (!taken) this.store.db.transaction(() => {
+        if (this.store.moveActivation(held.id, ['cancelled'], 'queued', { endReason: null })) this.store.moveOwnerRows(botId, wallTurn, held.id)
+      })
+    }
     this.changed({ botId, activationId: wallTurn })
   }
 
@@ -14572,6 +14584,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (same) {
       // The owner asks for one the bot had set for itself: it is theirs now, and said even while the bot is paused.
       if (ownerSet && same.ownerSet === false) this.store.run('UPDATE bot_reminders SET owner_set = 1 WHERE id = ?', same.id)
+      // Worded fuller this time: the fuller words are said, so nothing the owner asked for is left out.
+      if (reminderWords(text) > reminderWords(same.text)) this.store.run('UPDATE bot_reminders SET text = ? WHERE id = ?', text, same.id)
       return { reminderId: same.id, dueAt: same.dueAt, already: true }
     }
     const reminderId = `rem_${randomUUID()}`

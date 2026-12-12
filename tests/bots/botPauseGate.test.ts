@@ -298,6 +298,8 @@ describe('a reminder set twice', () => {
     const first = f.bots.addReminder(botId, turn.id, { dueAt: new Date(due).toISOString(), text: 'Call the bank' })
     const again = f.bots.addReminder(botId, turn.id, { dueAt: new Date(due).toISOString(), text: 'Reminder from you: call the bank before they close' })
     expect(again).toMatchObject({ reminderId: first.reminderId, already: true })
+    // The fuller words are kept, so nothing asked for is left out.
+    expect(f.store.reminder(first.reminderId)?.text).toBe('Reminder from you: call the bank before they close')
   })
 
   it('two asks with the same words ten minutes apart are two reminders, each said', async () => {
