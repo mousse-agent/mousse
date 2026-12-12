@@ -34,15 +34,20 @@ export function configureLinuxGraphics(
   return true
 }
 
+/** True for an X11 Chromium in a Wayland session: both displays are set and Wayland was not chosen. */
+function runsOnXwayland(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[]): boolean {
+  if (platform !== 'linux' || !env.DISPLAY || !env.WAYLAND_DISPLAY) return false
+  return !(argv.includes('--ozone-platform=wayland') ||
+    (argv.includes('--ozone-platform') && argv[argv.indexOf('--ozone-platform') + 1] === 'wayland'))
+}
+
 /** Xwayland may advertise GLX_OML_sync_control but fail its timing queries.
  * Disable that ANGLE extension, keeping accelerated composition and rendering. */
 export function configureLinuxVsync(
   app: { commandLine: SwitchCommandLine },
   platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[] = process.argv
 ): boolean {
-  if (platform !== 'linux' || !env.DISPLAY || !env.WAYLAND_DISPLAY) return false
-  if (argv.includes('--ozone-platform=wayland') ||
-    (argv.includes('--ozone-platform') && argv[argv.indexOf('--ozone-platform') + 1] === 'wayland')) return false
+  if (!runsOnXwayland(platform, env, argv)) return false
   const feature = 'disableSyncControlSupport'
   const disabled = app.commandLine.getSwitchValue('disable-angle-features').split(',')
   if (disabled.includes(feature)) return false
