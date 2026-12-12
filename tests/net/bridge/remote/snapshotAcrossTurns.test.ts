@@ -30,7 +30,7 @@ interface Seen {
   eventType?: string
 }
 
-async function setup() {
+async function setup(initial: () => unknown = () => ({ text: 'small' }), openNow = true) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-snap-turns-')))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const db = new NetDatabase({ profileDir: dir })
@@ -50,7 +50,7 @@ async function setup() {
     keys,
     clock: systemClock,
     source: {
-      snapshot: () => ({ text: 'small' }),
+      snapshot: initial,
       onThread: (_threadId, listener) => {
         emit = listener
         return () => undefined
@@ -63,6 +63,7 @@ async function setup() {
     }
   })
   cleanups.push(() => adapter.close())
+  if (!openNow) return { adapter, descriptor: null as unknown as Awaited<ReturnType<ThreadStreamAdapter['open']>>, emit: (event: ThreadSourceEvent) => emit(event), seen }
   const descriptor = await adapter.open('thread-1')
   seen.length = 0
   return { adapter, descriptor, emit: (event: ThreadSourceEvent) => emit(event), seen }
@@ -109,6 +110,19 @@ describe('a large snapshot stored across turns', () => {
     expectWhole(seen)
     await turn()
     await turn()
+    expect(seen.filter((record) => record.type === 'thread.snapshot.begin')).toHaveLength(1)
+  })
+
+  it('opens a large initial snapshot across turns of the event loop before returning', async () => {
+    const { adapter, seen } = await setup(large, false)
+    let storedWhenTimerRan = -1
+    setImmediate(() => { storedWhenTimerRan = seen.length })
+    const descriptor = await adapter.open('thread-1')
+    expect(storedWhenTimerRan).toBeGreaterThan(0)
+    expect(storedWhenTimerRan).toBeLessThan(seen.length)
+    expectWhole(seen)
+    // Already published in full: openSnapshot afterwards does not publish a second snapshot.
+    adapter.store.openSnapshot(descriptor.id)
     expect(seen.filter((record) => record.type === 'thread.snapshot.begin')).toHaveLength(1)
   })
 

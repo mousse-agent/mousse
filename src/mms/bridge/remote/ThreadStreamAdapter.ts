@@ -155,6 +155,10 @@ interface SnapshotRun {
   backlog: Array<{ run: () => void; snapshot: boolean }>
   /** Runs once the snapshot is stored, before the backlog. */
   after?: () => void
+  /** Resolves once the snapshot is stored, or rejects if it fails or the stream closes first. */
+  done: Promise<void>
+  resolve: () => void
+  reject: (error: unknown) => void
 }
 export interface ThreadStreamOptions {
   db: NetDatabase
@@ -396,12 +400,13 @@ export class ThreadStreamAdapter {
 
   /**
    * Opens the thread's display stream as `activate` does. A stream not open yet first has its source read what the
-   * snapshot needs off the event loop (`ThreadSourcePort.warm`); the snapshot is then built once, from that.
+   * snapshot needs off the event loop (`ThreadSourcePort.warm`), then stores a large first snapshot across event-loop
+   * turns before returning the descriptor so readers see a complete snapshot without freezing the service.
    */
   async open(threadId: string, holder?: string): Promise<StreamDescriptor> {
+    if (typeof threadId === 'string' && isPrivateKey(threadId)) throw new NetError('bad_request')
     if (
       typeof threadId === 'string' &&
-      !isPrivateKey(threadId) &&
       ![...this.active.values()].some((thread) => thread.threadId === threadId)
     ) {
       try {
@@ -410,7 +415,7 @@ export class ThreadStreamAdapter {
         // Reading ahead is only to spare the event loop; the snapshot reads what it needs itself.
       }
     }
-    return this.activate(threadId, holder)
+    return await this.activateKeyAsync(threadId, holder)
   }
 
   /**
@@ -432,7 +437,7 @@ export class ThreadStreamAdapter {
   async openPrivateWarm(spec: PrivateSpec, stillAllowed?: () => void): Promise<StreamDescriptor> {
     const key = privateKey(spec)
     const warm = this.options.source.warm
-    if (spec.kind !== 'thread' || !warm || this.isOpen(key)) return this.openPrivate(spec)
+    if (spec.kind !== 'thread' || !warm || this.isOpen(key)) return await this.activateKeyAsync(key, undefined, spec)
     // Opens of one thread that is still being read share that read; each caller checks its own permission after it.
     let pending = this.opening.get(key)
     if (!pending) {
@@ -461,7 +466,7 @@ export class ThreadStreamAdapter {
       await pending.read
       if (pending.cancelled || this.closed) throw new NetError('cancelled')
       stillAllowed?.()
-      return this.openPrivate(spec)
+      return await this.activateKeyAsync(key, undefined, spec)
     } finally {
       if (--pending.waiters === 0 && this.opening.get(key) === pending) this.opening.delete(key)
     }
@@ -700,7 +705,17 @@ export class ThreadStreamAdapter {
     if (full()) throw new NetError('rate_limited')
   }
 
-  private activateKey(threadId: string, holder?: string, given?: PrivateSpec): StreamDescriptor {
+  private async activateKeyAsync(threadId: string, holder?: string, given?: PrivateSpec): Promise<StreamDescriptor> {
+    const descriptor = this.activateKey(threadId, holder, given, true)
+    const thread = this.active.get(descriptor.id)
+    if (thread?.refresh) {
+      await thread.refresh.done
+      if (this.closed || this.active.get(descriptor.id) !== thread) throw new NetError('cancelled')
+    }
+    return descriptor
+  }
+
+  private activateKey(threadId: string, holder?: string, given?: PrivateSpec, yieldSnapshot = false): StreamDescriptor {
     if (typeof threadId !== 'string' || !threadId.length || threadId.length > 256)
       throw new NetError('bad_request')
     const spec = given ?? (isPrivateKey(threadId) ? parsePrivateKey(threadId) : undefined)
@@ -791,7 +806,7 @@ export class ThreadStreamAdapter {
     }
     if (spec) this.privateBindings.set(descriptor.id, { reader: spec.reader, kind: spec.kind })
     else if (holder !== undefined && this.metered(threadId)) thread.holders.set(holder, now)
-    this.refreshSnapshot(thread, first)
+    if (!yieldSnapshot) this.refreshSnapshot(thread, first)
     this.active.set(thread.stream, thread)
     this.scheduleSweep()
     const fail = (error: unknown): void => {
@@ -887,6 +902,7 @@ export class ThreadStreamAdapter {
       },
       fail
     )
+    if (yieldSnapshot) this.startRefresh(thread, first)
     return descriptor
   }
 
@@ -1195,7 +1211,15 @@ export class ThreadStreamAdapter {
   private startRefresh(thread: ActiveThread, built?: Uint8Array, after?: () => void): void {
     this.finishRefresh(thread)
     if (this.closed || this.active.get(thread.stream) !== thread) return
-    const run: SnapshotRun = { steps: this.refreshSteps(thread, built, true), backlog: [], ...(after ? { after } : {}) }
+    let resolve!: () => void
+    let reject!: (error: unknown) => void
+    const done = new Promise<void>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    // Background refreshes have no caller awaiting `done`; suppress unhandled rejections when they fail or are dropped.
+    done.catch(() => {})
+    const run: SnapshotRun = { steps: this.refreshSteps(thread, built, true), backlog: [], ...(after ? { after } : {}), done, resolve, reject }
     thread.refresh = run
     this.pumpRefresh(thread, run)
   }
@@ -1221,6 +1245,7 @@ export class ThreadStreamAdapter {
       }
     } catch (error) {
       if (thread.refresh === run) thread.refresh = undefined
+      run.reject(error)
       this.failThread(thread, error)
       return
     }
@@ -1236,6 +1261,7 @@ export class ThreadStreamAdapter {
         }
       } catch (error) {
         if (thread.refresh === run) thread.refresh = undefined
+        run.reject(error)
         this.failThread(thread, error)
         return
       }
@@ -1257,6 +1283,7 @@ export class ThreadStreamAdapter {
     if (thread.refresh === run) thread.refresh = undefined
     // The rest of the snapshot is not stored: no reader is served from this stream any more.
     run.steps.return(undefined)
+    run.reject(new NetError('cancelled'))
     return true
   }
   /** After a snapshot is stored: `after`, then what waited for it, in order, until one starts the next snapshot. */
@@ -1265,9 +1292,11 @@ export class ThreadStreamAdapter {
     try {
       run.after?.()
     } catch (error) {
+      run.reject(error)
       this.failThread(thread, error)
       return
     }
+    run.resolve()
     const waiting = run.backlog
     while (waiting.length) {
       if (this.closed || this.active.get(thread.stream) !== thread) return
@@ -1298,12 +1327,14 @@ export class ThreadStreamAdapter {
   deactivate(threadId: string): void {
     for (const [stream, thread] of this.active)
       if (thread.threadId === threadId) {
+        const running = thread.refresh
         thread.dispose?.()
         this.stopDeltas(thread)
         // A reply's kept latest delta (`PeerDirectory.latestDeltas`) is not replayed once the stream is let go.
         this.options.onDeltaDiscard?.(stream, isMessageKey)
         this.dropBatch(thread)
         this.active.delete(stream)
+        if (running) this.letGo(thread, running)
         return
       }
   }
@@ -1473,9 +1504,11 @@ export class ThreadStreamAdapter {
     this.sweepTimer?.cancel()
     this.sweepTimer = undefined
     for (const thread of this.active.values()) {
+      const running = thread.refresh
       thread.dispose?.()
       this.stopDeltas(thread)
       this.dropBatch(thread)
+      if (running) this.letGo(thread, running)
     }
     this.active.clear()
   }
