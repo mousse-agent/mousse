@@ -5,7 +5,7 @@ import { useViewerZoom } from '../fileViewer/FileViewRegion'
 import { isMacPlatform, withShortcut } from '../fileViewer/viewerKeys'
 import { routeLink } from '../../utils/chatLinks'
 import { DelayedLoader } from '../ui/DelayedLoader'
-import { selectAgain, selectionIn } from './textSelection'
+import { restoreSelection, selectAgain, selectionIn } from './textSelection'
 import {
   DOC_PAGE_GAP,
   DOC_PAGE_PADDING_TOP,
@@ -179,6 +179,16 @@ function PdfPageView({
   const lastScrolledSeqRef = useRef(-1)
   /** The reader's selection on this page, kept until a redraw selects it again (one cancelled by a newer zoom keeps it). */
   const pendingSelectionRef = useRef<{ start: number; end: number } | null>(null)
+  // A selection the reader makes elsewhere while a redraw is pending replaces the kept one.
+  useEffect(() => {
+    const onChange = () => {
+      const host = textLayerRef.current
+      const now = window.getSelection()
+      if (pendingSelectionRef.current && host && now && now.rangeCount > 0 && !now.isCollapsed && !host.contains(now.anchorNode)) pendingSelectionRef.current = null
+    }
+    document.addEventListener('selectionchange', onChange)
+    return () => document.removeEventListener('selectionchange', onChange)
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -244,7 +254,7 @@ function PdfPageView({
           if (cancelled) return
           const selected = pendingSelectionRef.current
           pendingSelectionRef.current = null
-          if (selected) selectAgain(textHost, selected)
+          if (selected) restoreSelection(textHost, selected)
           setTextReadyVersion((version) => version + 1)
         }
 

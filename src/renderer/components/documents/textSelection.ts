@@ -38,3 +38,14 @@ export function selectAgain(host: HTMLElement, at: { start: number; end: number 
   selection.removeAllRanges()
   selection.addRange(range)
 }
+
+/**
+ * Selects the kept text again, unless the reader has since selected something else: a newer selection is theirs.
+ * Returns whether it did.
+ */
+export function restoreSelection(host: HTMLElement, kept: { start: number; end: number }): boolean {
+  const now = typeof window !== 'undefined' ? window.getSelection() : null
+  if (now && now.rangeCount > 0 && !now.isCollapsed) return false
+  selectAgain(host, kept)
+  return true
+}

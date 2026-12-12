@@ -208,3 +208,23 @@ describe('text selected on a PDF page', () => {
     document.body.replaceChildren()
   })
 })
+
+describe('a kept PDF selection', () => {
+  it('is not put back over a newer selection the reader made while the page redrew', async () => {
+    const { restoreSelection } = await import('../../src/renderer/components/documents/textSelection')
+    const page = document.createElement('div')
+    page.innerHTML = '<span>The quick </span><span>brown fox</span>'
+    const other = document.createElement('p')
+    other.textContent = 'a newer choice'
+    document.body.append(page, other)
+    // The reader selected other text meanwhile: it stays.
+    window.getSelection()!.selectAllChildren(other)
+    expect(restoreSelection(page, { start: 4, end: 9 })).toBe(false)
+    expect(window.getSelection()!.toString()).toBe('a newer choice')
+    // Nothing selected since (the redraw dropped the old selection): the kept text is selected again.
+    window.getSelection()!.removeAllRanges()
+    expect(restoreSelection(page, { start: 4, end: 9 })).toBe(true)
+    expect(window.getSelection()!.toString()).toBe('quick')
+    document.body.replaceChildren()
+  })
+})
