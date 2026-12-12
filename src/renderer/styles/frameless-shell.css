@@ -83,6 +83,25 @@ html[data-theme] .app .browser-dock-host::after {
   pointer-events: none;
 }
 
+/* In software (Chromium lost the GPU: data-software-rendering, set by the main process), a mask over the whole pane
+   is blended on the CPU each time anything under it repaints, such as streaming text. The edge light is then two inset
+   shadows, the same lit top over a dimmer ring, which paint as plain rounded rectangles. */
+html[data-theme][data-software-rendering='true'] .app :is(.sidebar, .chat-workspace)::after,
+html[data-theme][data-software-rendering='true'] .app .main-area > :not(.header)::after,
+html[data-theme][data-software-rendering='true'] .app .browser-dock-host::after {
+  padding: 0;
+  background: none;
+  -webkit-mask: none;
+  mask: none;
+  box-shadow: inset 0 1px 0 var(--specular-top), inset 0 0 0 1px var(--specular-mid);
+}
+
+html[data-theme='high-contrast'][data-software-rendering='true'] .app :is(.sidebar, .chat-workspace)::after,
+html[data-theme='high-contrast'][data-software-rendering='true'] .app .main-area > :not(.header)::after,
+html[data-theme='high-contrast'][data-software-rendering='true'] .app .browser-dock-host::after {
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.4);
+}
+
 /* A bot's chat paints its bubbles and the ring around its face from --bg-primary (bots.css): the pane, here. */
 html[data-theme] .app .bot-conversation {
   --bg-primary: var(--pane-surface);
