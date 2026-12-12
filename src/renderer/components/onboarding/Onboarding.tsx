@@ -30,7 +30,7 @@ import { HiddenEmail } from '../ui/HiddenEmail'
 import { Spinner } from '../ui/Spinner'
 import { showToast } from '../ui/Toast'
 import { WindowCaptionButtons } from '../WindowCaptionButtons'
-import { ThreadExample } from './ThreadExample'
+import { BotWalkthrough } from './BotWalkthrough'
 import '../../styles/settings.css'
 import '../../styles/providers.css'
 import './onboarding.css'
@@ -187,7 +187,7 @@ function Onboarding() {
           )}
           <div className="onb-content" key={`content-${step}`}>
             {step === 'welcome' && <WelcomeSection experience={experience} onChoose={setExperience} {...(askName ? { name: { value: nameDraft, onChange: setNameDraft } } : {})} />}
-            {step === 'example' && <ThreadExample />}
+            {step === 'example' && <BotWalkthrough />}
             {(step === 'connect' || step === 'quick') && (
               <ConnectSection providers={providers} guided={experience === 'guided'} onSignIn={startSignIn} />
             )}

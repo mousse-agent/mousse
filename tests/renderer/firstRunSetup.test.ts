@@ -374,27 +374,59 @@ describe('Set up Mousse', () => {
     expect(button('Try again')).toBeNull()
   })
 
-  it('walks through a sample thread without starting one, and resets it on a new example or replay', async () => {
+  it('lets a newcomer pause on the bot’s role, the request and the finished draft without creating a chat', async () => {
     await mount()
     await start('guided')
-    const log = () => page()?.querySelector('[role="log"]')?.textContent
-    expect(log()).toBe('')
-    await click('Send sample')
-    expect(log()).toContain('Ravi')
-    await click('Check the answer')
-    expect(log()).toMatch(/proposal/i)
-    await click('Follow up')
-    expect(log()).toMatch(/Hi team/)
-    await click('Replay')
-    expect(log()).toBe('')
-    await click('Quotes')
-    await click('Send sample')
-    expect(log()).toContain('11,900')
-    await click('Contracts')
-    expect(log()).toBe('')
-    await click('Send sample')
-    expect(log()).toContain('60 days')
+    const video = page()!.querySelector('video')!
+    expect(video.getAttribute('src')).toMatch(/mira\.webm/)
+    const pause = vi.spyOn(video, 'pause').mockImplementation(() => {})
+    const chapter = (label: string) => page()!.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+    for (const [label, from, until] of [
+      ['Create a bot', 2, 4.5],
+      ['Give Mira a role', 6.72, 10],
+      ['Choose an AI', 10, 12.5],
+      ['Review access', 12.52, 15],
+      ['Send the notes', 17.68, 20],
+      ['Check the draft', 21.04, 27]
+    ] as const) {
+      await act(async () => chapter(label).click())
+      expect(video.currentTime).toBeGreaterThanOrEqual(from)
+      expect(video.currentTime).toBeLessThan(until)
+      expect(chapter(label).getAttribute('aria-current')).toBe('step')
+    }
+    expect(pause).toHaveBeenCalledTimes(6)
+    await act(async () => {
+      video.currentTime = 0
+      video.dispatchEvent(new Event('timeupdate'))
+    })
+    expect(chapter('Create a bot').getAttribute('aria-current')).toBe('step')
     expect(created).not.toHaveBeenCalled()
+  })
+
+  it('keeps the steps readable and setup usable if the demo cannot play', async () => {
+    await mount()
+    await start('guided')
+    await act(async () => { page()!.querySelector('video')!.dispatchEvent(new Event('error')) })
+    expect(page()?.textContent).toContain('The video couldn’t play')
+    expect(page()?.textContent).toContain('Give Mira a role')
+    expect(page()?.textContent).toContain('10% travel cut')
+    await click('Next')
+    expect(rowOf('Claude Code')).not.toBeNull()
+    expect(created).not.toHaveBeenCalled()
+  })
+
+  it('keeps the walkthrough still with reduced motion and lets the user continue without playing it', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    try {
+      await mount()
+      await start('guided')
+      expect(page()?.querySelector('video')?.autoplay).toBe(false)
+      await click('Next')
+      expect(page()?.querySelector('video')).toBeNull()
+      expect(rowOf('Claude Code')).not.toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('keeps advanced setup out of the guided path and lets a new user chat without a folder', async () => {
@@ -422,7 +454,7 @@ describe('Set up Mousse', () => {
     expect(button('Get started')?.disabled).toBe(true)
     expect(document.querySelectorAll('input[type="radio"]')).toHaveLength(3)
     await start('guided')
-    expect(page()?.textContent).toMatch(/thread/i)
+    expect(page()?.querySelector('video')).not.toBeNull()
     expect(button('Choose folder')).toBeNull()
     await click('Back')
     expect(level('guided').checked).toBe(true)
