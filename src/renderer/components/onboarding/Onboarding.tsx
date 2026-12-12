@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { create } from 'zustand'
 import { accountEmail, describeStatus, type InstanceSnapshot } from '../../../shared/harness/status'
 import type { ProviderAddOption } from '../../../shared/harness/types'
@@ -123,10 +123,6 @@ function Onboarding() {
   const step = steps[at]
   const last = step !== 'welcome' && at === steps.length - 1
   const art = ART[step]
-  // What a first chat still needs, each named with the page that sets it.
-  const needs: { step: Step; label: string }[] = []
-  if (!anyReady) needs.push({ step: step === 'quick' ? 'quick' : 'connect', label: 'connect an AI' })
-  if (experience === 'intermediate' && !project) needs.push({ step: 'project', label: 'pick a project' })
   // What should bots call you? (docs/plans/what-bots-call-you.md): on Welcome, in the one window that claims it, while no
   // name is set and no bot asked yet, once per profile. Once shown it stays for this setup, its words kept across Back.
   // Leaving Welcome saves a name typed there, without waiting, while no name is set or it is still the one this field
@@ -188,20 +184,14 @@ function Onboarding() {
             {(step === 'connect' || step === 'quick') && <ConnectSection providers={providers} guided={experience === 'guided'} />}
             {(step === 'project' || step === 'quick') && <ProjectSection project={project} experience={experience} />}
             {step === 'phone' && <PhoneSection />}
-            {last && needs.length > 0 && (
+            {last && !anyReady && (
               <p className="onb-needs">
                 To start chatting,{' '}
-                {needs.map((need, position) => (
-                  <Fragment key={need.step}>
-                    {position > 0 && ' and '}
-                    {need.step === step ? need.label : (
-                      <button type="button" className="onb-link" onClick={() => setIndex(steps.indexOf(need.step))}>
-                        {need.label}
-                      </button>
-                    )}
-                  </Fragment>
-                ))}{' '}
-                first.
+                {step === 'quick' ? 'connect an AI' : (
+                  <button type="button" className="onb-link" onClick={() => setIndex(steps.indexOf('connect'))}>
+                    connect an AI
+                  </button>
+                )} first.
               </p>
             )}
           </div>
@@ -216,15 +206,14 @@ function Onboarding() {
             </div>
             {step !== 'welcome' && <StepDots count={steps.length} at={at} />}
             <div className="onb-footer-end">
-              {/* Once a first chat can start, the last page's main button does what Skip setup would. */}
-              {!(last && needs.length === 0) && (
+              {!(last && anyReady) && (
                 <button type="button" className="settings-btn onb-btn onb-btn-quiet" onClick={skip}>Skip setup</button>
               )}
               {last ? (
                 <button
                   type="button"
                   className="btn btn-primary onb-btn onb-btn-primary"
-                  disabled={needs.length > 0}
+                  disabled={!anyReady}
                   onClick={() => finish(project, true)}
                 >
                   Start chatting
@@ -375,7 +364,7 @@ function AgentRow({ snapshot, guided }: { snapshot: InstanceSnapshot; guided: bo
   )
   const run = (work: () => Promise<unknown>) => {
     setBusy(true)
-    void work().catch(() => {}).finally(() => setBusy(false))
+    void runWithToast(`connect ${snapshot.displayName}`, work).finally(() => setBusy(false))
   }
   let description: ReactNode = status.headline
   let control: ReactNode = null
@@ -410,11 +399,12 @@ function AgentRow({ snapshot, guided }: { snapshot: InstanceSnapshot; guided: bo
 function ProjectSection({ project, experience }: { project: Project | undefined; experience: Experience | undefined }) {
   const [busy, setBusy] = useState(false)
   const projects = useAppStore((state) => state.projects)
-  const known = useRef<ReadonlySet<string> | null>(null)
-  known.current ??= new Set(projects.map((entry) => entry.id))
+  const previous = useRef(projects)
   useEffect(() => {
+    const known = previous.current
+    previous.current = projects
     if (project) return
-    const added = projects.find((entry) => !known.current?.has(entry.id))
+    const added = projects.find((entry) => !known.some((old) => old.id === entry.id))
     if (added) useOnboarding.setState({ projectId: added.id })
   }, [projects, project])
   const pick = async () => {
@@ -433,9 +423,9 @@ function ProjectSection({ project, experience }: { project: Project | undefined;
   return (
     <section className="onb-section" aria-label="Pick a project">
       <SectionHead title={experience === 'intermediate' ? 'Pick a project' : 'Work with a folder (optional)'}>
-        {experience === 'intermediate'
-          ? 'Choose the folder you want your AI to work in. You can add more later.'
-          : 'Start chatting without a folder, or choose one for the AI to work in.'}
+        {experience === 'guided'
+          ? 'You can start with a message. If you want your AI to read or change files, choose a folder with just the files for this task.'
+          : 'A project is a folder your AI can work in. Leave it blank to chat without one.'}
       </SectionHead>
       <SettingsGroup className="onb-group">
         {project ? (
@@ -443,15 +433,18 @@ function ProjectSection({ project, experience }: { project: Project | undefined;
             leading={<span className="onb-lead-icon"><FolderOpen size={16} /></span>}
             title={project.name}
             description={<span className="onb-ok"><Check size={13} strokeWidth={2.4} />{shortPath(project.path)}</span>}
-            control={<button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => void pick()}>Change</button>}
+            control={<>
+              <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => useOnboarding.setState({ projectId: null })}>No project</button>
+              <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => void runWithToast('open a folder', pick)}>Change</button>
+            </>}
           />
         ) : (
           <>
             <SettingsRow
               leading={<span className="onb-lead-icon"><FolderOpen size={16} /></span>}
               title="Open a folder"
-              description="Any folder on this computer"
-              control={<button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => void pick()}>Choose folder</button>}
+              description="You can add more folders later"
+              control={<button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => void runWithToast('open a folder', pick)}>Choose folder</button>}
             />
             {experience !== 'guided' && (
               <SettingsRow

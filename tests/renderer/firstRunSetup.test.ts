@@ -33,7 +33,7 @@ vi.mock('../../src/renderer/components/ui/Toast', async (importOriginal) => {
 
 const PROFILE = 'profile-1'
 const site: Project = { id: 'p-site', name: 'website', path: '/home/me/website', createdAt: '2026-11-23T10:00:00.000Z', order: 0 }
-const draft = { id: 't-draft', name: 'New Chat', projectId: null }
+const draft = { id: 't-draft', name: 'New Chat' }
 const started = { id: 't-old', name: 'Fix the build', projectId: null, startedAt: '2026-11-20T10:00:00.000Z' }
 
 /** Signed in, networking on, keys protected, and this computer owns the devices list: it can make a phone code. */
@@ -99,7 +99,7 @@ function bridge(options: { openFolder?: Project | null } = {}) {
         created(...args)
         return { id: 't-new', name: 'New Chat', projectId: args[1] }
       },
-      select: async () => {}
+      select: vi.fn(async () => {})
     },
     platformRequest: {
       request: async (method: string) => {
@@ -412,11 +412,11 @@ describe('Set up Mousse', () => {
   })
 
   it.each([
-    { ai: false, project: false, needs: 'To start chatting, connect an AI and pick a project first.', links: ['connect an AI', 'pick a project'] },
-    { ai: true, project: false, needs: 'To start chatting, pick a project first.', links: ['pick a project'] },
+    { ai: false, project: false, needs: 'To start chatting, connect an AI first.', links: ['connect an AI'] },
+    { ai: true, project: false, needs: undefined, links: [] },
     { ai: false, project: true, needs: 'To start chatting, connect an AI first.', links: ['connect an AI'] },
     { ai: true, project: true, needs: undefined, links: [] }
-  ])('on the last page with an AI $ai and a project $project, Start chatting waits for both and says what is missing', async ({ ai, project, needs, links }) => {
+  ])('with an AI $ai and a project $project, Start chatting requires only an AI', async ({ ai, project, needs, links }) => {
     await mount()
     await toPage('Connect an AI')
     if (ai) {
@@ -432,18 +432,14 @@ describe('Set up Mousse', () => {
       expect(rowOf('website')?.textContent).toContain('~/website')
     }
     await toPage('Use Mousse on your phone')
-    expect(button('Start chatting')?.disabled).toBe(!(ai && project))
+    expect(button('Start chatting')?.disabled).toBe(!ai)
     expect(document.body.querySelector('.onb-needs')?.textContent).toBe(needs)
     expect([...document.body.querySelectorAll('.onb-needs button')].map((link) => link.textContent)).toEqual(links)
-    // Ready to finish, Skip setup would only repeat Start chatting.
-    expect(!!button('Skip setup')).toBe(!(ai && project))
+    expect(!!button('Skip setup')).toBe(!ai)
   })
 
   it('goes back from the last page to the page that sets what is missing', async () => {
     await mount()
-    await toPage('Use Mousse on your phone')
-    await click('pick a project')
-    expect(title()).toBe('Pick a project')
     await toPage('Use Mousse on your phone')
     await click('connect an AI')
     expect(title()).toBe('Connect an AI')
@@ -505,11 +501,15 @@ describe('Set up Mousse', () => {
     await signIn()
     await toPage('Pick a project')
     expect(button('Next')).toBeNull()
-    // The missing step is this page: named, not linked.
-    expect(document.body.querySelector('.onb-needs')?.textContent).toBe('To start chatting, pick a project first.')
-    expect(document.body.querySelector('.onb-needs button')).toBeNull()
-    await click('Choose folder')
     expect(button('Start chatting')?.disabled).toBe(false)
+    await click('Choose folder')
+    expect(rowOf('website')).not.toBeNull()
+    await click('No project')
+    expect(rowOf('website')).toBeNull()
+    expect(button('Start chatting')?.disabled).toBe(false)
+    await click('Start chatting')
+    expect(window.mousse.threads.select).toHaveBeenCalledWith('t-draft')
+    expect(created).not.toHaveBeenCalled()
   })
 })
 
