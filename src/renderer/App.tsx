@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useCallback, useState, startTransition, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { Suspense, lazy, useEffect, useRef, useCallback, useState, useSyncExternalStore, startTransition, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 
 import { useChatsStore } from './stores/chatsStore'
 import { followPushedList } from './lib/followPushedList'
@@ -74,7 +74,12 @@ const MIN_THREADS_SIDEBAR_WIDTH = 180
 const MAX_THREADS_SIDEBAR_WIDTH = 480
 
 const threadsSidebarMaxWidth = (): number =>
-  Math.max(MIN_THREADS_SIDEBAR_WIDTH, Math.min(MAX_THREADS_SIDEBAR_WIDTH, window.innerWidth * THREADS_SIDEBAR_MAX_SHARE))
+  Math.max(MIN_THREADS_SIDEBAR_WIDTH, Math.min(MAX_THREADS_SIDEBAR_WIDTH, Math.floor(window.innerWidth * THREADS_SIDEBAR_MAX_SHARE)))
+
+const subscribeToWindowResize = (onResize: () => void) => {
+  window.addEventListener('resize', onResize)
+  return () => window.removeEventListener('resize', onResize)
+}
 
 /**
  * The row the conversation shares with the panel area: their two widths, without the divider between
@@ -209,7 +214,10 @@ export default function App() {
 
   const threadsSidebarOpen = useAppStore((s) => s.threadsSidebarOpen)
 
-  const threadsSidebarWidth = useAppStore((s) => s.threadsSidebarWidth)
+  const savedThreadsSidebarWidth = useAppStore((s) => s.threadsSidebarWidth)
+  // A width saved in a wider window shows at most this window's maximum, so the conversation and the panel area beside
+  // it keep their room; the saved width comes back in a wider window. App renders again only when the shown width changes.
+  const threadsSidebarWidth = useSyncExternalStore(subscribeToWindowResize, () => Math.min(savedThreadsSidebarWidth, threadsSidebarMaxWidth()))
 
   const setThreadsSidebarWidth = useAppStore((s) => s.setThreadsSidebarWidth)
 
