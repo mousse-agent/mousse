@@ -279,20 +279,23 @@ function fieldMark(value: unknown): string {
 }
 
 /**
- * A mark of a loaded thread's transcript that changes when a message is added, removed or changes what it shows, read
- * without copying or serializing the messages (`thread.snapshot` `messagesMark`). A window that holds the transcript an
- * answer carried need not read it again while the mark stays the same.
+ * A mark of a loaded thread's transcript and queue that changes when a message or queued item is added, removed or
+ * changes what it shows, read without copying or serializing them (`thread.snapshot` `messagesMark`). A window that
+ * holds the transcript and queue an answer carried need not read them again while the mark stays the same.
  */
-export function transcriptMark(messages: readonly ChatMessage[]): string {
+export function transcriptMark(messages: readonly ChatMessage[], queue: readonly object[] = []): string {
   let hash = 0x811c9dc5
-  for (const message of messages) {
-    for (const key of Object.keys(message)) {
-      hash = hashText(hash, key)
-      hash = hashText(hash, fieldMark((message as unknown as Record<string, unknown>)[key]))
+  for (const rows of [messages, queue] as const) {
+    for (const row of rows) {
+      for (const key of Object.keys(row)) {
+        hash = hashText(hash, key)
+        hash = hashText(hash, fieldMark((row as Record<string, unknown>)[key]))
+      }
+      hash = hashText(hash, '|')
     }
-    hash = hashText(hash, '|')
+    hash = hashText(hash, '#')
   }
-  return `${messages.length}:${(hash >>> 0).toString(36)}`
+  return `${messages.length}:${queue.length}:${(hash >>> 0).toString(36)}`
 }
 
 /** A map keyed by thread id, without private threads unless the caller is on this computer. */
@@ -3309,7 +3312,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           turnState: ctx.mms.orchestrator.getTurnState(threadId),
           // Whether the service holds a turn state for the thread, which a full answer tells by its `turnSnapshot`.
           turnHeld: Object.prototype.hasOwnProperty.call(ctx.mms.orchestrator.getTurnSnapshot(), threadId),
-          ...(loaded ? { messagesMark: transcriptMark(ctx.mms.orchestrator.getMessages(threadId)) } : {}),
+          ...(loaded ? { messagesMark: transcriptMark(ctx.mms.orchestrator.getMessages(threadId), ctx.mms.orchestrator.listQueue(threadId)) } : {}),
           revision: ctx.globalSequence()
         }
       }
@@ -3367,7 +3370,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return {
         ...common,
         // The mark of the transcript this answer carries, for a later `statusOnly` read to compare.
-        ...(withTranscript ? { messagesMark: transcriptMark(all) } : {}),
+        ...(withTranscript ? { messagesMark: transcriptMark(all, ctx.mms.orchestrator.listQueue(threadId)) } : {}),
         messages: withNewestImages(shown.messages),
         ...(shown.earlier ? { earlier: shown.earlier } : {}),
         queue: withTranscript ? withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) : [],
