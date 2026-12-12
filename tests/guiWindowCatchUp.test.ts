@@ -11,6 +11,8 @@ const handlers = vi.hoisted(() => new Map<string, (event: unknown, ...args: unkn
 const sent = vi.hoisted(() => [] as Array<{ channel: string; data: unknown }>)
 const appEvents = vi.hoisted(() => new Map<string, Array<(...args: unknown[]) => void>>())
 const windows = vi.hoisted(() => [] as unknown[])
+const gpuStatus = vi.hoisted(() => ({ current: { gpu_compositing: 'enabled', rasterization: 'enabled', webgl: 'enabled' } as Record<string, string> }))
+const executedScripts = vi.hoisted(() => [] as string[])
 
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
@@ -19,6 +21,7 @@ vi.mock('electron', () => ({
   app: {
     getPath: () => '',
     getVersion: () => '0.0.0',
+    getGPUFeatureStatus: () => gpuStatus.current,
     on: (event: string, listener: (...args: unknown[]) => void) => { appEvents.set(event, [...(appEvents.get(event) ?? []), listener]) }
   },
   shell: {},
@@ -50,7 +53,8 @@ const win = Object.assign(new EventEmitter(), {
   webContents: Object.assign(new EventEmitter(), {
     id: WINDOW,
     isDestroyed: () => false,
-    send: (channel: string, data: unknown) => void sent.push({ channel, data })
+    send: (channel: string, data: unknown) => void sent.push({ channel, data }),
+    executeJavaScript: (code: string) => { executedScripts.push(code); return Promise.resolve() }
   })
 })
 windows.push(win)
@@ -731,5 +735,71 @@ describe('the catch-up in the window', () => {
     expect(ids).toEqual(['u1', 'a1', 'u2', 'a2'])
     expect(new Set(ids).size).toBe(ids.length)
     expect(useAppStore.getState().composerDrafts.t1).toBe('a draft being written')
+  })
+
+  it('skips reloading an unchanged transcript when messagesMark matches, and reloads when the mark changes', async () => {
+    let mark = '2:1:mark-v1'
+    guiMms.snapshotThreadForSender.mockImplementation(async () => ({
+      thread: { id: 't1' },
+      messages: service.messages.slice(),
+      agents: [],
+      tasks: [],
+      ptys: [],
+      activity: service.activity.t1 ?? 'idle',
+      pendingQuestions: [],
+      activeTurn: { active: false, running: false },
+      turnState: service.turn,
+      turnSnapshot: { t1: service.turn },
+      messagesMark: mark,
+      revision: service.revision
+    }))
+    guiMms.turnStatusForSender.mockImplementation(async () => ({
+      turnState: service.turn,
+      activeTurn: { active: false, running: false },
+      activity: service.activity.t1 ?? 'idle',
+      messagesMark: mark,
+      revision: service.revision
+    }))
+    // Seed the window's held transcript mark with a first catch-up.
+    startTurn()
+    finishTurnSilently()
+    for (const listener of listeners.get('window-resnapshot') ?? []) listener({ senderId: WINDOW })
+    await vi.waitFor(() => expect(views()).toHaveLength(1))
+
+    // A second turn change with the same messagesMark updates turn state without re-reading the transcript.
+    sent.length = 0
+    guiMms.snapshotThreadForSender.mockClear()
+    service.turn = { threadId: 't1', turnId: 'run:3', phase: 'failed', updatedAt: at(6) }
+    service.revision += 1
+    win.emit('focus')
+    await vi.advanceTimersByTimeAsync(5_000)
+    win.emit('focus')
+    await vi.waitFor(() => expect(lastTurn()?.phase).toBe('failed'))
+    expect(guiMms.snapshotThreadForSender).not.toHaveBeenCalled()
+    expect(views()).toEqual([])
+
+    // Once messagesMark changes (for example a same-length queue edit), catch-up reads the transcript again.
+    mark = '2:1:mark-v2'
+    service.turn = { threadId: 't1', turnId: 'run:4', phase: 'completed', updatedAt: at(7) }
+    service.revision += 1
+    await vi.advanceTimersByTimeAsync(5_000)
+    win.emit('focus')
+    await vi.waitFor(() => expect(guiMms.snapshotThreadForSender).toHaveBeenCalledTimes(1))
+    expect(views()).toHaveLength(1)
+  })
+
+  it('switches open windows to software rendering when gpu-info-update arrives after a GPU crash', () => {
+    gpuStatus.current = { gpu_compositing: 'enabled', rasterization: 'enabled', webgl: 'enabled' }
+    executedScripts.length = 0
+    // Chromium has not flipped gpu_compositing yet when child-process-gone fires.
+    for (const listener of appEvents.get('child-process-gone') ?? []) listener({}, { type: 'GPU', reason: 'crashed', exitCode: 139 })
+    expect(executedScripts.some((code) => code.includes("softwareRendering = 'true'"))).toBe(false)
+    // Later, Chromium updates GPU feature status to software compositing.
+    gpuStatus.current = { gpu_compositing: 'disabled_software', rasterization: 'disabled_software', webgl: 'disabled_software' }
+    for (const listener of appEvents.get('gpu-info-update') ?? []) listener()
+    expect(executedScripts.some((code) => code.includes("softwareRendering = 'true'"))).toBe(true)
+    // Restore hardware state for any subsequent tests.
+    gpuStatus.current = { gpu_compositing: 'enabled', rasterization: 'enabled', webgl: 'enabled' }
+    for (const listener of appEvents.get('gpu-info-update') ?? []) listener()
   })
 })

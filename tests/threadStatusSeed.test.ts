@@ -136,19 +136,23 @@ describe('a window shows the status of every thread', () => {
     await vi.waitFor(() => expect(lastActivitySent()).toEqual({}))
   })
 
-  it('sends one thread\'s change alone, keyed by its id, and every thread\'s with a snapshot', () => {
+  it('sends one thread\'s change alone, keyed by its id, and skips an identical follow-up snapshot', () => {
     windowEvent('activity.snapshot', { activity: { other: 'completed' } })
     received = []
-    windowEvent('activity', { state: 'processing' }, 'working')
-    windowEvent('activity', { state: 'idle' }, 'other')
-    // Neither change ships, or makes the window compare, every thread's status.
+    // Matches the real service: `activity` carries the full snapshot too, followed immediately by `activity.snapshot`.
+    windowEvent('activity', { state: 'processing', activity: { other: 'completed', working: 'processing' } }, 'working')
+    windowEvent('activity.snapshot', { activity: { other: 'completed', working: 'processing' } })
+    windowEvent('activity', { state: 'idle', activity: { working: 'processing' } }, 'other')
+    windowEvent('activity.snapshot', { activity: { working: 'processing' } })
+    // Neither local change ships a full activity map to the window.
     expect(received.filter((message) => message.channel === 'threads:activity')).toEqual([])
     expect(received.filter((message) => message.channel === 'threads:activity-delta').map((message) => message.data)).toEqual([
       { threadId: 'working', state: 'processing' },
       { threadId: 'other', state: 'idle' }
     ])
-    // A snapshot still carries the whole map, as main now holds it.
-    windowEvent('activity.snapshot', { activity: { working: 'processing' } })
-    expect(lastActivitySent()).toEqual({ working: 'processing' })
+    // A snapshot with a state the window has not heard still sends the whole map.
+    windowEvent('activity.snapshot', { activity: { working: 'processing', third: 'completed' } })
+    expect(received.filter((message) => message.channel === 'threads:activity')).toHaveLength(1)
+    expect(lastActivitySent()).toEqual({ working: 'processing', third: 'completed' })
   })
 })

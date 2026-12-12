@@ -1323,6 +1323,14 @@ export function registerGuiIpc(
     return activity
   }
 
+  const sameActivitySnapshot = (a: ThreadActivitySnapshot, b: ThreadActivitySnapshot): boolean => {
+    const keysA = Object.keys(a)
+    if (keysA.length !== Object.keys(b).length) return false
+    for (const key of keysA) if (a[key] !== b[key]) return false
+    return true
+  }
+  const sentActivityBySender = new Map<number, ThreadActivitySnapshot>()
+
   /** Update live state for a window session before bridging it. Returns true when already sent. */
   const routeWindowState = (
     event: ProtocolEvent,
@@ -1330,7 +1338,8 @@ export function registerGuiIpc(
     target: (channel: string, data: unknown) => void,
     activity: ReturnType<typeof activityForWindow>,
     instance?: string,
-    onActivityChanged?: (snapshot: ThreadActivitySnapshot) => void
+    onActivityChanged?: (snapshot: ThreadActivitySnapshot) => void,
+    senderId?: number
   ): boolean => {
     if (event.type === 'activity' || event.type === 'activity.snapshot') {
       const { tracker, order } = activity
@@ -1340,18 +1349,29 @@ export function registerGuiIpc(
         const previous = tracker.getState(event.threadId)
         tracker.setState(event.threadId, data.state)
         order.noteUpdate('activity', instance, event.sequence, event.threadId)
-        // One thread's change travels alone: the window updates that thread's entry instead of receiving, and
-        // comparing, every thread's. A whole map still goes when the event carries one (below).
-        if (!whole) {
-          const state = tracker.getState(event.threadId) ?? 'idle'
-          target(THREAD_ACTIVITY_DELTA_CHANNEL, { threadId: event.threadId, state } satisfies ThreadActivityDelta)
-          if (previous !== tracker.getState(event.threadId)) onActivityChanged?.(tracker.getSnapshot())
+        // One thread's change travels alone even when the service also attaches a full snapshot on the event.
+        const state = tracker.getState(event.threadId) ?? 'idle'
+        target(THREAD_ACTIVITY_DELTA_CHANNEL, { threadId: event.threadId, state } satisfies ThreadActivityDelta)
+        if (senderId !== undefined) {
+          const held = sentActivityBySender.get(senderId)
+          if (held) {
+            if (state === 'idle') delete held[event.threadId]
+            else held[event.threadId] = state
+          }
         }
+        if (previous !== tracker.getState(event.threadId)) onActivityChanged?.(tracker.getSnapshot())
+        return true
       }
       if (whole) {
         tracker.reconcileSnapshot(whole)
         order.noteUpdate('activity', instance, event.sequence)
-        target('threads:activity', tracker.getSnapshot())
+        const next = tracker.getSnapshot()
+        // When the service follows a single-thread `activity` event with an identical `activity.snapshot`, the window
+        // already applied the delta: skip re-sending the whole map.
+        const held = senderId !== undefined ? sentActivityBySender.get(senderId) : undefined
+        if (held && sameActivitySnapshot(held, next)) return true
+        if (senderId !== undefined) sentActivityBySender.set(senderId, { ...next })
+        target('threads:activity', next)
       }
       return true
     }
@@ -1669,7 +1689,7 @@ export function registerGuiIpc(
     // The warm start keeps every thread's settled state; a single thread's change reaches it as the whole map.
     const routedState = routeWindowState(event, binding.profileId, target, activity, instance, isMain
       ? (snapshot) => warmStart?.observe(binding.profileId, 'threads:activity', snapshot)
-      : undefined)
+      : undefined, senderId)
     // A thread that finishes while a focused window shows it was seen as it finished.
     if (event.type === 'activity' || event.type === 'activity.snapshot') reportSeenIfDone(win)
     if (event.type === 'threads.updated') notificationThreads.note(binding.profileId, event.data)
@@ -1977,7 +1997,9 @@ export function registerGuiIpc(
     try {
       const moved = await readStatuses(win, profileId, !activeId || threadWaits)
       if (moved) changed.push(`activity:${moved}`)
-      target('threads:activity', tracker.getSnapshot())
+      const activitySnap = tracker.getSnapshot()
+      sentActivityBySender.set(senderId, { ...activitySnap })
+      target('threads:activity', activitySnap)
     } catch (error) {
       failed = describeLinkError(error)
       console.error('window thread statuses could not be read again:', failed)
@@ -2249,6 +2271,7 @@ export function registerGuiIpc(
   })
   // The window's own connection dropped and was opened again: everything since is unknown.
   guiMms.on('window-session-reopened', ({ senderId }: { senderId: number }) => {
+    sentActivityBySender.delete(senderId)
     // What the window remembers of where its threads work may have changed meanwhile (`app.onWindowReconnected`).
     const win = windowBySender(senderId)
     if (win && !win.isDestroyed()) {
@@ -2334,6 +2357,7 @@ export function registerGuiIpc(
     win.on('closed', () => {
       quietWatch.forget(senderId)
       lastVisibleCheck.delete(senderId)
+      sentActivityBySender.delete(senderId)
       const timer = catchUpTimers.get(senderId)
       if (timer) clearTimeout(timer)
       catchUpTimers.delete(senderId)
@@ -2361,6 +2385,9 @@ export function registerGuiIpc(
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) requestCheck(win.webContents.id, 'gpu-replaced')
     }
+  })
+  app.on('gpu-info-update', () => {
+    refreshSoftwareRendering(() => readGpuFeatureStatus(app), broadcastSoftwareRendering)
   })
 
   // Same burst for the base connection, and each run here costs three requests.
