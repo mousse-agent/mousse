@@ -5,7 +5,7 @@ import { access, lstat, readdir, readFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { LifecycleResource, ResourceInventorySnapshot, ResourceSource, RetentionClaimKind, TaskLifecycleRecord } from '../../shared/resourceLifecycle'
-import { assertLifecyclePath, assertLifecyclePathAsync, currentLifecyclePassScope, LifecyclePassScope, ResourceLifecycleStore, validateResourceInventory, withLifecyclePassScope } from './ResourceLifecycleStore'
+import { assertLifecyclePath, assertLifecyclePathAsync, currentLifecyclePassScope, LifecyclePassScope, noteLifecycleExists, noteLifecycleRead, noteLifecycleValue, ResourceLifecycleStore, validateResourceInventory, withLifecyclePassScope } from './ResourceLifecycleStore'
 import { canonicalJson, sha256Hex } from '../../shared/agents/hashes'
 import { lifecycleReadAsync, WorktreeRetirementService, type WorktreeReconstructionManifest } from './WorktreeRetirementService'
 import { standardLinkedWorktreeAsync, trustedCheckoutsAsync, verifyPinsAsync, worktreeGitVersion, type StandardWorktree } from './worktreeFacts'
@@ -20,12 +20,23 @@ import { repositoryKeyOf } from '../git/RepositoryIdentity'
 import { findListedWorktreeAsync } from './worktreeRegistry'
 import { readThreadLifecycleRecordsSync, readThreadRecordSync, threadRecordFile, threadRecordPath } from '../data/threadRecords'
 import { THREAD_DB_FILE } from '../data/threadDb/threadDbEngine'
+import { threadDbWriteCount } from '../data/threadDb/threadDbClient'
 
 type JsonObject = Record<string, unknown>
 const object = (value: unknown): JsonObject | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : undefined
 const rows = (value: unknown): JsonObject[] => Array.isArray(value) ? value.map(object).filter((row): row is JsonObject => Boolean(row)) : []
 const text = (value: unknown): string | undefined => typeof value === 'string' && value ? value : undefined
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex')
+
+/**
+ * A thread's database, as the read log of the pass running now sees it (`LifecycleReadLog`): its file, its write-ahead
+ * log (where SQLite writes first) and how many times this process wrote it (`threadDbWriteCount`).
+ */
+function noteThreadDatabase(location: string): void {
+  noteLifecycleRead(join(location, THREAD_DB_FILE))
+  noteLifecycleRead(join(location, `${THREAD_DB_FILE}-wal`))
+  noteLifecycleValue(`thread-db-writes\0${resolve(location)}`, () => String(threadDbWriteCount(location)))
+}
 
 export interface ResourceInventoryOptions {
   /** Additional known source containers; never walk browser caches or repository files. */
@@ -525,6 +536,9 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
         data = preloaded.data
       } else {
         const file = threadRecordFile(path)
+        // Noted before it is read, for a pass that keeps a read log; a record in a database notes the database.
+        if (file !== path) noteThreadDatabase(dirname(file))
+        else noteLifecycleRead(file)
         let stat: ReturnType<typeof lstatSync>
         try { stat = lstatSync(file) }
         catch (error) {
@@ -574,7 +588,11 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
     let value = resources.get(id)
     if (!value) {
       // A checkout is read without blocking (`reads`); everything else named here is Mousse's own.
-      const present = (): boolean => kind === 'worktree' ? reads.present(identity) : existsSync(identity)
+      const present = (): boolean => {
+        if (kind === 'worktree') return reads.present(identity)
+        noteLifecycleExists(identity)
+        return existsSync(identity)
+      }
       value = { id, kind, identity, ownerTaskId, ...(repositoryId ? { repositoryId } : {}), ownership: 'source-associated', materialization: ['task-data', 'worktree', 'workflow-record', 'invocation-thread', 'runtime'].includes(kind) ? (present() ? 'present' : 'absent') : 'unknown', sourceIds: [], claims: [] }
       resources.set(id, value)
     }
@@ -588,6 +606,8 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
   }
   const journalDirectory = (path: string, ownedRoot = store.profileHome): boolean => {
     try {
+      // Its signature changes with every entry added, removed or renamed: the listing read after it is covered.
+      noteLifecycleRead(path)
       let stat: ReturnType<typeof lstatSync>
       try { stat = lstatSync(path) }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error }
@@ -651,6 +671,7 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
     }
     // Load `agents.json`, `mousse-agent-sessions.json` and artifact-bearing `messages.json` in one database open when `thread.db` exists.
     const dbFile = join(task.location, THREAD_DB_FILE)
+    noteThreadDatabase(task.location)
     if (existsSync(dbFile)) {
       const agentsPath = `${dbFile}#agents.json`
       const sessionsPath = `${dbFile}#mousse-agent-sessions.json`
@@ -683,6 +704,7 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
         if (text(agent.branch)) resource('git-ref', `refs/heads/${agent.branch}`, found.source.id, claim, 'Agent branch remains referenced by its owner', task.taskId, repositoryId)
         // A registered Try Agent scratch directory has explicit non-Git ownership in run.json.
         const scratchRecordPath = join(store.profileHome, 'agent-runs', agentId, 'run.json')
+        if (!text(agent.branch)) noteLifecycleRead(scratchRecordPath)
         const scratch = !text(agent.branch) && existsSync(scratchRecordPath) ? source(scratchRecordPath) : undefined
         if (scratch && object(scratch.data)?.threadId === task.taskId && object(scratch.data)?.profileId === store.profileId && text(agent.worktreePath) === join(dirname(scratchRecordPath), 'workspace')) {
           for (const item of resources.values()) if (item.kind === 'worktree' && item.identity === agent.worktreePath) { item.kind = 'runtime'; item.ownership = 'source-associated'; item.sourceIds.push(scratch.source.id) }
@@ -714,6 +736,8 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
     if (named) {
       try {
         const state = new AgentEpisodeStore(task.location).read()
+        // The journal is read here before the journal pass below notes its entries: its folder is noted first.
+        if (!reads.collectingOnly?.()) noteLifecycleRead(join(task.location, 'journal'))
         const receipts = reads.collectingOnly?.() ? [] : new ThreadJournal(task.location, { readOnly: true }).receipts()
         const episodeClaims = namedEpisodeClaims(state, receipts, (agentId, episodeId) => source(join(task.location, 'agent-contexts', agentId, episodeId + '.json'))?.data)
         for (const identity of state.identities.filter((identity) => identity.state !== 'retired')) {
@@ -822,6 +846,8 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
     }
   }
   for (const task of owned.values()) {
+    noteLifecycleRead(join(task.location, 'snapshot-workspace.json'))
+    noteLifecycleRead(join(task.location, 'workspace.json'))
     if (existsSync(join(task.location, 'snapshot-workspace.json')) && !existsSync(join(task.location, 'workspace.json'))) inSnapshotStore.add(task.taskId)
   }
   for (const task of owned.values()) {
@@ -888,6 +914,7 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
         } else {
           const agentId = `wf-${digest(`${store.profileId}:${owner}:${key}`).slice(0, 40)}`
           if (data.kind !== 'git-worktree' || data.branch !== `mousse/agent/${agentId}` || data.retainedRef !== `refs/mousse/workflows/${store.profileId}/${owner}/${agentId}` || !/^[a-f0-9]{32}$/.test(String(data.repositoryId))) throw new Error('Workflow checkout namespace does not match its owner')
+          if (!reads.collectingOnly?.()) noteLifecycleRead(join(owned.get(owner)!.location, 'journal'))
           const receipts = reads.collectingOnly?.() ? [] : new ThreadJournal(owned.get(owner)!.location, { readOnly: true }).list().map((entry) => object(object(entry.details)?.receipt))
           // A result is settled once it is pinned and reported (Mousse no longer merges it), or was merged by an older version.
           const reported = typeof data.resultSha === 'string' && /^[a-f0-9]{40,64}$/.test(data.resultSha)
@@ -948,6 +975,7 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
       let order = 0
       const indexWalk = (root: string, path: string, depth = 0): void => {
         try {
+          noteLifecycleRead(path)
           let stat: ReturnType<typeof lstatSync>
           try { stat = lstatSync(path) }
           catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error }
@@ -992,6 +1020,7 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
     const requestOwners = new Map<string, string>()
     const walkSources = (root: string, path: string, depth = 0): void => {
       try {
+        noteLifecycleRead(path)
         let stat: ReturnType<typeof lstatSync>
         try { stat = lstatSync(path) }
         catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error }
@@ -1027,6 +1056,7 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
   }
   for (const task of owned.values()) {
     const manifestRoot = join(store.root, 'workspaces', task.taskId)
+    noteLifecycleRead(manifestRoot)
     if (!existsSync(manifestRoot)) continue
     assertLifecyclePath(store.root, manifestRoot)
     for (const name of readdirSync(manifestRoot).filter((name) => name.endsWith('.json'))) {
