@@ -120,11 +120,13 @@ export function SetupFailureNotice({ threadId }: { threadId?: string | null }) {
     }
   }
   const trust = async (): Promise<void> => {
-    if (busy || !threadId) return
+    if (busy || !threadId || !failure) return
+    // The failure the person saw: a newer one (another window sent meanwhile) is neither trusted nor retried for them.
+    const seen = failure.at
     setBusy(true)
     setError(null)
     try {
-      await window.mousse.orchestrator.trustSetupFolder(threadId)
+      await window.mousse.orchestrator.trustSetupFolder(threadId, seen)
     } catch (failed) {
       setError(ipcErrorMessage(failed) || "Couldn't trust this folder.")
       setBusy(false)
@@ -132,7 +134,8 @@ export function SetupFailureNotice({ threadId }: { threadId?: string | null }) {
     }
     setBusy(false)
     // Trusted: the kept message goes again, as Retry sends it.
-    if (failure?.retryable) await retry()
+    const now = useAppStore.getState().threads.find((thread) => thread.id === threadId)?.setupFailure
+    if (failure.retryable && now?.at === seen) await retry()
   }
   const copyText = async (text: string): Promise<void> => {
     try {

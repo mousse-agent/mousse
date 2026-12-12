@@ -84,7 +84,7 @@ describe('the notice of a folder Git refuses because another account owns it', (
     act(() => trust.click())
     await flush()
     await flush()
-    expect(trustSetupFolder).toHaveBeenCalledWith('t')
+    expect(trustSetupFolder).toHaveBeenCalledWith('t', at)
     expect(retrySetup).toHaveBeenCalledWith('t')
     expect(trustSetupFolder.mock.invocationCallOrder[0]).toBeLessThan(retrySetup.mock.invocationCallOrder[0]!)
   })
@@ -98,12 +98,25 @@ describe('the notice of a folder Git refuses because another account owns it', (
     expect(retrySetup).not.toHaveBeenCalled()
   })
 
+  it('does not retry when the thread failed again while trusting', async () => {
+    trustSetupFolder.mockImplementationOnce(async () => {
+      // Another window sent a new message meanwhile, and its setup failed too.
+      useAppStore.setState({ threads: [thread({ ...dubious, at: '2026-12-06T05:09:00.000Z' })] })
+      return { path: 'C:/Users/me/Documents/Projects/repo', added: true }
+    })
+    act(() => button('Trust folder and retry')!.click())
+    await flush()
+    await flush()
+    expect(trustSetupFolder).toHaveBeenCalledWith('t', at)
+    expect(retrySetup).not.toHaveBeenCalled()
+  })
+
   it('only trusts when the message was not kept', async () => {
     act(() => useAppStore.setState({ threads: [thread({ ...dubious, retryable: false })] }))
     expect(button('Retry')).toBeUndefined()
     act(() => button('Trust this folder')!.click())
     await flush()
-    expect(trustSetupFolder).toHaveBeenCalledWith('t')
+    expect(trustSetupFolder).toHaveBeenCalledWith('t', at)
     expect(retrySetup).not.toHaveBeenCalled()
   })
 
