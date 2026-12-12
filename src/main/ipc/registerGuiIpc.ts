@@ -295,6 +295,14 @@ let warmStartViewListening = false
 /** An update main could not hand to a window is followed by a catch-up this long after the first of a burst. */
 const UNDELIVERED_CATCH_UP_DELAY_MS = 1_000
 
+/** One thread's activity, sent alone (preload `threads.onActivityDelta`); `threads:activity` carries every thread's. */
+export const THREAD_ACTIVITY_DELTA_CHANNEL = 'threads:activity-delta'
+/** What `THREAD_ACTIVITY_DELTA_CHANNEL` carries: `idle` means the thread has no activity to show. */
+export interface ThreadActivityDelta {
+  threadId: string
+  state: ThreadActivityState
+}
+
 /**
  * Messages in one page of a long thread's older messages. A turn of agent work is often more than a hundred of them
  * (each tool call is one), so the service's default of 100 brought less than a turn per page. The service also caps a
@@ -1319,18 +1327,27 @@ export function registerGuiIpc(
     profileId: string,
     target: (channel: string, data: unknown) => void,
     activity: ReturnType<typeof activityForWindow>,
-    instance?: string
+    instance?: string,
+    onActivityChanged?: (snapshot: ThreadActivitySnapshot) => void
   ): boolean => {
     if (event.type === 'activity' || event.type === 'activity.snapshot') {
       const { tracker, order } = activity
       const data = event.data as { state?: ThreadActivityState; activity?: ThreadActivitySnapshot } | null
+      const whole = data?.activity && typeof data.activity === 'object' && !Array.isArray(data.activity) ? data.activity : undefined
       if (event.type === 'activity' && event.threadId && data?.state) {
+        const previous = tracker.getState(event.threadId)
         tracker.setState(event.threadId, data.state)
         order.noteUpdate('activity', instance, event.sequence, event.threadId)
-        target('threads:activity', tracker.getSnapshot())
+        // One thread's change travels alone: the window updates that thread's entry instead of receiving, and
+        // comparing, every thread's. A whole map still goes when the event carries one (below).
+        if (!whole) {
+          const state = tracker.getState(event.threadId) ?? 'idle'
+          target(THREAD_ACTIVITY_DELTA_CHANNEL, { threadId: event.threadId, state } satisfies ThreadActivityDelta)
+          if (previous !== tracker.getState(event.threadId)) onActivityChanged?.(tracker.getSnapshot())
+        }
       }
-      if (data?.activity && typeof data.activity === 'object' && !Array.isArray(data.activity)) {
-        tracker.reconcileSnapshot(data.activity)
+      if (whole) {
+        tracker.reconcileSnapshot(whole)
         order.noteUpdate('activity', instance, event.sequence)
         target('threads:activity', tracker.getSnapshot())
       }
@@ -1352,7 +1369,8 @@ export function registerGuiIpc(
         }
         order.noteUpdate('turn', instance, event.sequence)
       }
-      target('turns:state', Object.fromEntries(map))
+      // One thread's turn travels alone (`orchestrator:turn-state`); the whole map goes only with a snapshot.
+      if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) target('turns:state', Object.fromEntries(map))
       if (state && typeof state === 'object' && 'threadId' in state) target('orchestrator:turn-state', state)
       return true
     }
@@ -1646,7 +1664,10 @@ export function registerGuiIpc(
     const previousActivity = event.type === 'activity' && event.threadId
       ? tracker.getState(event.threadId)
       : undefined
-    const routedState = routeWindowState(event, binding.profileId, target, activity, instance)
+    // The warm start keeps every thread's settled state; a single thread's change reaches it as the whole map.
+    const routedState = routeWindowState(event, binding.profileId, target, activity, instance, isMain
+      ? (snapshot) => warmStart?.observe(binding.profileId, 'threads:activity', snapshot)
+      : undefined)
     // A thread that finishes while a focused window shows it was seen as it finished.
     if (event.type === 'activity' || event.type === 'activity.snapshot') reportSeenIfDone(win)
     if (event.type === 'threads.updated') notificationThreads.note(binding.profileId, event.data)
