@@ -64,6 +64,7 @@ const hasRead = (botId: string): boolean => [...lastRead.keys()].some((key) => k
  * nothing to forget, so a tree started again is not started again for it).
  */
 function forgetBot(botId: string): boolean {
+  purges.set(botId, (purges.get(botId) ?? 0) + 1)
   let had = false
   for (const key of [...lastRead.keys()]) if (key.startsWith(`${botId}\n`)) had = lastRead.delete(key) || had
   if (had) trees.delete(botId)
@@ -91,6 +92,8 @@ const REVOKED = new Set(['stream_unknown', 'bot_not_found', 'forbidden', 'not_fo
 
 /** The latest read of each folder, by bot and place: only the latest writes what is kept of it, or says it is away. */
 const readSeq = new Map<string, number>()
+/** Moves each time a bot's folders are forgotten, so a read started before then never writes them back. */
+const purges = new Map<string, number>()
 
 /**
  * Lists a folder of `botId`'s files folder through `read`. While the bot's computer is away, a folder read before shows
@@ -112,7 +115,8 @@ export function remoteFolderLister(
     const key = keyOf(botId, path)
     const seq = (readSeq.get(key) ?? 0) + 1
     readSeq.set(key, seq)
-    const latest = () => readSeq.get(key) === seq
+    const purge = purges.get(botId) ?? 0
+    const latest = () => readSeq.get(key) === seq && (purges.get(botId) ?? 0) === purge
     const started = Date.now()
     for (;;) {
       try {
@@ -133,8 +137,9 @@ export function remoteFolderLister(
         }
         // Nothing kept to show while its computer is away: asked again quietly (the tree shows it loading) until the
         // quiet time is up, so a link that drops for a moment never shows as a failure.
-        if (away && latest() && Date.now() - started + quiet.retryMs < quiet.ms) {
-          await new Promise((resolve) => setTimeout(resolve, quiet.retryMs))
+        const left = quiet.ms - (Date.now() - started)
+        if (away && latest() && left > 0) {
+          await new Promise((resolve) => setTimeout(resolve, Math.min(quiet.retryMs, left)))
           if (latest()) continue
         }
         if (latest()) {

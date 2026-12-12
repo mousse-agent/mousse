@@ -1107,6 +1107,35 @@ describe('what it keeps on its own computer, done from here', () => {
       expect(stale).not.toHaveBeenCalledWith('reports', true)
     })
 
+    it('keeps nothing a read started before the bot’s folders were let go answers afterwards', async () => {
+      const answers: Array<{ resolve(listing: { entries: Array<{ name: string; kind: 'file' }> }): void; reject(error: unknown): void }> = []
+      const read = vi.fn((_botId: string, _path: string) => new Promise<{ entries: Array<{ name: string; kind: 'file' }> }>((resolve, reject) => { answers.push({ resolve, reject }) }))
+      const list = remoteFolderLister('n_laptop:b_purge', read, () => {}, () => {}, () => {}, { ms: 0, retryMs: 10 })
+      // The bot's files folder read once, so there is something to let go.
+      const root = list('')
+      answers[0]!.resolve({ entries: [{ name: 'a.md', kind: 'file' }] })
+      await root
+      // A read of a folder in it starts; then the files folder itself is refused (taken off the bot there).
+      const pending = list('reports')
+      const refused = list('')
+      answers[2]!.reject(Object.assign(new Error('Unknown stream.'), { code: 'stream_unknown' }))
+      await expect(refused).rejects.toThrow('Unknown stream.')
+      // The older read answers after that: what it saw is not kept.
+      answers[1]!.resolve({ entries: [{ name: 'old.md', kind: 'file' }] })
+      await pending
+      const away = list('reports')
+      answers[3]!.reject(Object.assign(new Error('Laptop is offline.'), { code: 'computer_offline' }))
+      await expect(away).rejects.toThrow('Laptop is offline.')
+    })
+
+    it('keeps a folder it never read loading for the whole quiet time, not one wait short of it', async () => {
+      const read = vi.fn(async () => { throw Object.assign(new Error('Laptop is offline.'), { code: 'computer_offline' }) })
+      const list = remoteFolderLister('n_laptop:b_deadline', read, () => {}, () => {}, () => {}, { ms: 120, retryMs: 50 })
+      const started = Date.now()
+      await expect(list('')).rejects.toThrow('Laptop is offline.')
+      expect(Date.now() - started).toBeGreaterThanOrEqual(115)
+    })
+
     it('says it is away while any folder it shows is from before, though another was read again', async () => {
       await open(remote())
       await click(button('Show side panel'))
