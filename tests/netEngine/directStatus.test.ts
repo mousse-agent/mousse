@@ -3,7 +3,13 @@
  * `path.direct` and `conn.up`, and when it measures a connection's round trip again.
  */
 import { describe, expect, it, vi } from 'vitest'
-import { DirectStatus, MISS_FRESH_MS, RTT_FRESH_MS } from '../../src/mms/netEngine/directStatus'
+import {
+  DirectStatus,
+  MISS_CONNS_PER_HOST,
+  MISS_FRESH_MS,
+  MISS_HOSTS,
+  RTT_FRESH_MS
+} from '../../src/mms/netEngine/directStatus'
 
 const HOST = 'AB'.repeat(32)
 
@@ -108,6 +114,56 @@ describe('DirectStatus', () => {
     ])
   })
 
+  it('keeps what was said about the connection in use when a late result about an earlier one arrives', () => {
+    const { status, tick } = tracker()
+    status.heard({
+      ev: 'path.direct',
+      identity: HOST,
+      conn: 8,
+      kind: 'direct',
+      why: 'slower',
+      direct_ms: 90,
+      relay_ms: 30
+    })
+    tick(5)
+    // Conn 3 was the relay before it reconnected as 8; its try reports only now, of the same kind.
+    status.heard({ ev: 'path.direct', identity: HOST, conn: 3, kind: 'direct', why: 'timeout' })
+    expect(status.missesOf(HOST, 8)).toEqual([
+      { kind: 'direct', why: 'slower', directMs: 90, relayMs: 30, conn: 8, at: 1_000 }
+    ])
+  })
+
+  it('drops a result about a connection that already closed, or about no connection, before storing it', () => {
+    const { status } = tracker()
+    status.closed(3)
+    status.heard({ ev: 'path.direct', identity: HOST, conn: 3, kind: 'direct', why: 'timeout' })
+    status.heard({ ev: 'path.direct', identity: HOST, kind: 'direct', why: 'timeout' })
+    expect(status['misses'].size).toBe(0)
+  })
+
+  it('keeps at most MISS_CONNS_PER_HOST connections per host and MISS_HOSTS hosts, dropping the oldest', () => {
+    const { status, tick } = tracker()
+    for (let conn = 1; conn <= MISS_CONNS_PER_HOST + 2; conn++) {
+      status.heard({ ev: 'path.direct', identity: HOST, conn, kind: 'direct', why: 'timeout' })
+      tick(1)
+    }
+    expect(status['misses'].get(HOST.toLowerCase())?.size).toBe(MISS_CONNS_PER_HOST)
+    expect(status.missesOf(HOST, 1)).toEqual([])
+    expect(status.missesOf(HOST, MISS_CONNS_PER_HOST + 2)).toHaveLength(1)
+    for (let i = 0; i < MISS_HOSTS + 5; i++) {
+      status.heard({
+        ev: 'path.direct',
+        identity: i.toString(16).padStart(64, '0'),
+        conn: 100 + i,
+        kind: 'quic',
+        why: 'no_answer'
+      })
+      tick(1)
+    }
+    expect(status['misses'].size).toBe(MISS_HOSTS)
+    expect(status.missesOf(HOST, MISS_CONNS_PER_HOST + 2)).toEqual([])
+  })
+
   it('forgets every result when the network changes, though the relay stays up', () => {
     const { status } = tracker()
     status.heard({ ev: 'path.direct', identity: HOST, conn: 3, kind: 'direct', why: 'timeout' })
@@ -157,7 +213,7 @@ describe('DirectStatus', () => {
     status.closed(7)
     status.rtt(7)
     expect(measure).toHaveBeenCalledTimes(2)
-    status.heard({ ev: 'path.direct', identity: HOST, kind: 'direct', why: 'timeout' })
+    status.heard({ ev: 'path.direct', identity: HOST, conn: 3, kind: 'direct', why: 'timeout' })
     status.clear()
     expect(status.missesOf(HOST, 3)).toEqual([])
   })

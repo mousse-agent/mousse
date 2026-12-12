@@ -7,17 +7,31 @@ export const RTT_FRESH_MS = 30_000
 export const RTT_REQUEST_MS = 10_000
 /** How long a direct try's result is shown without a newer one: the helper tries again well within it. */
 export const MISS_FRESH_MS = 10 * 60_000
+/** Relayed connections a host's results are kept for (a relay that reconnects gets a new one). */
+export const MISS_CONNS_PER_HOST = 4
+/** Hosts results are kept for. */
+export const MISS_HOSTS = 256
+/** Closed connections remembered, so a result that arrives after its connection closed is dropped. */
+const CLOSED_REMEMBERED = 64
 
 /**
  * What the helper said about leaving a relay, and how quick each connection in use is (helper feature
  * `direct-status`). A host this computer reaches through a relay is tried on its own routes and over Direct QUIC in
  * the background; each try that does not move it raises `path.direct`, kept here per host and kind until a direct
  * path comes up, the relayed connection it was about closes, the network changes (`net.changed`), or it is older
- * than `MISS_FRESH_MS`. Only the results about the relayed connection in use are shown. Round trips (`conn.rtt`) are measured when a status is built and the last one is older than
- * `RTT_FRESH_MS`, one at a time per connection.
+ * than `MISS_FRESH_MS`. Results are kept per relayed connection, so a late one about an older connection never
+ * replaces what was said about the one in use; only the latter is shown. A result without a connection, or about one
+ * already closed, is dropped. Storage is bounded (`MISS_CONNS_PER_HOST`, `MISS_HOSTS`), oldest first. Round trips
+ * (`conn.rtt`) are measured when a status is built and the last one is older than `RTT_FRESH_MS`, one at a time per
+ * connection.
  */
 export class DirectStatus {
-  private readonly misses = new Map<string, Map<NetEngineDirectMiss['kind'], NetEngineDirectMiss>>()
+  /** Per host, per relayed connection, the newest result of each kind. */
+  private readonly misses = new Map<
+    string,
+    Map<number, Map<NetEngineDirectMiss['kind'], NetEngineDirectMiss>>
+  >()
+  private readonly closedConns: number[] = []
   private readonly rtts = new Map<string, { ms?: number; at: number; measuring: boolean }>()
 
   constructor(
@@ -38,10 +52,20 @@ export class DirectStatus {
     if (!identity) return
     if (event.ev === 'path.direct') {
       const miss = readMiss(event, this.now())
-      if (!miss) return
-      let kinds = this.misses.get(identity)
-      if (!kinds) this.misses.set(identity, (kinds = new Map()))
+      // Checked before anything is stored: a result about no connection, or a closed one, changes nothing.
+      if (!miss || miss.conn === undefined || this.closedConns.includes(miss.conn)) return
+      const conns: Map<
+        number,
+        Map<NetEngineDirectMiss['kind'], NetEngineDirectMiss>
+      > = this.misses.get(identity) ?? new Map()
+      this.misses.set(identity, conns)
+      const kinds: Map<NetEngineDirectMiss['kind'], NetEngineDirectMiss> =
+        conns.get(miss.conn) ?? new Map()
+      conns.set(miss.conn, kinds)
       kinds.set(miss.kind, miss)
+      // Bounded: the connection, then the host, whose newest result is oldest goes first.
+      dropOldest(conns, MISS_CONNS_PER_HOST, newestOf)
+      dropOldest(this.misses, MISS_HOSTS, (held) => newest([...held.values()].map(newestOf)))
       return
     }
     if (event.ev === 'conn.up' && event.dir === 'out') {
@@ -52,11 +76,11 @@ export class DirectStatus {
 
   /** Why the host `identity`, on the relayed connection `conn` now, is not on a direct path, newest first. */
   missesOf(identity: string, conn: number): NetEngineDirectMiss[] {
-    const kinds = this.misses.get(identity.toLowerCase())
+    const kinds = this.misses.get(identity.toLowerCase())?.get(conn)
     const now = this.now()
     return kinds
       ? [...kinds.values()]
-          .filter((miss) => miss.conn === conn && now - miss.at < MISS_FRESH_MS)
+          .filter((miss) => now - miss.at < MISS_FRESH_MS)
           .sort((a, b) => b.at - a.at)
       : []
   }
@@ -89,9 +113,13 @@ export class DirectStatus {
   /** The helper connection `conn` closed: its round trip goes, and what was said about leaving it if it was a relay. */
   closed(conn: number): void {
     this.rtts.delete(String(conn))
-    for (const [identity, kinds] of this.misses) {
-      for (const [kind, miss] of kinds) if (miss.conn === conn) kinds.delete(kind)
-      if (kinds.size === 0) this.misses.delete(identity)
+    if (!this.closedConns.includes(conn)) {
+      this.closedConns.push(conn)
+      if (this.closedConns.length > CLOSED_REMEMBERED) this.closedConns.shift()
+    }
+    for (const [identity, conns] of this.misses) {
+      conns.delete(conn)
+      if (conns.size === 0) this.misses.delete(identity)
     }
   }
 
@@ -99,10 +127,33 @@ export class DirectStatus {
   clear(): void {
     this.misses.clear()
     this.rtts.clear()
+    this.closedConns.length = 0
   }
 
   private now(): number {
     return this.options.now?.() ?? Date.now()
+  }
+}
+
+function newestOf(kinds: Map<string, NetEngineDirectMiss>): number {
+  return newest([...kinds.values()].map((miss) => miss.at))
+}
+
+function newest(times: number[]): number {
+  return times.length ? Math.max(...times) : 0
+}
+
+/** Drops the entries `map` holds past `max`, the one whose newest result is oldest first. */
+function dropOldest<K, V>(map: Map<K, V>, max: number, newestAt: (value: V) => number): void {
+  while (map.size > max) {
+    let oldest: K | undefined
+    let oldestAt = Infinity
+    for (const [key, value] of map) {
+      const at = newestAt(value)
+      if (at < oldestAt) [oldest, oldestAt] = [key, at]
+    }
+    if (oldest === undefined) return
+    map.delete(oldest)
   }
 }
 

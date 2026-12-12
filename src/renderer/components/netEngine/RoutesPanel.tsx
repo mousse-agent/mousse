@@ -65,6 +65,7 @@ export function RoutesPanel({
           key={route.key}
           indent
           data-route-state={route.state}
+          data-route-key={route.key}
           title={ROUTE_KIND[route.cls]}
           description={
             <span className="engine-row-line">

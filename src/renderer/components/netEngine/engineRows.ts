@@ -1,6 +1,6 @@
 import type { NetEngineDevice, NetEngineDirectMiss, NetEngineTransport } from '../../../shared/netEngine/local'
 import type { RouteClass } from '../../../shared/netEngine/routes'
-import { parseRoute, relayText, routeClass, routeText } from '../../../shared/netEngine/routes'
+import { parseRelayDestination, parseRoute, relayText, routeClass, routeText } from '../../../shared/netEngine/routes'
 import { WAY_LABEL } from './ways'
 
 /**
@@ -375,23 +375,55 @@ const MISS_WORDS: Readonly<Record<string, string>> = Object.freeze({
   tls: 'the secure connection failed',
   forbidden_address: "the address isn't allowed",
   no_answer: 'no UDP reply (UDP may be blocked)',
+  quic_timeout: 'the QUIC connection timed out',
   no_path: 'no address to try',
   refused: 'it said no',
   busy: 'it was busy'
 })
 
-const sameAddress = (a: string, b: string): boolean => a === b || routeText(a) === routeText(b)
+/**
+ * A route's identity: its canonical form (scheme, host, port and, for a tunnel, its path), never the shortened label
+ * a row shows, which two tunnels on one host and port share.
+ */
+const routeIdentity = (address: string): string => parseRoute(address)?.canonical ?? address.trim()
+
+/** A relay's identity: its destination, `relay://<lower-case host>:<port>`. */
+const relayIdentity = (destination: string): string =>
+  parseRelayDestination(destination)?.destination ?? destination.trim()
+
+/**
+ * The row of the exact address `address`, by identity: an address row, the device's SSH row when it is the address
+ * the helper dials that route by (or the route as typed), else none.
+ */
+function rowOfAddress(routes: DeviceRoute[], device: NetEngineDevice, address: string): DeviceRoute | undefined {
+  const identity = routeIdentity(address)
+  // The SSH row, or the listed address that is the same route (it stands for the SSH row then).
+  const typed = device.ssh ? routeIdentity(`ssh://${device.ssh}`) : undefined
+  const ssh =
+    routes.find((route) => route.key === 'ssh') ??
+    (typed ? routes.find((route) => route.cls === 'ssh' && routeIdentity(route.key) === typed) : undefined)
+  if (
+    ssh &&
+    ((device.sshRoute && routeIdentity(device.sshRoute) === identity) ||
+      typed === identity)
+  )
+    return ssh
+  return routes.find((route) => route.cls !== 'relay' && route.key !== 'local' && route.key !== 'ssh' && routeIdentity(route.key) === identity)
+}
 
 /** The row a direct result is about: the one of the exact address that came up, else none. */
-function pinnedRoute(routes: DeviceRoute[], miss: NetEngineDirectMiss): DeviceRoute | undefined {
+function pinnedRoute(routes: DeviceRoute[], device: NetEngineDevice, miss: NetEngineDirectMiss): DeviceRoute | undefined {
   const address = miss.routeAddress
   if (miss.kind !== 'direct' || !address) return undefined
   return (
-    routes.find((route) => route.key !== 'local' && sameAddress(route.key, address)) ??
+    rowOfAddress(routes, device, address) ??
     // A same-network address it found itself is the automatic row; a slower one never is (that one takes over).
     (miss.routeClass === 'lan' && miss.why !== 'slower' ? routes.find((route) => route.key === 'local') : undefined)
   )
 }
+
+/** A result that says nothing about any route: there was nothing to try (no stored route, nothing found nearby). */
+const triedNothing = (miss: NetEngineDirectMiss): boolean => miss.why === 'no_candidates'
 
 /**
  * Why a relayed computer this computer dialled is not on a direct path, once for the device: the newest result of
@@ -400,7 +432,10 @@ function pinnedRoute(routes: DeviceRoute[], miss: NetEngineDirectMiss): DeviceRo
 export function deviceDirectNote(device: NetEngineDevice): { why: string; reason?: string } | undefined {
   if (device.route !== 'relay' || !device.online || device.dialledThere) return undefined
   const routes = deviceRoutes(device)
-  const miss = (device.directMisses ?? []).find((item) => item.kind === 'direct' && !pinnedRoute(routes, item))
+  // Only a try that was made: with nothing to try, nothing failed, and nothing is said.
+  const miss = (device.directMisses ?? []).find(
+    (item) => item.kind === 'direct' && !triedNothing(item) && !pinnedRoute(routes, device, item)
+  )
   return miss ? { why: directMissWords(miss, device.name), ...(miss.reason ? { reason: miss.reason } : {}) } : undefined
 }
 
@@ -586,7 +621,10 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
   for (const address of device.approvedAddresses ?? [])
     if (!routes.some((route) => route.key === address))
       routes.push({ key: address, cls: classOf(address) ?? 'public', ...shown(routeText(address)), state: 'available' })
-  if (device.ssh || device.source === 'ssh')
+  // One SSH row: an SSH address already listed as the same route is that row.
+  const sshListed =
+    !!device.ssh && routes.some((route) => route.cls === 'ssh' && routeIdentity(route.key) === routeIdentity(`ssh://${device.ssh}`))
+  if ((device.ssh || device.source === 'ssh') && !sshListed)
     routes.push({ key: 'ssh', cls: 'ssh', ...(device.ssh ? shown(device.ssh) : {}), state: 'available' })
   for (const destination of device.relay?.allowed ?? [])
     routes.push({
@@ -598,8 +636,9 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     })
 
   // The route in use. The other computer's own dial (an inbound connection, or this computer's client riding it)
-  // came over none of this computer's routes: it gets a row of its own. This computer's dial is pinned on the row of
-  // its exact address when the helper names it; without one, on the only row of its class; else a row of its own.
+  // came over none of this computer's routes: it gets a row of its own. This computer's dial is pinned on a row only
+  // by identity: a relay's exact destination, the exact address the helper names (the SSH row for the address it
+  // dials SSH by). Nothing is guessed from a label or a class: an active route that matches no row gets its own.
   if (device.route && (device.online || device.dialledThere)) {
     const link = engineLink(device)
     const by = device.dialledThere ? `connected from ${device.name}` : undefined
@@ -607,21 +646,21 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     const address = device.routeAddress
     let used: DeviceRoute | undefined
     if (device.dialledThere) used = undefined
-    else if (device.route === 'relay')
+    else if (device.route === 'relay') {
+      const destination = device.viaDestination
+      used = destination
+        ? routes.find((route) => route.cls === 'relay' && relayIdentity(route.key) === relayIdentity(destination))
+        : undefined
+    } else if (address)
       used =
-        routes.find((route) => route.cls === 'relay' && (!device.via || relayText(route.key) === device.via)) ??
-        (routes.filter((route) => route.cls === 'relay').length === 1
-          ? routes.find((route) => route.cls === 'relay')
-          : undefined)
-    else if (address)
-      used =
-        routes.find((route) => route.key !== 'local' && sameAddress(route.key, address)) ??
-        // A same-network address it found itself is the automatic row.
+        rowOfAddress(routes, device, address) ??
+        // A same-network address it found itself (none listed) is the automatic row.
         (device.route === 'lan' ? routes.find((route) => route.key === 'local') : undefined)
-    else {
-      const ofClass = routes.filter((route) => route.cls === device.route)
-      used = ofClass.length === 1 ? ofClass[0] : undefined
-    }
+    // No address named (an older helper): only a route that is the device's one route of its kind by construction,
+    // the automatic same-network row or the SSH route it was added by.
+    else if (device.route === 'lan') used = routes.find((route) => route.key === 'local')
+    else if (device.route === 'ssh' && !routes.some((route) => route.cls === 'ssh' && route.key !== 'ssh'))
+      used = routes.find((route) => route.key === 'ssh')
     if (used)
       Object.assign(used, {
         state: 'in use',
@@ -660,7 +699,8 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
         if (!routes.some((route) => route.key === 'quic')) routes.push({ key: 'quic', cls: 'quic', state, why, ...reason })
         continue
       }
-      const route = pinnedRoute(routes, miss)
+      if (triedNothing(miss)) continue
+      const route = pinnedRoute(routes, device, miss)
       if (route && route.state !== 'in use') Object.assign(route, { state, why, ...reason })
     }
 

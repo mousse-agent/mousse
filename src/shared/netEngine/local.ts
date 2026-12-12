@@ -339,6 +339,8 @@ export interface NetEngineDevice {
   route?: RouteClass | 'relay' | 'quic'
   /** While connected through a relay: the relay's `host:port`. */
   via?: string
+  /** While connected through a relay: the relay's destination, `relay://host:port`, as its row is keyed. */
+  viaDestination?: string
   /**
    * How the connection in use carries its bytes (`conn.up.route.kind`): `tcp` (TLS over TCP), `ws` (a WebSocket
    * tunnel), `ssh`, `relay` (a WebSocket over TCP to the relay) or `quic` (Direct QUIC over UDP).
@@ -359,6 +361,8 @@ export interface NetEngineDevice {
   offered?: string[]
   /** Its SSH route as the owner typed it (`user@host` or an alias), when one was set up for it over SSH. */
   ssh?: string
+  /** The address the helper dials that SSH route by (`ssh://mousse-<route id>`), as `routeAddress` names it. */
+  sshRoute?: string
   /** It was added over SSH (§3.4): one way only, until a Send link adds the other direction. */
   source?: 'ssh'
   /**

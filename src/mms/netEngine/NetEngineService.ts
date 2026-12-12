@@ -2028,8 +2028,12 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(row.ssh && !row.ssh.removed && (row.ssh.target || row.ssh.host)
             ? { ssh: row.ssh.target || (row.ssh.user ? `${row.ssh.user}@${row.ssh.host}` : row.ssh.host!) }
             : {}),
+          ...(row.ssh && !row.ssh.removed && row.ssh.routeId ? { sshRoute: `ssh://mousse-${row.ssh.routeId}` } : {}),
           ...(route ? { route } : {}),
           ...(via ? { via } : {}),
+          ...(via && connectedOn?.kind === 'relay' && connectedOn.destination
+            ? { viaDestination: connectedOn.destination }
+            : {}),
           ...(transport ? { transport } : {}),
           ...(transport && dialledThere ? { dialledThere } : {}),
           ...(routeAddress && !dialledThere ? { routeAddress } : {}),
