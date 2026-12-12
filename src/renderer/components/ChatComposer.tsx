@@ -197,6 +197,26 @@ export function adoptComposerDraft(draft: ComposerDraft, prop: string, key: stri
   return draft
 }
 
+const DRAFT_MIN_HEIGHT = 64
+const DRAFT_MAX_HEIGHT = 200
+
+/** The text box as its height was last measured. */
+export interface DraftSize {
+  value: string
+  width: number
+  height: number
+}
+
+/**
+ * Whether the box's height cannot differ from the last measure: same width and the same text, or a box already at its
+ * tallest whose text only grew at its end.
+ */
+export function draftHeightUnchanged(last: DraftSize, next: { value: string; width: number }): boolean {
+  if (last.width !== next.width) return false
+  if (last.value === next.value) return true
+  return last.height >= DRAFT_MAX_HEIGHT && next.value.length > last.value.length && next.value.startsWith(last.value)
+}
+
 export interface ChatComposerProps {
   input: string
   /** A new draft; with `draftKey`, the key it was typed under (the thread may have changed since). */
@@ -539,14 +559,33 @@ export function ChatComposer({
     focusedWhenDisabledRef.current = true
   }
   const backdropRef = useRef<HTMLDivElement>(null)
-  const resizeDraft = useCallback(() => {
+  // The box's height follows its text. Measuring forces a layout, so it runs once per frame, before that frame paints,
+  // and not at all when the height cannot have changed (`draftHeightUnchanged`).
+  const draftSizeRef = useRef<DraftSize | null>(null)
+  const resizeFrameRef = useRef<number | null>(null)
+  const measureDraft = useCallback(() => {
+    resizeFrameRef.current = null
     const inputElement = composerInputRef.current
     if (!inputElement) return
+    const next = { value: inputElement.value, width: inputElement.clientWidth }
+    const last = draftSizeRef.current
+    if (last && draftHeightUnchanged(last, next)) {
+      draftSizeRef.current = { ...next, height: last.height }
+      if (backdropRef.current) backdropRef.current.scrollTop = inputElement.scrollTop
+      return
+    }
     inputElement.style.height = '0px'
-    const height = Math.max(64, Math.min(200, inputElement.scrollHeight))
+    const height = Math.max(DRAFT_MIN_HEIGHT, Math.min(DRAFT_MAX_HEIGHT, inputElement.scrollHeight))
     inputElement.style.removeProperty('height')
     inputElement.style.setProperty('--draft-input-height', `${height}px`)
+    draftSizeRef.current = { ...next, height }
     if (backdropRef.current) backdropRef.current.scrollTop = inputElement.scrollTop
+  }, [])
+  const resizeDraft = useCallback(() => {
+    if (resizeFrameRef.current === null) resizeFrameRef.current = requestAnimationFrame(measureDraft)
+  }, [measureDraft])
+  useEffect(() => () => {
+    if (resizeFrameRef.current !== null) cancelAnimationFrame(resizeFrameRef.current)
   }, [])
   useLayoutEffect(() => { resizeDraft() }, [input, resizeDraft])
   useEffect(() => {
