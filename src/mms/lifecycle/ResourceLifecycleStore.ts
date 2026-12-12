@@ -68,6 +68,13 @@ export class LifecyclePassScope {
 
 let activePassScope: LifecyclePassScope | undefined
 
+/**
+ * How many times this process wrote or removed a lifecycle record or manifest, through any store. Grows only; a check
+ * that read the records at one count knows this process changed none of them while the count is the same.
+ */
+let lifecycleWrites = 0
+export function lifecycleWriteCount(): number { return lifecycleWrites }
+
 /** Runs `work`, which must not await, inside `scope`; the scope before it is put back after. */
 export function withLifecyclePassScope<T>(scope: LifecyclePassScope, work: () => T): T {
   const previous = activePassScope
@@ -235,7 +242,10 @@ export class ResourceLifecycleStore {
 
   private initialize(): void {
     this.assertCompatible()
-    if (!existsSync(join(this.root, 'manifest.json'))) atomicWriteJsonSync(join(this.root, 'manifest.json'), { schemaVersion: 1, minimumWriterVersion: 1, profileId: this.profileId })
+    if (!existsSync(join(this.root, 'manifest.json'))) {
+      atomicWriteJsonSync(join(this.root, 'manifest.json'), { schemaVersion: 1, minimumWriterVersion: 1, profileId: this.profileId })
+      lifecycleWrites++
+    }
   }
 
   /** Irreversible features first fence out Phase 1 writers; valid v1 task history stays readable. */
@@ -243,6 +253,7 @@ export class ResourceLifecycleStore {
     this.withGate('_registry', () => {
       this.initialize()
       atomicWriteJsonSync(join(this.root, 'manifest.json'), { schemaVersion: 1, minimumWriterVersion: 2, profileId: this.profileId })
+      lifecycleWrites++
     })
   }
 
@@ -324,8 +335,12 @@ export class ResourceLifecycleStore {
     }
   }
 
-  /** A record this store wrote (`record`) or removed: every open reading of the list sees it at once. */
+  /**
+   * A record this store wrote (`record`) or removed: every open reading of the list sees it at once, and the write is
+   * counted (`lifecycleWriteCount`).
+   */
   private keepReadings(taskId: string, record?: TaskLifecycleRecord): void {
+    lifecycleWrites++
     if (!this.listReadings.size) return
     const text = record && JSON.stringify(record)
     for (const reading of this.listReadings) {
