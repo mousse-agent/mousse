@@ -54,7 +54,7 @@ import { useVoiceChat, type VoiceChat, type VoiceChatSource } from '../voice/use
 import type { VoiceSessionState } from '../voice/VoiceSession'
 import { useCommand } from '../commands/commandRegistry'
 import { formatBinding } from '../../shared/commands'
-import { useAppStore } from '../stores/appStore'
+import { registerComposerDraftFlush, useAppStore } from '../stores/appStore'
 import { openSettingsSection } from '../lib/settingsNavigation'
 import { COMPOSER_SEND_EVENT } from '../lib/composerEvents'
 import { takesConnectingHandover, useServiceConnecting } from '../lib/serviceConnection'
@@ -503,6 +503,8 @@ export function ChatComposer({
     const draft = draftRef.current
     return () => flushDraftOf(draft)
   }, [draftKey, flushDraftOf])
+  // Closing the window saves the draft typed so far too.
+  useEffect(() => (ownsDraft ? registerComposerDraftFlush(flushDraft) : undefined), [ownsDraft, flushDraft])
   useLayoutEffect(() => {
     if (!draftFlushRef) return
     draftFlushRef.current = flushDraft
