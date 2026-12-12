@@ -152,3 +152,27 @@ describe('a picture\'s zoom', () => {
     expect(stepImageZoom(8, 1)).toBe(8)
   })
 })
+
+describe('a menu opened over a file shown full screen', () => {
+  it('opens inside it, where the top layer shows it, and on the page again once full screen ends', async () => {
+    const { act, createElement } = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const { FloatingPortal } = await import('../../src/renderer/lib/floatingLayer')
+    const { setTopLayerHost } = await import('../../src/renderer/lib/topLayerHost')
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const full = document.createElement('div')
+    const mount = document.createElement('div')
+    document.body.append(full, mount)
+    const root = createRoot(mount)
+    setTopLayerHost(full)
+    await act(async () => root.render(createElement(FloatingPortal, null, createElement('div', { className: 'menu' }))))
+    expect(full.querySelector('.menu')).not.toBeNull()
+    await act(async () => root.render(null))
+    setTopLayerHost(null)
+    await act(async () => root.render(createElement(FloatingPortal, null, createElement('div', { className: 'menu' }))))
+    expect(full.querySelector('.menu')).toBeNull()
+    expect(document.body.querySelector(':scope > .menu')).not.toBeNull()
+    await act(async () => root.unmount())
+    document.body.replaceChildren()
+  })
+})

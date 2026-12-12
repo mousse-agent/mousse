@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { ExitFullScreen, FullScreen } from '../../lib/icons'
 import { holdZoomKeys } from '../../lib/zoomKeys'
+import { setTopLayerHost, topLayerHost } from '../../lib/topLayerHost'
 import { registerDialog } from '../ui/Modal'
 import { isFullScreenKey, viewerZoomKey, wheelZoomStepper, withShortcut, type ViewerZoomKey } from './viewerKeys'
 import './fileViewer.css'
@@ -159,9 +160,11 @@ export function useFileViewRegion(canFullScreen = true): FileViewRegion {
     try { element.showPopover() } catch { /* Shown in place, as wide as its panel. */ }
     // Shortcuts of the window around it stand down while it covers the window, as for a dialog.
     const unregister = registerDialog(element)
+    setTopLayerHost(element)
     if (!element.contains(document.activeElement)) element.focus({ preventScroll: true })
     return () => {
       unregister()
+      if (topLayerHost() === element) setTopLayerHost(null)
       try { element.hidePopover() } catch { /* Not shown. */ }
       element.removeAttribute('popover')
     }
