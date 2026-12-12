@@ -152,5 +152,11 @@ describe('Git command sources', () => {
       .filter((file) => !file.endsWith('gitProcess.ts'))
       .sort()
     expect(importers).toEqual(['src/mms/git/GitService.ts', 'src/mms/git/trustFolder.ts'])
+    const trust = readFileSync(join(ROOT, 'src/mms/git/trustFolder.ts'), 'utf8')
+    const runCalls = [...trust.matchAll(/\brunGit\([^,]+,\s*(\w+)\)/g)].map((match) => match[1])
+    expect(runCalls.length).toBeGreaterThanOrEqual(2)
+    for (const argsVar of runCalls) {
+      expect(trust).toMatch(new RegExp(`assertGitAllowedAsync\\(\\{[^}]*\\bargs:\\s*${argsVar}\\b[\\s\\S]*?\\brunGit\\([^,]+,\\s*${argsVar}\\)`))
+    }
   })
 })
