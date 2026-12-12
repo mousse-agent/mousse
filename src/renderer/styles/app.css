@@ -467,7 +467,10 @@ html.platform-darwin .titlebar-left {
   margin-right: calc(-1 * var(--keep-mounted-width, 480px));
 }
 
+/* Closing, the panel keeps the width it showed: one narrowed to leave the conversation its minimum must not grow back
+   towards its saved width once the negative margin frees the room, or it would hold that room until it is parked. */
 .main-area.is-closing {
+  max-width: var(--keep-mounted-width, none);
   opacity: 0;
   pointer-events: none;
 }
