@@ -38,7 +38,9 @@ import { getMousseHomeDir } from '../data/paths'
 import { tmpdir } from 'node:os'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { atomicWriteJsonSync as writeSetupRetry } from '../data/AtomicFs'
-import { setupFailureDetail, setupFailureReason } from '../../shared/setupFailure'
+import { setupFailureDetail, setupFailureFix, setupFailureReason } from '../../shared/setupFailure'
+import { refusedFolderOfProject, trustFolderForGit, type TrustFolderResult } from '../git/trustFolder'
+import type { UserAction } from '../git/gitPolicy'
 import {
   normalizeAgentAccessSettings,
   normalizeBranchNamingSettings,
@@ -11973,6 +11975,26 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       console.warn("a thread's setup failure could not be cleared", { threadId, error: error instanceof Error ? error.message : String(error) })
     }
+  }
+
+  /**
+   * Trust this folder, on a thread whose worktree could not be set up because Git refuses its project's folder (another
+   * account owns it): the folder Git named in the thread's recorded failure is added to the person's global Git config
+   * as a `safe.directory`, the command Git itself suggests. Only that folder, and only when it is this thread's project
+   * folder, one inside it or the repository folder holding it; the caller then retries (`retrySetup`). `at` names the
+   * failure the person saw (`ThreadSetupFailure.at`): a newer failure is not theirs to act on.
+   */
+  async trustSetupFolder(threadId: string, action: UserAction, at?: string): Promise<TrustFolderResult> {
+    const thread = this.threadStore?.getThread(threadId)
+    if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+    if (at !== undefined && thread.setupFailure?.at !== at)
+      throw new DomainRpcError('nothing_to_trust', "This thread's setup failed again since; check the new reason first.", { threadId })
+    const fix = setupFailureFix(thread.setupFailure?.detail)
+    if (!fix) throw new DomainRpcError('nothing_to_trust', "This thread's setup didn't fail because Git refused its folder.", { threadId })
+    const projectPath = this.getOrCreateSession(threadId).projectCwd
+    if (!projectPath || !await refusedFolderOfProject(fix.path, projectPath))
+      throw new DomainRpcError('nothing_to_trust', "The folder Git refused isn't this thread's project folder.", { threadId })
+    return await trustFolderForGit(fix.path, action, projectPath)
   }
 
   /**

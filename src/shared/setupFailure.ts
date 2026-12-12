@@ -54,7 +54,8 @@ function quoteFor(shell: SetupFailureFix['shell'], path: string): string {
 /**
  * The fix for a folder Git refuses because another account owns it: the command Git itself suggests, which trusts that
  * one folder for the person's account, quoted for the shell of the computer that refused it. It changes their global
- * Git config, so Mousse only shows it, never runs it.
+ * Git config, so Mousse runs it only when the person presses Trust this folder (`trustSetupFolder`); otherwise it is
+ * shown, to copy.
  */
 export function setupFailureFix(detail: string | undefined): SetupFailureFix | undefined {
   const path = detail ? DUBIOUS_OWNERSHIP_AT.map((pattern) => pattern.exec(detail)?.[1]).find(Boolean) : undefined
