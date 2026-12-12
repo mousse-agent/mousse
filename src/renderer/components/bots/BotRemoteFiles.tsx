@@ -70,7 +70,10 @@ export function remoteFolderLister(botId: string, read: ReadBotFolder, away: (st
   }
 }
 
-export function BotRemoteFiles({ bot, file, opened, onFile, read = (botId, path) => botsClient().remoteFolder(botId, path) }: {
+/** Reads through the window's own computer, which asks the bot's (`bots.remote.files`). */
+const readThroughClient: ReadBotFolder = (botId, path) => botsClient().remoteFolder(botId, path)
+
+export function BotRemoteFiles({ bot, file, opened, onFile, read = readThroughClient }: {
   bot: BotSummary
   /** The file shown: its copy on this computer. */
   file: string | null

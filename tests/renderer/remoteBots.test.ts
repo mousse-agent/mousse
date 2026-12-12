@@ -992,9 +992,9 @@ describe('what it keeps on its own computer, done from here', () => {
       await click(button('Close file', pane!))
       await settle()
       expect(names()).toEqual(['reports', 'week.md', 'brief.pdf'])
-      // Only that bot's folders were asked for, by its qualified id (each again as the tree shows again); nothing of this
-      // computer's was listed.
-      expect(new Set(fake.calls.filter((call) => call[0] === 'remoteFolder').map((call) => call.slice(1).join(' ')))).toEqual(new Set(['n_laptop:b_inbox ', 'n_laptop:b_inbox reports']))
+      // Only that bot's folders were asked for, by its qualified id: each once, and again only as the tree shows again
+      // (the file closed); nothing of this computer's was listed.
+      expect(fake.calls.filter((call) => call[0] === 'remoteFolder').map((call) => call.slice(1).join(' '))).toEqual(['n_laptop:b_inbox ', 'n_laptop:b_inbox reports', 'n_laptop:b_inbox ', 'n_laptop:b_inbox reports'])
       expect(listDir).not.toHaveBeenCalled()
       expect(names()).not.toContain('viewer-only.txt')
       expect(names()).not.toContain('other-bot.txt')
