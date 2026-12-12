@@ -249,7 +249,7 @@ describe('UI responsiveness while background subagents run', () => {
     expect(host.querySelector('[aria-label="File and folder suggestions"]')).toBeNull()
   })
 
-  it('rapid typing does not re-render AgentChat or MessageList and throttles localStorage draft writes', async () => {
+  it('rapid typing redraws the composer alone and saves the draft only when the window closes', async () => {
     const useAppStore = await mountWorkspace()
     const setItem = vi.spyOn(Storage.prototype, 'setItem')
     setItem.mockClear()
@@ -268,12 +268,18 @@ describe('UI responsiveness while background subagents run', () => {
     // Transcript components must stay completely untouched while typing.
     expect(typeBurst.AgentChat ?? 0).toBe(0)
     expect(typeBurst.MessageList ?? 0).toBe(0)
-    // Leading write persists immediately, subsequent keystrokes in the same burst do not each write localStorage.
+    // The composer holds the draft while typing goes on: the chat and the sidebar are not redrawn, the store is not
+    // written, and neither is the workspace.
+    expect(typeBurst.ChatComposer ?? 0).toBeGreaterThan(0)
+    expect(typeBurst.OrchestratorChat ?? 0).toBe(0)
+    expect(typeBurst.ThreadsSidebar ?? 0).toBe(0)
+    expect(useAppStore.getState().composerDrafts['idle-thread']).toBeUndefined()
     const workspaceWrites = setItem.mock.calls.filter(([key]) => key === 'mousse-profile-prf_perf_ui-workspace')
-    expect(workspaceWrites.length).toBeLessThanOrEqual(2)
+    expect(workspaceWrites).toHaveLength(0)
 
-    // Closing the window flushes the latest draft synchronously.
+    // Closing the window saves the draft the composer still holds, synchronously.
     window.dispatchEvent(new Event('beforeunload'))
+    expect(useAppStore.getState().composerDrafts['idle-thread']).toBe('abcdefgh')
     const saved = JSON.parse(window.localStorage.getItem('mousse-profile-prf_perf_ui-workspace') ?? '{}') as {
       composerDrafts?: Record<string, string>
     }
