@@ -691,7 +691,7 @@ describe('Settings → Devices, new networking', () => {
       (row) => (row.textContent ?? '').replace(/\s+/g, ' ').trim()
     )
     expect(routes[0]).toMatch(/^Tailscale\s*100\.101\.7\.9:47100 · In use/)
-    expect(routes).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not reachable$/))
+    expect(routes).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
     expect(routes).toContainEqual(expect.stringMatching(/^Tunnel\s*studio\.example\.com · Available/))
     // Approved at Connect, not added here: nothing to remove on the row.
     expect(button('Actions for Tunnel studio.example.com')).toBeUndefined()
@@ -704,7 +704,7 @@ describe('Settings → Devices, new networking', () => {
       (row) => (row.textContent ?? '').replace(/\s+/g, ' ').trim()
     )
     expect(routes[0]).toMatch(/^SSH\s*me@box\.example · In use/)
-    expect(routes).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not reachable$/))
+    expect(routes).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
   })
 
   it('lists the same network once when it has a same-network address', async () => {
@@ -1603,10 +1603,10 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
       )
     )
     // The path that answered was not the same network: that one would have taken over.
-    expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not reachable$/))
+    expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
   })
 
-  it('never shows the same network available while the computer is reached through a relay', async () => {
+  it('shows the same network as not confirmed, never available, while a relay carries the computer and no try failed', async () => {
     daemon({
       devices: [
         device({
@@ -1622,7 +1622,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     await mount()
     const rows = routeRows()
     expect(rows[0]).toMatch(/^Relay\s*relay\.example\.net:443 · In use/)
-    expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*192\.168\.0\.45:47100 · Not reachable$/))
+    expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*192\.168\.0\.45:47100 · Not confirmed$/))
     expect(rows.filter((row) => row.startsWith('Same network'))).toHaveLength(1)
     expect(rows.join('\n')).not.toMatch(/Same network.*Available/)
   })

@@ -9,7 +9,7 @@ import { SshAddSteps } from './SshAddSteps'
 
 type Adding = 'tailnet' | 'ssh' | 'address'
 
-const STATE_WORDS = { 'in use': 'In use', available: 'Available', 'not reachable': 'Not reachable', failed: 'Failed' } as const
+const STATE_WORDS = { 'in use': 'In use', available: 'Available', 'not confirmed': 'Not confirmed', failed: 'Failed' } as const
 
 /**
  * A device's routes in its open row: each with its kind, address and state, the one in use first with how it carries

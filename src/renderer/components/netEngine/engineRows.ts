@@ -510,11 +510,12 @@ export interface DeviceRoute {
   /** The whole address, for the tooltip when it was shortened. */
   full?: string
   /**
-   * `not reachable`: a same-network route while the computer is connected some other way. The helper keeps trying
-   * the same network in the background and moves to it once it answers as that computer (its key checked), so one
-   * that is not in use did not answer. Nothing is shown as available on the same network from discovery alone.
+   * `not confirmed`: a same-network route while the computer is connected some other way and no try of it is known
+   * to have failed. Nothing is shown as available on the same network from discovery alone: it is available only
+   * while in use (the helper moves to it once it answers as that computer, its key checked), and failed only when a
+   * try of it is known to have failed (`path.direct`).
    */
-  state: 'in use' | 'available' | 'not reachable' | 'failed'
+  state: 'in use' | 'available' | 'not confirmed' | 'failed'
   /** Why it failed, or a note on it, in plain words: shown on the row. */
   why?: string
   /** Why it failed, for the tooltip. */
@@ -591,14 +592,13 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       })
   }
 
-  // The same network is available only while it is the route in use: a same-network path that answers as this
-  // computer takes over from any other at once, so while connected another way it did not answer. Without a route
-  // in use (offline, or a helper that does not name it) nothing was checked, and the failures below say why.
+  // The same network is available only while it is the route in use; otherwise nothing confirmed it. A try known to
+  // have failed says so below, and an offline computer's routes fail with the row's reason.
   if (device.online && device.route)
     for (const route of routes)
       if (route.cls === 'lan' && route.state === 'available')
         Object.assign(route, {
-          state: 'not reachable',
+          state: 'not confirmed',
           ...(device.dialledThere ? { why: `${device.name} connected to this computer, so it isn't checked from here` } : {})
         })
 
@@ -639,6 +639,6 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     if (device.sshParked && route.cls === 'ssh') Object.assign(route, { state: 'failed', reason })
     else if (unreachable) Object.assign(route, { state: 'failed', reason })
   }
-  const order = { 'in use': 0, available: 1, 'not reachable': 2, failed: 3 }
+  const order = { 'in use': 0, available: 1, 'not confirmed': 2, failed: 3 }
   return routes.sort((a, b) => order[a.state] - order[b.state])
 }
