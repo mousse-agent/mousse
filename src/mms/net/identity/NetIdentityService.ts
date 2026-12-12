@@ -36,9 +36,11 @@ import {
   decodeBase64,
   deepFreeze,
   signedDocument,
+  verifiedDocument,
   verifyBytes,
   verifyDocument
 } from './crypto'
+import { validateSignedDocument } from '../../../shared/net/schemas'
 
 type WriterState = 'follower' | 'authority' | 'retired' | 'transferring'
 interface UserState {
@@ -137,8 +139,12 @@ export class NetIdentityService implements IdentityService {
   private readonly clock: Clock
   private readonly coordinator?: IdentityTransactionCoordinator
   private readonly listeners = new Set<(user: UserId) => void>()
-  /** Exact roster inputs whose delegation checks passed; see rosterDocument. */
-  private readonly checkedRosters = new BoundedResults<true>(64, 2 * 1024 * 1024)
+  /** Exact roster inputs whose delegation checks passed, with the checked roster; see rosterView. */
+  private readonly checkedRosters = new BoundedResults<Roster>(64, 2 * 1024 * 1024)
+  /** Checked rosters of the frozen documents in shared snapshots; see rosterView. */
+  private readonly viewed = new WeakMap<Signed, { root: string; roster: Roster }>()
+  /** Verified delegations of checked rosters; see delegations. */
+  private readonly rosterRows = new WeakMap<Roster, readonly Delegation[]>()
   /**
    * Last parsed state, deeply frozen and shared by every read, with the exact stored text it came from and what
    * proves that text is still stored; see load. `revision` changes only when the stored text does.
@@ -231,7 +237,7 @@ export class NetIdentityService implements IdentityService {
       self = state.self
     if (!self) return undefined
     const user = state.users[self.user]
-    const current = user?.current ? this.rosterDocument(user.current, user.root) : undefined
+    const current = user?.current ? this.rosterView(user.current, user.root) : undefined
     return {
       ...self,
       isAuthority:
@@ -256,7 +262,7 @@ export class NetIdentityService implements IdentityService {
     if (!user?.current || user.state !== 'ok') return false
     let roster: Roster
     try {
-      roster = this.rosterDocument(user.current, user.root)
+      roster = this.rosterView(user.current, user.root)
     } catch (cause) {
       if (cause instanceof NetError) return false
       throw cause
@@ -288,7 +294,7 @@ export class NetIdentityService implements IdentityService {
     if (!user?.current) return { allowed: 'alone', keeper }
     const now = this.clock.now(),
       latest = new Map<NodeId, NodeDelegation>()
-    for (const row of this.delegations(this.rosterDocument(user.current, user.root)))
+    for (const row of this.delegations(this.rosterView(user.current, user.root)))
       if (row.kind === 'node') {
         const held = latest.get(row.subject)
         if (!held || row.keyEpoch > held.keyEpoch || (row.keyEpoch === held.keyEpoch && row.issuedAt > held.issuedAt))
@@ -306,7 +312,7 @@ export class NetIdentityService implements IdentityService {
     const state = this.load(),
       user = state.self ? state.users[state.self.user] : undefined
     if (!user?.current) return false
-    return this.rosterDocument(user.current, user.root).bots.length > 0
+    return this.rosterView(user.current, user.root).bots.length > 0
   }
   rosterState(user: UserId): RosterState {
     return this.load().users[user]?.state ?? 'ok'
@@ -347,7 +353,7 @@ export class NetIdentityService implements IdentityService {
   }
 
   acceptRoster(signed: Signed, pinnedRootKey: string): { changed: boolean; state: RosterState } {
-    const incoming = this.rosterDocument(signed, pinnedRootKey)
+    const incoming = this.rosterView(signed, pinnedRootKey)
     let changed = false,
       resulting: RosterState = 'ok'
     this.transaction((state) => {
@@ -356,9 +362,9 @@ export class NetIdentityService implements IdentityService {
         throw new NetError('not_enrolled', 'Pin the user root before adopting a roster.')
       const documents = [...user.history, ...user.conflicts].map((entry) => ({
         signed: entry,
-        roster: this.rosterDocument(entry, user.root)
+        roster: this.rosterView(entry, user.root)
       }))
-      const held = user.current ? this.rosterDocument(user.current, user.root) : undefined
+      const held = user.current ? this.rosterView(user.current, user.root) : undefined
       const equivocation = documents.some(
         ({ signed: prior, roster }) =>
           roster.recoveryEpoch === incoming.recoveryEpoch &&
@@ -465,7 +471,7 @@ export class NetIdentityService implements IdentityService {
       ? Object.entries(state.users)
           .filter(([, user]) =>
             user.history.some((signed) =>
-              this.rosterDocument(signed, user.root).bots.some(
+              this.rosterView(signed, user.root).bots.some(
                 (bot) =>
                   verifyDocument<BotDelegation>(bot, user.root, 'botDelegation').subject ===
                   author.bot
@@ -481,10 +487,10 @@ export class NetIdentityService implements IdentityService {
     const user = state.users[userId]
     if (!user?.current) throw new NetError('bad_delegation')
     if (purpose === 'newWork' && user.state === 'conflict') throw new NetError('roster_conflict')
-    const current = this.rosterDocument(user.current, user.root)
+    const current = this.rosterView(user.current, user.root)
     const subject = author.bot ?? author.node
     const all = user.history
-      .flatMap((entry) => this.delegations(this.rosterDocument(entry, user.root)))
+      .flatMap((entry) => this.delegations(this.rosterView(entry, user.root)))
       .filter(
         (entry) =>
           entry.subject === subject &&
@@ -574,7 +580,7 @@ export class NetIdentityService implements IdentityService {
       const user = state.users[owner]
       if (!user) continue
       for (const signed of user.history) {
-        const roster = this.rosterDocument(signed, user.root)
+        const roster = this.rosterView(signed, user.root)
         const matches = this.delegations(roster).some(
           (row) =>
             row.owner === owner &&
@@ -600,7 +606,7 @@ export class NetIdentityService implements IdentityService {
     const entry = this.load().users[user]
     let epoch: number | undefined
     for (const signed of entry?.history ?? [])
-      for (const row of this.delegations(this.rosterDocument(signed, entry!.root)))
+      for (const row of this.delegations(this.rosterView(signed, entry!.root)))
         if (
           row.kind === 'node' &&
           row.owner === user &&
@@ -691,7 +697,7 @@ export class NetIdentityService implements IdentityService {
     return (
       !!user &&
       [...user.history, ...user.conflicts].some((signed) =>
-        this.delegations(this.rosterDocument(signed, user.root)).some(
+        this.delegations(this.rosterView(signed, user.root)).some(
           (row) => row.kind === 'node' && row.subject === node
         )
       )
@@ -743,7 +749,7 @@ export class NetIdentityService implements IdentityService {
       current = this.roster()
     if (self?.isAuthority && current) {
       const held = this.latestNode(
-        this.rosterDocument(current, this.pinnedRootKey(self.user)!),
+        this.rosterView(current, this.pinnedRootKey(self.user)!),
         node
       )
       // A repeated request leaves the roster, and with it every peer's copy, as it is.
@@ -780,7 +786,7 @@ export class NetIdentityService implements IdentityService {
       current = this.roster()
     if (!self?.isAuthority || !current) return undefined
     const held = this.latestNode(
-      this.rosterDocument(current, this.pinnedRootKey(self.user)!),
+      this.rosterView(current, this.pinnedRootKey(self.user)!),
       self.node
     )
     if (!held || held.caps.includes('settings') || held.expiresAt <= this.clock.now())
@@ -798,7 +804,7 @@ export class NetIdentityService implements IdentityService {
     const self = this.self(),
       current = this.roster()
     if (self?.isAuthority && current) {
-      const held = this.rosterDocument(current, this.pinnedRootKey(self.user)!)
+      const held = this.rosterView(current, this.pinnedRootKey(self.user)!)
       if (
         !this.delegations(held).some((entry) => entry.subject === subject) &&
         held.revoked.some((row) => row.subject === subject)
@@ -841,7 +847,7 @@ export class NetIdentityService implements IdentityService {
     if (!current) throw new NetError('not_enrolled')
     const self = this.load().self
     if (!self || !this.authorityKeysHeld(self, 'any')) throw new NetError('forbidden')
-    const roster = this.rosterDocument(current, this.pinnedRootKey(self.user)!)
+    const roster = this.rosterView(current, this.pinnedRootKey(self.user)!)
     const own = this.delegations(roster)
       .filter((row): row is NodeDelegation => row.kind === 'node' && row.subject === self.node)
       .sort((a, b) => b.keyEpoch - a.keyEpoch || b.issuedAt - a.issuedAt)[0]
@@ -872,7 +878,7 @@ export class NetIdentityService implements IdentityService {
     // this checks the authority's keys without requiring that delegation to be current.
     if (!self || !this.authorityKeysHeld(self)) throw new NetError('forbidden')
     const root = this.pinnedRootKey(self.user)!
-    const roster = this.rosterDocument(current, root)
+    const roster = this.rosterView(current, root)
     const latest = new Map<string, Delegation>()
     for (const delegation of this.delegations(roster)) {
       const held = latest.get(delegation.subject)
@@ -955,7 +961,7 @@ export class NetIdentityService implements IdentityService {
         this.keys.rootKey() !== user.root
       )
         throw new NetError('forbidden')
-      const source = this.rosterDocument(user.current, user.root)
+      const source = this.rosterCopy(user.current, user.root)
       if (!this.localNodeMatches(source, self.node))
         throw new NetError(
           'bad_delegation',
@@ -973,7 +979,7 @@ export class NetIdentityService implements IdentityService {
       }
       if (!Number.isSafeInteger(successor.version)) throw new NetError('conflict')
       const signed = signedDocument(successor, (bytes) => this.keys.signAsRoot(bytes))
-      this.rosterDocument(signed, user.root)
+      this.rosterView(signed, user.root)
       this.representableRoster(successor, signed)
       const body: AuthorityTransferOffer = {
         v: 1,
@@ -1068,7 +1074,7 @@ export class NetIdentityService implements IdentityService {
         'Root handoff is not bound to this recipient and exact encrypted blob.'
       )
     this.validateSuccessor(source, exported.successor, body, user.root)
-    if (!this.localNodeMatches(this.rosterDocument(user.current, user.root), self.node))
+    if (!this.localNodeMatches(this.rosterView(user.current, user.root), self.node))
       throw new NetError(
         'bad_delegation',
         'Transfer recipient delegation does not bind this key store.'
@@ -1151,7 +1157,7 @@ export class NetIdentityService implements IdentityService {
       const self = state.self,
         user = self && state.users[self.user]
       if (!self || !user) throw new NetError('not_enrolled')
-      const source = this.rosterDocument(transfer.source, user.root)
+      const source = this.rosterView(transfer.source, user.root)
       const body = verifyDocument<AuthorityTransferOffer>(
         transfer.offer,
         this.liveNode(source, source.authorityNode, false).keys.sign
@@ -1218,7 +1224,7 @@ export class NetIdentityService implements IdentityService {
       )
         throw new NetError('forbidden')
       const user = state.users[self.user]
-      const source = this.rosterDocument(transfer.source, user.root)
+      const source = this.rosterView(transfer.source, user.root)
       const body = verifyDocument<AuthorityTransferOffer>(
         transfer.offer,
         this.liveNode(source, source.authorityNode, false).keys.sign
@@ -1242,7 +1248,7 @@ export class NetIdentityService implements IdentityService {
         this.keys.rootKey() !== user.root
       )
         throw new NetError('conflict', 'A newer recovery/roster prevents activating this transfer.')
-      if (!this.localNodeMatches(this.rosterDocument(successor, user.root), self.node))
+      if (!this.localNodeMatches(this.rosterView(successor, user.root), self.node))
         throw new NetError('bad_delegation')
       if (
         transfer.phase === 'activated' &&
@@ -1268,9 +1274,9 @@ export class NetIdentityService implements IdentityService {
       if (!user?.current || !root || root !== user.root)
         throw new NetError('forbidden', 'Import this pinned identity recovery root first.')
       const known = [...user.history, ...user.conflicts].map((entry) =>
-        this.rosterDocument(entry, user.root)
+        this.rosterView(entry, user.root)
       )
-      const current = this.rosterDocument(user.current, user.root)
+      const current = this.rosterCopy(user.current, user.root)
       const recoveryEpoch = Math.max(...known.map((row) => row.recoveryEpoch)) + 1
       if (!Number.isSafeInteger(recoveryEpoch)) throw new NetError('conflict')
       const now = this.clock.now()
@@ -1295,7 +1301,7 @@ export class NetIdentityService implements IdentityService {
         issuedAt: now
       }
       result = signedDocument(roster, (bytes) => this.keys.signAsRoot(bytes))
-      this.rosterDocument(result, user.root)
+      this.rosterView(result, user.root)
       this.representableRoster(roster, result)
       user.current = result
       user.history.push(result)
@@ -1331,7 +1337,7 @@ export class NetIdentityService implements IdentityService {
       this.keys.rootKey() !== user.root
     )
       return false
-    const roster = this.rosterDocument(user.current, user.root)
+    const roster = this.rosterView(user.current, user.root)
     return roster.authorityNode === self.node && this.localNodeMatches(roster, self.node, lapsed)
   }
   private localNodeMatches(
@@ -1388,7 +1394,7 @@ export class NetIdentityService implements IdentityService {
       self = state.self,
       user = self && state.users[self.user]
     if (!user) throw new NetError('not_enrolled')
-    const roster = this.rosterDocument(source, user.root)
+    const roster = this.rosterView(source, user.root)
     const body = verifyDocument<AuthorityTransferOffer>(
       signed,
       this.liveNode(roster, roster.authorityNode).keys.sign
@@ -1458,8 +1464,8 @@ export class NetIdentityService implements IdentityService {
     root: string
   ): void {
     if (signedHash(signed) !== offer.successorHash) throw new NetError('bad_delegation')
-    const before = this.rosterDocument(source, root),
-      next = this.rosterDocument(signed, root)
+    const before = this.rosterCopy(source, root),
+      next = this.rosterView(signed, root)
     const expected: Roster = {
       ...before,
       authorityNode: offer.to,
@@ -1502,7 +1508,7 @@ export class NetIdentityService implements IdentityService {
   ): void {
     const root = this.load().users[offer.user]?.root
     if (!root) throw new NetError('not_enrolled')
-    const roster = this.rosterDocument(source, root)
+    const roster = this.rosterView(source, root)
     const body = verifyDocument<TransferProof>(
       signed,
       this.liveNode(roster, node, current).keys.sign
@@ -1595,22 +1601,49 @@ export class NetIdentityService implements IdentityService {
     } else if (!isId('bot', delegation.subject) || !isId('node', delegation.hostNode))
       throw new NetError('bad_delegation')
   }
-  private delegations(roster: Roster): Delegation[] {
-    return [
+  /**
+   * The verified delegations of a roster. Those of a checked (frozen) roster are kept with it, and are themselves
+   * frozen and shared; a roster being edited is read afresh each time.
+   */
+  private delegations(roster: Roster): readonly Delegation[] {
+    const kept = this.rosterRows.get(roster)
+    if (kept) return kept
+    const rows: Delegation[] = [
       ...roster.nodes.map((row) =>
-        verifyDocument<NodeDelegation>(row, roster.rootKey, 'nodeDelegation')
+        verifiedDocument<NodeDelegation>(row, roster.rootKey, 'nodeDelegation')
       ),
       ...roster.bots.map((row) =>
-        verifyDocument<BotDelegation>(row, roster.rootKey, 'botDelegation')
+        verifiedDocument<BotDelegation>(row, roster.rootKey, 'botDelegation')
       )
     ]
+    if (Object.isFrozen(roster)) this.rosterRows.set(roster, Object.freeze(rows))
+    return rows
   }
-  private rosterDocument(signed: Signed, root: string): Roster {
-    const roster = verifyDocument<Roster>(signed, root, 'roster')
-    // The checks below read only the roster and the root, so exact inputs that passed once pass again.
+  /** A roster the caller may change: a copy of `rosterView`. */
+  private rosterCopy(signed: Signed, root: string): Roster {
+    return copyProtocolValue(this.rosterView(signed, root))
+  }
+  /**
+   * A roster signed by `root` whose delegations pass every check, deeply frozen and shared: read it, never change
+   * it (see `rosterCopy`). The checks read only the roster and the root, so exact inputs that passed once pass
+   * again; a frozen document from the shared snapshot is looked up by identity before its text.
+   */
+  private rosterView(signed: Signed, root: string): Roster {
+    const seen = this.viewed.get(signed)
+    if (seen?.root === root) return seen.roster
+    if (!validateSignedDocument('signed', signed))
+      throw new NetError('bad_request', 'Malformed signed wrapper.')
     const checked = JSON.stringify([root, signed.sig, signed.payload])
     // `get` marks it used, so a roster checked on every message is the last one dropped.
-    if (this.checkedRosters.get(checked)) return roster
+    let roster = this.checkedRosters.get(checked)
+    if (!roster) {
+      roster = this.checkRoster(verifiedDocument<Roster>(signed, root, 'roster'), root)
+      this.checkedRosters.set(checked, roster)
+    }
+    if (Object.isFrozen(signed)) this.viewed.set(signed, { root, roster })
+    return roster
+  }
+  private checkRoster(roster: Roster, root: string): Roster {
     if (roster.rootKey !== root)
       throw new NetError('bad_delegation', 'Roster root does not match the pinned signer.')
     const delegations = this.delegations(roster)
@@ -1645,12 +1678,11 @@ export class NetIdentityService implements IdentityService {
       roster.revoked.some((row) => row.revokedAt > roster.issuedAt)
     )
       throw new NetError('bad_delegation', 'Invalid revocation evidence.')
-    this.checkedRosters.set(checked, true)
     return roster
   }
   private keyContinuity(user: UserState, incoming: Roster, advancing = true): void {
     const historical = user.history.flatMap((entry) =>
-      this.delegations(this.rosterDocument(entry, user.root))
+      this.delegations(this.rosterView(entry, user.root))
     )
     const incomingDelegations = this.delegations(incoming)
     if (advancing) {
@@ -1756,7 +1788,7 @@ export class NetIdentityService implements IdentityService {
     if (!self?.isAuthority) return undefined
     const current = this.roster()
     if (!current) return undefined
-    if (!this.prunableNodes(this.rosterDocument(current, this.pinnedRootKey(self.user)!)).size)
+    if (!this.prunableNodes(this.rosterView(current, this.pinnedRootKey(self.user)!)).size)
       return undefined
     return this.authorityUpdate(() => {})
   }
@@ -1765,7 +1797,7 @@ export class NetIdentityService implements IdentityService {
     const user = this.load().users[roster.owner]
     const archived = user
       ? [...user.history, ...user.conflicts].flatMap((row) =>
-          this.delegations(this.rosterDocument(row, user.root))
+          this.delegations(this.rosterView(row, user.root))
         )
       : []
     const epoch =
@@ -1795,7 +1827,7 @@ export class NetIdentityService implements IdentityService {
       )
         throw new NetError('forbidden', 'This profile is not the authority.')
       if (user.state === 'conflict') throw new NetError('roster_conflict')
-      const roster = this.rosterDocument(user.current, user.root)
+      const roster = this.rosterCopy(user.current, user.root)
       if (
         roster.authorityNode !== self.node ||
         !this.localNodeMatches(roster, self.node, allowLapsed)
@@ -1807,7 +1839,7 @@ export class NetIdentityService implements IdentityService {
       roster.issuedAt = this.clock.now()
       if (!Number.isSafeInteger(roster.version)) throw new NetError('conflict')
       result = signedDocument(roster, (bytes) => this.keys.signAsRoot(bytes))
-      this.rosterDocument(result, user.root)
+      this.rosterView(result, user.root)
       this.representableRoster(roster, result)
       user.current = result
       user.history.push(result)
