@@ -150,6 +150,13 @@ describe('Git command sources', () => {
       .filter((path) => /import\s*\{[^}]*\brunGit\b[^}]*\}\s*from\s*'[^']*gitProcess'/.test(readFileSync(path, 'utf8')))
       .map((path) => relative(ROOT, path).split('\\').join('/'))
       .filter((file) => !file.endsWith('gitProcess.ts'))
-    expect(importers).toEqual(['src/mms/git/GitService.ts'])
+      .sort()
+    expect(importers).toEqual(['src/mms/git/GitService.ts', 'src/mms/git/trustFolder.ts'])
+    const trust = readFileSync(join(ROOT, 'src/mms/git/trustFolder.ts'), 'utf8')
+    const runCalls = [...trust.matchAll(/\brunGit\([^,]+,\s*(\w+)\)/g)].map((match) => match[1])
+    expect(runCalls.length).toBeGreaterThanOrEqual(2)
+    for (const argsVar of runCalls) {
+      expect(trust).toMatch(new RegExp(`assertGitAllowedAsync\\(\\{[^}]*\\bargs:\\s*${argsVar}\\b[\\s\\S]*?\\brunGit\\([^,]+,\\s*${argsVar}\\)`))
+    }
   })
 })

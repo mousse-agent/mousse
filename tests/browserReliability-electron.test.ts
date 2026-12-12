@@ -36,6 +36,7 @@ interface Evidence {
   identity?: { chromeVersion: string; platform: string; userAgent: string | null; secChUa: string | null; secChUaMobile: string | null; secChUaPlatform: string | null; navigatorUserAgent: string }
   passkey?: { outcome?: string; elapsed?: number }
   windowVisible?: boolean
+  guestOffscreen?: boolean
   screenshot?: { error: Failure | null; png?: string; width?: number; red?: Rgb; blue?: Rgb }
   thumbnail?: { width: number; red: Rgb; blue: Rgb } | null
   typing?: {
@@ -99,8 +100,9 @@ beforeAll(async () => {
   }
   delete env.ELECTRON_RUN_AS_NODE
   const stderr: string[] = []
+  const args = [...(process.platform === 'linux' ? ['--ozone-platform=headless', '--ozone-override-screen-size=1280,900'] : []), resolve(buildDir, 'main.mjs')]
   const code = await new Promise<number>((resolveExit, reject) => {
-    const child = spawn(electron as unknown as string, [resolve(buildDir, 'main.mjs')], {
+    const child = spawn(electron as unknown as string, args, {
       cwd: resolve(fixtureDir, '../../../..'),
       env,
       windowsHide: true,
@@ -149,6 +151,7 @@ describe('what sites see of the in-app browser', () => {
 describe('a tab out of sight', () => {
   it('is pictured with its page for an agent\'s screenshot and the chat\'s thumbnail', () => {
     expect(evidence.windowVisible).toBe(false)
+    expect(evidence.guestOffscreen).toBe(false)
     expect(evidence.screenshot?.error).toBeNull()
     expect(evidence.screenshot?.png).toBe('89504e470d0a1a0a')
     expect(near(evidence.screenshot?.red, RED), JSON.stringify(evidence.screenshot)).toBe(true)

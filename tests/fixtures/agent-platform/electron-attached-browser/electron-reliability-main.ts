@@ -40,9 +40,10 @@ if (!evidencePath || !artifactRoot || !userData || !hostHtml || !pageHtml || !pr
   process.exit(1)
 }
 
+const DISPLAYLESS = process.platform === 'linux' && process.argv.includes('--ozone-platform=headless')
 app.setPath('userData', userData)
 runWithoutGpu({ app, BrowserWindow })
-app.commandLine.appendSwitch('in-process-gpu')
+if (!DISPLAYLESS) app.commandLine.appendSwitch('in-process-gpu')
 setTimeout(() => {
   process.stderr.write('Reliability fixture timed out\n')
   try { writeFileSync(evidencePath!, JSON.stringify({ ...evidence, passed: false, error: 'fixture timed out' }, null, 2)) } catch { /* ignore */ }
@@ -116,9 +117,12 @@ async function main(): Promise<void> {
     browserVersion: process.versions.chrome
   })
   // Hidden for the whole run: the tab is out of sight, as a bot's is behind the app.
+  // On Linux Aura, a native window that has never been shown has no compositor surface; under displayless headless
+  // ozone, showing once and hiding immediately creates the native surface before hiding (as in a hidden app window),
+  // keeping the guest on the real native compositor path (`isOffscreen() === false`).
   const host = new BrowserWindow({
     show: false,
-    focusable: false,
+    ...(DISPLAYLESS ? { frame: false } : { focusable: false }),
     width: 1280,
     height: 720,
     webPreferences: { webviewTag: true, contextIsolation: true, nodeIntegration: false, sandbox: true }
@@ -150,6 +154,12 @@ async function main(): Promise<void> {
   const initialHost = readFileSync(hostHtml!, 'utf8').replace('src="about:blank"', `src="${origin}/reliability.html"`)
   await host.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(initialHost))
   const guest = await attached
+  if (DISPLAYLESS) {
+    host.showInactive()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    host.hide()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+  }
   const page = <T>(expression: string) => guest.executeJavaScript(expression) as Promise<T>
   evidence.passed = true
 
@@ -192,6 +202,7 @@ async function main(): Promise<void> {
   }
 
   evidence.windowVisible = host.isVisible()
+  evidence.guestOffscreen = guest.isOffscreen()
   const shot = await observe(sessionA, { includeScreenshot: true })
   const shotObservation = shot.ok ? shot.result as BrowserObservation : undefined
   let screenshot: Record<string, unknown> = { error: failure(shot) }

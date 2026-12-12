@@ -106,4 +106,20 @@ describe("the picture of a bot's tab", () => {
       vi.useRealTimers()
     }
   })
+
+  it('holds background painting and requests a frame while capturing, then restores throttling', async () => {
+    const tab = guest()
+    const events: string[] = []
+    const contents = {
+      ...tab.contents,
+      setBackgroundThrottling: (on: boolean) => { events.push(`throttle:${on}`) },
+      invalidate: () => { events.push('invalidate') }
+    }
+    const picture = captureGuestThumbnail(contents as never, 480, 2_000)
+    await Promise.resolve()
+    expect(events).toEqual(['throttle:false', 'invalidate'])
+    tab.answer(Buffer.from('page').toString('base64'))
+    expect(await picture).not.toBeNull()
+    expect(events).toEqual(['throttle:false', 'invalidate', 'throttle:true'])
+  })
 })

@@ -91,8 +91,10 @@ async function heldPage() {
   /** What the page shows: the dropdown's chosen option, and the events it heard. */
   const page = async () => {
     const seen = await ok<BrowserObservation>('observe', { sessionId: session.id, tabId })
-    const text = seen.elements.map((element) => `${element.name ?? ''} ${element.text ?? ''}`).join(' | ')
-    return { heard: /heard:[^|]*/.exec(text)?.[0].trim() ?? '', text }
+    const heardElement = seen.elements.find((element) => element.role !== 'combobox' && element.role !== 'listbox' && `${element.name ?? ''} ${element.text ?? ''}`.includes('heard:'))
+    const text = seen.elements.flatMap((element) => [element.name, element.text]).filter(Boolean).join(' | ')
+    const heardSource = heardElement ? `${heardElement.name ?? ''} ${heardElement.text ?? ''}` : text
+    return { heard: /heard:[^|]*/.exec(heardSource)?.[0].trim() ?? '', text }
   }
   return { send, press, lift, click, page, close: () => broker.close() }
 }

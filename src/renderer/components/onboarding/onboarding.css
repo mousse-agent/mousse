@@ -128,8 +128,18 @@
 }
 
 .onb-demo :focus-visible:not(.onb-title) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  background-image: var(--ui-focus-layer);
+}
+
+@media (forced-colors: active) {
+  .onb-demo :focus-visible:not(.onb-title) {
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .onb-demo :focus-visible:not(.onb-title) :is(svg, span) {
+    color: HighlightText;
+  }
 }
 
 .onb-chapters [aria-current] {
@@ -185,10 +195,6 @@
 
 .onb-transcript p + h3 {
   margin-top: var(--space-16);
-}
-
-.onb-demo .onb-transcript:focus-visible {
-  outline-offset: -2px;
 }
 
 .onb-player:fullscreen .onb-expand,
