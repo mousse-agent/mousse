@@ -44,7 +44,15 @@ describe('DirectStatus', () => {
       route: { kind: 'tcp', class: 'tailnet' }
     })
     expect(status.missesOf(HOST.toLowerCase())).toEqual([
-      { kind: 'direct', why: 'slower', directMs: 180, relayMs: 40, routeClass: 'tailnet', conn: 3, at: 1_020 },
+      {
+        kind: 'direct',
+        why: 'slower',
+        directMs: 180,
+        relayMs: 40,
+        routeClass: 'tailnet',
+        conn: 3,
+        at: 1_020
+      },
       { kind: 'quic', why: 'no_answer', conn: 3, at: 1_010 }
     ])
     // Another relayed path says nothing about leaving the relay.

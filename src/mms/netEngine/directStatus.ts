@@ -109,7 +109,8 @@ function readMiss(event: Record<string, unknown>, at: number): NetEngineDirectMi
   const route = event.route as { class?: unknown } | undefined
   const routeClass =
     route && typeof route.class === 'string' && route.class ? route.class.slice(0, 32) : undefined
-  const conn = typeof event.conn === 'number' && Number.isInteger(event.conn) ? event.conn : undefined
+  const conn =
+    typeof event.conn === 'number' && Number.isInteger(event.conn) ? event.conn : undefined
   return {
     kind,
     why,
