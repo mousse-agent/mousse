@@ -10,8 +10,30 @@ export function configureLinuxWindowing(app: LinuxAppLauncher, platform: NodeJS.
   // GTK chooses its backend before main JS runs. Relaunch with a real argument;
   // changing commandLine here would mix Wayland GTK with X11 Chromium surfaces.
   // Development launchers pass this argument up front and skip this fallback.
+  // Chromium starts its zygotes, which fork the GPU process, before main JS runs: hide the Wayland socket
+  // from the relaunched Chromium (see configureLinuxGpuEnvironment), and restoreWaylandDisplay gives
+  // it back to Mousse's own environment.
+  if (env.WAYLAND_DISPLAY) {
+    env[HIDDEN_WAYLAND_DISPLAY] = env.WAYLAND_DISPLAY
+    delete env.WAYLAND_DISPLAY
+  }
   app.relaunch({ args: [...argv.slice(1), '--ozone-platform=x11'] })
   app.exit(0)
+  return true
+}
+
+/** Holds `WAYLAND_DISPLAY` across the Xwayland relaunch, while Chromium starts without it. */
+export const HIDDEN_WAYLAND_DISPLAY = 'MOUSSE_WAYLAND_DISPLAY'
+
+/** Puts back the `WAYLAND_DISPLAY` that configureLinuxWindowing hid for the relaunch, so the terminals,
+ * agents and Wayland tools Mousse starts still reach the compositor. Chromium's zygotes, and the GPU
+ * and renderer processes they fork, keep the environment they started with. Call before anything
+ * reads the variable. */
+export function restoreWaylandDisplay(env: NodeJS.ProcessEnv): boolean {
+  const display = env[HIDDEN_WAYLAND_DISPLAY]
+  if (display === undefined) return false
+  delete env[HIDDEN_WAYLAND_DISPLAY]
+  if (!env.WAYLAND_DISPLAY) env.WAYLAND_DISPLAY = display
   return true
 }
 
@@ -62,8 +84,12 @@ export const GPU_LAUNCHER_WITHOUT_WAYLAND = '/usr/bin/env -u WAYLAND_DISPLAY'
 /** On Xwayland, ANGLE in Chromium 150 (Electron 43) opens some EGL displays, such as one a page's video
  * needs, as Wayland displays because `WAYLAND_DISPLAY` is set, and hands Mesa the X11 display. Mesa then
  * crashes the GPU process (SIGSEGV in `wl_proxy_create_wrapper`); after three crashes Chromium turns
- * acceleration off for the session. A GPU process that cannot see the variable chooses X11. An existing
- * `--gpu-launcher` is kept, and nothing changes where `/usr/bin/env` is missing. */
+ * acceleration off for the session. A GPU process that cannot see the variable chooses X11.
+ *
+ * With the GPU sandbox on, the GPU process is forked from Chromium's unsandboxed zygote and this
+ * launcher is not run: there the relaunch in configureLinuxWindowing hides the variable. The launcher
+ * covers a GPU process started on its own (the GPU sandbox off), which would see the restored variable.
+ * An existing `--gpu-launcher` is kept, and nothing changes where `/usr/bin/env` is missing. */
 export function configureLinuxGpuEnvironment(
   app: { commandLine: SwitchCommandLine },
   platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[] = process.argv,
