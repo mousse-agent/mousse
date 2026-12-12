@@ -1607,6 +1607,30 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
   })
 
+  it('marks only the route that came up but stayed silent, and a busy QUIC try as not confirmed', async () => {
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          route: 'relay',
+          transport: 'relay',
+          approvedAddresses: ['tcp://100.101.7.9:47100', 'tcp://203.0.113.7:47100'],
+          directMisses: [
+            { kind: 'quic', why: 'busy', at: 2 },
+            { kind: 'direct', why: 'no_answer', routeClass: 'tailnet', at: 1 }
+          ]
+        })
+      ]
+    })
+    await mount()
+    const rows = routeRows()
+    expect(rows).toContainEqual(
+      expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Couldn't reach directly: it connected but didn't answer$/)
+    )
+    expect(rows).toContainEqual(expect.stringMatching(/^Internet\s*203\.0\.113\.7:47100 · Available$/))
+    expect(rows).toContainEqual(expect.stringMatching(/^Direct QUIC\s*Not confirmed · Studio was busy; trying again later$/))
+  })
+
   it('shows the same network as not confirmed, never available, while the computer is still connecting', async () => {
     daemon({ devices: [device({ node: 'n1', direction: 'out', state: 'connecting', online: false })] })
     await mount()

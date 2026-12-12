@@ -382,6 +382,8 @@ const MISS_WORDS: Readonly<Record<string, string>> = Object.freeze({
 
 /** Why a relayed connection did not move to a direct path, in plain words. */
 export function directMissWords(miss: NetEngineDirectMiss, name: string): string {
+  if (miss.why === 'no_answer' && miss.kind === 'direct') return "Couldn't reach directly: it connected but didn't answer"
+  if (miss.why === 'busy') return `${name} was busy; trying again later`
   switch (miss.why) {
     case 'slower':
       return miss.directMs !== undefined && miss.relayMs !== undefined
@@ -606,11 +608,13 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     for (const miss of device.directMisses ?? []) {
       const why = directMissWords(miss, device.name)
       const slower = miss.why === 'slower'
+      // Busy is not an answer either way: the next try comes later.
+      const state = slower ? 'available' : miss.why === 'busy' ? 'not confirmed' : 'failed'
       if (miss.kind === 'quic') {
         routes.push({
           key: 'quic',
           cls: 'quic',
-          state: slower ? 'available' : 'failed',
+          state,
           why,
           ...(miss.reason ? { reason: miss.reason } : {})
         })
@@ -619,9 +623,11 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       for (const route of routes) {
         if (route.state === 'in use' || route.state === 'failed') continue
         if (route.cls === 'relay' || route.cls === 'ssh' || route.cls === 'quic') continue
-        // A slower path is the one route that answered (never the same network: that one takes over at once).
+        // A path that came up names its route: the miss is about that route alone. A slower one is never the same
+        // network (that one takes over at once); a try where nothing came up is about every route it tried.
         if (slower && (route.cls === 'lan' || route.cls !== miss.routeClass)) continue
-        Object.assign(route, { state: slower ? 'available' : 'failed', why, ...(miss.reason ? { reason: miss.reason } : {}) })
+        if (miss.routeClass && route.cls !== miss.routeClass) continue
+        Object.assign(route, { state, why, ...(miss.reason ? { reason: miss.reason } : {}) })
       }
     }
 
