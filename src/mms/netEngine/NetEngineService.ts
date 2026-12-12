@@ -27,7 +27,7 @@ import {
   type NetEngineStatus,
   type NetEngineWayReadiness
 } from '../../shared/netEngine/local'
-import { accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
+import { accessPreset, accessPresetOf, type AccessPresetFields } from '../../shared/net/accessPresets'
 import {
   ownerRoute,
   parseRelayDestination,
@@ -52,7 +52,8 @@ import {
   versionStanding
 } from '../net/presence'
 import { mousseVersion } from '../appVersion'
-import type { NodePolicy, NodePolicyChange } from '../net/store/nodePolicy'
+import { DEFAULT_PHONE_MAX_PERMISSION_MODE, type NodePolicy, type NodePolicyChange } from '../net/store/nodePolicy'
+import { isStricter } from '../../shared/permissionMode'
 import {
   engineControl,
   engineControlProblems,
@@ -2400,6 +2401,13 @@ export class NetEngineService implements EngineDirectoryPort {
             agentReach: saved.agentReach,
             bots: saved.bots
           })
+      },
+      // Only from Work on threads, the level Allow starts at, and only the mode: the result is never Full control, so
+      // the engine role does not move, and a level the owner customized or narrowed to View and chat stays as picked.
+      phoneSaid: (node) => {
+        const level = rt.policy.get(node)
+        if (accessPresetOf(level) === 'work' && isStricter(level.maxPermissionMode, DEFAULT_PHONE_MAX_PERMISSION_MODE))
+          rt.policy.set(node, { maxPermissionMode: DEFAULT_PHONE_MAX_PERMISSION_MODE })
       },
       grantRole,
       followRole: (node) => roles.follow(node),

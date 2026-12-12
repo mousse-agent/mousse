@@ -83,6 +83,14 @@ export interface PairingPort {
   /** Gives `to` the access saved under the reserved id `from`, when one was saved; nothing otherwise. */
   copyAccess?(from: NodeId, to: NodeId): void
   /**
+   * A device said it is a phone, the first time after its Allow (its first pairing, or the owner let it in again): its
+   * highest permission mode here rises to the phone default (Full access) when its level is still the one Allow starts
+   * at. Allow picks a level before the device has said what it is, and Devices shows a phone no control to raise it.
+   * What it says of itself is all there is to go on here, so this runs once per Allow, and a limit the owner lowers
+   * later stays lowered. Throws, having changed nothing, when the level can't be saved.
+   */
+  phoneSaid?(node: NodeId): void
+  /**
    * The role a grant made now takes (§8): for `node`'s level here, or for `access` when it is given (a device not
    * known yet takes the default level).
    */
@@ -1659,7 +1667,16 @@ export class EnginePairing {
       const letIn = existing.state === 'awaiting_pairback' || existing.state === 'connected'
       // The level the owner picked for this invitation, before the grant serves it (again on a repeat).
       const reserved = peers.reserved(receipt)
-      if (letIn && reserved) this.port.copyAccess?.(reserved, existing.localId)
+      if (letIn && reserved) {
+        this.port.copyAccess?.(reserved, existing.localId)
+        // A phone let in again takes the level just picked, raised as at its first pairing.
+        if (existing.phoneBots)
+          try {
+            this.port.phoneSaid?.(existing.localId)
+          } catch {
+            // It keeps the level its Allow picked.
+          }
+      }
       peers.updateReleasing(
         existing.localId,
         letIn
@@ -1861,8 +1878,16 @@ export class EnginePairing {
   /** The session features the other computer's app said in its last `hello` here (as a caller). */
   heard(node: NodeId, features: readonly string[], deviceKind?: 'phone'): void {
     const row = this.port.peers.serving(node)
-    if (deviceKind === 'phone' && row && !row.phoneBots)
-      this.port.peers.update(node, { phoneBots: 'pending' })
+    if (deviceKind === 'phone' && row && !row.phoneBots) {
+      let raised = true
+      try {
+        this.port.phoneSaid?.(node)
+      } catch {
+        // Not marked yet, so its next hello tries again; until then it keeps the level its Allow picked.
+        raised = false
+      }
+      if (raised) this.port.peers.update(node, { phoneBots: 'pending' })
+    }
     this.callerFeatures.set(node, [...features])
     this.port.changed()
   }
