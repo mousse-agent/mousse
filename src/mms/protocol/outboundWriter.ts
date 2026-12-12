@@ -8,6 +8,7 @@ export const OUTBOUND_MAX_PENDING = 1024
 /** How long one entry (all of its frames) may take to write before it fails. */
 export const OUTBOUND_ENTRY_DEADLINE_MS = 60_000
 
+
 export interface OutboundEnqueueOptions {
   /** A connection event waits until its frame is flushed, so its producer is paced by the peer. */
   flush?: boolean
@@ -35,7 +36,8 @@ interface Entry {
  * `OUTBOUND_BATCH_BYTES` before waiting for a drain; a `flush` frame waits for its write to finish.
  */
 export class OutboundWriter {
-  private queue: Entry[] = []
+  /** Written entries are cleared at once, so a sent reply's buffers are not kept until the queue is compacted. */
+  private queue: Array<Entry | undefined> = []
   private head = 0
   /** The entry still waiting for each `supersedes` key. */
   private waiting = new Map<string, Entry>()
@@ -83,8 +85,12 @@ export class OutboundWriter {
   private async pump(): Promise<void> {
     try {
       while (this.head < this.queue.length) {
-        const entry = this.queue[this.head++]
-        if (this.head >= 256 && this.head * 2 >= this.queue.length) {
+        const entry = this.queue[this.head]!
+        this.queue[this.head++] = undefined
+        if (this.head >= this.queue.length) {
+          this.queue.length = 0
+          this.head = 0
+        } else if (this.head >= 256 && this.head * 2 >= this.queue.length) {
           this.queue = this.queue.slice(this.head)
           this.head = 0
         }
