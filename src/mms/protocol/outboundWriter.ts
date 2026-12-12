@@ -8,6 +8,13 @@ export const OUTBOUND_MAX_PENDING = 1024
 /** How long one entry (all of its frames) may take to write before it fails. */
 export const OUTBOUND_ENTRY_DEADLINE_MS = 60_000
 
+/**
+ * Time and bytes the writer may spend handing frames to Node in one turn of the event loop. A peer that keeps up
+ * never makes a write wait, so without a bound a burst of replies runs as one chain of microtasks and holds timers
+ * and other sockets back until the queue is empty.
+ */
+export const OUTBOUND_SLICE_MS = 8
+export const OUTBOUND_SLICE_BYTES = 1024 * 1024
 
 export interface OutboundEnqueueOptions {
   /** A connection event waits until its frame is flushed, so its producer is paced by the peer. */
@@ -39,6 +46,9 @@ export class OutboundWriter {
   /** Written entries are cleared at once, so a sent reply's buffers are not kept until the queue is compacted. */
   private queue: Array<Entry | undefined> = []
   private head = 0
+  /** When the current turn of writing began and the bytes it has handed to Node. */
+  private sliceStart = 0
+  private sliceBytes = 0
   /** The entry still waiting for each `supersedes` key. */
   private waiting = new Map<string, Entry>()
   private running = false
@@ -83,8 +93,14 @@ export class OutboundWriter {
   }
 
   private async pump(): Promise<void> {
+    this.startSlice()
     try {
       while (this.head < this.queue.length) {
+        if (this.sliceBytes >= OUTBOUND_SLICE_BYTES || performance.now() - this.sliceStart >= OUTBOUND_SLICE_MS) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+          this.startSlice()
+          continue
+        }
         const entry = this.queue[this.head]!
         this.queue[this.head++] = undefined
         if (this.head >= this.queue.length) {
@@ -114,6 +130,11 @@ export class OutboundWriter {
     }
   }
 
+  private startSlice(): void {
+    this.sliceStart = performance.now()
+    this.sliceBytes = 0
+  }
+
   private async write(entry: Entry): Promise<void> {
     entry.before?.()
     // The write stops when its caller cancels, the connection closes or the deadline passes. The listeners and the
@@ -128,6 +149,7 @@ export class OutboundWriter {
     deadline.unref?.()
     try {
       for (const frame of entry.frames()) {
+        this.sliceBytes += frame.length
         if (entry.flush) {
           // Batched frames before it may still be in Node's buffer; the bound below is for the event's own frame.
           // Without a pending drain Node holds less than its high-water mark, far below the bound.
