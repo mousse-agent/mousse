@@ -29,16 +29,24 @@ describe('Linux client-side window controls', () => {
     expect(restoreWaylandDisplay(envAtRelaunch)).toBe(true)
     expect(envAtRelaunch).toEqual({ DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-1' })
   })
-  it('leaves an X11-only environment and a launch without the relaunch alone', () => {
+  it('leaves an X11-only environment alone', () => {
     const app = { relaunch: vi.fn(), exit: vi.fn() }
     const env: NodeJS.ProcessEnv = { DISPLAY: ':0' }
     configureLinuxWindowing(app, 'linux', env, ['electron', '.'])
     expect(env).toEqual({ DISPLAY: ':0' })
     expect(restoreWaylandDisplay(env)).toBe(false)
-    const explicit: NodeJS.ProcessEnv = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }
-    expect(configureLinuxWindowing(app, 'linux', explicit, ['electron', '--ozone-platform=x11'])).toBe(false)
-    expect(restoreWaylandDisplay(explicit)).toBe(false)
-    expect(explicit).toEqual({ DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' })
+  })
+  it('relaunches an explicit X11 launch or an in-app restart that can see WAYLAND_DISPLAY, once', () => {
+    const app = { relaunch: vi.fn(), exit: vi.fn() }
+    // A restart passes on process.argv, with the X11 flag, and the restored variable.
+    const env: NodeJS.ProcessEnv = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }
+    expect(configureLinuxWindowing(app, 'linux', env, ['electron', '.', '--ozone-platform=x11'])).toBe(true)
+    expect(app.relaunch).toHaveBeenCalledWith({ args: ['.', '--ozone-platform=x11'] })
+    expect(env).toEqual({ DISPLAY: ':0', [HIDDEN_WAYLAND_DISPLAY]: 'wayland-0' })
+    // The relaunched process does not relaunch again, even if something set the variable before main JS.
+    expect(configureLinuxWindowing(app, 'linux', { ...env }, ['electron', '.', '--ozone-platform=x11'])).toBe(false)
+    expect(configureLinuxWindowing(app, 'linux', { ...env, WAYLAND_DISPLAY: 'wayland-0' }, ['electron', '.', '--ozone-platform=x11'])).toBe(false)
+    expect(app.relaunch).toHaveBeenCalledOnce()
   })
   it('keeps a WAYLAND_DISPLAY set after the relaunch and still drops the hidden copy', () => {
     const env: NodeJS.ProcessEnv = { [HIDDEN_WAYLAND_DISPLAY]: 'wayland-0', WAYLAND_DISPLAY: 'wayland-2' }
@@ -47,7 +55,11 @@ describe('Linux client-side window controls', () => {
   })
   it('retains explicit backend selection and does not configure display-less or other-platform processes', () => {
     const app = { relaunch: vi.fn(), exit: vi.fn() }
-    for (const argv of [['--ozone-platform=wayland'], ['--ozone-platform', 'x11']]) expect(configureLinuxWindowing(app, 'linux', { DISPLAY: ':0' }, argv)).toBe(false)
+    const env = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }
+    for (const argv of [['--ozone-platform=wayland'], ['--ozone-platform=headless'], ['--ozone-platform=x11', '--ozone-platform=wayland']]) {
+      expect(configureLinuxWindowing(app, 'linux', { ...env }, argv)).toBe(false)
+    }
+    expect(configureLinuxWindowing(app, 'linux', { DISPLAY: ':0' }, ['--ozone-platform=x11'])).toBe(false)
     expect(configureLinuxWindowing(app, 'linux', {}, [])).toBe(false)
     for (const platform of ['win32', 'darwin'] as const) expect(configureLinuxWindowing(app, platform, { DISPLAY: ':0' }, [])).toBe(false)
     expect(app.relaunch).not.toHaveBeenCalled(); expect(app.exit).not.toHaveBeenCalled()

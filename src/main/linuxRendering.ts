@@ -3,21 +3,29 @@ import { addToSwitchList, type SwitchCommandLine } from '../shared/chromiumSwitc
 
 interface LinuxAppLauncher { relaunch(options: { args: string[] }): void; exit(code: number): void }
 
+/** The `--ozone-platform=<name>` Chromium uses: it reads only this form, and the last one wins. */
+function ozonePlatform(argv: readonly string[]): string | undefined {
+  return argv.filter(arg => arg.startsWith('--ozone-platform=')).at(-1)?.slice('--ozone-platform='.length)
+}
+
 /** Client-side resizing needs global cursor/bounds support, which Wayland denies.
  * Use the Xwayland display when available; retain explicit backend overrides. */
 export function configureLinuxWindowing(app: LinuxAppLauncher, platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[] = process.argv): boolean {
-  if (platform !== 'linux' || !env.DISPLAY || argv.some((arg) => /^--ozone-platform(?:=|$)/.test(arg))) return false
-  // GTK chooses its backend before main JS runs. Relaunch with a real argument;
-  // changing commandLine here would mix Wayland GTK with X11 Chromium surfaces.
-  // Development launchers pass this argument up front and skip this fallback.
-  // Chromium starts its zygotes, which fork the GPU process, before main JS runs: hide the Wayland socket
-  // from the relaunched Chromium (see configureLinuxGpuEnvironment), and restoreWaylandDisplay gives
-  // it back to Mousse's own environment.
+  if (platform !== 'linux' || !env.DISPLAY) return false
+  const ozone = ozonePlatform(argv)
+  if (ozone !== undefined && ozone !== 'x11') return false
+  // Chromium starts its zygotes, which fork the GPU process, before main JS runs, so an X11 Chromium that
+  // can see the Wayland socket relaunches once without it (see configureLinuxGpuEnvironment). This also
+  // covers explicit X11 launches and Mousse's own restarts, which pass the restored variable on.
+  // restoreWaylandDisplay gives it back to Mousse's own environment; the hidden copy stops a second relaunch.
+  if (ozone === 'x11' && (!env.WAYLAND_DISPLAY || env[HIDDEN_WAYLAND_DISPLAY] !== undefined)) return false
   if (env.WAYLAND_DISPLAY) {
     env[HIDDEN_WAYLAND_DISPLAY] = env.WAYLAND_DISPLAY
     delete env.WAYLAND_DISPLAY
   }
-  app.relaunch({ args: [...argv.slice(1), '--ozone-platform=x11'] })
+  // GTK chooses its backend before main JS runs. Relaunch with a real argument;
+  // changing commandLine here would mix Wayland GTK with X11 Chromium surfaces.
+  app.relaunch({ args: ozone === 'x11' ? argv.slice(1) : [...argv.slice(1), '--ozone-platform=x11'] })
   app.exit(0)
   return true
 }
@@ -57,12 +65,10 @@ export function configureLinuxGraphics(
   return true
 }
 
-/** True for an X11 Chromium in a Wayland session. Chromium reads only `--ozone-platform=<name>`, and the
- * last one wins; the GUI always has one by now, as configureLinuxWindowing relaunches without it. */
+/** True for an X11 Chromium in a Wayland session; configureLinuxWindowing has chosen the platform by now. */
 function runsOnXwayland(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[]): boolean {
   if (platform !== 'linux' || !env.DISPLAY || !env.WAYLAND_DISPLAY) return false
-  const ozone = argv.filter(arg => arg.startsWith('--ozone-platform=')).at(-1)
-  return ozone === '--ozone-platform=x11'
+  return ozonePlatform(argv) === 'x11'
 }
 
 /** Xwayland may advertise GLX_OML_sync_control but fail its timing queries.
