@@ -177,6 +177,23 @@ jobs:
       - run: cargo test --release --locked
         working-directory: native/voice-engine
 
+  macos:
+    # The checks whose code differs on macOS and has no other macOS run here: listing a bot's folder through its handle.
+    name: macOS focused checks
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          cache: npm
+      # Only the test runner is needed: no native builds or downloads.
+      - run: npm ci --ignore-scripts
+      - run: npx vitest run tests/net/bridge/remote/botFolderListing.test.ts
+
   windows:
     name: Windows focused checks
     runs-on: windows-latest
@@ -237,6 +254,7 @@ jobs:
           tests/net/editor/endpointWindows.test.ts
           tests/net/editor/windowsShell.test.ts
           tests/net/transports/ssh.test.ts
+          tests/net/bridge/remote/botFolderListing.test.ts
           tests/net/ssh/bootstrap.test.ts
           tests/net/ssh/knownHosts.test.ts
           tests/net/ssh/shellQuote.test.ts
