@@ -634,7 +634,11 @@ export class ThreadStreamAdapter {
    */
   private assertPrivateRoom(spec: PrivateSpec): void {
     const key = privateKey(spec)
-    const preparing = [...this.opening.entries()].filter(([pending]) => pending !== key).map(([, each]) => each.spec)
+    const activeKeys = new Set([...this.active.values()].map((thread) => thread.threadId))
+    // A private open still storing its first snapshot across turns is already in `active`; never count it twice.
+    const preparing = [...this.opening.entries()]
+      .filter(([pending]) => pending !== key && !activeKeys.has(pending))
+      .map(([, each]) => each.spec)
     const count = (match: (other: PrivateSpec) => boolean): number =>
       [...this.active.values()].filter((thread) => thread.spec && match(thread.spec)).length +
       preparing.filter(match).length
@@ -706,16 +710,26 @@ export class ThreadStreamAdapter {
   }
 
   private async activateKeyAsync(threadId: string, holder?: string, given?: PrivateSpec): Promise<StreamDescriptor> {
-    const descriptor = this.activateKey(threadId, holder, given, true)
+    let initialRefresh: SnapshotRun | undefined
+    const descriptor = this.activateKey(threadId, holder, given, (run) => {
+      initialRefresh = run
+    })
     const thread = this.active.get(descriptor.id)
-    if (thread?.refresh) {
-      await thread.refresh.done
-      if (this.closed || this.active.get(descriptor.id) !== thread) throw new NetError('cancelled')
+    const pending = initialRefresh ?? thread?.refresh
+    if (pending) {
+      await pending.done
     }
+    if (this.closed || !this.active.has(descriptor.id)) throw new NetError('cancelled')
     return descriptor
   }
 
-  private activateKey(threadId: string, holder?: string, given?: PrivateSpec, yieldSnapshot = false): StreamDescriptor {
+  private activateKey(
+    threadId: string,
+    holder?: string,
+    given?: PrivateSpec,
+    onYieldSnapshot?: (run: SnapshotRun) => void
+  ): StreamDescriptor {
+    const yieldSnapshot = onYieldSnapshot !== undefined
     if (typeof threadId !== 'string' || !threadId.length || threadId.length > 256)
       throw new NetError('bad_request')
     const spec = given ?? (isPrivateKey(threadId) ? parsePrivateKey(threadId) : undefined)
@@ -902,7 +916,10 @@ export class ThreadStreamAdapter {
       },
       fail
     )
-    if (yieldSnapshot) this.startRefresh(thread, first)
+    if (yieldSnapshot) {
+      const run = this.startRefresh(thread, first)
+      if (run) onYieldSnapshot(run)
+    }
     return descriptor
   }
 
@@ -1208,9 +1225,9 @@ export class ThreadStreamAdapter {
    * Publishes a snapshot the source sent, as `refreshSnapshot` does, but a large one is stored a slice at a time between
    * turns of the event loop (`SNAPSHOT_PAUSE_MIN_CHUNKS`). `after` runs once it is stored. A failure ends the stream.
    */
-  private startRefresh(thread: ActiveThread, built?: Uint8Array, after?: () => void): void {
+  private startRefresh(thread: ActiveThread, built?: Uint8Array, after?: () => void): SnapshotRun | undefined {
     this.finishRefresh(thread)
-    if (this.closed || this.active.get(thread.stream) !== thread) return
+    if (this.closed || this.active.get(thread.stream) !== thread) return undefined
     let resolve!: () => void
     let reject!: (error: unknown) => void
     const done = new Promise<void>((res, rej) => {
@@ -1222,6 +1239,7 @@ export class ThreadStreamAdapter {
     const run: SnapshotRun = { steps: this.refreshSteps(thread, built, true), backlog: [], ...(after ? { after } : {}), done, resolve, reject }
     thread.refresh = run
     this.pumpRefresh(thread, run)
+    return run
   }
   /** Keeps `run` (what reached the stream during a snapshot) for after it. A newer snapshot replaces one still waiting. */
   private holdBack(refresh: SnapshotRun, run: () => void, snapshot: boolean): void {
