@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, GPU_LAUNCHER_WITHOUT_WAYLAND, linuxTransparencyOptions } from '../src/main/linuxRendering'
+import { configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, GPU_LAUNCHER_WITHOUT_WAYLAND, HIDDEN_WAYLAND_DISPLAY, linuxTransparencyOptions, restoreWaylandDisplay } from '../src/main/linuxRendering'
 
 describe('Linux native transparency', () => {
   it('creates an alpha-capable surface for acrylic and runtime toggles', () => {
@@ -17,6 +17,33 @@ describe('Linux client-side window controls', () => {
     expect(configureLinuxWindowing(app, 'linux', { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }, ['electron', '.', '--profile=work'])).toBe(true)
     expect(app.relaunch).toHaveBeenCalledWith({ args: ['.', '--profile=work', '--ozone-platform=x11'] })
     expect(app.exit).toHaveBeenCalledWith(0)
+  })
+  it('relaunches Chromium without WAYLAND_DISPLAY and gives it back to Mousse after the relaunch', () => {
+    const app = { relaunch: vi.fn(), exit: vi.fn() }
+    const env: NodeJS.ProcessEnv = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-1' }
+    let envAtRelaunch: NodeJS.ProcessEnv = {}
+    app.relaunch.mockImplementation(() => { envAtRelaunch = { ...env } })
+    configureLinuxWindowing(app, 'linux', env, ['electron', '.'])
+    // The relaunched process, and the zygotes Chromium starts in it, inherit this environment.
+    expect(envAtRelaunch).toEqual({ DISPLAY: ':0', [HIDDEN_WAYLAND_DISPLAY]: 'wayland-1' })
+    expect(restoreWaylandDisplay(envAtRelaunch)).toBe(true)
+    expect(envAtRelaunch).toEqual({ DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-1' })
+  })
+  it('leaves an X11-only environment and a launch without the relaunch alone', () => {
+    const app = { relaunch: vi.fn(), exit: vi.fn() }
+    const env: NodeJS.ProcessEnv = { DISPLAY: ':0' }
+    configureLinuxWindowing(app, 'linux', env, ['electron', '.'])
+    expect(env).toEqual({ DISPLAY: ':0' })
+    expect(restoreWaylandDisplay(env)).toBe(false)
+    const explicit: NodeJS.ProcessEnv = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }
+    expect(configureLinuxWindowing(app, 'linux', explicit, ['electron', '--ozone-platform=x11'])).toBe(false)
+    expect(restoreWaylandDisplay(explicit)).toBe(false)
+    expect(explicit).toEqual({ DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' })
+  })
+  it('keeps a WAYLAND_DISPLAY set after the relaunch and still drops the hidden copy', () => {
+    const env: NodeJS.ProcessEnv = { [HIDDEN_WAYLAND_DISPLAY]: 'wayland-0', WAYLAND_DISPLAY: 'wayland-2' }
+    expect(restoreWaylandDisplay(env)).toBe(true)
+    expect(env).toEqual({ WAYLAND_DISPLAY: 'wayland-2' })
   })
   it('retains explicit backend selection and does not configure display-less or other-platform processes', () => {
     const app = { relaunch: vi.fn(), exit: vi.fn() }
