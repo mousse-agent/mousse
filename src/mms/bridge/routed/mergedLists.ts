@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { qualifyRoutedEvent, qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
@@ -119,8 +120,8 @@ interface Computer {
    * lists most times.
    */
   settled?: { snapshot: unknown; self: NodeId | undefined }
-  /** What was last written to disk, so an unchanged copy is not written again. */
-  cachedJson?: string
+  /** A digest of what was last written to disk, so an unchanged copy is not written again (and not held: up to 2 MiB). */
+  cachedDigest?: string
   /** The computer blocked this one or turned sharing off: the stream was refused or ended with `forbidden`. */
   refused: boolean
   /** Threads placed on first sight and not moved by a person since: they are placed again once their project's match is known. */
@@ -536,7 +537,7 @@ export class MergedLists implements RemoteListsPort {
       this.detach(c, false)
       c.snapshot = undefined
       c.settled = undefined
-      c.cachedJson = undefined
+      c.cachedDigest = undefined
       if (c.threads.size || c.projects.size) any = true
       this.botLaunchers(c, c.threads.keys(), launchers)
       c.threads = new Map()
@@ -830,7 +831,7 @@ export class MergedLists implements RemoteListsPort {
     c.cacheTimer = undefined
     c.snapshot = undefined
     c.settled = undefined
-    c.cachedJson = undefined
+    c.cachedDigest = undefined
     this.safely(() => this.options.store.dropCache(c.node))
     this.markOffline(c, 'refused')
     this.backOff(c)
@@ -1183,10 +1184,11 @@ export class MergedLists implements RemoteListsPort {
       ...fitSnapshot({ ...snapshot, projects, status: {} }, REMOTE_LISTS_CACHE_MAX_BYTES),
       matches: { sameAs: [...c.sameAs], similar: [...c.similar] }
     })
-    if (json === c.cachedJson) return
+    const digest = createHash('sha256').update(json).digest('base64')
+    if (digest === c.cachedDigest) return
     this.safely(() => {
       this.options.store.saveSnapshot(c.node, json)
-      c.cachedJson = json
+      c.cachedDigest = digest
     })
   }
 
