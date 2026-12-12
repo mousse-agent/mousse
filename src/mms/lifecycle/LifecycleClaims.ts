@@ -5,7 +5,7 @@ import type { LifecycleResource, ResourceInventorySnapshot, TaskLifecycleRecord 
 import { ProfileManager } from '../profiles/ProfileManager'
 import { createInstallationPaths } from '../profiles/paths'
 import { collectingReads, createInventoryStorePass, finalReads, inventorySteps, OWNER_SCAN_LIMIT, OwnershipFacts, readOwnershipFacts, type InventoryStorePass, type OwnershipNeed, type OwnershipReads } from './ResourceInventory'
-import { assertLifecyclePath, LifecyclePassScope, ResourceLifecycleStore, withLifecyclePassScope } from './ResourceLifecycleStore'
+import { assertLifecyclePath, LifecyclePassScope, noteLifecycleRead, ResourceLifecycleStore, withLifecyclePassScope } from './ResourceLifecycleStore'
 import { canonicalPathAsync, comparablePath, pathsOverlap, registeredWorktreesAsync } from './canonicalPath'
 import { repositoryKeyOf } from '../git/RepositoryIdentity'
 
@@ -102,6 +102,7 @@ const UNVERIFIED_WORKTREE = 'Unverified worktree '
 type JsonRecord = Record<string, unknown>
 /** One of the thread's own small records, or undefined. */
 function readRecord(path: string): JsonRecord | undefined {
+  noteLifecycleRead(path)
   try {
     if (!existsSync(path) || lstatSync(path).isSymbolicLink() || lstatSync(path).size > 1024 * 1024) return undefined
     const value: unknown = JSON.parse(readFileSync(path, 'utf8'))
@@ -335,9 +336,13 @@ function* ownerStoresSteps(current: ResourceLifecycleStore, reads: OwnershipRead
   const installation = nested ? dirname(dirname(current.profileHome)) : current.profileHome
   const profilesRoot = join(installation, 'profiles')
   const stores = [current]
+  // Each file and folder read here is noted first, for a pass that keeps a read log (`LifecycleReadLog`).
+  noteLifecycleRead(join(installation, 'installation.json'))
+  noteLifecycleRead(profilesRoot)
   if (existsSync(join(installation, 'installation.json'))) {
     const manager = ProfileManager.open(createInstallationPaths(installation))
     const profiles = manager.list() // existing validated installation/profile schema, including archived profiles
+    for (const profile of profiles) noteLifecycleRead(join(profilesRoot, profile.id, 'profile.json'))
     const roots = new Set(profiles.map((profile) => resolve(join(profilesRoot, profile.id))))
     if (nested && !roots.has(resolve(current.profileHome))) throw new Error('Cleanup owner is absent from the installation profile registry.')
     assertLifecyclePath(installation, profilesRoot)
@@ -351,6 +356,8 @@ function* ownerStoresSteps(current: ResourceLifecycleStore, reads: OwnershipRead
       if (resolve(home) !== resolve(current.profileHome)) stores.push(new ResourceLifecycleStore({ profileId: profile.id, profileHome: home }))
     }
     // Legacy installation-level owners can coexist during migration. Never ignore them.
+    noteLifecycleRead(join(installation, 'lifecycle', 'manifest.json'))
+    noteLifecycleRead(join(installation, 'threads-index.json'))
     if (nested && existsSync(join(installation, 'lifecycle', 'manifest.json'))) {
       const manifest = JSON.parse(readFileSync(join(installation, 'lifecycle', 'manifest.json'), 'utf8')) as { profileId?: string }
       if (!manifest.profileId) throw new Error('Legacy lifecycle authority is unreadable.')
@@ -378,11 +385,14 @@ function* ownerStoresSteps(current: ResourceLifecycleStore, reads: OwnershipRead
     const recordNames = (id: string, path: string): boolean => locationsById.get(id)?.has(resolve(path)) ?? false
     const scanOwners = function* (root: string, path: string, depth = 0): Steps<void> {
       yield
+      // A folder's signature changes with every entry added, removed or renamed in it: its listing below is covered.
+      noteLifecycleRead(path)
       if (!existsSync(path)) return
       assertLifecyclePath(root, path)
       if (++visited > OWNER_SCAN_LIMIT || depth > 4) throw new Error('Unregistered storage layout exceeds bounded ownership discovery.')
       if (!lstatSync(path).isDirectory()) return
       const meta = join(path, 'meta.json')
+      noteLifecycleRead(meta)
       if (existsSync(meta)) {
         assertLifecyclePath(root, meta)
         const value = JSON.parse(readFileSync(meta, 'utf8')) as { id?: string }
@@ -398,6 +408,7 @@ function* ownerStoresSteps(current: ResourceLifecycleStore, reads: OwnershipRead
     }
     for (const root of [join(store.profileHome, 'thread-data'), join(store.profileHome, 'trash', 'threads'), join(store.profileHome, '.data')]) yield* scanOwners(root, root)
     const projectsPath = join(store.profileHome, 'projects.json')
+    noteLifecycleRead(projectsPath)
     if (existsSync(projectsPath)) {
       assertLifecyclePath(store.profileHome, projectsPath)
       const projects = JSON.parse(readFileSync(projectsPath, 'utf8')) as Array<{ path?: string }>
@@ -414,6 +425,7 @@ function* ownerStoresSteps(current: ResourceLifecycleStore, reads: OwnershipRead
       }
     }
     const index = join(store.profileHome, 'threads-index.json')
+    noteLifecycleRead(index)
     if (existsSync(index)) {
       assertLifecyclePath(store.profileHome, index)
       const entries = JSON.parse(readFileSync(index, 'utf8')) as Array<{ id?: string }>
