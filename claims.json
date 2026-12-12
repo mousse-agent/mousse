@@ -27,24 +27,6 @@
       "expiresAt": "2026-12-12T17:49:16.200Z"
     },
     {
-      "task": "fix-paired-bot-side-panel-files",
-      "session": "animatrix-k-fbccc4",
-      "machine": "animatrix-k",
-      "branch": "fix-paired-bot-side-panel-files",
-      "paths": [
-        "src/renderer/components/bots/BotSidePanel.tsx",
-        "src/renderer/components/bots/BotChatView.tsx",
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/mms/bridge/remote/botFiles.ts",
-        "src/mms/bridge/routed/BotRouter.ts",
-        "src/shared/bots/personal/methodTable.ts",
-        "src/shared/bots/personal/methods.ts",
-        "src/renderer/components/FileTree.tsx"
-      ],
-      "claimedAt": "2026-12-12T13:45:12.496Z",
-      "expiresAt": "2026-12-12T15:45:12.496Z"
-    },
-    {
       "task": "mousse/fix-antigravity-update-already-in-progress",
       "session": "Aeonix-1bdb69",
       "machine": "Aeonix",
