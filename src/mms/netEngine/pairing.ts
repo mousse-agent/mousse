@@ -83,6 +83,13 @@ export interface PairingPort {
   /** Gives `to` the access saved under the reserved id `from`, when one was saved; nothing otherwise. */
   copyAccess?(from: NodeId, to: NodeId): void
   /**
+   * A paired device said it is a phone for the first time: its highest permission mode here rises to the phone
+   * default (Full access). Allow picks a level before the device has said what it is, and Devices shows a phone no
+   * control to raise it. What it says of itself is all there is to go on here, so this runs once per pairing, and a
+   * limit the owner lowers later stays lowered.
+   */
+  phoneSaid?(node: NodeId): void
+  /**
    * The role a grant made now takes (§8): for `node`'s level here, or for `access` when it is given (a device not
    * known yet takes the default level).
    */
@@ -1861,8 +1868,14 @@ export class EnginePairing {
   /** The session features the other computer's app said in its last `hello` here (as a caller). */
   heard(node: NodeId, features: readonly string[], deviceKind?: 'phone'): void {
     const row = this.port.peers.serving(node)
-    if (deviceKind === 'phone' && row && !row.phoneBots)
+    if (deviceKind === 'phone' && row && !row.phoneBots) {
+      try {
+        this.port.phoneSaid?.(node)
+      } catch {
+        // It keeps the level its Allow picked; it is still let in and asked about bots.
+      }
       this.port.peers.update(node, { phoneBots: 'pending' })
+    }
     this.callerFeatures.set(node, [...features])
     this.port.changed()
   }

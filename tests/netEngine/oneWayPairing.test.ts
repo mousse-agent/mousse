@@ -131,6 +131,9 @@ describe('pairing one way', () => {
       const call = (method: string, params: unknown) => client.rpc(method, params, { id: newId('rpc'), deadlineMs: 10_000 })
       expect(device(owner, node)).toMatchObject({ direction: 'in', deviceKind: 'phone', phoneBotsPending: true })
       expect(device(owner, node)?.other).toBeUndefined()
+      // Its first hello as a phone raised it to Full access here, and nothing else.
+      const limit = () => owner.mms.net.runtime().policy.get(node)
+      expect(limit()).toMatchObject({ maxPermissionMode: 'full', terminal: false, editor: false, agentReach: 'launched' })
       expect(owner.mms.peers.computers()?.map((computer) => computer.node)).not.toContain(node)
       expect((await owner.mms.peers.nodes()).nodes.find((row) => row.node === node)?.kind).toBe('phone')
       await expect(client.pairback({ routes: [] }, 5_000)).rejects.toMatchObject({ code: 'bad_request' })
@@ -149,7 +152,11 @@ describe('pairing one way', () => {
         details: { reason: 'bot_unavailable' }
       })
       await expect(owner.dispatch('netEngine.phoneBots.set', { node, yes: true }, true)).rejects.toThrow()
+      // A limit the owner lowers stays lowered: the raise is once per pairing, not at every hello.
+      await owner.dispatch('bridge.policy', { node, maxPermissionMode: 'accept_edits' }, true)
       await fabric.restartEngine(owner)
+      await fabric.connect(caller, host)
+      expect(limit().maxPermissionMode).toBe('accept_edits')
       expect(device(owner, node)).toMatchObject({ direction: 'in', deviceKind: 'phone' })
       expect(device(owner, node)?.phoneBotsPending).toBeUndefined()
       expect(owner.mms.botDeviceAccess.get(ids[0]!).access).toEqual({ mode: 'this_computer' })
@@ -467,6 +474,8 @@ describe('pairing one way', () => {
       expect(sent(owner, 'dial').filter((message) => message.identity === caller.endpoint)).toEqual([])
       expect(device(owner, onOwner.localId)).toMatchObject({ direction: 'in', olderApp: true })
       expect(device(owner, onOwner.localId)?.deviceKind).toBeUndefined()
+      // A device that does not say it is a phone stays at the default for computers.
+      expect(owner.mms.net.runtime().policy.get(onOwner.localId).maxPermissionMode).toBe('accept_edits')
     } finally {
       hello.mockRestore()
     }

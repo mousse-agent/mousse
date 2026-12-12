@@ -52,7 +52,8 @@ import {
   versionStanding
 } from '../net/presence'
 import { mousseVersion } from '../appVersion'
-import type { NodePolicy, NodePolicyChange } from '../net/store/nodePolicy'
+import { DEFAULT_PHONE_MAX_PERMISSION_MODE, type NodePolicy, type NodePolicyChange } from '../net/store/nodePolicy'
+import { isStricter } from '../../shared/permissionMode'
 import {
   engineControl,
   engineControlProblems,
@@ -2400,6 +2401,11 @@ export class NetEngineService implements EngineDirectoryPort {
             agentReach: saved.agentReach,
             bots: saved.bots
           })
+      },
+      // Only the mode: a phone's other rights stay as its Allow picked them, so its engine role does not move.
+      phoneSaid: (node) => {
+        if (isStricter(rt.policy.get(node).maxPermissionMode, DEFAULT_PHONE_MAX_PERMISSION_MODE))
+          rt.policy.set(node, { maxPermissionMode: DEFAULT_PHONE_MAX_PERMISSION_MODE })
       },
       grantRole,
       followRole: (node) => roles.follow(node),
