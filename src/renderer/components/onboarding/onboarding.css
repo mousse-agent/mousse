@@ -131,6 +131,17 @@
   background-image: var(--ui-focus-layer);
 }
 
+@media (forced-colors: active) {
+  .onb-demo :focus-visible:not(.onb-title) {
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .onb-demo :focus-visible:not(.onb-title) :is(svg, span) {
+    color: HighlightText;
+  }
+}
+
 .onb-chapters [aria-current] {
   background: rgba(var(--accent-rgb), .12);
   box-shadow: var(--ui-specular);
