@@ -120,11 +120,26 @@ describe('a wake at a time', () => {
     expect(f.store.reminder(set.wakeId)?.status).toBe('delivered')
   })
 
-  it('a paused bot does not follow up: the wake is said as a line, and no turn starts', async () => {
+  it('a bot its owner paused holds the wake: no line and no turn until Resume, then one turn', async () => {
     const turn = await chat('Ping me back', 'm1')
     const set = await wake(turn.activation.id, { brief: 'See if they replied.', dueAt: inMinutes(5) })
     await finish(f, turn.payload, 'completed', { text: 'Sure.' })
     f.bots.pauseBot(botId)
+    f.clock.now += 5 * MIN
+    await f.bots.deliverDueReminders()
+    expect(wakeTurn(set.wakeId)?.status).toBe('queued')
+    expect(chatOf(f, botId).at(-1)).toMatchObject({ author: 'bot', text: 'Sure.' })
+    expect(f.store.waitingReminders(botId)).toEqual([])
+    await f.bots.resumeBot(botId)
+    await flush()
+    expect(wakeTurn(set.wakeId)?.status).toBe('running')
+  })
+
+  it('at a usage limit the wake is said as a line, and no turn starts', async () => {
+    const turn = await chat('Ping me back', 'm1')
+    const set = await wake(turn.activation.id, { brief: 'See if they replied.', dueAt: inMinutes(5) })
+    await finish(f, turn.payload, 'completed', { text: 'Sure.' })
+    f.store.setPaused(botId, 'usage_limit', inMinutes(60))
     f.clock.now += 5 * MIN
     await f.bots.deliverDueReminders()
     expect(wakeTurn(set.wakeId)).toBeUndefined()
