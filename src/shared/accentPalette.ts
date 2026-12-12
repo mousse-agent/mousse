@@ -81,9 +81,10 @@ export function buildAccentCssVars(accentColor: string): Record<string, string> 
   const surfaceMutedRgb = parseHex(surfaceMuted)!
   const surfaceElevatedRgb = parseHex(surfaceElevated)!
 
-  const surfaceLightBase = mixHex(soft, '#ffffff', 0.92)
-  const surfaceLightStrong = mixHex(soft, '#ffffff', 0.85)
-  const surfaceLightSoft = mixHex(soft, '#ffffff', 0.78)
+  // Keep the frame, canvas and controls distinct even with a very bright or saturated accent.
+  const surfaceLightBase = mixHex('#f4f5f7', soft, 0.04)
+  const surfaceLightStrong = mixHex('#eceef2', soft, 0.055)
+  const surfaceLightSoft = mixHex('#e5e8ee', soft, 0.07)
 
   const surfaceLightBaseRgb = parseHex(surfaceLightBase)!
   const surfaceLightStrongRgb = parseHex(surfaceLightStrong)!

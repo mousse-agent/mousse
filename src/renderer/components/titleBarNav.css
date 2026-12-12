@@ -246,7 +246,7 @@
 /* The project leads the path, quieter than the threads after it. A thread with no project says so
    in the accent colour, so it is noticed. */
 .titlebar-path-anchor[data-segment='project'] .titlebar-path-seg {
-  opacity: 0.6;
+  opacity: var(--secondary-opacity, 0.6);
 }
 
 .titlebar-path-anchor[data-segment='project']:hover .titlebar-path-seg {
