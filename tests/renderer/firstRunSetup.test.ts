@@ -405,13 +405,33 @@ describe('Set up Mousse', () => {
     expect(created).not.toHaveBeenCalled()
   })
 
-  it('keeps the steps readable and setup usable if the demo cannot play', async () => {
+  it('pauses for the transcript and returns to the video on a chapter jump', async () => {
+    await mount()
+    await start('guided')
+    const video = page()!.querySelector('video')!
+    const pause = vi.spyOn(video, 'pause').mockImplementation(() => {})
+    await click('Transcript')
+    expect(pause).toHaveBeenCalled()
+    expect(button('Transcript')?.getAttribute('aria-expanded')).toBe('true')
+    expect(video.hidden).toBe(true)
+    expect(page()?.textContent).toContain('Include names and deadlines.')
+    expect(page()?.textContent).toContain('Ravi to propose a 10% travel cut on Friday. No vote yet.')
+    expect(page()?.textContent).toContain('We haven’t approved the cut yet.')
+    await act(async () => page()!.querySelector<HTMLButtonElement>('button[aria-label="Check the draft"]')!.click())
+    expect(button('Transcript')?.getAttribute('aria-expanded')).toBe('false')
+    expect(video.hidden).toBe(false)
+    expect(video.currentTime).toBeGreaterThan(21)
+  })
+
+  it('keeps the steps and transcript readable and setup usable if the demo cannot play', async () => {
     await mount()
     await start('guided')
     await act(async () => { page()!.querySelector('video')!.dispatchEvent(new Event('error')) })
     expect(page()?.textContent).toContain('The video couldn’t play')
     expect(page()?.textContent).toContain('Give Mira a role')
-    expect(page()?.textContent).toContain('10% travel cut')
+    expect(page()?.textContent).toContain('Flag anything we haven’t agreed on.')
+    expect(page()?.textContent).toContain('No vote yet.')
+    expect(page()?.textContent).toContain('We haven’t approved the cut yet.')
     await click('Next')
     expect(rowOf('Claude Code')).not.toBeNull()
     expect(created).not.toHaveBeenCalled()

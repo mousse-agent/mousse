@@ -15,6 +15,25 @@ const chapters = [
 
 const clock = (seconds: number) => `0:${String(Math.floor(seconds)).padStart(2, '0')}`
 
+/** Keep the words shown in mira.webm available without playback. */
+function Transcript() {
+  return (
+    <section id="onb-transcript" className="onb-transcript" aria-label="Demo transcript" tabIndex={0}>
+      <h3>Mira’s role</h3>
+      <p>Turn meeting notes into a short follow-up email. Include names and deadlines. Flag anything we haven’t agreed on.</p>
+      <h3>Mira</h3>
+      <p>Hi, I’m Mira. Send me your meeting notes and I’ll draft the follow-up.</p>
+      <h3>Your message</h3>
+      <p>Please draft the email. Sam to book the room by Thursday. Ravi to propose a 10% travel cut on Friday. No vote yet.</p>
+      <h3>Mira’s draft</h3>
+      <p><strong>Subject: Follow-up from today’s meeting</strong></p>
+      <p>Hi team,</p>
+      <p>Sam will book the room by Thursday. On Friday, Ravi will present a proposal to cut travel costs by 10%. We haven’t approved the cut yet.</p>
+      <p>Thanks,<br />Alex</p>
+    </section>
+  )
+}
+
 /** A silent, local recording of New bot and Chats. No account or bot is needed to watch. */
 export function BotWalkthrough() {
   const frame = useRef<HTMLDivElement>(null)
@@ -22,6 +41,7 @@ export function BotWalkthrough() {
   const [time, setTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const [playing, setPlaying] = useState(false)
+  const [reading, setReading] = useState(false)
   const [failed, setFailed] = useState(false)
   const motion = useMotionScale()
   const current = chapters.reduce((active, chapter) => time >= chapter.start ? chapter : active)
@@ -31,6 +51,7 @@ export function BotWalkthrough() {
   function show(seconds: number) {
     const player = video.current
     if (!player) return
+    setReading(false)
     player.pause()
     player.currentTime = seconds
     setTime(seconds)
@@ -60,11 +81,15 @@ export function BotWalkthrough() {
         {!failed && <p className="onb-caption" aria-hidden="true">{current.detail}</p>}
       </div>
       {failed ? (
-        <p className="onb-lead" role="status">The video couldn’t play. You can read the steps here and continue when you’re ready.</p>
+        <div>
+          <p className="onb-lead" role="status">The video couldn’t play. Here’s the transcript.</p>
+          <Transcript />
+        </div>
       ) : (
         <div className="onb-player" ref={frame}>
           <video
             ref={video}
+            hidden={reading}
             src={demo}
             aria-label="Creating Mira and asking her to draft a meeting follow-up"
             autoPlay={motion > 0}
@@ -72,7 +97,7 @@ export function BotWalkthrough() {
             playsInline
             onLoadedMetadata={(event) => setDuration(event.currentTarget.duration)}
             onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
-            onPlay={() => setPlaying(true)}
+            onPlay={() => { setReading(false); setPlaying(true) }}
             onPause={() => setPlaying(false)}
             onError={() => setFailed(true)}
           />
@@ -101,6 +126,18 @@ export function BotWalkthrough() {
               onChange={(event) => show(event.target.valueAsNumber)}
             />
             <span>{clock(time)} / {clock(duration)}</span>
+            <button
+              type="button"
+              className="onb-read"
+              aria-expanded={reading}
+              aria-controls={reading ? 'onb-transcript' : undefined}
+              onClick={() => {
+                video.current?.pause()
+                setReading(!reading)
+              }}
+            >
+              Transcript
+            </button>
             <button type="button" aria-label="Toggle full screen" onClick={() => {
               if (document.fullscreenElement) void document.exitFullscreen()
               else void frame.current?.requestFullscreen()
@@ -109,6 +146,7 @@ export function BotWalkthrough() {
               <ArrowShrink className="onb-shrink" size={16} />
             </button>
           </div>
+          {reading && <Transcript />}
         </div>
       )}
     </section>
