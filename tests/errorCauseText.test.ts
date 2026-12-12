@@ -23,19 +23,40 @@ describe('errorCauseText', () => {
     expect(errorCauseText(long)!.length).toBeLessThanOrEqual(420)
   })
 
+  // As execFile rejects: "Command failed: <the whole command line>\n<stderr>", with the options Mousse gives every Git
+  // it runs: one `-c` per hook it turns off, which alone took the 400 characters a cause keeps (reference 33ffb1e9-…).
+  const gitFailure = (hooksPath: string, args: string, stderr: string) => {
+    const options = ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', '-c', 'submodule.recurse=false',
+      '-c', 'diff.ignoreSubmodules=dirty', '-c', 'status.submoduleSummary=false', '-c', 'diff.submodule=short', '-c', 'diff.autoRefreshIndex=false',
+      '-c', `core.hooksPath=${hooksPath}`, ...HOOK_EVENTS.flatMap((event) => ['-c', `hook.${event}.enabled=false`])]
+    return normalizeAppError(new Error(`Command failed: C:\\Program Files\\Git\\cmd\\git.exe ${options.join(' ')} ${args}\n${stderr}`), 'handler_error', 'orchestrator.send')
+  }
+
   it('keeps a failed git command\'s subcommand and what git said, past Mousse\'s own -c options', () => {
-    // As execFile rejects: "Command failed: <the whole command line>\n<stderr>". Mousse turns every hook off with a
-    // `-c` option each, which alone took the 400 characters a cause keeps (reference 33ffb1e9-…, 2026-12-10).
-    const options = ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', '-c', 'core.hooksPath=C:/Users/me/AppData/Local/Programs/Mousse/Mousse.exe/no-hooks',
-      ...HOOK_EVENTS.flatMap((event) => ['-c', `hook.${event}.enabled=false`])]
-    const git = new Error(`Command failed: C:\\Program Files\\Git\\cmd\\git.exe ${options.join(' ')} worktree add -b mousse/new-chat C:/wt/abc HEAD\nfatal: detected dubious ownership in repository at 'C:/Users/me/repo'`)
-    const failure = normalizeAppError(git, 'handler_error', 'orchestrator.send')
-    const text = errorCauseText(failure)!
-    expect(text).toContain('git.exe --no-optional-locks')
-    expect(text).toContain('worktree add -b mousse/new-chat')
-    expect(text).toContain('fatal: detected dubious ownership')
-    expect(text).toMatch(/\[\d+ -c options\]/)
+    const text = errorCauseText(gitFailure('C:/Users/me/AppData/Local/Programs/Mousse/Mousse.exe/no-hooks', 'worktree add -b mousse/new-chat C:/wt/abc HEAD',
+      "fatal: detected dubious ownership in repository at 'C:/Users/me/repo'"))!
+    expect(text).toContain('git.exe --no-optional-locks [')
+    expect(text).toContain('-c options] worktree add -b mousse/new-chat')
+    expect(text).toContain("fatal: detected dubious ownership in repository at 'C:/Users/me/repo'")
     expect(text).not.toContain('hook.')
+  })
+
+  it('counts a hooks path with spaces as one option, and always leaves room for what git said', () => {
+    const spaced = errorCauseText(gitFailure('C:/Program Files/Mousse/Mousse.exe/no-hooks', 'status', 'fatal: not a git repository'))!
+    expect(spaced).toMatch(/git\.exe --no-optional-locks \[\d+ -c options\] status fatal: not a git repository$/)
+    // However long the command line still is, it is cut so git's own line fits.
+    const longPath = `C:/wt/${'nested-folder/'.repeat(30)}abc`
+    const long = errorCauseText(gitFailure('C:/Program Files/Mousse/Mousse.exe/no-hooks', `worktree add -b mousse/new-chat ${longPath} HEAD`,
+      "fatal: detected dubious ownership in repository at 'C:/Users/me/repo'"))!
+    expect(long).toContain('-c options] worktree add')
+    expect(long).toContain("fatal: detected dubious ownership in repository at 'C:/Users/me/repo'")
+  })
+
+  it('never rewrites what the command printed, nor text that is not a failed command', () => {
+    const stderr = "error: pathspec 'dir -c a=b -c c=d' did not match any file(s) known to git"
+    expect(errorCauseText(new Error('top', { cause: new Error(`Command failed: git ls-files --error-unmatch dir -c a=b -c c=d\n${stderr}`) })))
+      .toBe(`Error: Command failed: git ls-files --error-unmatch dir [2 -c options] ${stderr}`)
+    expect(errorCauseText(new Error('top', { cause: new Error('run it with -c a=b -c c=d') }))).toBe('Error: run it with -c a=b -c c=d')
   })
 
   it('leaves a single -c option as it is', () => {
