@@ -107,12 +107,14 @@ export async function captureGuestThumbnail(contents: WebContents, maxWidth: num
   const ref = contents.debugger
   let borrowed = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  const releasePainting = holdBackgroundPainting(contents)
   try {
     if (!ref.isAttached()) {
       ref.attach('1.3')
       pictureDebuggers.add(ref)
       borrowed = true
     }
+    try { contents.invalidate?.() } catch { /* already gone */ }
     const shot = await Promise.race([
       // PNG: a page that sets no background is see-through, which JPEG turns black.
       ref.sendCommand('Page.captureScreenshot', { format: 'png' }) as Promise<{ data?: string }>,
@@ -143,6 +145,7 @@ export async function captureGuestThumbnail(contents: WebContents, maxWidth: num
     return null
   } finally {
     if (timer) clearTimeout(timer)
+    releasePainting()
     // Still ours (no session took it over meanwhile): let it go.
     if (borrowed && pictureDebuggers.has(ref)) {
       pictureDebuggers.delete(ref)
