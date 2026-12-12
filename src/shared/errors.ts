@@ -187,10 +187,23 @@ const CAUSE_DEPTH = 4
 const CAUSE_CHARS = 400
 
 /**
+ * Two or more `-c name=value` options in a row (a failed command line, as `execFile` reports it). Mousse runs Git with
+ * one per hook it turns off, about forty, so the run alone would fill a cause's `CAUSE_CHARS` and cut off the
+ * subcommand and what Git said.
+ */
+const CONFIG_OPTION_RUN = /(?:\s+-c\s+[^\s=]+=\S*){2,}/g
+
+/** A run of `-c` options as how many there were: `[42 -c options]`. */
+function collapseConfigOptions(text: string): string {
+  return text.replace(CONFIG_OPTION_RUN, (run) => ` [${run.match(/(?:^|\s)-c\s/g)?.length ?? 0} -c options]`)
+}
+
+/**
  * The messages behind an error, for a local log line only (never a client payload): each link of
  * its `cause` chain whose message is not the public one, as `Name: message`, bounded and redacted
  * (`redactSecrets`, plus any long token mixing letters and digits, such as a provider key
- * `xai-…`). Undefined when no cause says anything more.
+ * `xai-…`). A run of `-c` options in a failed command line is counted, not spelled out
+ * (`collapseConfigOptions`), so the subcommand and its error fit. Undefined when no cause says anything more.
  */
 export function errorCauseText(error: unknown): string | undefined {
   const parts: string[] = []
@@ -210,7 +223,7 @@ export function errorCauseText(error: unknown): string | undefined {
     } catch {
       message = ''
     }
-    const text = redactSecrets(message)
+    const text = collapseConfigOptions(redactSecrets(message))
       .replace(/(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}(?![A-Za-z0-9_-])/g, '[redacted]')
       .replace(/\s+/g, ' ')
       .trim()
