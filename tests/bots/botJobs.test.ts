@@ -1,4 +1,3 @@
-import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import { getDefaultSettings } from '../../src/shared/settings'
 /**
  * The ledger of work a bot hands to its owner's threads (docs/plans/bot-context.md §16): one row per job with who asked
@@ -367,7 +366,7 @@ describe('the ledger in the bot engine', () => {
       expect(noticeTurns()).toHaveLength(1)
     })
 
-    it('a paused bot is told why in its line with the link, whichever way the ledger hears of it, once', async () => {
+    it('a paused bot keeps each notice, held, whichever way the ledger hears of it, once; Resume starts them', async () => {
       const settings = getDefaultSettings(); settings.experimental.botAsksFirstOff = false
       f.host.settings = { get: () => settings } as never
       const told = await handOff('Fix the login page in project Web', 't9', 'm9')
@@ -379,13 +378,17 @@ describe('the ledger in the bot engine', () => {
       f.bots.jobSetupFailed(botId, told, failure)
       f.bots.jobSetupFailed(botId, read, failure)
       await flush()
-      expect(noticeTurns()).toEqual([])
+      // Held, not said: no turn starts and no line stands in for it.
+      expect(noticeTurns().map((row) => row.status)).toEqual(['queued', 'queued'])
       for (const [jobId, threadId] of [[told, 't9'], [read, 't10']]) {
-        const reports = chatOf(f, botId).filter((message) => message.kind === 'run_report' && message.text.includes(`mousse://thread/${threadId}`))
-        expect(reports.map((message) => message.text)).toEqual([expect.stringContaining(`failed: mousse://thread/${threadId}. ${failure.reason} I didn't follow up on this: I'm paused.`)])
+        expect(chatOf(f, botId).filter((message) => message.kind === 'run_report' && message.text.includes(`mousse://thread/${threadId}`))).toEqual([])
         expect(f.store.job(jobId)).toMatchObject({ state: 'failed', line: failure.reason })
         expect(notices(jobId)).toBe(1)
       }
+      await f.bots.service.resume(botId)
+      await flush()
+      expect(noticeTurns().filter((row) => row.status !== 'queued').length).toBeGreaterThan(0)
+      expect(noticeTurns()).toHaveLength(2)
     })
 
     it('another bot\'s job is left as it is', async () => {
@@ -397,7 +400,7 @@ describe('the ledger in the bot engine', () => {
     })
   })
 
-  it('a second message to a thread still on the job joins it; a paused bot is told in a line with the link, and no turn starts', async () => {
+  it('a second message to a thread still on the job joins it; a paused bot holds its notice until Resume', async () => {
     const jobId = await handOff('Fix the login page in project Web', 't3', 'm3')
     expect(f.bots.openJob(botId, f.store.listActivations(botId).at(-1)!.id, { threadId: 't3', title: 'Fix the login page', sent: 'Also the logout.' }).jobId).toBe(jobId)
 
@@ -407,19 +410,13 @@ describe('the ledger in the bot engine', () => {
     threads.set('t3', { status: 'done', title: 'Fix the login page', result: 'Done.' })
     f.bots.threadRunEnded('t3')
     await flush()
-    expect(noticeTurns()).toEqual([])
-    const report = chatOf(f, botId).find((message) => message.kind === 'run_report' && message.text.includes('mousse://thread/t3'))
-    expect(report?.text).toMatch(/^"Fix the login page" finished: mousse:\/\/thread\/t3\. I didn't follow up on this: I'm paused\./)
+    expect(noticeTurns().map((row) => row.status)).toEqual(['queued'])
+    expect(chatOf(f, botId).find((message) => message.kind === 'run_report' && message.text.includes('mousse://thread/t3'))).toBeUndefined()
     expect(f.store.job(jobId)).toMatchObject({ state: 'done' })
     expect(notices(jobId)).toBe(1)
-    expect(report?.action).toBeUndefined()
-    expect(report?.ask).toBeUndefined()
-    const list = remoteBotMethods({ bots: () => f.bots.service }).find(method => method.method === 'bots.chat.list')!
-    const page = await list.handle(list.validate!({ botId }), { caller: { node: 'phone', user: 'owner' } } as never) as any
-    const remote = page.messages.find((message: any) => message.id === report!.id)
-    expect(remote).toMatchObject({ kind: 'run_report', text: report!.text })
-    expect(remote.action).toBeUndefined()
-    expect(remote.text).toContain('mousse://thread/t3')
+    await f.bots.service.resume(botId)
+    await flush()
+    expect(noticeTurns().map((row) => row.status)).toEqual(['running'])
   })
 
   it('a thread the bot started that works again after its job ended (the owner said go in it) reaches the bot again when it ends', async () => {

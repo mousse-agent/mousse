@@ -30,9 +30,10 @@
   position: relative;
 }
 
+/* Inside .app-workspace, which is positioned and starts at the rail's right edge. */
 .threads-sidebar-edge-trigger {
   position: absolute;
-  left: var(--navigation-rail-width);
+  left: 0;
   top: 0;
   bottom: 0;
   width: 12px;

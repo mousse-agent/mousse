@@ -223,14 +223,20 @@ describe('bot schedules in the shared scheduler', () => {
     expect(f.book.list(botId)).toHaveLength(1001)
   })
 
-  it('a paused bot skips its occurrences (chat is not affected); resuming runs the next one', async () => {
+  it('a paused bot holds one run of its missed occurrences and runs it once on Resume', async () => {
     await scheduled()
     f.bots.pauseBot(botId)
-    expect((await f.tickSchedules(new Date(T0 + 5 * MIN))).inserted).toEqual([])
-    expect(entry()).toMatchObject({ skip: { reason: 'paused' }, nextAt: iso(T0 + 10 * MIN) })
+    const { inserted } = await f.tickSchedules(new Date(T0 + 5 * MIN))
+    expect(inserted).toHaveLength(1)
+    expect(f.store.activation(inserted[0]!)!.status).toBe('queued')
+    // Later occurrences while paused never pile up behind it.
+    expect((await f.tickSchedules(new Date(T0 + 10 * MIN))).inserted).toEqual([])
+    expect((await f.tickSchedules(new Date(T0 + 15 * MIN))).inserted).toEqual([])
+    expect(entry()).toMatchObject({ skip: { reason: 'previous_run_still_queued' }, nextAt: iso(T0 + 20 * MIN) })
+    expect(f.store.activation(inserted[0]!)!.status).toBe('queued')
     await f.bots.resumeBot(botId)
-    expect((await f.tickSchedules(new Date(T0 + 10 * MIN))).inserted).toHaveLength(1)
-    expect(entry().skip).toBeUndefined()
+    expect(f.store.activation(inserted[0]!)!.status).toBe('running')
+    expect(f.store.laneActivations(botId, 'run', ['queued', 'running'])).toHaveLength(1)
   })
 
   it('a schedule paused from the Automations page is not claimed; resuming starts it from now', async () => {
