@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reducedChromeUserAgent } from '../src/shared/browser/chromeIdentity'
 
 const sessions = vi.hoisted(() => new Map<string, { userAgent: string; partition: string; onBeforeSendHeaders: ReturnType<typeof vi.fn> }>())
+const views = vi.hoisted(() => [] as Array<{ options: { webPreferences: { partition: string } } }>)
 
 vi.mock('electron', () => {
   const fromPartition = (partition: string) => {
@@ -29,7 +30,9 @@ vi.mock('electron', () => {
   }
   class WebContentsView {
     webContents = { setWindowOpenHandler: vi.fn(), on: vi.fn(), once: vi.fn(), loadURL: vi.fn(async () => {}), getURL: () => 'about:blank', isDestroyed: () => false, navigationHistory: { canGoBack: () => false, canGoForward: () => false } }
-    constructor(public options: { webPreferences: { partition: string } }) {}
+    constructor(public options: { webPreferences: { partition: string } }) {
+      views.push(this)
+    }
     setBounds() {}
     getBounds() { return { x: 0, y: 0, width: 0, height: 0 } }
     setVisible() {}
@@ -42,6 +45,7 @@ describe('the thread browser view\'s session', () => {
   const savedChrome = Object.getOwnPropertyDescriptor(process.versions, 'chrome')
 
   beforeEach(() => {
+    views.length = 0
     Object.defineProperty(process.versions, 'chrome', { value: '140.0.7339.5', configurable: true })
   })
 
@@ -58,7 +62,9 @@ describe('the thread browser view\'s session', () => {
     const profileId = '55555555-5555-4555-8555-555555555555'
     manager.setProfile(profileId)
     ;(manager as unknown as { ensureView(): unknown }).ensureView()
-    const profile = sessions.get(`persist:mousse-profile-${profileId}`)
+    const expectedPartition = `persist:mousse-profile-${profileId}`
+    expect(views.at(-1)?.options.webPreferences.partition).toBe(expectedPartition)
+    const profile = sessions.get(expectedPartition)
     expect(profile?.userAgent).toBe(reducedChromeUserAgent('140.0.7339.5', process.platform))
     expect(profile?.userAgent).not.toMatch(/Electron|Mousse/)
     expect(profile?.onBeforeSendHeaders).toHaveBeenCalledTimes(1)
