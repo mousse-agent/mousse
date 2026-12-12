@@ -33,6 +33,27 @@ export interface BotSandboxSupport {
   hostedSearch?: 'off_without_web' | 'always'
   /** A key of what the probe depends on beyond the network (the program and PATH): a change probes again. */
   key: string
+  /**
+   * The runtime offers a bot no command tool at all (`HarnessDriver.botWithheldTools` withholds `shell`): nothing of its
+   * own runs a command, so there is nothing to start, and its commands reach nothing. The bot's commands run on Mousse's
+   * runner, which has its own sandbox.
+   */
+  noCommands?: true
+}
+
+/**
+ * The sandbox of a runtime that offers a bot no command tool (OpenCode): it starts with any network, since no command of
+ * its own runs in it, and nothing it runs reaches anywhere. With the sandbox on, the bot's work is never held back for it.
+ */
+export function noCommandsBotSandbox(runtime: BotSandboxRuntime): BotSandboxSupport {
+  return {
+    runtime,
+    networks: { gives: ['blocked', 'public', 'direct'], open: 'direct' },
+    key: 'no-commands',
+    probe: async () => undefined,
+    reach: () => ({ reads: 0, writes: 0, network: false }),
+    noCommands: true
+  }
 }
 
 /** The bot a launch is resolved for, as a runtime's settings for its work depend on it. */
