@@ -1,10 +1,7 @@
 // @vitest-environment jsdom
 /**
- * First-run setup: a fresh profile opens Set up Mousse over the window, one page per step: welcome,
- * connect an AI, pick a project, and Mousse ID for this computer and a phone (two separate actions).
- * Back and Next move between the pages. The last page's Start chatting, once an AI and a project are
- * set, opens a new thread in the picked project and never shows setup again for that profile; Skip
- * setup closes it at any time.
+ * First-run setup on a fresh profile. Exercise each route through the real host with a device
+ * bridge, including changing routes, going back, skipping and opening a first thread.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -65,9 +62,15 @@ const click = async (name: string) => {
 }
 const headings = () => [...document.body.querySelectorAll('.onb-title')].map((item) => item.textContent)
 const title = () => headings()[0]
+const level = (value: string) => document.querySelector<HTMLInputElement>(`input[type="radio"][value="${value}"]`)!
+const start = async (experience = 'intermediate') => {
+  await act(async () => level(experience).click())
+  await click('Get started')
+}
 /** Get started, then Next, until the page with this title shows. */
 const toPage = async (name: string) => {
-  for (let hop = 0; hop < 5 && title() !== name; hop += 1) await click(button('Get started') ? 'Get started' : 'Next')
+  if (button('Get started')) await start()
+  for (let hop = 0; hop < 5 && title() !== name; hop += 1) await click('Next')
   expect(title()).toBe(name)
 }
 const signIn = async () => {
@@ -189,20 +192,20 @@ describe('What should bots call you?', () => {
     expect(field()?.placeholder).toBe('Your name')
     expect(saved).toEqual([['ownerAddress.shown', { surface: 'setup' }]])
     await type('  Sam ')
-    await click('Get started')
+    await start()
     expect(title()).toBe('Connect an AI')
     expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Sam', setup: true }])
     await click('Back')
     expect(field()?.value).toBe('  Sam ')
     // Going on again with the same name sends nothing more.
-    await click('Get started')
+    await start()
     expect(saved.filter(([method]) => method === 'ownerAddress.set')).toHaveLength(1)
   })
 
   it('an empty field is a skip, and Skip setup keeps a name typed on Welcome', async () => {
     owner({ name: null, invitation: null })
     await mount()
-    await click('Get started')
+    await start()
     expect(saved).toEqual([['ownerAddress.shown', { surface: 'setup' }]])
     await click('Back')
     await type('Ana')
@@ -215,10 +218,10 @@ describe('What should bots call you?', () => {
     owner({ name: null, invitation: null })
     await mount()
     await type('Sam')
-    await click('Get started')
+    await start()
     await click('Back')
     await type('Samuel')
-    await click('Get started')
+    await start()
     expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Samuel', setup: true, replaces: 'Sam' }])
     expect(record.name).toBe('Samuel')
     expect(toasts).toEqual([])
@@ -228,15 +231,15 @@ describe('What should bots call you?', () => {
     owner({ name: null, invitation: null })
     await mount()
     await type('Sam')
-    await click('Get started')
+    await start()
     await click('Back')
     await type('Samuel')
     failNext = true
-    await click('Get started')
+    await start()
     expect(retries).toHaveLength(1)
     await click('Back')
     await type('Samantha')
-    await click('Get started')
+    await start()
     expect(record.name).toBe('Samantha')
     // The older toast's Retry, clicked last: it still replaces only Sam, so Samantha stays.
     await act(async () => retries[0]!())
@@ -251,7 +254,7 @@ describe('What should bots call you?', () => {
     await type('Sam')
     // Settings in another window saves Alex before this window hears of it.
     record = { ...record, name: 'Alex' }
-    await click('Get started')
+    await start()
     expect(record.name).toBe('Alex')
     expect(toasts).toEqual(['Not saved: bots already use another name. Change it in Settings.'])
   })
@@ -290,18 +293,92 @@ describe('when first-run setup opens', () => {
 })
 
 describe('Set up Mousse', () => {
+  it('walks through a sample thread without starting one, and resets it on a new example or replay', async () => {
+    await mount()
+    await start('guided')
+    const log = () => page()?.querySelector('[role="log"]')?.textContent
+    expect(log()).toBe('')
+    await click('Try message')
+    expect(log()).toContain('Ravi')
+    await click('Check the answer')
+    expect(log()).toMatch(/proposal/i)
+    await click('Follow up')
+    expect(log()).toMatch(/Hi team/)
+    await click('Replay')
+    expect(log()).toBe('')
+    await click('Quotes')
+    await click('Try message')
+    expect(log()).toContain('11,900')
+    await click('Contracts')
+    expect(log()).toBe('')
+    await click('Try message')
+    expect(log()).toContain('60 days')
+    expect(created).not.toHaveBeenCalled()
+  })
+
+  it('keeps advanced setup out of the guided path and lets a new user chat without a folder', async () => {
+    await mount({ threads: [] })
+    await start('guided')
+    await click('Next')
+    expect(button('Add key')).toBeNull()
+    expect(button('Sign in')).not.toBeNull()
+    await click('More options')
+    expect(button('Add key')).not.toBeNull()
+    await click('Next')
+    expect(button('Clone')).toBeNull()
+    expect(button('Start chatting')?.disabled).toBe(true)
+    await click('connect an AI')
+    await signIn()
+    await click('Next')
+    await click('Start chatting')
+    expect(page()).toBeNull()
+    expect(created).toHaveBeenCalledWith()
+  })
+
+  it('asks about experience before starting, and Back lets someone switch paths', async () => {
+    await mount()
+    expect(button('Get started')?.disabled).toBe(true)
+    expect(document.querySelectorAll('input[type="radio"]')).toHaveLength(3)
+    await start('guided')
+    expect(page()?.textContent).toMatch(/thread/i)
+    expect(button('Choose folder')).toBeNull()
+    await click('Back')
+    expect(level('guided').checked).toBe(true)
+    await start('expert')
+    expect(button('Choose folder')).not.toBeNull()
+    expect(button('Add key')).not.toBeNull()
+    expect(button('Next')).toBeNull()
+    expect(button('Start chatting')?.disabled).toBe(true)
+    expect(document.querySelector('.onb-steps')?.textContent).toBe('Step 2 of 2')
+    await click('Choose folder')
+    await click('Back')
+    await start()
+    expect(title()).toBe('Connect an AI')
+    await click('Next')
+    expect(rowOf('website')).not.toBeNull()
+  })
+
+  it('lets an expert with an AI start a chat without adding a project or setting up a phone', async () => {
+    await mount({ threads: [] })
+    await signIn()
+    await start('expert')
+    await click('Start chatting')
+    expect(page()).toBeNull()
+    expect(created).toHaveBeenCalledWith()
+  })
+
   it('opens on Welcome with the README image, and Get started moves on to Connect an AI', async () => {
     await mount()
     expect(headings()).toEqual(['Welcome to Mousse'])
     expect(document.body.querySelector('.onb-art img')?.getAttribute('src')).toContain('welcome')
-    await click('Get started')
+    await start()
     expect(headings()).toEqual(['Connect an AI'])
     expect(rowOf('Claude Code')?.textContent).toContain('Not signed in')
   })
 
   it('goes through the pages in order with Next and back with Back, each with its own picture', async () => {
     const pages = [
-      { title: 'Welcome to Mousse', art: 'welcome', step: 'Step 1 of 4' },
+      { title: 'Welcome to Mousse', art: 'welcome', step: undefined },
       { title: 'Connect an AI', art: 'connect', step: 'Step 2 of 4' },
       { title: 'Pick a project', art: 'project', step: 'Step 3 of 4' },
       { title: 'Use Mousse on your phone', art: 'phone', step: 'Step 4 of 4' }
@@ -314,7 +391,7 @@ describe('Set up Mousse', () => {
     await mount()
     expect(button('Back')).toBeNull()
     for (const [position, expected] of pages.entries()) {
-      if (position === 1) await click('Get started')
+      if (position === 1) await start()
       if (position > 1) await click('Next')
       expect(where()).toEqual(expected)
     }
@@ -328,7 +405,7 @@ describe('Set up Mousse', () => {
 
   it('puts keyboard focus on the title of the page that opens', async () => {
     await mount()
-    await click('Get started')
+    await start()
     expect(document.activeElement?.textContent).toBe('Connect an AI')
     await click('Back')
     expect(document.activeElement?.textContent).toBe('Welcome to Mousse')
