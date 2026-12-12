@@ -702,6 +702,12 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       if (triedNothing(miss)) continue
       const route = pinnedRoute(routes, device, miss)
       if (route && route.state !== 'in use') Object.assign(route, { state, why, ...reason })
+      // A search that was made and came up with nothing: which address failed is unknown, so none is called failed,
+      // and none is called available either.
+      if (!route && miss.why !== 'slower' && miss.why !== 'busy')
+        for (const other of routes)
+          if (other.state === 'available' && other.cls !== 'relay' && other.cls !== 'quic')
+            other.state = 'not confirmed'
     }
 
   // Failures the row knows about.

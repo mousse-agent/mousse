@@ -1595,9 +1595,9 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     await mount()
     const rows = routeRows()
     expect(rows[0]).toMatch(/^Relay\s*relay\.example\.net:443 · In use · TCP\/WebSocket via relay$/)
-    // An empty or failed search is about no one route: the same network and the listed address stay unconfirmed.
+    // A failed search is about no one route: none is called failed, and none available, as it was just tried.
     expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
-    expect(rows).toContainEqual(expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Available$/))
+    expect(rows).toContainEqual(expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Not confirmed$/))
     expect(directNote()).toMatch(/^Direct\s*Couldn't reach directly: no answer in time$/)
     expect(host.querySelector<HTMLElement>('[data-route-note] [title]')?.title).toBe('timed out: TCP connect')
     // The punch is about the one QUIC path.
