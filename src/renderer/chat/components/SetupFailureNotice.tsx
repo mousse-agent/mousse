@@ -16,6 +16,11 @@ export interface SetupFailureNoticeInput {
   again?: boolean
   copy?: SetupFailureCopyState
   onRetry: () => void
+  /**
+   * Trust this folder, for a folder Git refuses because another account owns it: adds it to the person's global Git
+   * config as a `safe.directory`, then retries when the message was kept.
+   */
+  onTrust?: () => void
   /** Copies `text` (the fix's command, or what Git said). */
   onCopy?: (text: string) => void
   onDismissError: () => void
@@ -24,9 +29,10 @@ export interface SetupFailureNoticeInput {
 /**
  * A thread whose message could not start because its worktree could not be set up (`Thread.setupFailure`), as the
  * composer's notice: the reason in one line, then what Git said (or, for a folder Git refuses, the command that trusts
- * it), Copy for that text, and Retry when the message was kept. The full wording is in the tooltip.
+ * it), Copy for that text, and Retry when the message was kept. For a folder Git refuses, Trust this folder runs that
+ * command when pressed (and retries), so the person need not open a shell. The full wording is in the tooltip.
  */
-export function setupFailureNotice({ failure, busy, error, again = false, copy = 'idle', onRetry, onCopy, onDismissError }: SetupFailureNoticeInput): ComposerNoticeProps {
+export function setupFailureNotice({ failure, busy, error, again = false, copy = 'idle', onRetry, onTrust, onCopy, onDismissError }: SetupFailureNoticeInput): ComposerNoticeProps {
   const fix = setupFailureFix(failure.detail)
   // A failure recorded before Mousse knew this case has the generic reason; the detail still says what it is.
   const reason = fix ? DUBIOUS_OWNERSHIP_REASON : failure.reason
@@ -36,14 +42,18 @@ export function setupFailureNotice({ failure, busy, error, again = false, copy =
     again ? 'Retry failed the same way: fix the cause first, then Retry.' : '',
     reason,
     failure.detail ? `Git said: ${failure.detail}` : '',
-    fix ? `Another account owns ${fix.path}. To trust this folder, run once in ${fix.shell}:\n${fix.command}` : '',
+    fix ? `Another account owns ${fix.path}. To trust this folder, press ${trustLabel(failure)}, or run once in ${fix.shell}:\n${fix.command}` : '',
     failure.retryable ? 'Retry sends the same message again on this thread.' : 'Send the message again to retry.'
   ].filter(Boolean).join('\n')
   const copyText = fix?.command ?? failure.detail
   const copyLabel = copy === 'copied' ? 'Copied' : copy === 'failed' ? 'Couldn’t copy' : fix ? 'Copy the command that trusts this folder' : 'Copy what Git said'
   const actions: ComposerNoticeAction[] = []
   if (copyText && onCopy) actions.push({ label: copyLabel, icon: copy === 'copied' ? <Check size={14} strokeWidth={1.8} /> : <Copy size={14} strokeWidth={1.8} />, onClick: () => onCopy(copyText) })
-  if (failure.retryable) actions.push({ label: busy ? 'Retrying…' : 'Retry', title: 'Send the same message again on this thread', primary: true, blocked: busy, busy, onClick: onRetry })
+  // Trusting the folder is what lets the next try work, so it is the action the notice asks for; Retry stays for a
+  // folder trusted some other way.
+  const trusts = Boolean(fix && onTrust)
+  if (fix && onTrust) actions.push({ label: busy ? 'Trusting…' : trustLabel(failure), title: `Adds ${fix.path} to safe.directory in your global Git config${failure.retryable ? ', then sends the same message again' : ''}`, primary: true, blocked: busy, busy, onClick: onTrust })
+  if (failure.retryable) actions.push({ label: busy && !trusts ? 'Retrying…' : 'Retry', title: 'Send the same message again on this thread', primary: !trusts, blocked: busy, busy: busy && !trusts, onClick: onRetry })
   return {
     tone: 'error',
     label: "This thread's message didn't start",
@@ -54,6 +64,9 @@ export function setupFailureNotice({ failure, busy, error, again = false, copy =
     ...(error ? { onDismiss: onDismissError } : {})
   }
 }
+
+/** The Trust this folder button's text: it also retries when the message was kept. */
+const trustLabel = (failure: ThreadSetupFailure): string => failure.retryable ? 'Trust folder and retry' : 'Trust this folder'
 
 /** Why the thread's last message did not start, from the thread's record; undefined when it did. */
 export function useSetupFailure(threadId: string | null | undefined): ThreadSetupFailure | undefined {
@@ -106,6 +119,21 @@ export function SetupFailureNotice({ threadId }: { threadId?: string | null }) {
       setBusy(false)
     }
   }
+  const trust = async (): Promise<void> => {
+    if (busy || !threadId) return
+    setBusy(true)
+    setError(null)
+    try {
+      await window.mousse.orchestrator.trustSetupFolder(threadId)
+    } catch (failed) {
+      setError(ipcErrorMessage(failed) || "Couldn't trust this folder.")
+      setBusy(false)
+      return
+    }
+    setBusy(false)
+    // Trusted: the kept message goes again, as Retry sends it.
+    if (failure?.retryable) await retry()
+  }
   const copyText = async (text: string): Promise<void> => {
     try {
       if (!navigator.clipboard) throw new Error('No clipboard')
@@ -115,6 +143,6 @@ export function SetupFailureNotice({ threadId }: { threadId?: string | null }) {
       setCopy('failed')
     }
   }
-  useComposerNotice(failure ? setupFailureNotice({ failure, busy, error, again, copy, onRetry: () => void retry(), onCopy: (text) => void copyText(text), onDismissError: () => setError(null) }) : null)
+  useComposerNotice(failure ? setupFailureNotice({ failure, busy, error, again, copy, onRetry: () => void retry(), onTrust: () => void trust(), onCopy: (text) => void copyText(text), onDismissError: () => setError(null) }) : null)
   return null
 }
