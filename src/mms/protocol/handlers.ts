@@ -285,11 +285,11 @@ function fieldMark(value: unknown): string {
  */
 export function transcriptMark(messages: readonly ChatMessage[], queue: readonly object[] = []): string {
   let hash = 0x811c9dc5
-  for (const rows of [messages, queue] as const) {
+  for (const rows of [messages, queue] as ReadonlyArray<readonly object[]>) {
     for (const row of rows) {
       for (const key of Object.keys(row)) {
         hash = hashText(hash, key)
-        hash = hashText(hash, fieldMark((row as Record<string, unknown>)[key]))
+        hash = hashText(hash, fieldMark((row as unknown as Record<string, unknown>)[key]))
       }
       hash = hashText(hash, '|')
     }
