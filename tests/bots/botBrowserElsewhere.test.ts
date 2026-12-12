@@ -33,7 +33,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-function computer(options: { viewerIdleMs?: number; openDelayMs?: number } = {}) {
+function computer(options: { viewerIdleMs?: number; openDelayMs?: number; closeDelayMs?: number; refuseOwner?: string } = {}) {
   const root = makeBrowserCommandTempRoot()
   // The window's worker: which session drives which tab, by run, as main keeps it.
   const driving = new Map<string, { sessionId: string; runId: string }>()
@@ -51,6 +51,8 @@ function computer(options: { viewerIdleMs?: number; openDelayMs?: number } = {})
       if (options.openDelayMs) await new Promise((resolve) => setTimeout(resolve, options.openDelayMs))
       const uiTabId = params.uiTabId as string
       const runId = params.runId as string
+      // The window refuses the owner's session in its own words (a tab another run drives, one a person controls).
+      if (options.refuseOwner && runId === `owner-${BOT}`) return refuse('human_controlled', options.refuseOwner)
       const held = driving.get(uiTabId)
       if (held && held.runId !== runId) return refuse('human_controlled', 'This browser tab is in use by another agent execution')
       // Its own run opening it again while a person has control of it is refused too (`session.ts` reopen).
@@ -68,6 +70,7 @@ function computer(options: { viewerIdleMs?: number; openDelayMs?: number } = {})
       return answer({ ok: true })
     }
     if (request.method === 'session.close') {
+      if (options.closeDelayMs) await new Promise((resolve) => setTimeout(resolve, options.closeDelayMs))
       const session = sessions.get(params.sessionId as string)
       if (session) {
         sessions.delete(params.sessionId as string)
@@ -335,5 +338,48 @@ describe('views elsewhere follow the tab the bot used last', () => {
     await a.remote.hold(OTHER, BOT, 'view_b', { op: 'release', holdId: held.hold!.id })
     done.end()
     await vi.waitFor(() => expect(a.owners()).toEqual(['bot_tab_2']))
+  })
+})
+
+describe('the owner\'s session after a person\'s hold, and while it closes', () => {
+  it('closes once the person gives the tab back, when no view watches any more', async () => {
+    const a = computer({ viewerIdleMs: 50 })
+    a.openTab('bot_tab_1')
+    ;(await a.run('act_1', 'run_1')).end()
+    await a.settled()
+    const watching = await a.watch('watch_1')
+    const held = await a.remote.open(OTHER, BOT, { viewId: 'view_b' })
+    watching.drop()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    // Held all along: still there.
+    expect(a.owners()).toEqual(['bot_tab_1'])
+    await a.remote.hold(OTHER, BOT, 'view_b', { op: 'release', holdId: held.hold!.id })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(a.owners()).toEqual([])
+  })
+
+  it('a run starting while the owner\'s session closes waits for it, and keeps the bot\'s tab', async () => {
+    const a = computer({ closeDelayMs: 50 })
+    a.openTab('bot_tab_1')
+    ;(await a.run('act_1', 'run_1')).end()
+    await a.settled()
+    const watching = await a.watch('watch_1')
+    expect(a.owners()).toEqual(['bot_tab_1'])
+    watching.unwatch()
+    await a.run('act_2', 'run_2')
+    expect(a.driving.get('bot_tab_1')?.runId).toBe('run_2')
+    expect(a.service.tabRequestState().tabRequests).toEqual([])
+  })
+})
+
+describe('Open it refused by the window says why', () => {
+  it.each([
+    ['This browser tab is in use by another agent execution', 'tab_in_use'],
+    ['You have control of this tab; resume the agent to continue', 'tab_held']
+  ])('refused with "%s": its reason is %s', async (message, reason) => {
+    const a = computer({ refuseOwner: message })
+    a.openTab('bot_tab_1')
+    await expect(a.bots.open(BOT, undefined, { viewId: 'view_b', connectionId: `${RemoteBotBrowsers.connectionOf(OTHER)}:v1` }))
+      .rejects.toMatchObject({ code: 'human_controlled', details: { reason } })
   })
 })

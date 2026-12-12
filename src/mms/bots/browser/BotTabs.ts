@@ -124,6 +124,8 @@ interface BotState {
   idle?: ReturnType<typeof setTimeout>
   /** The tab a run of the bot used last: the one the owner's views follow once that run ends. */
   lastTab?: string
+  /** The owner's session closing now: a run taking its tab waits for it to be let go. */
+  closing?: Promise<void>
 }
 
 /** Why the bot's browser could not open for its owner (`BrowserAutomationError` details `reason`), for words elsewhere. */
@@ -287,6 +289,7 @@ export class BotTabs implements BotBrowserHost {
       }
       if (state.idle) clearTimeout(state.idle)
       state.remoteWatches.clear()
+      await state.following?.catch(() => undefined)
       const viewer = state.viewer
       state.viewer = undefined
       if (viewer) await this.closeViewer(state, viewer)
@@ -456,8 +459,10 @@ export class BotTabs implements BotBrowserHost {
     if (elsewhere(input.connectionId)) {
       // Kept while it watches: its end (or its connection's) lets the owner's session go once no other view watches.
       const key = `${input.connectionId}|${watchId}`
-      state.remoteWatches.add(key)
-      input.lifetime?.addEventListener('abort', () => this.watchEnded(state, key), { once: true })
+      if (!state.remoteWatches.has(key)) {
+        state.remoteWatches.add(key)
+        input.lifetime?.addEventListener('abort', () => this.watchEnded(state, key), { once: true })
+      }
       await this.followTab(state, { touch: true })
     }
     const emit = input.emit
@@ -570,7 +575,7 @@ export class BotTabs implements BotBrowserHost {
     // A run's session, or the owner's, is open on a tab of the bot's: the views follow it already.
     if (live.length) return
     // A run of the bot has a tab (its session opening now): the views follow that one, and no other tab gets a session.
-    if ([...state.runs.values()].some((run) => !run.ended && run.uiTabId)) return
+    if ([...state.runs.values()].some((run) => !run.ended && (this.liveRunTab(state, run) !== undefined || [...run.sessions.values()].some((session) => !session.headless)))) return
     const free = () => browser.botTabStates(state.homeThreadId).filter((tab) => !tab.kept)
     // The tab the bot used last, while it is open and free; else the one in front, a page, a blank one.
     const pick = () => {
@@ -592,6 +597,8 @@ export class BotTabs implements BotBrowserHost {
    */
   private async yieldViewer(state: BotState, uiTabId: string): Promise<void> {
     if (state.following) await state.following.catch(() => undefined)
+    // One closing now (its views stopped, or it moves to another tab): the tab is free once it is let go.
+    if (state.closing) await state.closing
     const viewer = state.viewer
     if (!viewer || viewer.uiTabId !== uiTabId) return
     const browser = this.service()
@@ -615,13 +622,26 @@ export class BotTabs implements BotBrowserHost {
     if (state.following) await state.following.catch(() => undefined)
     const viewer = state.viewer
     if (!viewer || state.remoteWatches.size) return
-    if (this.options.browser()?.views.inAppHeld(state.homeThreadId)) return
+    // A person holds the tab: asked again a while later, once they may have given it back.
+    if (this.options.browser()?.views.inAppHeld(state.homeThreadId)) {
+      this.touch(state)
+      return
+    }
     state.viewer = undefined
     await this.closeViewer(state, viewer)
   }
 
-  private async closeViewer(state: BotState, viewer: { sessionId: string }): Promise<void> {
-    await this.options.browser()?.sessions.close({ ...this.ownerContext(state), signal: AbortSignal.timeout(10_000) }, viewer.sessionId).catch(() => undefined)
+  /** Closes the owner's session; until it is closed, `closing` says so (a run waits for it before taking the tab). */
+  private closeViewer(state: BotState, viewer: { sessionId: string }): Promise<void> {
+    const before = state.closing
+    const work: Promise<void> = (async () => {
+      await before
+      await this.options.browser()?.sessions.close({ ...this.ownerContext(state), signal: AbortSignal.timeout(10_000) }, viewer.sessionId).catch(() => undefined)
+    })().finally(() => {
+      if (state.closing === work) state.closing = undefined
+    })
+    state.closing = work
+    return work
   }
 
   /**
