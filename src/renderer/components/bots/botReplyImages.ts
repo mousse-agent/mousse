@@ -1,7 +1,7 @@
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { botImageSource, fileNameOf, isImageAttachment, isImageFile } from './imageSources'
 import { linkBotPaths } from './botPaths'
-import { botFileRef } from '../../../shared/bots/personal/remoteFiles'
+import { botFileRef, shownFileRef } from '../../../shared/bots/personal/remoteFiles'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import { localFilePath } from '../../../shared/replyImages'
 import { botFileKind, previewFiles, type BotShownFile } from './botFileKinds'
@@ -34,13 +34,16 @@ const FILE_LINK = /\]\(mousse-file:\/\/open\?path=([^)\s]+)\)/g
  * The reply's pictures, in the order they come (its words first, then its files; each once), and its words without
  * the Markdown images that now show above them. A path to a picture stays in the words as its chip; a web image
  * stays in the words, where it shows inline (fetched by the bot's computer, `BotMarkdownImage`); fenced code is left as written. `remote`: the bot `botId` lives on another
- * computer, so a path in its words is a file there, never read here: a picture in its files folder there shows from
- * that computer (`remote`, its place), one elsewhere stays in the words (it can't show here); its files (their copies
- * here) and `data:` images show too.
+ * computer, so a path in its words is a file there, never read here: a picture in its files folder there, or one
+ * anywhere there that its own posted words show (`shownFileRef`), shows from that computer (`remote`, its place); one
+ * elsewhere stays in the words (it can't show here); its files (their copies here) and `data:` images show too.
  */
-export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'>, remote = false, botId?: string): { images: ReplyImage[]; files: BotShownFile[]; text: string } {
+export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'> & Partial<Pick<BotChatMessage, 'id' | 'author' | 'kind'>>, remote = false, botId?: string): { images: ReplyImage[]; files: BotShownFile[]; text: string } {
   // The bot's own id there: its files folder is named by it.
   const ownId = remote && botId ? parseQualifiedId(botId)?.id ?? botId : undefined
+  // The bot's own posted words (a reply or a report) name a picture anywhere on its computer through the message
+  // (`shownFileRef`); that computer hands it over once it has checked the message shows it.
+  const shownBy = remote && message.id && message.author === 'bot' && (message.kind === 'text' || message.kind === 'run_report') ? message.id : undefined
   const images: ReplyImage[] = []
   // The videos, sounds and PDFs its words show as images (`![clip](/…/clip.mp4)`): they play or show in place under
   // the words (`BotFilePreviews`), never as a broken picture.
@@ -73,7 +76,7 @@ export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'
         return ''
       }
       if (source.kind === 'file' && remote) {
-        const ref = ownId ? botFileRef(source.path, ownId) : undefined
+        const ref = ownId ? botFileRef(source.path, ownId) ?? (shownBy ? shownFileRef(shownBy, source.path) : undefined) : undefined
         if (!ref) return whole
         add({ key: `remote:${ref}`, remote: ref, name: alt.trim() || fileNameOf(source.path) })
         return ''
