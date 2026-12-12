@@ -5,7 +5,7 @@ import type { LifecycleResource, ResourceInventorySnapshot, TaskLifecycleRecord 
 import { ProfileManager } from '../profiles/ProfileManager'
 import { createInstallationPaths } from '../profiles/paths'
 import { collectingReads, createInventoryStorePass, finalReads, inventorySteps, OWNER_SCAN_LIMIT, OwnershipFacts, readOwnershipFacts, type InventoryStorePass, type OwnershipNeed, type OwnershipReads } from './ResourceInventory'
-import { assertLifecyclePath, ResourceLifecycleStore } from './ResourceLifecycleStore'
+import { assertLifecyclePath, LifecyclePassScope, LifecycleReadLog, noteLifecycleRead, ResourceLifecycleStore, withLifecyclePassScope } from './ResourceLifecycleStore'
 import { canonicalPathAsync, comparablePath, pathsOverlap, registeredWorktreesAsync } from './canonicalPath'
 import { repositoryKeyOf } from '../git/RepositoryIdentity'
 
@@ -102,6 +102,7 @@ const UNVERIFIED_WORKTREE = 'Unverified worktree '
 type JsonRecord = Record<string, unknown>
 /** One of the thread's own small records, or undefined. */
 function readRecord(path: string): JsonRecord | undefined {
+  noteLifecycleRead(path)
   try {
     if (!existsSync(path) || lstatSync(path).isSymbolicLink() || lstatSync(path).size > 1024 * 1024) return undefined
     const value: unknown = JSON.parse(readFileSync(path, 'utf8'))
@@ -224,20 +225,26 @@ type Steps<T> = Generator<void, T, void>
 /** How long a yielding pass works before it lets the event loop run. */
 export const OWNERSHIP_PASS_SLICE_MS = 20
 
-function runSteps<T>(steps: Steps<T>): T {
+/**
+ * Each pass runs in a scope of its own (`LifecyclePassScope`), fresh for every pass: the folders its link checks already
+ * passed are not checked again within it.
+ */
+function runSteps<T>(steps: Steps<T>, scope = new LifecyclePassScope()): T {
   for (;;) {
-    const step = steps.next()
+    const step = withLifecyclePassScope(scope, () => steps.next())
     if (step.done) return step.value
   }
 }
 
-async function runYielding<T>(steps: Steps<T>): Promise<T> {
+/** `checkpoint` runs each time the pass resumes; what it throws stops the pass. */
+async function runYielding<T>(steps: Steps<T>, scope = new LifecyclePassScope(), checkpoint?: () => void): Promise<T> {
   let since = performance.now()
   for (;;) {
-    const step = steps.next()
+    const step = withLifecyclePassScope(scope, () => steps.next())
     if (step.done) return step.value
     if (performance.now() - since < OWNERSHIP_PASS_SLICE_MS) continue
     await new Promise<void>((resume) => setImmediate(resume))
+    checkpoint?.()
     since = performance.now()
   }
 }
@@ -252,6 +259,67 @@ export function getExternalResourceClaimsFromFacts(current: ResourceLifecycleSto
 
 function claimsFrom(current: ResourceLifecycleStore, ownedIds: Set<string>, reads: OwnershipReads): ExternalClaims {
   return runSteps(claimsSteps(current, ownedIds, reads))
+}
+
+/**
+ * What a change to a thread's resources decides on, from facts already read: the thread's own inventory (its tree) and
+ * what every other thread and profile claims, with what each pass threw instead and the facts each missed. Nothing in
+ * it is decided yet; a refusal the passes threw is the caller's to raise.
+ */
+export interface OwnershipVerdict {
+  inventory?: ResourceInventorySnapshot
+  /** What the pass over the thread's own records threw; the other owners are then not read. */
+  ownError?: unknown
+  external?: ExternalClaim[]
+  /** What the pass over every other owner threw (`getExternalResourceClaimsFromFacts`). */
+  externalError?: unknown
+  /** The facts the passes needed and were not given (`finalReads`), the thread's own first: `ownMissed` of them. */
+  missed: string[]
+  ownMissed: number
+}
+
+function* verdictSteps(current: ResourceLifecycleStore, task: TaskLifecycleRecord, facts: OwnershipFacts): Steps<OwnershipVerdict> {
+  const verdict: OwnershipVerdict = { missed: [], ownMissed: 0 }
+  const missed = (what: string): void => { verdict.missed.push(what) }
+  try { verdict.inventory = yield* inventorySteps(current, task, {}, finalReads(facts, missed)) }
+  catch (error) { verdict.ownError = error }
+  verdict.ownMissed = verdict.missed.length
+  if (verdict.ownError !== undefined) return verdict
+  try { verdict.external = yield* claimsSteps(current, new Set([task.taskId]), finalReads(facts, missed)) }
+  catch (error) { verdict.externalError = error }
+  return verdict
+}
+
+/**
+ * The {@link OwnershipVerdict} on `task` from `facts`, read now, synchronously: for a caller that acts on it before
+ * anything else runs, as `buildResourceInventoryFromFacts` and `getExternalResourceClaimsFromFacts` together.
+ */
+export function ownershipVerdictFromFacts(current: ResourceLifecycleStore, task: TaskLifecycleRecord, facts: OwnershipFacts): OwnershipVerdict {
+  return runSteps(verdictSteps(current, task, facts))
+}
+
+/** An {@link OwnershipVerdict} read without blocking, with the log of what it read (`LifecycleReadLog`). */
+export interface CapturedOwnershipVerdict {
+  verdict: OwnershipVerdict
+  /**
+   * `check()` says whether the records would read the same now, so the verdict still holds: one `lstat` per record and
+   * folder read, instead of reading, parsing and hashing every thread's records again.
+   */
+  reads: LifecycleReadLog
+}
+
+/**
+ * {@link ownershipVerdictFromFacts}, letting the event loop run between steps, with every file and folder it reads
+ * noted before it is read (`LifecycleReadLog`). A change about to be made checks `reads` right before it starts, with
+ * nothing awaited in between, and decides from `verdict` only while nothing changed since: the same answer the
+ * synchronous pass would give then, without holding the main thread for the seconds that pass takes with a thousand
+ * threads. `checkpoint` runs each time the pass resumes after letting the event loop run; what it throws (a deadline,
+ * a stop) ends the pass.
+ */
+export async function captureOwnershipVerdict(current: ResourceLifecycleStore, task: TaskLifecycleRecord, facts: OwnershipFacts, checkpoint?: () => void): Promise<CapturedOwnershipVerdict> {
+  const reads = new LifecycleReadLog()
+  const verdict = await runYielding(verdictSteps(current, task, facts), new LifecyclePassScope(reads), checkpoint)
+  return { verdict, reads }
 }
 
 function* claimsSteps(current: ResourceLifecycleStore, ownedIds: Set<string>, reads: OwnershipReads): Steps<ExternalClaims> {
@@ -331,9 +399,13 @@ function* ownerStoresSteps(current: ResourceLifecycleStore, reads: OwnershipRead
   const installation = nested ? dirname(dirname(current.profileHome)) : current.profileHome
   const profilesRoot = join(installation, 'profiles')
   const stores = [current]
+  // Each file and folder read here is noted first, for a pass that keeps a read log (`LifecycleReadLog`).
+  noteLifecycleRead(join(installation, 'installation.json'))
+  noteLifecycleRead(profilesRoot)
   if (existsSync(join(installation, 'installation.json'))) {
     const manager = ProfileManager.open(createInstallationPaths(installation))
     const profiles = manager.list() // existing validated installation/profile schema, including archived profiles
+    for (const profile of profiles) noteLifecycleRead(join(profilesRoot, profile.id, 'profile.json'))
     const roots = new Set(profiles.map((profile) => resolve(join(profilesRoot, profile.id))))
     if (nested && !roots.has(resolve(current.profileHome))) throw new Error('Cleanup owner is absent from the installation profile registry.')
     assertLifecyclePath(installation, profilesRoot)
@@ -347,6 +419,8 @@ function* ownerStoresSteps(current: ResourceLifecycleStore, reads: OwnershipRead
       if (resolve(home) !== resolve(current.profileHome)) stores.push(new ResourceLifecycleStore({ profileId: profile.id, profileHome: home }))
     }
     // Legacy installation-level owners can coexist during migration. Never ignore them.
+    noteLifecycleRead(join(installation, 'lifecycle', 'manifest.json'))
+    noteLifecycleRead(join(installation, 'threads-index.json'))
     if (nested && existsSync(join(installation, 'lifecycle', 'manifest.json'))) {
       const manifest = JSON.parse(readFileSync(join(installation, 'lifecycle', 'manifest.json'), 'utf8')) as { profileId?: string }
       if (!manifest.profileId) throw new Error('Legacy lifecycle authority is unreadable.')
@@ -374,11 +448,14 @@ function* ownerStoresSteps(current: ResourceLifecycleStore, reads: OwnershipRead
     const recordNames = (id: string, path: string): boolean => locationsById.get(id)?.has(resolve(path)) ?? false
     const scanOwners = function* (root: string, path: string, depth = 0): Steps<void> {
       yield
+      // A folder's signature changes with every entry added, removed or renamed in it: its listing below is covered.
+      noteLifecycleRead(path)
       if (!existsSync(path)) return
       assertLifecyclePath(root, path)
       if (++visited > OWNER_SCAN_LIMIT || depth > 4) throw new Error('Unregistered storage layout exceeds bounded ownership discovery.')
       if (!lstatSync(path).isDirectory()) return
       const meta = join(path, 'meta.json')
+      noteLifecycleRead(meta)
       if (existsSync(meta)) {
         assertLifecyclePath(root, meta)
         const value = JSON.parse(readFileSync(meta, 'utf8')) as { id?: string }
@@ -394,6 +471,7 @@ function* ownerStoresSteps(current: ResourceLifecycleStore, reads: OwnershipRead
     }
     for (const root of [join(store.profileHome, 'thread-data'), join(store.profileHome, 'trash', 'threads'), join(store.profileHome, '.data')]) yield* scanOwners(root, root)
     const projectsPath = join(store.profileHome, 'projects.json')
+    noteLifecycleRead(projectsPath)
     if (existsSync(projectsPath)) {
       assertLifecyclePath(store.profileHome, projectsPath)
       const projects = JSON.parse(readFileSync(projectsPath, 'utf8')) as Array<{ path?: string }>
@@ -410,6 +488,7 @@ function* ownerStoresSteps(current: ResourceLifecycleStore, reads: OwnershipRead
       }
     }
     const index = join(store.profileHome, 'threads-index.json')
+    noteLifecycleRead(index)
     if (existsSync(index)) {
       assertLifecyclePath(store.profileHome, index)
       const entries = JSON.parse(readFileSync(index, 'utf8')) as Array<{ id?: string }>

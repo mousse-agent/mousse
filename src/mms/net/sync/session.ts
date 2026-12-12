@@ -251,6 +251,22 @@ export class NetSyncSession implements SyncSession, TunnelLink {
   private readonly mux: Mux
   private currentState: SessionState = 'connecting'
   private authenticatedPeer?: SyncSession['peer']
+  /**
+   * The last identity check `revalidateIdentity` passed: at which identity revision, whether it covered the
+   * authenticated peer, and the window in which every delegation it read is current. See there.
+   */
+  private identityChecked?: {
+    revision: number
+    peer: boolean
+    from: number
+    until: number
+    own: NodeDelegation
+  }
+  /** `identity.self()`'s ids at one identity revision; see selfIds. */
+  private selfAt?: {
+    revision: number
+    self: { user: SyncSession['peer']['user']; node: SyncSession['peer']['node'] } | undefined
+  }
   private helloReceived = false
   private ackReceived = false
   private ackSent = false
@@ -1764,10 +1780,31 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       throw new NetError('revoked')
     return current
   }
+  /**
+   * Every request and every received record checks both ends' delegations. Those checks read only the stored
+   * identity (which changes the identity revision) and the clock, so once they pass they hold at the same
+   * revision until the first delegation they read lapses, or while the clock is back before the latest one
+   * started. An identity without revisions is checked every time.
+   */
   private revalidateIdentity(): void {
+    const revision = this.identityRevision(),
+      now = this.clock.now(),
+      held = this.identityChecked
+    if (
+      held &&
+      revision !== undefined &&
+      held.revision === revision &&
+      held.peer === !!this.authenticatedPeer &&
+      held.from <= now &&
+      now < held.until
+    )
+      return
+    this.identityChecked = undefined
     const self = this.options.identity.self()
     if (!self) throw new NetError('not_enrolled')
-    this.currentDelegation(self.user, self.node)
+    const own = this.currentDelegation(self.user, self.node).document
+    let from = own.issuedAt,
+      until = own.expiresAt
     if (this.authenticatedPeer) {
       const current = this.currentDelegation(this.peer.user, this.peer.node).document
       if (
@@ -1776,7 +1813,37 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       )
         throw new NetError('bad_delegation')
       this.authenticatedPeer = { ...this.peer, delegation: current }
+      from = Math.max(from, current.issuedAt)
+      until = Math.min(until, current.expiresAt)
     }
+    if (revision !== undefined)
+      this.identityChecked = { revision, peer: !!this.authenticatedPeer, from, until, own }
+  }
+  /** The identity's revision, when it keeps one (`NetIdentityService` does; test doubles may not). */
+  private identityRevision(): number | undefined {
+    const identity = this.options.identity as IdentityService & { revision?: () => number }
+    return typeof identity.revision === 'function' ? identity.revision() : undefined
+  }
+  /** This computer's user and node, read again only when the identity revision changes. */
+  private selfIds():
+    | { user: SyncSession['peer']['user']; node: SyncSession['peer']['node'] }
+    | undefined {
+    const revision = this.identityRevision()
+    if (revision !== undefined && this.selfAt?.revision === revision) return this.selfAt.self
+    const found = this.options.identity.self(),
+      self = found ? { user: found.user, node: found.node } : undefined
+    if (revision !== undefined) this.selfAt = { revision, self }
+    return self
+  }
+  /** This computer's current delegation, from the last passed identity check while it still holds. */
+  private ownDelegation(): NodeDelegation {
+    const held = this.identityChecked,
+      now = this.clock.now()
+    if (held && held.revision === this.identityRevision() && held.from <= now && now < held.until)
+      return held.own
+    const self = this.options.identity.self()
+    if (!self) throw new NetError('not_enrolled')
+    return this.currentDelegation(self.user, self.node).document
   }
   private requireOpen(): void {
     if (this.revocationFence) throw this.revocationFence
@@ -1788,11 +1855,11 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     if (!this.negotiatedCaps.includes(cap)) throw new NetError('forbidden')
   }
   private sameUser(): void {
-    if (this.peer.user !== this.options.identity.self()?.user) throw new NetError('forbidden')
+    if (this.peer.user !== this.selfIds()?.user) throw new NetError('forbidden')
   }
   private ephemeralScope(stream: StreamId): void {
     const descriptor = this.options.store.getStream(stream)
-    if (descriptor?.authority === this.options.identity.self()?.node) this.authorizedRead(stream)
+    if (descriptor?.authority === this.selfIds()?.node) this.authorizedRead(stream)
     else this.readScope(stream)
   }
   private readScope(stream: StreamId): StreamDescriptor {
@@ -1805,11 +1872,8 @@ export class NetSyncSession implements SyncSession, TunnelLink {
       if (!this.options.canReceive(descriptor, this.peer)) throw new NetError('forbidden')
     } else if (
       descriptor.kind !== 'node.thread' ||
-      this.peer.user !== this.options.identity.self()?.user ||
-      !this.currentDelegation(
-        this.options.identity.self()!.user,
-        this.options.identity.self()!.node
-      ).document.caps.includes('read')
+      this.peer.user !== this.selfIds()?.user ||
+      !this.ownDelegation().caps.includes('read')
     )
       throw new NetError('forbidden')
     return descriptor
@@ -1842,7 +1906,7 @@ export class NetSyncSession implements SyncSession, TunnelLink {
     this.requireOpen()
     this.assertStreamActive(stream)
     if (!this.options.authority?.canRead(stream, this.peer)) throw new NetError('forbidden')
-    if (this.options.store.getStream(stream)?.authority !== this.options.identity.self()?.node)
+    if (this.options.store.getStream(stream)?.authority !== this.selfIds()?.node)
       throw new NetError('forbidden')
   }
   private cursorHead(stream: StreamId): StreamHead {

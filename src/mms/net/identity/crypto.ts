@@ -1,4 +1,11 @@
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto'
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  sign,
+  verify
+} from 'node:crypto'
 import type { KeyObject } from 'node:crypto'
 import { NetError } from '../../../shared/net/errors'
 import { validateSignedDocument } from '../../../shared/net/schemas'
@@ -24,12 +31,17 @@ export function rawPublicKey(key: KeyObject): Base64Url {
 }
 
 export function publicKeyFromRaw(value: Base64Url, kind: 'ed25519' | 'x25519'): KeyObject {
+  // Only signing keys repeat; agreement keys are mostly one-off ephemerals that would push them out.
+  const cached = kind === 'ed25519' ? publicKeys.get(value) : undefined
+  if (cached) return cached
   const prefix = kind === 'ed25519' ? '302a300506032b6570032100' : '302a300506032b656e032100'
-  return createPublicKey({
+  const key = createPublicKey({
     key: Buffer.concat([Buffer.from(prefix, 'hex'), decodeBase64(value, 32)]),
     format: 'der',
     type: 'spki'
   })
+  if (kind === 'ed25519') publicKeys.set(value, key)
+  return key
 }
 
 export function generateSigningKey(): { privateKey: string; publicKey: Base64Url } {
@@ -99,6 +111,13 @@ export class BoundedResults<V> {
   }
 }
 
+/**
+ * Parsed Ed25519 public keys by their exact encoding. Every record check names one of the same few delegation keys, and
+ * parsing one costs more than the signature check itself. A key object is immutable, and only a successful parse
+ * is kept, so a cached key is the one a fresh parse of the same string would give.
+ */
+const publicKeys = new BoundedResults<KeyObject>(1024, 128 * 1024)
+
 /** Deep copy of a parsed protocol value; keeps the parser's null-prototype objects. */
 export function copyProtocolValue<T>(value: T): T {
   if (Array.isArray(value)) return value.map(copyProtocolValue) as T
@@ -119,16 +138,60 @@ export function copyProtocolValue<T>(value: T): T {
 const verified = new BoundedResults<unknown>(512, 4 * 1024 * 1024)
 
 export function verifyDocument<T>(document: Signed, key: Base64Url, kind?: SignedDocumentKind): T {
+  return copyProtocolValue(verifiedDocument<T>(document, key, kind))
+}
+
+/**
+ * `verifyDocument` without the copy, for callers that only read the result: the value is the cache's own, deeply
+ * frozen, so a caller that tries to change it fails at once instead of changing the next caller's answer.
+ */
+export function verifiedDocument<T>(
+  document: Signed,
+  key: Base64Url,
+  kind?: SignedDocumentKind
+): T {
   if (!validateSignedDocument('signed', document))
     throw new NetError('bad_request', 'Malformed signed wrapper.')
   const entry = JSON.stringify([kind ?? null, key, document.sig, document.payload])
-  if (verified.has(entry)) return copyProtocolValue(verified.get(entry)) as T
+  if (verified.has(entry)) return verified.get(entry) as T
   const payload = decodeBase64(document.payload)
   if (payload.length > MAX_INLINE_ENVELOPE_BYTES) throw new NetError('too_large')
   verifyBytes(payload, decodeBase64(document.sig, 64), key)
   const value = parseProtocolJson(payload)
   if (kind && !validateSignedDocument(kind, value))
     throw new NetError('bad_delegation', 'Invalid signed identity document.')
-  verified.set(entry, copyProtocolValue(value))
+  verified.set(entry, deepFreeze(value))
   return value as T
+}
+
+/** Freezes a parsed protocol value and everything in it; returns the same value. */
+export function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value
+  for (const key of Object.keys(value)) deepFreeze((value as Record<string, unknown>)[key])
+  return Object.freeze(value)
+}
+
+/**
+ * Successful signature checks of whole messages, keyed by the signer key, the exact signature and a SHA-256 of the
+ * signed bytes. The same stored record is checked by the session that receives it and again by the reader that
+ * shows it; the answer is a pure function of these three, so the second check is a lookup. Failures are never
+ * stored.
+ */
+const checkedSignatures = new BoundedResults<true>(8192, 8192 * 192)
+
+/** `verifyBytes`, answered from `checkedSignatures` when the same bytes, signature and key passed before. */
+export function verifyBytesOnce(
+  bytes: Uint8Array,
+  signature: Uint8Array,
+  publicKey: Base64Url
+): void {
+  const entry =
+    publicKey +
+    '.' +
+    Buffer.from(signature).toString('base64url') +
+    '.' +
+    createHash('sha256').update(bytes).digest('base64url')
+  if (checkedSignatures.get(entry)) return
+  verifyBytes(bytes, signature, publicKey)
+  checkedSignatures.set(entry, true)
 }

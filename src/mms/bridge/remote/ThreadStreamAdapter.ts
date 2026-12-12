@@ -142,6 +142,23 @@ interface ActiveThread {
    * not get. Undefined otherwise, and a reader's open publishes a fresh snapshot first.
    */
   published?: { begin: number }
+  /**
+   * A snapshot being stored across turns of the event loop (`startRefresh`). What reaches the stream meanwhile waits in
+   * its `backlog` and runs, in order, after its last chunk, so nothing lands between its chunks.
+   */
+  refresh?: SnapshotRun
+}
+interface SnapshotRun {
+  steps: Generator<void, void, void>
+  /** Its steps are running now: something they call cannot finish it from inside. */
+  running?: boolean
+  backlog: Array<{ run: () => void; snapshot: boolean }>
+  /** Runs once the snapshot is stored, before the backlog. */
+  after?: () => void
+  /** Resolves once the snapshot is stored, or rejects if it fails or the stream closes first. */
+  done: Promise<void>
+  resolve: () => void
+  reject: (error: unknown) => void
 }
 export interface ThreadStreamOptions {
   db: NetDatabase
@@ -228,8 +245,22 @@ const IDLE_MS = 10 * 60 * 1000,
    * size: a 32 KiB chunk takes about 44 KiB signed, so about eleven chunks go in each.
    */
   TXN_RECORDS = Math.floor(STORE_TXN_MAX_ROWS / 4),
-  TXN_BYTES = STORE_TXN_MAX_BYTES / 2
+  TXN_BYTES = STORE_TXN_MAX_BYTES / 2,
+  /**
+   * A snapshot the source sends of more chunks than this (1 MiB) is stored a slice of about `SNAPSHOT_SLICE_MS` at a
+   * time, between turns of the event loop: signing, checking and storing hundreds of chunks held the service for
+   * seconds. A smaller one is stored at once, as before.
+   */
+  SNAPSHOT_PAUSE_MIN_CHUNKS = 32,
+  SNAPSHOT_SLICE_MS = 8
 const PRIVATE_DELTA_SET: readonly string[] = PRIVATE_DELTA_TYPES
+/** Runs `steps` to the end without stopping, and returns what they return. */
+function runSteps<T>(steps: Generator<void, T, void>): T {
+  for (;;) {
+    const step = steps.next()
+    if (step.done) return step.value
+  }
+}
 /**
  * The bytes a record body takes on the wire, or undefined when it has more nodes than one record may carry
  * (`MAX_JSON_NODES`). Callers treat that like a body that is too large, never as a failed stream.
@@ -342,8 +373,10 @@ export class ThreadStreamAdapter {
         if (key === 'openSnapshot')
           return (stream: StreamId, options?: Parameters<StreamStore['openSnapshot']>[1]) => {
             const thread = this.active.get(stream)
+            // One being stored across turns is stored whole first, with what waited for it.
+            if (thread) this.finishRefresh(thread)
             // The snapshot already published, with the records after it, is what a fresh one would show.
-            if (thread && !thread.published) this.refreshSnapshot(thread)
+            if (thread && this.active.get(stream) === thread && !thread.published) this.refreshSnapshot(thread)
             // Where to read from goes through: a copy of another computer's stream is read from its newest snapshot,
             // not from its oldest record.
             return target.openSnapshot(stream, options)
@@ -367,12 +400,13 @@ export class ThreadStreamAdapter {
 
   /**
    * Opens the thread's display stream as `activate` does. A stream not open yet first has its source read what the
-   * snapshot needs off the event loop (`ThreadSourcePort.warm`); the snapshot is then built once, from that.
+   * snapshot needs off the event loop (`ThreadSourcePort.warm`), then stores a large first snapshot across event-loop
+   * turns before returning the descriptor so readers see a complete snapshot without freezing the service.
    */
   async open(threadId: string, holder?: string): Promise<StreamDescriptor> {
+    if (typeof threadId === 'string' && isPrivateKey(threadId)) throw new NetError('bad_request')
     if (
       typeof threadId === 'string' &&
-      !isPrivateKey(threadId) &&
       ![...this.active.values()].some((thread) => thread.threadId === threadId)
     ) {
       try {
@@ -381,7 +415,7 @@ export class ThreadStreamAdapter {
         // Reading ahead is only to spare the event loop; the snapshot reads what it needs itself.
       }
     }
-    return this.activate(threadId, holder)
+    return await this.activateKeyAsync(threadId, holder)
   }
 
   /**
@@ -403,7 +437,7 @@ export class ThreadStreamAdapter {
   async openPrivateWarm(spec: PrivateSpec, stillAllowed?: () => void): Promise<StreamDescriptor> {
     const key = privateKey(spec)
     const warm = this.options.source.warm
-    if (spec.kind !== 'thread' || !warm || this.isOpen(key)) return this.openPrivate(spec)
+    if (spec.kind !== 'thread' || !warm || this.isOpen(key)) return await this.activateKeyAsync(key, undefined, spec)
     // Opens of one thread that is still being read share that read; each caller checks its own permission after it.
     let pending = this.opening.get(key)
     if (!pending) {
@@ -432,7 +466,7 @@ export class ThreadStreamAdapter {
       await pending.read
       if (pending.cancelled || this.closed) throw new NetError('cancelled')
       stillAllowed?.()
-      return this.openPrivate(spec)
+      return await this.activateKeyAsync(key, undefined, spec)
     } finally {
       if (--pending.waiters === 0 && this.opening.get(key) === pending) this.opening.delete(key)
     }
@@ -600,7 +634,11 @@ export class ThreadStreamAdapter {
    */
   private assertPrivateRoom(spec: PrivateSpec): void {
     const key = privateKey(spec)
-    const preparing = [...this.opening.entries()].filter(([pending]) => pending !== key).map(([, each]) => each.spec)
+    const activeKeys = new Set([...this.active.values()].map((thread) => thread.threadId))
+    // A private open still storing its first snapshot across turns is already in `active`; never count it twice.
+    const preparing = [...this.opening.entries()]
+      .filter(([pending]) => pending !== key && !activeKeys.has(pending))
+      .map(([, each]) => each.spec)
     const count = (match: (other: PrivateSpec) => boolean): number =>
       [...this.active.values()].filter((thread) => thread.spec && match(thread.spec)).length +
       preparing.filter(match).length
@@ -671,7 +709,27 @@ export class ThreadStreamAdapter {
     if (full()) throw new NetError('rate_limited')
   }
 
-  private activateKey(threadId: string, holder?: string, given?: PrivateSpec): StreamDescriptor {
+  private async activateKeyAsync(threadId: string, holder?: string, given?: PrivateSpec): Promise<StreamDescriptor> {
+    let initialRefresh: SnapshotRun | undefined
+    const descriptor = this.activateKey(threadId, holder, given, (run) => {
+      initialRefresh = run
+    })
+    const thread = this.active.get(descriptor.id)
+    const pending = initialRefresh ?? thread?.refresh
+    if (pending) {
+      await pending.done
+    }
+    if (this.closed || !this.active.has(descriptor.id)) throw new NetError('cancelled')
+    return descriptor
+  }
+
+  private activateKey(
+    threadId: string,
+    holder?: string,
+    given?: PrivateSpec,
+    onYieldSnapshot?: (run: SnapshotRun) => void
+  ): StreamDescriptor {
+    const yieldSnapshot = onYieldSnapshot !== undefined
     if (typeof threadId !== 'string' || !threadId.length || threadId.length > 256)
       throw new NetError('bad_request')
     const spec = given ?? (isPrivateKey(threadId) ? parsePrivateKey(threadId) : undefined)
@@ -762,7 +820,7 @@ export class ThreadStreamAdapter {
     }
     if (spec) this.privateBindings.set(descriptor.id, { reader: spec.reader, kind: spec.kind })
     else if (holder !== undefined && this.metered(threadId)) thread.holders.set(holder, now)
-    this.refreshSnapshot(thread, first)
+    if (!yieldSnapshot) this.refreshSnapshot(thread, first)
     this.active.set(thread.stream, thread)
     this.scheduleSweep()
     const fail = (error: unknown): void => {
@@ -777,83 +835,99 @@ export class ThreadStreamAdapter {
     const deltaTypes: readonly string[] = spec
       ? [...THREAD_DELTA_TYPES, ...PRIVATE_DELTA_SET]
       : THREAD_DELTA_TYPES
+    const deliver = (event: ThreadSourceEvent): void => {
+      try {
+        // A fresh snapshot truncates the records before it, so no ring trim follows. A large one is stored across
+        // turns of the event loop (`startRefresh`).
+        if ('snapshot' in event) {
+          this.startRefresh(
+            thread,
+            event.value !== undefined ? this.encodeSnapshot(event.value) : undefined
+          )
+          return
+        }
+        const body = { threadId: thread.subject, type: event.type, data: event.data }
+        // A terminal's output waits a few milliseconds to be stored with what comes right after it. Nothing else
+        // on its stream overtakes it: anything that is not output is stored behind what is already waiting.
+        if (thread.spec?.kind === 'terminal' && event.type === 'pty.data' && !event.ephemeral) {
+          const size = wireSize(body)
+          if (size !== undefined && size <= 48 * 1024) {
+            this.queueBatch(thread, body, size)
+            return
+          }
+        }
+        this.flushBatch(thread)
+        if (event.ephemeral) {
+          if (!deltaTypes.includes(event.type)) throw new NetError('bad_request')
+          // A delta is never stored: a reader that opens the stream later is given a fresh snapshot that has it. A
+          // private note (`PRIVATE_DELTA_TYPES`) carries nothing a snapshot has: the reader fetches what it says
+          // changed when it opens the thread, so the published snapshot still serves. A streaming message or the
+          // pending questions are in a fresh snapshot, and a reader that missed the delta might not get another
+          // for minutes (a tool call that runs long, a question that waits), so those still need one.
+          if (!PRIVATE_DELTA_SET.includes(event.type)) thread.published = undefined
+          const key = deltaKey(event)
+          if (!key) return
+          const size = wireSize(body)
+          if (size !== undefined && size <= DELTA_MAX) this.queueDelta(thread, key, body)
+          // A note too large to send whole still says that something changed; the reader fetches it.
+          else if (PRIVATE_DELTA_SET.includes(event.type))
+            this.queueDelta(thread, key, {
+              threadId: thread.subject,
+              type: event.type,
+              data: { omitted: true, ...omittedIds(event.data) }
+            })
+          // A reply too large to send whole: its shorter, older deltas are dropped (and no longer replayed to a
+          // reader that catches up), so the reader reads it from a fresh snapshot instead.
+          else if (isMessageKey(key)) this.dropDeltas(thread, (candidate) => candidate === key)
+          return
+        }
+        if (!durableTypes.includes(event.type)) throw new NetError('bad_request')
+        // A settled record supersedes any streaming delta for the same message.
+        if (event.type === 'thread.messages') {
+          // The rows a turn changed (`partial`) supersede only their own streaming deltas.
+          const sync = event.data as { partial?: unknown; messages?: unknown } | undefined
+          const ids = sync?.partial === true && Array.isArray(sync.messages)
+            ? new Set((sync.messages as Array<{ id?: unknown }>).map((row) => 'message:' + String(row?.id)))
+            : undefined
+          this.dropDeltas(thread, ids ? (key) => ids.has(key) : isMessageKey)
+        } else {
+          const key = deltaKey(event)
+          if (key) this.dropDeltas(thread, (candidate) => candidate === key)
+        }
+        // Oversized display events are replaced by a fresh source snapshot, never inline oversize. One with
+        // more nodes than a record may carry counts as oversized too: it would fail the stream when stored.
+        const size = wireSize(body)
+        if (size === undefined || size > 48 * 1024) this.startRefresh(thread, undefined, () => this.trim(thread))
+        else {
+          this.append(thread, 'thread.event', body)
+          this.trim(thread)
+        }
+      } catch (error) {
+        fail(error)
+      }
+    }
     thread.dispose = this.options.source.onThread(
       threadId,
       (event) => {
-        try {
-          // A fresh snapshot truncates the records before it, so no ring trim follows.
-          if ('snapshot' in event) {
-            this.refreshSnapshot(
-              thread,
-              event.value !== undefined ? this.encodeSnapshot(event.value) : undefined
-            )
-            return
-          }
-          const body = { threadId: thread.subject, type: event.type, data: event.data }
-          // A terminal's output waits a few milliseconds to be stored with what comes right after it. Nothing else
-          // on its stream overtakes it: anything that is not output is stored behind what is already waiting.
-          if (thread.spec?.kind === 'terminal' && event.type === 'pty.data' && !event.ephemeral) {
-            const size = wireSize(body)
-            if (size !== undefined && size <= 48 * 1024) {
-              this.queueBatch(thread, body, size)
-              return
-            }
-          }
-          this.flushBatch(thread)
-          if (event.ephemeral) {
-            if (!deltaTypes.includes(event.type)) throw new NetError('bad_request')
-            // A delta is never stored: a reader that opens the stream later is given a fresh snapshot that has it. A
-            // private note (`PRIVATE_DELTA_TYPES`) carries nothing a snapshot has: the reader fetches what it says
-            // changed when it opens the thread, so the published snapshot still serves. A streaming message or the
-            // pending questions are in a fresh snapshot, and a reader that missed the delta might not get another
-            // for minutes (a tool call that runs long, a question that waits), so those still need one.
-            if (!PRIVATE_DELTA_SET.includes(event.type)) thread.published = undefined
-            const key = deltaKey(event)
-            if (!key) return
-            const size = wireSize(body)
-            if (size !== undefined && size <= DELTA_MAX) this.queueDelta(thread, key, body)
-            // A note too large to send whole still says that something changed; the reader fetches it.
-            else if (PRIVATE_DELTA_SET.includes(event.type))
-              this.queueDelta(thread, key, {
-                threadId: thread.subject,
-                type: event.type,
-                data: { omitted: true, ...omittedIds(event.data) }
-              })
-            // A reply too large to send whole: its shorter, older deltas are dropped (and no longer replayed to a
-            // reader that catches up), so the reader reads it from a fresh snapshot instead.
-            else if (isMessageKey(key)) this.dropDeltas(thread, (candidate) => candidate === key)
-            return
-          }
-          if (!durableTypes.includes(event.type)) throw new NetError('bad_request')
-          // A settled record supersedes any streaming delta for the same message.
-          if (event.type === 'thread.messages') {
-            // The rows a turn changed (`partial`) supersede only their own streaming deltas.
-            const sync = event.data as { partial?: unknown; messages?: unknown } | undefined
-            const ids = sync?.partial === true && Array.isArray(sync.messages)
-              ? new Set((sync.messages as Array<{ id?: unknown }>).map((row) => 'message:' + String(row?.id)))
-              : undefined
-            this.dropDeltas(thread, ids ? (key) => ids.has(key) : isMessageKey)
-          } else {
-            const key = deltaKey(event)
-            if (key) this.dropDeltas(thread, (candidate) => candidate === key)
-          }
-          // Oversized display events are replaced by a fresh source snapshot, never inline oversize. One with
-          // more nodes than a record may carry counts as oversized too: it would fail the stream when stored.
-          const size = wireSize(body)
-          if (size === undefined || size > 48 * 1024) this.refreshSnapshot(thread)
-          else this.append(thread, 'thread.event', body)
-          this.trim(thread)
-        } catch (error) {
-          fail(error)
-        }
+        // While a snapshot is stored across turns, what comes after it waits for its last chunk.
+        const run = thread.refresh
+        if (run) this.holdBack(run, () => deliver(event), 'snapshot' in event)
+        else deliver(event)
       },
       fail
     )
+    if (yieldSnapshot) {
+      const run = this.startRefresh(thread, first)
+      if (run) onYieldSnapshot(run)
+    }
     return descriptor
   }
 
   /** A durable event record added from outside the thread's own source (the channel's progress). */
   private appendEvent(thread: ActiveThread, type: string, data: unknown): void {
+    // Stored after a snapshot still being stored, not between its chunks.
+    const run = thread.refresh
+    if (run) return this.holdBack(run, () => this.appendEvent(thread, type, data), false)
     try {
       const body = { threadId: thread.subject, type, data }
       // Progress is small; one that is not is dropped rather than turned into a snapshot.
@@ -951,6 +1025,17 @@ export class ThreadStreamAdapter {
     items: Iterable<{ type: string; body: unknown }>,
     afterLastBatchInTxn?: () => void
   ): StoredRecord[] {
+    return runSteps(this.appendSteps(thread, items, afterLastBatchInTxn))
+  }
+  /**
+   * `appendRecords` one transaction at a time: it stops after each transaction but the last, so a caller may let the
+   * event loop run before the next (`refreshSteps`). Nothing is stored between the stops but what it stores itself.
+   */
+  private *appendSteps(
+    thread: ActiveThread,
+    items: Iterable<{ type: string; body: unknown }>,
+    afterLastBatchInTxn?: () => void
+  ): Generator<void, StoredRecord[], void> {
     if (this.options.db.database.isTransaction)
       throw new NetError('forbidden', 'Display records cannot escape an enclosing transaction.')
     const identity = this.options.identity,
@@ -993,20 +1078,22 @@ export class ThreadStreamAdapter {
     const records: StoredRecord[] = []
     let batch: Array<ReturnType<typeof seal>> = [],
       batchBytes = 0
-    const flush = (final = false): void => {
-      if (batch.length)
-        records.push(...this.storeSealed(thread, batch, final ? afterLastBatchInTxn : undefined))
-      batch = []
-      batchBytes = 0
-    }
     for (const { type, body } of items) {
       const sealed = seal(type, body),
         size = sealed.bytes.byteLength + sealed.sig.byteLength
-      if (batch.length >= TXN_RECORDS || (batch.length && batchBytes + size > TXN_BYTES)) flush()
+      if (batch.length >= TXN_RECORDS || (batch.length && batchBytes + size > TXN_BYTES)) {
+        records.push(...this.storeSealed(thread, batch))
+        batch = []
+        batchBytes = 0
+        yield
+        // Resumed later: still never inside a caller's transaction.
+        if (this.options.db.database.isTransaction)
+          throw new NetError('forbidden', 'Display records cannot escape an enclosing transaction.')
+      }
       batch.push(sealed)
       batchBytes += size
     }
-    flush(true)
+    if (batch.length) records.push(...this.storeSealed(thread, batch, afterLastBatchInTxn))
     return records
   }
   /** Stores signed records in one transaction, then keeps them in the ring and publishes them. */
@@ -1075,8 +1162,17 @@ export class ThreadStreamAdapter {
       return false
     return true
   }
-  /** Publishes a snapshot (`built`, or one built now) and lets go of the records before it. */
+  /** Publishes a snapshot (`built`, or one built now) and lets go of the records before it, all at once. */
   private refreshSnapshot(thread: ActiveThread, built?: Uint8Array): void {
+    // One being stored across turns goes first, whole, with what waited for it.
+    this.finishRefresh(thread)
+    runSteps(this.refreshSteps(thread, built, false))
+  }
+  /**
+   * The steps of publishing a snapshot. With `pause`, a snapshot of more than `SNAPSHOT_PAUSE_MIN_CHUNKS` chunks stops
+   * after each transaction of chunks; the begin record is stored first and the end last either way.
+   */
+  private *refreshSteps(thread: ActiveThread, built: Uint8Array | undefined, pause: boolean): Generator<void, void, void> {
     // What is waiting was printed before this snapshot was read: it goes first, then the snapshot replaces it.
     this.flushBatch(thread)
     thread.published = undefined
@@ -1107,13 +1203,14 @@ export class ThreadStreamAdapter {
       yield { type: 'thread.snapshot.end', body: { threadId: subject, snapshot, sha256 } }
     }
     const inlineTruncate = previous > 0 && this.canTruncateInline(thread.stream, previous)
-    const begin = this.appendRecords(
+    const steps = this.appendSteps(
       thread,
       records(),
       inlineTruncate
         ? () => this.options.store.truncate(thread.stream, previous, { forgetIds: true })
         : undefined
-    )[0]!
+    )
+    const begin = (pause && chunks > SNAPSHOT_PAUSE_MIN_CHUNKS ? yield* steps : runSteps(steps))[0]!
     if (previous) {
       if (!inlineTruncate) this.options.store.truncate(thread.stream, previous, { forgetIds: true })
       thread.truncatedThrough = Math.max(thread.truncatedThrough ?? 0, previous)
@@ -1123,6 +1220,117 @@ export class ThreadStreamAdapter {
       }
     }
     thread.published = { begin: begin.seq }
+  }
+  /**
+   * Publishes a snapshot the source sent, as `refreshSnapshot` does, but a large one is stored a slice at a time between
+   * turns of the event loop (`SNAPSHOT_PAUSE_MIN_CHUNKS`). `after` runs once it is stored. A failure ends the stream.
+   */
+  private startRefresh(thread: ActiveThread, built?: Uint8Array, after?: () => void): SnapshotRun | undefined {
+    this.finishRefresh(thread)
+    if (this.closed || this.active.get(thread.stream) !== thread) return undefined
+    let resolve!: () => void
+    let reject!: (error: unknown) => void
+    const done = new Promise<void>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    // Background refreshes have no caller awaiting `done`; suppress unhandled rejections when they fail or are dropped.
+    done.catch(() => {})
+    const run: SnapshotRun = { steps: this.refreshSteps(thread, built, true), backlog: [], ...(after ? { after } : {}), done, resolve, reject }
+    thread.refresh = run
+    this.pumpRefresh(thread, run)
+    return run
+  }
+  /** Keeps `run` (what reached the stream during a snapshot) for after it. A newer snapshot replaces one still waiting. */
+  private holdBack(refresh: SnapshotRun, run: () => void, snapshot: boolean): void {
+    const last = refresh.backlog.at(-1)
+    if (snapshot && last?.snapshot) last.run = run
+    else refresh.backlog.push({ run, snapshot })
+  }
+  /** Stores `run`'s next transactions for one slice, then lets the event loop run before the next slice. */
+  private pumpRefresh(thread: ActiveThread, run: SnapshotRun): void {
+    const sliceStart = performance.now()
+    try {
+      for (;;) {
+        // Finished at once by a reader's open (`finishRefresh`), or replaced.
+        if (thread.refresh !== run) return
+        if (this.letGo(thread, run)) return
+        if (this.step(run)) break
+        if (performance.now() - sliceStart >= SNAPSHOT_SLICE_MS) {
+          setImmediate(() => this.pumpRefresh(thread, run))
+          return
+        }
+      }
+    } catch (error) {
+      if (thread.refresh === run) thread.refresh = undefined
+      run.reject(error)
+      this.failThread(thread, error)
+      return
+    }
+    this.settleRefresh(thread, run)
+  }
+  /** Stores the rest of a snapshot being stored across turns now: a reader that opens the stream is served it whole. */
+  private finishRefresh(thread: ActiveThread): void {
+    for (let run = thread.refresh; run; run = thread.refresh) {
+      if (run.running || this.letGo(thread, run)) return
+      try {
+        while (!this.step(run)) {
+          // One transaction per step, without a pause.
+        }
+      } catch (error) {
+        if (thread.refresh === run) thread.refresh = undefined
+        run.reject(error)
+        this.failThread(thread, error)
+        return
+      }
+      this.settleRefresh(thread, run)
+    }
+  }
+  /** Runs `run`'s next step; true once the snapshot is stored. */
+  private step(run: SnapshotRun): boolean {
+    run.running = true
+    try {
+      return run.steps.next().done === true
+    } finally {
+      run.running = false
+    }
+  }
+  /** True, and `run` dropped with what waited for it, when the stream was let go or the adapter closed. */
+  private letGo(thread: ActiveThread, run: SnapshotRun): boolean {
+    if (!this.closed && this.active.get(thread.stream) === thread) return false
+    if (thread.refresh === run) thread.refresh = undefined
+    // The rest of the snapshot is not stored: no reader is served from this stream any more.
+    run.steps.return(undefined)
+    run.reject(new NetError('cancelled'))
+    return true
+  }
+  /** After a snapshot is stored: `after`, then what waited for it, in order, until one starts the next snapshot. */
+  private settleRefresh(thread: ActiveThread, run: SnapshotRun): void {
+    if (thread.refresh === run) thread.refresh = undefined
+    try {
+      run.after?.()
+    } catch (error) {
+      run.reject(error)
+      this.failThread(thread, error)
+      return
+    }
+    run.resolve()
+    const waiting = run.backlog
+    while (waiting.length) {
+      if (this.closed || this.active.get(thread.stream) !== thread) return
+      const next = thread.refresh
+      if (next) {
+        next.backlog.unshift(...waiting)
+        return
+      }
+      waiting.shift()!.run()
+    }
+  }
+  /** Ends the stream after a failure, as a failed event does. */
+  private failThread(thread: ActiveThread, error: unknown): void {
+    if (this.active.get(thread.stream) !== thread) return
+    this.deactivate(thread.threadId)
+    this.options.onError?.(thread.threadId, error, thread.stream)
   }
   private trim(thread: ActiveThread): void {
     if (!thread.ring.length || thread.ring[0].seq <= 1) return
@@ -1137,12 +1345,14 @@ export class ThreadStreamAdapter {
   deactivate(threadId: string): void {
     for (const [stream, thread] of this.active)
       if (thread.threadId === threadId) {
+        const running = thread.refresh
         thread.dispose?.()
         this.stopDeltas(thread)
         // A reply's kept latest delta (`PeerDirectory.latestDeltas`) is not replayed once the stream is let go.
         this.options.onDeltaDiscard?.(stream, isMessageKey)
         this.dropBatch(thread)
         this.active.delete(stream)
+        if (running) this.letGo(thread, running)
         return
       }
   }
@@ -1312,9 +1522,11 @@ export class ThreadStreamAdapter {
     this.sweepTimer?.cancel()
     this.sweepTimer = undefined
     for (const thread of this.active.values()) {
+      const running = thread.refresh
       thread.dispose?.()
       this.stopDeltas(thread)
       this.dropBatch(thread)
+      if (running) this.letGo(thread, running)
     }
     this.active.clear()
   }

@@ -68,7 +68,19 @@ const invoke = (channel: string, ...args: unknown[]): Promise<unknown> => {
 }
 
 let received: Array<{ channel: string; data: unknown }> = []
-const lastActivitySent = (): unknown => received.filter((message) => message.channel === 'threads:activity').at(-1)?.data
+const lastActivitySent = (): Record<string, string> | undefined => {
+  let state: Record<string, string> | undefined
+  for (const message of received) {
+    if (message.channel === 'threads:activity') state = { ...(message.data as Record<string, string>) }
+    else if (message.channel === 'threads:activity-delta') {
+      const delta = message.data as { threadId: string; state: string }
+      state = { ...(state ?? {}) }
+      if (delta.state === 'idle') delete state[delta.threadId]
+      else state[delta.threadId] = delta.state
+    }
+  }
+  return state
+}
 
 const windowEvent = (type: string, data: unknown, threadId?: string): void => {
   const event: ProtocolEvent = { kind: 'event', sequence: 1, type, data, profileId: 'default', ts: new Date().toISOString(), ...(threadId ? { threadId } : {}) }
@@ -134,5 +146,36 @@ describe('a window shows the status of every thread', () => {
     serviceActivity = {}
     guiMms.emit('window-resnapshot', { senderId: WINDOW })
     await vi.waitFor(() => expect(lastActivitySent()).toEqual({}))
+  })
+
+  it('sends one thread\'s change alone, keyed by its id, and skips an identical follow-up snapshot', () => {
+    windowEvent('activity.snapshot', { activity: { other: 'completed' } })
+    received = []
+    // Matches the real service: `activity` carries the full snapshot too, followed immediately by `activity.snapshot`.
+    windowEvent('activity', { state: 'processing', activity: { other: 'completed', working: 'processing' } }, 'working')
+    windowEvent('activity.snapshot', { activity: { other: 'completed', working: 'processing' } })
+    windowEvent('activity', { state: 'idle', activity: { working: 'processing' } }, 'other')
+    windowEvent('activity.snapshot', { activity: { working: 'processing' } })
+    // Neither local change ships a full activity map to the window.
+    expect(received.filter((message) => message.channel === 'threads:activity')).toEqual([])
+    expect(received.filter((message) => message.channel === 'threads:activity-delta').map((message) => message.data)).toEqual([
+      { threadId: 'working', state: 'processing' },
+      { threadId: 'other', state: 'idle' }
+    ])
+    // A snapshot with a state the window has not heard still sends the whole map.
+    windowEvent('activity.snapshot', { activity: { working: 'processing', third: 'completed' } })
+    expect(received.filter((message) => message.channel === 'threads:activity')).toHaveLength(1)
+    expect(lastActivitySent()).toEqual({ working: 'processing', third: 'completed' })
+  })
+
+  it('does not suppress an authoritative snapshot that clears an optimistic activity state', async () => {
+    // Seed cached snapshot first.
+    windowEvent('activity.snapshot', { activity: {} })
+    received = []
+    // Simulate an optimistic mark (e.g. a send marked t1 processing before the service responded), then another thread completes.
+    await invoke('orchestrator:sendToThread', 't1', { content: 'hi' }).catch(() => undefined)
+    windowEvent('activity', { state: 'completed', activity: { t2: 'completed' } }, 't2')
+    windowEvent('activity.snapshot', { activity: { t2: 'completed' } })
+    expect(lastActivitySent()).toEqual({ t2: 'completed' })
   })
 })

@@ -16,6 +16,7 @@ import type {
   Task,
   Thread,
   ThreadActivitySnapshot,
+  ThreadActivityState,
   ThreadRowPayload,
   TurnState,
   TurnStateSnapshot,
@@ -53,8 +54,76 @@ export type PaletteMode = 'all' | 'messages'
 // pages the person loaded. Sixteen whole transcripts pinned large tool payloads and markdown strings in the
 // renderer heap; eight newest pages keep the threads someone moves between ready without that.
 const MESSAGE_CACHE_MAX = 8
+/**
+ * The cache's rough size limit, by `estimateMessagesBytes`. Eight threads full of tool output can each hold megabytes;
+ * past this the oldest threads not on screen leave first.
+ */
+export const MESSAGE_CACHE_MAX_BYTES = 24 * 1024 * 1024
 const messageCache = new Map<string, ChatMessage[]>()
 const messageCacheOrder: string[] = []
+/** The thread on screen: its transcript is held by the store anyway, so the cache never evicts it. */
+let messageCacheOpenThreadId: string | null = null
+/** Size estimates by message object: messages are replaced, never changed, so each is measured once. */
+const messageBytes = new WeakMap<ChatMessage, number>()
+/** Size estimates by transcript array, for the same reason. */
+const transcriptBytes = new WeakMap<ChatMessage[], number>()
+
+/** A rough count of the bytes `value` holds: two per string character, eight per other leaf. Bounded in depth. */
+function estimateValueBytes(value: unknown, depth: number): number {
+  if (typeof value === 'string') return value.length * 2
+  if (value === null || typeof value !== 'object') return 8
+  if (depth > 6) return 64
+  let bytes = 16
+  if (Array.isArray(value)) {
+    for (const item of value) bytes += estimateValueBytes(item, depth + 1)
+    return bytes
+  }
+  for (const key of Object.keys(value)) {
+    bytes += key.length * 2 + estimateValueBytes((value as Record<string, unknown>)[key], depth + 1)
+  }
+  return bytes
+}
+
+function estimateMessageBytes(message: ChatMessage): number {
+  const known = messageBytes.get(message)
+  if (known !== undefined) return known
+  const bytes = estimateValueBytes(message, 0)
+  messageBytes.set(message, bytes)
+  return bytes
+}
+
+/** A rough count of the bytes a transcript holds (`estimateValueBytes`). */
+export function estimateMessagesBytes(messages: ChatMessage[]): number {
+  const known = transcriptBytes.get(messages)
+  if (known !== undefined) return known
+  let bytes = 0
+  for (const message of messages) bytes += estimateMessageBytes(message)
+  transcriptBytes.set(messages, bytes)
+  return bytes
+}
+
+function messageCacheBytes(): number {
+  let bytes = 0
+  for (const messages of messageCache.values()) bytes += estimateMessagesBytes(messages)
+  return bytes
+}
+
+/** Drops the oldest transcripts, never the one on screen, until the cache is within its count and size limits. */
+function trimMessageCache(): void {
+  let bytes = messageCacheBytes()
+  let index = 0
+  while (index < messageCacheOrder.length && (messageCacheOrder.length > MESSAGE_CACHE_MAX || bytes > MESSAGE_CACHE_MAX_BYTES)) {
+    const evict = messageCacheOrder[index]
+    if (evict === messageCacheOpenThreadId) {
+      index += 1
+      continue
+    }
+    messageCacheOrder.splice(index, 1)
+    const evicted = messageCache.get(evict)
+    if (evicted) bytes -= estimateMessagesBytes(evicted)
+    messageCache.delete(evict)
+  }
+}
 
 /**
  * Keeps a thread's transcript for its next visit. An empty one is not kept: a thread opened from it would show at once
@@ -72,10 +141,12 @@ function rememberMessages(threadId: string, messages: ChatMessage[]): void {
   }
   messageCache.set(threadId, messages)
   messageCacheOrder.push(threadId)
-  while (messageCacheOrder.length > MESSAGE_CACHE_MAX) {
-    const evict = messageCacheOrder.shift()
-    if (evict) messageCache.delete(evict)
-  }
+  trimMessageCache()
+}
+
+/** The transcript the cache keeps for `threadId`, as it keeps it. For tests. */
+export function peekCachedMessages(threadId: string): ChatMessage[] | undefined {
+  return messageCache.get(threadId)
 }
 
 function takeCachedMessages(threadId: string): ChatMessage[] | undefined {
@@ -139,6 +210,7 @@ function switchPatch(s: Pick<AppState, 'activeThreadId' | 'messages' | 'threads'
   if (leftWarm) warmTranscript = null
   if (s.activeThreadId && !leftWarm && (left.length > 0 || carried.size > 0)) rememberMessages(s.activeThreadId, left)
   const cached = id === null ? undefined : takeCachedMessages(id)
+  messageCacheOpenThreadId = id
   const early = openingEarly?.threadId === id ? openingEarly.messages : []
   openingEarly = null
   // Nothing cached: a thread that never started is known to be empty; any other one waits for its view.
@@ -688,6 +760,8 @@ export interface AppState {
   /** Moves listed threads' `updatedAt` forward (`threads.touched`); an older or unknown one changes nothing. */
   applyThreadTouches: (touches: ReadonlyArray<{ id: string; updatedAt: string }>) => void
   setThreadActivity: (activity: ThreadActivitySnapshot) => void
+  /** One thread's activity, as a keyed update from main: `idle` removes its entry. Other threads keep theirs. */
+  setThreadActivityEntry: (threadId: string, state: ThreadActivityState) => void
   setTurnState: (state: TurnState) => void
   setTurnSnapshot: (snap: TurnStateSnapshot) => void
   /**
@@ -967,7 +1041,21 @@ export function sanitizeSavedWorkspace<T extends { mainView: MainView; openedSur
 const DRAFT_PERSIST_THROTTLE_MS = 300
 let draftSaveTimer: ReturnType<typeof setTimeout> | null = null
 let draftSaveState: AppState | null = null
-let lastDraftSaveAt = 0
+
+// Composers holding typed text the store does not have yet (`ChatComposer`'s `draftKey`).
+const composerDraftFlushes = new Set<() => void>()
+
+/** Registers a composer's flush: the window's last save takes the text it holds. Returns the unregister call. */
+export function registerComposerDraftFlush(flush: () => void): () => void {
+  composerDraftFlushes.add(flush)
+  return () => { composerDraftFlushes.delete(flush) }
+}
+
+/** Closing or hiding the window: the composers give their text to the store, then the waiting save is written. */
+function saveWorkspaceBeforeLeaving(): void {
+  for (const flush of [...composerDraftFlushes]) flush()
+  flushPersonalWorkspaceSave()
+}
 
 function flushPersonalWorkspaceSave(): void {
   if (draftSaveTimer !== null) {
@@ -976,25 +1064,15 @@ function flushPersonalWorkspaceSave(): void {
   }
   const pending = draftSaveState
   draftSaveState = null
-  if (pending) {
-    savePersonalWorkspace(pending)
-    lastDraftSaveAt = Date.now()
-  }
+  if (pending) savePersonalWorkspace(pending)
 }
 
 function scheduleDraftWorkspaceSave(state: AppState): void {
-  const now = Date.now()
-  // Leading + trailing throttle: the first edit after idle persists immediately (preserving drafts on abrupt
-  // exit), while rapid typing batches into one write per window instead of blocking every keystroke.
-  if (draftSaveTimer === null && now - lastDraftSaveAt >= DRAFT_PERSIST_THROTTLE_MS) {
-    savePersonalWorkspace(state)
-    lastDraftSaveAt = now
-    return
-  }
+  // Trailing only: the whole workspace is written at most once per window while drafts change, never in the edit
+  // itself. The composer already gives its draft to the store once typing rests; closing or hiding the window writes
+  // what is still waiting (`flushPersonalWorkspaceSave`).
   draftSaveState = state
-  if (draftSaveTimer !== null) return
-  const wait = Math.max(0, DRAFT_PERSIST_THROTTLE_MS - (now - lastDraftSaveAt))
-  draftSaveTimer = setTimeout(flushPersonalWorkspaceSave, wait)
+  if (draftSaveTimer === null) draftSaveTimer = setTimeout(flushPersonalWorkspaceSave, DRAFT_PERSIST_THROTTLE_MS)
 }
 
 function savePersonalWorkspace(state: AppState): void {
@@ -1600,7 +1678,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     })
     return show
   },
-  setActiveThreadId: (activeThreadId) => set({ activeThreadId }),
+  setActiveThreadId: (activeThreadId) => {
+    messageCacheOpenThreadId = activeThreadId
+    set({ activeThreadId })
+  },
   switchToThread: (id, options) =>
     set((s) => {
       const workspace = options?.keepWorkspace ? {} : { sidebarMode: 'projects' as const }
@@ -1622,8 +1703,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       const warm = warmTranscript?.threadId === view.threadId ? warmTranscript.messages : null
       if (warm) warmTranscript = null
       const reconciled = reconcileMessageSnapshot(warm ? s.messages.filter((message) => !warm.has(message)) : s.messages, view.messages)
-      rememberMessages(view.threadId, reconciled)
       const messagesUnchanged = sameMessageSnapshot(s.messages, reconciled)
+      // The cache keeps the array the store shows, so an unchanged view never holds a second copy of the transcript.
+      const messages = messagesUnchanged ? s.messages : reconciled
+      rememberMessages(view.threadId, messages)
       const agents = view.agents && !samePlainData(view.agents, s.agents) ? view.agents : s.agents
       const tasks = view.tasks && !samePlainData(view.tasks, s.tasks) ? view.tasks : s.tasks
       // A view with older messages left out says so; one without them has the whole transcript.
@@ -1645,7 +1728,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       return {
         ...opened,
         ...(settled ? { openingCueThreadId: null, transcriptFailed: null } : {}),
-        messages: messagesUnchanged ? s.messages : reconciled,
+        messages,
         agents,
         tasks,
         earlierByThread,
@@ -1685,6 +1768,16 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setThreadActivity: (activity) => set((s) => {
     const threadActivity = sharedEntries(s.threadActivity, withoutIdleThreads(activity))
     return threadActivity === s.threadActivity ? s : { threadActivity }
+  }),
+  setThreadActivityEntry: (threadId, state) => set((s) => {
+    const held = s.threadActivity[threadId]
+    if (state === 'idle') {
+      if (held === undefined) return s
+      const threadActivity = { ...s.threadActivity }
+      delete threadActivity[threadId]
+      return { threadActivity }
+    }
+    return held === state ? s : { threadActivity: { ...s.threadActivity, [threadId]: state } }
   }),
   setMainView: (mainView) => set({ mainView, sidebarMode: 'projects' }),
   addProjectTerminalTab: (ownerThreadId, options) => {
@@ -1823,6 +1916,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     profileActivated = true
     messageCache.clear()
     messageCacheOrder.splice(0)
+    messageCacheOpenThreadId = null
     openingEarly = null
     if (keepsWarmView) {
       return {
@@ -2101,8 +2195,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   })
 }))
 
-// Persist active workspace changes, debouncing only keystroke edits to `composerDrafts` so typing
-// never blocks the main thread with a synchronous JSON.stringify + localStorage.setItem per key.
+// Persist active workspace changes, writing draft edits (`composerDrafts`) on a trailing timer so an edit never
+// blocks the main thread with a synchronous JSON.stringify + localStorage.setItem.
 // Clearing a draft (e.g. on send), profile switches, other workspace edits, and window close/hide flush immediately.
 useAppStore.subscribe((state, previous) => {
   if (!profileActivated) return
@@ -2125,18 +2219,16 @@ useAppStore.subscribe((state, previous) => {
   const cleared = Object.keys(previous.composerDrafts).some(
     (key) => !(key in state.composerDrafts) || (previous.composerDrafts[key] && !state.composerDrafts[key])
   )
-  if (cleared) {
-    savePersonalWorkspace(state)
-    lastDraftSaveAt = 0
-  } else scheduleDraftWorkspaceSave(state)
+  if (cleared) savePersonalWorkspace(state)
+  else scheduleDraftWorkspaceSave(state)
 })
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener('beforeunload', flushPersonalWorkspaceSave)
-  window.addEventListener('pagehide', flushPersonalWorkspaceSave)
+  window.addEventListener('beforeunload', saveWorkspaceBeforeLeaving)
+  window.addEventListener('pagehide', saveWorkspaceBeforeLeaving)
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) flushPersonalWorkspaceSave()
+      if (document.hidden) saveWorkspaceBeforeLeaving()
     })
   }
 }

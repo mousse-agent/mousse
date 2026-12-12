@@ -1,6 +1,6 @@
 import { AppError } from '../../shared/errors'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs'
 import { lstat, open, readFile, readdir } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -54,14 +54,187 @@ function contains(root: string, path: string): boolean {
   const rel = relative(resolve(root), resolve(path))
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`))
 }
-/** No lifecycle authority or movable directory may be accessed through a link. */
+let activePassScope: LifecyclePassScope | undefined
+
+/**
+ * How many times this process wrote or removed a lifecycle record or manifest, through any store. Grows only; a check
+ * that read the records at one count knows this process changed none of them while the count is the same.
+ */
+let lifecycleWrites = 0
+export function lifecycleWriteCount(): number { return lifecycleWrites }
+
+/**
+ * What one ownership pass shares while it runs (`withLifecyclePassScope`): the paths {@link assertLifecyclePath} already
+ * found free of links, so the records of a thousand threads do not `lstat` the same parent folders thousands of times.
+ * A scope belongs to one pass and is never reused, so nothing it remembers is older than the pass.
+ */
+export class LifecyclePassScope {
+  /** `${root}\0${path}`: `path` was there and neither it nor any folder up to `root` was a link. */
+  readonly verified = new Set<string>()
+  /** How many `lstat` calls the link checks of this pass made, for tests. */
+  linkChecks = 0
+  /** `reads`: what the pass read is logged there, for a pass whose answer is used later (`LifecycleReadLog`). */
+  constructor(readonly reads?: LifecycleReadLog) {}
+}
+
+/**
+ * How recent a file's last change may be, when it is noted, before its signature no longer proves that a later write
+ * changes it: file times come from a clock that moves in ticks, so a write in the same tick as the last one can leave
+ * identity, size and times as they were. Well above the tick of any file system with sub-millisecond times (file
+ * systems with coarser times have no trusted signature at all, `cacheSignature`).
+ */
+export const LIFECYCLE_READ_RACY_MS = 100
+const RACY_NS = BigInt(LIFECYCLE_READ_RACY_MS) * 1_000_000n
+
+/** What a file or folder at `path` looks like now, by its own `lstat`: kind and `cacheSignature`, or why there is none. */
+function lifecycleFileState(path: string): { signature: string; changedNs?: bigint; untrusted?: true } {
+  let stats: BigIntStats
+  try { stats = lstatSync(path, { bigint: true }) }
+  catch (error) { return { signature: `missing:${(error as NodeJS.ErrnoException).code ?? 'unknown'}` } }
+  const signature = cacheSignature(stats)
+  if (!signature) return { signature: 'untrusted', untrusted: true }
+  const kind = stats.isSymbolicLink() ? 'link' : stats.isDirectory() ? 'folder' : stats.isFile() ? 'file' : 'other'
+  return { signature: `${kind}:${signature}`, changedNs: stats.ctimeNs > stats.mtimeNs ? stats.ctimeNs : stats.mtimeNs }
+}
+
+/** A component's identity, enough to tell when it was replaced (by a link, say); undefined without file identities. */
+function lifecycleIdentity(stats: Pick<BigIntStats, 'dev' | 'ino' | 'isSymbolicLink'>): string | undefined {
+  return stats.ino ? `${stats.dev}:${stats.ino}:${stats.isSymbolicLink() ? 'link' : 'entry'}` : undefined
+}
+
+/**
+ * What an ownership pass read, so that a later moment can tell, without reading it all again, whether the pass would
+ * read the same now (`check`). Each file or folder is noted before its content is read, so a write during or after the
+ * read changes what is checked: a file or folder by its kind and signature (`cacheSignature`: identity, size, times) or
+ * by why it could not be read (absent, say); a folder a link check passed by its identity, so a folder swapped for a
+ * link is seen; whether a path exists; and values only this process knows, such as how many times it wrote a thread's
+ * database. A folder's signature changes when an entry is added, removed or renamed in it, which is how every write
+ * through a rename (all lifecycle and thread records) and every new journal entry is seen.
+ *
+ * Two things make the log unable to say "fresh": a file system without trustworthy signatures (`untrusted`:
+ * `check` says so, and the caller reads everything again instead), and a file noted within `LIFECYCLE_READ_RACY_MS`
+ * of its last change (`racy`: a write right after could keep its signature, so `check` reports it changed).
+ */
+export class LifecycleReadLog {
+  private readonly entries = new Map<string, { expected: string; read: () => string }>()
+  private readonly writes = lifecycleWrites
+  /** The first path noted on a file system whose signatures can't be trusted. */
+  untrusted: string | undefined
+  /** The first path noted so soon after it changed that its signature can't prove a later write changed it. */
+  racy: string | undefined
+
+  /** How many things were noted. */
+  get size(): number { return this.entries.size }
+
+  /** The file or folder at `path`, by its signature or why it has none. */
+  noteFile(path: string): void {
+    const key = `file\0${path}`
+    if (this.entries.has(key)) return
+    // Taken before the stat: a change after it gets a time at least one tick later than this. The wall clock, which file
+    // times come from: the monotonic clock stops while the computer sleeps, and would read every change since as recent.
+    const notedNs = BigInt(Date.now()) * 1_000_000n
+    const state = lifecycleFileState(path)
+    if (state.untrusted) this.untrusted ??= path
+    if (state.changedNs !== undefined && state.changedNs >= notedNs - RACY_NS) this.racy ??= path
+    this.entries.set(key, { expected: state.signature, read: () => lifecycleFileState(path).signature })
+  }
+
+  /** Whether something is at `path` (following links, as `existsSync`). */
+  noteExists(path: string): void {
+    const key = `exists\0${path}`
+    if (this.entries.has(key)) return
+    const read = () => existsSync(path) ? 'yes' : 'no'
+    this.entries.set(key, { expected: read(), read })
+  }
+
+  /** A component a link check passed (`assertLifecyclePath`), by its identity from that check's own `stats`. */
+  noteIdentity(path: string, stats: BigIntStats): void {
+    const key = `identity\0${path}`
+    if (this.entries.has(key)) return
+    const expected = lifecycleIdentity(stats)
+    if (!expected) { this.untrusted ??= path; return }
+    this.entries.set(key, { expected, read: () => {
+      try { return lifecycleIdentity(lstatSync(path, { bigint: true })) ?? 'untrusted' }
+      catch (error) { return `missing:${(error as NodeJS.ErrnoException).code ?? 'unknown'}` }
+    } })
+  }
+
+  /** A value only this process knows, read by `read` now and again at the check; `key` names it. */
+  noteValue(key: string, read: () => string): void {
+    const entry = `value\0${key}`
+    if (this.entries.has(entry)) return
+    this.entries.set(entry, { expected: read(), read })
+  }
+
+  /**
+   * Whether the pass would read the same now: 'fresh' when every thing noted reads as it did and this process wrote no
+   * lifecycle record since the log began; what changed otherwise (or was noted too soon after it changed to tell); and
+   * 'unverifiable' on a file system whose signatures can't be trusted. Makes one `lstat` per file or folder noted, and
+   * reads nothing else.
+   */
+  check(): 'fresh' | 'unverifiable' | { changed: string } {
+    if (this.untrusted !== undefined) return 'unverifiable'
+    if (lifecycleWrites !== this.writes) return { changed: 'the lifecycle records this process wrote' }
+    if (this.racy !== undefined) return { changed: this.racy }
+    for (const [key, entry] of this.entries) if (entry.read() !== entry.expected) return { changed: key.slice(key.indexOf('\0') + 1) }
+    return 'fresh'
+  }
+}
+
+/** Notes the file or folder at `path` in the read log of the pass running now, if it keeps one, before it is read. */
+export function noteLifecycleRead(path: string): void {
+  activePassScope?.reads?.noteFile(path)
+}
+
+/** Notes whether something is at `path` in the read log of the pass running now, if it keeps one. */
+export function noteLifecycleExists(path: string): void {
+  activePassScope?.reads?.noteExists(path)
+}
+
+/** Notes a value only this process knows in the read log of the pass running now, if it keeps one. */
+export function noteLifecycleValue(key: string, read: () => string): void {
+  activePassScope?.reads?.noteValue(key, read)
+}
+
+/** Runs `work`, which must not await, inside `scope`; the scope before it is put back after. */
+export function withLifecyclePassScope<T>(scope: LifecyclePassScope, work: () => T): T {
+  const previous = activePassScope
+  activePassScope = scope
+  try { return work() } finally { activePassScope = previous }
+}
+
+/** The pass running now (`withLifecyclePassScope`), if any. */
+export function currentLifecyclePassScope(): LifecyclePassScope | undefined {
+  return activePassScope
+}
+
+/**
+ * No lifecycle authority or movable directory may be accessed through a link. Inside a pass
+ * (`withLifecyclePassScope`), a folder already checked up to the same root is not checked again.
+ */
 export function assertLifecyclePath(root: string, path: string): void {
   if (!isAbsolute(path) || path.includes('\0') || !contains(root, path)) throw new ResourceLifecycleError('ambiguous', 'Lifecycle path escapes its owned root')
+  const scope = activePassScope
   const resolvedRoot = resolve(root)
   let current = resolve(path)
+  // The components that were there, from `path` up. Only those with nothing missing above them, up to the root or to a
+  // component already checked, are remembered: a missing one may still appear, as a link.
+  const found: string[] = []
   while (true) {
-    try { if (lstatSync(current).isSymbolicLink()) throw new ResourceLifecycleError('ambiguous', 'Lifecycle path is a link') }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    if (scope?.verified.has(`${resolvedRoot}\0${current}`)) break
+    let exists = false
+    try {
+      if (scope) scope.linkChecks++
+      // A pass that keeps a read log notes each component by the identity this very check saw.
+      const stats = scope?.reads ? lstatSync(current, { bigint: true }) : lstatSync(current)
+      if (stats.isSymbolicLink()) throw new ResourceLifecycleError('ambiguous', 'Lifecycle path is a link')
+      if (scope?.reads) scope.reads.noteIdentity(current, stats as BigIntStats)
+      exists = true
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    if (scope) {
+      if (exists) found.push(current)
+      else found.length = 0
+    }
     // Each component is checked with lstat; canonicalizing both paths here
     // repeats whole filesystem walks and cannot add authority after links are rejected.
     if (relative(resolvedRoot, current) === '') break
@@ -69,6 +242,7 @@ export function assertLifecyclePath(root: string, path: string): void {
     if (parent === current) throw new ResourceLifecycleError('ambiguous', 'Lifecycle root is not an ancestor')
     current = parent
   }
+  if (scope) for (const checked of found) scope.verified.add(`${resolvedRoot}\0${checked}`)
 }
 
 /** {@link assertLifecyclePath} without blocking: the same checks, each component read with an async `lstat`. */
@@ -154,6 +328,7 @@ export class ResourceLifecycleStore {
 
   /** {@link assertCompatible}, skipped while the manifest is the file last found compatible. */
   private assertCompatibleCached(): void {
+    noteLifecycleRead(join(this.root, 'manifest.json'))
     const signature = regularFileSignature(join(this.root, 'manifest.json'))
     if (signature && signature === this.compatibleManifest) return
     this.assertCompatible()
@@ -165,6 +340,7 @@ export class ResourceLifecycleStore {
    * missing. Opened, parsed and validated again only when the file changed since it was last accepted.
    */
   private readChecked(path: string, validate: (value: unknown) => void): string | undefined {
+    noteLifecycleRead(path)
     const signature = regularFileSignature(path)
     const checked = this.checkedFiles.get(path)
     if (signature && checked?.signature === signature) return checked.text
@@ -192,7 +368,10 @@ export class ResourceLifecycleStore {
 
   private initialize(): void {
     this.assertCompatible()
-    if (!existsSync(join(this.root, 'manifest.json'))) atomicWriteJsonSync(join(this.root, 'manifest.json'), { schemaVersion: 1, minimumWriterVersion: 1, profileId: this.profileId })
+    if (!existsSync(join(this.root, 'manifest.json'))) {
+      atomicWriteJsonSync(join(this.root, 'manifest.json'), { schemaVersion: 1, minimumWriterVersion: 1, profileId: this.profileId })
+      lifecycleWrites++
+    }
   }
 
   /** Irreversible features first fence out Phase 1 writers; valid v1 task history stays readable. */
@@ -200,6 +379,7 @@ export class ResourceLifecycleStore {
     this.withGate('_registry', () => {
       this.initialize()
       atomicWriteJsonSync(join(this.root, 'manifest.json'), { schemaVersion: 1, minimumWriterVersion: 2, profileId: this.profileId })
+      lifecycleWrites++
     })
   }
 
@@ -253,8 +433,12 @@ export class ResourceLifecycleStore {
   list(): TaskLifecycleRecord[] {
     this.assertCompatibleCached()
     const reading = this.listReadingScope.getStore()
-    if (reading?.open && reading.texts) return [...reading.texts.values()].map((text) => JSON.parse(text) as TaskLifecycleRecord)
+    // A pass that keeps a read log lists the folder itself: a reading taken before the pass could hide a record another
+    // process added before the folder was noted.
+    if (reading?.open && reading.texts && !activePassScope?.reads) return [...reading.texts.values()].map((text) => JSON.parse(text) as TaskLifecycleRecord)
     const path = join(this.root, 'tasks')
+    // Noted first in a pass that keeps a read log (`LifecycleReadLog`): a record added, replaced or removed changes the folder.
+    noteLifecycleRead(path)
     assertLifecyclePath(this.root, path)
     if (!existsSync(path)) return []
     const records = readdirSync(path).filter((name) => name.endsWith('.json')).map((name) => this.get(name.slice(0, -5))!)
@@ -281,8 +465,12 @@ export class ResourceLifecycleStore {
     }
   }
 
-  /** A record this store wrote (`record`) or removed: every open reading of the list sees it at once. */
+  /**
+   * A record this store wrote (`record`) or removed: every open reading of the list sees it at once, and the write is
+   * counted (`lifecycleWriteCount`).
+   */
   private keepReadings(taskId: string, record?: TaskLifecycleRecord): void {
+    lifecycleWrites++
     if (!this.listReadings.size) return
     const text = record && JSON.stringify(record)
     for (const reading of this.listReadings) {

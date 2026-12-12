@@ -6,6 +6,7 @@
  */
 import { NEWER_APP_HINT_FIELDS, NEWER_APP_PROCESS_FIELDS, type AppHints, type AppProcessKind, type AppProcessMemory, type AppProcessRole } from '../../shared/diagnostics/memory'
 import { NEWER_WINDOW_CACHE_FIELDS, type WindowCacheSize, type WindowCounters } from '../../shared/diagnostics/profiler'
+import { getGpuHealthSnapshot, type GpuFeatureStatus, type GpuHealthSnapshot } from './gpuHealth'
 
 /** The fields of Electron's ProcessMetric this reads. Sizes in KB, as Electron gives them. */
 export interface MetricLike {
@@ -200,7 +201,9 @@ export function appHints(input: {
   now: number
   freshMs: number
   footprintMs?: number
-}): AppHints {
+  /** Chromium's GPU feature status (readGpuFeatureStatus); with it the hints say whether the GPU still draws. */
+  gpuFeatureStatus?: GpuFeatureStatus | null
+}): AppHints & { gpu?: GpuHealthSnapshot } {
   let surface = 0
   for (const w of input.windows) if (w.visible) surface += w.w * w.h * w.scale * w.scale * 4
   let webglContexts = 0
@@ -221,6 +224,24 @@ export function appHints(input: {
     webglContexts,
     canvases,
     ...(imagesKb !== undefined ? { imagesMb: kb(imagesKb) } : {}),
-    ...(input.footprintMs !== undefined ? { footprintMs: Math.round(input.footprintMs) } : {})
+    ...(input.footprintMs !== undefined ? { footprintMs: Math.round(input.footprintMs) } : {}),
+    ...(input.gpuFeatureStatus !== undefined ? { gpu: getGpuHealthSnapshot(input.gpuFeatureStatus) } : {})
   }
+}
+
+/**
+ * `app.getGPUFeatureStatus()` where Electron has it: null when it does not, or refuses (before the app is ready), or
+ * answers with something other than a table of words.
+ */
+export function readGpuFeatureStatus(app: { getGPUFeatureStatus?: () => unknown }): GpuFeatureStatus | null {
+  let raw: unknown
+  try {
+    raw = typeof app.getGPUFeatureStatus === 'function' ? app.getGPUFeatureStatus() : null
+  } catch {
+    return null
+  }
+  if (!raw || typeof raw !== 'object') return null
+  const table: Record<string, string> = {}
+  for (const [key, value] of Object.entries(raw)) if (typeof value === 'string') table[key] = value
+  return table
 }

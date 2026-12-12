@@ -452,12 +452,26 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // the composer: `replyFocusKey` counts the presses.
   const composerReply = useComposerReply(activeThreadId)
   const [replyFocusKey, setReplyFocusKey] = useState(0)
+  // The composer keeps the draft as it is typed and gives it to the store once typing rests (`draftKey`). Anything here
+  // that reads or replaces the stored draft takes what was typed so far first.
+  const composerDraftFlushRef = useRef<(() => void) | null>(null)
+  const flushComposerDraft = useCallback(() => composerDraftFlushRef.current?.(), [])
+  const storedDraft = useCallback((threadId: string | null) => {
+    flushComposerDraft()
+    return pane.getState().composerDrafts[threadId ?? '__blank__'] ?? ''
+  }, [flushComposerDraft, pane])
   const setInput = useCallback((value: string | ((current: string) => string)) => {
+    flushComposerDraft()
     const state = pane.getState()
     const threadId = state.activeThreadId
     const current = state.composerDrafts[threadId ?? '__blank__'] ?? ''
     setComposerDraft(threadId, typeof value === 'function' ? value(current) : value)
-  }, [setComposerDraft, pane])
+  }, [setComposerDraft, pane, flushComposerDraft])
+  // A draft the composer gives back goes to the thread it was typed in, even when another one is shown by then.
+  const takeComposerDraft = useCallback((value: string, draftKey?: string) => {
+    if (draftKey === undefined) setInput(value)
+    else setComposerDraft(draftKey === '__blank__' ? null : draftKey, value)
+  }, [setInput, setComposerDraft])
   const [catalog, setCatalog] = useState<LlmProviderOption[]>([])
   // The picker lists the instances the thread's project allows, from the daemon's snapshots.
   // A chat that runs on another computer (a new one for it, or one of its threads) offers that
@@ -1265,6 +1279,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }, [attachedFiles, voiceMessages])
 
   const clearComposer = useCallback((releaseUrls = true) => {
+    flushComposerDraft()
     clearComposerDraft(activeThreadId)
     const currentThreadId = pane.getState().activeThreadId
     clearComposerDraft(currentThreadId)
@@ -1291,7 +1306,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     setVoiceMessagesState([])
     clearBrowserElements(activeThreadId)
     clearComposerReferences(activeThreadId)
-  }, [releaseComposerUrls, activeThreadId, clearBrowserElements, clearComposerDraft, clearComposerReferences, setComposerWorkspaceDraft, pane])
+  }, [releaseComposerUrls, activeThreadId, clearBrowserElements, clearComposerDraft, clearComposerReferences, setComposerWorkspaceDraft, pane, flushComposerDraft])
 
   const sendMessage = useCallback(
     async (
@@ -1860,7 +1875,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       return handleSendRef.current?.(skillMode, options)
     }
     const spokenText = options?.text
-    const draft = spokenText ?? input
+    const draft = spokenText ?? storedDraft(activeThreadId)
     // The thread's reply opens a typed message (`lib/composerReply.ts`); spoken words go without it. Set once the
     // message is known to be an ordinary one: a composer command leaves the reply for the next message.
     const replying = spokenText === undefined ? composerReplyFor(activeThreadId) : undefined
@@ -1923,7 +1938,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // files, a command, the model it runs on): the clear keeps it as the start of the next message. Spoken words were
     // never the draft, so whatever the draft holds (text an applet added during voice chat) stays as it is.
     const typedSince = () => {
-      const now = pane.getState().composerDrafts[activeThreadId ?? '__blank__'] ?? ''
+      const now = storedDraft(activeThreadId)
       return spokenText !== undefined ? now : startingBlank ? '' : typedAfterSend(draft, now)
     }
     let keptTyped = ''
@@ -1971,8 +1986,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
       // Locking the composer redraws the whole chat, so it waits for the row's frame; the hold above stops a second send.
       await afterNextPaint()
+      // Read before the lock: a locked composer shows no draft.
+      const typedNow = storedDraft(activeThreadId)
       lockWorkspace()
-      typedMeanwhile = typedAfterSend(draft, pane.getState().composerDrafts[activeThreadId ?? '__blank__'] ?? '')
+      typedMeanwhile = typedAfterSend(draft, typedNow)
     } else if (startingBlank) lockWorkspace()
     const resolutionProfile = profileId
     const resolutionThread = activeThreadId
@@ -2344,6 +2361,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // first turn, so it must not keep typing, queueing, or Stop disabled.
     releaseWorkspacePending()
     const restoreUnsent = () => {
+      flushComposerDraft()
       const state = pane.getState()
       if (state.profileId !== profileId) return
       const key = composerMediaKey(targetThreadId)
@@ -2938,7 +2956,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               connecting={threadLoading || undefined}
               disabled={workspacePending || !workspaceReady || isWatchOnlyThread(activeThread)}
               input={composerHeld ? '' : input}
-              onInputChange={setInput}
+              onInputChange={takeComposerDraft}
+              draftKey={activeThreadId ?? '__blank__'}
+              draftFlushRef={composerDraftFlushRef}
               attachedFiles={composerHeld ? NO_ATTACHED_FILES : attachedFiles}
               onAttachedFilesChange={setAttachedFiles}
               attachmentStatus={preparation.statuses}

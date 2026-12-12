@@ -276,7 +276,7 @@ export const THEME_TOKENS: ReadonlyArray<{ name: string; use: string }> = [
   { name: '--specular-mid', use: 'that ring halfway down the sides' },
   { name: '--specular-end', use: 'that ring at the bottom edge' },
   { name: '--selected-row-fill-edge', use: 'the selected sidebar row\'s fill (a thread, a bot or a chat): a horizontal band, this at its ends' },
-  { name: '--selected-row-fill-mid', use: 'that band at its middle, which drifts slowly left and right' },
+  { name: '--selected-row-fill-mid', use: 'that band at its middle' },
   { name: '--selected-row-ring-edge', use: 'the selected sidebar row\'s 1px edge at its ends (its lower half fades into the sidebar)' },
   { name: '--selected-row-ring-mid', use: 'that edge at the band\'s middle' },
   { name: '--accent', use: 'accent (prefer the theme\'s accent field, which also sets its shades)' }

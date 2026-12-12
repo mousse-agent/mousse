@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { qualifyRoutedEvent, qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
@@ -112,8 +113,15 @@ interface Computer {
   hidden?: boolean
   /** The newest snapshot, as the computer wrote it, for the offline cache. */
   snapshot?: unknown
-  /** What was last written to disk, so an unchanged copy is not written again. */
-  cachedJson?: string
+  /**
+   * The live snapshot its rows, places and statuses were last made from, and this computer's id then, while nothing
+   * else has changed them since (a thread's own update, a move, a status cleared, a project match). The same snapshot
+   * again then changes nothing and is not made into rows again: an older computer read now and then sends the same
+   * lists most times.
+   */
+  settled?: { snapshot: unknown; self: NodeId | undefined }
+  /** A digest of what was last written to disk, so an unchanged copy is not written again (and not held: up to 2 MiB). */
+  cachedDigest?: string
   /** The computer blocked this one or turned sharing off: the stream was refused or ended with `forbidden`. */
   refused: boolean
   /** Threads placed on first sight and not moved by a person since: they are placed again once their project's match is known. */
@@ -528,7 +536,8 @@ export class MergedLists implements RemoteListsPort {
     for (const c of this.computersByNode.values()) {
       this.detach(c, false)
       c.snapshot = undefined
-      c.cachedJson = undefined
+      c.settled = undefined
+      c.cachedDigest = undefined
       if (c.threads.size || c.projects.size) any = true
       this.botLaunchers(c, c.threads.keys(), launchers)
       c.threads = new Map()
@@ -613,6 +622,7 @@ export class MergedLists implements RemoteListsPort {
     if (!c.activity.size) return
     const launchers = this.botLaunchers(c, c.activity.keys())
     c.activity = new Map()
+    c.settled = undefined
     this.pushLists(false, false, true)
     this.noteBotRows(launchers)
   }
@@ -820,7 +830,8 @@ export class MergedLists implements RemoteListsPort {
     if (c.cacheTimer) clearTimeout(c.cacheTimer)
     c.cacheTimer = undefined
     c.snapshot = undefined
-    c.cachedJson = undefined
+    c.settled = undefined
+    c.cachedDigest = undefined
     this.safely(() => this.options.store.dropCache(c.node))
     this.markOffline(c, 'refused')
     this.backOff(c)
@@ -932,11 +943,18 @@ export class MergedLists implements RemoteListsPort {
     if (live && !this.options.enabled()) return
     const snapshot = listsSnapshot(raw)
     if (!snapshot) return
+    const self = this.options.self()
+    // The same lists again, on a link that stayed live: nothing to make, place or tell (`Computer.settled`).
+    const settled = c.settled
+    if (live && c.live && !c.refused && settled && settled.self === self && isRecord(raw) && isRecord(settled.snapshot) && sameRow(settled.snapshot, raw)) {
+      if (this.now() >= c.matchAgainAt) this.matchProjects(c)
+      return
+    }
     if (live) c.refused = false
-    const context = { node: c.node, offline: !live, notShared: !live && c.refused, self: this.options.self() }
+    const context = { node: c.node, offline: !live, notShared: !live && c.refused, self }
     const qualified = qualifyRoutedResult('lists.snapshot', snapshot, {
       node: c.node,
-      self: this.options.self()
+      self
     }) as ListsSnapshot
     this.loadPositions(c)
 
@@ -1099,6 +1117,7 @@ export class MergedLists implements RemoteListsPort {
     c.activity = activity
     if (live) c.live = true
     if (live) c.snapshot = raw
+    c.settled = live ? { snapshot: raw, self } : undefined
     if (live) this.scheduleCache(c)
     if (projectsChanged) this.regroupSeeded(groupKeys)
     this.pushLists(
@@ -1165,10 +1184,11 @@ export class MergedLists implements RemoteListsPort {
       ...fitSnapshot({ ...snapshot, projects, status: {} }, REMOTE_LISTS_CACHE_MAX_BYTES),
       matches: { sameAs: [...c.sameAs], similar: [...c.similar] }
     })
-    if (json === c.cachedJson) return
+    const digest = createHash('sha256').update(json).digest('base64')
+    if (digest === c.cachedDigest) return
     this.safely(() => {
       this.options.store.saveSnapshot(c.node, json)
-      c.cachedJson = json
+      c.cachedDigest = digest
     })
   }
 
@@ -1302,6 +1322,7 @@ export class MergedLists implements RemoteListsPort {
     const row = this.withBot(threadRow(qualified, known.order, { node, offline: known.offline === true, self: this.options.self() }))
     if (sameRow(known, row)) return
     c.threads.set(known.id, row)
+    c.settled = undefined
     this.pushLists(true, false, false)
     // A bot that started it lists its new title (or its archiving) now, not at its next refresh.
     this.noteBotRows(this.botLaunchers(c, [known.id]))
@@ -1359,6 +1380,7 @@ export class MergedLists implements RemoteListsPort {
     push = true,
     byPerson = true
   ): void {
+    c.settled = undefined
     for (const [id, order] of entries) {
       c.positions.set(id, order)
       // A row a person moved is never placed again.
@@ -1644,6 +1666,7 @@ export class MergedLists implements RemoteListsPort {
       projects.set(id, { ...rest, ...(sameAs ? { sameAs } : {}), ...(similarTo ? { similarTo } : {}) })
       changed = true
     }
+    if (changed) c.settled = undefined
     return changed
   }
 

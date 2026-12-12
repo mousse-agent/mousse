@@ -95,8 +95,9 @@ async function start() {
   return useAppStore
 }
 
-/** Quits the app: the window goes, and only what was saved stays. */
+/** Quits the app: the window goes (its page is hidden for good), and only what was saved stays. */
 function quit(): void {
+  act(() => { window.dispatchEvent(new Event('pagehide')) })
   act(() => root.unmount())
   host.remove()
 }
@@ -155,8 +156,8 @@ describe('the composer draft when the app quits during a reply', () => {
   it('keeps a typed prompt that was not sent across a quit', async () => {
     await start()
     await type('Half a thought')
-    expect(savedDraft()).toBe('Half a thought')
     quit()
+    expect(savedDraft()).toBe('Half a thought')
 
     const store = await start()
     expect(store.getState().composerDrafts[THREAD]).toBe('Half a thought')

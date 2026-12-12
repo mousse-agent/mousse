@@ -86,8 +86,15 @@ const publish = (state: TurnState): void => {
 }
 const turnsSent = (threadId: string): TurnState[] =>
   sent.filter((entry) => entry.channel === 'orchestrator:turn-state' && (entry.data as TurnState).threadId === threadId).map((entry) => entry.data as TurnState)
-const lastTurnsMap = (): Record<string, TurnState> =>
-  (sent.filter((entry) => entry.channel === 'turns:state').at(-1)?.data ?? {}) as Record<string, TurnState>
+/** Every thread's turn as the window holds it: the last whole map with each later one-thread turn applied. */
+const lastTurnsMap = (): Record<string, TurnState> => {
+  let held: Record<string, TurnState> = {}
+  for (const { channel, data } of sent) {
+    if (channel === 'turns:state') held = { ...(data as Record<string, TurnState>) }
+    if (channel === 'orchestrator:turn-state') held = { ...held, [(data as TurnState).threadId]: data as TurnState }
+  }
+  return held
+}
 const count = (channel: string): number => sent.filter((entry) => entry.channel === channel).length
 
 async function restartService(whileDown?: () => void): Promise<void> {

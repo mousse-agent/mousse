@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { SECFORM_COMMAND } from '../../shared/secform'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
 import { File as FileIcon, IconPhoto, MessageSquare, Mic, RefreshCw, Reply, X } from '../lib/icons'
@@ -54,7 +54,7 @@ import { useVoiceChat, type VoiceChat, type VoiceChatSource } from '../voice/use
 import type { VoiceSessionState } from '../voice/VoiceSession'
 import { useCommand } from '../commands/commandRegistry'
 import { formatBinding } from '../../shared/commands'
-import { useAppStore } from '../stores/appStore'
+import { registerComposerDraftFlush, useAppStore } from '../stores/appStore'
 import { openSettingsSection } from '../lib/settingsNavigation'
 import { COMPOSER_SEND_EVENT } from '../lib/composerEvents'
 import { takesConnectingHandover, useServiceConnecting } from '../lib/serviceConnection'
@@ -169,9 +169,67 @@ const NO_THREADS: never[] = []
 const NO_PROJECTS: never[] = []
 const NO_TAG_ROWS: ThreadTagRow[] = []
 
+const HAS_TEXT = /\S/
+
+/** How long typing rests before a draft the composer holds itself (`draftKey`) goes to its parent. */
+export const COMPOSER_DRAFT_FLUSH_MS = 250
+
+/**
+ * The text a composer that holds its own draft shows (`draftKey`): `value` as typed, `prop` the parent's draft it last
+ * matched. One object per draft key, changed in place, so the flush on a thread switch still has the old thread's text.
+ */
+export interface ComposerDraft {
+  value: string
+  key: string | undefined
+  prop: string
+}
+
+/**
+ * Takes the parent's draft (`prop`) into the composer's own. Another key starts from the parent's draft. Text typed
+ * since the last flush stays when the parent's draft only grew at its end (a line an applet or panel appended): the
+ * addition goes after it. Any other change from the parent (a clear on send, a message given back) replaces it.
+ */
+export function adoptComposerDraft(draft: ComposerDraft, prop: string, key: string | undefined): ComposerDraft {
+  if (draft.key !== key) return { value: prop, key, prop }
+  if (prop === draft.prop) return draft
+  if (draft.value !== draft.prop && prop.length > draft.prop.length && prop.startsWith(draft.prop)) {
+    draft.value += prop.slice(draft.prop.length)
+  } else draft.value = prop
+  draft.prop = prop
+  return draft
+}
+
+const DRAFT_MIN_HEIGHT = 64
+const DRAFT_MAX_HEIGHT = 200
+
+/** The text box as its height was last measured. */
+export interface DraftSize {
+  value: string
+  width: number
+  height: number
+}
+
+/**
+ * Whether the box's height cannot differ from the last measure: same width and the same text, or a box already at its
+ * tallest whose text only grew at its end.
+ */
+export function draftHeightUnchanged(last: DraftSize, next: { value: string; width: number }): boolean {
+  if (last.width !== next.width) return false
+  if (last.value === next.value) return true
+  return last.height >= DRAFT_MAX_HEIGHT && next.value.length > last.value.length && next.value.startsWith(last.value)
+}
+
 export interface ChatComposerProps {
   input: string
-  onInputChange: (value: string) => void
+  /** A new draft; with `draftKey`, the key it was typed under (the thread may have changed since). */
+  onInputChange: (value: string, draftKey?: string) => void
+  /**
+   * With a key, the composer keeps the draft as it is typed and gives it to `onInputChange` once typing rests, on blur,
+   * before a send, when the key changes and when it unmounts: a keystroke redraws the composer only.
+   */
+  draftKey?: string
+  /** Set to a call that gives the parent the draft typed so far at once (with `draftKey`). */
+  draftFlushRef?: { current: (() => void) | null }
   attachedFiles: AttachedFile[]
   onAttachedFilesChange: (files: AttachedFile[]) => void
   voiceMessages: VoiceMessage[]
@@ -354,8 +412,10 @@ function readCaret(node: HTMLTextAreaElement): number {
 }
 
 export function ChatComposer({
-  input,
-  onInputChange,
+  input: inputProp,
+  onInputChange: onInputChangeProp,
+  draftKey,
+  draftFlushRef,
   attachedFiles,
   onAttachedFilesChange,
   voiceMessages,
@@ -406,6 +466,60 @@ export function ChatComposer({
   replyFocusKey
 }: ChatComposerProps) {
   countRender('ChatComposer')
+  // The draft as typed, held here while `draftKey` is set (`adoptComposerDraft`); the parent hears of it on a flush.
+  const ownsDraft = draftKey !== undefined
+  const draftRef = useRef<ComposerDraft>({ value: inputProp, key: draftKey, prop: inputProp })
+  if (ownsDraft) draftRef.current = adoptComposerDraft(draftRef.current, inputProp, draftKey)
+  const input = ownsDraft ? draftRef.current.value : inputProp
+  const [, redrawDraft] = useReducer((count: number) => count + 1, 0)
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const onInputChangeRef = useRef(onInputChangeProp)
+  onInputChangeRef.current = onInputChangeProp
+  const flushDraftOf = useCallback((draft: ComposerDraft) => {
+    if (draftTimerRef.current !== null) {
+      clearTimeout(draftTimerRef.current)
+      draftTimerRef.current = null
+    }
+    if (draft.value === draft.prop) return
+    draft.prop = draft.value
+    onInputChangeRef.current(draft.value, draft.key)
+  }, [])
+  const flushDraft = useCallback(() => flushDraftOf(draftRef.current), [flushDraftOf])
+  const onInputChange = useCallback((value: string) => {
+    if (!ownsDraft) {
+      onInputChangeRef.current(value)
+      return
+    }
+    const draft = draftRef.current
+    if (draft.value === value) return
+    draft.value = value
+    redrawDraft()
+    // The parent hears at once when the draft gains its first text or loses its last (a new chat on another computer
+    // is made then, the sidebar marks the draft); edits in between wait for typing to rest.
+    if (HAS_TEXT.test(value) !== HAS_TEXT.test(draft.prop)) {
+      flushDraftOf(draft)
+      return
+    }
+    if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current)
+    draftTimerRef.current = setTimeout(() => {
+      draftTimerRef.current = null
+      flushDraftOf(draft)
+    }, COMPOSER_DRAFT_FLUSH_MS)
+  }, [ownsDraft, flushDraftOf])
+  // A thread switch or unmount gives the draft typed so far to the key it was typed under.
+  useLayoutEffect(() => {
+    const draft = draftRef.current
+    return () => flushDraftOf(draft)
+  }, [draftKey, flushDraftOf])
+  // Closing the window saves the draft typed so far too.
+  useEffect(() => (ownsDraft ? registerComposerDraftFlush(flushDraft) : undefined), [ownsDraft, flushDraft])
+  useLayoutEffect(() => {
+    if (!draftFlushRef) return
+    draftFlushRef.current = flushDraft
+    return () => {
+      if (draftFlushRef.current === flushDraft) draftFlushRef.current = null
+    }
+  }, [draftFlushRef, flushDraft])
   const fileInputRef = useRef<HTMLInputElement>(null)
   const attachmentsRowRef = useRef<HTMLDivElement>(null)
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
@@ -455,14 +569,33 @@ export function ChatComposer({
     focusedWhenDisabledRef.current = true
   }
   const backdropRef = useRef<HTMLDivElement>(null)
-  const resizeDraft = useCallback(() => {
+  // The box's height follows its text. Measuring forces a layout, so it runs once per frame, before that frame paints,
+  // and not at all when the height cannot have changed (`draftHeightUnchanged`).
+  const draftSizeRef = useRef<DraftSize | null>(null)
+  const resizeFrameRef = useRef<number | null>(null)
+  const measureDraft = useCallback(() => {
+    resizeFrameRef.current = null
     const inputElement = composerInputRef.current
     if (!inputElement) return
+    const next = { value: inputElement.value, width: inputElement.clientWidth }
+    const last = draftSizeRef.current
+    if (last && draftHeightUnchanged(last, next)) {
+      draftSizeRef.current = { ...next, height: last.height }
+      if (backdropRef.current) backdropRef.current.scrollTop = inputElement.scrollTop
+      return
+    }
     inputElement.style.height = '0px'
-    const height = Math.max(64, Math.min(200, inputElement.scrollHeight))
+    const height = Math.max(DRAFT_MIN_HEIGHT, Math.min(DRAFT_MAX_HEIGHT, inputElement.scrollHeight))
     inputElement.style.removeProperty('height')
     inputElement.style.setProperty('--draft-input-height', `${height}px`)
+    draftSizeRef.current = { ...next, height }
     if (backdropRef.current) backdropRef.current.scrollTop = inputElement.scrollTop
+  }, [])
+  const resizeDraft = useCallback(() => {
+    if (resizeFrameRef.current === null) resizeFrameRef.current = requestAnimationFrame(measureDraft)
+  }, [measureDraft])
+  useEffect(() => () => {
+    if (resizeFrameRef.current !== null) cancelAnimationFrame(resizeFrameRef.current)
   }, [])
   useLayoutEffect(() => { resizeDraft() }, [input, resizeDraft])
   useEffect(() => {
@@ -1358,6 +1491,7 @@ export function ChatComposer({
       ? { type: 'skill', skillId: skillToken.skillId }
       : undefined
     recalledRef.current = null
+    flushDraft()
     if (options?.steer) onSend(skillMode, options)
     else onSend(skillMode)
   }
@@ -1882,6 +2016,7 @@ export function ChatComposer({
           onScroll={handleInputScroll}
           onPaste={handlePaste}
           onFocus={resizeDraft}
+          onBlur={flushDraft}
           // During voice chat the box shows the words as they are heard; they are sent as the message, never left in the
           // draft. It cannot be typed in until voice chat ends.
           readOnly={voiceActive}

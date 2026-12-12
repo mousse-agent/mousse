@@ -18,7 +18,7 @@
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { HandlerContext } from '../protocol/handlers'
-import { APP_PROCESS_KINDS, APP_PROCESS_ROLES, BREACH_KINDS, NEWER_APP_PROCESS_FIELDS, type AppHints, type AppProcessKind, type AppProcessMemory, type AppProcessRole, type BreachKind } from '../../shared/diagnostics/memory'
+import { APP_PROCESS_KINDS, APP_PROCESS_ROLES, BREACH_KINDS, NEWER_APP_PROCESS_FIELDS, type AppGpuHints, type AppHints, type AppProcessKind, type AppProcessMemory, type AppProcessRole, type BreachKind } from '../../shared/diagnostics/memory'
 import type { AppViewInfo, ProfilerState, WindowCounters } from '../../shared/diagnostics/profiler'
 import type { MemoryMonitor } from './MemoryMonitor'
 
@@ -75,8 +75,33 @@ function count(value: unknown, name: string): number {
   return value
 }
 
+const GPU_STATUS_WORD = /^[a-z0-9_-]{1,48}$/
+
+function gpuStatusWord(value: unknown, name: string): string {
+  if (typeof value !== 'string' || !GPU_STATUS_WORD.test(value)) throw new DomainRpcError('invalid_params', `${name} must be a status word`)
+  return value
+}
+
+function validateGpuHints(value: unknown): AppGpuHints {
+  const raw = domainObject(value, ['hardwareAccelerated', 'softwareFallback', 'compositing', 'rasterization', 'webgl', 'crashes', 'lastCrashAt'])
+  if (typeof raw.hardwareAccelerated !== 'boolean') throw new DomainRpcError('invalid_params', 'hardwareAccelerated must be a boolean')
+  if (typeof raw.softwareFallback !== 'boolean') throw new DomainRpcError('invalid_params', 'softwareFallback must be a boolean')
+  const lastCrashAt = raw.lastCrashAt === null
+    ? null
+    : (typeof raw.lastCrashAt === 'number' && Number.isFinite(raw.lastCrashAt) && raw.lastCrashAt >= 0 ? Math.floor(raw.lastCrashAt) : (() => { throw new DomainRpcError('invalid_params', 'lastCrashAt must be a timestamp or null') })())
+  return {
+    hardwareAccelerated: raw.hardwareAccelerated,
+    softwareFallback: raw.softwareFallback,
+    compositing: gpuStatusWord(raw.compositing, 'compositing'),
+    rasterization: gpuStatusWord(raw.rasterization, 'rasterization'),
+    webgl: gpuStatusWord(raw.webgl, 'webgl'),
+    crashes: count(raw.crashes, 'crashes'),
+    lastCrashAt
+  }
+}
+
 function validateHints(value: unknown): AppHints {
-  const raw = domainObject(value, ['windows', 'surfaceMb', 'acrylic', 'views', 'webglContexts', 'canvases', 'imagesMb', 'footprintMs'])
+  const raw = domainObject(value, ['windows', 'surfaceMb', 'acrylic', 'views', 'webglContexts', 'canvases', 'imagesMb', 'footprintMs', 'gpu'])
   if (!Array.isArray(raw.windows) || raw.windows.length > MAX_WINDOWS) throw new DomainRpcError('invalid_params', 'windows must be a list of at most 32')
   const windows = raw.windows.map((entry) => {
     const w = domainObject(entry, ['w', 'h', 'scale', 'visible'])
@@ -88,6 +113,7 @@ function validateHints(value: unknown): AppHints {
   if (typeof raw.acrylic !== 'boolean') throw new DomainRpcError('invalid_params', 'acrylic must be a boolean')
   const imagesMb = mb(raw.imagesMb, false)
   const footprintMs = mb(raw.footprintMs, false)
+  const gpu = raw.gpu !== undefined ? validateGpuHints(raw.gpu) : undefined
   return {
     windows,
     surfaceMb: mb(raw.surfaceMb, true)!,
@@ -96,7 +122,8 @@ function validateHints(value: unknown): AppHints {
     webglContexts: count(raw.webglContexts, 'webglContexts'),
     canvases: count(raw.canvases, 'canvases'),
     ...(imagesMb !== undefined ? { imagesMb } : {}),
-    ...(footprintMs !== undefined ? { footprintMs } : {})
+    ...(footprintMs !== undefined ? { footprintMs } : {}),
+    ...(gpu !== undefined ? { gpu } : {})
   }
 }
 

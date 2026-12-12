@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto'
 import type { ChatSummary } from '../../../shared/chats'
 import type { BotChip, BotSummary } from '../../../shared/bots/personal/chat'
 import { checkoutIconPath } from '../../../shared/projectCheckoutLink'
 import type { Project, Thread, ThreadActivityState, TurnState } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import { rollUpActivities, visibleThreads, isLocalOnlyThread } from '../../../shared/threadLineage'
+import { rollUpActivities, visibleThreads, isLocalOnlyThread, buildThreadLineageIndex } from '../../../shared/threadLineage'
 import { mmsJson } from './jsonOutput'
 import { phoneBotSummary } from './RemoteBots'
 import { withHiddenBots } from './botReach'
@@ -39,10 +40,17 @@ const RECONCILE_MS = 15_000
  * since each publish is a whole snapshot, sent to and stored by every reader.
  */
 function withoutTimes(snapshot: ListsSnapshot): string {
-  return JSON.stringify({
+  return digestOf(JSON.stringify({
     ...snapshot,
     threads: snapshot.threads.map(({ updatedAt: _updatedAt, ...rest }) => rest)
-  })
+  }))
+}
+/**
+ * What a watcher keeps of the lists it last sent: a digest, not the JSON. The JSON of a computer's lists runs to
+ * megabytes, and a watcher kept two copies of it (with and without times) for as long as it watched.
+ */
+function digestOf(text: string): string {
+  return createHash('sha256').update(text).digest('base64')
 }
 const PREVIEW_CHARS = 280
 const ERROR_CHARS = 280
@@ -300,6 +308,14 @@ export class MmsListsSource {
   private bots: ListsBot[] | undefined
   private botsStale = true
   private watchers = 0
+  /** Moves on every signal any watcher hears, and on each reconcile tick. */
+  private generation = 0
+  /**
+   * The lists the watchers last built, with their digests, while `generation` has not moved: every watcher of this
+   * source (each phone reading the shared lists) hears the same signals and would build, serialize and hash the same
+   * lists again a moment later.
+   */
+  private watched: { generation: number; snapshot: ListsSnapshot; digest: string; shape?: string } | undefined
 
   /**
    * The chats are read from disk. While a watcher runs, both `watch` and `snapshot` reuse the last read
@@ -340,6 +356,17 @@ export class MmsListsSource {
     return this.compose(this.currentChats(), this.currentBots())
   }
 
+  /** The lists as of the current `generation`, built once for all watchers. */
+  private watchedSnapshot(): { snapshot: ListsSnapshot; digest: string; shape: () => string } {
+    let watched = this.watched
+    if (!watched || watched.generation !== this.generation) {
+      const snapshot = this.snapshot()
+      watched = this.watched = { generation: this.generation, snapshot, digest: digestOf(JSON.stringify(snapshot)) }
+    }
+    const current = watched
+    return { snapshot: current.snapshot, digest: current.digest, shape: () => (current.shape ??= withoutTimes(current.snapshot)) }
+  }
+
   private compose(chats: ListsChat[], bots: ListsBot[]): ListsSnapshot {
     const s = this.services
     const activity = s.threadRuntimes.getActivitySnapshot()
@@ -347,7 +374,8 @@ export class MmsListsSource {
     // Private threads (`Thread.localOnly`) and everything below them never reach another device's lists,
     // nor does a personal bot's thread (`Thread.botOwned`), or its state: the bot's chat shows its work.
     const all = s.threads.listAllThreads()
-    const inventory = all.filter((thread) => !thread.botOwned && !isLocalOnlyThread(thread, all))
+    const byId = buildThreadLineageIndex(all)
+    const inventory = all.filter((thread) => !thread.botOwned && !isLocalOnlyThread(thread, byId))
     const own = this.options.private === true
     // A phone lists threads the way the CLI does: subagents sit under their parent, not beside it. Another
     // computer lists them all, with their lineage, and builds the tree itself like the desktop sidebar.
@@ -510,9 +538,10 @@ export class MmsListsSource {
     this.watchers++
     this.chatsStale = true
     this.botsStale = true
-    const first = this.snapshot()
-    let last = JSON.stringify(first)
-    let lastShape = withoutTimes(first)
+    this.generation++
+    const first = this.watchedSnapshot()
+    let last = first.digest
+    let lastShape = first.shape()
     let pending: unknown
     /** A change of times alone, waiting for its interval. */
     let held: unknown
@@ -520,10 +549,11 @@ export class MmsListsSource {
     const check = (timesDue = false): void => {
       if (stopped) return
       try {
-        const snapshot = this.snapshot(),
-          next = JSON.stringify(snapshot)
+        const current = this.watchedSnapshot(),
+          snapshot = current.snapshot,
+          next = current.digest
         if (next === last) return
-        const shape = withoutTimes(snapshot)
+        const shape = current.shape()
         if (shape === lastShape && !timesDue) {
           held ??= this.timers.setTimeout(() => {
             held = undefined
@@ -541,7 +571,10 @@ export class MmsListsSource {
       }
     }
     const poke = (): void => {
-      if (stopped || pending !== undefined) return
+      if (stopped) return
+      // A signal during the settle wait still means the next check reads afresh.
+      this.generation++
+      if (pending !== undefined) return
       pending = this.timers.setTimeout(() => {
         pending = undefined
         check()
@@ -617,6 +650,7 @@ export class MmsListsSource {
       if (--this.watchers === 0) {
         this.chats = undefined
         this.bots = undefined
+        this.watched = undefined
       }
       if (pending !== undefined) this.timers.clearTimeout(pending)
       if (held !== undefined) this.timers.clearTimeout(held)

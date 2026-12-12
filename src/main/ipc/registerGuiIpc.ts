@@ -12,6 +12,8 @@ import { PROMPT_HISTORY_VIEW } from '../../shared/promptHistory'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
 import { registerMemoryDiagnosticsIpc } from '../diagnostics/memoryIpc'
+import { readGpuFeatureStatus } from '../diagnostics/appProcesses'
+import { handleGpuProcessGone, refreshSoftwareRendering } from '../diagnostics/gpuHealth'
 import { AppError, type AppErrorShape, errorDiagnostic, knownAppError, normalizeAppError, serializeAppError } from '../../shared/errors'
 import { PENDING_CHANGES_ERROR_CODES } from '../../shared/workspace'
 import { registerLinuxWindowResizeIpc } from '../linuxWindowResizeIpc'
@@ -294,6 +296,14 @@ let warmStartViewListening = false
 
 /** An update main could not hand to a window is followed by a catch-up this long after the first of a burst. */
 const UNDELIVERED_CATCH_UP_DELAY_MS = 1_000
+
+/** One thread's activity, sent alone (preload `threads.onActivityDelta`); `threads:activity` carries every thread's. */
+export const THREAD_ACTIVITY_DELTA_CHANNEL = 'threads:activity-delta'
+/** What `THREAD_ACTIVITY_DELTA_CHANNEL` carries: `idle` means the thread has no activity to show. */
+export interface ThreadActivityDelta {
+  threadId: string
+  state: ThreadActivityState
+}
 
 /**
  * Messages in one page of a long thread's older messages. A turn of agent work is often more than a hundred of them
@@ -1241,9 +1251,15 @@ export function registerGuiIpc(
     notification.show()
   }
 
+  const sentActivityBySender = new Map<number, ThreadActivitySnapshot>()
+
   const setThreadActivity = (threadId: string, state: ThreadActivityState): void => {
     activityTrackerFor().setState(threadId, state)
-    broadcast('threads:activity', activityTrackerFor().getSnapshot())
+    const snap = activityTrackerFor().getSnapshot()
+    // Optimistic activity updates bypass per-sender delta routing; drop the cached snapshots so the next
+    // authoritative `activity.snapshot` from the service always reaches every window and reconciles stale entries.
+    sentActivityBySender.clear()
+    broadcast('threads:activity', snap)
     // A send marks its thread Working before the service says so: the window's quiet-turn watch starts from here.
     const senderId = guiMms.getCurrentSenderId()
     if (senderId !== null) noteShown(senderId)
@@ -1313,26 +1329,54 @@ export function registerGuiIpc(
     return activity
   }
 
+  const sameActivitySnapshot = (a: ThreadActivitySnapshot, b: ThreadActivitySnapshot): boolean => {
+    const keysA = Object.keys(a)
+    if (keysA.length !== Object.keys(b).length) return false
+    for (const key of keysA) if (a[key] !== b[key]) return false
+    return true
+  }
+
   /** Update live state for a window session before bridging it. Returns true when already sent. */
   const routeWindowState = (
     event: ProtocolEvent,
     profileId: string,
     target: (channel: string, data: unknown) => void,
     activity: ReturnType<typeof activityForWindow>,
-    instance?: string
+    instance?: string,
+    onActivityChanged?: (snapshot: ThreadActivitySnapshot) => void,
+    senderId?: number
   ): boolean => {
     if (event.type === 'activity' || event.type === 'activity.snapshot') {
       const { tracker, order } = activity
       const data = event.data as { state?: ThreadActivityState; activity?: ThreadActivitySnapshot } | null
+      const whole = data?.activity && typeof data.activity === 'object' && !Array.isArray(data.activity) ? data.activity : undefined
       if (event.type === 'activity' && event.threadId && data?.state) {
+        const previous = tracker.getState(event.threadId)
         tracker.setState(event.threadId, data.state)
         order.noteUpdate('activity', instance, event.sequence, event.threadId)
-        target('threads:activity', tracker.getSnapshot())
+        // One thread's change travels alone even when the service also attaches a full snapshot on the event.
+        const state = tracker.getState(event.threadId) ?? 'idle'
+        target(THREAD_ACTIVITY_DELTA_CHANNEL, { threadId: event.threadId, state } satisfies ThreadActivityDelta)
+        if (senderId !== undefined) {
+          const held = sentActivityBySender.get(senderId)
+          if (held) {
+            if (state === 'idle') delete held[event.threadId]
+            else held[event.threadId] = state
+          }
+        }
+        if (previous !== tracker.getState(event.threadId)) onActivityChanged?.(tracker.getSnapshot())
+        return true
       }
-      if (data?.activity && typeof data.activity === 'object' && !Array.isArray(data.activity)) {
-        tracker.reconcileSnapshot(data.activity)
+      if (whole) {
+        tracker.reconcileSnapshot(whole)
         order.noteUpdate('activity', instance, event.sequence)
-        target('threads:activity', tracker.getSnapshot())
+        const next = tracker.getSnapshot()
+        // When the service follows a single-thread `activity` event with an identical `activity.snapshot`, the window
+        // already applied the delta: skip re-sending the whole map.
+        const held = senderId !== undefined ? sentActivityBySender.get(senderId) : undefined
+        if (held && sameActivitySnapshot(held, next)) return true
+        if (senderId !== undefined) sentActivityBySender.set(senderId, { ...next })
+        target('threads:activity', next)
       }
       return true
     }
@@ -1352,7 +1396,8 @@ export function registerGuiIpc(
         }
         order.noteUpdate('turn', instance, event.sequence)
       }
-      target('turns:state', Object.fromEntries(map))
+      // One thread's turn travels alone (`orchestrator:turn-state`); the whole map goes only with a snapshot.
+      if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) target('turns:state', Object.fromEntries(map))
       if (state && typeof state === 'object' && 'threadId' in state) target('orchestrator:turn-state', state)
       return true
     }
@@ -1646,7 +1691,10 @@ export function registerGuiIpc(
     const previousActivity = event.type === 'activity' && event.threadId
       ? tracker.getState(event.threadId)
       : undefined
-    const routedState = routeWindowState(event, binding.profileId, target, activity, instance)
+    // The warm start keeps every thread's settled state; a single thread's change reaches it as the whole map.
+    const routedState = routeWindowState(event, binding.profileId, target, activity, instance, isMain
+      ? (snapshot) => warmStart?.observe(binding.profileId, 'threads:activity', snapshot)
+      : undefined, senderId)
     // A thread that finishes while a focused window shows it was seen as it finished.
     if (event.type === 'activity' || event.type === 'activity.snapshot') reportSeenIfDone(win)
     if (event.type === 'threads.updated') notificationThreads.note(binding.profileId, event.data)
@@ -1698,7 +1746,9 @@ export function registerGuiIpc(
       // A question asked without waiting leaves the thread working: the person is told, and the agent carries on.
       if ((event.data as { wait?: unknown } | null)?.wait !== false) {
         tracker.setState(event.threadId, 'awaiting_input')
-        target('threads:activity', tracker.getSnapshot())
+        const snap = tracker.getSnapshot()
+        sentActivityBySender.set(senderId, { ...snap })
+        target('threads:activity', snap)
       }
       if (isMain && !replay && !supervisedWait(event.data)) notifyThread(
         event.threadId,
@@ -1896,6 +1946,16 @@ export function registerGuiIpc(
     return failed
   }
 
+  /**
+   * The transcript a catch-up last sent each window: its thread, the service that answered and the mark of its messages
+   * and queue (`transcriptMark`). A later catch-up whose service still holds that mark need not send it again.
+   */
+  const sentTranscripts = new Map<number, { threadId: string; instance?: string; mark: string }>()
+  /**
+   * Reasons after which the window may no longer hold what it was sent, or an older answer is not comparable: the
+   * replay lost events, the connection or the service was replaced, the renderer started again.
+   */
+  const WHOLE_TRANSCRIPT_REASONS = new Set(['gap', 'reconnected', 'renderer-replaced', 'gpu-replaced', 'service-reconnected', 'computer-retry'])
   const catchUpReasons = new Map<number, Set<string>>()
   /** Windows whose catch-up waits for their connection to be opened again, logged once each time. */
   const catchUpWaiting = new Set<number>()
@@ -1906,6 +1966,7 @@ export function registerGuiIpc(
     const win = windowBySender(senderId)
     if (!win) {
       computerWait.clear(senderId)
+      sentTranscripts.delete(senderId)
       return
     }
     const binding = guiMms.getWindowBindingForSender(senderId)
@@ -1943,7 +2004,9 @@ export function registerGuiIpc(
     try {
       const moved = await readStatuses(win, profileId, !activeId || threadWaits)
       if (moved) changed.push(`activity:${moved}`)
-      target('threads:activity', tracker.getSnapshot())
+      const activitySnap = tracker.getSnapshot()
+      sentActivityBySender.set(senderId, { ...activitySnap })
+      target('threads:activity', activitySnap)
     } catch (error) {
       failed = describeLinkError(error)
       console.error('window thread statuses could not be read again:', failed)
@@ -1952,18 +2015,41 @@ export function registerGuiIpc(
     target('orchestrator:openQuestionsChanged', {})
     let turnAfter: TurnState | undefined
     let messages: number | undefined
+    let transcriptKept = false
     let waitMs: number | undefined
     if (activeId && !threadWaits) {
       try {
         const instance = guiMms.instanceForSender?.(senderId)
-        const snap = await guiMms.snapshotThreadForSender(senderId, activeId)
-        // The window moved to another thread meanwhile; opening that one read it.
-        if (!win.isDestroyed() && presentation.getActiveThreadId() === activeId) {
-          const order = orderOfAnswer(snap, instance, activeId)
-          if (!answerApplies(profileId, 'turn', order, activeId)) kept.push('turn')
-          turnAfter = showThreadSnapshot(activeId, snap, { send: target, presentation, profileId, order })
-          messages = Array.isArray(snap.messages) ? snap.messages.length : undefined
-          if (turnBefore?.phase !== turnAfter.phase || turnBefore?.turnId !== turnAfter.turnId) changed.push('turn')
+        const sent = sentTranscripts.get(senderId)
+        // The window holds the transcript and queue the service still has: only the turn is read, without them.
+        const status = sent && sent.threadId === activeId && sent.instance === instance && !reasons.some((reason) => WHOLE_TRANSCRIPT_REASONS.has(reason))
+          ? await guiMms.turnStatusForSender(senderId, activeId, true)
+          : undefined
+        if (status && status.messagesMark !== undefined && status.messagesMark === sent?.mark) {
+          if (!win.isDestroyed() && presentation.getActiveThreadId() === activeId) {
+            const map = turnStateMapFor(profileId)
+            const held = map.get(activeId)
+            const applies = answerApplies(profileId, 'turn', status, activeId)
+            if (!applies) kept.push('turn')
+            turnAfter = held && !applies ? held : resnapshotTurnState(activeId, status, held)
+            map.set(activeId, turnAfter)
+            target('orchestrator:turn-state', turnAfter)
+            transcriptKept = true
+            if (turnBefore?.phase !== turnAfter.phase || turnBefore?.turnId !== turnAfter.turnId) changed.push('turn')
+          }
+        } else {
+          const snap = await guiMms.snapshotThreadForSender(senderId, activeId)
+          // The window moved to another thread meanwhile; opening that one read it.
+          if (!win.isDestroyed() && presentation.getActiveThreadId() === activeId) {
+            const order = orderOfAnswer(snap, instance, activeId)
+            if (!answerApplies(profileId, 'turn', order, activeId)) kept.push('turn')
+            turnAfter = showThreadSnapshot(activeId, snap, { send: target, presentation, profileId, order })
+            messages = Array.isArray(snap.messages) ? snap.messages.length : undefined
+            const mark = (snap as { messagesMark?: unknown }).messagesMark
+            if (typeof mark === 'string') sentTranscripts.set(senderId, { threadId: activeId, ...(instance ? { instance } : {}), mark })
+            else sentTranscripts.delete(senderId)
+            if (turnBefore?.phase !== turnAfter.phase || turnBefore?.turnId !== turnAfter.turnId) changed.push('turn')
+          }
         }
         computerWait.clear(senderId)
       } catch (error) {
@@ -1992,6 +2078,8 @@ export function registerGuiIpc(
       // The answer was older than an update already applied: the update stays.
       kept: kept.length ? kept : undefined,
       messages,
+      // The service still held the transcript and queue the window was last sent: they were not sent again.
+      transcript: transcriptKept ? 'current' : undefined,
       error: failed,
       // The thread's computer cannot be reached: the next read waits this long, or until that computer may be back.
       retryInMs: waitMs,
@@ -2092,7 +2180,11 @@ export function registerGuiIpc(
         if (answersGap) {
           try {
             await readStatuses(win, binding.profileId, true)
-            if (!win.isDestroyed()) win.webContents.send('threads:activity', tracker.getSnapshot())
+            if (!win.isDestroyed()) {
+              const snap = tracker.getSnapshot()
+              sentActivityBySender.set(senderId, { ...snap })
+              win.webContents.send('threads:activity', snap)
+            }
           } catch (error) {
             linkLog.write('check.failed', { window: senderId, reasons, read: 'activity', error: describeLinkError(error) })
           }
@@ -2115,7 +2207,11 @@ export function registerGuiIpc(
         // Every thread's status is small to read: after a gap the sidebar's marks are the service's again.
         try {
           await readStatuses(win, binding.profileId, false)
-          if (!win.isDestroyed()) win.webContents.send('threads:activity', tracker.getSnapshot())
+          if (!win.isDestroyed()) {
+            const snap = tracker.getSnapshot()
+            sentActivityBySender.set(senderId, { ...snap })
+            win.webContents.send('threads:activity', snap)
+          }
         } catch (error) {
           linkLog.write('check.failed', { window: senderId, reasons, read: 'activity', error: describeLinkError(error) })
         }
@@ -2190,6 +2286,7 @@ export function registerGuiIpc(
   })
   // The window's own connection dropped and was opened again: everything since is unknown.
   guiMms.on('window-session-reopened', ({ senderId }: { senderId: number }) => {
+    sentActivityBySender.delete(senderId)
     // What the window remembers of where its threads work may have changed meanwhile (`app.onWindowReconnected`).
     const win = windowBySender(senderId)
     if (win && !win.isDestroyed()) {
@@ -2224,6 +2321,18 @@ export function registerGuiIpc(
     lastVisibleCheck.set(senderId, now)
     requestCheck(senderId, reason)
   }
+  const applySoftwareRenderingToWindow = (win: BrowserWindow, software: boolean): void => {
+    if (win.isDestroyed()) return
+    const run = (win.webContents as { executeJavaScript?: (code: string) => Promise<unknown> } | undefined)?.executeJavaScript
+    if (typeof run !== 'function') return
+    const code = software
+      ? "document.documentElement.dataset.softwareRendering = 'true'"
+      : "delete document.documentElement.dataset.softwareRendering"
+    void Promise.resolve(run.call(win.webContents, code)).catch(() => { /* window navigated or closed */ })
+  }
+  const broadcastSoftwareRendering = (software: boolean): void => {
+    for (const win of BrowserWindow.getAllWindows()) applySoftwareRenderingToWindow(win, software)
+  }
   const watchedWindows = new WeakSet<BrowserWindow>()
   const watchWindow = (win: BrowserWindow): void => {
     if (watchedWindows.has(win) || typeof (win as { on?: unknown }).on !== 'function') return
@@ -2249,6 +2358,11 @@ export function registerGuiIpc(
       linkLog.write('renderer.gone', { window: senderId, reason: details?.reason, exitCode: details?.exitCode })
     })
     win.webContents.on('did-finish-load', () => {
+      refreshSoftwareRendering(
+        () => readGpuFeatureStatus(app),
+        (software) => applySoftwareRenderingToWindow(win, software),
+        true
+      )
       if (!rendererGone) return
       rendererGone = false
       // The new page reads its threads as it starts; this checks the shown turn once it has.
@@ -2258,6 +2372,7 @@ export function registerGuiIpc(
     win.on('closed', () => {
       quietWatch.forget(senderId)
       lastVisibleCheck.delete(senderId)
+      sentActivityBySender.delete(senderId)
       const timer = catchUpTimers.get(senderId)
       if (timer) clearTimeout(timer)
       catchUpTimers.delete(senderId)
@@ -2266,13 +2381,28 @@ export function registerGuiIpc(
     })
   }
   for (const win of BrowserWindow.getAllWindows()) watchWindow(win)
+  refreshSoftwareRendering(() => readGpuFeatureStatus(app), broadcastSoftwareRendering, true)
   app.on('browser-window-created', (_event, win) => watchWindow(win))
   app.on('child-process-gone', (_event, details) => {
     if (details?.type !== 'GPU') return
-    linkLog.write('gpu.gone', { reason: details.reason, exitCode: details.exitCode })
+    const gpuHealth = handleGpuProcessGone(
+      details.reason,
+      details.exitCode,
+      () => readGpuFeatureStatus(app),
+      broadcastSoftwareRendering
+    )
+    linkLog.write('gpu.gone', {
+      reason: details.reason,
+      exitCode: details.exitCode,
+      crashes: gpuHealth.crashes,
+      softwareFallback: gpuHealth.softwareFallback
+    })
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) requestCheck(win.webContents.id, 'gpu-replaced')
     }
+  })
+  app.on('gpu-info-update', () => {
+    refreshSoftwareRendering(() => readGpuFeatureStatus(app), broadcastSoftwareRendering)
   })
 
   // Same burst for the base connection, and each run here costs three requests.

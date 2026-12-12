@@ -778,13 +778,22 @@ export class FaceRenderer {
     })
   }
 
-  /** Fails for good: each face shows its saved frame, or draws the flat fallback. */
+  /**
+   * Fails for good: each face shows its saved frame, or draws the flat fallback. The context is released here, not at
+   * `dispose()`: a failed renderer never draws again, and the window's shared one lives as long as the window, so
+   * keeping it would hold its GPU memory and its place in the WebGL count (`data-mousse-webgl-contexts`) for nothing.
+   */
   private fail(): void {
     if (this.failed) return
     this.failed = true
     this.cancelReadyPoll?.()
     this.cancelReadyPoll = null
+    this.cancelLostTimer?.()
+    this.cancelLostTimer = null
     this.stop()
+    // Released once: `dispose()` finds no GPU left.
+    this.gpu?.dispose()
+    this.gpu = null
     for (const slot of [...this.slots.values()]) this.showSaved(slot)
     this.notify()
   }

@@ -143,9 +143,10 @@ html:not([data-theme='high-contrast']) :is(
 }
 
 /* The selected sidebar row (a thread, a bot or a chat): a soft horizontal band of light and a 1px edge with the
-   same band, its lower half fading into the sidebar so the bottom edge is the dimmer one. The band's middle drifts
-   slowly left and right; it holds still with motion reduced or off. No border, shadow or glint. High contrast keeps
-   its plain selected fill. */
+   same band, its lower half fading into the sidebar so the bottom edge is the dimmer one. The band sits still in the
+   middle of the row. It used to drift left and right forever, which repainted the row and its masked edge 15 times a
+   second for as long as the app was open, idle or not (on the CPU when Chromium composites in software). No border,
+   shadow or glint. High contrast keeps its plain selected fill. */
 :root {
   --selected-row-fill-edge: rgba(255, 255, 255, 0.04);
   --selected-row-fill-mid: rgba(255, 255, 255, 0.095);
@@ -177,8 +178,7 @@ html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, 
   box-shadow: none;
   background: linear-gradient(90deg,
     var(--selected-row-fill-edge) 0% 25%, var(--selected-row-fill-mid) 50%, var(--selected-row-fill-edge) 75% 100%)
-    30% 0 / 200% 100% no-repeat;
-  animation: selected-row-band calc(5s * var(--ui-motion-scale, 1)) steps(75) infinite alternate;
+    50% 0 / 200% 100% no-repeat;
 }
 
 html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, .chat-list-row.active, .bot-row[aria-current='true'])::after {
@@ -192,7 +192,7 @@ html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, 
     linear-gradient(180deg, transparent 0% 45%, color-mix(in srgb, var(--surface-strong) 75%, transparent) 100%) 0 0 / 100% 100% no-repeat,
     linear-gradient(90deg,
       var(--selected-row-ring-edge) 0% 25%, var(--selected-row-ring-mid) 50%, var(--selected-row-ring-edge) 75% 100%)
-      30% 0 / 200% 100% no-repeat;
+      50% 0 / 200% 100% no-repeat;
   box-shadow: none;
   opacity: 1;
   filter: none;
@@ -200,37 +200,4 @@ html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, 
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
   pointer-events: none;
-  animation: selected-row-band-edge calc(5s * var(--ui-motion-scale, 1)) steps(75) infinite alternate;
-}
-
-@keyframes selected-row-band {
-  from { background-position: 30% 0; }
-  to { background-position: 70% 0; }
-}
-
-@keyframes selected-row-band-edge {
-  from { background-position: 0 0, 30% 0; }
-  to { background-position: 0 0, 70% 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, .chat-list-row.active, .bot-row[aria-current='true']) {
-    animation: none;
-    background-position: 50% 0;
-  }
-
-  html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, .chat-list-row.active, .bot-row[aria-current='true'])::after {
-    animation: none;
-    background-position: 0 0, 50% 0;
-  }
-}
-
-html:not([data-theme='high-contrast']) :is(.app[data-shimmer-motion='off'], [data-motion='off'] .app) :is(.threads-sidebar-thread.active, .chat-list-row.active, .bot-row[aria-current='true']) {
-  animation: none;
-  background-position: 50% 0;
-}
-
-html:not([data-theme='high-contrast']) :is(.app[data-shimmer-motion='off'], [data-motion='off'] .app) :is(.threads-sidebar-thread.active, .chat-list-row.active, .bot-row[aria-current='true'])::after {
-  animation: none;
-  background-position: 0 0, 50% 0;
 }
