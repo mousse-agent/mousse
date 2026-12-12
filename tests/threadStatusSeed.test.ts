@@ -172,8 +172,8 @@ describe('a window shows the status of every thread', () => {
     // Seed cached snapshot first.
     windowEvent('activity.snapshot', { activity: {} })
     received = []
-    // Simulate an optimistic mark (e.g. a send failed before the service accepted it), then another thread completes.
-    await invoke('orchestrator:sendMessage', { threadId: 't1', content: 'hi' }).catch(() => undefined)
+    // Simulate an optimistic mark (e.g. a send marked t1 processing before the service responded), then another thread completes.
+    await invoke('orchestrator:sendToThread', 't1', { content: 'hi' }).catch(() => undefined)
     windowEvent('activity', { state: 'completed', activity: { t2: 'completed' } }, 't2')
     windowEvent('activity.snapshot', { activity: { t2: 'completed' } })
     expect(lastActivitySent()).toEqual({ t2: 'completed' })

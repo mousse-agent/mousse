@@ -128,13 +128,11 @@ describe('a large snapshot stored across turns', () => {
 
   it('rejects open when the first snapshot slice fails in storage instead of returning a dead descriptor', async () => {
     const { adapter } = await setup(large, false)
-    const realStore = adapter.store
-    const origAppend = Object.getPrototypeOf(realStore).append
     // Inject a storage failure during the first snapshot slice.
     let failNext = true
-    const proto = Object.getPrototypeOf((adapter as unknown as { options: { store: object } }).options.store)
-    const orig = proto.append
-    proto.append = function (...args: unknown[]) {
+    const rawStore = (adapter as unknown as { options: { store: { appendAsAuthority: (...args: unknown[]) => unknown } } }).options.store
+    const orig = rawStore.appendAsAuthority
+    rawStore.appendAsAuthority = function (...args: unknown[]) {
       if (failNext) {
         failNext = false
         throw new Error('disk full')
@@ -144,8 +142,7 @@ describe('a large snapshot stored across turns', () => {
     try {
       await expect(adapter.open('thread-fail')).rejects.toThrow('disk full')
     } finally {
-      proto.append = orig
-      void origAppend
+      rawStore.appendAsAuthority = orig
     }
   })
 
