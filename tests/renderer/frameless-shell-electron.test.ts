@@ -45,6 +45,7 @@ type Scenario = {
 }
 
 type Evidence = {
+  fileContrast: Record<string, number>
   userTheme: Scenario
   builtInDark: Scenario
   highContrast: Scenario
@@ -52,7 +53,7 @@ type Evidence = {
   frameColor: Scenario
 }
 
-it('feathers the colored docked sidebar cleanly and frames the right panel as floating tabs over a specular card', async () => {
+it('feathers the colored docked sidebar cleanly and frames the right panel and keeps Files readable in Light and System', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-frameless-shell-'))
   let child: ChildProcess | undefined
   let exited: Promise<number | null> | undefined
@@ -67,6 +68,7 @@ it('feathers the colored docked sidebar cleanly and frames the right panel as fl
       `import ${JSON.stringify(resolve(root, 'styles/themes/blacksphere-plus.css'))}`,
       `import ${JSON.stringify(resolve(root, 'styles/themes/high-contrast.css'))}`,
       `import ${JSON.stringify(resolve(root, 'styles/app.css'))}`,
+      `import ${JSON.stringify(resolve(root, 'styles/chat-markdown.css'))}`,
       `import ${JSON.stringify(resolve(root, 'styles/navigation-rail.css'))}`,
       `import ${JSON.stringify(resolve(root, 'styles/threads-sidebar.css'))}`,
       `import ${JSON.stringify(resolve(root, 'components/profiles/profile-switcher.css'))}`,
@@ -146,7 +148,23 @@ it('feathers the colored docked sidebar cleanly and frames the right panel as fl
         </div>
         <div class="files-panel">
           <div class="panel-toolbar"></div>
-          <div class="files-body"><div class="files-sidebar"></div></div>
+          <div class="files-body">
+            <div class="files-sidebar">
+              <div class="file-tree-item selected"><button class="file-tree-row">notes.txt</button></div>
+              <div class="file-tree-empty">Empty</div>
+            </div>
+            <div class="files-editor">
+              <div class="files-monaco-editor">
+                Loading...
+                <span id="code" style="background:var(--vscode-editor-background);color:var(--vscode-editor-foreground)">count</span>
+                <span id="gutter" style="background:var(--vscode-editorGutter-background);color:var(--vscode-editorLineNumber-foreground)">1</span>
+              </div>
+              <div class="files-text-preview chat-markdown">
+                <p>Notes</p>
+                <pre><code class="hljs"><span class="hljs-keyword">const</span> site = <span class="hljs-string">'Ridge'</span></code></pre>
+              </div>
+            </div>
+          </div>
         </div>
       </main>
     </div>
@@ -167,6 +185,10 @@ it('feathers the colored docked sidebar cleanly and frames the right panel as fl
     expect(await exited, output).toBe(0)
 
     const evidence = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as Evidence
+
+    for (const [surface, ratio] of Object.entries(evidence.fileContrast)) {
+      expect(ratio, surface).toBeGreaterThanOrEqual(4.5)
+    }
 
     // 1. User theme with --surface-strong tints the docked sidebar, feathers its edges to the window canvas, keeps the
     //    profile switcher flush at the bottom, and uses a mask instead of a solid painted fade over the sidebar.

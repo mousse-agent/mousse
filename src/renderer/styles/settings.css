@@ -825,9 +825,9 @@ html[data-theme='high-contrast'] .settings-icon-btn.primary {
   transition: background 0.15s, color 0.15s, opacity 0.15s;
 }
 
-/* The options not chosen recede: half strength, most of it back on hover. */
+/* Match the inactive sidebar tabs. */
 .settings-seg button:not(.on) {
-  opacity: 0.5;
+  opacity: var(--secondary-opacity, 0.5);
 }
 
 .settings-seg button:hover:not(.on):not(:disabled) {
@@ -1094,12 +1094,12 @@ html[data-theme='high-contrast'] .settings-seg button.on {
 }
 
 .theme-preview.preview-dark { --preview-bar: #17191e; --preview-side: #1b1c23; --preview-main: #272a31; }
-.theme-preview.preview-light { --preview-bar: #ebe3f2; --preview-side: #f4eef8; --preview-main: #e2d8ec; }
+.theme-preview.preview-light { --preview-bar: #e8e8f0; --preview-side: #f1f1f5; --preview-main: #e1e1eb; }
 /* System: dark on the left, light on the right. */
 .theme-preview.preview-system {
-  --preview-bar: linear-gradient(90deg, #17191e 50%, #ebe3f2 50%);
-  --preview-side: linear-gradient(90deg, #1b1c23 50%, #f4eef8 50%);
-  --preview-main: linear-gradient(90deg, #272a31 50%, #e2d8ec 50%);
+  --preview-bar: linear-gradient(90deg, #17191e 50%, #e8e8f0 50%);
+  --preview-side: linear-gradient(90deg, #1b1c23 50%, #f1f1f5 50%);
+  --preview-main: linear-gradient(90deg, #272a31 50%, #e1e1eb 50%);
 }
 .theme-preview.preview-blacksphere-plus { --preview-bar: #000000; --preview-side: #050505; --preview-main: #000000; }
 .theme-preview.preview-solarized-dark { --preview-bar: #073642; --preview-side: #002b36; --preview-main: #0a3a45; }

@@ -122,6 +122,11 @@ function writeRules(target: CSSStyleSheet, name: string, style: TokenStyle): voi
   const selector = `.${name}`;
   try {
     if (light) target.insertRule(`${selector} { ${light}; }`, target.cssRules.length);
+    // GitHub Light's oranges, comments and reds lose contrast on the tinted code surface.
+    // Cap their lightness for built-in light mode only. The dark rules below take precedence.
+    if (cssColour(style.light) && !style.lightBg) {
+      target.insertRule(`html:not([data-user-theme]) ${selector} { color: oklch(from ${style.light} min(l, 0.47) c h); }`, target.cssRules.length);
+    }
     if (dark) {
       target.insertRule(`html:not([data-theme='light']):not([data-theme='system']) ${selector} { ${dark}; }`, target.cssRules.length);
       target.insertRule(`@media (prefers-color-scheme: dark) { html[data-theme='system'] ${selector} { ${dark}; } }`, target.cssRules.length);

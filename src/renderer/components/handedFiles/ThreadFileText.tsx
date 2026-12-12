@@ -1,8 +1,9 @@
-import Editor, { type BeforeMount } from '@monaco-editor/react'
-import { useState } from 'react'
+import Editor, { type BeforeMount, type Monaco } from '@monaco-editor/react'
+import { useEffect, useRef, useState } from 'react'
+import { useDiffThemeType } from '../../lib/diffTheme'
 import { useMonacoCodeFont } from '../../lib/monacoCodeFont'
 import { languageForPath } from '../../utils/fileEditor'
-import { MOUSSE_EDITOR_THEME, prepareFileEditor } from '../../utils/monacoTheme'
+import { applyEditorTheme, MOUSSE_EDITOR_THEME, prepareFileEditor } from '../../utils/monacoTheme'
 import { MarkdownDocumentEditor } from '../editors/MarkdownDocumentEditor'
 
 /**
@@ -12,6 +13,11 @@ import { MarkdownDocumentEditor } from '../editors/MarkdownDocumentEditor'
  */
 export default function ThreadFileText({ path, name, text }: { path: string; name: string; text: string }) {
   const codeFont = useMonacoCodeFont()
+  const scheme = useDiffThemeType()
+  const editor = useRef<Monaco | null>(null)
+  useEffect(() => {
+    if (editor.current) applyEditorTheme(editor.current)
+  }, [scheme])
   const [languages, setLanguages] = useState<Set<string>>()
   if (languageForPath(path) === 'markdown') {
     return (
@@ -22,6 +28,7 @@ export default function ThreadFileText({ path, name, text }: { path: string; nam
   }
   const beforeMount: BeforeMount = (monaco) => {
     setLanguages(new Set(monaco.languages.getLanguages().map((language) => language.id)))
+    editor.current = monaco
     prepareFileEditor(monaco)
   }
   return (
