@@ -16,6 +16,7 @@ import type {
   Task,
   Thread,
   ThreadActivitySnapshot,
+  ThreadActivityState,
   ThreadRowPayload,
   TurnState,
   TurnStateSnapshot,
@@ -759,6 +760,8 @@ export interface AppState {
   /** Moves listed threads' `updatedAt` forward (`threads.touched`); an older or unknown one changes nothing. */
   applyThreadTouches: (touches: ReadonlyArray<{ id: string; updatedAt: string }>) => void
   setThreadActivity: (activity: ThreadActivitySnapshot) => void
+  /** One thread's activity, as a keyed update from main: `idle` removes its entry. Other threads keep theirs. */
+  setThreadActivityEntry: (threadId: string, state: ThreadActivityState) => void
   setTurnState: (state: TurnState) => void
   setTurnSnapshot: (snap: TurnStateSnapshot) => void
   /**
@@ -1761,6 +1764,16 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setThreadActivity: (activity) => set((s) => {
     const threadActivity = sharedEntries(s.threadActivity, withoutIdleThreads(activity))
     return threadActivity === s.threadActivity ? s : { threadActivity }
+  }),
+  setThreadActivityEntry: (threadId, state) => set((s) => {
+    const held = s.threadActivity[threadId]
+    if (state === 'idle') {
+      if (held === undefined) return s
+      const threadActivity = { ...s.threadActivity }
+      delete threadActivity[threadId]
+      return { threadActivity }
+    }
+    return held === state ? s : { threadActivity: { ...s.threadActivity, [threadId]: state } }
   }),
   setMainView: (mainView) => set({ mainView, sidebarMode: 'projects' }),
   addProjectTerminalTab: (ownerThreadId, options) => {
