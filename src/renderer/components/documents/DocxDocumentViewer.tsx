@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowShrink, Minus, Plus } from '../../lib/icons'
 import { DelayedLoader } from '../ui/DelayedLoader'
+import { useViewerZoom } from '../fileViewer/FileViewRegion'
+import { withShortcut } from '../fileViewer/viewerKeys'
 import {
   DOC_MAX_ZOOM,
   DOC_MIN_ZOOM,
@@ -186,8 +188,12 @@ export default function DocxDocumentViewer({ data, compact = false }: { path: st
     return natural > 0 ? rendered / natural : 1
   }, [zoom, pages, viewportSize.width, horizontalMargin])
 
+  // Control (Command) with + and -, the wheel or a pinch zoom the document; with 0 it fits the width again.
+  const rootRef = useRef<HTMLDivElement>(null)
+  useViewerZoom(rootRef, pages.length ? { zoom: (how) => setZoom(how === 'reset' ? null : stepZoom(effectiveZoom, how === 'in' ? 1 : -1)) } : null)
+
   return (
-    <div className={`doc-viewer${compact ? ' is-compact' : ''}`} data-doc-kind="docx">
+    <div ref={rootRef} className={`doc-viewer${compact ? ' is-compact' : ''}`} data-doc-kind="docx" tabIndex={-1}>
       <div className="doc-viewer-bar" role="toolbar" aria-label="Word document controls">
         <span className="doc-viewer-meta">
           {pages.length > 0 ? `Page ${currentPage} / ${pages.length}` : 'Document'}
@@ -198,7 +204,7 @@ export default function DocxDocumentViewer({ data, compact = false }: { path: st
             type="button"
             className="doc-viewer-btn"
             aria-label="Zoom out"
-            title="Zoom out"
+            title={withShortcut('Zoom out', 'out')}
             disabled={effectiveZoom <= DOC_MIN_ZOOM + 0.01}
             onClick={() => setZoom(stepZoom(effectiveZoom, -1))}
           >
@@ -218,7 +224,7 @@ export default function DocxDocumentViewer({ data, compact = false }: { path: st
             type="button"
             className="doc-viewer-btn"
             aria-label="Zoom in"
-            title="Zoom in"
+            title={withShortcut('Zoom in', 'in')}
             disabled={effectiveZoom >= DOC_MAX_ZOOM - 0.01}
             onClick={() => setZoom(stepZoom(effectiveZoom, 1))}
           >

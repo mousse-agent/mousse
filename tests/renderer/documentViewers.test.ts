@@ -235,6 +235,65 @@ describe('DocumentViewer, FilesPanel and BotFilePane integration', () => {
     expect(docxViewer?.dataset.kind).toBe('docx')
   })
 
+  it('FilesPanel takes the open file full screen and back with its button, F and Escape, keeping the same viewer', async () => {
+    await act(async () => root.render(createElement(FilesPanel, { showing: true })))
+    await act(async () => host.querySelector<HTMLButtonElement>('.open-pdf')!.click())
+    await flush()
+    const editor = host.querySelector<HTMLElement>('.files-editor')!
+    const viewer = host.querySelector<HTMLElement>('[data-testid="mock-doc-engine"]')!
+    const button = () => editor.querySelector<HTMLButtonElement>('.file-full-screen-btn')!
+    expect(button().getAttribute('aria-label')).toBe('Full screen')
+    expect(button().title).toBe('Full screen (F)')
+
+    await act(async () => button().click())
+    expect(editor.classList.contains('is-file-full-screen')).toBe(true)
+    expect(button().getAttribute('aria-label')).toBe('Exit full screen')
+    expect(button().title).toBe('Exit full screen (Esc)')
+    // The panel's own Close and Show in folder step aside; the file is the one it was, never opened again.
+    expect(editor.querySelector('[aria-label="Close preview"]')).toBeNull()
+    expect(host.querySelector('[data-testid="mock-doc-engine"]')).toBe(viewer)
+    expect(readAsset).toHaveBeenCalledTimes(1)
+
+    // Escape leaves full screen first; the file stays open.
+    const escape = () => editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await act(async () => { escape() })
+    expect(editor.classList.contains('is-file-full-screen')).toBe(false)
+    expect(host.querySelector('[data-testid="mock-doc-engine"]')).toBe(viewer)
+
+    // F takes it full screen again, but not when typed in a field.
+    await act(async () => { viewer.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true, cancelable: true })) })
+    expect(editor.classList.contains('is-file-full-screen')).toBe(true)
+    const field = document.createElement('input')
+    editor.append(field)
+    await act(async () => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true, cancelable: true })) })
+    expect(editor.classList.contains('is-file-full-screen')).toBe(true)
+    field.remove()
+    await act(async () => { escape() })
+    expect(editor.classList.contains('is-file-full-screen')).toBe(false)
+    // A second Escape closes the preview, as before.
+    await act(async () => { escape() })
+    expect(host.querySelector('.files-editor')).toBeNull()
+  })
+
+  it('BotFilePane offers full screen for a document, never for a sound', async () => {
+    const pdfPath = '/home/me/.mousse/bots/files/inbox/report.pdf'
+    await act(async () => root.render(createElement(BotFilePane, { botId: 'inbox', path: pdfPath, onClose: () => {} })))
+    await flush()
+    const pane = host.querySelector<HTMLElement>('.bot-file-pane')!
+    await act(async () => pane.querySelector<HTMLButtonElement>('button[aria-label="Full screen"]')!.click())
+    expect(pane.classList.contains('is-file-full-screen')).toBe(true)
+    expect(pane.querySelector('button[aria-label="Close file"]')).toBeNull()
+    await act(async () => { pane.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(pane.classList.contains('is-file-full-screen')).toBe(false)
+    expect(pane.querySelector('button[aria-label="Close file"]')).not.toBeNull()
+
+    ;(window as unknown as { mousse: { fs: Record<string, unknown> } }).mousse.fs.openMediaUrl = vi.fn(async () => ({ url: 'mousse-media://sound' }))
+    ;(window as unknown as { mousse: { fs: Record<string, unknown> } }).mousse.fs.releaseMediaUrl = vi.fn(async () => undefined)
+    await act(async () => root.render(createElement(BotFilePane, { botId: 'inbox', path: '/home/me/.mousse/bots/files/inbox/memo.mp3', onClose: () => {} })))
+    await flush()
+    expect(host.querySelector('button[aria-label="Full screen"]')).toBeNull()
+  })
+
   it('BotFilePane refuses unknown binary files instead of dumping NUL bytes as a code block', async () => {
     readFile.mockResolvedValueOnce('PK\x03\x04\x00binary-junk')
     const binPath = 'C:\\Users\\me\\.mousse\\bots\\files\\inbox\\archive.bin'

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { ArrowShrink, ChevronLeft, ChevronRight, Minus, Plus } from '../../lib/icons'
 import { DelayedLoader } from '../ui/DelayedLoader'
+import { useViewerZoom } from '../fileViewer/FileViewRegion'
+import { withShortcut } from '../fileViewer/viewerKeys'
 import { DOC_MAX_ZOOM, DOC_MIN_ZOOM, stepZoom } from './pdfLayout'
 import { createWorkerClient, type WorkerClient } from './workerRpc'
 import type { PptxSlideSummary, PptxWorkerMethods } from './pptx.worker'
@@ -96,6 +98,10 @@ export default function PptxDocumentViewer({ data, compact = false }: { path: st
     return Math.min(availW / activeSlide.width, availH / activeSlide.height)
   }, [activeSlide, zoom, stageSize.width, stageSize.height, compact])
 
+  // Control (Command) with + and -, the wheel or a pinch zoom the slide; with 0 it fits the view again.
+  const rootRef = useRef<HTMLDivElement>(null)
+  useViewerZoom(rootRef, activeSlide ? { zoom: (how) => setZoom(how === 'reset' ? null : stepZoom(scale, how === 'in' ? 1 : -1)) } : null)
+
   const frameWidth = activeSlide ? Math.max(120, Math.round(activeSlide.width * scale)) : 0
   const frameHeight = activeSlide ? Math.max(80, Math.round(activeSlide.height * scale)) : 0
 
@@ -149,7 +155,7 @@ export default function PptxDocumentViewer({ data, compact = false }: { path: st
   }
 
   return (
-    <div className={`doc-viewer${compact ? ' is-compact' : ''}`} data-doc-kind="pptx" tabIndex={0} onKeyDown={handleKeyDown}>
+    <div ref={rootRef} className={`doc-viewer${compact ? ' is-compact' : ''}`} data-doc-kind="pptx" tabIndex={0} onKeyDown={handleKeyDown}>
       <div className="doc-viewer-bar" role="toolbar" aria-label="Presentation controls">
         <div className="doc-viewer-group">
           <button
@@ -184,7 +190,7 @@ export default function PptxDocumentViewer({ data, compact = false }: { path: st
             type="button"
             className="doc-viewer-btn"
             aria-label="Zoom out"
-            title="Zoom out"
+            title={withShortcut('Zoom out', 'out')}
             disabled={scale <= DOC_MIN_ZOOM + 0.01}
             onClick={() => setZoom(stepZoom(scale, -1))}
           >
@@ -204,7 +210,7 @@ export default function PptxDocumentViewer({ data, compact = false }: { path: st
             type="button"
             className="doc-viewer-btn"
             aria-label="Zoom in"
-            title="Zoom in"
+            title={withShortcut('Zoom in', 'in')}
             disabled={scale >= DOC_MAX_ZOOM - 0.01}
             onClick={() => setZoom(stepZoom(scale, 1))}
           >

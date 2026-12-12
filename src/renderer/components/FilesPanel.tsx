@@ -4,7 +4,10 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import Editor, { type BeforeMount, type OnMount } from '@monaco-editor/react'
 import type { Monaco } from '@monaco-editor/react'
 import type { editor } from 'monaco-editor'
-import { AlertTriangle, ArrowShrink, ChevronRight, Code2, Eye, FolderOpen, Maximize, Search, WrapText, X } from '../lib/icons'
+import { AlertTriangle, ChevronRight, Code2, Eye, FolderOpen, Search, WrapText, X } from '../lib/icons'
+import { FullScreenButton, useFileViewRegion, ViewerZoomBinding } from './fileViewer/FileViewRegion'
+import { ImageViewer } from './fileViewer/ImageViewer'
+import { typingTarget } from './fileViewer/viewerKeys'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import { useCommand } from '../commands/commandRegistry'
 import { remoteFilesRoot, useFilesRoot } from '../hooks/useActiveProjectPath'
@@ -172,12 +175,6 @@ function pickedFileTarget(path: string, checkout: string | null, fromBrowsedFold
   return pathInside(path, checkout) === null ? fileLocation(path) : { path }
 }
 
-/** Whether a key press belongs to a text field or the code editor, which keep their own Escape and Ctrl+L. */
-function typingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  return Boolean(target.closest('input, textarea, select, [contenteditable="true"], .monaco-editor'))
-}
-
 function assetSignature(data: ArrayLike<number>, mimeType: string): string {
   let hash = data.length
   const stride = Math.max(1, Math.floor(data.length / 64))
@@ -289,9 +286,6 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const stepZoomRef = useRef<(direction: 1 | -1) => void>(() => {})
   stepZoomRef.current = (direction) => setReadingZoom(stepReadingZoom(readingZoom, direction))
   const onReadingZoomStep = useCallback((direction: 1 | -1) => stepZoomRef.current(direction), [])
-  /** Images show at their own size instead of fitted to the panel. */
-  const [imageActualSize, setImageActualSize] = useState(false)
-  const [imageSizes, setImageSizes] = useState<Record<string, { width: number; height: number }>>({})
   useEffect(() => {
     const previews: Record<string, string> = {}
     for (const path of openPaths) {
@@ -1030,7 +1024,10 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   }
   const showsSource = ready && rendered !== true && !isAssetView(selected!.kind)
   const readsMarkdown = rendered === true && selected?.kind === 'markdown'
-  const imageSize = selected?.kind === 'image' && selectedKey ? imageSizes[selectedKey] : undefined
+  // What the open file shows can go full screen: anything shown, not a file still opening, unreadable or binary.
+  const shown = Boolean(selected && !selected.loading && !selected.initialLoadFailed && (
+    (isDocumentView(selected.kind) && selected.assetData) || ((selected.kind === 'image' || selected.kind === 'video') && selected.assetUrl) || !selected.binary))
+  const region = useFileViewRegion(shown)
   const selectedLocation = selected && !selected.target.root && isAbsolutePath(selected.target.path)
     ? selected.target.path : selectedPath
   const crumbPath = selectedLocation ? normalizeWorkspacePath(selectedLocation, filesRoot) : null
@@ -1099,12 +1096,15 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       {!selectedPath && <ResizablePanelSidebar className="files-sidebar" defaultWidth={240} fill>
         {browser}
       </ResizablePanelSidebar>}
-      {selectedPath && <div className="files-editor" role="region" aria-label={crumbPath ?? selectedPath} onKeyDown={(event) => {
+      {selectedPath && <div ref={region.ref} tabIndex={-1} className={`files-editor file-view-region${region.fullScreen ? ' is-file-full-screen' : ''}`} role="region" aria-label={crumbPath ?? selectedPath} onKeyDown={(event) => {
+        // Full screen first: F turns it on and off, Escape leaves it before it closes anything.
+        if (region.onKeyDown(event)) return
         // Escape closes the preview, except where a text field or the code editor uses it.
         if (event.key !== 'Escape' || event.defaultPrevented || typingTarget(event.target)) return
         event.preventDefault()
         closePreview()
       }}>
+        <region.Provider>
         {/* One row: where the file is, then its controls as small icon buttons. */}
         <div className="panel-toolbar files-editor-toolbar">
           <div className="files-crumbs" title={fullPath ?? undefined}>
@@ -1115,10 +1115,6 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           </div>
           <div className="files-toolbar-actions">
             {saveLabel && selected && <span className={`files-save-status ${selected.saveState}`}>{saveLabel}</span>}
-            {imageSize && <span className="files-bar-note">{imageSize.width} × {imageSize.height}</span>}
-            {imageSize && <BarButton label={imageActualSize ? 'Fit to panel' : 'Actual size'} onClick={() => setImageActualSize(!imageActualSize)}>
-              {imageActualSize ? <ArrowShrink size={14} strokeWidth={2} /> : <Maximize size={14} strokeWidth={2} />}
-            </BarButton>}
             {rendered !== null && <BarButton label={rendered ? 'Show source' : 'Show preview'} onClick={() => setRendered(!rendered)}>
               {rendered ? <Code2 size={14} strokeWidth={2} /> : <Eye size={14} strokeWidth={2} />}
             </BarButton>}
@@ -1127,8 +1123,9 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
             {(showsSource || readsMarkdown) && <BarButton label="Wrap lines" pressed={wordWrap} onClick={() => setWordWrap(!wordWrap)}>
               <WrapText size={14} strokeWidth={2} />
             </BarButton>}
-            {folderPath && <BarButton label="Show in folder" onClick={showInFolder}><FolderOpen size={14} strokeWidth={2} /></BarButton>}
-            <BarButton label="Close preview" shortcut="Esc" onClick={closePreview}><X size={14} strokeWidth={2} /></BarButton>
+            {folderPath && !region.fullScreen && <BarButton label="Show in folder" onClick={showInFolder}><FolderOpen size={14} strokeWidth={2} /></BarButton>}
+            {shown && <FullScreenButton region={region} className="files-icon-btn" />}
+            {!region.fullScreen && <BarButton label="Close preview" shortcut="Esc" onClick={closePreview}><X size={14} strokeWidth={2} /></BarButton>}
           </div>
         </div>
         {selected?.error && <div className={`panel-error ${selected.saveState === 'conflict' ? 'files-conflict' : ''}`}>
@@ -1155,16 +1152,11 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
             }}>Keep mine</button>
           </div>}
         </div>}
+        {readsMarkdown && <ViewerZoomBinding zoom={{ zoom: (how) => (how === 'reset' ? setReadingZoom(1) : onReadingZoomStep(how === 'in' ? 1 : -1)) }} />}
         {selected?.loading ? <DelayedLoader label={`Opening ${basename(selected.path)}`} className="files-editor-loader" />
           : selected?.initialLoadFailed ? <div className="files-editor-empty">Unable to read this file. Use Retry open above.</div>
           : selected && isDocumentView(selected.kind) && selected.assetData ? <DocumentViewer key={selectedKey ?? selected.path} kind={selected.kind} path={selected.path} data={selected.assetData} />
-          : selected && selected.kind === 'image' && selected.assetUrl ? <div className={`files-asset-preview files-image-preview${imageActualSize ? ' actual-size' : ''}`}>
-            <img src={selected.assetUrl} alt={selected.path} onLoad={(event) => {
-              const { naturalWidth: width, naturalHeight: height } = event.currentTarget
-              const key = selectedKey
-              if (key && width && height) setImageSizes((sizes) => sizes[key]?.width === width && sizes[key]?.height === height ? sizes : { ...sizes, [key]: { width, height } })
-            }} />
-          </div>
+          : selected && selected.kind === 'image' && selected.assetUrl ? <ImageViewer key={selectedKey ?? selected.path} src={selected.assetUrl} alt={selected.path} />
           : selected && selected.kind === 'video' && selected.assetUrl ? <div className="files-asset-preview files-video-preview"><VideoPlayer url={selected.assetUrl} label={basename(selected.path)} /></div>
           : selected?.binary ? <div className="files-editor-empty">Binary files cannot be edited.</div>
           : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} keepModel value={selected.content} readOnly={lacksWorkspaceBinding(selected)} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} previewZoom={readingZoom} onPreviewZoomStep={onReadingZoomStep} previewMargin={READING_MARGIN_SIZE[readingMargin]} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
@@ -1172,6 +1164,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           : selected ? <div className="files-monaco-editor"><Editor path={selectedKey ?? selected.path} value={selected.content} language={languageForPath(selected.path, availableLanguageIds)} theme={MOUSSE_EDITOR_THEME} keepCurrentModel beforeMount={beforeMount} onMount={onMount} onChange={(value) => updateContent(value ?? '')} options={{ readOnly: lacksWorkspaceBinding(selected), automaticLayout: true, bracketPairColorization: { enabled: true }, matchBrackets: 'always', minimap: { enabled: false }, lineNumbers: 'on', scrollBeyondLastLine: false, fontFamily: codeFont, ariaLabel: selected.path, fontSize: 13, tabSize: 2, detectIndentation: true, wordWrap: wordWrap ? 'on' : 'off' }} /></div>
           : !filesRoot && !filesRootLoading && (filesRootUnavailable || (!remote && projectId)) ?<div className="files-editor-empty">The thread’s folder is unavailable.</div>
           : <DelayedLoader label={`Opening ${basename(selectedPath)}`} className="files-editor-loader" />}
+        </region.Provider>
       </div>}
     </div>
   )

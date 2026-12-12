@@ -1076,7 +1076,6 @@ html[data-theme='high-contrast'] .bot-conversation .chat-input-area.bot-input-ar
 .bot-file-button:hover { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
 .bot-file-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 18px 22px; }
 .bot-file-body.is-document, .bot-side .bot-file-body.is-document { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
-.bot-file-image { display: block; max-width: 100%; border-radius: 10px; }
 .bot-file-state { margin: 0 0 10px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); }
 .bot-file-state-pad { padding: 14px 18px; }
 /* A video fits the pane whole, never scrolled: its player's controls stay in view. */
