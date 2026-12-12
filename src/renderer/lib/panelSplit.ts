@@ -9,6 +9,8 @@ export const DEFAULT_MAIN_AREA_WIDTH = 440
 export const MIN_CONVERSATION_WIDTH = 280
 /** The narrowest panel area when the row can fit both panes' minimums. */
 const MIN_MAIN_AREA_WIDTH = 160
+/** The gutter right of the conversation pane (its margin, frameless-shell.css). */
+const CONVERSATION_GUTTER = 8
 /** The threads sidebar's widest share of the window (App.tsx). */
 export const THREADS_SIDEBAR_MAX_SHARE = 0.4
 
@@ -47,12 +49,12 @@ export function mainAreaWidthAtPointer(clientX: number, row: ConversationRow, co
  * The panel area's CSS width and minimum. A saved width wider than the window cannot overflow it: the
  * conversation keeps its minimum (`--conversation-min-width`, app.css) and the panel area shrinks (flex).
  * If space is tight, the minimum also shrinks. `100%` is the workspace, which includes the threads
- * sidebar and dividers (`besideWidth` pixels).
+ * sidebar and dividers (`besideWidth` pixels) and the conversation's gutter.
  */
 export function mainAreaStyle(width: number | null, besideWidth: number): { width: string; minWidth: string } {
   const beside = Math.max(0, Math.round(besideWidth))
   return {
     width: `${width ?? DEFAULT_MAIN_AREA_WIDTH}px`,
-    minWidth: `min(${MIN_MAIN_AREA_WIDTH}px, max(0px, 100% - ${beside}px - var(--conversation-min-width, ${MIN_CONVERSATION_WIDTH}px)))`
+    minWidth: `min(${MIN_MAIN_AREA_WIDTH}px, max(0px, 100% - ${beside + CONVERSATION_GUTTER}px - var(--conversation-min-width, ${MIN_CONVERSATION_WIDTH}px)))`
   }
 }
