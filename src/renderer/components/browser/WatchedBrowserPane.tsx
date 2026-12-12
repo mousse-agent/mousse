@@ -14,6 +14,7 @@ import { PageDropdown } from './PageDropdown'
 import { WatchedBrowserFrame } from './WatchedBrowserFrame'
 import { useBrowserInput } from './useBrowserInput'
 import { pageAtZoom, useWatchedBrowserZoom, zoomRange } from './watchedBrowserZoom'
+import { holdZoomKeys } from '../../lib/zoomKeys'
 import './watchedBrowser.css'
 
 /**
@@ -137,12 +138,9 @@ export function useStagePageSize(element: RefObject<HTMLElement | null>): Watche
 }
 
 /** Tells the app the page has the keyboard (its zoom keys are the page's), or no longer. An app without the call keeps its own. */
+const PAGE_KEYBOARD = Symbol('watched browser page')
 function pageKeyboard(on: boolean): void {
-  try {
-    void window.mousse?.zoom?.pageKeyboard(on)?.catch(() => undefined)
-  } catch {
-    // An older app's bridge: the app keeps its zoom keys.
-  }
+  holdZoomKeys(PAGE_KEYBOARD, on)
 }
 
 /** How long a refusal of the person's input stays said. */

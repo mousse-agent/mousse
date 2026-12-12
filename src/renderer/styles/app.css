@@ -7027,7 +7027,14 @@ html[data-theme='high-contrast'] .composer-input::placeholder {
 /* A file a reply of another computer's thread hands over, opened read-only from its chip. */
 .handed-file-viewer-state { margin: 0 0 12px; color: var(--text-secondary); font-size: 12.5px; }
 .modal-footer > .handed-file-save { gap: 6px; padding: 0 12px 0 10px; }
-.handed-file-viewer-image { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; object-fit: contain; }
+.handed-file-viewer-frame { display: flex; flex-direction: column; height: min(70vh, 640px); min-height: 0; }
+/* Full screen: the file fills the window under a bar with its name and the way back. */
+.handed-file-region.is-file-full-screen .handed-file-viewer-frame,
+.handed-file-region.is-file-full-screen .handed-file-viewer-text { flex: 1 1 0; height: auto; }
+.handed-file-region.is-file-full-screen > :not(.handed-file-full-bar) { flex: 1 1 0; min-height: 0; }
+.handed-file-region.is-file-full-screen .doc-viewer { flex: 1 1 0; min-height: 0; }
+.handed-file-full-bar { display: flex; flex: none; align-items: center; gap: 8px; padding: 8px 12px 8px 18px; border-bottom: 1px solid rgba(var(--accent-pale-rgb), .1); }
+.handed-file-full-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 /* Its text as the Files panel shows it (code, or rendered Markdown), in a box the editor fills. */
 .handed-file-viewer-text { display: flex; flex-direction: column; height: min(70vh, 640px); min-height: 0; }
 

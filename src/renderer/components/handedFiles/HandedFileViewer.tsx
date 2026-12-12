@@ -8,6 +8,8 @@ import { ipcErrorLine } from '../../lib/errorText'
 import { Download, Loader2 } from '../../lib/icons'
 import { isDocumentView, viewKindForPath } from '../../utils/fileEditor'
 import { DocumentViewer } from '../documents/DocumentViewer'
+import { FullScreenButton, useFileViewRegion } from '../fileViewer/FileViewRegion'
+import { ImageViewer } from '../fileViewer/ImageViewer'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { showToast } from '../ui/Toast'
@@ -49,8 +51,8 @@ function Body({ file, read }: { file: ShownFile; read: Extract<Read, { state: 'r
     [read]
   )
   useEffect(() => () => { if (picture) URL.revokeObjectURL(picture) }, [picture])
-  if (picture) return <img className="handed-file-viewer-image" src={picture} alt={file.name} draggable={false} />
-  if (isDocumentView(kind)) return <DocumentViewer kind={kind} path={file.path} data={read.data} compact />
+  if (picture) return <div className="handed-file-viewer-frame"><ImageViewer src={picture} alt={file.name} compact /></div>
+  if (isDocumentView(kind)) return <div className="handed-file-viewer-frame"><DocumentViewer kind={kind} path={file.path} data={read.data} compact /></div>
   if (file.type === 'text' || kind === 'text' || kind === 'markdown' || kind === 'html') {
     const text = new TextDecoder().decode(read.data.subarray(0, MAX_TEXT_BYTES))
     if (!text.includes('\0')) {
@@ -233,6 +235,8 @@ function ThreadFileViewer({ file, read: readFile, save, readKey, failureText, sa
   const shown = read.state === 'ready'
     ? { size: read.size, ...(read.mtimeMs !== undefined ? { mtimeMs: read.mtimeMs } : {}), ...(read.hash !== undefined ? { hash: read.hash } : {}) }
     : undefined
+  // Full screen once there is something to show: the file over the whole window, its name and the way back above it.
+  const region = useFileViewRegion(read.state === 'ready')
   // On the window, not in the transcript it opened from: the transcript's fade mask and layers would show through it.
   return createPortal(
     <Modal
@@ -240,12 +244,21 @@ function ThreadFileViewer({ file, read: readFile, save, readKey, failureText, sa
       className="pasted-text-preview handed-file-viewer"
       title={file.name}
       onClose={onClose}
-      footer={read.state === 'failed' && !read.saveable ? undefined : <SaveAs name={file.name} save={save} shown={shown} {...(saveFailure ? { failureText: saveFailure } : {})} />}
+      footer={read.state === 'failed' && !read.saveable ? undefined : <>
+        {read.state === 'ready' && <FullScreenButton region={region} className="settings-icon-btn" />}
+        <SaveAs name={file.name} save={save} shown={shown} {...(saveFailure ? { failureText: saveFailure } : {})} />
+      </>}
     >
       {read.state === 'ready' && read.changed && <p className="handed-file-viewer-state">{CHANGED_NOTICE}</p>}
       {read.state === 'loading' ? <DelayedLoader label="Opening" />
         : read.state === 'failed' ? <p className="handed-file-viewer-state" role="alert">{read.message}</p>
-        : <Body file={file} read={read} />}
+        : <div ref={region.ref} tabIndex={-1} className={`handed-file-region file-view-region${region.fullScreen ? ' is-file-full-screen' : ''}`} onKeyDown={region.onKeyDown}>
+          {region.fullScreen && <div className="handed-file-full-bar">
+            <span className="handed-file-full-name" title={file.path}>{file.name}</span>
+            <FullScreenButton region={region} className="settings-icon-btn" />
+          </div>}
+          <region.Provider><Body file={file} read={read} /></region.Provider>
+        </div>}
     </Modal>,
     document.body
   )

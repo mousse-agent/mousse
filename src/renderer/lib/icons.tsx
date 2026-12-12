@@ -193,6 +193,10 @@ import WebhookIcon from '@hugeicons/core-free-icons/WebhookIcon'
 import WorkflowCircle03Icon from '@hugeicons/core-free-icons/WorkflowCircle03Icon'
 import WorkflowSquare01Icon from '@hugeicons/core-free-icons/WorkflowSquare01Icon'
 import Wrench01Icon from '@hugeicons/core-free-icons/Wrench01Icon'
+import FullScreenIcon from '@hugeicons/core-free-icons/FullScreenIcon'
+import MinimizeScreenIcon from '@hugeicons/core-free-icons/MinimizeScreenIcon'
+import FitToScreenIcon from '@hugeicons/core-free-icons/FitToScreenIcon'
+import ArrowHorizontalIcon from '@hugeicons/core-free-icons/ArrowHorizontalIcon'
 
 export interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'stroke'> {
   size?: number | string
@@ -297,6 +301,10 @@ export const GitPullRequest = /* @__PURE__ */ createIcon('GitPullRequest', GitPu
 export const GitPullRequestClosed = /* @__PURE__ */ createIcon('GitPullRequestClosed', GitPullRequestClosedIcon)
 export const Globe = /* @__PURE__ */ createIcon('Globe', Globe02Icon)
 export const Maximize = /* @__PURE__ */ createIcon('Maximize', ArrowExpandDiagonal01Icon)
+export const FullScreen = /* @__PURE__ */ createIcon('FullScreen', FullScreenIcon)
+export const ExitFullScreen = /* @__PURE__ */ createIcon('ExitFullScreen', MinimizeScreenIcon)
+export const FitPage = /* @__PURE__ */ createIcon('FitPage', FitToScreenIcon)
+export const FitWidth = /* @__PURE__ */ createIcon('FitWidth', ArrowHorizontalIcon)
 export const GripVertical = /* @__PURE__ */ createIcon('GripVertical', DragDropVerticalIcon)
 export const Hammer = /* @__PURE__ */ createIcon('Hammer', HammerIcon)
 export const Hash = /* @__PURE__ */ createIcon('Hash', HashtagIcon)

@@ -10,6 +10,8 @@ import { classifyLink, routeLink } from '../../utils/chatLinks'
 import { isBinaryContent, isDocumentView, viewKindForPath, type DocumentViewKind } from '../../utils/fileEditor'
 import { fileLocation, isAbsolutePath } from '../../utils/filesBrowse'
 import { DocumentViewer } from '../documents/DocumentViewer'
+import { FullScreenButton, useFileViewRegion } from '../fileViewer/FileViewRegion'
+import { ImageViewer } from '../fileViewer/ImageViewer'
 import { VideoPlayer } from '../media/VideoPlayer'
 import { parseMousseFileLink } from '../../../shared/chatReferences'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
@@ -261,9 +263,9 @@ function useFileText(path: string, enabled: boolean): TextRead {
 
 function ImagePreview({ path }: { path: string }) {
   const image = useFileImage(path)
-  if (image?.failed) return <p className="bot-file-state">Can't show this picture.</p>
-  if (!image?.url) return <p className="bot-file-state">Opening…</p>
-  return <img className="bot-file-image" src={image.url} alt={pathName(path)} draggable={false} />
+  if (image?.failed) return <p className="bot-file-state bot-file-state-pad">Can't show this picture.</p>
+  if (!image?.url) return <p className="bot-file-state bot-file-state-pad">Opening…</p>
+  return <ImageViewer src={image.url} alt={pathName(path)} compact />
 }
 
 type DocumentRead =
@@ -369,20 +371,27 @@ export function BotFilePane({ botId, path, onClose }: { botId: string; path: str
   const label = botPathLabel(path, botId)
   const host = useContext(BotFilesContext)
   const kind = viewKindForPath(path)
+  const isImage = IMAGE_FILE.test(path)
   const isDocument = isDocumentView(kind)
   const isVideo = kind === 'video'
-  return <aside className="bot-file-pane" aria-label={`File ${label}`}>
+  const isAudio = !isImage && botFileKind(path) === 'audio'
+  // A sound's player gains nothing from the whole window.
+  const region = useFileViewRegion(!isAudio)
+  return <aside ref={region.ref} tabIndex={-1} className={`bot-file-pane file-view-region${region.fullScreen ? ' is-file-full-screen' : ''}`} aria-label={`File ${label}`} onKeyDown={region.onKeyDown}>
     <header className="bot-file-head">
       <span className="bot-file-name" title={path}>{label}</span>
-      <button type="button" className="bot-file-button" title="Show in folder" aria-label="Show in folder" onClick={() => fileActions.showInFolder(path, host?.failed)}><FolderOpen size={15} aria-hidden /></button>
-      <button type="button" className="bot-file-button" title="Close" aria-label="Close file" onClick={onClose}><X size={15} aria-hidden /></button>
+      {!region.fullScreen && <button type="button" className="bot-file-button" title="Show in folder" aria-label="Show in folder" onClick={() => fileActions.showInFolder(path, host?.failed)}><FolderOpen size={15} aria-hidden /></button>}
+      {!isAudio && <FullScreenButton region={region} className="bot-file-button" size={15} />}
+      {!region.fullScreen && <button type="button" className="bot-file-button" title="Close" aria-label="Close file" onClick={onClose}><X size={15} aria-hidden /></button>}
     </header>
-    <div className={`bot-file-body${isDocument ? ' is-document' : isVideo ? ' is-video' : ''}`}>
-      {IMAGE_FILE.test(path) ? <ImagePreview path={path} />
-        : isDocument ? <DocumentPreview key={path} path={path} kind={kind} />
-        : isVideo ? <VideoPreview key={path} path={path} />
-        : botFileKind(path) === 'audio' ? <AudioPreview key={path} path={path} />
-        : <TextPreview key={path} path={path} />}
+    <div className={`bot-file-body${isDocument || isImage ? ' is-document' : isVideo ? ' is-video' : ''}`}>
+      <region.Provider>
+        {isImage ? <ImagePreview key={path} path={path} />
+          : isDocument ? <DocumentPreview key={path} path={path} kind={kind} />
+          : isVideo ? <VideoPreview key={path} path={path} />
+          : isAudio ? <AudioPreview key={path} path={path} />
+          : <TextPreview key={path} path={path} />}
+      </region.Provider>
     </div>
   </aside>
 }

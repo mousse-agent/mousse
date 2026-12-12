@@ -1,0 +1,95 @@
+/*
+ * A place showing a file, full screen: lifted into the top layer over the whole window, on the theme's solid surface
+ * (the window's own glass would show the app through it). The popover defaults (centred, fitted, bordered) are undone.
+ */
+.is-file-full-screen[popover] {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  color: var(--text-primary);
+  background: rgb(var(--surface-strong-rgb, var(--surface-base-rgb)));
+  box-shadow: none;
+  outline: none;
+}
+
+.is-file-full-screen[popover]::backdrop {
+  background: transparent;
+}
+
+/* The place itself is focusable (the keyboard stays in it), but only its controls show focus. */
+.file-view-region:focus {
+  outline: none;
+}
+
+/* The zoom shown, as a number that never shifts its neighbours as it changes. */
+.file-zoom-value {
+  min-width: 46px;
+  text-align: center;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A picture's view: centred while it fits, scrolled (or dragged) when larger. */
+.image-viewer-view {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--editor-bg, var(--terminal-bg, transparent));
+}
+
+.image-viewer-view.is-pannable {
+  cursor: grab;
+}
+
+.image-viewer-view.is-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.image-viewer-stage {
+  display: grid;
+  flex: none;
+  place-items: center;
+  margin: auto;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.image-viewer-stage img {
+  display: block;
+  max-width: none;
+}
+
+/* Until its size is known, the picture keeps to the view. */
+.image-viewer-stage:not([style]) img {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+/* Magnified, a picture shows its own pixels rather than a blur of them. */
+.image-viewer-stage img.is-magnified {
+  image-rendering: pixelated;
+}
+
+.image-viewer-size {
+  margin-left: auto;
+}
+
+/* Full screen has the room a side pane's compact viewer bar saves. */
+.is-file-full-screen .doc-viewer.is-compact .doc-viewer-bar {
+  gap: 6px;
+  padding: 4px 10px;
+}
