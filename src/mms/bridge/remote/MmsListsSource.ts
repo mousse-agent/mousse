@@ -3,7 +3,7 @@ import type { BotChip, BotSummary } from '../../../shared/bots/personal/chat'
 import { checkoutIconPath } from '../../../shared/projectCheckoutLink'
 import type { Project, Thread, ThreadActivityState, TurnState } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import { rollUpActivities, visibleThreads, isLocalOnlyThread } from '../../../shared/threadLineage'
+import { rollUpActivities, visibleThreads, isLocalOnlyThread, buildThreadLineageIndex } from '../../../shared/threadLineage'
 import { mmsJson } from './jsonOutput'
 import { phoneBotSummary } from './RemoteBots'
 import { withHiddenBots } from './botReach'
@@ -347,7 +347,8 @@ export class MmsListsSource {
     // Private threads (`Thread.localOnly`) and everything below them never reach another device's lists,
     // nor does a personal bot's thread (`Thread.botOwned`), or its state: the bot's chat shows its work.
     const all = s.threads.listAllThreads()
-    const inventory = all.filter((thread) => !thread.botOwned && !isLocalOnlyThread(thread, all))
+    const byId = buildThreadLineageIndex(all)
+    const inventory = all.filter((thread) => !thread.botOwned && !isLocalOnlyThread(thread, byId))
     const own = this.options.private === true
     // A phone lists threads the way the CLI does: subagents sit under their parent, not beside it. Another
     // computer lists them all, with their lineage, and builds the tree itself like the desktop sidebar.
