@@ -130,11 +130,9 @@ export class LifecycleReadLog {
   noteFile(path: string): void {
     const key = `file\0${path}`
     if (this.entries.has(key)) return
-    // Taken before the stat: a change after it gets a time at least one tick later than this. The earlier of the wall
-    // clock and the monotonic one: a time too late would take a fresh change for an old one, while one too early only
-    // reads more records as changed. The wall clock set back keeps it from running ahead of file times; a faked `Date`
-    // set forward in tests does not move it either.
-    const notedNs = BigInt(Math.floor(Math.min(Date.now(), performance.timeOrigin + performance.now()))) * 1_000_000n
+    // Taken before the stat: a change after it gets a time at least one tick later than this. The wall clock, which file
+    // times come from: the monotonic clock stops while the computer sleeps, and would read every change since as recent.
+    const notedNs = BigInt(Date.now()) * 1_000_000n
     const state = lifecycleFileState(path)
     if (state.untrusted) this.untrusted ??= path
     if (state.changedNs !== undefined && state.changedNs >= notedNs - RACY_NS) this.racy ??= path
