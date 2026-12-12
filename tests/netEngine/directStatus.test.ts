@@ -40,11 +40,12 @@ describe('DirectStatus', () => {
       kind: 'direct',
       why: 'slower',
       direct_ms: 180.4,
-      relay_ms: 40
+      relay_ms: 40,
+      route: { kind: 'tcp', class: 'tailnet' }
     })
     expect(status.missesOf(HOST.toLowerCase())).toEqual([
-      { kind: 'direct', why: 'slower', directMs: 180, relayMs: 40, at: 1_020 },
-      { kind: 'quic', why: 'no_answer', at: 1_010 }
+      { kind: 'direct', why: 'slower', directMs: 180, relayMs: 40, routeClass: 'tailnet', conn: 3, at: 1_020 },
+      { kind: 'quic', why: 'no_answer', conn: 3, at: 1_010 }
     ])
     // Another relayed path says nothing about leaving the relay.
     status.heard({
@@ -71,6 +72,16 @@ describe('DirectStatus', () => {
       conn: 6,
       route: { kind: 'tcp', class: 'lan' }
     })
+    expect(status.missesOf(HOST)).toEqual([])
+  })
+
+  it('forgets what was said about a relayed connection once it closes', () => {
+    const { status } = tracker()
+    status.heard({ ev: 'path.direct', identity: HOST, conn: 3, kind: 'direct', why: 'timeout' })
+    status.heard({ ev: 'path.direct', identity: HOST, conn: 4, kind: 'quic', why: 'no_answer' })
+    status.closed(3)
+    expect(status.missesOf(HOST)).toEqual([{ kind: 'quic', why: 'no_answer', conn: 4, at: 1_000 }])
+    status.closed(4)
     expect(status.missesOf(HOST)).toEqual([])
   })
 

@@ -594,13 +594,12 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
 
   // The same network is available only while it is the route in use; otherwise nothing confirmed it. A try known to
   // have failed says so below, and an offline computer's routes fail with the row's reason.
-  if (device.online && device.route)
-    for (const route of routes)
-      if (route.cls === 'lan' && route.state === 'available')
-        Object.assign(route, {
-          state: 'not confirmed',
-          ...(device.dialledThere ? { why: `${device.name} connected to this computer, so it isn't checked from here` } : {})
-        })
+  for (const route of routes)
+    if (route.cls === 'lan' && route.state === 'available')
+      Object.assign(route, {
+        state: 'not confirmed',
+        ...(device.dialledThere ? { why: `${device.name} connected to this computer, so it isn't checked from here` } : {})
+      })
 
   // On a relay this computer dialled: why its own routes and Direct QUIC did not take over (`path.direct`).
   if (device.route === 'relay' && device.online && !device.dialledThere)
@@ -620,8 +619,8 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       for (const route of routes) {
         if (route.state === 'in use' || route.state === 'failed') continue
         if (route.cls === 'relay' || route.cls === 'ssh' || route.cls === 'quic') continue
-        // A slower path that answered was not the same network: that one would have taken over.
-        if (slower && route.cls === 'lan') continue
+        // A slower path is the one route that answered (never the same network: that one takes over at once).
+        if (slower && (route.cls === 'lan' || route.cls !== miss.routeClass)) continue
         Object.assign(route, { state: slower ? 'available' : 'failed', why, ...(miss.reason ? { reason: miss.reason } : {}) })
       }
     }

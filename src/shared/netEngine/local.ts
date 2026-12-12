@@ -550,6 +550,10 @@ export interface NetEngineDirectMiss {
   /** With `slower`: the direct path's and the relay's round trips. */
   directMs?: number
   relayMs?: number
+  /** With `slower`: the class of the route that answered (`tailnet`, `public`, …); helpers that do not say leave it out. */
+  routeClass?: string
+  /** The relayed helper connection it was about. */
+  conn?: number
   /** When it was heard, ms since the epoch. */
   at: number
 }

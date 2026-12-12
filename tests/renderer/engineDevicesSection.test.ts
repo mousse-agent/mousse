@@ -1591,8 +1591,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
           node: 'n1',
           route: 'relay',
           transport: 'relay',
-          approvedAddresses: ['tcp://100.101.7.9:47100'],
-          directMisses: [{ kind: 'direct', why: 'slower', directMs: 180, relayMs: 40, at: 1 }]
+          approvedAddresses: ['tcp://100.101.7.9:47100', 'tcp://203.0.113.7:47100'],
+          directMisses: [{ kind: 'direct', why: 'slower', directMs: 180, relayMs: 40, routeClass: 'tailnet', at: 1 }]
         })
       ]
     })
@@ -1602,7 +1602,14 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
         /^Tailscale\s*100\.101\.7\.9:47100 · Available · Reachable, but slower than the relay \(180 ms vs 40 ms\)$/
       )
     )
-    // The path that answered was not the same network: that one would have taken over.
+    // Only the route that answered is slower; the others and the same network were not confirmed by it.
+    expect(routeRows()).toContainEqual(expect.stringMatching(/^Internet\s*203\.0\.113\.7:47100 · Available$/))
+    expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
+  })
+
+  it('shows the same network as not confirmed, never available, while the computer is still connecting', async () => {
+    daemon({ devices: [device({ node: 'n1', direction: 'out', state: 'connecting', online: false })] })
+    await mount()
     expect(routeRows()).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
   })
 

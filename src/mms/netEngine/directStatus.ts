@@ -76,9 +76,13 @@ export class DirectStatus {
     return this.rtts.get(key)?.ms
   }
 
-  /** The helper connection `conn` closed. */
+  /** The helper connection `conn` closed: its round trip goes, and what was said about leaving it if it was a relay. */
   closed(conn: number): void {
     this.rtts.delete(String(conn))
+    for (const [identity, kinds] of this.misses) {
+      for (const [kind, miss] of kinds) if (miss.conn === conn) kinds.delete(kind)
+      if (kinds.size === 0) this.misses.delete(identity)
+    }
   }
 
   /** The helper went: nothing it said holds. */
@@ -102,6 +106,10 @@ function readMiss(event: Record<string, unknown>, at: number): NetEngineDirectMi
       : undefined
   const directMs = ms(event.direct_ms)
   const relayMs = ms(event.relay_ms)
+  const route = event.route as { class?: unknown } | undefined
+  const routeClass =
+    route && typeof route.class === 'string' && route.class ? route.class.slice(0, 32) : undefined
+  const conn = typeof event.conn === 'number' && Number.isInteger(event.conn) ? event.conn : undefined
   return {
     kind,
     why,
@@ -110,6 +118,8 @@ function readMiss(event: Record<string, unknown>, at: number): NetEngineDirectMi
       : {}),
     ...(directMs !== undefined ? { directMs } : {}),
     ...(relayMs !== undefined ? { relayMs } : {}),
+    ...(routeClass ? { routeClass } : {}),
+    ...(conn !== undefined ? { conn } : {}),
     at
   }
 }
