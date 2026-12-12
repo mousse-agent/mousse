@@ -58,6 +58,15 @@ describe('a window’s calls about a bot of another computer', () => {
   let q: string
   const registry = (): RemoteBotRegistry => viewer.mms.bridge.remoteBots
   const router = (): BotRouter => viewer.mms.bridge.botRouter
+  /**
+   * Gives this device the bot back after a check that took it off: once this computer has dropped the bot (its feed
+   * said so), then listed again, so no later test meets the drop or the return half way.
+   */
+  const reachAgain = async () => {
+    await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeUndefined(), { timeout: 30_000 })
+    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+    await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 30_000 })
+  }
   const refused = async (call: Promise<unknown>): Promise<{ code?: string; details?: any }> => {
     try {
       await call
@@ -547,7 +556,7 @@ describe('a window’s calls about a bot of another computer', () => {
       const refusal = await refused(viewer.dispatch('bots.remote.file', { botId: q, path: panel }))
       expect(pictureFailure(refusal)).toBe('missing')
     } finally {
-      owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+      await reachAgain()
     }
   }, 60_000)
 
@@ -599,10 +608,8 @@ describe('a window’s calls about a bot of another computer', () => {
     try {
       expect(pictureFailure(await refused(read(tower)))).toBe('missing')
     } finally {
-      owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+      await reachAgain()
     }
-    // Back on the bot before the next test: this computer lists it again once its feed says so.
-    await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 30_000 })
   }, 60_000)
 
   it('sends an SVG by its name or by its bytes, as a phone does, never reads one back, and refuses a way out of the bot’s files and a link out of them', async () => {
@@ -921,12 +928,11 @@ describe('a window’s calls about a bot of another computer', () => {
     owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [] })
     try {
       const refusal = await refused(viewer.dispatch('bots.remote.files', { botId: q, path: '' }))
-      expect(refusal).toMatchObject({ code: 'stream_unknown' })
+      // Refused there, or already dropped here: either way, not there.
+      expect(['stream_unknown', 'bot_not_found']).toContain(refusal.code)
     } finally {
-      owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+      await reachAgain()
     }
-    // Back on the bot, as the next test needs it.
-    await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 30_000 })
 
     // A computer from before the method is asked to update, and sent nothing.
     const client = viewer.mms.bridge.router.client
