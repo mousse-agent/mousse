@@ -84,6 +84,18 @@ describe('a bot’s browser of another computer, as that computer loses the devi
     asked.length = 0
   }, 60_000)
 
+  it('says why the bot’s browser could not open there, in plain words, not as a bare conflict', async () => {
+    // No window on the bot's computer: its real `open` refuses, as when its app is closed.
+    await expect(fromWindow('bots.browser.open', { botId: q, viewId: 'view_reach_open' }))
+      .rejects.toMatchObject({ code: 'setup_required', message: expect.stringMatching(/^Open Mousse on .+ to use this bot's browser, then try again\.$/) })
+    // A tab another run or a person uses there.
+    const open = vi.spyOn(owner.mms.botBrowsers, 'open').mockRejectedValueOnce(new BrowserAutomationError({ code: 'human_controlled', message: 'This browser tab is in use by another agent execution' }))
+    await expect(fromWindow('bots.browser.open', { botId: q, viewId: 'view_reach_open' }))
+      .rejects.toMatchObject({ code: 'human_controlled', message: expect.stringMatching(/^This bot's browser is in use on .+ now\. Try again in a moment\.$/) })
+    open.mockRestore()
+    asked.length = 0
+  }, 60_000)
+
   it('ends a device’s hold at once when its connection drops', async () => {
     await viewer.dispatch('bots.browser.hold', { botId: q, viewId: 'view_reach_1', request: { op: 'take' } })
     expect(asked).toContain(`hold take remote:${viewerOnOwner}`)

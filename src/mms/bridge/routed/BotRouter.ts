@@ -697,6 +697,11 @@ export class BotRouter implements BotRouterPort {
         throw new DomainRpcError('model_unavailable', BOT_SETUP_REFUSALS.model_unavailable(), error.details)
       // A browser hold that ended there: the window's own words for it, as for a bot of this computer.
       if (reason === 'hold_ended') throw new DomainRpcError('hold_ended', "You don't hold this browser now.")
+      // A bot's browser that could not open there: why, in plain words, instead of a bare conflict.
+      if (method.startsWith('bots.browser.') && reason === 'browser_needs_app')
+        throw new DomainRpcError('setup_required', `Open Mousse on ${computer.name} to use this bot's browser, then try again.`)
+      if (method.startsWith('bots.browser.') && reason === 'browser_in_use')
+        throw new DomainRpcError('human_controlled', `This bot's browser is in use on ${computer.name} now. Try again in a moment.`)
       // Held bot messages already answered there: the same refusal as for a bot of this computer.
       if (reason === 'hold_settled') throw new DomainRpcError('hold_settled', 'These were already answered. The chat shows what waits now.')
       // Refused with no reason: a computer from before answers from other devices (it does not list the method) needs

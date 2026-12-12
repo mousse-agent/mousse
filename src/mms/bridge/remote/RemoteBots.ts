@@ -894,6 +894,10 @@ function refusal(error: unknown): never {
   if (code === 'agent_hops_exceeded') throw new NetError('conflict', message, { details: { reason: code } })
   // A browser hold that ended (taken back, run out): the window says it no longer holds it.
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
+  // A bot's browser that could not open here (no window, a tab another run or a person uses): the device's window says
+  // why in its own words, since a refusal's message does not travel.
+  if (code === 'setup_required') throw new NetError('conflict', message, { details: { reason: 'browser_needs_app' } })
+  if (code === 'human_controlled') throw new NetError('conflict', message, { details: { reason: 'browser_in_use' } })
   // A sandbox change made from a view that is no longer current: the window reads the setting again.
   if (code === 'stale') throw new NetError('conflict', message, { details: { reason: 'stale' } })
   // A kept background command no longer waiting (answered on another device, dropped): nothing started.
