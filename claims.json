@@ -16,28 +16,6 @@
       "expiresAt": "2026-12-12T19:14:10.334Z"
     },
     {
-      "task": "fix/nightly-blockers",
-      "session": "agibook-6def02",
-      "machine": "agibook",
-      "branch": "fix/nightly-blockers",
-      "paths": [
-        "tests/trustFolder.test.ts",
-        "tests/gitCommandSources.test.ts",
-        "src/renderer/components/onboarding/onboarding.css",
-        "tests/renderer/warm-start-column-electron.test.ts",
-        "tests/renderer/profileReady-startup-electron.test.ts",
-        "tests/electronFixturesWithoutGpu.test.ts",
-        "tests/fixtures/file-viewer-keys/main.ts",
-        "src/main/browser/browserGuestPreload.ts",
-        "tests/bots/botScheduleEndAndSay.test.ts",
-        "tests/browserSelectPicker.test.ts",
-        "tests/browserReliability-electron.test.ts",
-        "src/main/browser/automation/session.ts"
-      ],
-      "claimedAt": "2026-12-12T21:58:50.039Z",
-      "expiresAt": "2026-12-12T23:58:50.039Z"
-    },
-    {
       "task": "mousse/fix-antigravity-update-already-in-progress",
       "session": "Aeonix-1bdb69",
       "machine": "Aeonix",
