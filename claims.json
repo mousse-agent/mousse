@@ -59,6 +59,18 @@
       "expiresAt": "2026-12-12T16:26:30.750Z"
     },
     {
+      "task": "mousse/onboarding-for-non-technical-users",
+      "session": "Aeonix-f95741",
+      "machine": "Aeonix",
+      "branch": "mousse/onboarding-for-non-technical-users",
+      "paths": [
+        "src/renderer/components/onboarding",
+        "tests/renderer/firstRunSetup.test.ts"
+      ],
+      "claimedAt": "2026-12-12T14:46:43.311Z",
+      "expiresAt": "2026-12-12T16:46:43.311Z"
+    },
+    {
       "task": "phone-default-full-access",
       "session": "Aeonix-428974",
       "machine": "Aeonix",
