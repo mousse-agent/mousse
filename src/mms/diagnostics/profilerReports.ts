@@ -177,12 +177,39 @@ function viewSummary(views: readonly AppViewInfo[]) {
   return { applet: of('applet'), browser: of('browser') }
 }
 
+/** A Chromium status word (`enabled`, `disabled_software`...); anything else becomes `other`. */
+function statusWord(value: unknown): string {
+  return typeof value === 'string' && /^[a-z][a-z_]{0,39}$/.test(value) ? value : 'other'
+}
+
+/**
+ * Whether Chromium still draws the windows on the GPU, from the app's report (main/diagnostics/gpuHealth.ts). Null
+ * when the app did not say: an older app, or a service that dropped the field.
+ */
+export function gpuAccelerationOf(hints: unknown, now: number) {
+  const raw = (hints as { gpu?: unknown } | null | undefined)?.gpu as Record<string, unknown> | null | undefined
+  if (!raw || typeof raw !== 'object' || typeof raw.hardwareAccelerated !== 'boolean' || typeof raw.softwareFallback !== 'boolean') return null
+  const crashes = typeof raw.crashes === 'number' && Number.isFinite(raw.crashes) && raw.crashes >= 0 ? Math.round(raw.crashes) : 0
+  const lastCrashAt = typeof raw.lastCrashAt === 'number' && Number.isFinite(raw.lastCrashAt) ? raw.lastCrashAt : null
+  return {
+    hardwareAccelerated: raw.hardwareAccelerated,
+    softwareFallback: raw.softwareFallback,
+    compositing: statusWord(raw.compositing),
+    rasterization: statusWord(raw.rasterization),
+    webgl: statusWord(raw.webgl),
+    gpuProcessCrashes: crashes,
+    lastCrashSecondsAgo: lastCrashAt === null ? null : Math.max(0, Math.round((now - lastCrashAt) / 1000))
+  }
+}
+
 /** `profiler_gpu_hints`. */
-export function gpuHintsReport(sample: MemorySample, detail: AppWindowDetail | null) {
+export function gpuHintsReport(sample: MemorySample, detail: AppWindowDetail | null, now: number = Date.now()) {
   const gpu = (sample.app ?? []).find((p) => p.role === 'gpu' || p.kind === 'gpu')
   const hints: AppHints | undefined = sample.hints
+  const acceleration = gpuAccelerationOf(hints, now)
   return {
     gpu: gpu ? { privateMb: gpu.private ?? null, workingSetMb: gpu.rss, ...(gpu.cpu !== undefined ? { cpuPercent: gpu.cpu } : {}) } : null,
+    gpuAcceleration: acceleration,
     hints: hints
       ? {
           windows: hints.windows,
@@ -197,6 +224,9 @@ export function gpuHintsReport(sample: MemorySample, detail: AppWindowDetail | n
       : null,
     viewSizes: detail ? viewSummary(detail.views) : null,
     note: 'surfaceMb is the shown windows\' pixels at 4 bytes each: about one frame buffer each. Acrylic, WebGL contexts and large views each add GPU memory.'
+      + (acceleration?.softwareFallback
+        ? ' gpuAcceleration.softwareFallback is true: Chromium composites the windows in software, so every animation and scroll repaints on the CPU. Restarting the app usually brings the GPU back.'
+        : '')
   }
 }
 
