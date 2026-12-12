@@ -370,6 +370,9 @@ export class NetIdentityService implements IdentityService {
 
   acceptRoster(signed: Signed, pinnedRootKey: string): { changed: boolean; state: RosterState } {
     const incoming = this.rosterView(signed, pinnedRootKey)
+    // Every hello and roster update offers a roster, nearly always one already held: answer those without a write.
+    const settled = this.settledRoster(this.load(), incoming, signed, pinnedRootKey)
+    if (settled) return settled
     let changed = false,
       resulting: RosterState = 'ok'
     this.transaction((state) => {
@@ -465,6 +468,50 @@ export class NetIdentityService implements IdentityService {
     return { changed, state: resulting }
   }
 
+  /**
+   * `acceptRoster`'s answer when it would leave the stored state exactly as it is, read from the shared snapshot
+   * by the same rules in the same order; undefined when it would change anything or refuse, so the full path runs.
+   * Throws what the full path would throw for a roster that breaks key continuity.
+   */
+  private settledRoster(
+    state: IdentityState,
+    incoming: Roster,
+    signed: Signed,
+    root: string
+  ): { changed: false; state: RosterState } | undefined {
+    const user = state.users[incoming.owner]
+    if (!user || user.root !== root) return undefined
+    const held = user.current ? this.rosterView(user.current, user.root) : undefined
+    const equivocation = [...user.history, ...user.conflicts].some((prior) => {
+      const roster = this.rosterView(prior, user.root)
+      return (
+        roster.recoveryEpoch === incoming.recoveryEpoch &&
+        (roster.lineage !== incoming.lineage ||
+          (roster.version === incoming.version && !payloadEqual(prior, signed)))
+      )
+    })
+    if (equivocation) {
+      if (!user.conflicts.some((entry) => payloadEqual(entry, signed))) return undefined
+      if (held && incoming.recoveryEpoch < held.recoveryEpoch)
+        return { changed: false, state: user.state }
+      return user.state === 'conflict' ? { changed: false, state: 'conflict' } : undefined
+    }
+    if (user.state === 'conflict') {
+      const highest = Math.max(
+        ...[...user.history, ...user.conflicts].map(
+          (entry) => this.rosterView(entry, user.root).recoveryEpoch
+        ),
+        held?.recoveryEpoch ?? 0
+      )
+      if (incoming.recoveryEpoch <= highest) return { changed: false, state: 'conflict' }
+    }
+    if (held && position(incoming, held) <= 0) {
+      if (!user.history.some((entry) => payloadEqual(entry, signed))) return undefined
+      this.keyContinuity(user, incoming, false)
+      return { changed: false, state: user.state }
+    }
+    return undefined
+  }
   verifyAuthor(
     author: EnvelopeAuthor,
     bytes: Uint8Array,
