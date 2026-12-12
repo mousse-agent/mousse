@@ -32,7 +32,7 @@ import { BotStaging, stagedFileLost } from '../../../../src/mms/bridge/remote/bo
 import { devicePictureFiles, looksLikeSvg, openInside } from '../../../../src/mms/bridge/remote/botFiles'
 import { botsFeedSource, botStreamSource, type BotStreamsBotsPort, type BotStreamsServices } from '../../../../src/mms/bridge/remote/BotStreamSources'
 import { pictureInfos } from '../../../../src/mms/pictures/PictureInfos'
-import { BOT_FOLDER_MAX_ENTRIES, isSvgName } from '../../../../src/shared/bots/personal/remoteFiles'
+import { BOT_FOLDER_MAX_ENTRIES, isShownFileRef, isSvgName, parseShownFileRef, shownFileRef } from '../../../../src/shared/bots/personal/remoteFiles'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../../src/shared/bots/personal/methods'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'
@@ -239,6 +239,29 @@ describe('bot method params', () => {
     bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 2, blob: 'blb_short' }] })
     bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 2, blob: BLOB, name: 'a.png' }] })
     bad('bots.send.open', { botId: BOT, send: SEND, items: Array.from({ length: 11 }, () => ({ size: 2, blob: BLOB })) })
+  })
+
+  it('names a picture a message shows anywhere on the bot’s computer as one plain place, read back as that message and path alone', () => {
+    // Each row: the path as a message shows it, and whether it can be named.
+    const paths: Array<[string, boolean]> = [
+      ['C:/Users/me/.mousse-wt/4bd/thread-ef5a55/.mousse-dev/qa/shots/guided.png', true],
+      ['C:\\Users\\me\\Pictures\\a shot (1).png', true],
+      ['/home/me/Pictures/über 写真.webp', true],
+      [`/home/me/${'deep/'.repeat(200)}a.png`, false]
+    ]
+    for (const [path, named] of paths) {
+      const ref = shownFileRef('bm_botmsg_1', path)
+      expect({ path, named: ref !== undefined }).toEqual({ path, named })
+      if (!ref) continue
+      expect(validateRemoteBotParams('bots.chat.file', { botId: BOT, path: ref })).toBeTruthy()
+      expect(isShownFileRef(ref)).toBe(true)
+      expect(parseShownFileRef(ref)).toEqual({ messageId: 'bm_botmsg_1', path })
+    }
+    // No message id that is not one, and nothing read back that `shownFileRef` did not write.
+    expect(shownFileRef('../m1', '/home/me/a.png')).toBeUndefined()
+    const ref = shownFileRef('m1', '/home/me/a.png')!
+    for (const other of [ref.replace('/a.png', '/b.png'), `${ref}/more`, '.mousse-shown/m1/AAAA/a.png', 'images/a.png'])
+      expect(parseShownFileRef(other)).toBeUndefined()
   })
 
   it('tells an SVG by its name as a file system keeps it, and by its bytes however they are written', () => {
@@ -1212,6 +1235,65 @@ describe('files and About from another device', () => {
     truncateSync(big, MAX_BOT_CHAT_ATTACHMENT_BYTES + 1)
     expect(await code('big.bin')).toBe('too_large')
     expect(await code('gone.png')).toBe('stream_unknown')
+  })
+
+  it('reads a picture the bot’s own words show anywhere on this computer through that message, and nothing else by it', async () => {
+    // The screenshot a bot shows from a worktree, named as on Windows: a drive path with forward slashes.
+    const shots = join(dir, 'wt', '.mousse-dev', 'qa', 'shots')
+    mkdirSync(shots, { recursive: true })
+    const data = png(100 * 1024)
+    // A real PNG header: 640 by 480.
+    Buffer.from([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 2, 0x80, 0, 0, 1, 0xe0]).copy(data, 8)
+    writeFileSync(join(shots, 'guided.png'), data)
+    writeFileSync(join(shots, 'beside.png'), png(100))
+    writeFileSync(join(shots, 'notes.png'), 'not a picture')
+    writeFileSync(join(shots, 'fake.png'), '<svg onload="x()"/>')
+    writeFileSync(join(dir, 'away.png'), png(100))
+    // Windows makes a link only with Developer Mode or administrator rights (#2251): without, that row is left out.
+    const linked = (() => {
+      try {
+        symlinkSync(join(dir, 'away.png'), join(shots, 'link.png'))
+        return true
+      } catch {
+        return false
+      }
+    })()
+    const at = (name: string) => join(shots, name).replaceAll('\\', '/')
+    const words = ['guided.png', 'notes.png', 'fake.png', 'link.png'].map((name) => `![${name}](${at(name)})`).join('\n')
+    const shower = (await createBot(f, { name: 'Shotty', reply: `Done:\n\n${words}\n\nIn \`![code](${at('beside.png')})\`.` })).botId
+    const reply = chatOf(f, shower).find((row) => row.author === 'bot' && row.text.startsWith('Done:'))!
+    const { message: mine } = await f.bots.service.chatSend({ botId: shower, text: `Mine: ![x](${at('guided.png')})`, clientRequestId: 'shown-owner' })
+    const place = (messageId: string, name: string) => shownFileRef(messageId, at(name))!
+    const ref = place(reply.id, 'guided.png')
+
+    // Listed under the place that names it through the message, described, and never by its path here.
+    await vi.waitFor(async () => {
+      const page = (await call(methods, 'bots.chat.list', { botId: shower })) as { messages: Array<{ id: string; text: string; pictures?: Record<string, unknown> }> }
+      const row = page.messages.find((entry) => entry.id === reply.id)!
+      expect(row.pictures?.[ref]).toEqual({ width: 640, height: 480, hash: createHash('sha256').update(data).digest('hex') })
+      expectNoPathLeak(page.messages.map(({ text: _text, ...rest }) => rest), shots)
+    }, { timeout: 5000, interval: 20 })
+    // Read whole, a page at a time, as a file of the folder is.
+    const read = await readFile(ref, methods, shower)
+    expect(read.first).toMatchObject({ name: 'guided.png', mime: 'image/png', image: true, size: data.length })
+    expect(read.data.equals(data)).toBe(true)
+
+    const other = (await createBot(f, { name: 'Otto', reply: 'Hi.' })).botId
+    // Each row: what a device names, of which bot, and how it is refused.
+    const rows: Array<[string, string, string, { code: string; reason?: string }]> = [
+      ['the owner’s words show it', shower, place(mine.id, 'guided.png'), { code: 'stream_unknown' }],
+      ['the message names that file only in code', shower, place(reply.id, 'beside.png'), { code: 'stream_unknown' }],
+      ['the message is another bot’s', other, ref, { code: 'stream_unknown' }],
+      ['a file named a picture that is none', shower, place(reply.id, 'notes.png'), { code: 'conflict', reason: 'not_picture' }],
+      ['an SVG under a picture’s name', shower, place(reply.id, 'fake.png'), { code: 'conflict', reason: 'svg' }],
+      ...(linked ? [['a link to a file elsewhere', shower, place(reply.id, 'link.png'), { code: 'stream_unknown' }] as [string, string, string, { code: string }]] : []),
+      ['a place not written for a message', shower, `.mousse-shown/${reply.id}/AAAA/guided.png`, { code: 'stream_unknown' }]
+    ]
+    for (const [why, id, path, expected] of rows) {
+      const error = await refused(() => call(methods, 'bots.chat.file', { botId: id, path }))
+      const reason = (error.details as { reason?: string } | undefined)?.reason
+      expect({ why, code: error.code, ...(expected.reason ? { reason } : {}) }).toEqual({ why, ...expected })
+    }
   })
 
   it('reads no file that has another name (a hard link, which can be outside), by its place or by its message', async () => {

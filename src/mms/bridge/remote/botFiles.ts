@@ -1,13 +1,14 @@
 import { constants } from 'node:fs'
 import { lstat, open, readdir, readlink, realpath, stat, type FileHandle } from 'node:fs/promises'
-import { basename, join, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, sep } from 'node:path'
 import { constants as zlib, gunzipSync } from 'node:zlib'
 import { NetError } from '../../../shared/net'
 import type { PictureInfo } from '../../../shared/pictureInfo'
+import { REPLY_IMAGE_MAX_BYTES } from '../../../shared/replyImages'
 import type { PictureInfos } from '../../pictures/PictureInfos'
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
 import { BOT_FOLDER_MAX_ENTRIES, BOT_FOLDER_MAX_NAME_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, botFileRef, isBotFileRef, isBotFolderRef, isSvgName, type BotFolderEntry, type BotFolderListing } from '../../../shared/bots/personal/remoteFiles'
-import type { PictureFiles } from '../../bots/chat/messagePictures'
+import { shownInOwnWords, type PictureFiles } from '../../bots/chat/messagePictures'
 
 /** The types a file's name says, for files that are not raster images. Never SVG. */
 const TYPES: Record<string, string> = {
@@ -165,6 +166,8 @@ export interface BotFilePageAsk {
   limit?: number
   /** The page says which file it was read from and which version (`version`), as the opened file says. */
   version?: boolean
+  /** Only a picture (PNG, JPEG, GIF or WebP by its bytes): any other file is refused as no picture. */
+  pictureOnly?: boolean
 }
 
 const gone = (): never => {
@@ -265,15 +268,17 @@ export async function describeBotFile(folder: string, ref: string, infos: Pictur
 }
 
 /**
- * The files a message of bot `botId` names, as another device may be told of them: only the ones in the bot's files
- * folder (`folder`), each described through `describeBotFile` at the place that device reads it from, so what it is
- * told is what it would read, and only once that read is done. Any other file is not described for it at all.
+ * The files a message of bot `botId` names, as another device may be told of them: the ones in the bot's files folder
+ * (`folder`), and a picture anywhere that the bot's own words in that message show (`shownInOwnWords`, read with
+ * `readShownPicture`). Each is described through `describeBotFile` at the place that device reads it from, so what it
+ * is told is what it would read, and only once that read is done. Any other file is not described for it at all.
  */
 export function devicePictureFiles(folder: string, botId: string, infos: PictureInfos): PictureFiles {
   return {
-    file: async (path) => {
+    file: async (path, message) => {
       const ref = botFileRef(path, botId)
-      return ref ? describeBotFile(folder, ref, infos) : undefined
+      if (ref) return describeBotFile(folder, ref, infos)
+      return message && shownInOwnWords(message, path) ? describeBotFile(dirname(path), basename(path), infos) : undefined
     },
     // Never from memory alone: a file described before may have become a link out since, and only a checked read can
     // say. A picture not described in time goes without, in the fixed box its window keeps for it.
@@ -304,6 +309,7 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0, a
     if (head.length) await handle.read(head, 0, head.length, 0)
     if (looksLikeSvg(head, head.length === size)) svgRefused()
     const image = sniffImage(head)
+    if (ask.pictureOnly && !image) throw new NetError('conflict', `${name} is not a picture.`, { details: { reason: 'not_picture' } })
     // A name that says picture on bytes that are not one is no picture.
     const named = remoteFileType(name)
     const key = botFileKey(folder, ref)
@@ -511,4 +517,15 @@ export async function listBotFolder(folder: string, ref: string, platform: NodeJ
     kept.push(entry)
   }
   return { entries: kept, ...(kept.length < entries.length ? { more: true as const } : {}) }
+}
+
+/**
+ * A page of a picture a message of the bot shows by its full path on this computer (`path`, outside its files folder;
+ * `shownFileRef`), for another device, once the caller has checked that the message shows it (`shownInOwnWords`). Read
+ * as a file of its own folder is (`readBotFilePage`): the plain file at that path, never through a link, never SVG,
+ * and only a picture, at most `REPLY_IMAGE_MAX_BYTES`. A path that is not a full one is not there.
+ */
+export function readShownPicture(path: string, offset = 0, ask: Omit<BotFilePageAsk, 'pictureOnly' | 'limit'> = {}): Promise<BotFilePage> {
+  if (!isAbsolute(path)) return gone()
+  return readBotFilePage(dirname(path), basename(path), offset, { ...ask, limit: REPLY_IMAGE_MAX_BYTES, pictureOnly: true })
 }
