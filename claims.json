@@ -58,18 +58,6 @@
       "expiresAt": "2026-12-12T17:01:25.704Z"
     },
     {
-      "task": "handler-error-reference-log",
-      "session": "Aeonix-9d2ced",
-      "machine": "Aeonix",
-      "branch": "handler-error-reference-log",
-      "paths": [
-        "src/shared/errors.ts",
-        "tests/errorCauseText.test.ts"
-      ],
-      "claimedAt": "2026-12-12T14:52:46.295Z",
-      "expiresAt": "2026-12-12T16:52:46.295Z"
-    },
-    {
       "task": "mousse/fix-antigravity-update-already-in-progress",
       "session": "Aeonix-1bdb69",
       "machine": "Aeonix",
