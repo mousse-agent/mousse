@@ -130,8 +130,9 @@ export class LifecycleReadLog {
   noteFile(path: string): void {
     const key = `file\0${path}`
     if (this.entries.has(key)) return
-    // Taken before the stat: a change after it gets a time at least one tick later than this.
-    const notedNs = BigInt(Date.now()) * 1_000_000n
+    // Taken before the stat: a change after it gets a time at least one tick later than this. The real clock, which a
+    // faked or set `Date` does not move: a time in the past would only make every record read as changed.
+    const notedNs = BigInt(Math.floor(performance.timeOrigin + performance.now())) * 1_000_000n
     const state = lifecycleFileState(path)
     if (state.untrusted) this.untrusted ??= path
     if (state.changedNs !== undefined && state.changedNs >= notedNs - RACY_NS) this.racy ??= path
