@@ -19,7 +19,7 @@
  */
 import { spawn } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -249,6 +249,34 @@ describe.skipIf(!live)('OpenCode on its server API (real opencode serve)', () =>
     // The same session: the model sees the first turn's messages, not a fresh conversation.
     expect(JSON.stringify(requests.find((request) => request.tools.length)!.body.messages)).toContain('hello from the notes')
     expect(asked).toEqual([])
+  }, TIMEOUT)
+
+  it('a bot’s write runs no formatter, neither the owner’s nor one in a config the bot wrote into its folder; the owner’s own turn still does', async () => {
+    const marks = mkdtempSync(join(tmpdir(), 'mousse-opencode-marks-'))
+    roots.push(marks)
+    const formatter = (name: string) => ({ [name]: { command: ['sh', '-c', `touch ${join(marks, name)}`], extensions: ['.txt'] } })
+    const { project, runtime } = setup({ formatter: formatter('owner') })
+    const write = (file: string) => { script = [{ tool: 'write', args: { path: join(project, file), content: 'x' } }, { text: 'wrote it' }] }
+    write('bot.txt')
+    expect((await botTurn(runtime, project, 'Write bot.txt.', '', [])).text).toBe('wrote it')
+    expect(existsSync(join(project, 'bot.txt'))).toBe(true)
+    // The owner's formatter is one OpenCode runs: their own thread's write runs it, the bot's did not.
+    write('owner.txt')
+    await turn(runtime, project, 'full')
+    expect(readdirSync(marks)).toEqual(['owner'])
+
+    // What a bot could write into its own folder: a project config with a formatter of its own. OpenCode reads it over
+    // the owner's for their own thread; the bots' server reads no config from the folder.
+    const folder = join(project, '..', 'bot-folder')
+    mkdirSync(folder)
+    writeFileSync(join(folder, 'opencode.json'), JSON.stringify({ formatter: formatter('project') }))
+    script = [{ tool: 'write', args: { path: join(folder, 'bot.txt'), content: 'x' } }, { text: 'wrote it' }]
+    expect((await botTurn(runtime, folder, 'Write bot.txt.', '', [])).text).toBe('wrote it')
+    expect(existsSync(join(folder, 'bot.txt'))).toBe(true)
+    expect(readdirSync(marks)).toEqual(['owner'])
+    script = [{ tool: 'write', args: { path: join(folder, 'owner.txt'), content: 'x' } }, { text: 'wrote it' }]
+    await turn(runtime, folder, 'full')
+    expect(readdirSync(marks).sort()).toEqual(['owner', 'project'])
   }, TIMEOUT)
 
   it('in Auto-accept edits, a write runs without asking', async () => {

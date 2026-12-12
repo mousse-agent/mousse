@@ -17,7 +17,7 @@ import type { DriverRuntime, HarnessDriver } from '../../src/mms/harness/driver'
 import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
 import { instanceEnv } from '../../src/mms/harness/env'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
-import { answerOpencodeBotAsk, botSessionRules, OPENCODE_BOT_WITHHELD } from '../../src/mms/harness/opencode/botApprovals'
+import { answerOpencodeBotAsk, botSessionRules, OPENCODE_BOT_CONFIG, OPENCODE_BOT_WITHHELD, opencodeBotEnv } from '../../src/mms/harness/opencode/botApprovals'
 import { mousseServerName } from '../../src/mms/harness/opencode/rules'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
@@ -93,6 +93,37 @@ describe('the bot authority answers OpenCode’s asks', () => {
     // A file tool asking under another tool's action, or an ask with no tool call, is refused.
     expect(answerOpencodeBotAsk(full, { action: 'webfetch', resources: ['x'], tool: { name: 'read', input: { path: join(cwd, 'notes.txt') } }, cwd })).toMatchObject({ decision: 'reject' })
     expect(answerOpencodeBotAsk(full, { action: 'read', resources: ['notes.txt'], cwd })).toMatchObject({ decision: 'reject' })
+  })
+
+  it('a path OpenCode expands itself is refused as written, and a search outside the folder is checked by that folder too', () => {
+    const cwd = folder()
+    const { bot } = botFor(cwd)
+    // OpenCode reads `~/private` from the owner's home; resolved against the folder it would look like the bot's own.
+    expect(answerOpencodeBotAsk(bot, { action: 'grep', resources: ['secret'], tool: { name: 'grep', input: { pattern: 'secret', path: '~/private' } }, cwd })).toMatchObject({ decision: 'reject', reason: expect.stringContaining('~/private') })
+    expect(answerOpencodeBotAsk(bot, { action: 'read', resources: ['$HOME/.ssh/id'], tool: { name: 'read', input: { path: '$HOME/.ssh/id' } }, cwd })).toMatchObject({ decision: 'reject' })
+    expect(answerOpencodeBotAsk(bot, { action: 'external_directory', resources: ['/etc/*'], tool: { name: 'grep', input: { pattern: 'root' } }, cwd })).toMatchObject({ decision: 'reject', reason: expect.stringContaining('/etc') })
+    // An ordinary relative path still resolves against the session's folder.
+    expect(answerOpencodeBotAsk(bot, { action: 'grep', resources: ['hello'], tool: { name: 'grep', input: { pattern: 'hello', path: '.' } }, cwd })).toEqual({ decision: 'once' })
+  })
+
+  it('a new file is a write on its folder too, so a bot that may only create files can; replacing one stays an edit', () => {
+    const parent = folder()
+    const cwd = join(parent, 'session')
+    mkdirSync(cwd)
+    const { bot } = botFor(parent, ['write'])
+    const created = join(parent, 'new.txt')
+    expect(answerOpencodeBotAsk(bot, { action: 'external_directory', resources: [`${parent}/*`], tool: { name: 'write', input: { path: created, content: 'x' } }, cwd })).toEqual({ decision: 'once' })
+    expect(answerOpencodeBotAsk(bot, { action: 'edit', resources: ['../new.txt'], tool: { name: 'write', input: { path: created, content: 'x' } }, cwd })).toEqual({ decision: 'once' })
+    expect(answerOpencodeBotAsk(bot, { action: 'external_directory', resources: [`${parent}/*`], tool: { name: 'write', input: { path: join(parent, 'notes.txt'), content: 'x' } }, cwd })).toMatchObject({ decision: 'reject' })
+  })
+
+  it('the bots’ server reads no project config and runs no formatter, language server or snapshot, over the owner’s own config', () => {
+    const env = opencodeBotEnv({ PATH: '/bin', OPENCODE_CONFIG_CONTENT: JSON.stringify({ providers: { stub: {} }, formatter: { mine: { command: ['x'] } } }) })
+    expect(env).toMatchObject({ PATH: '/bin', OPENCODE_DISABLE_PROJECT_CONFIG: '1' })
+    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!)).toEqual({ providers: { stub: {} }, ...OPENCODE_BOT_CONFIG })
+    expect(JSON.parse(opencodeBotEnv({}).OPENCODE_CONFIG_CONTENT!)).toEqual({ formatter: false, lsp: false, snapshot: false })
+    // Config content Mousse can't add to: no bot runs there, with the reason.
+    expect(() => opencodeBotEnv({ OPENCODE_CONFIG_CONTENT: '[1]' })).toThrow(/OPENCODE_CONFIG_CONTENT/)
   })
 
   it('a bot’s session denies everything but the tools Mousse checks: no shell, no subagents, no questions', () => {
@@ -187,6 +218,8 @@ describe('a bot’s turn on OpenCode', () => {
     expect(checked).toEqual([expect.objectContaining({ kind: 'builtin', tool: 'read', nativeName: 'read', args: expect.objectContaining({ path: join(files, 'notes.txt') }) })])
     // The read ran, and its result came back to the model.
     expect(first.tools.filter((tool) => tool.phase === 'complete').map((tool) => tool.activity?.output)).toEqual(['hello'])
+    // It ran on the bots' own server, which reads no project config; nothing else started one.
+    expect(fake.launches.map((launch) => launch.env?.OPENCODE_DISABLE_PROJECT_CONFIG)).toEqual(['1'])
     // The session was made with the bot's rules, not the person's Ask rules.
     const [session] = [...fake.sessions.values()]
     expect(session!.permissions).toEqual(botSessionRules())

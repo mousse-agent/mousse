@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
+import { harnessAppError } from '../../../shared/harness/types'
+import { runtimeExpandedPath } from '../../bots/authority/botAuthority'
 import { checkMessage } from '../../../shared/bots/personal/walls'
 import type { NativeToolTable, NeutralTool } from '../../../shared/harness/tools'
 import { mcpNamespace, type OpencodeRule } from './rules'
@@ -64,6 +66,36 @@ const BOT_TOOLS: Readonly<Record<string, BotTool>> = Object.freeze({
 const PATH_KEYS = ['path', 'filePath', 'file_path'] as const
 
 /**
+ * What OpenCode is told to leave off on the bots' server, over the owner's own config (`OPENCODE_CONFIG_CONTENT` is
+ * read last): no formatter or language server, which OpenCode starts after a read or write without asking and which a
+ * bot could point at a file it wrote, and no snapshots (git in the bot's folder).
+ */
+export const OPENCODE_BOT_CONFIG: Readonly<Record<string, unknown>> = Object.freeze({ formatter: false, lsp: false, snapshot: false })
+
+/**
+ * The bots' server's environment, from the entry's: no config from the session's folder or any folder above it
+ * (`opencode.json`, `.opencode/` and its plugins, which a bot could write into its own folder and OpenCode would load
+ * and run), and `OPENCODE_BOT_CONFIG` over the entry's own config content. The entry's config content must be a JSON
+ * object to be kept; otherwise no bot runs there, with the reason.
+ */
+export function opencodeBotEnv(env: Record<string, string>, label = 'OpenCode'): Record<string, string> {
+  let content: Record<string, unknown> = {}
+  const own = env.OPENCODE_CONFIG_CONTENT
+  if (own !== undefined && own.trim()) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(own)
+    } catch {
+      parsed = undefined
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      throw harnessAppError({ code: 'permission_mode_unenforceable', message: `${label}'s OPENCODE_CONFIG_CONTENT is not a JSON object, so Mousse can't switch off its formatters for a bot. Fix it in the entry's settings.` })
+    content = parsed as Record<string, unknown>
+  }
+  return { ...env, OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...content, ...OPENCODE_BOT_CONFIG }) }
+}
+
+/**
  * The rules of a bot's session: everything denied, then the actions of `BOT_TOOLS` asked about, other threads' Mousse
  * servers denied, this thread's allowed (Mousse checks each call against the bot's grant itself), and so is its MCP
  * relay, which reaches only what the bot's grant holds. OpenCode's questions are never offered.
@@ -112,23 +144,38 @@ export function answerOpencodeBotAsk(bot: Pick<BotAuthority, 'check'>, ask: Open
     return check.ok ? { decision: 'once' } : refuse(checkMessage(check))
   }
   const paths = new Set<string>()
-  const add = (path: string | undefined) => {
-    if (path) paths.add(isAbsolute(path) ? path : resolve(ask.cwd, path))
+  /** The files a file tool reads or changes (not the folders around them), for whether a write replaces one. */
+  const files: string[] = []
+  let expanded: string | undefined
+  // A path OpenCode expands itself (`~/…`, `$HOME/…`) is refused as written, before anything resolves it against the
+  // session's folder, where it would read as a folder of the bot's own.
+  const add = (path: string | undefined, file = false) => {
+    if (!path) return
+    if (runtimeExpandedPath(path)) {
+      expanded ??= path
+      return
+    }
+    const full = isAbsolute(path) ? path : resolve(ask.cwd, path)
+    paths.add(full)
+    if (file) files.push(full)
   }
-  for (const key of PATH_KEYS) add(str(args[key]))
+  for (const key of PATH_KEYS) add(str(args[key]), tool.paths === 'files')
+  // Outside the session's folder OpenCode first asks about that folder, as a pattern (`/etc/*`): checked too, for a
+  // search as for a file tool.
+  if (ask.action === EXTERNAL_DIRECTORY) for (const resource of ask.resources) add(resource.replace(/[/\\]\*+$/, '') || undefined)
   if (tool.paths === 'folder') {
     // A search names a pattern as its resource; its folder is its `path`, the folder OpenCode reports, or the session's.
     add(str(ask.metadata?.path))
-    if (!paths.size) add(ask.cwd)
-  } else if (ask.action === EXTERNAL_DIRECTORY) {
-    // The folder outside the session's, as a pattern (`/etc/*`): the tool's own path above is what it reads or changes.
-    for (const resource of ask.resources) add(resource.replace(/[/\\]\*+$/, '') || undefined)
-  } else {
-    for (const resource of ask.resources) add(resource)
+    if (!paths.size && expanded === undefined) add(ask.cwd)
+  } else if (ask.action !== EXTERNAL_DIRECTORY) {
+    for (const resource of ask.resources) add(resource, true)
   }
+  if (expanded !== undefined) return refuse(`Mousse can't check "${expanded}" as written. Use the full path.`)
   if (!paths.size) return refuse('OpenCode did not say which files this request is for.')
+  // A write is checked by what it does to its file, on every path alike: replacing a file that exists is an edit,
+  // creating one a write, and the folder it is in is checked the same way (never as an edit of the folder itself).
+  const neutral: NeutralTool = tool.neutral === 'write' && files.some((file) => existsSync(file)) ? 'edit' : tool.neutral
   for (const path of paths) {
-    const neutral: NeutralTool = tool.neutral === 'write' && existsSync(path) ? 'edit' : tool.neutral
     const check = bot.check({ kind: 'builtin', tool: neutral, nativeName: name, args: { ...args, path } })
     if (!check.ok) return refuse(checkMessage(check))
   }

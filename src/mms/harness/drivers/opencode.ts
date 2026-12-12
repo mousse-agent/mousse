@@ -15,7 +15,7 @@ import { cliNames, resolveCommand } from '../env'
 import { LATEST_TTL_MS } from '../latest'
 import { OpencodeServer, type OpencodeLaunch, type StartedServer } from '../opencode/server'
 import { OpencodeSessions, type SavedOpencodeSession } from '../opencode/sessions'
-import { OPENCODE_BOT_WITHHELD, OPENCODE_NATIVE_TOOLS } from '../opencode/botApprovals'
+import { OPENCODE_BOT_WITHHELD, OPENCODE_NATIVE_TOOLS, opencodeBotEnv } from '../opencode/botApprovals'
 import { noCommandsBotSandbox } from '../../bots/sandbox/BotSandboxResolver'
 import { AcpAdapter, type AcpTurnClient } from './acp/adapter'
 import { opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns, sealedOpencodeTransport, type OpencodeOneShotCache, type OpencodeSignIn } from '../opencode/oneShot'
@@ -399,40 +399,56 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
     verified = { hash: installed.hash, atMs: Date.now() }
   }
 
-  const serverDir = join(context.stateDir, 'server')
-  const server = new OpencodeServer({
-    label,
-    env: () => context.env,
-    launch: () => {
-      const found = program()
-      if (!found) throw harnessAppError({ code: 'not_installed', message: `${label} is not installed. Install it in Settings → Providers, or set its executable.` })
-      if (found.managed && (!verified || Date.now() - verified.atMs > 60_000)) throw new Error(`Mousse did not check the files of ${label} before starting it.`)
-      mkdirSync(serverDir, { recursive: true, mode: 0o700 })
-      return {
-        command: found.command,
-        args: [...found.args, ...(context.config.args ?? [])],
+  /**
+   * The entry's servers: the owner's threads run on one as the owner set OpenCode up; a bot's turns run on one of their
+   * own (`opencode/botApprovals.ts` `OPENCODE_BOT_ENV`), which reads no config from the bot's folders or above them and
+   * runs no formatter, language server or snapshot, so nothing a bot writes is ever run outside its permissions.
+   */
+  const makeServer = (bots: boolean): OpencodeServer => {
+    const serverDir = join(context.stateDir, bots ? 'server-bots' : 'server')
+    return new OpencodeServer({
+      label,
+      env: () => context.env,
+      launch: () => {
+        const found = program()
+        if (!found) throw harnessAppError({ code: 'not_installed', message: `${label} is not installed. Install it in Settings → Providers, or set its executable.` })
+        if (found.managed && (!verified || Date.now() - verified.atMs > 60_000)) throw new Error(`Mousse did not check the files of ${label} before starting it.`)
+        mkdirSync(serverDir, { recursive: true, mode: 0o700 })
         // Only Mousse's own copy is kept from updating itself; the user's own OpenCode runs as they set it up.
-        env: { ...found.env, ...(context.config.env ?? {}), ...(found.managed ? OPENCODE_MANAGED_ENV : {}) },
-        cwd: serverDir,
-        ...(found.root && agents ? { track: () => agents.track(found.root!) } : {})
-      }
-    },
-    ...(options.startServer ? { start: options.startServer } : {}),
-    ...(options.serverIdleMs !== undefined ? { idleMs: options.serverIdleMs } : {}),
-    onEvent: (event) => sessions.dispatch(event),
-    onExit: () => sessions.serverEnded()
-  })
-
-  /** The server's client, after the managed copy's files were checked. */
-  const started = async (signal?: AbortSignal) => {
-    if (!server.running()) await checkManaged(signal, true)
-    return server.client(signal)
+        const env = { ...found.env, ...(context.config.env ?? {}), ...(found.managed ? OPENCODE_MANAGED_ENV : {}) }
+        return {
+          command: found.command,
+          args: [...found.args, ...(context.config.args ?? [])],
+          env: bots ? opencodeBotEnv(env, label) : env,
+          cwd: serverDir,
+          ...(found.root && agents ? { track: () => agents.track(found.root!) } : {})
+        }
+      },
+      ...(options.startServer ? { start: options.startServer } : {}),
+      ...(options.serverIdleMs !== undefined ? { idleMs: options.serverIdleMs } : {}),
+      onEvent: (event) => (bots ? botSessions : sessions).dispatch(event),
+      onExit: () => (bots ? botSessions : sessions).serverEnded()
+    })
+  }
+  const server = makeServer(false)
+  const botServer = makeServer(true)
+  /** Both servers end (a launch, sign-in or install change, a sign-out). */
+  const stopServers = () => {
+    server.stop()
+    botServer.stop()
   }
 
-  const sessions: OpencodeSessions = new OpencodeSessions({
+  /** The server's client, after the managed copy's files were checked. */
+  const startedOn = async (on: OpencodeServer, signal?: AbortSignal) => {
+    if (!on.running()) await checkManaged(signal, true)
+    return on.client(signal)
+  }
+  const started = (signal?: AbortSignal) => startedOn(server, signal)
+
+  const sessionsOn = (on: OpencodeServer): OpencodeSessions => new OpencodeSessions({
     label,
     defaultInstanceId: context.instanceId,
-    server: { running: () => server.running(), hold: () => server.hold(), client: (signal?: AbortSignal) => started(signal) },
+    server: { running: () => on.running(), hold: () => on.hold(), client: (signal?: AbortSignal) => startedOn(on, signal) },
     ...(options.interruptWaitMs !== undefined ? { interruptWaitMs: options.interruptWaitMs } : {}),
     store: {
       saved: (threadId) => state.sessions?.[threadId],
@@ -454,6 +470,8 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
       }
     }
   })
+  const sessions = sessionsOn(server)
+  const botSessions = sessionsOn(botServer)
 
   /** Which of OpenCode's providers have a connection (a sign-in or a key), read from the server. */
   const readConnections = async (signal?: AbortSignal): Promise<string[]> => {
@@ -484,12 +502,19 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
   }
 
   const client: AcpTurnClient = {
-    chat: (input) => sessions.chat(input),
-    commitConversation: (threadId, history) => sessions.commitConversation(threadId, history),
-    commitInterrupted: (threadId, history) => sessions.commitInterrupted(threadId, history),
+    // A bot's turn runs on the bots' server; both share the entry's saved sessions, one per thread.
+    chat: (input) => (input.botAuthority ? botSessions : sessions).chat(input),
+    commitConversation: (threadId, history) => {
+      sessions.commitConversation(threadId, history)
+      botSessions.commitConversation(threadId, history)
+    },
+    commitInterrupted: (threadId, history) => {
+      sessions.commitInterrupted(threadId, history)
+      botSessions.commitInterrupted(threadId, history)
+    },
     standaloneWorkspace,
     configured: () => runtime.configured(),
-    interrupt: (sessionId) => sessions.interrupt(sessionId)
+    interrupt: async (sessionId) => ((await botSessions.interrupt(sessionId)) === 'interrupted' ? 'interrupted' : sessions.interrupt(sessionId))
   }
   const adapter = new AcpAdapter(() => client, { driver: 'opencode', label, capabilities: OPENCODE_CAPABILITIES })
 
@@ -572,22 +597,27 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
     // OpenCode's sign-in is this computer's, shared with the user's terminal: Mousse never signs it out.
     // The gateway keeps the flag (`signedOutInMousse`); the server ends so nothing runs on.
     signOut: async () => {
-      server.stop()
+      stopServers()
     },
     handshake: async (signal) => {
       await readConnections(signal)
       await sessions.refreshModels(await started(signal))
     },
-    launchChanged: () => server.stop(),
-    credentialsChanged: async () => server.stop(),
+    launchChanged: () => stopServers(),
+    credentialsChanged: async () => stopServers(),
     forgetConversation: (threadId) => {
       sessions.forgetConversation(threadId)
+      botSessions.forgetConversation(threadId)
       void sessions.detachMcp(threadId).catch(() => undefined)
+      void botSessions.detachMcp(threadId).catch(() => undefined)
     },
     terminate: (ref) => {
       void sessions.interrupt(ref.sessionId).catch(() => undefined)
+      void botSessions.interrupt(ref.sessionId).catch(() => undefined)
     },
-    stop: () => server.stopped(),
+    stop: async () => {
+      await Promise.all([server.stopped(), botServer.stopped()])
+    },
     ...(agents && registry ? {
       install: async (onProgress) => {
         onProgress({ message: `Checking the ACP registry for ${label}…` })
@@ -604,7 +634,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
         })
         if (aliased) await agents.release(context.instanceId, aliased).catch(() => undefined)
         filesChanged = undefined
-        server.stop()
+        stopServers()
       },
       keptInstall: () => {
         const version = agents.kept(registryId(), context.instanceId)?.receipt.version
@@ -614,7 +644,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
         onProgress({ message: `Rolling back ${label}…` })
         await agents.restore({ instanceId: context.instanceId, agentId: registryId(), label })
         filesChanged = undefined
-        server.stop()
+        stopServers()
       },
       managedLatestVersion: () => registry.cached().find((agent) => agent.id === OPENCODE_AGENT_ID)?.version,
       refreshManagedLatest: async () => {
@@ -644,7 +674,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
           filesChanged = undefined
           verified = undefined
           // Nothing keeps running from the deleted files; the next chat starts whatever is found now.
-          server.stop()
+          stopServers()
         }
         return result
       },
