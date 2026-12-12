@@ -247,6 +247,24 @@
   min-height: 60px;
 }
 
+/* The one-page route shows accounts and folders together. */
+.onb-quick {
+  --settings-row-y: var(--space-8);
+  row-gap: var(--space-16);
+}
+
+.onb-quick .settings-item {
+  min-height: 48px;
+}
+
+.onb-quick .onb-section {
+  gap: var(--space-8);
+}
+
+.onb-quick .onb-title {
+  font-size: 17px;
+}
+
 .onb-group .settings-item-lead {
   display: inline-grid;
   place-items: center;
