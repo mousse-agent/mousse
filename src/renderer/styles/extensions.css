@@ -345,6 +345,10 @@
   background: var(--bg-hover, rgba(255, 255, 255, 0.03));
 }
 
+.extension-publisher {
+  font-weight: 600;
+}
+
 .extension-trust-official {
   display: inline-flex;
   align-items: center;
