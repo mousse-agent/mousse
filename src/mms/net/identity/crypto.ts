@@ -24,12 +24,17 @@ export function rawPublicKey(key: KeyObject): Base64Url {
 }
 
 export function publicKeyFromRaw(value: Base64Url, kind: 'ed25519' | 'x25519'): KeyObject {
+  // Only signing keys repeat; agreement keys are mostly one-off ephemerals that would push them out.
+  const cached = kind === 'ed25519' ? publicKeys.get(value) : undefined
+  if (cached) return cached
   const prefix = kind === 'ed25519' ? '302a300506032b6570032100' : '302a300506032b656e032100'
-  return createPublicKey({
+  const key = createPublicKey({
     key: Buffer.concat([Buffer.from(prefix, 'hex'), decodeBase64(value, 32)]),
     format: 'der',
     type: 'spki'
   })
+  if (kind === 'ed25519') publicKeys.set(value, key)
+  return key
 }
 
 export function generateSigningKey(): { privateKey: string; publicKey: Base64Url } {
@@ -98,6 +103,13 @@ export class BoundedResults<V> {
     }
   }
 }
+
+/**
+ * Parsed Ed25519 public keys by their exact encoding. Every record check names one of the same few delegation keys, and
+ * parsing one costs more than the signature check itself. A key object is immutable, and only a successful parse
+ * is kept, so a cached key is the one a fresh parse of the same string would give.
+ */
+const publicKeys = new BoundedResults<KeyObject>(1024, 128 * 1024)
 
 /** Deep copy of a parsed protocol value; keeps the parser's null-prototype objects. */
 export function copyProtocolValue<T>(value: T): T {
