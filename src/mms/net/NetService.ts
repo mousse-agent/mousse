@@ -695,8 +695,9 @@ export class NetService {
         if (identity.self()?.isAuthority) enrollment.revokeInvite(invite)
       })
       // A phone of the account with no saved policy reads at the phone default (Full access): what the authority
-      // recorded it is, read at each call once this runtime is up.
-      const policy = new SqliteNodePolicy(db, this.clock, (node) => this.recordedNodeKind(node))
+      // recorded it is, from the stores open now, so a row written at startup (`keepBotsUnshared`) keeps it too.
+      const nodeKinds = new AuthorityNodeKinds(db, this.clock)
+      const policy = new SqliteNodePolicy(db, this.clock, (node) => this.kindIn({ identity, enrollment, nodeKinds }, node))
       // A store from before this record: every device listed now counts as connected, once, and before any session
       // work, so nothing that worked stops. A list that cannot be read now is left for the next start; until then
       // only the keeper's control traffic passes.
@@ -909,7 +910,7 @@ export class NetService {
         audit: new SqliteBridgeAudit(db, this.clock),
         remoteLists: new SqliteRemoteLists(db, this.clock),
         rpc,
-        nodeKinds: new AuthorityNodeKinds(db, this.clock)
+        nodeKinds
       }
       // Before the endpoint, an editor connection ended at the system's SSH server. A device that already has the switch
       // on keeps that server, so the upgrade changes neither what it reaches nor how it signs in; every other device
@@ -5212,7 +5213,9 @@ export class NetService {
    */
   recordedNodeKind(node: NodeId): NodeKind | undefined {
     const rt = this.state
-    if (!rt) return undefined
+    return rt ? this.kindIn(rt, node) : undefined
+  }
+  private kindIn(rt: Pick<NetRuntime, 'identity' | 'enrollment' | 'nodeKinds'>, node: NodeId): NodeKind | undefined {
     try {
       const self = rt.identity.self()
       const authority = this.authorityNodeNow(rt)
@@ -5303,7 +5306,7 @@ export class NetService {
     return { v: 1, kinds: kinds.slice(0, NODE_KINDS_MAX) }
   }
   /** The device the signed roster names as authority now; undefined when the roster can't be read. */
-  private authorityNodeNow(rt: NetRuntime): NodeId | undefined {
+  private authorityNodeNow(rt: Pick<NetRuntime, 'identity'>): NodeId | undefined {
     try {
       const self = rt.identity.self()
       const signed = self && rt.identity.roster(self.user)
