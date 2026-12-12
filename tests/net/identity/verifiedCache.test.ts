@@ -69,6 +69,7 @@ async function peer(a: Awaited<ReturnType<typeof authority>>) {
   const bytes = Buffer.from('{"message":"from the peer"}')
   return {
     node,
+    keys,
     bytes,
     signature: keys.signAsNode(bytes),
     author: { user: a.identity.self()!.user, node, keyEpoch: 1 }
@@ -166,11 +167,26 @@ describe('messages from a computer whose roster is unchanged', () => {
       p = await peer(a)
     a.identity.verifyAuthor(p.author, p.bytes, p.signature, clock.now(), 'newWork')
     const before = signatureChecks.count
+    for (let i = 0; i < 5; i++) {
+      const bytes = Buffer.from(`{"message":${i}}`)
+      expect(
+        a.identity.verifyAuthor(p.author, bytes, p.keys.signAsNode(bytes), clock.now(), 'newWork')
+          .revoked
+      ).toBe(false)
+    }
+    expect(signatureChecks.count - before).toBe(5)
+  })
+
+  it('check the same message once, however often it is read', async () => {
+    const a = await authority(),
+      p = await peer(a)
+    a.identity.verifyAuthor(p.author, p.bytes, p.signature, clock.now(), 'newWork')
+    const before = signatureChecks.count
     for (let i = 0; i < 5; i++)
       expect(
-        a.identity.verifyAuthor(p.author, p.bytes, p.signature, clock.now(), 'newWork').revoked
+        a.identity.verifyAuthor(p.author, p.bytes, p.signature, clock.now(), 'history').revoked
       ).toBe(false)
-    expect(signatureChecks.count - before).toBe(5)
+    expect(signatureChecks.count - before).toBe(0)
   })
 })
 
