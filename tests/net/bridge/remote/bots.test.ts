@@ -1240,7 +1240,7 @@ describe('files and About from another device', () => {
     writeFileSync(join(folder, 'Brief.pdf'), 'pdf')
     writeFileSync(join(folder, 'images', 'cat.png'), png(100))
     writeFileSync(join(folder, 'images', '2026', 'dog.png'), png(50))
-    // Links out of the folder are not named; a link to a file inside it is, as the file it leads to.
+    // A link is never named: not one out of the folder, nor one to a file inside it.
     const outside = join(dir, 'outside.txt')
     writeFileSync(outside, 'secret')
     symlinkSync(outside, join(folder, 'away.txt'))
@@ -1249,8 +1249,7 @@ describe('files and About from another device', () => {
     expect(await list()).toEqual({ entries: [
       { name: 'images', kind: 'directory' },
       { name: 'Brief.pdf', kind: 'file', size: 3 },
-      { name: 'notes.md', kind: 'file', size: 7 },
-      { name: 'same.md', kind: 'file', size: 7 }
+      { name: 'notes.md', kind: 'file', size: 7 }
     ] })
     expect(await list('images')).toEqual({ entries: [{ name: '2026', kind: 'directory' }, { name: 'cat.png', kind: 'file', size: 100 }] })
     expect(await list('images/2026')).toEqual({ entries: [{ name: 'dog.png', kind: 'file', size: 50 }] })

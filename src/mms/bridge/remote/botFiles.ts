@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { lstat, open, readdir, realpath, stat, type FileHandle } from 'node:fs/promises'
+import { lstat, open, readdir, readlink, realpath, stat, type FileHandle } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path'
 import { constants as zlib, gunzipSync } from 'node:zlib'
 import { NetError } from '../../../shared/net'
@@ -348,12 +348,13 @@ const folderGone = (): never => {
 /**
  * One folder of a bot's files folder (`folder`) for another device: `ref` is its place there ('' for the folder itself).
  * Held as `openBotFile` holds a file: the place is plain (`isBotFolderRef`), and the folder it reaches after links are
- * followed must be the files folder or inside it. Each entry is named only when it is a plain file or folder inside too
- * (a link counts as what it leads to, and only when that is inside), with a full place `isBotFileRef` takes; a file with
- * other names (a hard link, which may be a file outside) is left out, as the reader refuses it. An SVG or a file over
- * the read limit is named, and opening it says why it can't be shown. Folders first, then by name; at most
- * `BOT_FOLDER_MAX_ENTRIES` and
- * `BOT_FOLDER_MAX_NAME_BYTES` of names, else `more`. A bot that has no files folder yet has an empty one.
+ * followed must be the files folder or inside it. That folder is then read through a handle to it, not by its name again
+ * (Linux), or read by name and checked again to be the same folder at the same place (macOS, Windows), so one swapped in
+ * meanwhile tells nothing. Only plain files and folders are named, each at a full place `isBotFileRef` takes: a link is
+ * never named, wherever it leads, and a file with other names (a hard link, which may be a file outside) is left out,
+ * size and all, as the reader refuses it. An SVG or a file over the read limit is named, and opening it says why it
+ * can't be shown. Folders first, then by name; at most `BOT_FOLDER_MAX_ENTRIES` and `BOT_FOLDER_MAX_NAME_BYTES` of
+ * names, else `more`. A bot that has no files folder yet has an empty one.
  */
 export async function listBotFolder(folder: string, ref: string): Promise<BotFolderListing> {
   if (!isBotFolderRef(ref)) return folderGone()
@@ -373,46 +374,79 @@ export async function listBotFolder(folder: string, ref: string): Promise<BotFol
     }
     if (!strictlyInside(root, dir)) return folderGone()
   }
-  let names: Array<{ name: string; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }>
+  // The folder is read through a handle to the one checked, never by its name again, where the system lets it be named
+  // by that handle (`/proc/self/fd` on Linux): a folder or link swapped in after the check is not what is read. Elsewhere
+  // it is read by name and checked again afterwards to be the same folder at the same place.
+  // Windows opens no folder as a file: it is read by name there, and checked again below.
+  let handle: FileHandle | undefined
+  let opened
   try {
-    names = await readdir(dir, { withFileTypes: true })
+    if (process.platform !== 'win32') {
+      handle = await open(dir, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0))
+      opened = await handle.stat({ bigint: true })
+    } else opened = await stat(dir, { bigint: true })
   } catch {
+    await handle?.close().catch(() => undefined)
     return folderGone()
   }
-  const entries: BotFolderEntry[] = []
-  for (const item of names) {
-    // Its full place must still be one a device can name (`MAX_BOT_FILE_PATH`), or it could not be opened.
-    if (!isBotFileRef(item.name) || item.name.includes('/') || !isBotFileRef(ref ? `${ref}/${item.name}` : item.name)) continue
-    const path = join(dir, item.name)
-    let kind: BotFolderEntry['kind'] | undefined
-    let size: number | undefined
-    try {
-      if (item.isSymbolicLink()) {
-        const real = await realpath(path)
-        if (!strictlyInside(root, real)) continue
-      } else if (!item.isFile() && !item.isDirectory()) continue
-      const info = await stat(path)
-      if (info.isDirectory()) kind = 'directory'
-      else if (info.isFile()) {
-        // A file with other names may be the same file as one outside the folder: the reader refuses it, and nothing of
-        // it (not even its size) is told.
-        if (info.nlink > 1) continue
-        kind = 'file'
-        size = info.size
+  try {
+    if (!opened.isDirectory()) return folderGone()
+    let base = dir
+    if (handle) {
+      const byHandle = `/proc/self/fd/${handle.fd}`
+      let named: string | undefined
+      try {
+        named = await readlink(byHandle)
+      } catch {
+        // No `/proc` (macOS): read by name, checked again below.
       }
-    } catch {
-      continue
+      // The folder opened is not the one checked (swapped in between): nothing of it is told.
+      if (named !== undefined && named !== dir) return folderGone()
+      if (named !== undefined) base = byHandle
     }
-    if (!kind) continue
-    entries.push({ name: item.name, kind, ...(size !== undefined ? { size } : {}) })
+    let names: Array<{ name: string; isFile(): boolean; isDirectory(): boolean }>
+    try {
+      names = await readdir(base, { withFileTypes: true })
+    } catch {
+      return folderGone()
+    }
+    const entries: BotFolderEntry[] = []
+    for (const item of names) {
+      // Its full place must still be one a device can name (`MAX_BOT_FILE_PATH`), or it could not be opened.
+      if (!isBotFileRef(item.name) || item.name.includes('/') || !isBotFileRef(ref ? `${ref}/${item.name}` : item.name)) continue
+      // A link is never named, wherever it leads: only what is itself a file or folder here.
+      if (!item.isFile() && !item.isDirectory()) continue
+      let info
+      try {
+        info = await lstat(join(base, item.name))
+      } catch {
+        continue
+      }
+      if (info.isDirectory()) entries.push({ name: item.name, kind: 'directory' })
+      // A file with other names may be the same file as one outside the folder: the reader refuses it, and nothing of it
+      // (not even its size) is told.
+      else if (info.isFile() && info.nlink === 1) entries.push({ name: item.name, kind: 'file', size: info.size })
+    }
+    if (base === dir) {
+      // Read by name: still the folder that was opened, at the place that was checked.
+      try {
+        const now = await stat(dir, { bigint: true })
+        const at = ref ? await realpath(join(root, ...ref.split('/'))) : await realpath(folder)
+        if (now.dev !== opened.dev || now.ino !== opened.ino || at !== dir) return folderGone()
+      } catch {
+        return folderGone()
+      }
+    }
+    entries.sort((a, b) => (a.kind !== b.kind ? (a.kind === 'directory' ? -1 : 1) : a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })))
+    const kept: BotFolderEntry[] = []
+    let bytes = 0
+    for (const entry of entries) {
+      bytes += Buffer.byteLength(entry.name) + 32
+      if (kept.length >= BOT_FOLDER_MAX_ENTRIES || bytes > BOT_FOLDER_MAX_NAME_BYTES) break
+      kept.push(entry)
+    }
+    return { entries: kept, ...(kept.length < entries.length ? { more: true as const } : {}) }
+  } finally {
+    await handle?.close().catch(() => undefined)
   }
-  entries.sort((a, b) => (a.kind !== b.kind ? (a.kind === 'directory' ? -1 : 1) : a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })))
-  const kept: BotFolderEntry[] = []
-  let bytes = 0
-  for (const entry of entries) {
-    bytes += Buffer.byteLength(entry.name) + 32
-    if (kept.length >= BOT_FOLDER_MAX_ENTRIES || bytes > BOT_FOLDER_MAX_NAME_BYTES) break
-    kept.push(entry)
-  }
-  return { entries: kept, ...(kept.length < entries.length ? { more: true as const } : {}) }
 }

@@ -3,6 +3,7 @@ import { RefreshCw } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotFolderListing } from '../../../shared/bots/personal/remoteFiles'
 import type { FileEntry } from '../../../shared/types'
+import { PRESENCE_RECONNECTING_AFTER_MS } from '../../../shared/net/limits'
 import { FileTree } from '../FileTree'
 import { FileTreeMemory } from '../fileTreeState'
 import { botsClient, readRemoteFile, useBotsStore } from '../../stores/botsStore'
@@ -22,6 +23,18 @@ export type ReadBotFolder = (botId: string, path: string) => Promise<BotFolderLi
 
 /** The refusals that mean the bot's computer is away for now, not that the folder is gone or out of reach. */
 const AWAY = new Set(['computer_offline', 'computer_connecting', 'computer_slow', 'deadline_exceeded', 'cancelled'])
+/**
+ * How the Files of a bot of another computer ride out a dropped link, as its other views do: for `ms` (the protocol's
+ * reconnecting time, `PRESENCE_RECONNECTING_AFTER_MS`) a folder read before stays as it was with nothing said, and one
+ * never read is asked again every `retryMs`; only then is its computer said to be away, or the folder to fail.
+ */
+export interface QuietReconnect { ms: number; retryMs: number }
+export const QUIET_RECONNECT: QuietReconnect = { ms: PRESENCE_RECONNECTING_AFTER_MS, retryMs: 5_000 }
+let quietNow: QuietReconnect = QUIET_RECONNECT
+/** Sets the quiet time Files use (tests ride a dropped link out in milliseconds); no argument puts it back. */
+export function setQuietReconnect(quiet: QuietReconnect = QUIET_RECONNECT): void {
+  quietNow = quiet
+}
 const codeOf = (error: unknown): string => String((error as { code?: unknown } | null)?.code ?? '')
 
 /** The tree rows of a listing of folder `path`: each entry named by its place in the bot's files folder. */
@@ -87,33 +100,51 @@ const readSeq = new Map<string, number>()
  * starts again. Only the latest read of a folder keeps what it read or tells anything: an older one answering later never
  * puts back what a newer one let go.
  */
-export function remoteFolderLister(botId: string, read: ReadBotFolder, stale: (path: string, away: boolean) => void, cut: (path: string, more: boolean) => void, revoked: () => void = () => {}) {
+export function remoteFolderLister(
+  botId: string,
+  read: ReadBotFolder,
+  stale: (path: string, away: boolean) => void,
+  cut: (path: string, more: boolean) => void,
+  revoked: () => void = () => {},
+  quiet: QuietReconnect = quietNow
+) {
   return async (path: string): Promise<FileEntry[]> => {
     const key = keyOf(botId, path)
     const seq = (readSeq.get(key) ?? 0) + 1
     readSeq.set(key, seq)
     const latest = () => readSeq.get(key) === seq
-    try {
-      const listing = await read(botId, path)
-      const entries = remoteFolderEntries(path, listing)
-      if (latest()) {
-        lastRead.set(key, entries)
-        stale(path, false)
-        cut(path, listing.more === true)
+    const started = Date.now()
+    for (;;) {
+      try {
+        const listing = await read(botId, path)
+        const entries = remoteFolderEntries(path, listing)
+        if (latest()) {
+          lastRead.set(key, entries)
+          stale(path, false)
+          cut(path, listing.more === true)
+        }
+        return entries
+      } catch (error) {
+        const away = AWAY.has(codeOf(error))
+        const before = lastRead.get(key)
+        if (before && away) {
+          if (latest()) stale(path, true)
+          return before
+        }
+        // Nothing kept to show while its computer is away: asked again quietly (the tree shows it loading) until the
+        // quiet time is up, so a link that drops for a moment never shows as a failure.
+        if (away && latest() && Date.now() - started + quiet.retryMs < quiet.ms) {
+          await new Promise((resolve) => setTimeout(resolve, quiet.retryMs))
+          if (latest()) continue
+        }
+        if (latest()) {
+          lastRead.delete(key)
+          stale(path, false)
+          // A refusal (not an absence) is never waited out: what was read of the bot goes at once.
+          if (path === '' && REVOKED.has(codeOf(error)) && forgetBot(botId)) revoked()
+        }
+        throw error
       }
-      return entries
-    } catch (error) {
-      const before = lastRead.get(key)
-      if (before && AWAY.has(codeOf(error))) {
-        if (latest()) stale(path, true)
-        return before
-      }
-      if (latest()) {
-        lastRead.delete(key)
-        stale(path, false)
-        if (path === '' && REVOKED.has(codeOf(error)) && forgetBot(botId)) revoked()
-      }
-      throw error
     }
   }
 }
@@ -130,13 +161,14 @@ function withPath(paths: ReadonlySet<string>, path: string, on: boolean): Readon
 /** Reads through the window's own computer, which asks the bot's (`bots.remote.files`). */
 const readThroughClient: ReadBotFolder = (botId, path) => botsClient().remoteFolder(botId, path)
 
-export function BotRemoteFiles({ bot, file, opened, onFile, read = readThroughClient }: {
+export function BotRemoteFiles({ bot, file, opened, onFile, read = readThroughClient, quiet = quietNow }: {
   bot: BotSummary
   /** The file shown: its copy on this computer. */
   file: string | null
   opened: number
   onFile(path: string | null): void
   read?: ReadBotFolder
+  quiet?: QuietReconnect
 }) {
   const host = useBotFiles()
   const [refresh, setRefresh] = useState(0)
@@ -158,7 +190,34 @@ export function BotRemoteFiles({ bot, file, opened, onFile, read = readThroughCl
     setCutFolders(new Set())
     setGeneration((count) => count + 1)
   }, [])
-  const list = useMemo(() => remoteFolderLister(bot.id, read, stale, cut, revoked), [bot.id, read, stale, cut, revoked])
+  const list = useMemo(() => remoteFolderLister(bot.id, read, stale, cut, revoked, quiet), [bot.id, read, stale, cut, revoked, quiet])
+
+  // Its computer away (offline, or a folder shown from before): nothing is said until the quiet time is up.
+  const offline = bot.lives?.offline === true
+  const away = offline || staleFolders.size > 0
+  const [awaySince, setAwaySince] = useState<number | null>(null)
+  useEffect(() => { setAwaySince((since) => (away ? since ?? Date.now() : null)) }, [away])
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    if (awaySince === null) return
+    const left = awaySince + quiet.ms - Date.now()
+    if (left <= 0) return
+    const timer = window.setTimeout(() => setTick((count) => count + 1), left)
+    return () => window.clearTimeout(timer)
+  }, [awaySince, quiet.ms])
+  const longAway = awaySince !== null && Date.now() - awaySince >= quiet.ms
+  // Back online: the folders shown are read again by themselves, the open ones included, with what was kept shown meanwhile.
+  const wasOffline = useRef(offline)
+  useEffect(() => {
+    if (wasOffline.current && !offline) setRefresh((count) => count + 1)
+    wasOffline.current = offline
+  }, [offline])
+  // A folder shown from before while its computer is still listed online (a read that timed out): asked again quietly.
+  useEffect(() => {
+    if (staleFolders.size === 0 || offline) return
+    const timer = window.setInterval(() => setRefresh((count) => count + 1), quiet.retryMs)
+    return () => window.clearInterval(timer)
+  }, [staleFolders.size, offline, quiet.retryMs])
   // Only the latest file asked for opens: one asked for before it, or before the pane closed, answers into nothing.
   const opening = useRef(0)
   useEffect(() => () => { opening.current += 1 }, [])
@@ -182,7 +241,7 @@ export function BotRemoteFiles({ bot, file, opened, onFile, read = readThroughCl
         <RefreshCw size={15} aria-hidden />
       </button>
     </div>
-    {(staleFolders.size > 0 || (bot.lives?.offline === true && hasRead(bot.id))) && <p className="bot-side-files-note" role="status">{computer ?? 'Its computer'} is away. These are the files as they were.</p>}
+    {longAway && hasRead(bot.id) && <p className="bot-side-files-note" role="status">{computer ?? 'Its computer'} is away. These are the files as they were.</p>}
     <FileTree filesRoot={`bot:${bot.id}`} threadId={null} selectedPath={null} refreshKey={refresh} memory={memory} listFolder={list} onSelectFile={openFile} />
     {cutFolders.size > 0 && <p className="bot-side-files-note">Some folders have more files than show here.</p>}
   </div>
