@@ -123,4 +123,24 @@ describe('text typed after Enter while the send is still being prepared', () => 
     await sendAndTypeOn()
     expect(composer().value).toBe('Look at this and the logs')
   })
+
+  it('keeps text still held in the composer when a send is refused within the flush window', async () => {
+    let rejectSend!: (error: Error) => void
+    orchestrator.sendToThread = vi.fn(() => new Promise((_resolve, reject) => { rejectSend = reject }))
+    stubBridge()
+    const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+    await act(async () => root.render(createElement(OrchestratorChat)))
+    await settle()
+    await type('Original prompt')
+    await act(async () => { composer().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    await settle()
+    expect(composer().value).toBe('')
+    // Type the next message within the 250 ms flush window: only 'N' reached the store, 'Next prompt' is still held.
+    await type('N')
+    await type('Next prompt')
+    expect(composer().value).toBe('Next prompt')
+    await act(async () => { rejectSend(new Error('Refused')) })
+    await settle(10)
+    expect(composer().value).toBe('Original prompt\n\nNext prompt')
+  })
 })

@@ -2361,6 +2361,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // first turn, so it must not keep typing, queueing, or Stop disabled.
     releaseWorkspacePending()
     const restoreUnsent = () => {
+      flushComposerDraft()
       const state = pane.getState()
       if (state.profileId !== profileId) return
       const key = composerMediaKey(targetThreadId)
