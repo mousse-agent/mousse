@@ -3816,10 +3816,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'orchestrator.trustSetupFolder': {
       // Trust this folder, on a thread whose worktree Git refused because another account owns the project's folder.
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId'])
+      rejectUnknownKeys(p, ['threadId', 'at'])
       const threadId = asString(p.threadId, 'threadId', 256)
+      const at = asOptionalString(p.at, 64)
       if (ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
-      return await ctx.mms.orchestrator.trustSetupFolder(threadId, gitUserAction(ctx, 'Trust this folder'))
+      return await ctx.mms.orchestrator.trustSetupFolder(threadId, gitUserAction(ctx, 'Trust this folder'), at)
     }
     case 'orchestrator.retry': {
       const p = isObject(params) ? params : {}

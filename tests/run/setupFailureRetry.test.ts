@@ -196,7 +196,11 @@ describe('Trust this folder, on a thread whose project folder Git refuses (anoth
     // The project's folder, as Git writes it, is added once.
     const named = projectDir.replace(/\\/g, '/')
     failWith(`fatal: detected dubious ownership in repository at '${named}'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory ${named}`)
-    await expect(d.orch.trustSetupFolder(thread.id, action)).resolves.toEqual({ path: named, added: true })
+    // Only for the failure the person saw.
+    await expect(d.orch.trustSetupFolder(thread.id, action, '2000-01-01T00:00:00.000Z')).rejects.toMatchObject({ code: 'nothing_to_trust' })
+    expect(trusted()).toBe('')
+    const seen = d.store.getThread(thread.id)!.setupFailure!.at
+    await expect(d.orch.trustSetupFolder(thread.id, action, seen)).resolves.toEqual({ path: named, added: true })
     await expect(d.orch.trustSetupFolder(thread.id, action)).resolves.toEqual({ path: named, added: false })
     expect(trusted()).toBe(named)
   }, 60_000)

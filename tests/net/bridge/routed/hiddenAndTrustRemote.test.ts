@@ -103,7 +103,7 @@ describe('Trust this folder on a thread of another computer whose project folder
 
     await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: true })
     await expect(t.dispatch('orchestrator.trustSetupFolder', { threadId: id })).resolves.toEqual({ path: 'C:/Users/NinjaRunner/game', added: true })
-    expect(trusted).toHaveBeenCalledWith(thread.id, expect.objectContaining({ label: 'Trust this folder' }))
+    expect(trusted).toHaveBeenCalledWith(thread.id, expect.objectContaining({ label: 'Trust this folder' }), undefined)
   }, 60_000)
 })
 

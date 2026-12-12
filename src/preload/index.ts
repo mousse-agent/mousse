@@ -594,8 +594,8 @@ const api = {
     retrySetup: (threadId: string): Promise<{ ok: boolean; queued: boolean }> =>
       invoke('orchestrator:retrySetup', threadId),
     /** Trust this folder: adds the folder Git refused (another account owns it) to the person's global `safe.directory`. */
-    trustSetupFolder: (threadId: string): Promise<{ path: string; added: boolean }> =>
-      invoke('orchestrator:trustSetupFolder', threadId),
+    trustSetupFolder: (threadId: string, at?: string): Promise<{ path: string; added: boolean }> =>
+      invoke('orchestrator:trustSetupFolder', threadId, at),
     onConnectionFailed: (cb: (data?: { threadId?: string }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, data?: { threadId?: string }) => cb(data)
       ipcRenderer.on('orchestrator:connection-failed', handler)

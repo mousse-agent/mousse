@@ -2540,8 +2540,8 @@ export function registerGuiIpc(
     return res.ok
   })
 
-  registerHandler('orchestrator:trustSetupFolder', async (_e, threadId: string) =>
-    await guiMms.request<{ path: string; added: boolean }>('orchestrator.trustSetupFolder', { threadId })
+  registerHandler('orchestrator:trustSetupFolder', async (_e, threadId: string, at?: string) =>
+    await guiMms.request<{ path: string; added: boolean }>('orchestrator.trustSetupFolder', { threadId, ...(typeof at === 'string' ? { at } : {}) })
   )
   registerHandler('orchestrator:retrySetup', async (_e, threadId: string) => {
     return await guiMms.request<{ ok: boolean; queued: boolean }>('orchestrator.retrySetup', { threadId })
