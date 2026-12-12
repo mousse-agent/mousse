@@ -45,6 +45,18 @@
       "expiresAt": "2026-12-12T16:49:53.332Z"
     },
     {
+      "task": "mousse/fix-antigravity-update-already-in-progress",
+      "session": "Aeonix-1bdb69",
+      "machine": "Aeonix",
+      "branch": "mousse/fix-antigravity-update-already-in-progress",
+      "paths": [
+        "src/mms/harness/acp/presets/antigravity",
+        "src/renderer/components/providers/CliSections.tsx"
+      ],
+      "claimedAt": "2026-12-12T14:26:30.750Z",
+      "expiresAt": "2026-12-12T16:26:30.750Z"
+    },
+    {
       "task": "phone-default-full-access",
       "session": "Aeonix-428974",
       "machine": "Aeonix",
