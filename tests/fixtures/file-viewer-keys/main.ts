@@ -89,6 +89,10 @@ async function main() {
     evidence.full = await state()
     await press('=', command)
     evidence.fullIn = { level: contents.getZoomLevel(), ...(await state()) }
+    // Panned toward the picture's corner, full screen.
+    await execute('qa.pan(1400, 900)')
+    await settle()
+    evidence.pannedFull = await execute('qa.middle()')
     // Typed in a text field of the place, F is a letter.
     await execute('qa.focus("#inside")')
     await settle()
@@ -97,6 +101,7 @@ async function main() {
     // Escape: back where it was, at the zoom it had, the keyboard still in the place.
     await press('Escape')
     evidence.back = await state()
+    evidence.pannedBack = await execute('qa.middle()')
     await press('f')
     evidence.typedAgain = await state()
 

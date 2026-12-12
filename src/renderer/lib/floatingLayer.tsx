@@ -7,15 +7,16 @@ import {
   type RefObject
 } from 'react'
 import { createPortal } from 'react-dom'
-import { topLayerHost } from './topLayerHost'
+import { useTopLayerHost } from './topLayerHost'
 
 /** Above settings overlays (1100–1200) and other UI chrome. */
 export const FLOATING_LAYER_Z_INDEX = 50_000
 
 export function FloatingPortal({ children }: { children: ReactNode }) {
-  if (typeof document === 'undefined') return null
   // Over a file shown full screen, inside it: the top layer would cover a menu on the page's body.
-  return createPortal(children, topLayerHost() ?? document.body)
+  const host = useTopLayerHost()
+  if (typeof document === 'undefined') return null
+  return createPortal(children, host ?? document.body)
 }
 
 export type FloatingPlacement =

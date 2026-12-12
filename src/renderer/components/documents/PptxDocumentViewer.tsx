@@ -100,7 +100,11 @@ export default function PptxDocumentViewer({ data, compact = false }: { path: st
 
   // Control (Command) with + and -, the wheel or a pinch zoom the slide; with 0 it fits the view again.
   const rootRef = useRef<HTMLDivElement>(null)
-  useViewerZoom(rootRef, activeSlide ? { zoom: (how) => setZoom(how === 'reset' ? null : stepZoom(scale, how === 'in' ? 1 : -1)) } : null)
+  // Within the bar's bounds: a slide fitted below the smallest zoom is not enlarged by zooming out.
+  useViewerZoom(rootRef, activeSlide ? { zoom: (how) => {
+    if (how === 'reset') setZoom(null)
+    else if (how === 'in' ? scale < DOC_MAX_ZOOM - 0.01 : scale > DOC_MIN_ZOOM + 0.01) setZoom(stepZoom(scale, how === 'in' ? 1 : -1))
+  } } : null)
 
   const frameWidth = activeSlide ? Math.max(120, Math.round(activeSlide.width * scale)) : 0
   const frameHeight = activeSlide ? Math.max(80, Math.round(activeSlide.height * scale)) : 0

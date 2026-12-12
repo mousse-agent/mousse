@@ -64,6 +64,12 @@ it('zooms the file, not the app, while the keyboard is in its place, and takes t
     expect(state('typed'), all).toMatchObject({ fullScreen: true, field: 'f' })
     // Escape: back in place at its size, the same zoom, the keyboard where it was.
     expect(state('back'), all).toMatchObject({ fullScreen: false, focusInside: true, focused: 'inside', zoom: '125%', width: 420, height: 320 })
+    // The part of the picture in the middle of the view is still there, though the view shrank.
+    const full = evidence.pannedFull as { across: number; down: number }
+    const back = evidence.pannedBack as { across: number; down: number }
+    expect(full.across, all).toBeGreaterThan(0.6)
+    expect(Math.abs(back.across - full.across), all).toBeLessThan(0.02)
+    expect(Math.abs(back.down - full.down), all).toBeLessThan(0.02)
     expect(state('typedAgain'), all).toMatchObject({ fullScreen: false, field: 'ff' })
 
     // Out of the place, the window's zoom keys are its own again.

@@ -60,6 +60,13 @@ const place = () => document.querySelector<HTMLElement>('.place')!
       window: { width: innerWidth, height: innerHeight }
     }
   },
+  /** The point of the picture in the middle of its view, as shares of its width and height. */
+  middle: () => {
+    const view = document.querySelector('.image-viewer-view')!.getBoundingClientRect()
+    const box = document.querySelector('.image-viewer-view img')!.getBoundingClientRect()
+    return { across: (view.left + view.width / 2 - box.left) / box.width, down: (view.top + view.height / 2 - box.top) / box.height }
+  },
+  pan: (left: number, top: number) => { const view = document.querySelector('.image-viewer-view')!; view.scrollLeft = left; view.scrollTop = top; view.dispatchEvent(new Event('scroll')) },
   centre: () => { const box = document.querySelector('.image-viewer-view')!.getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) } },
   errors: () => errors
 }

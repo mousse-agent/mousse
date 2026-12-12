@@ -38,8 +38,8 @@ interface SavedPosition {
   page: number
   scrollTop: number
   zoom: PdfZoom
-  /** Where the reader was, kept whatever the view's size when the PDF shows again. */
-  anchor?: PageAnchor | null
+  /** Where the reader was (and where in the view), kept whatever the view's size when the PDF shows again. */
+  anchor?: { anchor: PageAnchor; y: number; x: number } | null
 }
 
 const savedPositions = new Map<string, SavedPosition>()
@@ -502,7 +502,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
 
   useEffect(() => {
     setPageInput(String(currentPage))
-    scrollStateRef.current = { scrollTop, zoom, page: currentPage, anchor: anchorRef.current?.anchor ?? null }
+    scrollStateRef.current = { scrollTop, zoom, page: currentPage, anchor: anchorRef.current }
   }, [currentPage, scrollTop, zoom])
 
   // Persist scroll/page/zoom across reloads and tab switches.
@@ -517,7 +517,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
     const pending = pendingRestoreRef.current
     if (pending) {
       pendingRestoreRef.current = null
-      if (pending.anchor) anchorRef.current = { anchor: pending.anchor, y: 0, x: node.clientWidth / 2 }
+      if (pending.anchor) anchorRef.current = pending.anchor
       else {
         node.scrollTop = Math.min(pending.scrollTop, Math.max(0, layout.totalHeight - viewportSize.height))
         anchorRef.current = anchorAtView(0, node.clientWidth / 2)
@@ -659,8 +659,9 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
   const canZoomIn = effectiveZoom < PDF_MAX_ZOOM - 0.005
   const zoomBy = useCallback((how: 'in' | 'out' | 'reset', at?: { clientX: number; clientY: number }) => {
     if (how === 'reset') changeZoom(1, at)
-    else changeZoom(stepPdfZoom(effectiveZoom, how === 'in' ? 1 : -1), at)
-  }, [changeZoom, effectiveZoom])
+    // Past the ladder's end (a huge page fitted below the smallest zoom) a step changes nothing, as the bar's buttons.
+    else if (how === 'in' ? canZoomIn : canZoomOut) changeZoom(stepPdfZoom(effectiveZoom, how === 'in' ? 1 : -1), at)
+  }, [changeZoom, effectiveZoom, canZoomIn, canZoomOut])
   useViewerZoom(rootRef, pdf ? { zoom: (how) => zoomBy(how), wheel: (direction, at) => zoomBy(direction > 0 ? 'in' : 'out', at) } : null)
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

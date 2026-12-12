@@ -76,22 +76,50 @@ export function ImageViewer({ src, alt, onSize, compact = false }: {
     setZoom(next === 'fit' ? 'fit' : Math.min(IMAGE_MAX_ZOOM, Math.max(IMAGE_MIN_ZOOM, next)))
   }, [])
 
-  // After a zoom, the point that was under the pointer (or the middle) is there again.
-  useLayoutEffect(() => {
-    const kept = keep.current
+  /** The point of the picture in the middle of the view, as last scrolled: kept there when the view changes size. */
+  const middle = useRef<{ across: number; down: number } | null>(null)
+  const placeAt = (kept: { across: number; down: number; x: number; y: number }) => {
     const node = viewRef.current
     const picture = node?.querySelector('img')
-    if (!kept || !node || !picture) return
-    keep.current = null
+    if (!node || !picture) return
     const box = picture.getBoundingClientRect()
     const frame = node.getBoundingClientRect()
     node.scrollLeft += box.left + kept.across * box.width - (frame.left + kept.x)
     node.scrollTop += box.top + kept.down * box.height - (frame.top + kept.y)
+  }
+  const noteMiddle = () => {
+    const node = viewRef.current
+    const picture = node?.querySelector('img')
+    if (!node || !picture) return
+    const box = picture.getBoundingClientRect()
+    const frame = node.getBoundingClientRect()
+    if (box.width <= 0 || box.height <= 0) return
+    middle.current = {
+      across: Math.max(0, Math.min(1, (frame.left + node.clientWidth / 2 - box.left) / box.width)),
+      down: Math.max(0, Math.min(1, (frame.top + node.clientHeight / 2 - box.top) / box.height))
+    }
+  }
+
+  // After a zoom, the point that was under the pointer (or the middle) is there again.
+  useLayoutEffect(() => {
+    const kept = keep.current
+    if (!kept) return
+    keep.current = null
+    placeAt(kept)
+    noteMiddle()
   }, [width, height])
+
+  // A new view size (full screen and back, a panel resized): the picture's middle stays in the middle.
+  useLayoutEffect(() => {
+    const node = viewRef.current
+    if (!node || !middle.current) return
+    placeAt({ ...middle.current, x: node.clientWidth / 2, y: node.clientHeight / 2 })
+  }, [view.width, view.height])
 
   const zoomBy = (how: 'in' | 'out' | 'reset', at?: { clientX: number; clientY: number }) => {
     if (how === 'reset') changeZoom(1, at)
-    else changeZoom(stepImageZoom(shown, how === 'in' ? 1 : -1), at)
+    // Past the ladder's end (a huge picture fitted below the smallest zoom) a step changes nothing, as the bar's buttons.
+    else if (how === 'in' ? shown < IMAGE_MAX_ZOOM - 0.005 : shown > IMAGE_MIN_ZOOM + 0.005) changeZoom(stepImageZoom(shown, how === 'in' ? 1 : -1), at)
   }
   useViewerZoom(rootRef, natural ? { zoom: (how) => zoomBy(how), wheel: (direction, at) => zoomBy(direction > 0 ? 'in' : 'out', at) } : null)
 
@@ -144,7 +172,7 @@ export function ImageViewer({ src, alt, onSize, compact = false }: {
       {natural && <span className="doc-viewer-meta image-viewer-size">{natural.width} × {natural.height}</span>}
     </div>
     <div ref={viewRef} className={`image-viewer-view${larger ? ' is-pannable' : ''}${dragging ? ' is-dragging' : ''}`}
-      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}>
+      onScroll={noteMiddle} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}>
       <div className="image-viewer-stage" style={width && height ? { width: width + PAD * 2, height: height + PAD * 2 } : undefined}>
         <img src={src} alt={alt} draggable={false} style={width && height ? { width, height } : undefined}
           className={shown >= 2 ? 'is-magnified' : undefined}

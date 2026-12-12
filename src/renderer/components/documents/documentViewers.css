@@ -165,7 +165,10 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  /* The width a page fits never changes as the scroll bar comes and goes. */
+}
+
+/* The width a PDF page fits never changes as the scroll bar comes and goes (it is measured without the bar). */
+.doc-viewer[data-doc-kind='pdf'] .doc-viewer-viewport {
   scrollbar-gutter: stable;
 }
 
@@ -195,6 +198,7 @@
   transform: none;
 }
 
+.doc-viewer-page > canvas,
 .doc-viewer-canvas,
 .doc-viewer-canvas canvas {
   display: block;

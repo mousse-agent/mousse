@@ -189,7 +189,7 @@ export function useFileViewRegion(canFullScreen = true): FileViewRegion {
     }
     // Tab goes round the place while it covers the window: nothing behind it is reached.
     if (event.key === 'Tab' && on && element) {
-      const items = [...element.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((item) => item.offsetParent !== null)
+      const items = [...element.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((item) => item.tabIndex >= 0 && item.offsetParent !== null)
       const index = items.indexOf(document.activeElement as HTMLElement)
       const wrapTo = !items.length ? element : event.shiftKey ? (index === 0 || document.activeElement === element ? items[items.length - 1] : null) : index === items.length - 1 ? items[0] : null
       if (wrapTo) {

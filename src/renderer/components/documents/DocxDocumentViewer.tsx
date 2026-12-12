@@ -190,7 +190,11 @@ export default function DocxDocumentViewer({ data, compact = false }: { path: st
 
   // Control (Command) with + and -, the wheel or a pinch zoom the document; with 0 it fits the width again.
   const rootRef = useRef<HTMLDivElement>(null)
-  useViewerZoom(rootRef, pages.length ? { zoom: (how) => setZoom(how === 'reset' ? null : stepZoom(effectiveZoom, how === 'in' ? 1 : -1)) } : null)
+  // Within the bar's bounds: a page fitted below the smallest zoom is not enlarged by zooming out.
+  useViewerZoom(rootRef, pages.length ? { zoom: (how) => {
+    if (how === 'reset') setZoom(null)
+    else if (how === 'in' ? effectiveZoom < DOC_MAX_ZOOM - 0.01 : effectiveZoom > DOC_MIN_ZOOM + 0.01) setZoom(stepZoom(effectiveZoom, how === 'in' ? 1 : -1))
+  } } : null)
 
   return (
     <div ref={rootRef} className={`doc-viewer${compact ? ' is-compact' : ''}`} data-doc-kind="docx" tabIndex={-1}>
