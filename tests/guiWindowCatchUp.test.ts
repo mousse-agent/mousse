@@ -146,7 +146,20 @@ const ofChannel = <T,>(channel: string): T[] => sent.filter((entry) => entry.cha
 const listReads = () => guiMms.request.mock.calls.map(([method]) => method).filter((method) => method === 'projects.list' || method === 'threads.list')
 const views = () => ofChannel<{ threadId: string; messages: ChatMessage[] }>('thread:view')
 const lastTurn = () => ofChannel<TurnState>('orchestrator:turn-state').at(-1)
-const lastActivity = () => ofChannel<ThreadActivitySnapshot>('threads:activity').at(-1)
+/** The activity the window holds: its last whole map with each later one-thread change applied, as the store does. */
+const lastActivity = (): ThreadActivitySnapshot | undefined => {
+  let held: ThreadActivitySnapshot | undefined
+  for (const { channel, data } of sent) {
+    if (channel === 'threads:activity') held = { ...(data as ThreadActivitySnapshot) }
+    if (channel === 'threads:activity-delta') {
+      const { threadId, state } = data as { threadId: string; state: ThreadActivitySnapshot[string] }
+      held = { ...held }
+      if (state === 'idle') delete held[threadId]
+      else held[threadId] = state
+    }
+  }
+  return held
+}
 
 /** A turn starts and streams its first second, as the window sees it. */
 function startTurn(): TurnState {
