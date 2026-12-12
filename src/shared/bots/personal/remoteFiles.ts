@@ -95,3 +95,49 @@ export function botFileRef(path: string, botId: string): string | undefined {
 export function isSvgName(name: string): boolean {
   return /\.svgz?$/.test(name.trim().replace(/[\s.]+$/, '').toLowerCase())
 }
+
+/**
+ * One entry of a folder in a bot's files folder, as `bots.files.list` tells another device of it: its name (one part of
+ * a place `isBotFileRef` takes) and whether it is a file or a folder. A file also says its size.
+ */
+export interface BotFolderEntry {
+  name: string
+  kind: 'file' | 'directory'
+  size?: number
+}
+
+/** A folder of a bot's files folder (`bots.files.list`): its entries, folders first; `more` when some were left out. */
+export interface BotFolderListing {
+  entries: BotFolderEntry[]
+  more?: true
+}
+
+/** The most entries one `bots.files.list` answer names; a larger folder says `more`. */
+export const BOT_FOLDER_MAX_ENTRIES = 500
+/** The most bytes of names one `bots.files.list` answer carries, so it fits one bot reply. */
+export const BOT_FOLDER_MAX_NAME_BYTES = 24 * 1024
+
+/** A folder's place in a bot's files folder as another device names it: '' for the folder itself, else `isBotFileRef`. */
+export function isBotFolderRef(value: unknown): value is string {
+  return value === '' || isBotFileRef(value)
+}
+
+/**
+ * A listing from a bot's computer, kept to what this computer shows: entries whose name is one plain part, of a known
+ * kind, with a whole size; anything else is dropped. At most `BOT_FOLDER_MAX_ENTRIES`.
+ */
+export function cleanBotFolderListing(value: unknown): BotFolderListing {
+  const raw = (value as { entries?: unknown } | null)?.entries
+  const entries: BotFolderEntry[] = []
+  if (Array.isArray(raw)) {
+    for (const item of raw.slice(0, BOT_FOLDER_MAX_ENTRIES)) {
+      const entry = item as Partial<BotFolderEntry> | null
+      if (!entry || typeof entry.name !== 'string' || entry.name.includes('/') || !isBotFileRef(entry.name)) continue
+      if (entry.kind !== 'file' && entry.kind !== 'directory') continue
+      const size = entry.kind === 'file' && Number.isSafeInteger(entry.size) && entry.size! >= 0 ? { size: entry.size! } : {}
+      entries.push({ name: entry.name, kind: entry.kind, ...size })
+    }
+  }
+  const more = (value as { more?: unknown } | null)?.more === true || (Array.isArray(raw) && raw.length > BOT_FOLDER_MAX_ENTRIES)
+  return { entries, ...(more ? { more: true as const } : {}) }
+}

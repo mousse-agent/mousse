@@ -1,12 +1,12 @@
 import { constants } from 'node:fs'
-import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
+import { lstat, open, readdir, readlink, realpath, stat, type FileHandle } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path'
 import { constants as zlib, gunzipSync } from 'node:zlib'
 import { NetError } from '../../../shared/net'
 import type { PictureInfo } from '../../../shared/pictureInfo'
 import type { PictureInfos } from '../../pictures/PictureInfos'
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
-import { REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, botFileRef, isBotFileRef, isSvgName } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_FOLDER_MAX_ENTRIES, BOT_FOLDER_MAX_NAME_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, botFileRef, isBotFileRef, isBotFolderRef, isSvgName, type BotFolderEntry, type BotFolderListing } from '../../../shared/bots/personal/remoteFiles'
 import type { PictureFiles } from '../../bots/chat/messagePictures'
 
 /** The types a file's name says, for files that are not raster images. Never SVG. */
@@ -339,4 +339,176 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0, a
   } finally {
     await handle.close()
   }
+}
+
+const folderGone = (): never => {
+  throw new NetError('stream_unknown', 'This folder is no longer on the computer.')
+}
+
+/** A folder of a bot's files folder that can't be listed safely here: refused, with why. */
+const folderUnsafe = (busy = false): never => {
+  throw new NetError(
+    'conflict',
+    busy
+      ? 'This folder is in use on its computer, so it can’t be listed from here right now. Try again in a moment.'
+      : 'This folder can’t be listed safely from another device on this computer.',
+    { details: { reason: busy ? 'folder_busy' : 'folder_unsafe' } }
+  )
+}
+
+type FolderId = { dev: bigint; ino: bigint; ctime: bigint }
+const sameId = (a: Pick<FolderId, 'dev' | 'ino'>, b: Pick<FolderId, 'dev' | 'ino'>) => a.dev === b.dev && a.ino === b.ino
+/** The same folders at the same places, none of them moved or changed since (a folder moved away and back has a new ctime). */
+const unchanged = (a: FolderId[], b: FolderId[]) => a.length === b.length && a.every((id, index) => sameId(id, b[index]!) && id.ctime === b[index]!.ctime)
+
+/**
+ * The folder at `ref` inside `root`, walked a part at a time without following links: `root` and each part a plain
+ * folder, never a link. Each part's identity, in order; undefined when one is not a plain folder (or is gone).
+ */
+async function walkFolder(root: string, ref: string): Promise<{ dir: string; ids: FolderId[] } | undefined> {
+  const ids: FolderId[] = []
+  let dir = root
+  for (const part of ['', ...(ref ? ref.split('/') : [])]) {
+    if (part) dir = join(dir, part)
+    try {
+      const info = await lstat(dir, { bigint: true })
+      if (!info.isDirectory()) return undefined
+      ids.push({ dev: info.dev, ino: info.ino, ctime: info.ctimeNs })
+    } catch {
+      return undefined
+    }
+  }
+  return { dir, ids }
+}
+
+/** One entry of a folder as read through its handle: its kind, and its size and other names when they could be read bound too. */
+export interface BoundEntry { name: string; kind: 'file' | 'directory' | 'other'; size?: number; nlink?: number }
+
+/**
+ * Reads the folder at `ref` inside the files folder `root`, bound to the folder that was checked, never to whatever its
+ * name leads to by the time it is read. The folder is walked without following links, then opened, and the handle must be
+ * that folder. Linux reads it through the handle (`/proc/self/fd`): names, kinds, sizes and other names. macOS reads its
+ * names, kinds and sizes by name between two walks of its place, told only when every folder on it is the same one with
+ * the same ctime after as before (a folder moved away and back has a new one), and so does Windows; a folder that keeps
+ * changing meanwhile is refused as in use. Any other system is refused (`folderUnsafe`) rather than read by name.
+ */
+export async function readBoundFolder(root: string, ref: string, platform: NodeJS.Platform = process.platform): Promise<BoundEntry[]> {
+  const bound = await openBoundFolder(root, ref, platform)
+  try {
+    return await bound.read()
+  } finally {
+    await bound.close()
+  }
+}
+
+/** A folder opened for `readBoundFolder`: read it, then close it. Its own step, so a check can act between the two. */
+export async function openBoundFolder(root: string, ref: string, platform: NodeJS.Platform = process.platform): Promise<{ read(): Promise<BoundEntry[]>; close(): Promise<void> }> {
+  if (platform !== 'linux' && platform !== 'darwin' && platform !== 'win32') return folderUnsafe()
+  const walked = await walkFolder(root, ref)
+  if (!walked) return folderGone()
+  let handle: FileHandle | undefined
+  try {
+    // Windows opens a folder with no flag for it (and has no O_NOFOLLOW): the identity check below binds it.
+    if (platform === 'win32') handle = await open(walked.dir, constants.O_RDONLY)
+    else handle = await open(walked.dir, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0))
+  } catch {
+    return folderGone()
+  }
+  const held = handle
+  const close = () => held.close().catch(() => undefined)
+  try {
+    const opened = await held.stat({ bigint: true })
+    // The folder opened is the one the walk found there: nothing swapped in between.
+    if (!opened.isDirectory() || !sameId(opened, walked.ids.at(-1)!)) return folderGone()
+  } catch (error) {
+    await close()
+    throw error
+  }
+  return { read: () => readHeld(held, root, ref, walked, platform), close }
+}
+
+/** The entries of a held folder (`openBoundFolder`), each read through the handle where the system allows. */
+async function readHeld(handle: FileHandle, root: string, ref: string, walked: { dir: string; ids: FolderId[] }, platform: NodeJS.Platform): Promise<BoundEntry[]> {
+  const described = async (folder: string, name: string): Promise<BoundEntry | undefined> => {
+    try {
+      const info = await lstat(join(folder, name))
+      return { name, kind: info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other', ...(info.isFile() ? { size: info.size, nlink: info.nlink } : {}) }
+    } catch {
+      return undefined // Gone meanwhile.
+    }
+  }
+  if (platform === 'linux') {
+    const base = `/proc/self/fd/${handle.fd}`
+    let named: string
+    try {
+      named = await readlink(base)
+    } catch {
+      return folderUnsafe()
+    }
+    if (named !== walked.dir) return folderGone()
+    const entries: BoundEntry[] = []
+    for (const name of await readdir(base)) {
+      const entry = await described(base, name)
+      if (entry) entries.push(entry)
+    }
+    return entries
+  }
+  // macOS and Windows name no folder by its handle (`/dev/fd` refuses a folder; Windows has no such path), so the folder
+  // is read by name between two walks of its place: every folder on it the same one, with the same ctime, after as
+  // before. Moving one away and back (to put another at its place meanwhile) gives it a new ctime, so a read that saw
+  // anything else is not told; one that keeps seeing changes is refused as in use.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const before = await walkFolder(root, ref)
+    if (!before || before.dir !== walked.dir || !sameId(before.ids.at(-1)!, walked.ids.at(-1)!)) return folderGone()
+    const entries: BoundEntry[] = []
+    try {
+      for (const name of await readdir(walked.dir)) {
+        const entry = await described(walked.dir, name)
+        if (entry) entries.push(entry)
+      }
+    } catch {
+      return folderGone()
+    }
+    const after = await walkFolder(root, ref)
+    if (after && unchanged(before.ids, after.ids)) return entries
+  }
+  return folderUnsafe(true)
+}
+
+/**
+ * One folder of a bot's files folder (`folder`) for another device: `ref` is its place there ('' for the folder itself).
+ * The place is plain (`isBotFolderRef`), and every part of it is a plain folder, never a link; the folder is read bound to
+ * the one checked (`readBoundFolder`), on Linux, macOS and Windows alike, so a folder or link swapped in meanwhile tells
+ * nothing, and where that can't be done it is refused. Only plain files and folders are named, each at a full place
+ * `isBotFileRef` takes: a link is never named, and a file with other names (a hard link, which may be a file outside) is
+ * left out, as the reader refuses it. An SVG or a file over the
+ * read limit is named, and opening it says why it can't be shown. Folders first, then by name; at most
+ * `BOT_FOLDER_MAX_ENTRIES` and `BOT_FOLDER_MAX_NAME_BYTES` of names, else `more`. A bot that has no files folder yet has
+ * an empty one.
+ */
+export async function listBotFolder(folder: string, ref: string, platform: NodeJS.Platform = process.platform): Promise<BotFolderListing> {
+  if (!isBotFolderRef(ref)) return folderGone()
+  let root: string
+  try {
+    root = await realpath(folder)
+  } catch {
+    if (ref === '') return { entries: [] }
+    return folderGone()
+  }
+  const entries: BotFolderEntry[] = []
+  for (const item of await readBoundFolder(root, ref, platform)) {
+    // Its full place must still be one a device can name (`MAX_BOT_FILE_PATH`), or it could not be opened.
+    if (!isBotFileRef(item.name) || item.name.includes('/') || !isBotFileRef(ref ? `${ref}/${item.name}` : item.name)) continue
+    if (item.kind === 'directory') entries.push({ name: item.name, kind: 'directory' })
+    else if (item.kind === 'file' && item.nlink === 1) entries.push({ name: item.name, kind: 'file', ...(item.size !== undefined ? { size: item.size } : {}) })
+  }
+  entries.sort((a, b) => (a.kind !== b.kind ? (a.kind === 'directory' ? -1 : 1) : a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })))
+  const kept: BotFolderEntry[] = []
+  let bytes = 0
+  for (const entry of entries) {
+    bytes += Buffer.byteLength(entry.name) + 32
+    if (kept.length >= BOT_FOLDER_MAX_ENTRIES || bytes > BOT_FOLDER_MAX_NAME_BYTES) break
+    kept.push(entry)
+  }
+  return { entries: kept, ...(kept.length < entries.length ? { more: true as const } : {}) }
 }

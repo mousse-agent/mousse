@@ -3,6 +3,7 @@ import type { BotGrantApi, BotOfferApi } from '../../shared/bots/personal/offers
 import type { BotSummary } from '../../shared/bots/personal/chat'
 import type { BotComputerChoice, BotElsewhereComputer } from '../../shared/bots/personal/methods'
 import type { BotTransferResult } from '../../shared/bots/personal/transfer'
+import type { BotFolderListing } from '../../shared/bots/personal/remoteFiles'
 import type { HandlerContext } from './handlers'
 import type { RemoteAppletIds, RemoteAppletOpened } from '../bridge/routed/remoteBotApplets'
 
@@ -40,6 +41,11 @@ export interface BotRouterPort {
    * that hands it (a copy read for another message is read again unless that computer's content hash matches it).
    */
   file(ctx: HandlerContext, botId: string, path: string, hash?: string, width?: number, messageId?: string): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
+  /**
+   * One folder of the files folder of a bot of another computer (`bots.remote.files`), read there with `bots.files.list`
+   * as far as that computer lets this one reach the bot. `path` is its place in that folder, '' for the folder itself.
+   */
+  folder?(ctx: HandlerContext, botId: string, path: string): Promise<BotFolderListing>
   /**
    * A picture from the web a message of a bot of another computer shows (`bots.remote.webPicture`): its copy on this
    * computer by the content hash the message gives, read from the bot's computer for that message when there is none.

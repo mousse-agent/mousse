@@ -1,4 +1,5 @@
 import type { PictureInfo } from '../../pictureInfo'
+import type { BotFolderListing } from './remoteFiles'
 import type { BotTelling } from './telling'
 import type { BotCustomSlot, BotModelPick, BotModelSlotKey, BotModelSlots, BotPickCredential, BotSchedule } from './definition'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from './chat'
@@ -459,10 +460,11 @@ export interface BotsPersonalV2EventData {
  * waiting on another computer), and `bots.focus`, a window keeps a bot's chat in view (its chat stream is open while one
  * does), and `bots.remote.file`, the copy on this computer of a file such a bot's chat shows (`path`, its place in the
  * bot's files folder there), and `bots.remote.webPicture`, the copy on this computer of a picture from the web such a
- * bot's message shows, kept by its content hash. Calls about one of those bots are the usual bot methods with its qualified id, routed to
+ * bot's message shows, kept by its content hash, and `bots.remote.files`, one folder of such a bot's files folder there
+ * (`path`, '' for the folder itself), for its side panel's Files. Calls about one of those bots are the usual bot methods with its qualified id, routed to
  * its computer.
  */
-export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.remote.webPicture', 'bots.transfer'] as const
+export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.remote.files', 'bots.remote.webPicture', 'bots.transfer'] as const
 /**
  * An applet such a bot's message shows (`bots.remote.applet`), read there for the app's main process to run in its
  * applet frame (or the copy here, read-only, while that computer is away), and its state saved there
@@ -491,6 +493,11 @@ export interface BotsElsewhereApi {
   'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[]; unavailable?: true } }
   'bots.focus': { params: { botId: string; focused: boolean }; result: { routed: boolean; focused: boolean } }
   'bots.remote.file': { params: { botId: string; path: string; hash?: string; width?: number; messageId?: string }; result: { path: string; name: string; size: number; info?: PictureInfo } }
+  /**
+   * One folder of the files folder of a bot of another computer (`path`, its place there; '' for the folder itself), read
+   * there with `bots.files.list` as far as that computer lets this one reach the bot. Never kept here.
+   */
+  'bots.remote.files': { params: { botId: string; path: string }; result: BotFolderListing }
   /**
    * A picture from the web message `messageId` shows: its copy here when the bot's computer handed it over for that
    * message and address before (and, when the message gives one, with the content hash `hash` from its `pictures`), else

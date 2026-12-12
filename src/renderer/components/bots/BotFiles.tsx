@@ -327,7 +327,7 @@ function VideoPreview({ path }: { path: string }) {
   return <VideoPlayer
     url={open.state === 'ready' ? open.url : open.state === 'failed' ? null : undefined}
     label={pathName(path)}
-    actions={<button type="button" className="settings-btn" onClick={() => fileActions.showInFolder(path, host?.failed)}>Show in folder</button>}
+    {...(host?.remote ? {} : { actions: <button type="button" className="settings-btn" onClick={() => fileActions.showInFolder(path, host?.failed)}>Show in folder</button> })}
   />
 }
 
@@ -380,7 +380,8 @@ export function BotFilePane({ botId, path, onClose }: { botId: string; path: str
   return <aside ref={region.ref} tabIndex={-1} className={`bot-file-pane file-view-region${region.fullScreen ? ' is-file-full-screen' : ''}`} aria-label={`File ${label}`} onKeyDown={region.onKeyDown}>
     <header className="bot-file-head">
       <span className="bot-file-name" title={path}>{label}</span>
-      {!region.fullScreen && <button type="button" className="bot-file-button" title="Show in folder" aria-label="Show in folder" onClick={() => fileActions.showInFolder(path, host?.failed)}><FolderOpen size={15} aria-hidden /></button>}
+      {/* A bot of another computer's file is a copy here: its folder is on that computer, not here. */}
+      {!region.fullScreen && !host?.remote && <button type="button" className="bot-file-button" title="Show in folder" aria-label="Show in folder" onClick={() => fileActions.showInFolder(path, host?.failed)}><FolderOpen size={15} aria-hidden /></button>}
       {!isAudio && <FullScreenButton region={region} className="bot-file-button" size={15} />}
       {!region.fullScreen && <button type="button" className="bot-file-button" title="Close" aria-label="Close file" onClick={onClose}><X size={15} aria-hidden /></button>}
     </header>

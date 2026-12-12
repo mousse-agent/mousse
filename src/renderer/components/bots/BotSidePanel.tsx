@@ -26,6 +26,7 @@ import './botTabHandover.css'
 import { BrowserDockSlot } from '../BrowserDock'
 import { ThreadBrowserPane } from '../browser/ThreadBrowserView'
 import { BotFilePane, fileActions, useBotFiles } from './BotFiles'
+import { BotRemoteFiles } from './BotRemoteFiles'
 import type { WatchedBrowserFullScreen } from '../browser/WatchedBrowserPane'
 import { panelOwnerKey, useExtensionsStore } from '../../stores/extensionsStore'
 import { ExtensionPanelView } from '../extensions/ExtensionPanelView'
@@ -56,6 +57,15 @@ const VIEWS: ReadonlyArray<{ view: BotSideView; label: string; icon: typeof Glob
   { view: 'files', label: 'Files', icon: FolderOpen },
   { view: 'settings', label: 'Agent settings', icon: Settings }
 ]
+
+/**
+ * A bot of another computer: its browser, watched from here, a terminal in its files folder there (that computer's
+ * terminal switch for this one decides, and the tab says so when it refuses), its Files, read from its files folder
+ * there (that computer answers only as far as it lets this one reach the bot), and Agent settings: to change with Full
+ * bot access there, else to read (what it does, and why it can't be changed from here). Extensions connected to it run
+ * on its computer, so their panels are not offered here.
+ */
+export const REMOTE_SIDE_VIEWS: readonly BotSideView[] = ['browser', 'terminal', 'files', 'settings']
 
 /**
  * A tab of the panel: one of its views, or the picker (`view` null) until one is picked in it. A Terminal tab names the
@@ -536,8 +546,8 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   opened?: number
   onFile(path: string | null): void
   /**
-   * The views the picker offers; all of them when absent (a bot of another computer: its browser, and Agent settings at
-   * Full). A file opened from the chat shows in a Files tab either way.
+   * The views the picker offers; all of them when absent (a bot of another computer: `REMOTE_SIDE_VIEWS`). A file opened
+   * from the chat shows in a Files tab either way.
    */
   views?: readonly BotSideView[]
 }) {
@@ -766,7 +776,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
     const terminal = state.tabs.find((tab) => tab.id === state.active)?.terminal
     body = terminal ? <BotTerminalView terminalId={terminal} onOpenElsewhere={state.openTerminal} /> : null
   }
-  else if (view === 'files') body = <FilesView bot={bot} folder={folder} file={file} opened={opened} onFile={onFile} />
+  // A bot of another computer: its files folder there, read from that computer (`BotRemoteFiles`).
+  else if (view === 'files') body = bot.lives
+    ? <BotRemoteFiles bot={bot} file={file} opened={opened} onFile={onFile} />
+    : <FilesView bot={bot} folder={folder} file={file} opened={opened} onFile={onFile} />
   else body = <PanelPicker>
     {VIEWS.filter((entry) => !views || views.includes(entry.view)).map(({ view: entry, label, icon }) => <li key={entry}><PanelPickerRow icon={icon} label={label} onPick={() => pickView(entry)} /></li>)}
     {panelChoices.length > 0 && <li role="presentation" className="surface-menu-heading">Extensions</li>}

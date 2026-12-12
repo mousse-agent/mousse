@@ -1,4 +1,5 @@
 import type { PictureInfo } from '../../shared/pictureInfo'
+import type { BotFolderListing } from '../../shared/bots/personal/remoteFiles'
 import type { BotChatGrantView, BotGrantApi, BotOfferApi } from '../../shared/bots/personal/offers'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../shared/bots/personal/chat'
 import type { BotLook } from '../../shared/bots/personal/look'
@@ -37,6 +38,11 @@ export interface PersonalBotsClient {
    * An older service, which refuses it, is asked without it.
    */
   remoteFile(botId: string, path: string, hash?: string, width?: number, messageId?: string): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
+  /**
+   * One folder of the files folder of a bot of another computer (`bots.remote.files`), read there: `path` is its place in
+   * that folder, '' for the folder itself. Its files open with `remoteFile`. An older service lacks it and rejects.
+   */
+  remoteFolder(botId: string, path: string): Promise<BotFolderListing>
   /**
    * A picture from the web a message of a bot of another computer shows, by the content hash that message gives: its
    * copy on this computer (`bots.remote.webPicture`), read from the bot's computer when there is none. An older service
@@ -196,6 +202,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
         return elsewhere('bots.remote.file', params)
       }
     },
+    remoteFolder: (botId, path) => elsewhere('bots.remote.files', { botId, path }),
     remoteWebPicture: (botId, messageId, src, hash, width) => elsewhere('bots.remote.webPicture', { botId, messageId, src, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }),
     webPicture: (botId, messageId, src, offset, width) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}), ...(width ? { width } : {}) }),
     marks: async () => (await transport.request<BotMarksApi['bots.marks.list']['result']>('bots.marks.list', {})).marks,

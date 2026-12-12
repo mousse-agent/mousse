@@ -22,7 +22,7 @@ import { mkdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFile
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { newId, type NodeId } from '../../../src/shared/net'
+import { NetError, newId, type NodeId } from '../../../src/shared/net'
 import { parseQualifiedId, qualifyId } from '../../../src/shared/threadRef'
 import { botFileRef } from '../../../src/shared/bots/personal/remoteFiles'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../src/shared/bots/personal/methods'
@@ -38,7 +38,7 @@ import { computerForbidden } from '../../../src/mms/bridge/routed/computerErrors
 import { keepUsage } from '../../../src/mms/protocol/usageReads'
 import type { ProviderUsage } from '../../../src/shared/providerAuth'
 import type { BotEngineHost } from '../../../src/mms/bots/activation/BotEngine'
-import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
+import { botFilesFolder, botManifestDigest } from '../../../src/mms/bots/grants/compile'
 import { ProviderInstanceService } from '../../../src/mms/harness/instanceMap'
 import { adapterDriver, testHarness } from '../../../src/mms/run/testkit/harness'
 import type { BotDefinition } from '../../../src/shared/bots/personal/definition'
@@ -58,6 +58,15 @@ describe('a window’s calls about a bot of another computer', () => {
   let q: string
   const registry = (): RemoteBotRegistry => viewer.mms.bridge.remoteBots
   const router = (): BotRouter => viewer.mms.bridge.botRouter
+  /**
+   * Gives this device the bot back after a check that took it off: once this computer has dropped the bot (its feed
+   * said so), then listed again, so no later test meets the drop or the return half way.
+   */
+  const reachAgain = async () => {
+    await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeUndefined(), { timeout: 30_000 })
+    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+    await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 30_000 })
+  }
   const refused = async (call: Promise<unknown>): Promise<{ code?: string; details?: any }> => {
     try {
       await call
@@ -547,7 +556,7 @@ describe('a window’s calls about a bot of another computer', () => {
       const refusal = await refused(viewer.dispatch('bots.remote.file', { botId: q, path: panel }))
       expect(pictureFailure(refusal)).toBe('missing')
     } finally {
-      owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+      await reachAgain()
     }
   }, 60_000)
 
@@ -599,7 +608,7 @@ describe('a window’s calls about a bot of another computer', () => {
     try {
       expect(pictureFailure(await refused(read(tower)))).toBe('missing')
     } finally {
-      owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+      await reachAgain()
     }
   }, 60_000)
 
@@ -869,6 +878,87 @@ describe('a window’s calls about a bot of another computer', () => {
       vi.mocked(registry().rows).mockRestore?.()
     }
   }, 120_000)
+
+  it('lists the bot’s files folder there for its side panel, a folder at a time, and opens a file from it as a copy here; never this computer’s folder', async () => {
+    await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 30_000 })
+    const folder = owner.mms.personalBots!.service.filesFolderOf(keeper)
+    mkdirSync(join(folder, 'reports', '2026'), { recursive: true })
+    writeFileSync(join(folder, 'reports', 'week.md'), '# Week 50')
+    writeFileSync(join(folder, 'reports', '2026', 'plan.txt'), 'plan')
+    writeFileSync(join(folder, 'brief.pdf'), 'pdf')
+    // This computer has a folder at the same place for a bot of the same id: it is never what the panel lists.
+    const here = botFilesFolder(viewer.mms.getProfileHomeDir(), keeper)
+    mkdirSync(here, { recursive: true })
+    writeFileSync(join(here, 'viewer-only.txt'), 'not the bot’s')
+
+    const before = fabric.crossed.length
+    const top = await viewer.dispatch('bots.remote.files', { botId: q, path: '' })
+    expect(top.entries.map((entry: { name: string }) => entry.name)).toEqual(expect.arrayContaining(['reports', 'brief.pdf']))
+    expect(top.entries.map((entry: { name: string }) => entry.name)).not.toContain('viewer-only.txt')
+    expect(top.entries).toContainEqual({ name: 'reports', kind: 'directory' })
+    expect(top.entries).toContainEqual({ name: 'brief.pdf', kind: 'file', size: 3 })
+    // Folders first.
+    const kinds = top.entries.map((entry: { kind: string }) => entry.kind)
+    expect(kinds).toEqual([...kinds].sort((a, b) => (a === b ? 0 : a === 'directory' ? -1 : 1)))
+    expect(await viewer.dispatch('bots.remote.files', { botId: q, path: 'reports' })).toEqual({ entries: [
+      { name: '2026', kind: 'directory' },
+      { name: 'week.md', kind: 'file', size: 9 }
+    ] })
+    // The raw id goes to the bot's computer, which answers inside that bot's folder.
+    expect(new Set(sent(before))).toEqual(new Set(['bots.files.list']))
+    const copy = await viewer.dispatch('bots.remote.file', { botId: q, path: 'reports/week.md' })
+    expect(readFileSync(copy.path, 'utf8')).toBe('# Week 50')
+    expect(copy.path.startsWith(here)).toBe(false)
+  }, 60_000)
+
+  it('lists no bot files for the wrong computer, a bot of this one, a call from another computer, a device taken off the bot or a computer from before', async () => {
+    await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)).toBeDefined(), { timeout: 30_000 })
+    const from = fabric.crossed.length
+    // A bot of this computer opens its own folder here; another computer's call never goes on to a third.
+    expect(await refused(viewer.dispatch('bots.remote.files', { botId: keeper, path: '' }))).toMatchObject({ code: 'invalid_params' })
+    expect(await refused(fromAnotherComputer('bots.remote.files', { botId: q, path: '' }))).toMatchObject({ code: 'forbidden' })
+    // A computer this one does not know, or a bot that computer does not list: nothing is asked.
+    expect(await refused(viewer.dispatch('bots.remote.files', { botId: qualifyId(newId('node'), keeper), path: '' }))).toMatchObject({ code: 'bot_not_found' })
+    expect(await refused(viewer.dispatch('bots.remote.files', { botId: qualifyId(ownerOnViewer, 'bot-000000000000'), path: '' }))).toMatchObject({ code: 'bot_not_found' })
+    // A way out of the folder is refused here before anything goes.
+    expect(await refused(viewer.dispatch('bots.remote.files', { botId: q, path: '../other' }))).toMatchObject({ code: 'invalid_params' })
+    expect(sent(from)).toEqual([])
+
+    // Taken off the bot there, this device is told the folder is not there, not what is in it.
+    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [] })
+    try {
+      const refusal = await refused(viewer.dispatch('bots.remote.files', { botId: q, path: '' }))
+      // Refused there, or already dropped here: either way, not there.
+      expect(['stream_unknown', 'bot_not_found']).toContain(refusal.code)
+    } finally {
+      await reachAgain()
+    }
+
+    // A computer from before the method is asked to update, and sent nothing.
+    const client = viewer.mms.bridge.router.client
+    const offered = (Object.getPrototypeOf(client) as RoutedClient).botVersions
+    const older = vi.spyOn(client, 'botVersions').mockImplementation(async (...args) => {
+      const { 'bots.files.list': _list, ...rest } = (await offered.apply(client, args)) ?? {}
+      return rest
+    })
+    try {
+      const before = fabric.crossed.length
+      const name = router().computer(ownerOnViewer).name
+      expect(await refused(viewer.dispatch('bots.remote.files', { botId: q, path: '' }))).toMatchObject({ code: 'computer_outdated', details: { name } })
+      expect(sent(before)).toEqual([])
+    } finally {
+      older.mockRestore()
+    }
+
+    // Asking what that computer takes fails on the way: said as the call itself would be (away), so a window keeps what
+    // it read, never as an error of this computer's own.
+    const unreached = vi.spyOn(client, 'botVersions').mockRejectedValue(new NetError('peer_offline'))
+    try {
+      expect(await refused(viewer.dispatch('bots.remote.files', { botId: q, path: '' }))).toMatchObject({ code: 'computer_offline' })
+    } finally {
+      unreached.mockRestore()
+    }
+  }, 60_000)
 })
 
 describe('a paired-device picture reaches the host bot’s model', () => {

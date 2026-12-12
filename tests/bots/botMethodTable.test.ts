@@ -55,6 +55,8 @@ describe('the bot method table', () => {
       'bots.chat.list': 'use',
       'bots.chat.attachment': 'use',
       'bots.chat.file': 'use',
+      // One folder of the files folder: the names of the files `bots.chat.file` already reads at Use.
+      'bots.files.list': 'use',
       'bots.stage': 'use',
       // A message's files sent with it: part of chatting with the bot.
       'bots.send.open': 'use',

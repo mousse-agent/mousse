@@ -47,6 +47,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.chat.list': { botId },
     'bots.chat.attachment': { botId, messageId: 'm1', index: 0 },
     'bots.chat.file': { botId, path: 'a.png' },
+    'bots.files.list': { botId },
     'bots.stage': { botId, clientRequestId: `stage-${botId}`, offset: 0, dataB64: 'aGk=', name: 'a.png', size: 2 },
     'bots.send.open': { botId, send: `snd_${'1'.repeat(32)}`, items: [{ size: 2, blob: `blb_${'1'.repeat(64)}` }] },
     'bots.applets.get': { botId, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
@@ -245,6 +246,10 @@ describe('a bot the device may not reach answers as a bot that is not there', ()
     writeFileSync(join(folder, 'secret.txt'), 'kept')
     expect(await outcome(methods, 'bots.chat.file', { botId: theirs, path: 'secret.txt' }, as(PHONE))).toMatchObject({ code: 'stream_unknown' })
     expect(await outcome(methods, 'bots.chat.file', { botId: mine, path: 'secret.txt' }, as(PHONE))).toMatchObject({ code: 'stream_unknown' })
+    // Its folder is not listed either, by its own id or by a place from the bot the device reaches.
+    expect(await outcome(methods, 'bots.files.list', { botId: theirs }, as(PHONE))).toMatchObject({ code: 'stream_unknown' })
+    expect(await outcome(methods, 'bots.files.list', { botId: mine, path: 'secret.txt' }, as(PHONE))).toMatchObject({ code: 'stream_unknown' })
+    expect(await outcome(methods, 'bots.files.list', { botId: mine }, as(PHONE))).toEqual({ ok: true })
     // A file staged for the bot it reaches goes to that bot only.
     const { stage } = (await methods.find((entry) => entry.method === 'bots.stage')!.handle(
       { botId: mine, clientRequestId: 'st-1', offset: 0, dataB64: Buffer.from('hi').toString('base64'), name: 'a.txt', size: 2 }, as(PHONE)
