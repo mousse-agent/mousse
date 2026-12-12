@@ -694,7 +694,9 @@ export class NetService {
       links.cancelOpen((invite) => {
         if (identity.self()?.isAuthority) enrollment.revokeInvite(invite)
       })
-      const policy = new SqliteNodePolicy(db, this.clock)
+      // A phone of the account with no saved policy reads at the phone default (Full access): what the authority
+      // recorded it is, read at each call once this runtime is up.
+      const policy = new SqliteNodePolicy(db, this.clock, (node) => this.recordedNodeKind(node))
       // A store from before this record: every device listed now counts as connected, once, and before any session
       // work, so nothing that worked stops. A list that cannot be read now is left for the next start; until then
       // only the keeper's control traffic passes.
