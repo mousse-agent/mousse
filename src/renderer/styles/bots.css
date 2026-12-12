@@ -674,6 +674,9 @@ html[data-theme] .app .chat-workspace:has(> .bot-chat-pane)::after { content: no
 html[data-theme] .app .bot-chat-pane { margin: 0 8px 8px 0; border-radius: var(--pane-radius); overflow: clip; background: var(--pane-backdrop); box-shadow: var(--pane-shadow); }
 html[data-theme] .app .bot-chat-pane::after { content: ''; position: absolute; inset: 0; z-index: 30; padding: 1px; border-radius: inherit; background: var(--pane-sheen);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); pointer-events: none; }
+html[data-theme][data-software-rendering='true'] .app .bot-chat-pane::after { padding: 0; background: none; -webkit-mask: none; mask: none;
+  box-shadow: inset 0 1px 0 var(--specular-top), inset 0 0 0 1px var(--specular-mid); }
+html[data-theme='high-contrast'][data-software-rendering='true'] .app .bot-chat-pane::after { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.4); }
 
 /* The side panel (BotSidePanel) slides in from the right edge as it fades in, and out as it fades out; the chat pane
    gives it room as its frame opens to the panel's own width. The panel stays at its width, pinned to the right, and is
