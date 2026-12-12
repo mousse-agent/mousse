@@ -350,14 +350,16 @@ const folderUnsafe = (busy = false): never => {
   throw new NetError(
     'conflict',
     busy
-      ? 'This folder is open in another program on its computer, so it can’t be listed from here. Try again in a moment.'
+      ? 'This folder is in use on its computer, so it can’t be listed from here right now. Try again in a moment.'
       : 'This folder can’t be listed safely from another device on this computer.',
     { details: { reason: busy ? 'folder_busy' : 'folder_unsafe' } }
   )
 }
 
-type FolderId = { dev: bigint; ino: bigint }
-const sameId = (a: FolderId, b: FolderId) => a.dev === b.dev && a.ino === b.ino
+type FolderId = { dev: bigint; ino: bigint; ctime: bigint }
+const sameId = (a: Pick<FolderId, 'dev' | 'ino'>, b: Pick<FolderId, 'dev' | 'ino'>) => a.dev === b.dev && a.ino === b.ino
+/** The same folders at the same places, none of them moved or changed since (a folder moved away and back has a new ctime). */
+const unchanged = (a: FolderId[], b: FolderId[]) => a.length === b.length && a.every((id, index) => sameId(id, b[index]!) && id.ctime === b[index]!.ctime)
 
 /**
  * The folder at `ref` inside `root`, walked a part at a time without following links: `root` and each part a plain
@@ -371,7 +373,7 @@ async function walkFolder(root: string, ref: string): Promise<{ dir: string; ids
     try {
       const info = await lstat(dir, { bigint: true })
       if (!info.isDirectory()) return undefined
-      ids.push({ dev: info.dev, ino: info.ino })
+      ids.push({ dev: info.dev, ino: info.ino, ctime: info.ctimeNs })
     } catch {
       return undefined
     }
@@ -386,8 +388,8 @@ export interface BoundEntry { name: string; kind: 'file' | 'directory' | 'other'
  * Reads the folder at `ref` inside the files folder `root`, bound to the folder that was checked, never to whatever its
  * name leads to by the time it is read. The folder is walked without following links, then opened, and the handle must be
  * that folder. Linux reads it through the handle (`/proc/self/fd`): names, kinds, sizes and other names. macOS reads its
- * names and kinds through the handle (`/dev/fd`, which opens the same folder again); a size would be read by name, so
- * none is told there. Windows holds the folder open with no sharing while it is read, so neither it nor a folder above it
+ * names, kinds and sizes by name between two walks of its place, told only when every folder on it is the same one with
+ * the same ctime after as before (`/dev/fd` refuses a folder there). Windows holds the folder open with no sharing while it is read, so neither it nor a folder above it
  * can be moved or replaced meanwhile, and reads it by name. Any other system, or a folder another program holds open on
  * Windows, is refused (`folderUnsafe`) rather than read by name.
  */
@@ -428,7 +430,7 @@ export async function openBoundFolder(root: string, ref: string, platform: NodeJ
   try {
     const opened = await held.stat({ bigint: true })
     // The folder opened is the one the walk found there: nothing swapped in between.
-    if (!opened.isDirectory() || !sameId(opened, walked.ids.at(-1)!)) return folderGone()
+      if (!opened.isDirectory() || !sameId(opened, walked.ids.at(-1)!)) return folderGone()
   } catch (error) {
     await close()
     throw error
@@ -463,27 +465,26 @@ async function readHeld(handle: FileHandle, root: string, ref: string, walked: {
     return entries
   }
   if (platform === 'darwin') {
-    let read
-    try {
-      read = await readdir(`/dev/fd/${handle.fd}`, { withFileTypes: true })
-    } catch {
-      return folderUnsafe()
-    }
-    const entries: BoundEntry[] = []
-    for (const item of read) {
-      const kind = item.isDirectory() ? 'directory' : item.isFile() ? 'file' : 'other'
-      let nlink: number | undefined
-      // Other names, read by name only to leave such a file out: it tells nothing of where the name leads.
-      if (kind === 'file') {
-        try {
-          nlink = (await lstat(join(walked.dir, item.name))).nlink
-        } catch {
-          continue
+    // macOS names no folder by its handle (`/dev/fd` refuses a folder), so the folder is read by name between two walks of
+    // its place: every folder on it the same one, with the same ctime, after as before. Moving one away and back (to put
+    // another at its place meanwhile) gives it a new ctime, so a read that saw anything else is not told; one that keeps
+    // seeing changes is refused as in use.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const before = await walkFolder(root, ref)
+      if (!before || before.dir !== walked.dir || !sameId(before.ids.at(-1)!, walked.ids.at(-1)!)) return folderGone()
+      const entries: BoundEntry[] = []
+      try {
+        for (const name of await readdir(walked.dir)) {
+          const entry = await described(walked.dir, name)
+          if (entry) entries.push(entry)
         }
+      } catch {
+        return folderGone()
       }
-      entries.push({ name: item.name, kind, ...(nlink !== undefined ? { nlink } : {}) })
+      const after = await walkFolder(root, ref)
+      if (after && unchanged(before.ids, after.ids)) return entries
     }
-    return entries
+    return folderUnsafe(true)
   }
   // Windows: held with no sharing, the folder and every folder above it stay where they are while it is read; checked
   // again now that they can't move, so the place walked is the place held.
@@ -503,7 +504,7 @@ async function readHeld(handle: FileHandle, root: string, ref: string, walked: {
  * the one checked (`readBoundFolder`), on Linux, macOS and Windows alike, so a folder or link swapped in meanwhile tells
  * nothing, and where that can't be done it is refused. Only plain files and folders are named, each at a full place
  * `isBotFileRef` takes: a link is never named, and a file with other names (a hard link, which may be a file outside) is
- * left out, as the reader refuses it. A size is told where it was read bound (Linux, Windows). An SVG or a file over the
+ * left out, as the reader refuses it. An SVG or a file over the
  * read limit is named, and opening it says why it can't be shown. Folders first, then by name; at most
  * `BOT_FOLDER_MAX_ENTRIES` and `BOT_FOLDER_MAX_NAME_BYTES` of names, else `more`. A bot that has no files folder yet has
  * an empty one.
