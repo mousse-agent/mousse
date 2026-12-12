@@ -100,6 +100,11 @@ export interface WindowTurnStatus extends ReadOrder {
    * `turnSnapshot`.
    */
   turnHeld?: boolean
+  /**
+   * The mark of the thread's transcript as the service holds it (`transcriptMark`), when the service gives one: equal
+   * to the mark of the transcript a window was last sent, the window holds the service's messages.
+   */
+  messagesMark?: string
 }
 
 /** Every thread's status through one window's connection (`activityForSender`). */
@@ -1175,9 +1180,11 @@ export class GuiMmsController extends EventEmitter {
     const needed = clearsGap && session.client.requiresResnapshot
     if (clearsGap) session.client.clearResnapshotFlag()
     const instance = session.client.hello?.instanceId
-    let status: { turnState?: TurnState; turnSnapshot?: unknown; activeTurn?: { active?: boolean; running?: boolean }; activity?: string; revision?: number }
+    let status: { turnState?: TurnState; turnSnapshot?: unknown; turnHeld?: unknown; activeTurn?: { active?: boolean; running?: boolean }; activity?: string; revision?: number; messagesMark?: unknown }
     try {
-      status = await session.client.request('thread.snapshot', { threadId, transcript: false })
+      // `statusOnly` builds just these fields; a service that does not know it answers in full, without the transcript.
+      // A thread on another computer is asked as before: its router passes on only the keys it knows.
+      status = await session.client.request('thread.snapshot', { threadId, transcript: false, ...(isQualifiedId(threadId) ? {} : { statusOnly: true }) })
     } catch (error) {
       if (needed) session.client.markResnapshotNeeded()
       throw error
@@ -1186,9 +1193,12 @@ export class GuiMmsController extends EventEmitter {
       ...(status?.turnState && typeof status.turnState === 'object' ? { turnState: status.turnState } : {}),
       activeTurn: { active: Boolean(status?.activeTurn?.active), running: Boolean(status?.activeTurn?.running) },
       ...(typeof status?.activity === 'string' ? { activity: status.activity } : {}),
-      ...(status?.turnSnapshot && typeof status.turnSnapshot === 'object' && !Array.isArray(status.turnSnapshot)
-        ? { turnHeld: Object.prototype.hasOwnProperty.call(status.turnSnapshot, threadId) }
-        : {}),
+      ...(typeof status?.turnHeld === 'boolean'
+        ? { turnHeld: status.turnHeld }
+        : status?.turnSnapshot && typeof status.turnSnapshot === 'object' && !Array.isArray(status.turnSnapshot)
+          ? { turnHeld: Object.prototype.hasOwnProperty.call(status.turnSnapshot, threadId) }
+          : {}),
+      ...(typeof status?.messagesMark === 'string' ? { messagesMark: status.messagesMark } : {}),
       ...readOrder(instance, threadId, status?.revision)
     }
   }
