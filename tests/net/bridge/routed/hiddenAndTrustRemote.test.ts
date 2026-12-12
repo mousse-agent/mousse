@@ -92,6 +92,21 @@ describe("Trust this repository's Git settings on a project of another computer"
   }, 60_000)
 })
 
+describe('Trust this folder on a thread of another computer whose project folder Git refuses', () => {
+  it('trusts it there only while that computer lets this one use its terminal', async () => {
+    const thread = t.thread('Refused folder')
+    const id = t.qualified(thread.id)
+    const trusted = vi.spyOn(t.owner.orchestrator, 'trustSetupFolder').mockResolvedValue({ path: 'C:/Users/NinjaRunner/game', added: true })
+    const refusal = await t.refused(t.dispatch('orchestrator.trustSetupFolder', { threadId: id }))
+    expect(refusal.message).toBe("Trusting a project's folder for Git on that computer needs terminal access to it.")
+    expect(trusted).not.toHaveBeenCalled()
+
+    await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: true })
+    await expect(t.dispatch('orchestrator.trustSetupFolder', { threadId: id })).resolves.toEqual({ path: 'C:/Users/NinjaRunner/game', added: true })
+    expect(trusted).toHaveBeenCalledWith(thread.id, expect.objectContaining({ label: 'Trust this folder' }))
+  }, 60_000)
+})
+
 describe('an owner from before these rows', () => {
   it('says to update it, for each', async () => {
     const real = t.router.client

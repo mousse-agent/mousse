@@ -651,6 +651,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'orchestrator.retry': chat('thread', ['threadId']),
   // Retry on a thread whose worktree could not be set up: sends the message it kept again.
   'orchestrator.retrySetup': chat('thread', ['threadId']),
+  // Trust this folder: adds the folder Git refused to the person's global Git config there, as much as a terminal, so the
+  // owner also needs terminal access for the caller (`OwnerRoutes`).
+  'orchestrator.trustSetupFolder': write('thread', ['threadId']),
   'threads.clearContext': chat('thread', ['threadId']),
   'threads.compact': chat('thread', ['threadId', 'focus']),
   'threads.stopCompaction': chat('thread', ['threadId']),

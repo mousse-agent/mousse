@@ -454,6 +454,11 @@
     "digest": "2a27f073e7829290",
     "security": "926c4af141d1208d"
   },
+  "orchestrator.trustSetupFolder": {
+    "version": 1,
+    "digest": "2a27f073e7829290",
+    "security": "ceacd93869361a7a"
+  },
   "orchestrator.send": {
     "version": 13,
     "digest": "cfde7b8fba9ce5f6",
