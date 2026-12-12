@@ -374,6 +374,7 @@ const MISS_WORDS: Readonly<Record<string, string>> = Object.freeze({
   peer_certificate: 'its identity was refused',
   tls: 'the secure connection failed',
   forbidden_address: "the address isn't allowed",
+  // Only when pings were sent and none was answered; a deadline with no ping sent is quic_timeout.
   no_answer: 'no UDP reply (UDP may be blocked)',
   quic_timeout: 'the QUIC connection timed out',
   no_path: 'no address to try',
