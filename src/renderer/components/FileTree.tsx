@@ -32,6 +32,11 @@ interface FileTreeProps {
   refreshKey: number
   /** Keeps the tree's folders, open folders and scroll offset after it unmounts. The tree has its own when absent. */
   memory?: FileTreeMemory
+  /**
+   * Lists the folders instead of this computer's Files (`fs.listDir`): a folder on another computer (a bot's there).
+   * Its rows open and expand only: nothing on this computer to drag out, add to a chat or copy the path of.
+   */
+  listFolder?: (dirPath: string) => Promise<FileEntry[]>
 }
 
 type EntryAction = 'add-to-chat' | 'copy-path'
@@ -43,6 +48,8 @@ interface EntryRowProps {
   onToggle: (path: string) => void
   onAction: (entry: FileEntry, action: EntryAction) => void
   onDragEntry: (entry: FileEntry, event: DragEvent) => void
+  /** Opens and expands only: no menu, no drag (a folder of another computer). */
+  plain?: boolean
 }
 
 /** Shift+F10 and the context-menu key open a row's menu, as right-click does. */
@@ -104,7 +111,7 @@ function EntryMenu({ label, anchorRef, onPick, onClose }: {
 }
 
 /** One file or folder row of the flattened tree. */
-function EntryRow({ row, selectedPath, onSelectFile, onToggle, onAction, onDragEntry }: EntryRowProps) {
+function EntryRow({ row, selectedPath, onSelectFile, onToggle, onAction, onDragEntry, plain }: EntryRowProps) {
   const { entry, depth, expanded } = row
   const [menuOpen, setMenuOpen] = useState(false)
   const rowRef = useRef<HTMLButtonElement>(null)
@@ -131,16 +138,16 @@ function EntryRow({ row, selectedPath, onSelectFile, onToggle, onAction, onDragE
         data-path={entry.path}
         style={{ paddingLeft: 8 + depth * 14 }}
         aria-expanded={isDir ? expanded : undefined}
-        aria-keyshortcuts="Shift+F10"
         onClick={handleClick}
-        onContextMenu={(event) => { event.preventDefault(); setMenuOpen(true) }}
+        aria-keyshortcuts={plain ? undefined : 'Shift+F10'}
+        onContextMenu={(event) => { event.preventDefault(); if (!plain) setMenuOpen(true) }}
         onKeyDown={(event) => {
-          if (!isMenuKey(event)) return
+          if (plain || !isMenuKey(event)) return
           event.preventDefault()
           setMenuOpen(true)
         }}
-        draggable
-        onDragStart={(event) => onDragEntry(entry, event)}
+        draggable={!plain}
+        onDragStart={plain ? undefined : (event) => onDragEntry(entry, event)}
       >
         {isDir ? (
           expanded ? (
@@ -162,7 +169,7 @@ function EntryRow({ row, selectedPath, onSelectFile, onToggle, onAction, onDragE
         )}
         <span className="file-tree-name">{entry.name}</span>
       </button>
-      <button
+      {!plain && <button
         ref={moreRef}
         type="button"
         className="file-tree-more"
@@ -174,7 +181,7 @@ function EntryRow({ row, selectedPath, onSelectFile, onToggle, onAction, onDragE
         onClick={() => (menuOpen ? closeMenu() : setMenuOpen(true))}
       >
         <MoreHorizontal size={14} aria-hidden="true" />
-      </button>
+      </button>}
       {menuOpen && <EntryMenu
         label={`Actions for ${entry.name}`}
         anchorRef={moreRef}
@@ -192,7 +199,8 @@ export function FileTree({
   selectedPath,
   onSelectFile,
   refreshKey,
-  memory: givenMemory
+  memory: givenMemory,
+  listFolder
 }: FileTreeProps) {
   const projectId = useAppStore((s) => s.threads.find((thread) => thread.id === threadId)?.projectId)
   const [ownMemory] = useState(() => (givenMemory ? null : new FileTreeMemory()))
@@ -205,8 +213,8 @@ export function FileTree({
   const listRef = useRef<HTMLDivElement>(null)
 
   const list = useCallback(
-    async (dirPath: string) => window.mousse.fs.listDir(dirPath, undefined, threadId, listRoot),
-    [listRoot, threadId]
+    async (dirPath: string) => (listFolder ? listFolder(dirPath) : window.mousse.fs.listDir(dirPath, undefined, threadId, listRoot)),
+    [listFolder, listRoot, threadId]
   )
 
   // A tree that comes back shows what it had at once and reads its folders again behind it.
@@ -309,6 +317,7 @@ export function FileTree({
               onToggle={toggleExpand}
               onAction={onAction}
               onDragEntry={onDragEntry}
+              plain={listFolder !== undefined}
             />
           ) : row.kind === 'loading' ? (
             <div key={row.key} className="file-tree-pending" style={{ height: FILE_TREE_ROW_HEIGHT }}>

@@ -715,6 +715,7 @@ html[data-theme] .app .bot-chat-pane::after { content: ''; position: absolute; i
 .bot-side-files-head { display: flex; align-items: center; gap: 4px; padding: 4px 4px 4px 12px; }
 .bot-side-files-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .bot-side-files .file-tree { flex: 1 1 0; min-height: 0; overflow: auto; }
+.bot-side-files-note { margin: 0; padding: 4px 12px; font-size: 12px; color: var(--text-secondary); }
 .bot-side-empty { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-8); padding: 24px; text-align: center; font-size: 13px; line-height: 1.5; color: var(--text-secondary); }
 .bot-side-empty > p { max-width: 260px; margin: 0; }
 .bot-side-empty > .settings-btn { height: 30px; padding: 0 var(--space-12); border-radius: var(--ui-control-radius); }

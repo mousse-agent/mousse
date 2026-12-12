@@ -226,7 +226,7 @@ import { locateTurnFile, routedTurnFileCheck, threadWroteFile, turnFilePath } fr
 import { TURN_FILE_READS, writtenFilePaths, type TurnFileRead } from '../../shared/turnFiles'
 import { resolveReviewScope } from '../actions/reviewRange'
 import { deleteStep, timedDelete } from '../lifecycle/deleteTiming'
-import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH } from '../../shared/bots/personal/remoteFiles'
+import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, isBotFolderRef } from '../../shared/bots/personal/remoteFiles'
 
 /** A bot's id, as a bot's terminal names it: a name, never a path (it is the last part of the folder the shell opens). */
 function asBotTerminalBot(value: unknown): string {
@@ -2701,6 +2701,16 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // bot may have handed other bytes under the same name since.
       const messageId = p.messageId === undefined ? undefined : asString(p.messageId, 'messageId', 256)
       return ctx.mms.botRouter.file(ctx, botId, path, hash, width, messageId)
+    }
+    case 'bots.remote.files': {
+      // One folder of another computer's bot's files folder, for its side panel's Files: read there, never kept here.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'path'])
+      const botId = asString(p.botId, 'botId', 256)
+      const path = p.path ?? ''
+      if (!isBotFolderRef(path)) throw new DomainRpcError('invalid_params', 'path is a place inside the bot’s files folder.')
+      if (!ctx.mms.botRouter?.folder) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return ctx.mms.botRouter.folder(ctx, botId, path)
     }
     case 'bots.remote.webPicture': {
       // A picture from the web another computer's bot's message shows, kept here by the content hash the message gives.

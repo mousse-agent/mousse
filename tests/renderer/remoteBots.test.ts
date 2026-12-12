@@ -35,6 +35,7 @@ const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { clearBotLiveReplies } = await import('../../src/renderer/stores/botLiveReplies')
 const { privateBotDraft } = await import('../../src/renderer/components/bots/privateBotDrafts')
+const { forgetRemoteFolders } = await import('../../src/renderer/components/bots/BotRemoteFiles')
 
 let root: Root
 let host: HTMLElement
@@ -261,9 +262,9 @@ describe('the chat of a bot of another computer', () => {
   it('with Use bot access there, shows only what works from here: About to read, a side panel with its browser, its setup and model button greyed, its reaction shown, and files can be attached', async () => {
     await open(remote({ state: 'paused', stateText: 'Paused' }), [message(1, { text: 'Here is the chart.', reaction: '👍' })])
     expect(button('About Inbox helper')).toBeDefined()
-    // Its browser is watched and its terminal opened from here at Use; Agent settings are read only there.
+    // Its browser is watched, its terminal opened and its files browsed from here at Use; Agent settings are read only there.
     await click(button('Show side panel'))
-    expect([...host.querySelectorAll('aside.bot-side .surface-menu-row')].map((row) => row.textContent?.trim())).toEqual(['Browser', 'Terminal', 'Agent settings'])
+    expect([...host.querySelectorAll('aside.bot-side .surface-menu-row')].map((row) => row.textContent?.trim())).toEqual(['Browser', 'Terminal', 'Files', 'Agent settings'])
     await click(button('Hide side panel'))
     // Its model button shows greyed, saying why.
     expect(host.querySelector('.bot-header-model')?.getAttribute('aria-disabled')).toBe('true')
@@ -931,7 +932,7 @@ describe('what it keeps on its own computer, done from here', () => {
     expect(showInFolder).not.toHaveBeenCalled()
   })
 
-  it.each([['Use', undefined], ['Full', 'full' as const]])('at %s bot access there, opens a file it handed over in the side panel from its copy here, and offers no Files to browse', async (_level, level) => {
+  it.each([['Use', undefined], ['Full', 'full' as const]])('at %s bot access there, opens a file it handed over in the side panel from its copy here, and closed, shows its files folder there', async (_level, level) => {
     const readFile = vi.fn(async () => '# Notes\n\nThe invoices are sorted.')
     const openFile = vi.fn(async () => 'file')
     installPreload(fake, { fs: { readFile, readAsset: vi.fn(async () => { throw new Error('not here') }) }, localFiles: { open: openFile, showInFolder: vi.fn(async () => undefined) } })
@@ -941,11 +942,105 @@ describe('what it keeps on its own computer, done from here', () => {
     const pane = host.querySelector<HTMLElement>('aside.bot-side [aria-label="File notes.md"]')
     expect(pane?.textContent).toContain('The invoices are sorted.')
     expect(readFile).toHaveBeenCalledWith('notes.md', undefined, null, '/home/me/.mousse/bots/remote-files')
-    // Closed, its tab goes (the panel with it, as its only tab): nothing of the bot's files folder there is listed here.
+    // Its copy is here: its folder is on that computer, so there is no Show in folder.
+    expect(button('Show in folder', pane!)).toBeUndefined()
+    // Closed, the Files tab shows the bot's files folder there, as that computer lists it, as a bot of this one's does.
+    fake.remoteFolders['n_laptop:b_inbox\n'] = { entries: [{ name: 'sent', kind: 'directory' }] }
     await click(button('Close file', pane!))
+    await settle()
     expect(host.querySelector('aside.bot-side [aria-label="File notes.md"]')).toBeNull()
-    await click(button('Show side panel'))
-    expect([...host.querySelectorAll('aside.bot-side .surface-menu-row')].map((row) => row.textContent?.trim())).not.toContain('Files')
+    expect(fake.calls).toContainEqual(['remoteFolder', 'n_laptop:b_inbox', ''])
+    expect([...host.querySelectorAll('aside.bot-side .file-tree-name')].map((name) => name.textContent)).toEqual(['sent'])
+  })
+
+  describe('Files in its side panel', () => {
+    const names = () => [...host.querySelectorAll('aside.bot-side .file-tree-name')].map((name) => name.textContent)
+    const treeRow = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('aside.bot-side .file-tree-row')].find((row) => row.textContent === name)
+    const pick = async (label: string) => click([...host.querySelectorAll<HTMLButtonElement>('aside.bot-side .surface-menu-row')].find((row) => row.textContent?.trim() === label))
+    const listDir = vi.fn(async () => [{ name: 'viewer-only.txt', path: 'viewer-only.txt', kind: 'file' }])
+    const readFile = vi.fn(async (path: string) => (path === 'week.md' ? '# Week 50\n\nAll invoices paid.' : 'nothing'))
+    beforeEach(() => {
+      forgetRemoteFolders()
+      listDir.mockClear()
+      readFile.mockClear()
+      installPreload(fake, { fs: { listDir, readFile, readAsset: vi.fn(async () => { throw new Error('not here') }) }, localFiles: { open: vi.fn(async () => 'file'), showInFolder: vi.fn(async () => undefined) } })
+      fake.remoteFolders['n_laptop:b_inbox\n'] = { entries: [{ name: 'reports', kind: 'directory' }, { name: 'brief.pdf', kind: 'file', size: 3 }] }
+      fake.remoteFolders['n_laptop:b_inbox\nreports'] = { entries: [{ name: 'week.md', kind: 'file', size: 9 }] }
+      // Another bot on the same computer: its folder is never what this bot's panel lists.
+      fake.remoteFolders['n_laptop:b_other\n'] = { entries: [{ name: 'other-bot.txt', kind: 'file', size: 1 }] }
+    })
+
+    it.each([['Use', undefined], ['Full', 'full' as const]])('at %s bot access there, browses its files folder there by folder and opens a file from it as a copy here; never this computer’s files', async (_level, level) => {
+      await open(remote({ lives: { ...LAPTOP, ...(level ? { level } : {}) } }))
+      await click(button('Show side panel'))
+      await pick('Files')
+      await settle()
+      expect(names()).toEqual(['reports', 'brief.pdf'])
+      expect(host.querySelector('aside.bot-side .bot-side-files-name')?.getAttribute('title')).toBe('Inbox helper’s files on Laptop')
+      // A folder opens in place, read from that computer by its place in the bot's files folder.
+      await click(treeRow('reports'))
+      await settle()
+      expect(names()).toEqual(['reports', 'week.md', 'brief.pdf'])
+      // A file opens from its copy here, read from that computer by its place.
+      await click(treeRow('week.md'))
+      await settle()
+      expect(fake.calls).toContainEqual(['remoteFile', 'n_laptop:b_inbox', 'reports/week.md'])
+      const pane = host.querySelector<HTMLElement>('aside.bot-side [aria-label="File week.md"]')
+      expect(pane?.textContent).toContain('All invoices paid.')
+      expect(readFile).toHaveBeenCalledWith('week.md', undefined, null, '/home/me/.mousse/bots/remote-files')
+      // Closed, the folder is as it was.
+      await click(button('Close file', pane!))
+      await settle()
+      expect(names()).toEqual(['reports', 'week.md', 'brief.pdf'])
+      // Only that bot's folders were asked for, by its qualified id (each again as the tree shows again); nothing of this
+      // computer's was listed.
+      expect(new Set(fake.calls.filter((call) => call[0] === 'remoteFolder').map((call) => call.slice(1).join(' ')))).toEqual(new Set(['n_laptop:b_inbox ', 'n_laptop:b_inbox reports']))
+      expect(listDir).not.toHaveBeenCalled()
+      expect(names()).not.toContain('viewer-only.txt')
+      expect(names()).not.toContain('other-bot.txt')
+      // Its rows open and expand only: nothing here to drag out, add to a chat or copy the path of.
+      expect(button('Actions for week.md')).toBeUndefined()
+      expect(treeRow('week.md')?.getAttribute('draggable')).toBe('false')
+    })
+
+    it('says so when that computer refuses the folder (taken off the bot, or a folder gone), and shows nothing of it', async () => {
+      fake.remoteFolders['n_laptop:b_inbox\n'] = Object.assign(new Error('This folder is no longer on the computer.'), { code: 'stream_unknown' })
+      await open(remote())
+      await click(button('Show side panel'))
+      await pick('Files')
+      await settle()
+      expect(host.querySelector('aside.bot-side .file-tree-error')?.textContent).toContain('Couldn’t read this folder')
+      expect(names()).toEqual([])
+      expect(listDir).not.toHaveBeenCalled()
+    })
+
+    it('asks for an update when that computer is from before Files from here', async () => {
+      fake.remoteFolders['n_laptop:b_inbox\n'] = Object.assign(new Error('Update Mousse on Laptop to browse this bot’s files here.'), { code: 'computer_outdated' })
+      await open(remote())
+      await click(button('Show side panel'))
+      await pick('Files')
+      await settle()
+      expect(host.querySelector('aside.bot-side .file-tree-error span')?.getAttribute('title')).toContain('Update Mousse on Laptop')
+    })
+
+    it('keeps the folders it read while that computer is away, says so, and reads them again when it is back', async () => {
+      await open(remote())
+      await click(button('Show side panel'))
+      await pick('Files')
+      await settle()
+      expect(names()).toEqual(['reports', 'brief.pdf'])
+      const listed = fake.remoteFolders['n_laptop:b_inbox\n']!
+      fake.remoteFolders['n_laptop:b_inbox\n'] = Object.assign(new Error('Laptop is offline.'), { code: 'computer_offline' })
+      await click(button('Refresh files'))
+      await settle()
+      expect(names()).toEqual(['reports', 'brief.pdf'])
+      expect(host.querySelector('aside.bot-side .bot-side-files-note')?.textContent).toBe('Laptop is away. These are the files as they were.')
+      fake.remoteFolders['n_laptop:b_inbox\n'] = { entries: [...(listed as { entries: [] }).entries, { name: 'new.md', kind: 'file', size: 2 }] }
+      await click(button('Refresh files'))
+      await settle()
+      expect(names()).toEqual(['reports', 'brief.pdf', 'new.md'])
+      expect(host.querySelector('aside.bot-side .bot-side-files-note')).toBeNull()
+    })
   })
 
   it('reads a file it handed over again when a newer message hands it at the same place, its copy here replaced', async () => {

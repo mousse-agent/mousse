@@ -16,8 +16,10 @@ import {
   BOT_STAGE_PART_BYTES,
   REMOTE_BOT_FILE_BYTES,
   REMOTE_BOT_LARGE_FILE_BYTES,
+  cleanBotFolderListing,
   isBotStageId,
-  isSvgName
+  isSvgName,
+  type BotFolderListing
 } from '../../../shared/bots/personal/remoteFiles'
 import type {
   BotTransferFinalizeResult,
@@ -85,6 +87,9 @@ export function offeredRowId(node: string, botId: string, offerId: string): stri
 }
 
 /** A refusal of an offered message's Send, before anything was kept: its code, and the words the window shows. */
+/** The method a bot's computer lists one folder of its files folder with, for another computer's window. */
+const BOT_FOLDER_METHOD = 'bots.files.list'
+
 const offerRefused = (code: BotOfferRefusal, details?: Record<string, unknown>): DomainRpcError =>
   new DomainRpcError(code, BOT_OFFER_REFUSALS[code], { reason: code, ...details })
 /** A refusal to open a chat grant: its code, and the words the window shows. */
@@ -1285,6 +1290,27 @@ export class BotRouter implements BotRouterPort {
       if (error instanceof DomainRpcError) throw error
       throw new DomainRpcError('file_unavailable', 'This file can’t be shown here.')
     }
+  }
+
+  /**
+   * One folder of the files folder of a bot of another computer, for its side panel's Files: read there with
+   * `bots.files.list`, which that computer answers only inside the folder of the bot named, and only while it lets this
+   * computer reach that bot (a bot it does not is answered as one that is not there). What it answers is kept to plain
+   * entries (`cleanBotFolderListing`) and never stored here. A computer from before the method is asked to update.
+   */
+  async folder(ctx: HandlerContext, botId: string, path: string): Promise<BotFolderListing> {
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
+    const ref = parseQualifiedId(botId)
+    if (!ref) throw new DomainRpcError('invalid_params', 'That bot is on this computer. Open its files there.')
+    const node = ref.node as NodeId
+    if (!this.options.enabled()) throw computerOffline(this.computer(node))
+    if (!this.options.registry.row(node, ref.id)) throw new DomainRpcError('bot_not_found', 'This bot is gone.', { botId })
+    const computer = this.computer(node)
+    if ((await this.options.client.botVersions(node))?.[BOT_FOLDER_METHOD] === undefined)
+      throw new DomainRpcError('computer_outdated', `Update Mousse on ${computer.name} to browse this bot’s files here.`, { node: computer.node, name: computer.name, method: BOT_FOLDER_METHOD })
+    const signal = ctx.connection.lifetime
+    const raw = await this.options.client.callBot(node, BOT_FOLDER_METHOD, { botId: ref.id, ...(path ? { path } : {}) }, { write: false, ...(signal ? { signal } : {}) })
+    return cleanBotFolderListing(raw)
   }
 
   /**

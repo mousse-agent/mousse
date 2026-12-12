@@ -1,12 +1,12 @@
 import { constants } from 'node:fs'
-import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
+import { lstat, open, readdir, realpath, stat, type FileHandle } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path'
 import { constants as zlib, gunzipSync } from 'node:zlib'
 import { NetError } from '../../../shared/net'
 import type { PictureInfo } from '../../../shared/pictureInfo'
 import type { PictureInfos } from '../../pictures/PictureInfos'
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
-import { REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, botFileRef, isBotFileRef, isSvgName } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_FOLDER_MAX_ENTRIES, BOT_FOLDER_MAX_NAME_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, botFileRef, isBotFileRef, isBotFolderRef, isSvgName, type BotFolderEntry, type BotFolderListing } from '../../../shared/bots/personal/remoteFiles'
 import type { PictureFiles } from '../../bots/chat/messagePictures'
 
 /** The types a file's name says, for files that are not raster images. Never SVG. */
@@ -339,4 +339,74 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0, a
   } finally {
     await handle.close()
   }
+}
+
+const folderGone = (): never => {
+  throw new NetError('stream_unknown', 'This folder is no longer on the computer.')
+}
+
+/**
+ * One folder of a bot's files folder (`folder`) for another device: `ref` is its place there ('' for the folder itself).
+ * Held as `openBotFile` holds a file: the place is plain (`isBotFolderRef`), and the folder it reaches after links are
+ * followed must be the files folder or inside it. Each entry is named only when it is a plain file or folder inside too
+ * (a link counts as what it leads to, and only when that is inside), with a name `isBotFileRef` takes, so every file
+ * named here is one `bots.chat.file` can read. Folders first, then by name; at most `BOT_FOLDER_MAX_ENTRIES` and
+ * `BOT_FOLDER_MAX_NAME_BYTES` of names, else `more`. A bot that has no files folder yet has an empty one.
+ */
+export async function listBotFolder(folder: string, ref: string): Promise<BotFolderListing> {
+  if (!isBotFolderRef(ref)) return folderGone()
+  let root: string
+  try {
+    root = await realpath(folder)
+  } catch {
+    if (ref === '') return { entries: [] }
+    return folderGone()
+  }
+  let dir = root
+  if (ref) {
+    try {
+      dir = await realpath(join(root, ...ref.split('/')))
+    } catch {
+      return folderGone()
+    }
+    if (!strictlyInside(root, dir)) return folderGone()
+  }
+  let names: Array<{ name: string; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }>
+  try {
+    names = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return folderGone()
+  }
+  const entries: BotFolderEntry[] = []
+  for (const item of names) {
+    if (!isBotFileRef(item.name) || item.name.includes('/')) continue
+    const path = join(dir, item.name)
+    let kind: BotFolderEntry['kind'] | undefined
+    let size: number | undefined
+    try {
+      if (item.isSymbolicLink()) {
+        const real = await realpath(path)
+        if (!strictlyInside(root, real)) continue
+      } else if (!item.isFile() && !item.isDirectory()) continue
+      const info = await stat(path)
+      if (info.isDirectory()) kind = 'directory'
+      else if (info.isFile()) {
+        kind = 'file'
+        size = info.size
+      }
+    } catch {
+      continue
+    }
+    if (!kind) continue
+    entries.push({ name: item.name, kind, ...(size !== undefined ? { size } : {}) })
+  }
+  entries.sort((a, b) => (a.kind !== b.kind ? (a.kind === 'directory' ? -1 : 1) : a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })))
+  const kept: BotFolderEntry[] = []
+  let bytes = 0
+  for (const entry of entries) {
+    bytes += Buffer.byteLength(entry.name) + 32
+    if (kept.length >= BOT_FOLDER_MAX_ENTRIES || bytes > BOT_FOLDER_MAX_NAME_BYTES) break
+    kept.push(entry)
+  }
+  return { entries: kept, ...(kept.length < entries.length ? { more: true as const } : {}) }
 }

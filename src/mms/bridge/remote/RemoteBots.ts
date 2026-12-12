@@ -31,9 +31,9 @@ import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAcces
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
-import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, isBotFileRef, isBotFolderRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
 import { WEB_PICTURE_MAX_BYTES } from '../../net-public/publicImageFetch'
-import { botFileRef, devicePictureFiles, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
+import { botFileRef, devicePictureFiles, listBotFolder, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
 import type { PictureInfo } from '../../../shared/pictureInfo'
 import { webImageAddress } from '../../../shared/replyImages'
 import { SECFORM_MAX_FIELDS } from '../../../shared/secform'
@@ -278,6 +278,9 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.offset !== undefined) ok(whole(p.offset, 0, REMOTE_BOT_LARGE_FILE_BYTES))
       if (p.width !== undefined) ok(whole(p.width, BOT_FILE_MIN_WIDTH, BOT_FILE_MAX_WIDTH))
       if (p.describe !== undefined) ok(p.describe === true)
+      break
+    case 'bots.files.list':
+      if (p.path !== undefined) ok(isBotFolderRef(p.path))
       break
     case 'bots.applets.get':
     case 'bots.applets.state.get':
@@ -1427,6 +1430,8 @@ export function remoteBotMethods(options: {
       ...(typeof p.width === 'number' ? { width: p.width } : {}),
       ...(p.describe === true ? { describe: true } : {})
     })),
+    // One folder of the bot's files folder: what its Files show on another computer, only inside it (`listBotFolder`).
+    method('bots.files.list', async (p, port) => listBotFolder(port.filesFolderOf(botId(p)), (p.path as string | undefined) ?? '')),
     // A picture from the web a message of the bot shows, fetched and kept here, a page at a time. The device's reach is
     // read again once the picture is read: one taken off the bot meanwhile gets nothing.
     method('bots.chat.webPicture', async (p, port, context) => {

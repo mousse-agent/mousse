@@ -15,6 +15,7 @@ import type { BotFileAccessView } from '../../src/shared/bots/personal/fileAcces
 import { noMarks, withMark, type BotMarksByRef } from '../../src/shared/bots/personal/marks'
 import type { PersonalBotsClient, PersonalBotsEvents } from '../../src/renderer/services/personalBotsClient'
 import type { SecretShareView } from '../../src/shared/secform'
+import type { BotFolderListing } from '../../src/shared/bots/personal/remoteFiles'
 
 export const AT = '2026-11-07T09:00:00.000Z'
 
@@ -44,6 +45,11 @@ export interface FakeBots {
   marks: BotMarksByRef
   /** The other computers where this one has Full bot access (`bots.remote.list`'s `computers`): New bot's Lives on. */
   remoteComputers: BotElsewhereComputer[]
+  /**
+   * The folders of another computer's bots, as that computer lists them (`bots.remote.files`), by `<botId>\n<path>`; an
+   * Error is that computer's refusal. A folder not here is empty.
+   */
+  remoteFolders: Record<string, BotFolderListing | (Error & { code?: string })>
   /** Every paired other computer with online and Full-bot-access state (`bots.remote.list`'s `allComputers`). */
   allComputers?: BotComputerChoice[]
   /** Each bot's edit of Mousse's text (About → System instructions); absent: Mousse's text, `FAKE_MOUSSE_TEXT`. */
@@ -90,6 +96,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     devices: {},
     marks: { ...(initial.marks ?? {}) },
     remoteComputers: [],
+    remoteFolders: {},
     systemText: {},
     systemRevision: {},
     sandboxes: {},
@@ -179,6 +186,12 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     remoteFile: vi.fn((botId, path, hash, width) => record('remoteFile', width ? [botId, path, hash, width] : hash ? [botId, path, hash] : [botId, path], () => {
       const name = path.split('/').pop() ?? path
       return { path: `/home/me/.mousse/bots/remote-files/${name}`, name, size: 1 }
+    })),
+    // A folder of another computer's bot's files folder, as that computer lists it (`bots.remote.files`).
+    remoteFolder: vi.fn((botId, path) => record('remoteFolder', [botId, path], () => {
+      const listed = fake.remoteFolders[`${botId}\n${path}`] ?? { entries: [] }
+      if (listed instanceof Error) throw listed
+      return structuredClone(listed)
     })),
     // A picture from the web another computer's bot's message shows, kept here by its hash (`bots.remote.webPicture`).
     remoteWebPicture: vi.fn((botId, messageId, src, hash, width) => record('remoteWebPicture', [botId, messageId, src, hash, width], () => ({ path: `/home/me/.mousse/bots/remote-files/web-${(hash ?? 'f'.repeat(16)).slice(0, 16)}.png`, name: `web-${(hash ?? 'f'.repeat(16)).slice(0, 16)}.png`, size: 3 }))),

@@ -256,6 +256,9 @@ export const BOT_METHODS = {
   // picture drawn as wide as the box that shows it (`width`), and its first page saying what it is (`describe`).
   // Version 3: a file up to 50 MiB (`BOT_LARGE_FILE_VERSION`); before, 25 MiB.
   'bots.chat.file': { level: 'use', remote: reads(['botId', 'path'], ['offset', 'width', 'describe'], BOT_LARGE_FILE_VERSION) },
+  // One folder of the bot's files folder (`path`, '' or absent for the folder itself), for the side panel's Files of
+  // another computer: names, kinds and sizes only, of exactly the files `bots.chat.file` reads. At Use, as that is.
+  'bots.files.list': { level: 'use', remote: reads(['botId'], ['path']) },
   // A file for a message to the bot, sent ahead in parts: the first names it (`name`, `size`), the rest its `stage`.
   // Version 2: a file up to 50 MiB, SVG included (`BOT_LARGE_SEND_VERSION`); before, 25 MiB.
   'bots.stage': { level: 'use', remote: chats(['botId', 'clientRequestId', 'offset', 'dataB64'], ['name', 'size', 'stage'], BOT_LARGE_SEND_VERSION) },

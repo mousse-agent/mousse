@@ -372,6 +372,7 @@ export const PROTOCOL_METHODS = [
   'bots.focus',
   'bots.remote.list',
   'bots.remote.file',
+  'bots.remote.files',
   'bots.remote.webPicture',
   'bots.transfer',
   'bots.remote.applet',

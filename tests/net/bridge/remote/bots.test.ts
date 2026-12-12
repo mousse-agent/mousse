@@ -32,7 +32,7 @@ import { BotStaging, stagedFileLost } from '../../../../src/mms/bridge/remote/bo
 import { devicePictureFiles, looksLikeSvg, openInside } from '../../../../src/mms/bridge/remote/botFiles'
 import { botsFeedSource, botStreamSource, type BotStreamsBotsPort, type BotStreamsServices } from '../../../../src/mms/bridge/remote/BotStreamSources'
 import { pictureInfos } from '../../../../src/mms/pictures/PictureInfos'
-import { isSvgName } from '../../../../src/shared/bots/personal/remoteFiles'
+import { BOT_FOLDER_MAX_ENTRIES, isSvgName } from '../../../../src/shared/bots/personal/remoteFiles'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../../src/shared/bots/personal/methods'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'
@@ -148,6 +148,13 @@ describe('bot method params', () => {
       'pic.png:secret', 'C:a.png', 'pic.svg.', 'pic.svg ', 'images./a.png', 'images /a.png'])
       bad('bots.chat.file', { botId: BOT, path })
     bad('bots.chat.file', { botId: BOT, path: 'a.png', offset: -1 })
+    // A folder is named the same way, or not at all (the files folder itself); never a way out of it.
+    expect(validateRemoteBotParams('bots.files.list', { botId: BOT })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.files.list', { botId: BOT, path: '' })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.files.list', { botId: BOT, path: 'images/2026' })).toBeTruthy()
+    for (const path of ['..', '../other', 'images/../..', '/etc', '~', 'C:/Users', 'images\\a', 'images//a', 'images/', 'a:b', 7])
+      bad('bots.files.list', { botId: BOT, path })
+    bad('bots.files.list', { botId: BOT, path: 'images', offset: 0 })
     bad('bots.chat.file', { botId: BOT, path: 'a.png', messageId: 'm1' })
     // Version 2: the width of the box a picture shows in, and its first page saying what it is.
     expect(validateRemoteBotParams('bots.chat.file', { botId: BOT, path: 'a.png', offset: 40_960, width: 960, describe: true })).toBeTruthy()
@@ -289,11 +296,12 @@ describe('bot method params', () => {
     expect(methods.map((entry) => entry.method).sort()).toEqual(Object.keys(REMOTE_BOT_METHODS).sort())
     // A read's result (the chat, the model rows, the devices) is never kept in the request ledger; nor is an offer's
     // outcome, which the same report again leaves as it was.
-    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.botMessage.outbox', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.chat.webPicture', 'bots.devices.get', 'bots.fileAccess.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get', 'bots.offers.outcome', 'bots.sandbox.get', 'bots.sandbox.install', 'bots.secrets.list', 'bots.systemInstructions.get', 'bots.transfer.read'])
+    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.botMessage.outbox', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.chat.webPicture', 'bots.devices.get', 'bots.fileAccess.get', 'bots.files.list', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get', 'bots.offers.outcome', 'bots.sandbox.get', 'bots.sandbox.install', 'bots.secrets.list', 'bots.systemInstructions.get', 'bots.transfer.read'])
     expect(REMOTE_BOT_METHODS).toMatchObject({ 'bots.offers.outcome': { capability: 'chat', mutating: false } })
     expect(REMOTE_BOT_METHODS).toMatchObject({
       'bots.chat.attachment': { capability: 'read', mutating: false },
       'bots.chat.file': { capability: 'read', mutating: false },
+      'bots.files.list': { capability: 'read', mutating: false },
       'bots.chat.webPicture': { capability: 'read', mutating: false },
       'bots.stage': { capability: 'chat', mutating: true },
       'bots.send.open': { capability: 'chat', mutating: true },
@@ -828,6 +836,7 @@ describe('the bot level of the calling device', () => {
       'bots.chat.list': { botId: BOT },
       'bots.chat.attachment': { botId: BOT, messageId: 'm1', index: 0 },
       'bots.chat.file': { botId: BOT, path: 'a.png' },
+      'bots.files.list': { botId: BOT },
       'bots.stage': { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size: 2 },
       'bots.send.open': { botId: BOT, send: `snd_${'1'.repeat(32)}`, items: [{ size: 2, blob: `blb_${'1'.repeat(64)}` }] },
       'bots.applets.get': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
@@ -898,7 +907,7 @@ describe('the bot level of the calling device', () => {
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.get']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.files.list', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }
@@ -1218,6 +1227,59 @@ describe('files and About from another device', () => {
     rmSync(copy)
     linkSync(outside, copy)
     expect(await refused(() => call(methods, 'bots.chat.attachment', { botId, messageId: message.id, index: 0 }))).toMatchObject({ code: 'conflict', details: { reason: 'linked' } })
+  })
+
+  it('lists a folder of the bot’s files folder: folders first, only what is inside it, and each file one it can read', async () => {
+    type Listing = { entries: Array<{ name: string; kind: string; size?: number }>; more?: true }
+    const list = async (path?: string, id = botId): Promise<Listing> => (await call(methods, 'bots.files.list', { botId: id, ...(path !== undefined ? { path } : {}) })) as Listing
+    // A bot that has made nothing yet has an empty folder.
+    expect(await list()).toEqual({ entries: [] })
+    const folder = f.bots.service.filesFolderOf(botId)
+    mkdirSync(join(folder, 'images', '2026'), { recursive: true })
+    writeFileSync(join(folder, 'notes.md'), '# Notes')
+    writeFileSync(join(folder, 'Brief.pdf'), 'pdf')
+    writeFileSync(join(folder, 'images', 'cat.png'), png(100))
+    writeFileSync(join(folder, 'images', '2026', 'dog.png'), png(50))
+    // Links out of the folder are not named; a link to a file inside it is, as the file it leads to.
+    const outside = join(dir, 'outside.txt')
+    writeFileSync(outside, 'secret')
+    symlinkSync(outside, join(folder, 'away.txt'))
+    symlinkSync(dir, join(folder, 'away'))
+    symlinkSync(join(folder, 'notes.md'), join(folder, 'same.md'))
+    expect(await list()).toEqual({ entries: [
+      { name: 'images', kind: 'directory' },
+      { name: 'Brief.pdf', kind: 'file', size: 3 },
+      { name: 'notes.md', kind: 'file', size: 7 },
+      { name: 'same.md', kind: 'file', size: 7 }
+    ] })
+    expect(await list('images')).toEqual({ entries: [{ name: '2026', kind: 'directory' }, { name: 'cat.png', kind: 'file', size: 100 }] })
+    expect(await list('images/2026')).toEqual({ entries: [{ name: 'dog.png', kind: 'file', size: 50 }] })
+    // Each file named reads through `bots.chat.file`, by the same place.
+    expect((await readFile('images/2026/dog.png')).data.length).toBe(50)
+    const code = async (path: string, id = botId): Promise<string> => (await refused(() => call(methods, 'bots.files.list', { botId: id, path }))).code
+    // A way out is refused as it comes; a link out, a file, or a folder not there is a folder not there.
+    expect(await code('..')).toBe('bad_request')
+    expect(await code(dir)).toBe('bad_request')
+    expect(await code('away')).toBe('stream_unknown')
+    expect(await code('notes.md')).toBe('stream_unknown')
+    expect(await code('gone')).toBe('stream_unknown')
+    // Another bot's folder is its own: this bot's places name nothing there, and its own name nothing here.
+    const other = (await createBot(f, { name: 'Otto', reply: 'Hi.' })).botId
+    mkdirSync(join(f.bots.service.filesFolderOf(other), 'private'), { recursive: true })
+    writeFileSync(join(f.bots.service.filesFolderOf(other), 'private', 'plan.txt'), 'theirs')
+    expect(await code('private')).toBe('stream_unknown')
+    expect(await code(`../${other}/private`)).toBe('bad_request')
+    expect(await list('private', other)).toEqual({ entries: [{ name: 'plan.txt', kind: 'file', size: 6 }] })
+  })
+
+  it('names at most a page of a large folder, and says more', async () => {
+    const folder = f.bots.service.filesFolderOf(botId)
+    mkdirSync(folder, { recursive: true })
+    for (let index = 0; index < BOT_FOLDER_MAX_ENTRIES + 5; index += 1) writeFileSync(join(folder, `f${String(index).padStart(4, '0')}.txt`), '')
+    const listing = (await call(methods, 'bots.files.list', { botId })) as { entries: unknown[]; more?: true }
+    expect(listing.entries).toHaveLength(BOT_FOLDER_MAX_ENTRIES)
+    expect(listing.more).toBe(true)
+    expect(Buffer.byteLength(JSON.stringify(listing))).toBeLessThan(48 * 1024)
   })
 
   it('tells another device nothing of a picture outside the bot’s files: not its size, its hash or a drawing, through a link out, a hard link, or a file that became one since', async () => {
