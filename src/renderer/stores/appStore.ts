@@ -1041,7 +1041,21 @@ export function sanitizeSavedWorkspace<T extends { mainView: MainView; openedSur
 const DRAFT_PERSIST_THROTTLE_MS = 300
 let draftSaveTimer: ReturnType<typeof setTimeout> | null = null
 let draftSaveState: AppState | null = null
-let lastDraftSaveAt = 0
+
+// Composers holding typed text the store does not have yet (`ChatComposer`'s `draftKey`).
+const composerDraftFlushes = new Set<() => void>()
+
+/** Registers a composer's flush: the window's last save takes the text it holds. Returns the unregister call. */
+export function registerComposerDraftFlush(flush: () => void): () => void {
+  composerDraftFlushes.add(flush)
+  return () => { composerDraftFlushes.delete(flush) }
+}
+
+/** Closing or hiding the window: the composers give their text to the store, then the waiting save is written. */
+function saveWorkspaceBeforeLeaving(): void {
+  for (const flush of [...composerDraftFlushes]) flush()
+  flushPersonalWorkspaceSave()
+}
 
 function flushPersonalWorkspaceSave(): void {
   if (draftSaveTimer !== null) {
@@ -1050,25 +1064,15 @@ function flushPersonalWorkspaceSave(): void {
   }
   const pending = draftSaveState
   draftSaveState = null
-  if (pending) {
-    savePersonalWorkspace(pending)
-    lastDraftSaveAt = Date.now()
-  }
+  if (pending) savePersonalWorkspace(pending)
 }
 
 function scheduleDraftWorkspaceSave(state: AppState): void {
-  const now = Date.now()
-  // Leading + trailing throttle: the first edit after idle persists immediately (preserving drafts on abrupt
-  // exit), while rapid typing batches into one write per window instead of blocking every keystroke.
-  if (draftSaveTimer === null && now - lastDraftSaveAt >= DRAFT_PERSIST_THROTTLE_MS) {
-    savePersonalWorkspace(state)
-    lastDraftSaveAt = now
-    return
-  }
+  // Trailing only: the whole workspace is written at most once per window while drafts change, never in the edit
+  // itself. The composer already gives its draft to the store once typing rests; closing or hiding the window writes
+  // what is still waiting (`flushPersonalWorkspaceSave`).
   draftSaveState = state
-  if (draftSaveTimer !== null) return
-  const wait = Math.max(0, DRAFT_PERSIST_THROTTLE_MS - (now - lastDraftSaveAt))
-  draftSaveTimer = setTimeout(flushPersonalWorkspaceSave, wait)
+  if (draftSaveTimer === null) draftSaveTimer = setTimeout(flushPersonalWorkspaceSave, DRAFT_PERSIST_THROTTLE_MS)
 }
 
 function savePersonalWorkspace(state: AppState): void {
@@ -2191,8 +2195,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   })
 }))
 
-// Persist active workspace changes, debouncing only keystroke edits to `composerDrafts` so typing
-// never blocks the main thread with a synchronous JSON.stringify + localStorage.setItem per key.
+// Persist active workspace changes, writing draft edits (`composerDrafts`) on a trailing timer so an edit never
+// blocks the main thread with a synchronous JSON.stringify + localStorage.setItem.
 // Clearing a draft (e.g. on send), profile switches, other workspace edits, and window close/hide flush immediately.
 useAppStore.subscribe((state, previous) => {
   if (!profileActivated) return
@@ -2215,18 +2219,16 @@ useAppStore.subscribe((state, previous) => {
   const cleared = Object.keys(previous.composerDrafts).some(
     (key) => !(key in state.composerDrafts) || (previous.composerDrafts[key] && !state.composerDrafts[key])
   )
-  if (cleared) {
-    savePersonalWorkspace(state)
-    lastDraftSaveAt = 0
-  } else scheduleDraftWorkspaceSave(state)
+  if (cleared) savePersonalWorkspace(state)
+  else scheduleDraftWorkspaceSave(state)
 })
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener('beforeunload', flushPersonalWorkspaceSave)
-  window.addEventListener('pagehide', flushPersonalWorkspaceSave)
+  window.addEventListener('beforeunload', saveWorkspaceBeforeLeaving)
+  window.addEventListener('pagehide', saveWorkspaceBeforeLeaving)
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) flushPersonalWorkspaceSave()
+      if (document.hidden) saveWorkspaceBeforeLeaving()
     })
   }
 }
