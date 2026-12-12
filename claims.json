@@ -16,6 +16,17 @@
       "expiresAt": "2026-12-12T19:14:10.334Z"
     },
     {
+      "task": "file-full-screen-fills-display",
+      "session": "animatrix-k-1b0a8f",
+      "machine": "animatrix-k",
+      "branch": "file-full-screen-fills-display",
+      "paths": [
+        "src/main/fileFullScreen.ts"
+      ],
+      "claimedAt": "2026-12-12T15:49:16.200Z",
+      "expiresAt": "2026-12-12T17:49:16.200Z"
+    },
+    {
       "task": "fix-paired-bot-side-panel-files",
       "session": "animatrix-k-fbccc4",
       "machine": "animatrix-k",
