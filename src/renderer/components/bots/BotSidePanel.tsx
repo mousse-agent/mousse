@@ -14,6 +14,7 @@ import { useAppStore } from '../../stores/appStore'
 import { useOpenBotSideThread, useSideThreadStore } from '../../stores/sideThreadStore'
 import { openLinkedThread } from '../../utils/chatLinks'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
+import { conversationMinWidth } from '../../lib/panelSplit'
 import { motionOff, scaleMotionMs } from '../../lib/motion'
 import { joinFolder } from '../../utils/filesBrowse'
 import { FileTree } from '../FileTree'
@@ -368,8 +369,9 @@ const WIDTH_KEY = 'mousse:bot-about-width'
 const DEFAULT_WIDTH = 380
 const MIN_WIDTH = 300
 /**
- * The chat keeps at least this much beside the panel; the panel takes the rest, as the app's side panel does (a browser
- * there is used at nearly the window's width). Full screen is for the whole pane.
+ * The chat keeps at least this much beside the panel, and never less than the threads sidebar's width (lib/panelSplit);
+ * the panel takes the rest, as the app's side panel does (a browser there is used at nearly the window's width). Full
+ * screen is for the whole pane. Keep in sync with `.bot-side-slide` in bots.css.
  */
 const MIN_CHAT_WIDTH = 240
 
@@ -380,7 +382,8 @@ function usePanelWidth(profileId: string) {
     return Number.isFinite(stored) ? Math.max(MIN_WIDTH, stored) : DEFAULT_WIDTH
   })
   const update = useCallback((next: number, rowWidth?: number) => {
-    const max = rowWidth ? Math.max(MIN_WIDTH, rowWidth - MIN_CHAT_WIDTH) : Infinity
+    const chatMin = conversationMinWidth(useAppStore.getState().threadsSidebarWidth, window.innerWidth, MIN_CHAT_WIDTH)
+    const max = rowWidth ? Math.max(MIN_WIDTH, rowWidth - chatMin) : Infinity
     const value = Math.round(Math.min(max, Math.max(MIN_WIDTH, next)))
     setWidth(value)
     window.localStorage.setItem(key, String(value))
@@ -390,6 +393,15 @@ function usePanelWidth(profileId: string) {
 
 /** The width of the row the panel shares with the chat pane, which bounds its width. */
 const rowWidthOf = (handle: HTMLElement) => handle.closest('.bot-side-slide')?.parentElement?.getBoundingClientRect().width
+
+/**
+ * The panel's width on screen: its saved width, or less where the row keeps the chat's minimum (bots.css). A drag or key
+ * starts from it, so the edge moves at once rather than first working through width the panel does not show.
+ */
+const shownWidthOf = (handle: HTMLElement, saved: number) => {
+  const shown = handle.closest('.bot-side')?.getBoundingClientRect().width ?? 0
+  return shown > 0 ? Math.min(saved, Math.round(shown)) : saved
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -617,7 +629,7 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   const startResize = (event: PointerEvent<HTMLDivElement>) => {
     event.preventDefault()
     const startX = event.clientX
-    const startWidth = width
+    const startWidth = shownWidthOf(event.currentTarget, width)
     const rowWidth = rowWidthOf(event.currentTarget)
     event.currentTarget.setPointerCapture(event.pointerId)
     const before = [document.body.style.cursor, document.body.style.userSelect] as const
@@ -637,7 +649,7 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   const resizeKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
     event.preventDefault()
-    setWidth(width + (event.key === 'ArrowLeft' ? 16 : -16), rowWidthOf(event.currentTarget))
+    setWidth(shownWidthOf(event.currentTarget, width) + (event.key === 'ArrowLeft' ? 16 : -16), rowWidthOf(event.currentTarget))
   }
 
   const extensionTabs = useBotPanelTabs(bot.id)
